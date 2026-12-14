@@ -1,5 +1,5 @@
 //! The versioned document model shared by Rust, Python and the CLI.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -24,7 +24,7 @@ pub fn invalid(error: impl std::fmt::Display) -> Error {
     Error::Invalid(error.to_string())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Txt,
@@ -49,6 +49,14 @@ pub enum Format {
     Ods,
     Rtf,
     Eml,
+    Png,
+    Jpeg,
+    Bmp,
+    Webp,
+    Tiff,
+    Gif,
+    Heic,
+    Avif,
 }
 
 impl Format {
@@ -72,6 +80,14 @@ impl Format {
             "odt" => Self::Odt,
             "odp" => Self::Odp,
             "ods" => Self::Ods,
+            "png" => Self::Png,
+            "jpeg" | "jpg" => Self::Jpeg,
+            "bmp" => Self::Bmp,
+            "webp" => Self::Webp,
+            "tiff" | "tif" => Self::Tiff,
+            "gif" => Self::Gif,
+            "heic" | "heif" => Self::Heic,
+            "avif" => Self::Avif,
             "eml" => Self::Eml,
             "rtf" => Self::Rtf,
             "doc" => Self::Doc,
@@ -86,7 +102,7 @@ impl Format {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Limits {
     pub max_input_bytes: usize,
     pub max_output_bytes: usize,
@@ -94,6 +110,8 @@ pub struct Limits {
     pub max_entries: usize,
     pub max_blocks: usize,
     pub max_cells: usize,
+    pub max_media_bytes: usize,
+    pub max_pixels: u64,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -104,39 +122,82 @@ impl Default for Limits {
             max_entries: 4096,
             max_blocks: 1_000_000,
             max_cells: 10_000_000,
+            max_media_bytes: 64 << 20,
+            max_pixels: 32_000_000,
         }
     }
 }
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
+pub enum TableStyle {
+    #[default]
+    MinimalHtml,
+    StyledHtml,
+    MarkdownGrid,
+}
+impl std::str::FromStr for TableStyle {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "minimal_html" => Ok(Self::MinimalHtml),
+            "styled_html" => Ok(Self::StyledHtml),
+            "markdown_grid" => Ok(Self::MarkdownGrid),
+            _ => Err(Error::Option(format!("unknown table style {s}"))),
+        }
+    }
+}
+#[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Options {
+    pub table_style: TableStyle,
     pub limits: Limits,
     pub delimiter: Option<u8>,
     pub strict_jsonl: bool,
+    pub extract_images: bool,
+    pub force_ocr: bool,
+    pub include_formulas: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Metadata {
     pub filename: String,
     pub format: Format,
     pub size_bytes: usize,
     pub sha256: String,
     #[serde(flatten)]
-    pub fields: BTreeMap<&'static str, Value>,
+    pub fields: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Source {
-    Lines { first: usize, last: usize },
-    Row { row: usize },
-    Sheet { sheet: String, row: Option<usize> },
-    Element { element: usize },
-    Slide { slide: usize },
-    Page { page: usize },
+    Cell {
+        sheet: String,
+        row: usize,
+        column: usize,
+    },
+    Lines {
+        first: usize,
+        last: usize,
+    },
+    Row {
+        row: usize,
+    },
+    Sheet {
+        sheet: String,
+        row: Option<usize>,
+    },
+    Element {
+        element: usize,
+    },
+    Slide {
+        slide: usize,
+    },
+    Page {
+        page: usize,
+    },
     Document,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Heading,
@@ -146,10 +207,13 @@ pub enum Kind {
     TableRow,
     Record,
     Code,
+    Image,
+    Ocr,
+    Caption,
 }
 
 /// Half-open UTF-8 offsets in the rendered Markdown. Sources are one-based.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Block {
     pub start: usize,
     pub end: usize,
@@ -158,13 +222,49 @@ pub struct Block {
     pub source: Source,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Document {
     pub schema_version: u8,
     pub metadata: Metadata,
     pub content: String,
     pub blocks: Vec<Block>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub images: Vec<Picture>,
+    #[serde(default)]
+    pub tables: Vec<Table>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Picture {
+    pub source: Source,
+    pub media_type: String,
+    pub data: String,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Table {
+    pub source: Source,
+    /// Includes all the table blocks in [start_block, end_block).
+    pub start_block: usize,
+    pub end_block: usize,
+    pub rows: usize,
+    pub columns: usize,
+    pub headers: Vec<String>,
+    pub merges: Vec<Merge>,
+    pub range: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Merge {
+    /// One-based position in the rendered grid.
+    pub row: usize,
+    pub column: usize,
+    pub rowspan: usize,
+    pub colspan: usize,
 }
 
 impl Document {
@@ -174,6 +274,7 @@ impl Document {
 }
 
 pub struct Builder {
+    pub table_style: TableStyle,
     pub doc: Document,
     pub limits: Limits,
 }
@@ -194,18 +295,24 @@ impl Builder {
             fields: BTreeMap::new(),
         };
         Ok(Self {
+            table_style: TableStyle::default(),
             doc: Document {
                 schema_version: 1,
                 metadata,
                 content: String::new(),
                 blocks: Vec::new(),
                 warnings: Vec::new(),
+                images: vec![],
+                tables: vec![],
             },
             limits,
         })
     }
     pub fn field(&mut self, key: &'static str, value: impl Into<Value>) {
-        self.doc.metadata.fields.insert(key, value.into());
+        self.doc
+            .metadata
+            .fields
+            .insert(key.to_owned(), value.into());
     }
     pub fn warn(&mut self, message: String) {
         match self.doc.warnings.len() {

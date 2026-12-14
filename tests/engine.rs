@@ -129,3 +129,67 @@ fn html_and_xml_content() {
     assert_eq!(doc.metadata.fields["root_tag"], "doc");
     assert!(doc.content.contains("**amount**: 30"));
 }
+
+#[test]
+fn worksheet_xml_preserves_rich_text_formula_and_sparse_coordinates() {
+    let xml=br#"<worksheet><sheetData><row r="12" hidden="1"><c r="C12" s="2"><f>SUM(A1:A9)</f><v>98.25</v></c><c r="A12" t="inlineStr"><is><r><t>Oak &amp; </t></r><rPh><t>omit</t></rPh><r><t>Pine</t></r></is></c></row></sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells></worksheet>"#;
+    let mut reader = doctwill::Worksheet::new(&xml[..], 12, 256);
+    let (row, hidden, cells) = reader.next_row().unwrap().unwrap();
+    assert_eq!(row, 12);
+    assert!(hidden);
+    assert_eq!(cells[0].3.as_deref(), Some("Oak & Pine"));
+    assert_eq!(cells[1].0, 3);
+    assert_eq!(cells[1].4.as_deref(), Some("SUM(A1:A9)"));
+    assert_eq!(cells[1].3.as_deref(), Some("98.25"));
+    assert!(reader.next_row().unwrap().is_none());
+    assert_eq!(reader.notes[0].1["ref"], "A1:B1");
+}
+
+#[test]
+fn worksheet_rejects_a_truncated_row_and_enforces_value_limits() {
+    let xml = b"<worksheet><sheetData><row><c><v>12345</v></c>";
+    let mut reader = doctwill::Worksheet::new(&xml[..], 5, 3);
+    assert!(matches!(
+        reader.next_row(),
+        Err(Error::Limit("max_value_bytes", 3))
+    ));
+    let mut reader = doctwill::Worksheet::new(&xml[..], 5, 20);
+    assert!(matches!(reader.next_row(), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn native_passages_stop_at_section_boundaries() {
+    let doc = Loader::default()
+        .load_bytes(
+            "sample.md",
+            b"# Root\n## East\nFirst item\nSecond item\n## West\nOther".to_vec(),
+        )
+        .unwrap();
+    let results = doctwill::passages(&doc, 14, 80, 3).unwrap();
+    let first = results.iter().find(|p| p.text.contains("First")).unwrap();
+    assert_eq!(first.headings, ["Root", "East"]);
+    assert!(first.document.contains("Second item"));
+    assert!(!first.document.contains("Other"));
+}
+
+#[test]
+fn persistent_cache_is_bound_to_content_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut loader = Loader::default();
+    loader.services.cache_dir = Some(dir.path().to_owned());
+    let load =
+        |loader: &Loader, bytes: &[u8]| loader.load_bytes("a.csv", bytes.to_owned()).unwrap();
+    let a = load(&loader, b"a,b\n1,2");
+    assert!(!a.metadata.fields.contains_key("cache_hit"));
+    assert_eq!(
+        load(&loader, b"a,b\n1,2").metadata.fields["cache_hit"],
+        true
+    );
+    let changed = load(&loader, b"a,b\n1,3");
+    assert_ne!(a.metadata.sha256, changed.metadata.sha256);
+    loader.options.delimiter = Some(b';');
+    assert_eq!(
+        load(&loader, b"a,b\n1,2").metadata.fields["column_count"],
+        1
+    );
+}

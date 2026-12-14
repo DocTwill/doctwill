@@ -10,6 +10,7 @@ use std::{
 };
 
 pub struct BatchItem {
+    pub duration: std::time::Duration,
     pub path: String,
     pub result: Result<Document>,
 }
@@ -20,6 +21,11 @@ impl Iterator for Batch {
     fn next(&mut self) -> Option<Self::Item> {
         self.0.recv().ok()
     }
+}
+
+pub(crate) enum Inputs {
+    Root(PathBuf),
+    List(Vec<PathBuf>),
 }
 
 enum Input {
@@ -36,7 +42,7 @@ struct Producer {
 }
 
 impl Batch {
-    pub(crate) fn start(loader: Loader, path: PathBuf, workers: usize) -> Result<Self> {
+    pub(crate) fn start(loader: Loader, path: Inputs, workers: usize) -> Result<Self> {
         if !(1..=64).contains(&workers) {
             return Err(Error::Option("workers must be in 1..=64".into()));
         }
@@ -53,7 +59,7 @@ impl Batch {
                     pending: Vec::new(),
                     workers,
                 };
-                let result = source.run(&path);
+                let result = source.run(path);
                 let flushed = source.flush();
                 if let Err(err) = result.and(flushed) {
                     let _ = source.tx.send(Err(err));
@@ -64,7 +70,7 @@ impl Batch {
 }
 
 impl Producer {
-    fn run(&mut self, path: &Path) -> Result<()> {
+    fn run(&mut self, paths: Inputs) -> Result<()> {
         if self.workers > 1 {
             self.pool = Some(
                 rayon::ThreadPoolBuilder::new()
@@ -74,6 +80,15 @@ impl Producer {
                     .map_err(invalid)?,
             );
         }
+        let path = match paths {
+            Inputs::Root(ref path) => path.as_path(),
+            Inputs::List(paths) => {
+                for path in paths {
+                    self.enqueue(path.to_string_lossy().into_owned(), Input::Path(path))?;
+                }
+                return Ok(());
+            }
+        };
         if path.is_dir() {
             return self.directory(path);
         }
@@ -104,13 +119,18 @@ impl Producer {
     }
 
     fn flush(&mut self) -> Result<()> {
-        let loader = self.loader;
+        let loader = &self.loader;
         let parse = |(path, input): (String, Input)| {
+            let started = std::time::Instant::now();
             let result = match input {
                 Input::Path(file) => loader.load(file),
                 Input::Member(data) => data.and_then(|data| loader.load_bytes(&path, data)),
             };
-            BatchItem { path, result }
+            BatchItem {
+                path,
+                result,
+                duration: started.elapsed(),
+            }
         };
         let items: Vec<_> = if let Some(pool) = &self.pool {
             let jobs = std::mem::take(&mut self.pending);
@@ -127,6 +147,12 @@ impl Producer {
     }
 
     fn directory(&mut self, root: &Path) -> Result<()> {
+        let exclude = self
+            .loader
+            .services
+            .cache_dir
+            .as_ref()
+            .and_then(|dir| dir.canonicalize().ok());
         let mut stack = vec![root.to_owned()];
         let mut count = 0;
         let max = self.loader.options.limits.max_entries;
@@ -140,6 +166,13 @@ impl Producer {
                         return Err(Error::Limit("max_entries", max));
                     }
                     let ty = entry.file_type()?;
+                    if ty.is_dir()
+                        && exclude.as_ref().is_some_and(|cache| {
+                            entry.path().canonicalize().ok().as_ref() == Some(cache)
+                        })
+                    {
+                        continue;
+                    }
                     if ty.is_file() || ty.is_dir() {
                         children.push(entry.path());
                     }

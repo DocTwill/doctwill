@@ -1,0 +1,323 @@
+//! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
+use super::{office::sheet_title, services::Session};
+use calamine::{Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx};
+use doctwill_core::{Builder, Error, Merge, Result, Source, invalid};
+use doctwill_renderers::Grid;
+use ooxml_numfmt::{DateSystem, FormatOptions, NumberFormat};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeSet, HashSet},
+    io::Cursor,
+};
+
+fn address(row: u32, mut col: u32) -> String {
+    let mut label = String::new();
+    loop {
+        label.insert(0, (b'A' + (col % 26) as u8) as char);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    format!("{label}{}", row + 1)
+}
+
+#[derive(Default)]
+struct Band {
+    rows: Vec<u32>,
+    columns: BTreeSet<u32>,
+    spans: Vec<Dimensions>,
+}
+
+impl Band {
+    fn regions(&self) -> Vec<(u32, u32)> {
+        let mut regions: Vec<(u32, u32)> = Vec::new();
+        for &column in &self.columns {
+            match regions.last_mut() {
+                Some((_, last)) if column == *last + 1 => *last = column,
+                _ => regions.push((column, column)),
+            }
+        }
+        regions
+    }
+    fn grid(&self, out: &Builder, sheet: &str, left: u32, right: u32) -> Result<Grid> {
+        let mut merges = Vec::new();
+        for span in &self.spans {
+            let ((r, c), (end, last)) = (span.start, span.end);
+            if c < left || c > right {
+                continue;
+            }
+            let Ok(start) = self.rows.binary_search(&r) else {
+                continue;
+            };
+            let height = self.rows.partition_point(|n| *n <= end) - start;
+            let width = (last.min(right) - c + 1) as usize;
+            if height > 1 || width > 1 {
+                merges.push(Merge {
+                    row: start + 1,
+                    column: (c - left + 1) as usize,
+                    rowspan: height,
+                    colspan: width,
+                });
+            }
+        }
+        let range = format!(
+            "{}:{}",
+            address(self.rows[0], left),
+            address(*self.rows.last().unwrap(), right)
+        );
+        Grid::new(
+            out,
+            Source::Sheet {
+                sheet: sheet.into(),
+                row: None,
+            },
+            self.rows.len(),
+            (right - left + 1) as usize,
+            merges,
+            Some(range),
+        )
+    }
+}
+
+fn value(cell: &DataRef<'_>, fmt: Option<&NumberFormat>, opts: &FormatOptions) -> String {
+    let number = match cell {
+        DataRef::DateTime(t) => Some(t.as_f64()),
+        DataRef::Float(n) => Some(*n),
+        DataRef::Int(n) => Some(*n as f64),
+        _ => None,
+    };
+    if let (Some(n), Some(style)) = (number, fmt) {
+        let rendered = style.format(n, opts);
+        if !rendered.is_empty() {
+            return rendered;
+        }
+    }
+    if let DataRef::DateTime(t) = cell {
+        let (y, m, d, h, min, sec, _) = t.to_ymd_hms_milli();
+        return if h == 0 && min == 0 && sec == 0 {
+            format!("{y:04}-{m:02}-{d:02}")
+        } else {
+            format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{sec:02}")
+        };
+    }
+    Data::from(cell.clone()).to_string()
+}
+
+// Columns of the first region stream immediately. Other regions in the same
+// row band are emitted after it, so siblings never interleave in Markdown.
+fn row(
+    out: &mut Builder,
+    sheet: &str,
+    n: u32,
+    values: &[(u32, String)],
+    regions: &[(u32, u32)],
+    grid: &mut Grid,
+    side: &mut [Vec<Vec<String>>],
+) -> Result<()> {
+    for (i, &(left, right)) in regions.iter().enumerate() {
+        let lo = values.partition_point(|(c, _)| *c < left);
+        let hi = values.partition_point(|(c, _)| *c <= right);
+        let mut fields = Vec::new();
+        for (c, v) in &values[lo..hi] {
+            fields.resize_with((*c - left) as usize, String::new);
+            fields.push(v.clone());
+        }
+        if i == 0 {
+            grid.row(
+                out,
+                &fields,
+                Source::Sheet {
+                    sheet: sheet.into(),
+                    row: Some(n as usize + 1),
+                },
+            )?;
+        } else {
+            side[i - 1].push(fields);
+        }
+    }
+    Ok(())
+}
+
+pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
+    let visibility = crate::visibility::worksheets(&bytes)?;
+    let mut book = Xlsx::new(Cursor::new(&bytes)).map_err(invalid)?;
+    let opts = FormatOptions {
+        date_system: if book.has_1904_epoch() {
+            DateSystem::Date1904
+        } else {
+            DateSystem::Date1900
+        },
+        ..Default::default()
+    };
+    let names: Vec<_> = book
+        .sheets_metadata()
+        .iter()
+        .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
+        .map(|s| s.name.clone())
+        .collect();
+    let mut remaining = out.limits.max_cells;
+    let mut total = 0usize;
+    let mut formulas = Vec::new();
+    let mut missing = Vec::new();
+    for name in &names {
+        sheet_title(out, name)?;
+        let hidden = visibility
+            .get(name)
+            .ok_or_else(|| invalid("missing worksheet relationship"))?;
+        let mut bands: Vec<Band> = Vec::new();
+        let mut uncached = HashSet::new();
+        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
+        let mut last = None;
+        while let Some(cell) = cells.next_cell_with_formula().map_err(invalid)? {
+            let (r, c) = cell.pos;
+            if c >= 16384 || r >= 1_048_576 {
+                return Err(invalid("cell outside spreadsheet bounds"));
+            }
+            if hidden.contains(r, c) {
+                continue;
+            }
+            let empty = matches!(cell.value, DataRef::Empty);
+            if let Some(f) = cell.formula {
+                if empty {
+                    uncached.insert((r, c));
+                    if missing.len() < 1000 {
+                        missing.push(format!("{name}!{}", address(r, c)));
+                    }
+                }
+                if session.options.include_formulas {
+                    if formulas.len() >= out.limits.max_blocks {
+                        return Err(Error::Limit("max_blocks", out.limits.max_blocks));
+                    }
+                    formulas.push(json!({"sheet":name,"cell":address(r,c),"formula":format!("={}",f.trim_start_matches('=')),
+                        "cached":if empty{None}else{Some(Data::from(cell.value.clone()).to_string())}}));
+                }
+            } else if empty {
+                continue;
+            }
+            if last.is_some_and(|pos| pos >= (r, c)) {
+                return Err(invalid("duplicate or disordered worksheet cells"));
+            }
+            if last.is_none_or(|(previous, _)| r > previous + 1) {
+                bands.push(Band::default());
+            }
+            let band = bands.last_mut().unwrap();
+            if band.rows.last() != Some(&r) {
+                band.rows.push(r);
+            }
+            band.columns.insert(c);
+            last = Some((r, c));
+            total += 1;
+            if total > out.limits.max_cells {
+                return Err(Error::Limit("max_cells", out.limits.max_cells));
+            }
+        }
+        drop(cells);
+        {
+            let merges = book.merge_cells_by_sheet_name(name);
+            for span in merges.map_err(invalid)? {
+                if span.start.0 > span.end.0 || span.start.1 > span.end.1 || span.end.1 >= 16384 {
+                    return Err(invalid("invalid worksheet merge"));
+                }
+                let index = bands.partition_point(|b| *b.rows.last().unwrap() < span.start.0);
+                if let Some(band) = bands.get_mut(index)
+                    && band.rows[0] <= span.start.0
+                    && !hidden.contains(span.start.0, span.start.1)
+                {
+                    // Keep blank slots inside merged header bands, without expanding a decorative whole-row merge.
+                    let last = span.end.1.min(*band.columns.last().unwrap());
+                    band.columns.extend(
+                        (span.start.1..=last).filter(|&c| !hidden.contains(span.start.0, c)),
+                    );
+                    band.spans.push(span);
+                }
+            }
+        }
+        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
+        let formats: Vec<_> = cells
+            .styles()
+            .iter()
+            .map(|s| {
+                let f = s.number_format.as_ref()?;
+                let code = if f.format_code.is_empty() {
+                    ooxml_numfmt::format_code_from_id(f.format_id?)?
+                } else {
+                    &f.format_code
+                };
+                if code.eq_ignore_ascii_case("general") || code == "@" {
+                    return None;
+                }
+                NumberFormat::parse(code).ok()
+            })
+            .collect();
+        let mut next = cells.next_cell_with_style_id().map_err(invalid)?;
+        for band in bands {
+            remaining = remaining
+                .checked_sub(band.columns.len().saturating_mul(band.rows.len()))
+                .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
+            let regions = band.regions();
+            let mut side = vec![vec![]; regions.len() - 1];
+            let mut grid = band.grid(out, name, regions[0].0, regions[0].1)?;
+            let mut budget = out.limits.max_output_bytes;
+            for &r in &band.rows {
+                let mut values = Vec::new();
+                while let Some((cell, style)) = &next {
+                    let (i, c) = cell.get_position();
+                    if i > r {
+                        break;
+                    }
+                    if i == r
+                        && !hidden.contains(r, c)
+                        && (!matches!(cell.get_value(), DataRef::Empty)
+                            || uncached.contains(&(i, c)))
+                    {
+                        let text = if uncached.contains(&(i, c)) {
+                            "[no cached result]".into()
+                        } else {
+                            value(
+                                cell.get_value(),
+                                formats.get(*style).and_then(Option::as_ref),
+                                &opts,
+                            )
+                        };
+                        budget = budget.checked_sub(text.len()).ok_or(Error::Limit(
+                            "max_output_bytes",
+                            out.limits.max_output_bytes,
+                        ))?;
+                        values.push((c, text));
+                    }
+                    next = cells.next_cell_with_style_id().map_err(invalid)?;
+                }
+                row(out, name, r, &values, &regions, &mut grid, &mut side)?;
+            }
+            grid.finish(out)?;
+            for (region, fields) in regions[1..].iter().zip(side) {
+                let mut grid = band.grid(out, name, region.0, region.1)?;
+                for (&r, fields) in band.rows.iter().zip(fields) {
+                    grid.row(
+                        out,
+                        &fields,
+                        Source::Sheet {
+                            sheet: name.clone(),
+                            row: Some(r as usize + 1),
+                        },
+                    )?;
+                }
+                grid.finish(out)?;
+            }
+        }
+    }
+    if !missing.is_empty() {
+        out.field("uncached_formulas", missing);
+    }
+    if session.options.include_formulas {
+        out.field("formulas", Value::Array(formulas));
+    }
+    if session.media() {
+        let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(invalid)?;
+        super::sheet_media::extract(out, session, &mut package, &names, &visibility)?;
+    }
+    out.field("sheet_names", names);
+    out.field("total_cells", total);
+    Ok(())
+}

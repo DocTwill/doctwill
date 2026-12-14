@@ -119,10 +119,26 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options) -> Result<()
             ..options
         },
     )?;
+    let mut headers = vec![];
     let mut row = 0;
     while rows.read(&mut record)? {
         row += 1;
+        if row == 1 {
+            headers = record.iter().map(str::to_owned).collect();
+        }
         table_row(out, record.iter(), width, row == 1, Source::Row { row })?;
+    }
+    if count > 0 {
+        out.doc.tables.push(doctwill_core::Table {
+            source: Source::Document,
+            start_block: 0,
+            end_block: count,
+            rows: count,
+            columns: width,
+            headers,
+            merges: vec![],
+            range: None,
+        });
     }
     out.field("row_count", count);
     out.field("column_count", width);

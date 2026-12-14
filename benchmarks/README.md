@@ -1,36 +1,59 @@
-# Local benchmark
+# Benchmark and verification report
 
-DocTwill 0.1.0.dev1, Rust 1.95.0 release build, compared with doc2mark 0.10.0 at `498a95c` on 2026-12-15.
+Local validation on 2026-12-15 compared DocTwill 0.1.0.dev2 with doc2mark 0.10.0 at `498a95c5d951967a447f06be63ba9ef989d588ab`. The binaries were built with Rust 1.95.0 for macOS arm64.
 
-Each engine runs in a fresh Python process per file. The timer covers loading a path and reading the resulting Markdown string. It excludes imports, initialization, garbage collection and verification. Each process warms up once. Peak RSS is the process high-water mark including initialization and checks. Results include three synthetic 50,000-record inputs and four small fixtures from doc2mark’s North Pier corpus. OCR, model calls and document caching are off.
+## Warm conversion
+
+Each engine runs in a fresh Python process per file. The timer includes the file read, conversion and access to the Markdown string. It excludes imports, initialization, garbage collection and verification. Each process warms up once. Peak RSS includes the interpreter, imports and verification work, so it can vary independently of conversion memory. Input data consisted of three synthetic 50,000-record files and four small North Pier fixtures. OCR, service calls and document caching were off.
 
 Python 3.12.12 on Darwin arm64, median of 5 runs after warmup. RSS includes imports.
 
 | File | doc2mark ms | DocTwill ms | Speedup | doc2mark MiB | DocTwill MiB | Same Markdown |
 |---|---:|---:|---:|---:|---:|---|
-| rows.csv | 49.456 | 9.597 | 5.15x | 141.1 | 57.9 | no |
-| rows.jsonl | 66.023 | 10.841 | 6.09x | 177.2 | 102.6 | no |
-| rows.txt | 9.036 | 5.546 | 1.63x | 129.7 | 52.0 | yes |
-| field-guide.pdf | 70.282 | 2.495 | 28.17x | 103.5 | 31.4 | no |
-| procurement.docx | 10.141 | 1.452 | 6.98x | 103.7 | 28.8 | no |
-| review.pptx | 7.687 | 0.637 | 12.07x | 99.2 | 27.0 | no |
-| sales.xlsx | 14.087 | 1.038 | 13.57x | 101.2 | 24.9 | no |
+| rows.csv | 48.928 | 9.854 | 4.97x | 258.2 | 59.9 | no |
+| rows.jsonl | 64.563 | 11.132 | 5.80x | 176.7 | 109.9 | no |
+| rows.txt | 8.963 | 5.508 | 1.63x | 131.2 | 55.0 | yes |
+| field-guide.pdf | 70.779 | 2.515 | 28.14x | 107.3 | 36.1 | no |
+| procurement.docx | 9.984 | 1.502 | 6.65x | 103.5 | 32.8 | no |
+| review.pptx | 7.623 | 0.647 | 11.78x | 99.2 | 31.2 | no |
+| sales.xlsx | 13.944 | 1.38 | 10.10x | 101.2 | 29.6 | no |
 
-These are single-machine measurements of different implementations. Only the TXT sample matched byte for byte. CSV padding and escaping, JSONL rendering and Office and PDF layout processing differ. The small-file ratios do not predict latency for a production workload.
+These are single-machine observations. Only the TXT output matched byte for byte. The other formats differ in padding, escaping, syntax, or layout processing. The large ratios on the four small documents do not predict performance on arbitrary PDF or Office files.
 
-## Quality checks
+## Fidelity and scale
 
-- All three generated outputs kept the first ID, both multilingual locations and the last record marker in both engines.
-- DocTwill retained all 29 single-file and 16 cross-file expected answer literals in the corresponding fixture. The checks look for each value in its source document. They do not test ranking, correct association of values with labels, or faithful reconstruction of tables.
-- The XLSX hidden test row and the PPTX draft notes were absent. Block byte ranges resolved to nonempty strings with source locations.
-- The CLI and Python returned the same structured documents on the 18 local samples tested. The wheel passed a clean installation check on CPython 3.10 and 3.14 for Apple silicon.
+- The generated two-column PDF kept left-before-right ordering, three original page locations and one copy of the running header. A ruled PDF retained its merged header. Separate Word and PowerPoint tables preserved row and column spans. All four upstream complex-table files produced a grid with ten merged regions.
+- Tesseract 5.5.5 returned the expected invoice number and total for the scan-only PDF, eight still-image formats and the image embedded in DOCX, PPTX and XLSX. Other tests exercised provider refusal, unavailable judgment, token accounting, cache invalidation and neighbor-page selection. The OCR quality check covers a clean synthetic English invoice.
+- The CLI and Python bindings agreed on all structured fields for 18 sample documents, four layout documents, 12 external workbooks and two associated JSON files. The typed workbook comparison covered all 12 external workbooks plus the generated ledger and North Pier sales sheet.
+- All 29 single-file and 16 cross-file answer literals were present in their original documents. With the reference BM25 benchmark's 256-token layout chunks, exact identifier priority and bounded context expansion, top-one retrieval matched the reference at 29/29 single-file and 14/16 cross-file. Both engines missed the same two cross-language queries.
+- The reference spreadsheet scale check verified 100,000 rows, 9,992 chunks and a maximum of 249 tokens under a 256-token cap. Separate checks covered merged years, a 101-column sheet and reconstruction of an oversized note.
 
-## Reproduce
+## Test boundaries
 
-Use the release extension installed as in the [project guide](../README.md). Install the reference only into the benchmarking environment. The reference checkout supplies the example files and questions.
+13 Rust tests and 34 Python tests passed, including the CLI, real file conversions and four loopback protocol tests. A clean wheel passed 30 non-provider tests on both CPython 3.10 and 3.14. The full suite ran on 3.12. A second 3.12 environment ran the provider tests with the first consumer's SDK pins. Both environments used SDK serialization and local responses. There were no live account calls.
+
+129 selected tests from doc2mark passed with the package import changed. The suites cover base and text behavior, output planning, directory and list processing, image saves, MIME, typed workbooks, layout and context. The complete upstream test suite was not run. An additional isolated consumer harness exercised table import and layout preparation with external dependencies replaced by test doubles.
+
+## Reproduction
+
+Use a checkout of the reference project alongside this repository. Run the following inside an activated CPython 3.12 environment. The full integration checks require Tesseract with English language data, LibreOffice, and the optional test dependencies below.
 
 ~~~sh
+uv pip install maturin pytest ruff xlsxwriter xlwt openpyxl chardet python-pptx python-docx reportlab pillow pillow-heif
+uv pip install langchain-openai langchain-google-genai langchain-anthropic 'typesafe-sdk>=0.7.2,<0.8'
+cargo build --release --locked -p doctwill-cli
+maturin develop --release --locked
+cargo test --workspace --locked
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+ruff check bindings/python benchmarks examples
+DOCTWILL_CLI="$PWD/target/release/doctwill" python -m pytest -q
+python benchmarks/make_corpus.py target/corpus
+python benchmarks/verify_reference.py ../doc2mark
+python benchmarks/check_layout.py ../doc2mark/eval/layout
 uv pip install ../doc2mark pyyaml
 python benchmarks/compare.py ../doc2mark/eval/layout/files/*
-python benchmarks/check_layout.py ../doc2mark/eval/layout
+python benchmarks/compare_workbooks.py ../doc2mark/tests/fixtures/workbook/*.xls* target/corpus/ledger.xlsx
 ~~~
+
+To check the public import surface of a local consumer at a specific commit, use `python benchmarks/audit_imports.py /path/to/consumer COMMIT`. The audit checks explicit Python imports and direct attributes. It does not exercise arbitrary dynamically resolved calls. Keep private fixtures and consumer sources outside the distributable package.

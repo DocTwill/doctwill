@@ -60,3 +60,212 @@ pub fn table_row<'a>(
         None,
     )
 }
+
+use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
+
+/// A shared renderer for Office, ruled PDF and worksheet grids. A span may
+/// cover empty cells only. Text in an occupied position is never discarded.
+pub struct Grid {
+    table: Table,
+    active: Vec<usize>,
+    anchors: Vec<usize>,
+    row: usize,
+    next_merge: usize,
+}
+impl Grid {
+    pub fn new(
+        out: &Builder,
+        source: Source,
+        rows: usize,
+        columns: usize,
+        mut merges: Vec<Merge>,
+        range: Option<String>,
+    ) -> Result<Self> {
+        if rows.saturating_mul(columns) > out.limits.max_cells {
+            return Err(Error::Limit("max_cells", out.limits.max_cells));
+        }
+        if rows == 0 || columns == 0 {
+            return Err(invalid("empty table"));
+        }
+        merges.sort_by_key(|m| (m.row, m.column));
+        let table = Table {
+            source,
+            start_block: out.doc.blocks.len(),
+            end_block: 0,
+            rows,
+            columns,
+            headers: Vec::new(),
+            merges,
+            range,
+        };
+        Ok(Self {
+            table,
+            active: vec![0; columns],
+            anchors: vec![0; columns],
+            row: 0,
+            next_merge: 0,
+        })
+    }
+    pub fn row(&mut self, out: &mut Builder, fields: &[String], source: Source) -> Result<()> {
+        let table = &mut self.table;
+        self.row += 1;
+        if self.row > table.rows || fields.len() > table.columns {
+            return Err(invalid("table dimensions changed"));
+        }
+        let header = self.row == 1;
+        if header
+            || (self.row == 2
+                && table
+                    .headers
+                    .iter()
+                    .filter(|s| !s.trim().is_empty())
+                    .count()
+                    == 1
+                && fields.len() > 1)
+        {
+            table.headers = fields.to_vec();
+        }
+        if table.merges.is_empty() {
+            return table_row(
+                out,
+                fields.iter().map(String::as_str),
+                table.columns,
+                header,
+                source,
+            );
+        }
+        if !out.doc.content.is_empty() {
+            out.append(if header { "\n\n" } else { "\n" })?;
+        }
+        let start = out.doc.content.len();
+        let markdown = out.table_style == TableStyle::MarkdownGrid;
+        if header {
+            match out.table_style {
+                TableStyle::MinimalHtml => out.append("<table>\n")?,
+                TableStyle::StyledHtml => out.append(
+                    "<table border=\"1\" style=\"border-collapse: collapse; width: 100%;\">\n",
+                )?,
+                TableStyle::MarkdownGrid => {
+                    out.append("<!-- Merged: ")?;
+                    for (i, m) in table.merges.iter().enumerate() {
+                        if i > 0 {
+                            out.append(", ")?;
+                        }
+                        out.append(&format!(
+                            "R{}C{}:{}x{}",
+                            m.row, m.column, m.rowspan, m.colspan
+                        ))?;
+                    }
+                    out.append(" -->\n")?;
+                }
+            }
+        }
+        out.append(if markdown { "|" } else { "<tr>" })?;
+        for c in 0..table.columns {
+            let value = fields.get(c).map_or("", String::as_str);
+            let anchor = table
+                .merges
+                .get(self.next_merge)
+                .filter(|m| m.row == self.row && m.column == c + 1);
+            if self.active[c] >= self.row {
+                if !value.is_empty() || anchor.is_some() {
+                    return Err(invalid("overlapping table cells"));
+                }
+                if markdown {
+                    out.append(if self.anchors[c] < self.row {
+                        " ↓ |"
+                    } else {
+                        " → |"
+                    })?;
+                }
+                continue;
+            }
+            if !markdown {
+                out.append(if header { "<th" } else { "<td" })?;
+            }
+            if let Some(m) = anchor {
+                if m.colspan == 0
+                    || m.rowspan == 0
+                    || m.colspan > table.columns - c
+                    || m.rowspan > table.rows - self.row + 1
+                {
+                    return Err(invalid("merge outside grid"));
+                }
+                self.active[c..c + m.colspan].fill(self.row + m.rowspan - 1);
+                self.anchors[c..c + m.colspan].fill(self.row);
+                if !markdown && m.rowspan > 1 {
+                    out.append(&format!(" rowspan=\"{}\"", m.rowspan))?;
+                }
+                if !markdown && m.colspan > 1 {
+                    out.append(&format!(" colspan=\"{}\"", m.colspan))?;
+                }
+                self.next_merge += 1;
+            }
+            if markdown {
+                out.append(" ")?;
+                cell(out, value)?;
+                if anchor.is_some() {
+                    out.append(" ⊕")?;
+                }
+                out.append(" |")?;
+                continue;
+            }
+            out.append(">")?;
+            let escaped = value
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace("\r\n", "\n")
+                .replace(['\n', '\r'], "<br>");
+            out.append(&escaped)?;
+            out.append(if header { "</th>" } else { "</td>" })?;
+        }
+        if markdown {
+            if header {
+                out.append("\n|")?;
+                for _ in 0..table.columns {
+                    out.append(" --- |")?;
+                }
+            }
+        } else {
+            out.append("</tr>")?;
+            if self.row == table.rows {
+                out.append("\n</table>")?;
+            }
+        }
+        out.finish_block(
+            start,
+            if header {
+                Kind::TableHeader
+            } else {
+                Kind::TableRow
+            },
+            source,
+            None,
+        )
+    }
+    pub fn finish(mut self, out: &mut Builder) -> Result<()> {
+        if self.row != self.table.rows || self.next_merge != self.table.merges.len() {
+            return Err(invalid("incomplete grid"));
+        }
+        self.table.end_block = out.doc.blocks.len();
+        out.doc.tables.push(self.table);
+        Ok(())
+    }
+}
+pub fn grid(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    merges: Vec<Merge>,
+    source: Source,
+) -> Result<()> {
+    let width = fields.iter().map(Vec::len).max().unwrap_or_default();
+    if width == 0 {
+        return Ok(());
+    }
+    let mut grid = Grid::new(out, source.clone(), fields.len(), width, merges, None)?;
+    for row in fields {
+        grid.row(out, row, source.clone())?;
+    }
+    grid.finish(out)
+}

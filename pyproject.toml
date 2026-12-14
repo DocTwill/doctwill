@@ -20,3 +20,10 @@ testpaths = ["bindings/python/tests"]
 [tool.ruff]
 line-length = 110
 target-version = "py310"
+
+[project.optional-dependencies]
+openai = ["langchain-openai>=1,<2"]
+gemini = ["langchain-google-genai>=4,<5"]
+anthropic = ["langchain-anthropic>=1,<2"]
+typesafe = ["typesafe-sdk>=0.7.2,<0.8"]
+utilities = ["openpyxl>=3.1,<4", "chardet>=5", "python-pptx>=1,<2"]

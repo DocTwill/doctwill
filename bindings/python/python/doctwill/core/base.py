@@ -1,0 +1,115 @@
+# Adapted from doc2mark 0.10.0. See DOC2MARK-LICENSE.txt.
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+from doctwill._native import DocumentError as ProcessingError
+from doctwill._native import UnsupportedFormatError
+
+__all__ = ["ConversionError", "DocumentFormat", "OutputFormat", "ProcessingError", "UnsupportedFormatError"]
+
+
+class DocumentFormat(Enum):
+    """Supported document formats."""
+
+    # Office formats
+    XLSM = "xlsm"
+    ODS = "ods"
+    ODT = "odt"
+    ODP = "odp"
+    DOCX = "docx"
+    XLSX = "xlsx"
+    PPTX = "pptx"
+
+    # Legacy formats
+    DOC = "doc"
+    XLS = "xls"
+    PPT = "ppt"
+    RTF = "rtf"
+    PPS = "pps"
+
+    # PDF
+    PDF = "pdf"
+
+    # Text/Data formats
+    TXT = "txt"
+    CSV = "csv"
+    TSV = "tsv"
+    JSON = "json"
+    JSONL = "jsonl"
+
+    # Markup formats
+    HTML = "html"
+    XML = "xml"
+    MARKDOWN = "md"
+
+    # Email formats
+    EML = "eml"
+
+    # Image formats
+    PNG = "png"
+    JPG = "jpg"
+    JPEG = "jpeg"
+    WEBP = "webp"
+    TIFF = "tiff"
+    TIF = "tif"
+    BMP = "bmp"
+    GIF = "gif"
+    HEIC = "heic"
+    HEIF = "heif"
+    AVIF = "avif"
+
+
+class OutputFormat(Enum):
+    """Supported output formats."""
+
+    MARKDOWN = "markdown"
+    JSON = "json"
+    TEXT = "text"
+
+
+class ConversionError(ProcessingError):
+    """A local conversion failed."""
+
+
+def __getattr__(name):
+    if name == "ProcessedDocument":
+        from doctwill.compat import ProcessedDocument
+
+        return ProcessedDocument
+    raise AttributeError(name)
+
+
+@dataclass
+class DocumentMetadata:
+    """Metadata for a processed document."""
+
+    filename: str
+    format: DocumentFormat
+    size_bytes: int
+    page_count: int | None = None
+    word_count: int | None = None
+    language: str | None = None
+    creation_date: str | None = None
+    modification_date: str | None = None
+    author: str | None = None
+    title: str | None = None
+    # Additional fields for specific formats
+    sheet_names: list[str] | None = None  # For XLSX
+    slide_count: int | None = None  # For PPTX
+    line_count: int | None = None  # For text files
+    header_count: int | None = None  # For markdown
+    link_count: int | None = None  # For HTML/markdown
+    image_count: int | None = None  # For documents with images
+    total_cells: int | None = None  # For XLSX
+    encoding: str | None = None  # For text files
+    delimiter: str | None = None  # For CSV/TSV
+    record_count: int | None = None  # For JSONL
+    row_count: int | None = None  # For CSV
+    column_count: int | None = None  # For CSV
+    element_count: int | None = None  # For XML
+    root_tag: str | None = None  # For XML
+    frontmatter: dict[str, Any] | None = None  # For markdown
+    data_type: str | None = None  # For JSON
+    item_count: int | None = None  # For JSON
+    extra: dict[str, Any] = field(default_factory=dict)  # For any additional metadata

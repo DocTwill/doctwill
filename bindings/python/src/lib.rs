@@ -1,11 +1,95 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
-use doctwill::{Batch, Document, Error, Loader, Records, Rows};
+mod worksheet;
+use doctwill::{
+    Answer, Batch, Document, Error, Judge, Loader, Recognizer, Records, Rows, Tesseract,
+};
+use pyo3::types::{PyBytes, PyList};
 use pyo3::{
     create_exception,
     exceptions::{PyOSError, PyValueError},
     prelude::*,
 };
-use std::{fs::File, io::Take, path::PathBuf, sync::Mutex};
+use std::{fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
+
+struct Agent {
+    obj: Py<PyAny>,
+    identity: Option<String>,
+    hooks: Vec<String>,
+}
+impl Agent {
+    fn new(py: Python<'_>, obj: Py<PyAny>) -> Self {
+        let identity = obj
+            .getattr(py, "cache_key")
+            .ok()
+            .and_then(|v| v.extract::<String>(py).ok())
+            .filter(|s| !s.trim().is_empty());
+        let hooks = obj
+            .getattr(py, "hooks")
+            .ok()
+            .and_then(|v| v.extract::<Vec<String>>(py).ok())
+            .unwrap_or_else(|| {
+                vec![
+                    "legibility".into(),
+                    "boilerplate".into(),
+                    "non_content".into(),
+                ]
+            });
+        Self {
+            obj,
+            identity,
+            hooks,
+        }
+    }
+}
+impl Recognizer for Agent {
+    fn identity(&self) -> Option<String> {
+        self.identity.clone()
+    }
+    fn recognize(&self, png: &[u8], neighbors: &[Vec<u8>]) -> doctwill::Result<Answer> {
+        Python::attach(|py| -> PyResult<Answer> {
+            let pages = PyList::new(py, neighbors.iter().map(|v| PyBytes::new(py, v)))?;
+            let response = self
+                .obj
+                .bind(py)
+                .call_method1("recognize", (PyBytes::new(py, png), pages))?;
+            if let Ok(text) = response.extract::<String>() {
+                return Ok(Answer {
+                    text,
+                    ..Default::default()
+                });
+            }
+            pythonize::depythonize(&response).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
+        .map_err(|_| Error::Invalid("OCR provider did not return a valid answer".into()))
+    }
+}
+impl Judge for Agent {
+    fn identity(&self) -> Option<String> {
+        self.identity.clone()
+    }
+    fn enabled(&self, hook: &str) -> bool {
+        self.hooks.iter().any(|h| h == hook)
+    }
+    fn score(&self, hook: &str, text: &str) -> Option<(f64, bool, u64)> {
+        Python::attach(|py| {
+            let judge = self.obj.bind(py);
+            if judge.hasattr("score_with_usage").ok()? {
+                judge
+                    .call_method1("score_with_usage", (hook, text))
+                    .ok()?
+                    .extract()
+                    .ok()
+            } else {
+                judge
+                    .call_method1("score", (hook, text))
+                    .ok()?
+                    .extract()
+                    .ok()
+                    .map(|p| (p, false, 0))
+            }
+        })
+    }
+}
 
 create_exception!(_native, DocumentError, PyValueError);
 create_exception!(_native, LimitError, DocumentError);
@@ -46,8 +130,29 @@ impl PyDocument {
     fn blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.blocks)
     }
+    #[getter]
+    fn images(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.images)
+    }
+    #[getter]
+    fn tables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.tables)
+    }
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0)
+    }
+    #[pyo3(signature=(max_chars=1200,*,context_chars=2400,window=1))]
+    fn passages(
+        &self,
+        py: Python<'_>,
+        max_chars: usize,
+        context_chars: usize,
+        window: usize,
+    ) -> PyResult<Py<PyAny>> {
+        let parts = py
+            .detach(|| doctwill::passages(&self.0, max_chars, context_chars, window))
+            .map_err(exception)?;
+        view(py, &parts)
     }
     #[pyo3(signature=(max_chars=1200))]
     fn chunks(&self, py: Python<'_>, max_chars: usize) -> PyResult<Py<PyAny>> {
@@ -63,7 +168,7 @@ struct PyLoader(Loader);
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,include_formulas=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -74,9 +179,80 @@ impl PyLoader {
         max_entries: Option<usize>,
         max_blocks: Option<usize>,
         max_cells: Option<usize>,
+        max_media_bytes: Option<usize>,
+        max_pixels: Option<u64>,
+        extract_images: bool,
+        include_formulas: bool,
+        ocr: Option<Py<PyAny>>,
+        judge: Option<Py<PyAny>>,
+        cache_dir: Option<PathBuf>,
+        cache_ttl: Option<u64>,
+        force_ocr: bool,
+        context_pages: usize,
+        languages: &str,
+        timeout: u64,
+        encoding: Option<String>,
+        table_style: &str,
+        py: Python<'_>,
     ) -> PyResult<Self> {
         let mut loader = Loader::default();
+        if context_pages > 4 {
+            return Err(PyValueError::new_err(
+                "context_pages must be between 0 and 4",
+            ));
+        }
+        loader.options.table_style = table_style.parse().map_err(exception)?;
+        loader.services.context_pages = context_pages;
+        loader.services.cache_dir = cache_dir;
+        loader.services.encoding = encoding;
+        loader.services.cache_ttl = cache_ttl.map(Duration::from_secs);
+        if let Some(obj) = ocr {
+            if let Ok(name) = obj.extract::<String>(py) {
+                if name != "tesseract" {
+                    return Err(PyValueError::new_err(
+                        "ocr must be tesseract or an OCRAgent",
+                    ));
+                }
+                loader.services.ocr = Some(Arc::new(Tesseract {
+                    languages: languages.to_owned(),
+                    timeout: Duration::from_secs(timeout),
+                }));
+            } else {
+                if !obj.bind(py).getattr("recognize")?.is_callable() {
+                    return Err(PyValueError::new_err("OCR provider requires recognize()"));
+                }
+                loader.services.ocr = Some(Arc::new(Agent::new(py, obj)));
+            }
+        }
+        let judge = match judge {
+            Some(obj) if obj.bind(py).is_instance_of::<pyo3::types::PyString>() => {
+                let resolved = py
+                    .import("doctwill.judge")?
+                    .call_method1("resolve_judge", (obj,))?;
+                if resolved.is_none() {
+                    None
+                } else {
+                    Some(resolved.unbind())
+                }
+            }
+            other => other,
+        };
+        if let Some(obj) = judge {
+            if !obj.bind(py).getattr("score")?.is_callable() {
+                return Err(PyValueError::new_err("judge requires score()"));
+            }
+            loader.services.judge = Some(Arc::new(Agent::new(py, obj)));
+        }
         let opts = &mut loader.options;
+        opts.extract_images = extract_images;
+        opts.include_formulas = include_formulas;
+        opts.force_ocr = force_ocr;
+        if let Some(n) = max_media_bytes {
+            opts.limits.max_media_bytes = n;
+        }
+        if let Some(n) = max_pixels {
+            opts.limits.max_pixels = n;
+        }
         if let Some(d) = delimiter {
             if !d.is_ascii() || matches!(d, '\0' | '\r' | '\n' | '"') {
                 return Err(PyValueError::new_err("expected a single ASCII delimiter"));
@@ -129,6 +305,18 @@ impl PyLoader {
         let reader = py.detach(move || self.0.records(path)).map_err(exception)?;
         Ok(PyRecords(Some(reader)))
     }
+    #[pyo3(signature=(paths,*,workers=1))]
+    fn batch_files(
+        &self,
+        py: Python<'_>,
+        paths: Vec<PathBuf>,
+        workers: usize,
+    ) -> PyResult<PyBatch> {
+        let stream = py
+            .detach(move || self.0.batch_files(paths, workers))
+            .map_err(exception)?;
+        Ok(PyBatch(Mutex::new(Some(stream))))
+    }
     #[pyo3(signature=(path,*,workers=1))]
     fn batch(&self, py: Python<'_>, path: PathBuf, workers: usize) -> PyResult<PyBatch> {
         let reader = py
@@ -180,6 +368,8 @@ impl PyRecords {
 #[pyclass(name = "BatchItem", module = "doctwill", frozen)]
 struct PyItem {
     #[pyo3(get)]
+    duration: f64,
+    #[pyo3(get)]
     path: String,
     #[pyo3(get)]
     document: Option<Py<PyDocument>>,
@@ -212,6 +402,7 @@ impl PyBatch {
             Err(e) => (None, Some(e.to_string())),
         };
         Ok(Some(PyItem {
+            duration: item.duration.as_secs_f64(),
             path: item.path,
             document,
             error,
@@ -225,6 +416,7 @@ impl PyBatch {
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLoader>()?;
+    m.add_class::<worksheet::SheetReader>()?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;

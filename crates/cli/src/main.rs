@@ -31,7 +31,25 @@ struct Args {
     #[arg(long)]
     delimiter: Option<char>,
     #[arg(long)]
+    encoding: Option<String>,
+    #[arg(long,default_value="minimal_html",value_parser=["minimal_html","markdown_grid","styled_html"])]
+    table_style: String,
+    #[arg(long)]
     strict_jsonl: bool,
+    /// Run local Tesseract on images and scanned pages.
+    #[arg(long)]
+    ocr: bool,
+    #[arg(long, default_value = "eng")]
+    languages: String,
+    #[arg(long, requires = "ocr")]
+    force_ocr: bool,
+    /// Include extracted images as base64 PNGs in structured output.
+    #[arg(long)]
+    extract_images: bool,
+    #[arg(long)]
+    include_formulas: bool,
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
     #[arg(long)]
     max_input_bytes: Option<usize>,
     #[arg(long)]
@@ -44,6 +62,18 @@ struct Args {
 
 fn run(args: Args) -> Result<bool> {
     let mut loader = Loader::default();
+    if args.ocr {
+        loader.services.ocr = Some(std::sync::Arc::new(doctwill::Tesseract {
+            languages: args.languages,
+            ..Default::default()
+        }));
+    }
+    loader.services.cache_dir = args.cache_dir;
+    loader.services.encoding = args.encoding;
+    loader.options.table_style = args.table_style.parse()?;
+    loader.options.extract_images = args.extract_images;
+    loader.options.include_formulas = args.include_formulas;
+    loader.options.force_ocr = args.force_ocr;
     let limits = &mut loader.options.limits;
     if let Some(value) = args.max_input_bytes {
         limits.max_input_bytes = value;

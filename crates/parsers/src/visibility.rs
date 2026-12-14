@@ -13,6 +13,8 @@ use zip::ZipArchive;
 
 #[derive(Default)]
 pub(crate) struct Hidden {
+    pub part: String,
+    pub rich: Vec<(usize, u32, u32)>,
     rows: HashSet<u32>,
     columns: HashSet<u32>,
 }
@@ -60,6 +62,23 @@ fn scan(input: impl Read) -> Result<Hidden> {
                             return Err(invalid("invalid column interval"));
                         }
                         hidden.columns.extend(min - 1..max);
+                    }
+                }
+            }
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "c" => {
+                if let Some(id) = number(&tag, "vm")?
+                    && let Some(reference) = tag.try_get_attribute("r").map_err(invalid)?
+                {
+                    let col = reference
+                        .value
+                        .bytes()
+                        .take_while(u8::is_ascii_alphabetic)
+                        .take(4)
+                        .fold(0u32, |acc, b| {
+                            acc * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
+                        });
+                    if col > 0 && row > 0 {
+                        hidden.rich.push((id as usize, row - 1, col - 1));
                     }
                 }
             }
@@ -114,10 +133,9 @@ pub(crate) fn worksheets(bytes: &[u8]) -> Result<HashMap<String, Hidden>> {
             Some(full) => full.to_owned(),
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
-        result.insert(
-            name.to_owned(),
-            scan(archive.by_name(&part).map_err(invalid)?)?,
-        );
+        let mut info = scan(archive.by_name(&part).map_err(invalid)?)?;
+        info.part = part;
+        result.insert(name.to_owned(), info);
     }
     Ok(result)
 }

@@ -1,4 +1,4 @@
-use calamine::{Data, DataRef, Reader, SheetType, SheetVisible, Xlsx};
+use crate::services::Session;
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use doctwill_renderers::table_row;
 use office_oxide::{
@@ -8,7 +8,7 @@ use office_oxide::{
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
-pub fn parse(out: &mut Builder, bytes: Vec<u8>) -> Result<()> {
+pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
     let format = out.doc.metadata.format;
     if matches!(
         format,
@@ -47,7 +47,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>) -> Result<()> {
         }
     }
     if matches!(format, Format::Xlsx | Format::Xlsm) {
-        return xlsx(out, bytes);
+        return crate::spreadsheet::xlsx(out, bytes, session);
     }
     let kind = match format {
         Format::Doc => Office::Doc,
@@ -75,57 +75,137 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>) -> Result<()> {
                 .elements
                 .retain(|e| !matches!(e, Element::Endnote(_)));
         }
-        if slides || kind == Office::Xls {
-            let source = if slides {
-                Source::Slide { slide: index + 1 }
-            } else {
-                Source::Sheet {
-                    sheet: section
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| format!("Sheet {}", index + 1)),
-                    row: None,
-                }
-            };
-            let md = DocumentIR {
-                sections: vec![section],
-                ..Default::default()
-            }
-            .to_markdown();
-            if md.trim().is_empty() {
-                out.warn(format!("No text in section {}", index + 1));
-                continue;
-            }
-            out.block(
-                md.trim(),
-                if slides { Kind::Text } else { Kind::Table },
-                source,
-                None,
-            )?;
+        let location = if slides {
+            Some(Source::Slide { slide: index + 1 })
+        } else if kind == Office::Xls {
+            let sheet = section
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("Sheet {}", index + 1));
+            sheet_title(out, &sheet)?;
+            Some(Source::Sheet { sheet, row: None })
         } else {
-            for item in section.elements {
-                element += 1;
-                let (kind, level) = match &item {
-                    Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
-                    Element::Table(_) => (Kind::Table, None),
-                    _ => (Kind::Text, None),
-                };
-                let section = Section {
-                    elements: vec![item],
-                    ..Default::default()
-                };
-                let md = DocumentIR {
-                    sections: vec![section],
-                    ..Default::default()
-                }
-                .to_markdown();
-                if !md.trim().is_empty() {
-                    out.block(md.trim(), kind, Source::Element { element }, level)?;
-                }
-            }
+            None
+        };
+        let before = out.doc.blocks.len();
+        for item in section.elements {
+            element += 1;
+            let source = location.clone().unwrap_or(Source::Element { element });
+            render(out, session, item, source)?;
+        }
+        if slides && before == out.doc.blocks.len() {
+            out.warn(format!("No text in slide {}", index + 1));
         }
     }
     Ok(())
+}
+
+fn render(
+    out: &mut Builder,
+    session: &mut Session,
+    mut item: Element,
+    source: Source,
+) -> Result<()> {
+    let (kind, level) = match &mut item {
+        Element::TextBox(frame) => {
+            for child in std::mem::take(&mut frame.content) {
+                render(out, session, child, source.clone())?;
+            }
+            return Ok(());
+        }
+        Element::Table(table) => return render_table(out, session, table, source),
+        Element::Image(im) if session.media() => {
+            if let Some(data) = &im.data {
+                return crate::media::embedded(out, session, source, data);
+            }
+            (Kind::Image, None)
+        }
+        Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
+        _ => (Kind::Text, None),
+    };
+    let section = Section {
+        elements: vec![item],
+        ..Default::default()
+    };
+    let md = DocumentIR {
+        sections: vec![section],
+        ..Default::default()
+    }
+    .to_markdown();
+    let text = md.trim();
+    if !text.is_empty() {
+        let trimmed = text.trim_matches('*');
+        let kind = if kind == Kind::Text
+            && ["Table ", "Figure ", "表 ", "圖 "].iter().any(|prefix| {
+                trimmed.starts_with(prefix)
+                    && trimmed[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
+            }) {
+            Kind::Caption
+        } else {
+            kind
+        };
+        out.block(text, kind, source, level)?;
+    }
+    Ok(())
+}
+
+fn render_table(
+    out: &mut Builder,
+    session: &mut Session,
+    table: &mut office_oxide::ir::Table,
+    source: Source,
+) -> Result<()> {
+    let height = table.rows.len();
+    let mut occupied = Vec::new();
+    let mut grid = Vec::new();
+    let mut merges = Vec::new();
+    for (r, row) in table.rows.iter_mut().enumerate() {
+        let mut values = Vec::new();
+        for cell in &mut row.cells {
+            while occupied.get(values.len()).is_some_and(|&end| end > r) {
+                values.push(String::new());
+            }
+            let column = values.len();
+            let colspan = cell.col_span.max(1) as usize;
+            let rowspan = (cell.row_span.max(1) as usize).min(height - r);
+            let end = column.saturating_add(colspan);
+            if height.saturating_mul(end) > out.limits.max_cells {
+                return Err(Error::Limit("max_cells", out.limits.max_cells));
+            }
+            if colspan > 1 || rowspan > 1 {
+                merges.push(doctwill_core::Merge {
+                    row: r + 1,
+                    column: column + 1,
+                    rowspan,
+                    colspan,
+                });
+                occupied.resize(occupied.len().max(end), 0);
+                occupied[column..end].fill(r + rowspan);
+            }
+            if session.media() {
+                for el in &cell.content {
+                    if let Element::Image(image) = el
+                        && let Some(data) = &image.data
+                    {
+                        crate::media::embedded(out, session, source.clone(), data)?;
+                    }
+                }
+            }
+            let section = Section {
+                elements: std::mem::take(&mut cell.content),
+                ..Default::default()
+            };
+            let text = DocumentIR {
+                sections: vec![section],
+                ..Default::default()
+            }
+            .plain_text();
+            values.push(text.trim().to_owned());
+            values.resize_with(end, String::new);
+        }
+        grid.push(values);
+    }
+    doctwill_renderers::grid(out, &grid, merges, source)
 }
 
 pub(super) fn sheet_title(out: &mut Builder, name: &str) -> Result<()> {
@@ -158,88 +238,6 @@ pub(super) fn emit_row(
             row: Some(row),
         },
     )
-}
-
-// Use the observed extents of occupied cells, never a rectangular allocation
-// based on the dimensions claimed by a workbook.
-fn xlsx(out: &mut Builder, bytes: Vec<u8>) -> Result<()> {
-    let visibility = crate::visibility::worksheets(&bytes)?;
-    let mut book = Xlsx::new(Cursor::new(bytes)).map_err(invalid)?;
-    let names: Vec<_> = book
-        .sheets_metadata()
-        .iter()
-        .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
-        .map(|s| s.name.clone())
-        .collect();
-    let mut remaining = out.limits.max_cells;
-    let mut total = 0;
-    for name in &names {
-        sheet_title(out, name)?;
-        let hidden = visibility
-            .get(name)
-            .ok_or_else(|| invalid("missing worksheet relationship"))?;
-        let mut width = 0;
-        let mut last = None;
-        let mut rows = 0usize;
-        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
-        while let Some(cell) = cells.next_cell().map_err(invalid)? {
-            if matches!(cell.get_value(), DataRef::Empty) {
-                continue;
-            }
-            let (r, c) = cell.get_position();
-            if hidden.contains(r, c) {
-                continue;
-            }
-            if c >= 16384 || r >= 1_048_576 {
-                return Err(invalid("cell outside spreadsheet bounds"));
-            }
-            if last.is_some_and(|n| n > r) {
-                return Err(invalid("out-of-order worksheet rows"));
-            }
-            if last != Some(r) {
-                rows += 1;
-                last = Some(r);
-            }
-            width = width.max(c as usize + 1);
-            total += 1;
-            if total > out.limits.max_cells || rows.saturating_mul(width) > remaining {
-                return Err(Error::Limit("max_cells", out.limits.max_cells));
-            }
-        }
-        remaining -= rows * width;
-        drop(cells);
-        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
-        let mut fields = Vec::new();
-        let mut header = true;
-        let mut row = 0;
-        while let Some(cell) = cells.next_cell().map_err(invalid)? {
-            if matches!(cell.get_value(), DataRef::Empty) {
-                continue;
-            }
-            let (r, c) = cell.get_position();
-            if hidden.contains(r, c) {
-                continue;
-            }
-            if row != r as usize + 1 {
-                if row != 0 {
-                    emit_row(out, name, row, &fields, width, header)?;
-                    header = false;
-                    fields.clear();
-                }
-                row = r as usize + 1;
-            }
-            if c as usize >= fields.len() {
-                fields.resize_with(c as usize + 1, String::new);
-            }
-            fields[c as usize] = Data::from(cell.get_value().clone()).to_string();
-        }
-        if row != 0 {
-            emit_row(out, name, row, &fields, width, header)?;
-        }
-    }
-    out.field("sheet_names", names);
-    out.field("total_cells", total);
-    Ok(())
 }
 
 fn odf(out: &mut Builder, xml: &str) -> Result<()> {

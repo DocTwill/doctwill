@@ -1,38 +1,60 @@
-//! File dispatch and native parsers. No subprocesses or Python runtime.
+//! File dispatch and native parsers. Optional hooks run only when configured.
 mod data;
 mod ods;
 mod office;
 mod visibility;
+pub mod worksheet;
 pub use data::{Records, Rows};
 
-use doctwill_core::{Builder, Document, Error, Format, Kind, Options, Result, Source, invalid};
-use std::path::Path;
+mod media;
+mod pdf;
+mod ruled;
+mod services;
+mod sheet_media;
+mod spreadsheet;
+use doctwill_core::{Builder, Format, Kind, Result, Source, invalid};
+pub use services::{Answer, Judge, Recognizer, Services, Tesseract};
 
-pub fn parse(name: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> {
-    let format = Format::detect(name)?;
-    let mut out = Builder::new(name, format, &bytes, options.limits)?;
-    match format {
-        Format::Pdf => {
-            let pdf = pdf_oxide::PdfDocument::from_bytes(bytes).map_err(invalid)?;
-            let pages = pdf.page_count().map_err(invalid)?;
-            out.field("page_count", pages);
-            if pages > out.limits.max_blocks {
-                return Err(Error::Limit("max_blocks", out.limits.max_blocks));
+fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> Result<()> {
+    let options = session.options;
+    let format = out.doc.metadata.format;
+    let bytes = if matches!(
+        format,
+        Format::Txt
+            | Format::Md
+            | Format::Csv
+            | Format::Tsv
+            | Format::Html
+            | Format::Json
+            | Format::Jsonl
+            | Format::Xml
+    ) {
+        let label = session.services.encoding.as_deref().unwrap_or("utf-8");
+        let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
+            .ok_or_else(|| doctwill_core::Error::Option(format!("unknown encoding {label}")))?;
+        out.field("encoding", encoding.name().to_ascii_lowercase());
+        if encoding == encoding_rs::UTF_8 {
+            bytes
+        } else {
+            let (text, _, errors) = encoding.decode(&bytes);
+            if errors {
+                return Err(invalid(format!("cannot decode {label}")));
             }
-            for index in 0..pages {
-                let page = index + 1;
-                let markdown = pdf
-                    .to_markdown(index, &Default::default())
-                    .map_err(invalid)?;
-                if markdown.trim().is_empty() {
-                    out.warn(format!(
-                        "Page {page} has no extracted text. OCR may be required."
-                    ));
-                } else {
-                    out.block(markdown.trim(), Kind::Text, Source::Page { page }, None)?;
-                }
-            }
+            text.into_owned().into_bytes()
         }
+    } else {
+        bytes
+    };
+    match format {
+        Format::Pdf => pdf::parse(out, bytes, session)?,
+        Format::Png
+        | Format::Jpeg
+        | Format::Bmp
+        | Format::Tiff
+        | Format::Webp
+        | Format::Gif
+        | Format::Heic
+        | Format::Avif => media::process(out, session, Source::Document, &bytes, true)?,
         Format::Docx
         | Format::Pptx
         | Format::Xlsx
@@ -43,7 +65,7 @@ pub fn parse(name: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> 
         | Format::Xls
         | Format::Odt
         | Format::Odp
-        | Format::Ods => office::parse(&mut out, bytes)?,
+        | Format::Ods => office::parse(out, bytes, session)?,
         Format::Eml => {
             let msg = mail_parser::MessageParser::default()
                 .parse(&bytes)
@@ -73,11 +95,11 @@ pub fn parse(name: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> 
             let rtf = rtf_parser_tt::RtfDocument::from_bytes(&bytes).map_err(invalid)?;
             out.block(&rtf.get_text(), Kind::Text, Source::Document, None)?;
         }
-        Format::Csv | Format::Tsv => data::delimited(&mut out, &bytes, options)?,
+        Format::Csv | Format::Tsv => data::delimited(out, &bytes, options)?,
         _ => {
             let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .map_err(invalid)?;
-            out.field("encoding", "utf-8");
+
             match format {
                 Format::Txt | Format::Md => {
                     let normalized;
@@ -87,9 +109,9 @@ pub fn parse(name: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> 
                     } else {
                         text
                     };
-                    doctwill_layout::text(&mut out, text, format == Format::Md)?;
+                    doctwill_layout::text(out, text, format == Format::Md)?;
                 }
-                Format::Json | Format::Jsonl => data::json(&mut out, text, options.strict_jsonl)?,
+                Format::Json | Format::Jsonl => data::json(out, text, options.strict_jsonl)?,
                 Format::Html => {
                     let converter = htmd::HtmlToMarkdown::builder()
                         .skip_tags(vec!["script", "style", "head"])
@@ -117,5 +139,5 @@ pub fn parse(name: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> 
             }
         }
     }
-    Ok(out.doc)
+    Ok(())
 }

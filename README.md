@@ -2,13 +2,13 @@
 
 # DocTwill
 
-Read local documents, stream data rows, or convert a folder or archive to Markdown and JSON. A Rust loader handles file I/O, parsing and batch scheduling. Both the CLI and the Python extension use that loader.
+Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-**Local development build.** License undecided. No packages have been published. The Python API is independent of doc2mark. The CLI runs without Python. Conversion works offline without model credentials or an office suite.
+**Local development build 0.1.0.dev2.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
 
-## Python
+## Quick start
 
-Use CPython 3.10+ and a recent stable Rust toolchain. Build a release extension from the repository root.
+Install a locally built wheel, or use Rust, CMake, a C/C++ toolchain, and CPython 3.10+ to build from the repository root. The AVIF codec builds libaom and may need NASM on x86.
 
 ~~~sh
 uv venv --python 3.12
@@ -25,41 +25,71 @@ loader = Loader()
 document = loader.load("examples/inventory.csv")
 print(document.content)
 print(document.metadata["sha256"])
-print(document.blocks[0]["source"])
-
-inline = load_bytes("note.md", "# Report\n\nStock checked.".encode())
-print(inline.chunks(max_chars=1000))
+print(document.tables[0]["headers"])
+print(load_bytes("note.md", "# Report\n\nStock checked.".encode()).passages())
 ~~~
 
-Use `loader.rows("sales.csv")` for a forward-only iterator of string lists, including the header. The TSV reader keeps quotes literally. Use `loader.records("events.jsonl")` for pairs of physical line number and decoded value. These readers keep only the current record and input buffers. A stream can be closed early with `.close()`. A malformed JSONL record raises `DocumentError` at that line. Continuing the iterator reads the next record.
+The basic wheel has no runtime dependency on doc2mark or a model provider. The optional `utilities` extra supplies type helpers and presentation geometry for the advanced Python APIs. For a development environment, install `openpyxl chardet python-pptx` alongside the editable build.
+
+## Data loading
+
+- `load(path)` and `load_bytes(filename, data)` produce one document. The extension selects the parser. Pass `encoding="big5"` or another supported encoding for non-UTF-8 text.
+- `loader.rows("sales.csv")` streams UTF-8 CSV or TSV records as lists of strings, including the header. CSV detects comma, semicolon, tab or pipe. `delimiter` overrides CSV detection. TSV preserves literal quotes.
+- `loader.records("events.jsonl")` streams UTF-8 records as pairs of physical line number and decoded value. An invalid record raises `DocumentError`. The next call continues with the following record. `load` skips malformed JSONL lines with a warning unless `strict_jsonl=True`.
+- `loader.batch_files(paths, workers=4)` preserves the supplied order. `loader.batch(path, workers=4)` takes a file, directory tree, ZIP, TAR, TGZ or TAR.GZ. Both return iterators. Call `close()` to stop consuming early.
 
 ~~~python
+from doctwill import Loader
+
 for item in Loader(max_entries=5000).batch("reports.tar.gz", workers=4):
-    if item.error is not None:
+    if item.error:
         print(item.path, item.error)
         continue
     print(item.path, item.document.metadata["format"], len(item.document.content))
 ~~~
 
-`batch` accepts a file, directory, ZIP, TAR, TAR.GZ or TGZ. It yields results in archive order or sorted depth-first directory order. Batches process up to `workers` files at a time, from 1 through 64. Finish each result before requesting another to limit memory. Relative paths distinguish duplicate basenames. Directory discovery ignores unrecognized files and symlinks. Archive members with unsupported formats, bad paths, links or parse errors have per-member errors. Archives inside archives are skipped with an unsupported-format error. No archive contents are written to disk. A broken container or exhausted archive budget can stop iteration after earlier results.
+Batches process bounded groups of 1–64 documents. Results retain relative paths and archive order or sorted depth-first directory order. Directory walks skip symlinks and unrecognized extensions. Archive contents stay in memory. Unsupported nested archives, links, invalid member names and file-level parse failures produce member errors. A corrupt container or exhausted archive budget can terminate iteration after earlier results.
+
+## Formats
+
+| Input | Behavior |
+| --- | --- |
+| PDF | Native text, column reading order, paragraph boxes where matched, repeated page-edge filtering, ruled tables and optional per-page or per-picture OCR |
+| DOCX, DOC | Ordered elements, paragraphs, captions, headings and tables. Word page locations require optional rendering. |
+| PPTX, PPT, PPS | Physical slide numbers and content without hidden slides or speaker notes. The layout utility can include notes separately. |
+| XLSX, XLSM | Visible sheets and rows, table regions, merged spans, formatted numbers, dates, cached values and optional `include_formulas=True`. Formulas and macros are never executed. |
+| XLS, ODS | Legacy worksheet content and OpenDocument grids. The separate typed XLS reader uses LibreOffice. |
+| ODT, ODP, RTF | Text with available headings or slide numbers |
+| CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON and individually citable JSON Lines records |
+| TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |
+| HTML, HTM, XML, EML | Converted HTML, XML text with parent tags, decoded email subjects and bodies. Email attachments are counted. |
+| PNG, JPEG, JPG, BMP, GIF, WebP, TIFF, TIF, HEIC, HEIF, AVIF | Decoded still image, dimensions, optional PNG export and OCR |
+
+Complex tables retain row and column spans in HTML by default. `table_style="markdown_grid"` emits merge annotations and direction markers, and `"styled_html"` adds inline styling. `extract_images=True` includes PNG data in `document.images`. Each entry carries a source, dimensions, digest and base64 data.
+
+## OCR and quality checks
+
+OCR and judging are off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, Gemini and Anthropic. TypeSafe Jev can independently assess PDF legibility, repeated headers and OCR refusals. Enabling a hosted provider sends document data to that provider.
+
+~~~python
+from doctwill import Loader
+
+loader = Loader(ocr="tesseract", languages="eng", cache_dir=".cache/doctwill")
+document = loader.load("scan.pdf")
+print(document.metadata["page_routes"], document.warnings)
+~~~
+
+## Output and limits
+
+`Document.content` is Markdown. `metadata` includes the filename, SHA-256 of the original bytes, size and format. `blocks` contain one-based locations and half-open UTF-8 byte offsets. Read a span in Python with `document.content.encode()[start:end].decode()`. `chunks(max_chars=1200)` gives exact block slices. `passages(max_chars=1200, context_chars=2400, window=1)` packs related blocks, carries heading paths and repeats short headers within the character budget. `to_dict()` exports the structured document.
+
+`load` holds the input and converted output in memory. The defaults per file are 64 MiB input, 128 MiB Markdown, 64 MiB normalized image bytes and 32 million pixels per image. `max_input_bytes` applies to compressed archive files too. The expanded archive or Office package budget defaults to 256 MiB. `max_entries` defaults to 4,096, `max_blocks` to 1,000,000 and `max_cells` to 10,000,000 for delimited tables and modern worksheet grids. Worker budgets are independent. These limits do not cap total process memory, serialized output, all decoder allocations or elapsed time. Run untrusted files in isolated workers.
 
 ## Rust and CLI
 
-~~~sh
-cargo build --release --locked -p doctwill-cli
-target/release/doctwill examples/inventory.csv
-target/release/doctwill report.pdf -f json
-target/release/doctwill examples/inventory.csv -f rows
-target/release/doctwill events.jsonl -f records
-target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
-~~~
-
-`markdown` is the default. `json` exports one document. `rows`, `records` and `batch` write JSON Lines. The exit status is 0 on success, 1 for member failures and 2 for command or container errors.
-
 ~~~rust
 fn main() -> doctwill::Result<()> {
-    let loader = doctwill::Loader::default();
-    let doc = loader.load("examples/inventory.csv")?;
+    let doc = doctwill::load("examples/inventory.csv")?;
     for block in &doc.blocks {
         println!("{:?} {:?}", block.source, doc.block_text(block));
     }
@@ -67,37 +97,16 @@ fn main() -> doctwill::Result<()> {
 }
 ~~~
 
-## Formats
-
-| Input | Output and current limits |
-| --- | --- |
-| PDF | Per-page Markdown with table detection. Pages without text produce warnings. No OCR. |
-| DOCX, DOC | Ordered document elements, headings and tables. Word page numbers are not inferred. |
-| PPTX, PPT, PPS | Slide text with physical slide numbers. Hidden slides and speaker notes are excluded. |
-| XLSX, XLSM | Visible sheet names, rows with original row numbers, cached cell values. Hidden rows and columns are omitted. No macro execution, formula evaluation, chart rendering or merged-cell reconstruction. |
-| XLS, ODS | Sheet content. XLS citations are sheet-level. ODS handles repeated rows and cells. |
-| ODT, ODP, RTF | Basic text extraction. OpenDocument headings and slide locations where available. |
-| CSV, TSV | Rectangular Markdown tables and streaming raw fields. CSV considers comma, semicolon, tab and pipe. Set `delimiter` to override. Blank physical lines outside quotes are skipped. |
-| JSON, JSONL, NDJSON | JSON rendered as a fenced block. JSONL preserves valid lines, records line-number warnings and accepts `strict_jsonl=True` to stop on errors. |
-| TXT, TEXT, LOG, MD, MARKDOWN | UTF-8 text and line locations. Short uppercase lines in plain text become headings. Markdown front matter stays in the source. |
-| HTML, HTM, XML, EML | HTML to Markdown, XML text with parent tags, or email subject and decoded body. Email attachments are counted and left unopened. |
-
-## Output and resource boundaries
-
-`Document.content` is Markdown. `metadata` includes the source filename, SHA-256 of the original bytes, input size and detected extension format. The extension selects the parser. `blocks` refer to half-open **UTF-8 byte offsets** in the rendered content. Use `document.content.encode()[start:end].decode()` in Python. Source locations are one-based. `chunks(max_chars=1200)` splits individual blocks by Unicode scalar count and includes source references. `to_dict()` returns the entire versioned document.
-
-`load` holds the input bytes and converted result in memory. The input and Markdown output defaults are 64 MiB and 128 MiB per file. `max_input_bytes` also applies to a compressed batch file. `max_archive_bytes` defaults to 256 MiB per archive or Office package. `max_entries` defaults to 4,096, `max_blocks` to 1,000,000 and `max_cells` to 10,000,000 for delimited tables and modern worksheet grids. Each worker has its own per-document budgets. These limits do not bound total process memory, parser-internal allocations, serialized output size or wall time. Use isolated workers for untrusted files.
-
-## Development
-
 ~~~sh
-uv pip install pytest xlsxwriter xlwt ruff
-cargo test --locked --workspace
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo fmt --all --check
-python -m pytest -q
-ruff check bindings/python benchmarks examples
-maturin build --release --locked --out dist
+cargo build --release --locked -p doctwill-cli
+target/release/doctwill report.pdf -f json
+target/release/doctwill scan.pdf --ocr --languages eng
+target/release/doctwill ledger.xlsx --include-formulas --extract-images -f json
+target/release/doctwill examples/inventory.csv -f rows
+target/release/doctwill events.jsonl -f records
+target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
 ~~~
 
-See the [benchmark report](benchmarks/README.md) and [roadmap](docs/roadmap.md).
+Markdown is the default output. Rows, records and batches use JSON Lines. Exit codes are 0 for completed conversion, 1 for batch member failures and 2 for command or container errors. Inspect `warnings` and `metadata.incomplete` for degraded OCR.
+
+See [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).
