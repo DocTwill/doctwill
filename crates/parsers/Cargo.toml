@@ -1,0 +1,23 @@
+[package]
+name = "doctwill-parsers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+doctwill-core.workspace = true
+doctwill-layout.workspace = true
+doctwill-renderers.workspace = true
+csv.workspace = true
+zip.workspace = true
+serde_json.workspace = true
+office_oxide = "=0.1.17"
+calamine = "0.40"
+pdf_oxide = { version = "=0.3.78", default-features = false }
+htmd = "0.7"
+roxmltree = "0.21"
+rtf-parser-tt = "0.7"
+serde.workspace = true
+quick-xml = "0.42"
+mail-parser = { version = "0.11", features = ["full_encoding"] }

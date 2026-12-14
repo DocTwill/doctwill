@@ -1,0 +1,47 @@
+[workspace]
+members = ["crates/*", "bindings/python"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0-dev.1"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+doctwill = { path = "." }
+doctwill-core = { path = "crates/core" }
+doctwill-layout = { path = "crates/layout" }
+doctwill-chunking = { path = "crates/chunking" }
+doctwill-parsers = { path = "crates/parsers" }
+doctwill-renderers = { path = "crates/renderers" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+regex = "1"
+csv = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[package]
+name = "doctwill"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+doctwill-core.workspace = true
+doctwill-parsers.workspace = true
+doctwill-chunking.workspace = true
+rayon = "1.11"
+tar = "0.4"
+flate2 = "1"
+zip.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

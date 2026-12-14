@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "doctwill"
+description = "Local document extraction and streaming data loading in Rust"
+requires-python = ">=3.10"
+dynamic = ["version"]
+
+[tool.maturin]
+manifest-path = "bindings/python/Cargo.toml"
+python-source = "bindings/python/python"
+module-name = "doctwill._native"
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["bindings/python/tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
