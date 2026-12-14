@@ -168,7 +168,7 @@ struct PyLoader(Loader);
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,include_formulas=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -182,6 +182,9 @@ impl PyLoader {
         max_media_bytes: Option<usize>,
         max_pixels: Option<u64>,
         extract_images: bool,
+        image_references: bool,
+        estimate_ocr: bool,
+        location_markers: bool,
         include_formulas: bool,
         ocr: Option<Py<PyAny>>,
         judge: Option<Py<PyAny>>,
@@ -245,6 +248,9 @@ impl PyLoader {
         }
         let opts = &mut loader.options;
         opts.extract_images = extract_images;
+        opts.image_references = image_references;
+        opts.estimate_ocr = estimate_ocr;
+        opts.location_markers = location_markers;
         opts.include_formulas = include_formulas;
         opts.force_ocr = force_ocr;
         if let Some(n) = max_media_bytes {

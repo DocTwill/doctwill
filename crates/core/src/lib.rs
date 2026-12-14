@@ -152,6 +152,12 @@ pub struct Options {
     pub delimiter: Option<u8>,
     pub strict_jsonl: bool,
     pub extract_images: bool,
+    /// Retain PDF picture placements without decoding the raster.
+    pub image_references: bool,
+    /// Estimate distinct PDF OCR inputs without rendering or calling a provider.
+    pub estimate_ocr: bool,
+    /// Include document boundaries in Markdown used for text-only replay.
+    pub location_markers: bool,
     pub force_ocr: bool,
     pub include_formulas: bool,
 }
@@ -274,6 +280,7 @@ impl Document {
 }
 
 pub struct Builder {
+    pending_marker: Option<(&'static str, usize)>,
     pub table_style: TableStyle,
     pub doc: Document,
     pub limits: Limits,
@@ -295,6 +302,7 @@ impl Builder {
             fields: BTreeMap::new(),
         };
         Ok(Self {
+            pending_marker: None,
             table_style: TableStyle::default(),
             doc: Document {
                 schema_version: 1,
@@ -336,6 +344,17 @@ impl Builder {
         self.doc.content.push_str(text);
         Ok(())
     }
+    /// Defer the comment until there is real content. A failed scan or
+    /// empty slide must remain empty, and the marker owns no source span.
+    pub fn mark(&mut self, unit: &'static str, number: usize) {
+        self.pending_marker = Some((unit, number));
+    }
+    pub fn start_block(&mut self) -> Result<usize> {
+        if let Some((unit, number)) = self.pending_marker.take() {
+            self.append(&format!("<!-- {unit} {number} -->\n\n"))?;
+        }
+        Ok(self.doc.content.len())
+    }
     pub fn finish_block(
         &mut self,
         start: usize,
@@ -365,7 +384,7 @@ impl Builder {
         if !self.doc.content.is_empty() {
             self.append("\n\n")?;
         }
-        let start = self.doc.content.len();
+        let start = self.start_block()?;
         self.append(text)?;
         self.finish_block(start, kind, source, level)
     }

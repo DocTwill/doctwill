@@ -9,5 +9,6 @@ class VertexAIOCR(OCRAgent):
             provider="vertex_ai",
             model=model,
             config=config,
+            max_workers=max_workers,
             **{k: v for k, v in options.items() if v is not None},
         )

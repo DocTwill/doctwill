@@ -434,6 +434,46 @@ def split_table_text(
             return []
         return [c.strip() for c in re.split(r"(?<!\\)\|", stripped[1:-1])]
 
+    def wide_row(name, number, columns, values):
+        # Keep adjacent labeled values together. One chunk per cell makes
+        # the index proportional to the cell count on wide worksheets.
+        row = f"row {number} / "
+        if name and measure(name + "\n" + row) <= max_size // 4:
+            row = name + "\n" + row
+        fields = [
+            (label or f"column {i}", value)
+            for i, (label, value) in enumerate(zip(columns, values), 1)
+            if value
+        ]
+        if not fields:
+            yield from _split(" | ".join(values) or "|", row, max_size, measure)
+            return
+        if len(fields) > 1 and values[0]:
+            keyed = f"{row}{columns[0] or 'ID'}: {values[0]} | "
+            if measure(keyed) <= max_size // 2:
+                row = keyed
+                fields = fields[1:]
+        pending = ""
+        for label, value in fields:
+            field = f"{label}: {value}"
+            combined = pending + " | " + field if pending else row + field
+            if measure(combined) <= max_size:
+                pending = combined
+                continue
+            if pending:
+                yield pending
+                pending = ""
+                if measure(row + field) <= max_size:
+                    pending = row + field
+                    continue
+            tag = row + label + ": "
+            for fragment in _split(value, tag, max_size, measure):
+                if not fragment.startswith(tag):
+                    raise ValueError("max_size cannot fit a Markdown column name and value")
+                yield fragment
+        if pending:
+            yield pending
+
     def table_parts(name, header, body, columns):
         prefix = header + "\n"
         if name and measure(name + "\n" + prefix + body[0]) <= max_size:
@@ -449,18 +489,7 @@ def split_table_text(
             values = cells(line)
             if len(values) != len(columns):
                 raise ValueError("Cannot safely label malformed oversized Markdown row")
-            for j, (label, value) in enumerate(zip(columns, values), 1):
-                if not value:
-                    continue
-                tag = f"row {number} / {label or f'column {j}'}: "
-                if j > 1 and values[0]:
-                    keyed = f"{columns[0] or 'ID'}: {values[0]} | {tag}"
-                    if measure(keyed + value[:1]) <= max_size and measure(keyed) <= max_size * 0.75:
-                        tag = keyed
-                for fragment in _split(value, tag, max_size, measure):
-                    if not fragment.startswith(tag):
-                        raise ValueError("max_size cannot fit a Markdown column name and value")
-                    yield fragment
+            yield from wide_row(name, number, columns, values)
         if pieces:
             yield prefix + "\n".join(pieces)
 

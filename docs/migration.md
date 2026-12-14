@@ -40,6 +40,14 @@ with read_workbook("ledger.xlsx", include_formulas=True) as book:
     print(render_for_model(book, max_chars=8000))
 ~~~
 
+## Replaying saved text
+
+Python's `UnifiedDocumentLoader` requests `location_markers=True` from Rust. This places HTML comments such as `<!-- page 3 -->` and `<!-- slide 2 -->` before the first nonempty block and uses `# Sheet: Name` for worksheets. A boundary without content emits nothing. Word breaks are logical hints where available. Printed page numbers require a rendered document. Marker comments sit outside block offsets, measured in UTF-8 bytes. The native `Loader` defaults to clean Markdown and separate source fields.
+
+Keep the converter version and rendering options with extracted text, cached results and index records. Reuse saved text for historical replay. To migrate stored documents, build a separate index from immutable originals and compare important searches, citations and table lookups before switching readers. Reusing previous character offsets against newly rendered text can misattribute a citation.
+
+The PDF engine disables pdf_oxide's cross-document font cache once per process. Independent files can have different metrics with otherwise similar font identities. Per-document caching stays enabled. For unusually wide tables, `split_table_text` packs multiple labeled fields under a common row key and splits long values within the supplied budget. Row numbers identify positions within that table.
+
 ## Differences to review
 
 - Native Markdown preserves values and source positions using its own layout and formatting conventions. PDF table inference, reading order, legacy Office conversion and OCR routing can differ on individual files.

@@ -192,6 +192,10 @@ fn ruled_page(
 }
 
 pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
+    // Reusing metrics across independent font dictionaries changed word
+    // boundaries depending on batch order. Keep per-document caches only.
+    static FONT_POLICY: std::sync::Once = std::sync::Once::new();
+    FONT_POLICY.call_once(|| pdf_oxide::set_global_font_cache_capacity(0));
     let pdf = PdfDocument::from_bytes(bytes).map_err(invalid)?;
     let pages = pdf.page_count().map_err(invalid)?;
     out.field("page_count", pages);
@@ -202,16 +206,39 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
+    let mut secondary = super::pdf_evidence::Secondary::default();
+    let mut recovered = Vec::new();
+    let estimate = session.options.estimate_ocr && !session.media();
+    let mut distinct = HashSet::new();
+    let mut page_inputs = 0usize;
+    // Bound repeated hashing of shared, compressed XObjects. Past the
+    // budget, count placements separately (a conservative estimate).
+    let mut budget = out.limits.max_media_bytes;
     for i in 0..pages {
         let page = i + 1;
+        if session.options.location_markers {
+            out.mark("page", page);
+        }
         let source = Source::Page { page };
         let (x, y, x2, y2) = pdf.get_page_media_box(i).map_err(invalid)?;
-        let height = y2 - y;
-        let spans = pdf.extract_spans(i).map_err(invalid)?;
-        let md = pdf.to_markdown(i, &Default::default()).map_err(invalid)?;
+        let mut spans = pdf.extract_spans(i).map_err(invalid)?;
+        let turned = quarter_turn(&mut spans, pdf.get_page_rotation(i).unwrap_or(0));
+        let height = if turned { x2 - x } else { y2 - y };
+        let md = if turned {
+            surface_lines(&spans)
+        } else {
+            let markdown = pdf.to_markdown(i, &Default::default()).map_err(invalid)?;
+            preserve_text(&pdf, i, &spans, markdown)
+        };
+        let md = if !turned && let Some(alt) = secondary.recover(&pdf, i, &spans, &md) {
+            recovered.push(page);
+            alt
+        } else {
+            md
+        };
         let empty = md.trim().is_empty();
         let mut pictures = Vec::new();
-        if session.media() {
+        if session.media() || session.options.image_references || estimate {
             match pdf.page_image_handles(i) {
                 Ok(images) => pictures = images,
                 Err(_) => {
@@ -224,7 +251,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             .iter()
             .map(|p| p.bbox.width * p.bbox.height)
             .sum::<f32>()
-            / ((x2 - x) * height).max(1.);
+            / ((x2 - x) * (y2 - y)).max(1.);
         let poor = garbled(&md);
         let judge_bad = session.ocr()
             && !empty
@@ -236,8 +263,34 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 .map(|c| if matches!(c, '一'..='鿿') { 3 } else { 1 })
                 .sum::<usize>()
                 < 200;
-        let whole =
-            session.ocr() && (session.options.force_ocr || empty || poor || judge_bad || dominant);
+        let page_ocr = session.options.force_ocr || empty || poor || judge_bad || dominant;
+        if estimate {
+            if page_ocr {
+                page_inputs += 1;
+            } else {
+                for pic in &pictures {
+                    if pic.width < 48
+                        || (pic.height >= 12
+                            && (pic.height < 20
+                                || u64::from(pic.width) * u64::from(pic.height) < 4096))
+                    {
+                        continue;
+                    }
+                    // A strip can join its neighbours, so its own hash
+                    // cannot determine the identity of the final figure.
+                    if pic.height >= 12
+                        && pic.byte_size_compressed <= budget as u64
+                        && let Ok(bytes) = pic.raw_compressed_bytes()
+                    {
+                        budget = budget.saturating_sub(bytes.len());
+                        distinct.insert((pic.width, pic.height, super::services::digest(&bytes)));
+                    } else {
+                        page_inputs += 1;
+                    }
+                }
+            }
+        }
+        let whole = session.ocr() && page_ocr;
         let mut read = false;
         let mut rendered = false;
         if whole {
@@ -293,7 +346,12 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         if !read && !empty {
             let regions = pdf
                 .extract_paths(i)
-                .map(|paths| ruled::regions(&paths, &spans, out.limits.max_cells))
+                .map(|mut paths| {
+                    if turned {
+                        turn_paths(&mut paths, height);
+                    }
+                    ruled::regions(&paths, &spans, out.limits.max_cells)
+                })
                 .unwrap_or_default();
             if regions.is_empty() {
                 page_text(
@@ -314,20 +372,23 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             ));
         }
         if !rendered {
-            for pic in pictures {
-                if !session.options.extract_images
-                    && (pic.width < 48 || pic.height < 20 || coverage >= 0.8)
-                {
-                    continue;
-                }
-                media::check_pixels(out, pic.width, pic.height)?;
-                match pic.decode().and_then(|p| p.to_png_bytes()) {
-                    Ok(bytes) => media::embedded(out, session, source.clone(), &bytes)?,
-                    Err(_) => {
-                        session.incomplete = true;
-                        out.warn(format!("Page {page} image decode failed"));
+            if session.options.image_references && !session.media() {
+                // Context and citations only need placement. Keep the
+                // original pixel ceiling for callers requesting image data.
+                for pic in pictures {
+                    if pic.width < 12 && pic.height < 12 {
+                        continue;
                     }
+                    bbox(&mut boxes, out.doc.blocks.len(), pic.bbox, height);
+                    out.block(
+                        &format!("[Image {} × {}]", pic.width, pic.height),
+                        Kind::Image,
+                        source.clone(),
+                        None,
+                    )?;
                 }
+            } else if session.media() {
+                extract_pictures(out, session, source, pictures, coverage)?;
             }
         }
         routes.push(if read {
@@ -338,10 +399,231 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             "native"
         });
     }
+    if estimate {
+        out.field("ocr_candidates", page_inputs + distinct.len());
+    }
     out.field("page_routes", routes);
+    if !recovered.is_empty() {
+        out.field("recovered_pages", recovered);
+    }
     out.field("block_boxes", Value::Object(boxes));
     if !unread.is_empty() {
         out.field("unread_pages", unread);
     }
     Ok(())
+}
+
+// A scanner can store one illustration as abutting image XObjects. Test
+// the pixel floor on the assembled illustration, not on each individual band.
+fn extract_pictures(
+    out: &mut Builder,
+    session: &mut Session,
+    source: Source,
+    pictures: Vec<pdf_oxide::extractors::images::PdfImageHandle<'_>>,
+    coverage: f32,
+) -> Result<()> {
+    let mut bands = Vec::new();
+    for pic in pictures {
+        if pic.height < 12 && pic.width >= 48 {
+            bands.push(pic);
+            continue;
+        }
+        if !session.options.extract_images && (pic.width < 48 || pic.height < 20 || coverage >= 0.8)
+        {
+            continue;
+        }
+        if let Err(error) = media::check_pixels(out, pic.width, pic.height) {
+            if !session.ocr() {
+                return Err(error);
+            }
+            session.skipped_image(out, error);
+            continue;
+        }
+        match pic.decode().and_then(|p| p.to_png_bytes()) {
+            Ok(bytes) => media::embedded(out, session, source.clone(), &bytes)?,
+            Err(_) => {
+                session.skipped_image(out, "page image decode failed");
+            }
+        }
+    }
+    bands.sort_by(|a, b| {
+        a.width
+            .cmp(&b.width)
+            .then(a.bbox.x.round().total_cmp(&b.bbox.x.round()))
+            .then(b.bbox.y.total_cmp(&a.bbox.y))
+    });
+    let mut rest = bands.as_slice();
+    while let Some(first) = rest.first() {
+        let mut count = 1;
+        let mut height = first.height;
+        for pair in rest.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let gap = a.bbox.y - b.bbox.y - b.bbox.height;
+            if b.width != first.width
+                || (b.bbox.x - first.bbox.x).abs() > 0.5
+                || (b.bbox.width - first.bbox.width).abs() > 0.5
+                || b.bbox.height <= 0.0
+                || b.bbox.y >= a.bbox.y
+                || gap.abs() > 0.5
+            {
+                break;
+            }
+            height = height
+                .checked_add(b.height)
+                .ok_or_else(|| invalid("strip size overflow"))?;
+            count += 1;
+        }
+        let group = &rest[..count];
+        rest = &rest[count..];
+        if !session.options.extract_images && height < 20 {
+            continue;
+        }
+        if let Err(error) = media::check_pixels(out, first.width, height) {
+            if !session.ocr() {
+                return Err(error);
+            }
+            session.skipped_image(out, error);
+            continue;
+        }
+        let mut canvas = image::RgbaImage::new(first.width, height);
+        let mut y = 0;
+        for part in group {
+            if let Ok(tile) = part.decode().and_then(|v| v.to_dynamic_image()) {
+                image::imageops::replace(&mut canvas, &tile, 0, y);
+                y += i64::from(part.height);
+            } else {
+                session.skipped_image(out, "image strip could not be read");
+                break;
+            }
+        }
+        if y != i64::from(height) {
+            continue;
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        canvas
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(invalid)?;
+        media::embedded(out, session, source.clone(), png.get_ref())?;
+    }
+    Ok(())
+}
+
+// In a quarter-turned page the library has already moved the text origin
+// into display coordinates. Its extents still follow the type baseline.
+// Borders, unlike text, remain in PDF user space.
+fn quarter_turn(spans: &mut [TextSpan], rotation: i32) -> bool {
+    if rotation.rem_euclid(360) != 90 || spans.is_empty() {
+        return false;
+    }
+    if 2 * spans
+        .iter()
+        .filter(|s| (s.rotation_degrees - 90.).abs() < 1.)
+        .count()
+        <= spans.len()
+    {
+        return false;
+    }
+    for span in spans {
+        if (span.rotation_degrees - 90.).abs() > 1. {
+            continue;
+        }
+        let rect = &mut span.bbox;
+        rect.y += rect.height - rect.width * 0.25;
+        std::mem::swap(&mut rect.width, &mut rect.height);
+    }
+    true
+}
+
+fn turn_paths(paths: &mut [pdf_oxide::elements::PathContent], height: f32) {
+    use pdf_oxide::elements::PathOperation::*;
+    for path in paths {
+        for op in &mut path.operations {
+            match op {
+                MoveTo(x, y) | LineTo(x, y) => {
+                    (*x, *y) = (*y, height - *x);
+                }
+                Rectangle(x, y, w, h) => {
+                    (*x, *y, *w, *h) = (*y, height - *x - *w, *h, *w);
+                }
+                _ => (),
+            }
+        }
+    }
+}
+
+fn surface_lines(spans: &[TextSpan]) -> String {
+    let mut ordered: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    ordered.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    let mut lines = String::new();
+    let mut start = 0;
+    while start < ordered.len() {
+        let base = ordered[start].bbox;
+        let mut end = start + 1;
+        while end < ordered.len()
+            && (ordered[end].bbox.y - base.y).abs() < base.height.clamp(5., 15.) * 0.28
+        {
+            end += 1;
+        }
+        ordered[start..end].sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        if start > 0 {
+            lines.push_str("\n\n");
+        }
+        for (i, s) in ordered[start..end].iter().enumerate() {
+            if i > 0 {
+                lines.push(' ');
+            }
+            lines.push_str(s.text.trim());
+        }
+        start = end;
+    }
+    lines
+}
+
+// Markdown layout inference can lose fields on dense forms. Select the
+// alternative native text view only if it preserves more original content.
+// Counts are per page so repeated digits on other pages cannot hide a loss.
+fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String) -> String {
+    let mut expected = HashMap::new();
+    let mut total = 0usize;
+    for span in spans {
+        for c in span.text.chars().filter(|c| c.is_alphanumeric()) {
+            *expected.entry(c).or_insert(0usize) += 1;
+            total += 1;
+        }
+    }
+    let missing = |text: &str| {
+        let mut left = expected.clone();
+        let mut lost = total;
+        for c in text.chars() {
+            if let Some(n) = left.get_mut(&c)
+                && *n > 0
+            {
+                *n -= 1;
+                lost -= 1;
+            }
+        }
+        lost
+    };
+    let lost = missing(&md);
+    let nums = super::pdf_evidence::NumberShape::of(&md);
+    let check_runs =
+        nums.digits >= 80 && nums.isolated >= 10 && md.chars().any(|c| matches!(c, '一'..='鿿'));
+    let check_missing = lost >= 4 && lost * 100 >= total;
+    if !check_runs && !check_missing {
+        return md;
+    }
+    if let Ok(text) = pdf.extract_text(page)
+        && ((check_missing && missing(&text) * 2 < lost)
+            || (check_runs
+                && nums.fragmented_against(&super::pdf_evidence::NumberShape::of(&text))
+                && missing(&text) <= lost + 1))
+    {
+        return text
+            .lines()
+            .map(str::trim_end)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+    md
 }

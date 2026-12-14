@@ -31,7 +31,7 @@ pub fn table_row<'a>(
     if !out.doc.content.is_empty() {
         out.append(if header { "\n\n" } else { "\n" })?;
     }
-    let start = out.doc.content.len();
+    let start = out.start_block()?;
     out.append("|")?;
     let mut n = 0;
     for text in fields {
@@ -64,7 +64,7 @@ pub fn table_row<'a>(
 use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
-/// cover empty cells only. Text in an occupied position is never discarded.
+/// cover empty cells only, except for spreadsheet cells hidden by an explicit merge.
 pub struct Grid {
     table: Table,
     active: Vec<usize>,
@@ -137,7 +137,7 @@ impl Grid {
         if !out.doc.content.is_empty() {
             out.append(if header { "\n\n" } else { "\n" })?;
         }
-        let start = out.doc.content.len();
+        let start = out.start_block()?;
         let markdown = out.table_style == TableStyle::MarkdownGrid;
         if header {
             match out.table_style {
@@ -168,8 +168,15 @@ impl Grid {
                 .get(self.next_merge)
                 .filter(|m| m.row == self.row && m.column == c + 1);
             if self.active[c] >= self.row {
-                if !value.is_empty() || anchor.is_some() {
+                if anchor.is_some()
+                    || (!value.is_empty() && !matches!(source, Source::Sheet { .. }))
+                {
                     return Err(invalid("overlapping table cells"));
+                }
+                if !value.is_empty() {
+                    // Excel displays only the upper left anchor. Some
+                    // producers retain stale cached formulas in other cells.
+                    out.warn(format!("Omitted a stored value behind a worksheet merge at table row {}, column {}", self.row,c+1));
                 }
                 if markdown {
                     out.append(if self.anchors[c] < self.row {

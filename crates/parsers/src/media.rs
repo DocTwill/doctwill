@@ -46,7 +46,59 @@ fn avif(bytes: &[u8]) -> Result<DynamicImage> {
     })
 }
 
+// Some Office screenshots are a single uncompressed bitmap wrapped in
+// an enhanced metafile. Accept only HEADER / STRETCHDIBITS / EOF. Taking
+// a partial bitmap out of a vector drawing would lose labels or overlays.
+fn bitmap_in_emf(bytes: &[u8]) -> Option<&[u8]> {
+    fn le(b: &[u8], pos: usize) -> Option<usize> {
+        Some(u32::from_le_bytes(b.get(pos..pos + 4)?.try_into().ok()?) as usize)
+    }
+    if bytes.get(40..44)? != b" EMF" || le(bytes, 0)? != 1 || le(bytes, 52)? != 3 {
+        return None;
+    }
+    let header = le(bytes, 4)?;
+    if header < 88 || le(bytes, 48)? != bytes.len() {
+        return None;
+    }
+    let body = bytes.get(header..)?;
+    let size = le(body, 4)?;
+    let record = body.get(..size)?;
+    let end = body.get(size..)?;
+    if le(record, 0)? != 81
+        || le(end, 0)? != 14
+        || le(end, 4)? != end.len()
+        || le(record, 32)? != 0
+        || le(record, 36)? != 0
+        || le(record, 48)? != 80
+        || le(record, 52)? != 40
+        || le(record, 56)? != 120
+        || le(record, 64)? != 0
+        || le(record, 68)? != 0x00cc0020
+    {
+        return None;
+    }
+    let dib = record.get(80..)?;
+    let bpp = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
+    if le(dib, 0)? != 40
+        || le(dib, 16)? != 0
+        || !matches!(bpp, 24 | 32)
+        || le(record, 60)? != dib.len().checked_sub(40)?
+        || le(record, 40)? < le(dib, 4)?
+        || le(record, 44)? != le(dib, 8)?
+    {
+        return None;
+    }
+    Some(dib)
+}
+
 fn decode(bytes: &[u8], out: &Builder) -> Result<DynamicImage> {
+    if let Some(dib) = bitmap_in_emf(bytes) {
+        use image::{ImageDecoder, codecs::bmp::BmpDecoder};
+        let decoder = BmpDecoder::new_without_file_header(Cursor::new(dib)).map_err(invalid)?;
+        let (w, h) = decoder.dimensions();
+        check_pixels(out, w, h)?;
+        return DynamicImage::from_decoder(decoder).map_err(invalid);
+    }
     if bytes.get(4..8) == Some(b"ftyp") {
         if matches!(bytes.get(8..12), Some(b"avif" | b"avis")) {
             return avif(bytes);
@@ -101,10 +153,9 @@ pub fn embedded(
     bytes: &[u8],
 ) -> Result<()> {
     match process(out, session, source, bytes, false) {
-        Err(e @ Error::Limit(..)) => Err(e),
-        Err(_) => {
-            session.incomplete = true;
-            out.warn("Embedded image could not be decoded".into());
+        Err(e @ Error::Limit(..)) if !session.ocr() => Err(e),
+        Err(error) => {
+            session.skipped_image(out, error);
             Ok(())
         }
         Ok(()) => Ok(()),

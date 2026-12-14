@@ -1,5 +1,7 @@
 # Benchmark and verification report
 
+For the current release candidate see the [real-world comparison, acceptance checks and reproduction commands](realworld/README.md). The older controlled fixture timings below are retained for comparison.
+
 Local validation on 2026-12-15 compared DocTwill 0.1.0.dev2 with doc2mark 0.10.0 at `498a95c5d951967a447f06be63ba9ef989d588ab`. The binaries were built with Rust 1.95.0 for macOS arm64.
 
 ## Warm conversion

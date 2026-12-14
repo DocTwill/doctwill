@@ -160,8 +160,11 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
     let mut total = 0usize;
     let mut formulas = Vec::new();
     let mut missing = Vec::new();
-    for name in &names {
-        sheet_title(out, name)?;
+    for (index, name) in names.iter().enumerate() {
+        if session.options.location_markers {
+            out.mark("sheet", index + 1);
+        }
+        sheet_title(out, name, session.options.location_markers)?;
         let hidden = visibility
             .get(name)
             .ok_or_else(|| invalid("missing worksheet relationship"))?;

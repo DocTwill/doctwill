@@ -180,7 +180,10 @@ pub fn extract<R: Read + Seek>(
     sheets: &HashMap<String, Hidden>,
 ) -> Result<()> {
     let inline = in_cell(zip)?;
-    for name in names {
+    for (index, name) in names.iter().enumerate() {
+        if session.options.location_markers {
+            out.mark("sheet", index + 1);
+        }
         let sheet = &sheets[name];
         let mut images = Vec::new();
         for &(id, row, col) in &sheet.rich {

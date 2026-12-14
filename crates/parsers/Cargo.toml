@@ -14,7 +14,7 @@ zip.workspace = true
 serde_json.workspace = true
 office_oxide = "=0.1.17"
 calamine = "0.40"
-pdf_oxide = { version = "=0.3.78", default-features = false, features = ["rendering"] }
+pdf_oxide = { version = "=0.3.78", default-features = false, features = ["rendering", "legacy-crypto"] }
 htmd = "0.7"
 roxmltree = "0.21"
 rtf-parser-tt = "0.7"
@@ -31,3 +31,4 @@ ooxml-numfmt = "0.2.3"
 encoding_rs = "0.8"
 heic-rs = { version = "0.1.5",default-features = false,features=["std"] }
 avif-decode = { version = "=1.0.1", default-features=false }
+pdf-extract = "=0.12.1"

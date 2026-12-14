@@ -22,6 +22,7 @@ pub struct Answer {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub refused: bool,
+    pub confidence: Option<f64>,
 }
 
 pub trait Recognizer: Send + Sync {
@@ -50,7 +51,7 @@ impl Default for Tesseract {
 }
 impl Recognizer for Tesseract {
     fn identity(&self) -> Option<String> {
-        Some(format!("tesseract:{}", self.languages))
+        Some(format!("tesseract:confidence-v1:{}", self.languages))
     }
     fn recognize(&self, png: &[u8], _: &[Vec<u8>]) -> Result<Answer> {
         let tmp = tempfile::tempdir()?;
@@ -62,12 +63,14 @@ impl Recognizer for Tesseract {
             .arg(&base)
             .arg("-l")
             .arg(&self.languages)
+            .args(["-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         match child.wait_timeout(self.timeout)? {
             Some(status) if status.success() => Ok(Answer {
+                confidence: word_confidence(&fs::read_to_string(base.with_extension("tsv"))?),
                 text: fs::read_to_string(base.with_extension("txt"))?
                     .trim()
                     .to_owned(),
@@ -94,7 +97,7 @@ pub struct Services {
     pub cache_ttl: Option<Duration>,
     pub encoding: Option<String>,
 }
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -206,6 +209,7 @@ struct Stats {
     judge_cached: u64,
     judge_tokens: u64,
     unavailable: u64,
+    needs_review: u64,
     images: usize,
     bytes: usize,
 }
@@ -257,6 +261,16 @@ impl<'a> Session<'a> {
         score
     }
 
+    // An embedded figure is optional to the document. When a paid OCR
+    // call already ran, a hard failure here would discard its usage.
+    pub fn skipped_image(&mut self, out: &mut Builder, reason: impl std::fmt::Display) {
+        self.incomplete = true;
+        if self.ocr() {
+            self.stats.failed += 1;
+        }
+        out.warn(format!("Embedded image skipped: {reason}"));
+    }
+
     pub fn image(
         &mut self,
         out: &mut Builder,
@@ -266,12 +280,18 @@ impl<'a> Session<'a> {
         neighbors: &[Vec<u8>],
         recognize: bool,
     ) -> Result<Option<String>> {
+        let bytes = self.stats.bytes.saturating_add(png.len());
+        if bytes > out.limits.max_media_bytes {
+            let error = Error::Limit("max_media_bytes", out.limits.max_media_bytes);
+            if self.ocr() && self.stats.images > 0 {
+                self.skipped_image(out, error);
+                return Ok(None);
+            }
+            return Err(error);
+        }
         let s = &mut self.stats;
         s.images += 1;
-        s.bytes = s.bytes.saturating_add(png.len());
-        if s.bytes > out.limits.max_media_bytes {
-            return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
-        }
+        s.bytes = bytes;
         let hash = digest(png);
         if self.options.extract_images {
             out.doc.images.push(Picture {
@@ -314,6 +334,16 @@ impl<'a> Session<'a> {
         s.input = s.input.saturating_add(answer.input_tokens);
         s.output = s.output.saturating_add(answer.output_tokens);
         let text = answer.text.trim();
+        // A nonempty transcript can be noise on an illustrated scan. Do
+        // not index or persist it as a successful read. Keep native text
+        // when available and identify the page for another OCR pass.
+        if !text.is_empty() && answer.confidence.is_some_and(|score| score < 55.0) {
+            self.incomplete = true;
+            s.needs_review += 1;
+            s.failed += 1;
+            out.warn("Low-confidence OCR withheld. Review the image or choose another language or provider.".into());
+            return Ok(None);
+        }
         let lower = text.to_ascii_lowercase();
         let refused = answer.refused
             || (text.len() < 260
@@ -362,6 +392,9 @@ impl<'a> Session<'a> {
             out.field("image_count", s.images);
         }
         if self.ocr() {
+            if s.needs_review > 0 {
+                out.field("ocr_review_count", s.needs_review);
+            }
             out.field("ocr",json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,"empty":s.empty}));
             if s.input.saturating_add(s.output) > 0 {
                 out.field("token_usage",json!({"input_tokens":s.input,"output_tokens":s.output,"total_tokens":s.input.saturating_add(s.output)}));
@@ -377,4 +410,27 @@ impl<'a> Session<'a> {
             out.field("incomplete", true);
         }
     }
+}
+
+// Character-weighted confidence avoids giving a punctuation mark the same
+// influence as an entire word. Score only recognized TSV word rows.
+fn word_confidence(tsv: &str) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut weight = 0;
+    for line in tsv.lines() {
+        let mut fields = line.splitn(12, '\t');
+        if fields.next() != Some("5") {
+            continue;
+        }
+        let Some(score) = fields.nth(9).and_then(|v| v.parse::<f64>().ok()) else {
+            continue;
+        };
+        if !(0.0..=100.0).contains(&score) {
+            continue;
+        }
+        let chars = fields.next().unwrap_or_default().trim().chars().count();
+        weight += chars;
+        sum += score * chars as f64;
+    }
+    (weight > 0).then(|| sum / weight as f64)
 }

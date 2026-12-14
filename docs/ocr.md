@@ -47,3 +47,11 @@ finally:
 - OCR refusals, empty responses and unavailable judgments prevent a complete-document cache write. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
 - TypeSafe verdict caching is separate. `cache_dir=False` on the judge selects memory only. `VerdictCache` implementations can be supplied by the application, including shared caches. Use `judge.close()` to release a client.
 - The optional APIs have been exercised with the real client libraries pointed at local protocol fixtures. No remote accuracy, billing or provider availability is implied.
+
+## OCR preflight and incomplete documents
+
+For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to inspect `metadata["ocr_candidates"]`. With a provider configured, the compatibility loader's text-only read supplies the estimate as `metadata.extra["image_count"]`. The estimate includes predicted full-page renders and distinct embedded figures. It is approximate. A judge, shared pictures, different rendering options, refusals and transport retries can change usage. Use actual provider receipts for billing.
+
+A skipped or undecodable embedded image during OCR leaves a warning, a failure count and incomplete metadata. Preserve the text already read and its token usage. Route incomplete documents to review and keep them out of the completed-result cache. Explicit image extraction without OCR still enforces hard resource limits. Some Office screenshots have a bitmap inside an EMF container. Only the single bitmap form is decoded. Arbitrary EMF drawing commands are unsupported.
+
+The local Tesseract adapter uses word confidence weighted by character count. A nonempty transcript with mean confidence below 55 is withheld. This heuristic can reject useful text or accept errors. Review the original page when correct numbers, handwriting or mixed scripts matter.

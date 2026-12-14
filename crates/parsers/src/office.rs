@@ -27,6 +27,14 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         let mut remaining = out.limits.max_archive_bytes as u64;
         for i in 0..package.len() {
             let part = package.by_index_raw(i).map_err(invalid)?;
+            if format == Format::Docx
+                && part
+                    .name()
+                    .map_err(invalid)?
+                    .starts_with("word/embeddings/")
+            {
+                out.field("embedded_packages_omitted", true);
+            }
             remaining = remaining.checked_sub(part.size()).ok_or(Error::Limit(
                 "max_archive_bytes",
                 out.limits.max_archive_bytes,
@@ -57,7 +65,11 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         Format::Pptx => Office::Pptx,
         _ => unreachable!(),
     };
-    let ir = Document::from_reader(Cursor::new(bytes), kind)
+    // An attached workbook is a separate source. Expanding its hidden
+    // sheets into a Word paragraph destroys cell scope and inflates RAG inputs.
+    let mut settings = office_oxide::options::ParseOptions::default();
+    settings.limits.embedded_depth = 0;
+    let ir = Document::from_reader_with(Cursor::new(bytes), kind, &settings)
         .map_err(invalid)?
         .to_ir();
     let slides = matches!(kind, Office::Ppt | Office::Pptx);
@@ -65,6 +77,8 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         out.field("slide_count", ir.sections.len());
     }
     let mut element = 0;
+    let word_breaks = session.options.location_markers && kind == Office::Docx;
+    let mut logical_page = 1usize;
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if section.hidden {
             continue;
@@ -76,13 +90,19 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 .retain(|e| !matches!(e, Element::Endnote(_)));
         }
         let location = if slides {
+            if session.options.location_markers {
+                out.mark("slide", index + 1);
+            }
             Some(Source::Slide { slide: index + 1 })
         } else if kind == Office::Xls {
             let sheet = section
                 .title
                 .clone()
                 .unwrap_or_else(|| format!("Sheet {}", index + 1));
-            sheet_title(out, &sheet)?;
+            if session.options.location_markers {
+                out.mark("sheet", index + 1);
+            }
+            sheet_title(out, &sheet, session.options.location_markers)?;
             Some(Source::Sheet { sheet, row: None })
         } else {
             None
@@ -90,6 +110,19 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         let before = out.doc.blocks.len();
         for item in section.elements {
             element += 1;
+            // Word has logical page breaks, not authoritative print geometry.
+            if word_breaks {
+                let before = match &item {
+                    Element::Paragraph(p) => p.page_break_before,
+                    Element::Heading(h) => h.page_break_before,
+                    Element::PageBreak => true,
+                    _ => false,
+                };
+                if before && element > 1 {
+                    logical_page += 1;
+                    out.mark("page", logical_page);
+                }
+            }
             let source = location.clone().unwrap_or(Source::Element { element });
             render(out, session, item, source)?;
         }
@@ -208,9 +241,10 @@ fn render_table(
     doctwill_renderers::grid(out, &grid, merges, source)
 }
 
-pub(super) fn sheet_title(out: &mut Builder, name: &str) -> Result<()> {
+pub(super) fn sheet_title(out: &mut Builder, name: &str, labeled: bool) -> Result<()> {
+    let label = if labeled { "Sheet: " } else { "" };
     out.block(
-        &format!("# {name}"),
+        &format!("# {label}{name}"),
         Kind::Heading,
         Source::Sheet {
             sheet: name.into(),

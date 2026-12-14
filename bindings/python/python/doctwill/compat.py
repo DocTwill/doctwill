@@ -58,6 +58,9 @@ def as_document(doc, judge_usage=None):
         for k in ("token_usage", "token_usage_cached", "judge", "incomplete", "cache_hit")
         if k in values
     }
+    # A preflight counts full-page renders as well as distinct figures.
+    if "ocr_candidates" in values:
+        extra["image_count"] = values["ocr_candidates"]
     if judge_usage is not None:
         extra["judge"] = judge_usage
     if "ocr" in values:
@@ -200,6 +203,8 @@ class UnifiedDocumentLoader:
             delimiter=delimiter,
             encoding=encoding,
             extract_images=extract_images,
+            location_markers=True,
+            estimate_ocr=self.ocr is not None and not ocr_images and not extract_images,
             context_pages=self.ocr_config.context_pages if handler else 0,
         )
 

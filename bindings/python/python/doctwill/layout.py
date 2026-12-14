@@ -164,7 +164,7 @@ class DocumentGraph:
             if (
                 b.kind in {"heading", "sheet", "grid"}
                 and b.id in parents
-                and measure(b.text + "\n ") < max_size
+                and measure(b.text + "\n ") <= max_size // 2
             ):
                 continue
             key = (
@@ -196,7 +196,9 @@ class DocumentGraph:
             rows = text.splitlines()
             if b.kind == "table" and len(rows) > 2 and re.fullmatch(r"[ |:\-]+", rows[1]):
                 heading = "\n".join(filter(None, [heading, *rows[:2]]))
-                if measure(heading + "\n" + rows[2][:1]) <= max_size:
+                # A prose row can occupy nearly the entire budget. Repeating
+                # that row as a header leaves only a handful of tokens per chunk.
+                if measure(heading + "\n" + rows[2][:1]) <= max_size // 2:
                     units = rows[2:]
                 else:
                     # The header itself is oversized. Retain every character.
@@ -207,7 +209,9 @@ class DocumentGraph:
             for unit in units:
                 if lines and measure("\n".join(lines + [unit])) > max_size:
                     flush()
-                prefix = heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size else ""
+                prefix = (
+                    heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
+                )
                 if not lines and measure(prefix + unit) > max_size:
                     for part in _split(unit, prefix, max_size, measure):
                         lines.append(part)
@@ -326,10 +330,16 @@ def _parallel_sections(items):
 
 
 def _pages(graph, path, ocr):
-    from doctwill.compat import UnifiedDocumentLoader
+    from doctwill import Loader
+    from doctwill.compat import UnifiedDocumentLoader, as_document
 
     pdf = path.suffix.lower() == ".pdf"
-    doc = UnifiedDocumentLoader(ocr_provider=ocr).load(path, extract_images=True, ocr_images=ocr is not None)
+    if pdf and ocr is None:
+        doc = as_document(Loader(image_references=True).load(path))
+    else:
+        doc = UnifiedDocumentLoader(ocr_provider=ocr).load(
+            path, extract_images=True, ocr_images=ocr is not None
+        )
     result = {"content": doc.json_content}
     stack = []
     last = None
@@ -441,7 +451,16 @@ def _slides(graph, path, ocr, include_notes):
                 chart = shape.chart
                 title = chart.chart_title.text_frame.text if chart.has_title else ""
                 parts = [title]
-                for plot in chart.plots:
+                try:
+                    plots = list(chart.plots)
+                except (ValueError, NotImplementedError):
+                    # A valid chart can have no python-pptx plot implementation
+                    # (e.g. ofPieChart). Its embedded cache still contains labels
+                    # and values. Match points by index, never positional zip.
+                    parts.extend(_cached_chart_series(chart._chartSpace))
+                    graph.warnings.append(f"Read chart cache on slide {number}")
+                    plots = []
+                for plot in plots:
                     try:
                         labels = [c.label for c in plot.categories]
                     except (AttributeError, ValueError):
@@ -601,3 +620,20 @@ def _sheet_links(graph):
                             break
             if by_ref[key]:
                 graph.link(b.id, "depends_on" if addr else "plots", by_ref[key], cell=addr, reference=ref)
+
+
+def _cached_chart_series(root):
+    def points(node):
+        if node is None:
+            return {}
+        return {p.get("idx"): p.findtext("{*}v", default="") for p in node.iter("{*}pt")}
+
+    for series in root.iter("{*}ser"):
+        name = series.find("{*}tx")
+        if name is not None:
+            yield next((node.text for node in name.iter("{*}v") if node.text), "")
+        labels = points(series.find("{*}cat")) or points(series.find("{*}xVal"))
+        values = points(series.find("{*}val")) or points(series.find("{*}yVal"))
+        for key, value in values.items():
+            if value:
+                yield f"{labels.get(key) or key}: {value}"

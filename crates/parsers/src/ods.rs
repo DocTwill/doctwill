@@ -81,7 +81,7 @@ pub fn parse(out: &mut Builder, body: Node<'_, '_>) -> Result<()> {
         }
         let name = attr(table, "name").unwrap_or("Sheet");
         names.push(name);
-        sheet_title(out, name)?;
+        sheet_title(out, name, false)?;
         let mut number = 0usize;
         let mut width = 0;
         let mut first = true;

@@ -221,6 +221,7 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
             .total_cmp(&a.bbox.y)
             .then(a.bbox.x.total_cmp(&b.bbox.x))
     });
+    let mut previous = vec![None::<Rect>; nr * nc];
     for span in parts {
         let p = span.bbox.center();
         let r = ys
@@ -233,10 +234,25 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
             .min(nc - 1);
         let (row, col) = anchors[r * nc + c]?;
         let value = &mut values[row][col];
-        if !value.is_empty() {
+        let word = span.text.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let last = &mut previous[row * nc + col];
+        let contiguous = last.is_some_and(|prior| {
+            let gap = span.bbox.x - prior.x - prior.width;
+            let em = prior.height.min(span.bbox.height);
+            (prior.y - span.bbox.y).abs() < em * 0.18 && gap >= -em * 0.15 && gap < em * 0.15
+        });
+        if !value.is_empty()
+            && !(contiguous
+                && value.ends_with(|c: char| c.is_ascii_digit())
+                && word.starts_with(|c: char| c.is_ascii_digit()))
+        {
             value.push(' ');
         }
-        value.push_str(span.text.trim());
+        *last = Some(span.bbox);
+        value.push_str(word);
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
