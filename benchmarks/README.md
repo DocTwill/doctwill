@@ -10,6 +10,22 @@ The [dev6 extraction and default ingestion replay](extraction/README.md) covers 
 
 [Full vector retrieval and answer study](chunking/rag/README.md) · [Offline interactive report](chunking/rag/report.html) · [Replication instructions](chunking/rag/REPRODUCE.md)
 
+Version 0.1.1 includes 256 measurements. Each case below has a README, a case definition and a CSV scorecard.
+
+~~~text
+benchmarks/
+├── extraction/      dirty_data, format_compatibility, numeric_fidelity, text_fidelity
+├── structure/       complex_tables, hierarchy, layout, multipage_tables
+├── relationships/   contamination, cross_reference, cross_table, field_association
+├── chunking/        evidence_completeness, graph_aided, layout_aware, multivector, rag
+├── domains/         cad, erp, finance, legal, manufacturing, patents, scientific, utilities
+├── performance/
+├── comparison/
+└── ocr/
+~~~
+
+The 0.1.1 release and dev8 share the same reader source. Use this directory or the [benchmark download](https://github.com/DocTwill/doctwill/releases/download/v0.1.1/doctwill-0.1.1-benchmarks.zip) for the 0.1.1 replay. The tag’s original table chunk ledger identifies the reader as dev8. All 288 rows matched the 0.1.1 rerun apart from the version field.
+
 The dev8 reader and the six dev7 study exports share the same 6,605 inputs. The table below includes frozen historical experiments. Each case identifies its own input, version and scoring unit.
 
 Eight areas group 28 independently addressable cases. The source readers and older runners stay in place for compatibility. These commands verify recorded scores and do not download inputs, provision compute or call a model.
