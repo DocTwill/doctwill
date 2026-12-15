@@ -164,41 +164,23 @@ def test_cache_and_usage(fixtures, tmp_path):
     assert reader.seen[-3:] == [1, 2, 1] and multi.metadata["token_usage"]["total_tokens"] == 42
 
 
-def test_refusal_and_failed_judge_do_not_poison_cache(fixtures, tmp_path):
-    reader = Reader(answers=["I cannot transcribe this image.", "Actual text", "Recovered"])
-
-    class Judge:
-        hooks = ("non_content",)
-        cache_key = "v1"
-
-        def score(self, hook, text):
-            return None if text == "Actual text" else 0.01
-
-    loader = doctwill.Loader(ocr=reader, judge=Judge(), cache_dir=tmp_path)
+def test_refusal_does_not_poison_ocr_cache(fixtures, tmp_path):
+    reader = Reader(answers=["I cannot transcribe this image.", "Actual text"])
+    loader = doctwill.Loader(ocr=reader, cache_dir=tmp_path)
     path = fixtures / "scan.png"
     first = loader.load(path)
     assert first.metadata["ocr"]["refused"] == 1 and not first.content
-    second = loader.load(path)
-    assert second.metadata["incomplete"] and second.content == "Actual text"
-    assert loader.load(path).content == "Recovered"
+    assert loader.load(path).content == "Actual text"
     assert loader.load(path).metadata["cache_hit"]
-    assert len(reader.seen) == 3
+    assert len(reader.seen) == 2
 
 
-def test_judged_page_and_token_budget(fixtures):
+def test_native_text_does_not_require_ocr(fixtures):
     reader = Reader()
-
-    class Judge:
-        hooks = ("legibility", "non_content")
-
-        def score(self, hook, text):
-            return 0.1 if hook == "non_content" or "Warehouse 2" in text else 0.99
-
-    loader = doctwill.UnifiedDocumentLoader(ocr_provider=reader, judge=Judge())
+    loader = doctwill.UnifiedDocumentLoader(ocr_provider=reader)
     result = loader.load(fixtures / "columns.pdf", ocr_images=True)
-    assert result.native.metadata["page_routes"] == ["native", "ocr", "native"]
-    assert result.metadata.extra["token_usage"]["total_tokens"] == 14
-    assert reader.seen == [0]
+    assert result.native.metadata["page_routes"] == ["native"] * 3
+    assert not reader.seen
     assert [v[0] for v in doctwill.iter_native_sections(result)] == ["page 1", "page 2", "page 3"]
 
 
@@ -211,33 +193,6 @@ def test_cli_and_python_documents(fixtures):
             continue
         result = json.loads(subprocess.check_output([cli, str(path), "--format", "json", "--extract-images"]))
         assert result == doctwill.load(path, extract_images=True).to_dict(), path.name
-
-
-def test_judge_receipts_are_per_document(fixtures):
-    from types import SimpleNamespace
-
-    from doctwill import TypeSafeJudge
-
-    class Client:
-        def system_one(self, state, questions, *, model):
-            name = next(iter(questions))
-            return SimpleNamespace(
-                answers={name: {"noul": 0.99}}, model=model, usage=SimpleNamespace(input_tokens=7)
-            )
-
-    judge = TypeSafeJudge(client=Client(), cache_dir=False, hooks=("boilerplate", "legibility"))
-    loader = doctwill.UnifiedDocumentLoader(judge=judge, ocr_provider=Reader())
-    one = loader.load(fixtures / "columns.pdf")
-    assert one.metadata.extra["judge"]["input_tokens"] == 7
-    assert one.metadata.extra["judge"]["cached"] == 1
-    two = loader.load(fixtures / "columns.pdf", ocr_images=True)
-    assert two.metadata.extra["judge"]["input_tokens"] == 21
-    assert two.metadata.extra["judge"]["fresh"] == 3
-    assert two.metadata.extra["judge"]["cached"] == 2
-    assert "token_usage" not in two.metadata.extra
-    again = loader.load(fixtures / "columns.pdf", ocr_images=True)
-    assert again.metadata.extra["judge"]["input_tokens"] == 0
-    assert again.metadata.extra["judge"]["cached"] == 5
 
 
 def test_table_styles_and_sheet_picture(fixtures, tmp_path):

@@ -103,7 +103,7 @@ def converter(engine, tables=False):
     if engine == "doc2mark":
         from doc2mark import UnifiedDocumentLoader
 
-        loader = UnifiedDocumentLoader(ocr_provider=None, judge="none")
+        loader = UnifiedDocumentLoader(ocr_provider=None)
         return lambda path: loader.load(path).content
     if engine == "doctwill":
         from doctwill import Loader

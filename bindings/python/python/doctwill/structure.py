@@ -62,8 +62,8 @@ def _numbering(text):
     return None
 
 
-def candidates(graph):
-    """Source title candidates and position hints. The caller controls where these go."""
+def _candidates(graph):
+    """Detect source headings using text and geometry only."""
     heights = [
         _height(b) for b in graph.blocks if b.kind in _TEXT and len(b.text) > 45 and b.source.get("bbox_pt")
     ]
@@ -114,30 +114,16 @@ def candidates(graph):
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
 
 
-def _chosen(candidates, decisions):
-    available = {v["id"]: v for v in candidates}
-    if decisions is None:
-        return {
-            v["id"]: (v["level"], v["signal"])
-            for v in candidates
-            if v["signal"] == "numbering"
-            or (v["signal"] in ("capitalized", "prominent") and len(v["title"].split()) >= 2)
-        }
-    # Restrict external proposals to levels and IDs. Do not accept text, parents or ranges.
-    chosen = {}
-    for item in decisions:
-        if not isinstance(item, dict) or set(item) != {"id", "level"} or not isinstance(item["id"], str):
-            raise ValueError("Expected an id and level for each selected source heading")
-        key, level = item["id"], item["level"]
-        if key not in available or key in chosen or type(level) is not int or not 1 <= level <= 6:
-            raise ValueError("Invalid, duplicated or out-of-scope heading")
-        chosen[key] = (level, "external")
-    return chosen
-
-
-def project(graph, decisions=None):
-    """Build a copy. A section can start only at the source position of its title."""
-    selected = _chosen(candidates(graph), decisions)
+def project(graph):
+    """Derive a separate tree strictly from the current document."""
+    selected = {
+        v["id"]: (v["level"], v["signal"])
+        for v in _candidates(graph)
+        if v["signal"] == "numbering"
+        or (v["signal"] in ("capitalized", "prominent") and len(v["title"].split()) >= 2)
+    }
+    if not selected:
+        return graph
     new = []
     stack = []
     previous = None
@@ -148,7 +134,7 @@ def project(graph, decisions=None):
             stack.clear()
             previous = area
         if b.kind in _BOUND or any(v is not None for v in area):
-            new.append(replace(b))
+            new.append(b)
             continue
         if b.kind == "heading":
             native[b.id] = min(6, 1 + native.get(b.parent, 0))
@@ -174,7 +160,7 @@ def project(graph, decisions=None):
         elif stack and (b.parent is None or b.parent in native):
             new.append(replace(b, parent=stack[-1][1]))
         else:
-            new.append(replace(b))
+            new.append(b)
     return replace(graph, blocks=new, relations=list(graph.relations), warnings=list(graph.warnings))
 
 
@@ -270,6 +256,11 @@ def _compose(text, nodes, budget, measure):
 
 def _link_index(graph, lookup):
     """Only explicit edges carry cross-section context. Never expand a whole sheet."""
+    cells = {}
+    if graph.relations and any(e["type"] in ("depends_on", "lookup") for e in graph.relations):
+        from ._associations import visible_cells
+
+        cells = visible_cells(graph, lookup)
     links = {}
     for edge in graph.relations:
         key = edge["source"]
@@ -280,7 +271,15 @@ def _link_index(graph, lookup):
         ref = {"id": node.id, "kind": node.kind, "source": node.source, "signal": signal}
         if signal == "caption":
             ref["title"] = node.text
-        elif signal in {"depends_on", "read", "write", "reference", "plots"}:
+        elif signal in {"depends_on", "lookup", "read", "write", "reference", "plots"}:
+            if signal in {"depends_on", "lookup"}:
+                scalar = cells.get((edge["sheet"].casefold(), edge["range"].replace("$", "").upper()))
+                if scalar:
+                    ref.update(scalar)
+                if signal == "lookup":
+                    ref["key_cells"] = edge["key_cells"]
+                    ref["target_keys"] = edge["target_keys"]
+                    ref["field"] = edge["field"]
             ref["title"] = "!".join(str(edge[k]) for k in ("sheet", "range") if edge.get(k))
             if edge.get("cell"):
                 ref["cell"] = edge["cell"]
@@ -305,11 +304,11 @@ def _scope_label(source):
     return ""
 
 
-def enrich(graph, chunks, budget, measure, decisions=None, *, index_titles=False):
+def enrich(graph, chunks, budget, measure, *, index_titles=False):
     """Join context using only graph evidence. Preserve the primary chunk and its citations."""
     from .layout import GraphChunk
 
-    tree = project(graph, decisions)
+    tree = project(graph)
     lookup = {b.id: b for b in tree.blocks}
     links = _link_index(graph, lookup)
     result = []
@@ -349,9 +348,20 @@ def enrich(graph, chunks, budget, measure, decisions=None, *, index_titles=False
                 }
             )
         seen = set()
-        for key in c.block_ids:
+        for key, loc in zip(c.block_ids, c.sources, strict=True):
             for ref in links.get(key, ()):
-                token = (ref["id"], ref["signal"], ref.get("cell"), ref.get("title"))
+                coords = ref.get("key_cells") or ([ref["cell"]] if ref.get("cell") else [])
+                if loc.get("columns") and any(
+                    address.rstrip("0123456789") not in loc["columns"] for address in coords
+                ):
+                    continue
+                token = (
+                    ref["id"],
+                    ref["signal"],
+                    ref.get("cell"),
+                    ref.get("title"),
+                    tuple(ref.get("key_cells", ())),
+                )
                 if token not in seen:
                     refs.append(ref)
                     seen.add(token)

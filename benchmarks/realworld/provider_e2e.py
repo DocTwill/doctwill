@@ -131,7 +131,6 @@ def run(args):
         loader = doctwill.UnifiedDocumentLoader(
             ocr_provider=route,
             model=model,
-            judge="none",
             cache_dir=str(Path(tmp) / "cache"),
             cache_namespace="generated-ocr-test",
             max_retries=0,

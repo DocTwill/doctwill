@@ -7,7 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-from corpus import ROOT, rows, sha
+from corpus import ROOT, rows
 
 DEFAULT_BUDGET = 256
 
@@ -21,11 +21,6 @@ def encoder():
 
 def measure(text):
     return len(encoder().encode_ordinary(text))
-
-
-@lru_cache(maxsize=1)
-def decisions():
-    return {r["sha256"]: r for r in rows(ROOT / "results/decisions.jsonl")}
 
 
 def export(job):
@@ -48,34 +43,17 @@ def export(job):
 
         g, outline = project(g, payload["toc"], mode)
         info["outline"] = outline
-    if mode in ("guided", "hydrogen", "path", "selective", "external", "live", "context", "reviewed_context"):
-        selected = None
-        if mode in ("hydrogen", "external", "live", "reviewed_context"):
-            if mode == "live":
-                review = json.loads((root / "reviews" / (g.digest + ".json")).read_text())
-            else:
-                review = decisions()[g.digest]
-            if review["sha256"] != g.digest:
-                raise ValueError("wrong file")
-            candidates = [[v["position"], v["page"], v["title"]] for v in g.outline_candidates()]
-            if review["candidates_sha256"] != sha(
-                json.dumps(candidates, ensure_ascii=False, separators=(",", ":")).encode()
-            ):
-                raise ValueError("Candidate title sequence changed. Cannot use this review.")
-            if not all(type(i) is int and 0 <= i < len(g.blocks) for i, _ in review["positions"]):
-                raise ValueError("Invalid source position")
-            selected = [{"id": g.blocks[i].id, "level": n} for i, n in review["positions"]]
+    if mode in ("guided", "path", "selective", "context"):
         chunks = g.chunks(
             budget,
             measure=measure,
             pack_rows=False,
             graph_aided=True,
-            headings=selected,
-            index_titles=mode not in {"context", "reviewed_context"},
+            index_titles=mode != "context",
         )
-        info["outline"] = g.outline(headings=selected)
-        if mode in {"selective", "external"}:
-            plain = g.chunks(budget, measure=measure, pack_rows=False, graph_aided=True, headings=selected)
+        info["outline"] = g.outline()
+        if mode == "selective":
+            plain = g.chunks(budget, measure=measure, pack_rows=False, graph_aided=True)
             for source, augmented in zip(plain, chunks, strict=True):
                 if source.index_text != source.text or source.context_nodes != augmented.context_nodes:
                     raise ValueError("Evidence-only mode disagrees with the title projection")
@@ -96,7 +74,7 @@ def export(job):
         if mode == "compact":
             cleaned = compact(c.text)
             index = cleaned if measure(cleaned) <= budget else c.text
-        if mode in ("guided", "path", "hydrogen"):
+        if mode in ("guided", "path"):
             index = early_prefix(c, budget, measure, mode == "guided")
         if measure(index) > budget:
             raise ValueError("Index overflow")
@@ -130,15 +108,11 @@ def main():
         choices=[
             "baseline",
             "context",
-            "reviewed_context",
             "rules",
             "compact",
             "guided",
             "path",
-            "hydrogen",
             "selective",
-            "external",
-            "live",
         ],
     )
     p.add_argument("--split", choices=["all", "dev", "test", "tw"], default="all")

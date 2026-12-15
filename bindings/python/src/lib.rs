@@ -1,8 +1,6 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod worksheet;
-use doctwill::{
-    Answer, Batch, Document, Error, Judge, Loader, Recognizer, Records, Rows, Tesseract,
-};
+use doctwill::{Answer, Batch, Document, Error, Loader, Recognizer, Records, Rows, Tesseract};
 use pyo3::types::{PyBytes, PyList};
 use pyo3::{
     create_exception,
@@ -14,7 +12,6 @@ use std::{fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex, time::Durat
 struct Agent {
     obj: Py<PyAny>,
     identity: Option<String>,
-    hooks: Vec<String>,
 }
 impl Agent {
     fn new(py: Python<'_>, obj: Py<PyAny>) -> Self {
@@ -23,22 +20,7 @@ impl Agent {
             .ok()
             .and_then(|v| v.extract::<String>(py).ok())
             .filter(|s| !s.trim().is_empty());
-        let hooks = obj
-            .getattr(py, "hooks")
-            .ok()
-            .and_then(|v| v.extract::<Vec<String>>(py).ok())
-            .unwrap_or_else(|| {
-                vec![
-                    "legibility".into(),
-                    "boilerplate".into(),
-                    "non_content".into(),
-                ]
-            });
-        Self {
-            obj,
-            identity,
-            hooks,
-        }
+        Self { obj, identity }
     }
 }
 impl Recognizer for Agent {
@@ -63,34 +45,6 @@ impl Recognizer for Agent {
         .map_err(|_| Error::Invalid("OCR provider did not return a valid answer".into()))
     }
 }
-impl Judge for Agent {
-    fn identity(&self) -> Option<String> {
-        self.identity.clone()
-    }
-    fn enabled(&self, hook: &str) -> bool {
-        self.hooks.iter().any(|h| h == hook)
-    }
-    fn score(&self, hook: &str, text: &str) -> Option<(f64, bool, u64)> {
-        Python::attach(|py| {
-            let judge = self.obj.bind(py);
-            if judge.hasattr("score_with_usage").ok()? {
-                judge
-                    .call_method1("score_with_usage", (hook, text))
-                    .ok()?
-                    .extract()
-                    .ok()
-            } else {
-                judge
-                    .call_method1("score", (hook, text))
-                    .ok()?
-                    .extract()
-                    .ok()
-                    .map(|p| (p, false, 0))
-            }
-        })
-    }
-}
-
 create_exception!(_native, DocumentError, PyValueError);
 create_exception!(_native, LimitError, DocumentError);
 create_exception!(_native, UnsupportedFormatError, DocumentError);
@@ -204,7 +158,7 @@ struct PyLoader(Loader);
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_table_cells=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_table_cells=false,ocr=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -225,7 +179,6 @@ impl PyLoader {
         include_workflows: bool,
         include_table_cells: bool,
         ocr: Option<Py<PyAny>>,
-        judge: Option<Py<PyAny>>,
         cache_dir: Option<PathBuf>,
         cache_ttl: Option<u64>,
         force_ocr: bool,
@@ -264,25 +217,6 @@ impl PyLoader {
                 }
                 loader.services.ocr = Some(Arc::new(Agent::new(py, obj)));
             }
-        }
-        let judge = match judge {
-            Some(obj) if obj.bind(py).is_instance_of::<pyo3::types::PyString>() => {
-                let resolved = py
-                    .import("doctwill.judge")?
-                    .call_method1("resolve_judge", (obj,))?;
-                if resolved.is_none() {
-                    None
-                } else {
-                    Some(resolved.unbind())
-                }
-            }
-            other => other,
-        };
-        if let Some(obj) = judge {
-            if !obj.bind(py).getattr("score")?.is_callable() {
-                return Err(PyValueError::new_err("judge requires score()"));
-            }
-            loader.services.judge = Some(Arc::new(Agent::new(py, obj)));
         }
         let opts = &mut loader.options;
         opts.extract_images = extract_images;

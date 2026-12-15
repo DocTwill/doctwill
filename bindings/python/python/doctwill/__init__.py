@@ -51,7 +51,6 @@ _exports = {
     "compat": ("UnifiedDocumentLoader", "ProcessedDocument"),
     "core": ("DocumentFormat", "OutputFormat", "ConversionError", "ProcessingError", "check_mime_support"),
     "ocr": ("OCRConfig", "OCRAgent", "ChatModelOCR"),
-    "judge": ("TypeSafeJudge",),
     "agent": ("AgentDocument", "read_agent"),
     "layout": ("LayoutChunk", "GraphChunk", "DocumentGraph", "read_layout"),
     "workbook": (

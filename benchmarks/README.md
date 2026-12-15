@@ -1,8 +1,12 @@
 # Benchmark and verification report
 
+Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
+
+## Additional suites
+
 See the [32-format loader and retrieval audit](cross_format/README.md) for paired input failures, re-encoded scans, archive checks, source evidence and per-format retrieval results.
 
-See the [public PDF retrieval comparison](outline/README.md) for graph-aided chunks, optional external heading review and [variable token budgets](outline/sizes.md).
+See the [public PDF retrieval comparison](outline/README.md) for graph-aided chunks, [variable token budgets](outline/sizes.md).
 
 See the [development retrieval tests](domain/README.md) for workbook, CAD and markup coverage. See the [cross-engine benchmarks](engines/README.md) and the [merged-cell results for 0.1.0](engines/merged/README.md) for current comparisons.
 
@@ -31,7 +35,7 @@ These are single-machine observations. Only the TXT output matched byte for byte
 ## Fidelity and scale
 
 - The generated two-column PDF kept left-before-right ordering, three original page locations and one copy of the running header. A ruled PDF retained its merged header. Separate Word and PowerPoint tables preserved row and column spans. All four upstream complex-table files produced a grid with ten merged regions.
-- Tesseract 5.5.5 returned the expected invoice number and total for the scan-only PDF, eight still-image formats and the image embedded in DOCX, PPTX and XLSX. Other tests exercised provider refusal, unavailable judgment, token accounting, cache invalidation and neighbor-page selection. The OCR quality check covers a clean synthetic English invoice.
+- Tesseract 5.5.5 returned the expected invoice number and total for the scan-only PDF, eight still-image formats and the image embedded in DOCX, PPTX and XLSX. Other tests exercised provider refusal, token accounting, cache invalidation and neighbor-page selection. The OCR quality check covers a clean synthetic English invoice.
 - The CLI and Python bindings agreed on all structured fields for 18 sample documents, four layout documents, 12 external workbooks and two associated JSON files. The typed workbook comparison covered all 12 external workbooks plus the generated ledger and North Pier sales sheet.
 - All 29 single-file and 16 cross-file answer literals were present in their original documents. With the reference BM25 benchmark's 256-token layout chunks, exact identifier priority and bounded context expansion, top-one retrieval matched the reference at 29/29 single-file and 14/16 cross-file. Both engines missed the same two cross-language queries.
 - The reference spreadsheet scale check verified 100,000 rows, 9,992 chunks and a maximum of 249 tokens under a 256-token cap. Separate checks covered merged years, a 101-column sheet and reconstruction of an oversized note.
@@ -48,7 +52,7 @@ Use a checkout of the reference project alongside this repository. Run the follo
 
 ~~~sh
 uv pip install maturin pytest ruff xlsxwriter xlwt openpyxl chardet python-pptx python-docx reportlab pillow pillow-heif
-uv pip install langchain-openai langchain-google-genai langchain-anthropic 'typesafe-sdk>=0.7.2,<0.8'
+uv pip install langchain-openai langchain-google-genai langchain-anthropic
 cargo build --release --locked -p doctwill-cli
 maturin develop --release --locked
 cargo test --workspace --locked

@@ -13,7 +13,6 @@ from tempfile import NamedTemporaryFile
 from ._native import Document, Loader
 from .core import DocumentFormat, OutputFormat, check_mime_support
 from .core.base import DocumentMetadata
-from .judge import resolve_judge
 from .ocr import OCRAgent, OCRConfig
 from .utils.output_paths import is_inside, plan_output_names
 
@@ -49,22 +48,18 @@ class ProcessedDocument:
         }
 
 
-def as_document(doc, judge_usage=None, *, values=None):
+def as_document(doc, *, values=None):
     if values is None:
         values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
     sheets = values.setdefault("sheet_names", None) or []
     values.setdefault("page_count", values.get("slide_count") or len(sheets) or None)
     extra = {
-        k: values[k]
-        for k in ("token_usage", "token_usage_cached", "judge", "incomplete", "cache_hit")
-        if k in values
+        k: values[k] for k in ("token_usage", "token_usage_cached", "incomplete", "cache_hit") if k in values
     }
     # A preflight counts full-page renders as well as distinct figures.
     if "ocr_candidates" in values:
         extra["image_count"] = values["ocr_candidates"]
-    if judge_usage is not None:
-        extra["judge"] = judge_usage
     if "ocr" in values:
         stats = values["ocr"]
         extra["ocr_issues"] = {
@@ -125,7 +120,6 @@ class UnifiedDocumentLoader:
         ocr_provider="openai",
         *,
         ocr_config=None,
-        judge=None,
         cache_dir=None,
         table_style="minimal_html",
         model=None,
@@ -139,7 +133,6 @@ class UnifiedDocumentLoader:
         location=None,
         **settings,
     ):
-        self.judge = resolve_judge(judge or "none")
         self.cache_dir = cache_dir
         self.table_style = getattr(table_style, "value", table_style) or "minimal_html"
         self.ocr_config = ocr_config or getattr(ocr_provider, "config", None) or OCRConfig()
@@ -199,7 +192,6 @@ class UnifiedDocumentLoader:
         handler = self.ocr if ocr_images else None
         return Loader(
             ocr=handler,
-            judge=self.judge,
             cache_dir=self.cache_dir,
             table_style=self.table_style,
             delimiter=delimiter,
@@ -242,12 +234,7 @@ class UnifiedDocumentLoader:
 
     def _convert(self, doc, fmt):
         values = doc.metadata
-        usage = values.get("judge")
-        if self.judge and usage is not None:
-            from .judge.questions import PRICE_PER_INPUT_TOKEN
-
-            usage["cost_usd"] = round(usage.get("input_tokens", 0) * PRICE_PER_INPUT_TOKEN, 8)
-        result = as_document(doc, usage, values=values)
+        result = as_document(doc, values=values)
         if fmt == OutputFormat.JSON:
             result.content = json.dumps(result.to_dict(), ensure_ascii=False, indent=2)
         elif fmt == OutputFormat.TEXT:

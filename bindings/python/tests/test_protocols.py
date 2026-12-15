@@ -84,14 +84,8 @@ def server(monkeypatch):
                     "usage": {"input_tokens": 19, "output_tokens": 5},
                 }
             else:
-                payload = {
-                    "model": "jev-1.13.0",
-                    "usage": {"input_tokens": 6, "output_tokens": 0},
-                    "answers": {
-                        k: {"type": "noul", "noul": 0.99 if k == "legibility" else 0.01}
-                        for k in req["questions"]
-                    },
-                }
+                self.send_error(404)
+                return
             body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -143,27 +137,6 @@ def test_image_protocol(server, provider, package, model):
     doc = doctwill.load_bytes("image.png", data, ocr=agent)
     assert doc.content == "INVOICE 78421" and doc.metadata["token_usage"]["total_tokens"] == 24
     assert len(calls) == 2
-
-
-def test_judge_protocol(server):
-    sdk = pytest.importorskip("typesafe_sdk")
-    url, calls = server
-    import inspect
-
-    options = (
-        {"compression": False} if "compression" in inspect.signature(sdk.TypeSafeClient).parameters else {}
-    )
-    client = sdk.TypeSafeClient(api_key="local-test", base_url=url, timeout=3, **options)
-    judge = doctwill.TypeSafeJudge(cache_dir=False, client=client)
-    try:
-        for hook in ("legibility", "boilerplate", "non_content"):
-            assert judge.score(hook, "Clear text") == pytest.approx(0.99 if hook == "legibility" else 0.01)
-            assert judge.score(hook, "Clear text") is not None
-        assert len(calls) == 3
-        assert judge.usage()["input_tokens"] == 18
-        assert judge.usage()["cached"] == 3
-    finally:
-        judge.close()
 
 
 @pytest.mark.parametrize(

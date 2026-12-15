@@ -1,4 +1,4 @@
-"""Source scope, external hints and evidence preservation for graph-aided projection."""
+"""Source scope, sibling boundaries and evidence preservation for graph-aided projection."""
 
 import copy
 import json
@@ -38,41 +38,28 @@ def test_graph_projection_retains_primary_text_and_citations():
         assert len(c.index_text.encode()) <= 31
 
 
-def test_constrained_proposals_and_sibling_conflicts():
-    g = doctwill.DocumentGraph("spec.pdf", "d")
-    h = g.add("normal", "**Installation**", {"page": 1})
-    body = g.add("normal", "Use a torque wrench.", {"page": 2})
-    other = g.add("normal", "**Inspection**", {"page": 2})
-    g.add("normal", "Recheck alignment.", {"page": 3})
-    headings = [{"id": other, "level": 1}, {"id": h, "level": 1}]
-    assert [r["id"] for r in g.outline_candidates()] == [h, other]
-    chunks = g.chunks(150, headings=headings, index_titles=True)
-    assert chunks[1].section_path == ()  # one chunk straddles the two topics
-    assert chunks[-1].section_path == (other,)
+def test_sibling_conflicts_do_not_supply_an_unshared_heading():
+    graph = doctwill.DocumentGraph("spec.pdf", "d")
+    first = graph.add("text", "Chapter 1 Installation", {"page": 1})
+    graph.add("text", "Use a torque wrench.", {"page": 2})
+    second = graph.add("text", "Chapter 2 Inspection", {"page": 2})
+    graph.add("text", "Recheck alignment.", {"page": 3})
+    chunks = graph.chunks(150, index_titles=True)
+    assert chunks[1].section_path == ()
+    assert chunks[-1].section_path == (second,)
     assert "Installation" not in chunks[-1].index_text
-    assert [q["id"] for q in g.outline(headings=headings)] == [h, other]
-    for bad in [
-        [{"id": body, "level": 2}],
-        [{"id": "other:b1", "level": 1}],
-        [{"id": h, "level": True}],
-        [{"id": h, "level": 7}],
-        headings + headings,
-        [{"id": h, "level": 1, "title": "invented"}],
-    ]:
-        with pytest.raises(ValueError):
-            g.chunks(150, headings=bad)
+    assert [q["id"] for q in graph.outline()] == [first, second]
 
 
-def test_native_anchors_survive_abstention_and_areas_do_not_leak():
+def test_native_anchors_and_areas_do_not_leak():
     g = doctwill.DocumentGraph("spec.pptx", "deck")
     h = g.add("heading", "Key dates", {"slide": 1})
     g.add("normal", "Stage A", {"slide": 1}, h)
     g.add("normal", "Stage B", {"slide": 2})
-    c = g.chunks(256, headings=[])
+    c = g.chunks(256, graph_aided=True)
     assert c[0].section_path == (h,)
     assert c[-1].section_path == ()
     assert all(r["source"].get("slide") == 2 for r in c[-1].context_nodes)
-    assert g.outline_candidates() == []
 
 
 def test_unstructured_source_falls_back_without_fake_section(tmp_path):
@@ -176,7 +163,7 @@ def test_prose_headings_and_numeric_line_items_have_separate_roles(tmp_path):
         "Chapter 3 Incoming goods\nPart 726\nStock 80\nPrice 5\n\nSection 4 Inspection\nPass quality control.\n"
     )
     graph = doctwill.read_layout(f)
-    assert all(c["title"] != "Part 726" for c in graph.outline_candidates())
+    assert all(c["title"] != "Part 726" for c in graph.outline())
     cited = [c for c in graph.chunks(graph_aided=True) if "Stock 80" in c.text]
     assert cited and "Incoming goods" in cited[0].text and "Part 726" in cited[0].text
     assert any("Inspection" in node["title"] for node in graph.outline())

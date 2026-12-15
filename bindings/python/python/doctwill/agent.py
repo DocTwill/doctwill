@@ -64,7 +64,7 @@ class AgentDocument:
                 if common and common.get("handle") is not None:
                     self._entities[format(common["handle"], "X")] = (name, fields)
 
-    def to_dict(self, *, graph_aided=False, headings=None):
+    def to_dict(self, *, graph_aided=False):
         """The Rust envelope plus typed, explicitly linked layout nodes."""
         result = self.document.to_agent()
         result["layout"] = {
@@ -85,10 +85,10 @@ class AgentDocument:
             ],
             "warnings": self.graph.warnings,
         }
-        if graph_aided or headings is not None:
+        if graph_aided:
             result["layout"]["outline"] = [
                 {**n, "id": self._ids[n["id"]], "parent": self._ids.get(n["parent"])}
-                for n in self.graph.outline(headings=headings)
+                for n in self.graph.outline()
             ]
         return result
 
@@ -260,6 +260,10 @@ class AgentDocument:
         if b.kind == "row":
             cells = self._row(b, chunk.sources[0])
             item["data"] = {"sheet": b.source["sheet"], "cells": cells}
+            if identity := chunk.sources[0].get("identity_cell"):
+                keys = self._row(b, {"columns": [identity.rstrip("0123456789")]})
+                if len(keys) == 1 and keys[0]["cell"] == identity:
+                    item["data"]["identity"] = keys[0]
             scope = {c["cell"] for c in cells}
         else:
             scope = None
@@ -411,7 +415,6 @@ class AgentDocument:
         category=None,
         max_text_size=None,
         graph_aided=False,
-        headings=None,
         index_titles=False,
     ):
         """Yield self-contained dictionaries. The budget includes the full compact JSON representation."""
@@ -426,7 +429,6 @@ class AgentDocument:
                 measure=measure,
                 pack_rows=False,
                 graph_aided=graph_aided,
-                headings=headings,
                 index_titles=index_titles,
             ),
             1,
@@ -440,11 +442,12 @@ class AgentDocument:
                 data = item["data"]
                 cells = data["cells"]
                 if cells and not any("field" in c for c in cells):
-                    compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in cells)
+                    view = [data["identity"], *cells] if "identity" in data else cells
+                    compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
             for packet in self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids):
-                if graph_aided or headings is not None or index_titles:
+                if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
                     yield from self._with_context(packet, chunk, max_size, text_budget, measure)
                 else:
@@ -469,8 +472,26 @@ class AgentDocument:
             ]
         if packet["kind"] == "row":
             cells = {c["cell"] for c in packet.get("data", {}).get("cells", ())}
-            refs = [r for r in refs if not r.get("cell") or r["cell"] in cells]
+            refs = [
+                r
+                for r in refs
+                if (not r.get("cell") or r["cell"] in cells) and set(r.get("key_cells", ())).issubset(cells)
+            ]
         index = chunk.index_text if chunk.text == packet["text"] else packet["text"]
+        # A repeated row identity is reader context. Keep the original compact
+        # physical fields as search terms, without overweighting that identity
+        # once for every fragment of a wide row.
+        if (
+            packet["kind"] == "row"
+            and packet["evidence"][0].get("identity_cell")
+            and not packet["evidence"][0].get("part")
+        ):
+            data = packet.get("data", {})
+            values = data.get("cells", ())
+            if values and all("field" not in c for c in values):
+                passage = data["sheet"] + "\n" + " | ".join(c["value"] for c in values)
+                if measure(passage) <= text_budget:
+                    index = passage
         extra = {"context_nodes": refs, "index_text": index}
         if measure(_encode({**packet, **extra})) <= budget:
             yield {**packet, **extra}
@@ -527,7 +548,12 @@ def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):
         image_references=ext == ".pdf",
         ocr=None if ext == ".pptx" else ocr,
     ).load(path)
-    if ext in {".xlsx", ".xlsm", ".pptx"}:
+    if ext in {".xlsx", ".xlsm"}:
+        from .layout import _digest, _sheets
+
+        graph = DocumentGraph(path.name, _digest(path))
+        _sheets(graph, path, include_workflows, sheet_mode, native=doc)
+    elif ext == ".pptx":
         graph = read_layout(path, include_workflows=include_workflows, sheet_mode=sheet_mode, ocr=ocr)
     else:
         graph = DocumentGraph(path.name, doc.metadata["sha256"])

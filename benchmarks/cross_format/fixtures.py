@@ -10,7 +10,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "accuracy"))
-from formats import IMAGES, INDUSTRIES, verify_family
+from formats import IMAGES, INDUSTRIES, supported_formats, verify_family
 
 SCOPES = ("Alder", "Birch", "Cedar")
 
@@ -179,12 +179,18 @@ def receipts(args):
                     image.save(dest, format="HEIF" if ext == "heic" else ext.upper())
 
 
-def check(root):
+def check(root, *, images=True):
     for name in INDUSTRIES:
         files = sorted((root / "matched").glob(name + ".*"))
-        verify_family([p for p in files if p.suffix != ".dxfb"])
+        if images:
+            verify_family([p for p in files if p.suffix != ".dxfb"])
+        elif not (supported_formats() - set(IMAGES)).issubset({p.suffix[1:] for p in files}):
+            raise ValueError("Missing non-image format")
+
         if not (root / "matched" / (name + ".dxfb")).read_bytes().startswith(b"AutoCAD Binary DXF"):
             raise ValueError("Missing binary DXF")
+    if not images:
+        return
     for ext in IMAGES:
         if len(list((root / "scans").glob("*." + ext))) != 24:
             raise ValueError(ext)

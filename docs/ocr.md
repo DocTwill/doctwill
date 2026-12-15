@@ -2,7 +2,7 @@
 
 The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target PNG, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
 
-See the [live E2E results](../benchmarks/realworld/providers.md) for all six routes, including both Vertex clients and the independent TypeSafe check.
+See the [live E2E results](../benchmarks/realworld/providers.md) for all six routes, including both Vertex clients.
 
 ## Choose one provider
 
@@ -57,32 +57,18 @@ You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, mode
 
 ## What gets sent
 
-By default the loader keeps legible PDF text. With OCR enabled, missing or garbled text, a low legibility verdict or a dominant image with sparse text can route the page to a raster. Eligible embedded pictures on other pages may be sent separately. `force_ocr=True` requests every PDF page. `context_pages=1` includes up to one neighboring page on each side of a page request. The default is zero and the maximum is four. An OCR failure preserves available native text and marks the result incomplete. Standalone image OCR can produce an empty document when no usable answer is available.
-
-Install `typesafe-sdk>=0.7.2,<0.8` for the optional judge. With `TYPESAFE_API_KEY` configured, pass `judge="typesafe"` or create an explicit judge. It can send sampled page text, a repeated edge line, or a short OCR answer to the service. Configure only the hooks permitted for the document. A judge without an answer leaves the deterministic decision in place.
-
-~~~python
-from doctwill import Loader, TypeSafeJudge
-
-judge = TypeSafeJudge(hooks=("boilerplate",), cache_dir=False)
-try:
-    doc = Loader(judge=judge).load("report.pdf")
-    print(doc.metadata.get("judge"))
-finally:
-    judge.close()
-~~~
+By default the loader keeps legible PDF text. With OCR enabled, missing or garbled text or a dominant image with sparse text can route the page to a raster. Eligible embedded pictures on other pages may be sent separately. `force_ocr=True` requests every PDF page. `context_pages=1` includes up to one neighboring page on each side of a page request. The default is zero and the maximum is four. An OCR failure preserves available native text and marks the result incomplete. Standalone image OCR can produce an empty document when no usable answer is available.
 
 ## Accounting and cache lifetime
 
 - `cache_dir` on the loader enables atomic local JSON document and OCR caches. Leave it unset for no persistent loader cache. Set `cache_ttl` in seconds for expiry. Use a separate private directory per authorization scope. Cache files contain document text and can include images.
 - Cloud agents require an explicit `cache_namespace` before the loader writes persistent entries. Give each deployment, credential scope and answer-changing configuration its own non-secret namespace. A caller-provided `model_id` identifies an injected runnable. The model, prompt, schema, settings and image context participate in the cache identity.
-- OCR refusals, empty responses and unavailable judgments prevent a complete-document cache write. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
-- TypeSafe verdict caching is separate. `cache_dir=False` on the judge selects memory only. `VerdictCache` implementations can be supplied by the application, including shared caches. Use `judge.close()` to release a client.
+- OCR refusals and empty responses prevent a complete-document cache write. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
 - The optional APIs have been exercised with the real client libraries pointed at local protocol fixtures. No remote accuracy, billing or provider availability is implied.
 
 ## OCR preflight and incomplete documents
 
-For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to inspect `metadata["ocr_candidates"]`. With a provider configured, the compatibility loader's text-only read supplies the estimate as `metadata.extra["image_count"]`. The estimate includes predicted full-page renders and distinct embedded figures. It is approximate. A judge, shared pictures, different rendering options, refusals and transport retries can change usage. Use actual provider receipts for billing.
+For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to inspect `metadata["ocr_candidates"]`. With a provider configured, the compatibility loader's text-only read supplies the estimate as `metadata.extra["image_count"]`. The estimate includes predicted full-page renders and distinct embedded figures. It is approximate. Shared pictures, different rendering options, refusals and transport retries can change usage. Use actual provider receipts for billing.
 
 A skipped or undecodable embedded image during OCR leaves a warning, a failure count and incomplete metadata. Preserve the text already read and its token usage. Route incomplete documents to review and keep them out of the completed-result cache. Explicit image extraction without OCR still enforces hard resource limits. Some Office screenshots have a bitmap inside an EMF container. Only the single bitmap form is decoded. Arbitrary EMF drawing commands are unsupported.
 

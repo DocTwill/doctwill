@@ -6,7 +6,7 @@ pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     Result, Source, Table, TableCell, TableStyle,
 };
-pub use doctwill_parsers::{Answer, Judge, Recognizer, Records, Rows, Services, Tesseract, biff};
+pub use doctwill_parsers::{Answer, Recognizer, Records, Rows, Services, Tesseract, biff};
 use std::{fs::File, io::Read, path::Path};
 
 #[derive(Default, Clone)]

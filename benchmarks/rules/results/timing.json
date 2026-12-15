@@ -1,0 +1,12 @@
+{
+  "python": "3.12.12",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "version": "0.2.0.dev5",
+  "n": 12,
+  "median": {
+    "load_layout_ms": 2.0662,
+    "join_ms": 0.0719,
+    "plain_ms": 0.0333,
+    "graph_ms": 0.3056
+  }
+}

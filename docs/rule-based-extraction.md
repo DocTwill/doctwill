@@ -1,6 +1,6 @@
 # Rule-based PDF extraction in DocTwill
 
-The default loader runs locally. Each stage uses information in the file to decide whether a more specialized reading is justified. An OCR provider or a TypeSafe judge is optional.
+The default loader runs locally. Each stage uses information in the file to decide whether a more specialized reading is justified. Only the optional OCR step accepts a model provider.
 
 ## Research and implementation
 

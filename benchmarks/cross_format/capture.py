@@ -38,8 +38,8 @@ def record(group, path, queries, *, limit=None):
     }
 
 
-def samples(root):
-    check(root)
+def samples(root, *, images=False):
+    check(root, images=images)
     for name, groups in cases():
         questions = [
             {
@@ -52,7 +52,10 @@ def samples(root):
             for field, value in pairs
         ]
         for f in sorted((root / "matched").glob(name + ".*")):
-            yield record("matched", f, questions)
+            if images or f.suffix[1:] not in IMAGES:
+                yield record("matched", f, questions)
+    if not images:
+        return
     for f in sorted((root / "scans").glob("*")):
         truth = json.loads((root / "public/receipt" / (f.stem + ".json")).read_text())
         yield record(
@@ -141,5 +144,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--images", action="store_true", help="Add local Tesseract controls")
     a = p.parse_args()
-    capture(a.root, list(samples(a.root)), "controlled", a.jobs)
+    capture(a.root, list(samples(a.root, images=a.images)), "controlled", a.jobs)

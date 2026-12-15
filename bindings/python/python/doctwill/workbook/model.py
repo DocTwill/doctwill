@@ -356,6 +356,7 @@ class Sheet:
     comments: dict[str, str] = field(default_factory=dict)
     _physical: Callable | None = field(default=None, repr=False, compare=False)
     formulas: dict[str, str | None] = field(default_factory=dict)
+    _table_definitions: tuple = field(default=(), repr=False, compare=False)
 
 
 @dataclass

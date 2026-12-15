@@ -27,7 +27,7 @@ mod services;
 mod sheet_media;
 mod spreadsheet;
 use doctwill_core::{Builder, Format, Kind, Result, Source, invalid};
-pub use services::{Answer, Judge, Recognizer, Services, Tesseract};
+pub use services::{Answer, Recognizer, Services, Tesseract};
 
 fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> Result<()> {
     let options = session.options;

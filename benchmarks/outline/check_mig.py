@@ -8,25 +8,18 @@ from pathlib import Path
 
 import doctwill
 from corpus import ROOT, rows, verified
-from prepare import decisions, measure
+from prepare import measure
 
 
 def check(root):
     record = next(r for r in rows(ROOT / "manifest.jsonl") if r["split"] == "tw")
     doc = doctwill.read_agent(verified(root, record))
-    graph = doc.graph
-    review = decisions()[graph.digest]
-    reviewed = [{"id": graph.blocks[i].id, "level": level} for i, level in review["positions"]]
-    for mode, hints in [("selective", None), ("external", reviewed)]:
+    for mode in ("selective",):
         prepared = json.loads(zlib.decompress((root / mode / "twmig.z").read_bytes()))["chunks"]
-        layout = doc.to_dict(graph_aided=True, headings=hints)["layout"]
+        layout = doc.to_dict(graph_aided=True)["layout"]
         ids = {n["id"] for n in layout["nodes"]}
         for budget in (1024, 2048):
-            packets = list(
-                doc.chunks(
-                    graph_aided=True, headings=hints, measure=measure, max_text_size=256, max_size=budget
-                )
-            )
+            packets = list(doc.chunks(graph_aided=True, measure=measure, max_text_size=256, max_size=budget))
             missing = partial = 0
             for p in packets:
                 assert measure(json.dumps(p, ensure_ascii=False, separators=(",", ":"))) <= budget

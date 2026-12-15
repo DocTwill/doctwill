@@ -64,9 +64,16 @@ def add_workflows(graph, inventory):
         connect(bid, target, "invokes")
 
 
-def resolve_links(graph, inventory):
+def resolve_links(graph, inventory, definitions, visibility):
     """Link formulas, chart series and literal VBA references without expanding ranges."""
+    from bisect import bisect_left
+
+    from ._associations import structured_range
     from .workbook.package import range_position
+
+    def overlaps(numbers, start, end):
+        i = bisect_left(numbers, start)
+        return i < len(numbers) and numbers[i] <= end
 
     tables = defaultdict(list)
     for b in graph.blocks:
@@ -81,6 +88,7 @@ def resolve_links(graph, inventory):
             [
                 ("depends_on", addr, ref)
                 for addr, values in b.attributes.get("references", {}).items()
+                if addr not in b.attributes.get("dynamic_references", ())
                 for ref in values
             ]
             if b.kind == "row"
@@ -97,14 +105,26 @@ def resolve_links(graph, inventory):
                 if ref["sheet"]
             )
         for kind, addr, ref in refs:
-            sheet, sep, cells = ref.rpartition("!")
+            if "[" in ref:
+                resolved = structured_range(ref, b.source.get("sheet", ""), addr, definitions)
+                if not resolved:
+                    b.attributes.setdefault("unresolved_references", []).append(ref)
+                    continue
+                sheet, cells = resolved
+                sep = True
+            else:
+                sheet, sep, cells = ref.rpartition("!")
             sheet = sheet.strip("'").replace("''", "'") if sep else b.source.get("sheet", "")
-            key = sheet.casefold(), cells.replace("$", "").upper()
+            key = sheet.casefold(), cells
             if key not in cache:
                 values = names.get((key[0], cells.casefold()), names.get(("", cells.casefold()), []))
                 if len(values) == 1:
                     sheet, cells = values[0]["sheet"], values[0]["address"]
-                area = range_position(cells.replace("$", "").upper())
+                area = range_position(cells.replace("$", "").upper()) if len(values) < 2 else None
+                if area and sheet.casefold() in visibility:
+                    rows, cols = visibility[sheet.casefold()]
+                    if overlaps(rows, area[0], area[2]) or overlaps(cols, area[1], area[3]):
+                        area = None
                 matches = []
                 if area:
                     y, x, bottom, right = area
@@ -194,6 +214,14 @@ def follow(graph, chunks, index, budget, measure, hops):
                     continue
                 visited.add(key)
                 for edge in links[key]:
+                    if edge["type"] in {"lookup", "depends_on"}:
+                        coords = edge.get("key_cells") or ([edge["cell"]] if edge.get("cell") else [])
+                        if any(
+                            loc.get("columns")
+                            and any(c.rstrip("0123456789") not in loc["columns"] for c in coords)
+                            for loc in current.sources
+                        ):
+                            continue
                     bounds = (
                         range_position(edge["range"].replace("$", "").upper()) if edge.get("range") else None
                     )

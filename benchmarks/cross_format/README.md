@@ -21,77 +21,46 @@ The [previous wheel](results/before.csv) and [development build](results/after.c
 - The remaining two low-confidence reads were retried outside the baseline audit. The public receipt was readable using an explicit [local Vision callback](local_retry.py). Only the two approved pages of the [Taiwan conservation handout](https://data.gov.tw/dataset/175792) went through the existing Vertex Hydrogen OCR adapter. Both returned text with separate page locations. The printed distance, hotline number and headings matched visual inspection. This is a spot check. See [the request receipt](results/ocr-receipt.json). No other public scans were sent to a cloud service.
 - On [995 public documents with independent reference text](results/retention.csv), the mean native token recall was **99.81%**. Four image-only PDFs and one source rejected by the strict reference XML parser lack usable reference text. Token counts do not measure field association, reading order or answer accuracy.
 
-## Coverage and matched retrieval
+## Rule-based retrieval in 0.2.0.dev5
 
-The old fixture writer requested a nonexistent LibreOffice slideshow export filter. It silently omitted PPS. The corrected check uses `MS PowerPoint 97 AutoPlay`, verifies each output and checks the canonical set against the [Rust enum](../../crates/core/src/lib.rs). [42 extension routes](results/routes.csv) were exercised. Each ZIP, TAR, TAR.GZ and TGZ test processed 33 ordered members including binary DXF. The [basic association check](results/simple-fields.csv) found 960 of 960 expected pairs using text or adjacent structured row cells. Those are distinct from the retrieval probes.
+Run the [offline suite](../rules/README.md) first. This larger replay adds public inputs and measures BM25 at 128, 256, 384, 512, 768 and 1,024 o200k tokens. The table below uses 384 tokens, local graph context and original passage text for ranking. No OCR or model call enters this retrieval score. The historical extraction audit above includes separate image controls.
 
-For the [matched retrieval suite](fixtures.py), six business contexts each have three scopes with the same five field names and distinct values. The six contexts cover finance, manufacturing, legal records, science, patents and utilities. Each file competes against five other files of the same format. Each of the 32 canonical formats has 90 probes. Scoring requires the correct source, field, exact value and nearest applicable scope within one hit. Binary DXF contributes another 90 probes separately.
-
-| 384 index tokens | Top 1 | Top 5 |
-|---|---:|---:|
-| [Before the record and heading fixes](results/before-field-repair.csv), 32 formats | 2,753 / 2,880 | 2,789 / 2,880 |
-| After the fixes, 32 formats | 2,866 / 2,880 | 2,880 / 2,880 |
-| Additional binary DXF | 88 / 90 | 90 / 90 |
-
-Numeric field runs were being classified as headings. Top-level JSON object arrays could also split between a key and its value. The fixes retain actual record boundaries and avoid promoting distinct adjacent numeric fields. These fixtures were examined during development. Local graph context alone did not improve the final matched Top 5 at 384. The improvement above is from the record and layout fixes. These results cannot predict accuracy on uncontrolled files.
-
-## Public data and source fixtures
-
-The retrieval inputs include 196 original files and project fixtures across 23 formats. Ten lacked a suitable independent anchor, leaving 186 with probes. The image comparison adds 24 original receipt scans in JPEG and seven alternative encodings of the same pixels. Ten public PPTX files were also exported as PPS. Re-encodings are paired tests of the loader, not additional independent documents.
-
-| Evidence task at 384 tokens | Probes | Top 1 | Top 5 | Present below Top 5 |
+| Group | Questions | Top 1 | Top 5 | Complete match below Top 5 |
 |---|---:|---:|---:|---:|
-| Public government text anchors in ten formats | 300 | 71 | 128 | 57 |
-| Technical specifications in Markdown, TXT and HTML | 90 | 7 | 14 | 67 |
-| Public format fixtures | 73 | 34 | 59 | 1 |
-| Public workbooks, sheet, label and integer together | 125 | 39 | 68 | 22 |
-| CAD source handle for a line identified by layer and location | 45 | 20 | 32 | 13 |
-| Re-encoded public slide decks in PPS | 30 | 9 | 19 | 7 |
-| Receipt totals in eight encodings, Tesseract | 192 | 93 | 95 | 22 |
-| Same receipts with local Vision retry for empty results | 192 | 100 | 102 | 22 |
+| Government text anchors in 10 formats | 300 | 170 | 184 | 1 |
+| Technical specifications in Markdown, TXT and HTML | 90 | 44 | 73 | 8 |
+| Public format fixtures | 73 | 55 | 60 | 0 |
+| Workbook sheet, label and integer | 125 | 56 | 81 | 9 |
+| CAD line identified by layer and coordinates | 45 | 30 | 45 | 0 |
+| Public slide decks converted to PPS | 30 | 23 | 26 | 0 |
+| Matched fields in 24 generated formats and binary DXF | 2,250 | 2,250 | 2,250 | 0 |
 
-**Interpreting misses.** The text locator selects a distinctive short sequence in a separate reference and withholds the following two tokens. A hit must preserve the whole sequence in order in a single primary chunk of the right document. A field name inserted between adjacent values fails this strict test. In the government set 113 misses had all terms somewhere but no exact sequence in a single passage. Two had missing reference tokens. Inspection found the reference had joined separate PowerPoint words across line breaks. Similar limitations apply to styles, dynamic presentation dates and optional hyphens in the fixture group. A failed match warrants inspection before inferring lost content.
+The [diagnostic ledger](results/diagnostics.csv) distinguishes ranking misses from absent evidence. Among the 115 government locator failures, 113 contain all words somewhere but miss the exact sequence in one chunk. Two reference phrases concatenate words across slide line breaks. A literal sequence is a stringent test for JSON and XML since intervening field names count against it. A miss does not establish a lost value.
 
-The workbook and CAD tests rank within each source. The CAD oracle uses Cadkit and checks a handle, without proving complete geometry. The receipt question gives merchant and date. The exact total must occur in the correct receipt. A repeated amount elsewhere on that receipt can also score. The same original receipt accounted for all seven blank image reads, one per affected encoding.
+Use the [separate workbook experiment](../rules/README.md#optional-public-replication) for row and key lookup quality. Here the mixed graph includes workflow and formula candidates for XLSM, whereas that experiment compares physical rows and separate data packets. Restoring previously missing shared-formula records introduced competing hits. In the mixed table-mode test the 384-token workbook count fell from 84 to 81 during development.
 
-**Tradeoffs.** At 384 tokens the government locator test fell from 128 to 126 Top 5 hits when titles entered the index. The technical set rose from 14 to 15. After the record fix one public JSON Top 1 match was lost at each of 768 and 1,024. Top 5 stayed unchanged. No global budget or heading policy follows from these tests.
+A text probe supplies a short anchor, withholding the following two reference tokens. Source material comes from separate text witnesses, native public specifications and independent fixture readers. The correct document and contiguous sequence must appear in one primary passage. Ten of 196 original inputs could not supply a suitable probe. Re-encoded PPS files reuse their public PPTX probes. Workbook and CAD search is document scoped. The CAD task checks a Cadkit handle rather than full drawing fidelity. Other groups search within their format and task class. Each generated workbook or document competes against five other domains. A controlled hit requires the right field, adjacent number and group.
 
-## Reproduction
+[Per-format results](results/summary.csv) · [Coverage and failures](results/coverage.csv) · [52,434 individual condition rows](results/scores.csv.gz)
 
-Use the [existing public corpus and its independent witnesses](../realworld/README.md), [CAD drawings and oracle](../accuracy/README.md), [domain sources and workbook labels](../domain/README.md) and [pinned multilingual E5 model](../outline/README.md#reproduce-locally). The [supplementary manifests](sources.jsonl) pin [Apache Tika](https://github.com/apache/tika), [Xberg](https://github.com/xberg-io/test_documents), [SROIE](https://github.com/zzzDavid/ICDAR-2019-SROIE), RFC Editor and [Rust RFCs](markdown.jsonl). Downloaded source material and embeddings stay outside version control. Use an isolated environment for untrusted inputs.
+## Reproduce the extended run
 
-The generator uses the writer dependencies in the accuracy suite. This run used LibreOffice, Poppler, Tesseract with eng, chi_tra and cym data, and LibreDWG 0.15. The Vision control requires macOS with Swift. The Python extraction environment needs the utilities extra, lxml and tiktoken. The embedding script also needs Transformers, PyTorch and NumPy. Choose a fresh root. The live OCR check is excluded from replay.
+The [main benchmark](../rules/README.md) needs none of these additional datasets. For this extension use the historical [government corpus and text witnesses](../realworld/README.md), [domain files](../domain/README.md), [CAD oracle and workbook labels](../accuracy/README.md). Set CORPUS, DOMAIN and CAD to their respective roots. The supplementary [source list](sources.jsonl) and [Markdown list](markdown.jsonl) pin the other files. Install the writer dependencies of the accuracy suite and tiktoken 0.14.0 for token counting. LibreOffice and Poppler supply independent format references. Download and parse only within an environment appropriate for public files.
 
 ~~~sh
 set -eu
 B=benchmarks/cross_format
 X="$PWD/target/cross-run"
 mkdir -p "$X"
-export CORPUS
 python "$B/fetch.py" "$X" --render
-python "$B/loader.py" "$X" --cad "$CAD" --domain "$DOMAIN" --corpus "$CORPUS" --output "$X/loader.csv"
-python "$B/retention.py" "$X/retention.csv"
 python "$B/fixtures.py" "$X" generated --font "$FONT_PATH" --project "$LOCAL_VBA_PROJECT"
 python "$B/fixtures.py" "$X" cad
 target/debug/make_dwg "$X"/matched/*.dxf
-python "$B/fixtures.py" "$X" receipts
-python "$B/fixtures.py" "$X" check
-python "$B/check_inputs.py" "$X" "$X/routes.csv"
 python "$B/capture.py" "$X"
 python "$B/real.py" "$X" --cad "$CAD" --domain "$DOMAIN" --corpus "$CORPUS"
 python "$B/public_slides.py" "$X"
-# Optional local macOS control
-swiftc "$B/vision.swift" -o "$X/vision"
-python "$B/local_retry.py" "$X" "$X/vision"
-ln -s "$MODEL_DIR" "$X/model"
-python "$B/texts.py" "$X"
-for role in queries passages; do
-  python benchmarks/outline/embed.py "$X" "$role" --texts "$X/$role.json"
-done
 python "$B/evaluate.py" "$X" "$X/results"
 python "$B/diagnose.py" "$X" "$X/results"
 ~~~
 
-Set `DOCTWILL_DWG2DXF` to an absolute executable path before the loader replay to include legacy conversion. Run `recoveries.py ROOT --cad "$CAD/drawings" --corpus "$CORPUS"` for assertions on recovered records. That optional converter is not bundled. Limit the execution environment and temporary storage when accepting untrusted files.
-
-All six passage limits use o200k tokens. `plain` indexes original text. `graph` adds inherited titles for reading and leaves rankings unchanged. `index_titles` indexes short labels when they fit. The fixed budgets count rendered text and inherited headings in rank order, stopping at the first overflow. The [per-input ledger](results/coverage.csv) includes errors. [Detailed scores](results/scores.csv.gz) contain 72,306 condition rows, including repeated questions across sizes and projections. Vector hashes and unit norms are checked. The local run reused prior vectors for unchanged strings. Fresh batch ordering, CPU precision, font rendering and dynamic slide fields can change results.
+Use a fresh folder to keep optional OCR controls isolated. The separate loader audit uses `loader.py ROOT --cad CAD --domain DOMAIN --corpus CORPUS --output FILE` and local Tesseract. The optional pre-R10 converter requires the absolute path in `DOCTWILL_DWG2DXF`. For format checks including the eight image codecs generate `fixtures.py ROOT receipts` and run `check_inputs.py ROOT OUTPUT.csv`. The [recorded OCR scorecard](../rules/results/ocr.csv) is independent of retrieval.

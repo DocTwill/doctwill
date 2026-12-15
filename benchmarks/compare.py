@@ -22,7 +22,7 @@ def measure(engine, path, repeats):
     else:
         from doc2mark import UnifiedDocumentLoader
 
-        loader = UnifiedDocumentLoader(ocr_provider=None, judge="none")
+        loader = UnifiedDocumentLoader(ocr_provider=None)
     times = []
     for iteration in range(1 + repeats):
         gc.collect()

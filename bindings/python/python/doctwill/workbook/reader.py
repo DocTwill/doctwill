@@ -946,11 +946,14 @@ class _XlsxBook:
                 for column in range(max(first, 1), min(last, last_column) + 1)
             }
         )
+        from .._associations import table_definitions
+
         sheet = Sheet(
             name,
             index,
             "worksheet",
             state,
+            _table_definitions=table_definitions(self.package, rels) if self.include_formulas else (),
             hidden_rows=tuple(row for row in hidden_rows if row <= last_row),
             hidden_columns=tuple(get_column_letter(column) for column in hidden_columns),
             merges=tuple(xml.merges),

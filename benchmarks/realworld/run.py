@@ -40,14 +40,14 @@ def worker(engine, run, xls_engine="auto"):
         if engine in ("base", "typed-base", "layout-base"):
             import doc2mark as package
 
-            loader = package.UnifiedDocumentLoader(ocr_provider=None, judge="none")
+            loader = package.UnifiedDocumentLoader(ocr_provider=None)
         elif engine in ("native", "typed-native", "compat", "layout-native"):
             import doctwill as package
 
             loader = (
                 package.Loader()
                 if engine == "native"
-                else package.UnifiedDocumentLoader(ocr_provider=None, judge="none")
+                else package.UnifiedDocumentLoader(ocr_provider=None)
             )
     if engine.startswith("layout-"):
         import tiktoken

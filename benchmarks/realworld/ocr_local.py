@@ -67,7 +67,6 @@ def main():
             loaders = {
                 "doc2mark": doc2mark.UnifiedDocumentLoader(
                     ocr_provider=TesseractOCR(config=OCRConfig(language=language, max_concurrency=1)),
-                    judge="none",
                 ),
                 "doctwill": doctwill.Loader(ocr="tesseract", languages=language),
             }

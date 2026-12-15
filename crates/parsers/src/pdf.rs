@@ -100,7 +100,6 @@ fn page_text(
     spans: &[TextSpan],
     md: &str,
     (page, height): (usize, f32),
-    session: &mut Session,
     seen: &mut HashSet<(bool, String)>,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
@@ -134,10 +133,7 @@ fn page_text(
                 ]
                 .iter()
                 .any(|w| line.to_lowercase().contains(w));
-                if session
-                    .judge("boilerplate", line)
-                    .map_or(obvious, |p| p >= 0.7)
-                {
+                if obvious {
                     continue;
                 }
             }
@@ -315,17 +311,13 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             .sum::<f32>()
             / ((x2 - x) * (y2 - y)).max(1.);
         let poor = (session.ocr() || estimate) && garbled(&md);
-        let judge_bad = session.ocr()
-            && !empty
-            && !poor
-            && session.judge("legibility", &md).is_some_and(|p| p < 0.8);
         let dominant = coverage >= 0.55
             && md
                 .chars()
                 .map(|c| if matches!(c, '一'..='鿿') { 3 } else { 1 })
                 .sum::<usize>()
                 < 200;
-        let page_ocr = session.options.force_ocr || empty || poor || judge_bad || dominant;
+        let page_ocr = session.options.force_ocr || empty || poor || dominant;
         if estimate {
             if page_ocr {
                 page_inputs += 1;
@@ -391,12 +383,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                     height,
                 );
                 out.block(&text, Kind::Ocr, source.clone(), None)?;
-                if dominant
-                    && !empty
-                    && !poor
-                    && !judge_bad
-                    && !clean_key(&text).contains(&clean_key(&md))
-                {
+                if dominant && !empty && !poor && !clean_key(&text).contains(&clean_key(&md)) {
                     out.block(md.trim(), Kind::Text, source.clone(), None)?;
                 }
                 read = true;
@@ -450,15 +437,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                         }
                     }
                 }
-                page_text(
-                    out,
-                    &spans,
-                    &md,
-                    (page, height),
-                    session,
-                    &mut seen,
-                    &mut boxes,
-                )?;
+                page_text(out, &spans, &md, (page, height), &mut seen, &mut boxes)?;
             } else {
                 ruled_page(out, &spans, regions, page, height, &mut boxes)?;
             }

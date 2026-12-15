@@ -3,55 +3,23 @@
 import argparse
 import csv
 import json
-import math
 import re
+import sys
 import unicodedata
 import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean
 
-import numpy as np
-from corpus import QA, ROOT, rows, sha, verified
+from corpus import QA, ROOT, rows, verified
 
-
-def terms(text):
-    return re.findall(r"[^\W_]+", text.casefold())
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from lexical import rank, terms
 
 
 def evidence_tokens(text):
     text = unicodedata.normalize("NFKC", text).casefold()
     return Counter(terms(re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)))
-
-
-def vectors(root, mode, name, texts):
-    with np.load(root / "vectors" / mode / (name + ".npz")) as data:
-        if sha(json.dumps(texts, ensure_ascii=False).encode()) != str(data["digest"]):
-            raise ValueError("Text / vector mismatch")
-        if int(data.get("windowed", 0)) and int(data.get("pool_version", 0)) != 1:
-            raise ValueError("Unverified window pooling")
-        if int(data["truncated"]):
-            raise ValueError("Embedding input truncated")
-        return data["embeddings"]
-
-
-def bm25(texts, queries):
-    docs = [Counter(terms(s)) for s in texts]
-    df = Counter(t for c in docs for t in c)
-    n = len(docs)
-    sizes = [sum(c.values()) for c in docs]
-    avg = sum(sizes) / n or 1
-    for query in queries:
-        words = terms(query)
-        idf = {w: math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in words}
-        yield [
-            sum(
-                idf[w] * 2.2 * tf / (tf + 1.2 * (0.25 + 0.75 * sizes[i] / avg))
-                for w in words
-                if (tf := doc[w])
-            )
-            for i, doc in enumerate(docs)
-        ]
 
 
 def evaluate(ranked, chunks, q, *, max_hits=5):
@@ -110,7 +78,6 @@ def run(root, split, mode):
     questions = rows(
         ROOT / "taiwan.jsonl" if tw else verified(root, next(r for r in manifest if r["file"] == QA))
     )
-    qvec = vectors(root, "queries", "taiwan" if tw else "finance", [q["question"] for q in questions])
     groups = defaultdict(list)
     for i, q in enumerate(questions):
         groups[q.get("doc_name", "twmig")].append(i)
@@ -120,14 +87,14 @@ def run(root, split, mode):
         if d["split"] != split:
             continue
         name = Path(d["file"]).stem
-        projection = {"context": "selective", "reviewed_context": "external"}.get(mode, mode)
+        projection = {"context": "selective"}.get(mode, mode)
         saved = json.loads(zlib.decompress((root / projection / (name + ".z")).read_bytes()))
         chunks = saved["chunks"]
         total += len(chunks)
         if not chunks:
             raise ValueError("Empty document")
-        evidence_only = mode in {"context", "reviewed_context"}
-        if projection in {"selective", "external"}:
+        evidence_only = mode == "context"
+        if projection == "selective":
             base = json.loads(zlib.decompress((root / "baseline" / (name + ".z")).read_bytes()))["chunks"]
             keys = ("text", "pages", "blocks", "cost")
             if len(base) != len(chunks) or any(
@@ -139,27 +106,23 @@ def run(root, split, mode):
         for c in chunks:
             if len(c["pages"]) != 1:
                 raise ValueError("Ambiguous primary page")
-        matrix = vectors(root, "baseline" if evidence_only else mode, name, texts)
-        for ranker, scores in [
-            ("e5", qvec[selected] @ matrix.T),
-            ("bm25", bm25(texts, [questions[i]["question"] for i in selected])),
-        ]:
-            for i, sim in zip(selected, scores, strict=True):
-                q = questions[i]
-                result = evaluate(np.argsort(-np.asarray(sim), kind="stable"), chunks, q)
-                if not all(1 <= int(n) <= saved["pages"] for n in result["gold"].split()):
-                    raise ValueError("Invalid page")
-                results.append(
-                    dict(
-                        split=split,
-                        mode=mode,
-                        ranker=ranker,
-                        doc=name,
-                        qid=q.get("financebench_id", str(i)),
-                        **result,
-                    )
+        order = rank(texts, [questions[i]["question"] for i in selected])
+        for i, ranked in zip(selected, order, strict=True):
+            q = questions[i]
+            result = evaluate(ranked, chunks, q)
+            if not all(1 <= int(n) <= saved["pages"] for n in result["gold"].split()):
+                raise ValueError("Invalid page")
+            results.append(
+                dict(
+                    split=split,
+                    mode=mode,
+                    ranker="bm25",
+                    doc=name,
+                    qid=q.get("financebench_id", str(i)),
+                    **result,
                 )
-    for ranker in ("e5", "bm25"):
+            )
+    for ranker in ("bm25",):
         sub = [r for r in results if r["ranker"] == ranker]
         print(
             split,

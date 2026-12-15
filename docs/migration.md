@@ -9,7 +9,7 @@ DocTwill is a standalone library. Keep existing consumers pinned until the requi
 | Loading, archives, parallelism, parsing, page routing, table rendering, caches | Rust. The same engine backs the CLI and Python. PyO3 releases the GIL during native conversion. |
 | Typed workbook reads | Rust reads supported BIFF8 tables, parses delimited records, and scans and decodes common worksheet cells. Python manages package relationships, specialized values, layout inference, drawing metadata and replayable table views. The rich reader uses openpyxl helpers and chardet. |
 | Contextual retrieval | Native `passages` handles character budgets. Python layout utilities accept application tokenizers and retain citation, group and neighbor semantics. PPTX shape layout uses python-pptx. |
-| External services | A single Python OCR agent uses the caller's LangChain transport. The optional TypeSafe SDK handles semantic judgments. Tesseract is a local executable. |
+| External services | A single Python OCR agent uses the caller's LangChain transport. Tesseract is a local executable. |
 | Compatibility utilities | Adapted Python helpers provide familiar return types, MIME aliases, formatting, output naming and integration hooks. |
 
 The native parser uses pdf_oxide, office_oxide, calamine, quick-xml and other Rust crates. AVIF decoding also uses libaom. The local OCR executable and optional LibreOffice helper are separate installations.
@@ -27,7 +27,6 @@ Use `import doctwill` in new code. Applications that previously imported doc2mar
 | `build_context_requests`, `split_table_text`, `render_fields`, `iter_native_sections` | Windowed requests, token-aware table splitting, labeled fields and physical source sections |
 | `utils.number_format.format_cell_value`, `utils.libreoffice.convert_office_to`, `core.table.markdown_cell`, `core.table.html_cell` | Display rendering, explicit local conversion and escaping |
 | `ocr.ChatModelOCR`, `ocr.OCRConfig`, `ocr.openai.OpenAIOCR`, `ocr.vertex_ai.VertexAIOCR` | Compatibility constructors for one transcription agent. Settings pass through to the selected transport. |
-| `judge.TypeSafeJudge`, `judge.questions`, `judge.cache`, `judge.typesafe` | Versioned questions, verdicts, cache interfaces, SDK logging controls and usage receipts |
 
 ~~~python
 from doctwill import read_workbook, render_for_model
@@ -53,6 +52,11 @@ The PDF engine disables pdf_oxide's cross-document font cache once per process. 
 - Native Markdown preserves values and source positions using its own layout and formatting conventions. PDF table inference, reading order, legacy Office conversion and OCR routing can differ on individual files.
 - `Loader.load` formats worksheet values for reading and skips hidden cells. For stored precision, multi-row headers, comments, links, charts and merge-fill provenance, use `read_workbook`.
 - Native media extraction normalizes supported pictures to PNG. Vector artwork, animation frames, uncommon drawing formats and page geometry are not guaranteed to round-trip. Word page hints are separate from verified page matches.
-- The compatibility surface targets the audited consumer calls. It does not recreate every private doc2mark API. Cloud OCR and judging are opt-in. Provider pricing, access control and persistence belong to the caller.
+- The compatibility surface targets the audited consumer calls. It does not recreate every private doc2mark API. Cloud OCR is opt-in. Provider pricing, access control and persistence belong to the caller.
 
 The Python utilities adapted from doc2mark 0.10.0 retain the original [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). This notice applies to those portions. DocTwill's own code is available under MIT OR Apache-2.0.
+
+
+## Development API changes
+
+The 0.2.0.dev5 preview removes the optional classification callback from Python and Rust and drops externally supplied heading selections. Remove any classifier argument from loader construction. Use `graph_aided=True` for deterministic context. The parser bases page routing and repetitive header decisions on source evidence. Existing OCR provider options remain independent.

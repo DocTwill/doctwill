@@ -1,4 +1,4 @@
-//! Optional OCR and judge boundaries. The parser owns routing and accounting.
+//! Optional OCR boundary. The parser owns routing and accounting.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use doctwill_core::{Builder, Document, Error, Options, Picture, Result, Source, invalid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,13 +30,6 @@ pub trait Recognizer: Send + Sync {
     fn identity(&self) -> Option<String>;
     fn recognize(&self, png: &[u8], neighbors: &[Vec<u8>]) -> Result<Answer>;
 }
-pub trait Judge: Send + Sync {
-    fn identity(&self) -> Option<String>;
-    fn enabled(&self, hook: &str) -> bool;
-    /// Return (probability, cache hit, newly billed input tokens).
-    fn score(&self, hook: &str, text: &str) -> Option<(f64, bool, u64)>;
-}
-
 pub struct Tesseract {
     pub languages: String,
     pub timeout: Duration,
@@ -151,7 +144,6 @@ impl Tesseract {
 #[derive(Clone, Default)]
 pub struct Services {
     pub ocr: Option<Arc<dyn Recognizer>>,
-    pub judge: Option<Arc<dyn Judge>>,
     pub cache_dir: Option<PathBuf>,
     pub context_pages: usize,
     pub cache_ttl: Option<Duration>,
@@ -168,19 +160,9 @@ impl Services {
             Some(provider) => Some(provider.identity()?),
             None => None,
         };
-        let judge = match &self.judge {
-            Some(judge) => Some(judge.identity()?),
-            None => None,
-        };
-        let key = serde_json::to_vec(&(
-            env!("CARGO_PKG_VERSION"),
-            "v2",
-            ocr,
-            judge,
-            self.context_pages,
-            id,
-        ))
-        .ok()?;
+        let key =
+            serde_json::to_vec(&(env!("CARGO_PKG_VERSION"), "v3", ocr, self.context_pages, id))
+                .ok()?;
         let dir = if kind == "documents" {
             directory.clone()
         } else {
@@ -248,9 +230,6 @@ impl Services {
             if let Some(usage) = fields.remove("token_usage") {
                 fields.insert("token_usage_cached".into(), usage);
             }
-            if let Some(stats) = fields.remove("judge") {
-                fields.insert("judge_cached".into(), stats);
-            }
             fields.insert("cache_hit".into(), json!(true));
             return Ok(doc);
         }
@@ -273,10 +252,6 @@ struct Stats {
     refused: u64,
     failed: u64,
     empty: u64,
-    judged: u64,
-    judge_cached: u64,
-    judge_tokens: u64,
-    unavailable: u64,
     needs_review: u64,
     images: usize,
     bytes: usize,
@@ -305,30 +280,6 @@ impl<'a> Session<'a> {
     pub fn media(&self) -> bool {
         self.ocr() || self.options.extract_images
     }
-    pub fn judge(&mut self, hook: &str, text: &str) -> Option<f64> {
-        let judge = self.services.judge.as_ref()?;
-        if !judge.enabled(hook) {
-            return None;
-        }
-        self.stats.judged += 1;
-        let score = judge
-            .score(hook, text)
-            .filter(|(p, _, _)| (0.0..=1.0).contains(p))
-            .map(|(p, cached, tokens)| {
-                if cached {
-                    self.stats.judge_cached += 1;
-                } else {
-                    self.stats.judge_tokens = self.stats.judge_tokens.saturating_add(tokens);
-                }
-                p
-            });
-        if score.is_none() {
-            self.stats.unavailable += 1;
-            self.incomplete = true;
-        }
-        score
-    }
-
     // An embedded figure is optional to the document. When a paid OCR
     // call already ran, a hard failure here would discard its usage.
     pub fn skipped_image(&mut self, out: &mut Builder, reason: impl std::fmt::Display) {
@@ -435,12 +386,7 @@ impl<'a> Session<'a> {
                 lower.trim_end_matches('.'),
                 "no text" | "no readable text" | "no text detected" | "blank page"
             );
-        let before = self.stats.unavailable;
-        if refused
-            || empty
-            || (text.chars().count() <= 600
-                && self.judge("non_content", text).is_some_and(|p| p >= 0.95))
-        {
+        if refused || empty {
             self.incomplete = true;
             if empty && !refused {
                 self.stats.empty += 1;
@@ -450,12 +396,10 @@ impl<'a> Session<'a> {
             out.warn("OCR returned no usable transcription".into());
             return Ok(None);
         }
-        if self.stats.unavailable == before {
-            if Services::write(key, &text).is_err() {
-                out.warn("OCR cache write failed".into());
-            }
-            self.memo.insert(id, text.to_owned());
+        if Services::write(key, &text).is_err() {
+            out.warn("OCR cache write failed".into());
         }
+        self.memo.insert(id, text.to_owned());
         Ok(Some(text.to_owned()))
     }
     fn report(&self, out: &mut Builder) {
@@ -471,12 +415,6 @@ impl<'a> Session<'a> {
             if s.input.saturating_add(s.output) > 0 {
                 out.field("token_usage",json!({"input_tokens":s.input,"output_tokens":s.output,"total_tokens":s.input.saturating_add(s.output)}));
             }
-        }
-        if s.judged > 0 {
-            out.field("judge", json!({"asked":s.judged,"failed":s.unavailable,"cached":s.judge_cached,"fresh":s.judged-s.unavailable-s.judge_cached,"input_tokens":s.judge_tokens}));
-        }
-        if s.unavailable > 0 {
-            out.warn("Judge unavailable. Deterministic extraction rules used.".into());
         }
         if self.incomplete {
             out.field("incomplete", true);

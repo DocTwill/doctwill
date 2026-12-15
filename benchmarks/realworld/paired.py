@@ -29,7 +29,7 @@ def worker(directory, typed=False, reference=False):
     if not Path(doctwill.__file__).resolve().is_relative_to(directory):
         raise RuntimeError("Unexpected loader import")
     with contextlib.redirect_stdout(sys.stderr):
-        loader = doctwill.UnifiedDocumentLoader(ocr_provider=None, judge="none") if not typed else None
+        loader = doctwill.UnifiedDocumentLoader(ocr_provider=None) if not typed else None
     print(json.dumps(doctwill.__version__), flush=True)
     for line in sys.stdin:
         path = ROOT / "files" / line.strip()

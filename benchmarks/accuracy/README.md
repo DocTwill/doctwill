@@ -18,17 +18,9 @@ The [data projection](../../docs/agent-output.md) keeps coordinates in structure
 
 The first 76 cases are the [previous diagnostic datasets](../domain/README.md). We separately froze [eight UK workbooks](lookup-inputs.jsonl) from industrial energy, international energy prices, returns and procurement. Five had qualifying rows, yielding 49 questions. The initial projection scored 36/49 and 44/49 on these extra questions. Splitting oversized formula evidence by column reduced these to 33/49 and 43/49. We retained the split because all primary data records now fit the 4,096-character packet budget without discarding an evidence section. The additional set was examined during iteration. Further independent validation is needed.
 
-## One chunk, one question
+## Evidence packets
 
-We used Google Cloud ADC to call Gemini 4 Argon. Each independent call received one preselected synthetic packet and a question. No raw workbook, macro source, answer key, graph lookup, search results or preceding conversation was supplied. A correct reply must match a fixed answer and cite an eligible evidence ID. The dynamic formula question requires an explicit unknown. [Questions, answers and accepted IDs](results/answers.jsonl) · [Runner](agent_check.py)
-
-| Input | Check | Correct answers with valid citations |
-|---|---|---:|
-| XLSM | Leading zeros, cross-sheet calculation, dynamic reference, control binding | 4/4 |
-| HTML, XML, TXT | Period and currency, claim number, clause, squared unit | 4/4 |
-| DXF, DWG | Placed line length, layer and unit | 2/2 |
-
-This measures interpretation after the correct packet has already been selected. It is a small live smoke test on generated examples during development. The live run preceded the final wide-row split and extra world geometry fields. The evidence IDs and expected answers were also checked locally on the final build.
+The [offline benchmark](../rules/README.md) checks exact key mappings, formula references and context within a single retrieved result. [Packet scenarios](agent_check.py) validate local evidence shape without a hosted reader.
 
 ## CAD
 
@@ -74,6 +66,6 @@ target/debug/make_dwg "$OUT"/formats/*.dxf
 python "$A/formats.py" "$OUT/formats" evaluate
 ~~~
 
-Generation uses ezdxf, python-docx, python-pptx, xlwt, XlsxWriter, reportlab, Pillow, pillow-heif, LibreOffice and a local [XlsxWriter VBA example](https://github.com/jmcnamara/XlsxWriter/blob/main/examples/vbaProject.bin). Use a font with the required glyphs. Copy the example project to the scenes directory as `vbaProject.bin` to generate the ten QA packets with `python benchmarks/accuracy/agent_check.py "$OUT/scenes"`. Only an explicit `--live` sends those generated packets to the selected Vertex model. It requires google-genai, Google ADC, a project and may incur charges. Use the generated scenes only.
+Generation uses ezdxf, python-docx, python-pptx, xlwt, XlsxWriter, reportlab, Pillow, pillow-heif, LibreOffice and a local [XlsxWriter VBA example](https://github.com/jmcnamara/XlsxWriter/blob/main/examples/vbaProject.bin). Use a font with the required glyphs. Copy the example project to the scenes directory as `vbaProject.bin` to generate the ten QA packets with `python benchmarks/accuracy/agent_check.py "$OUT/scenes"`.
 
 For the 1,000-document replay set CORPUS to the existing corpus containing manifest.jsonl and files/. Run `python benchmarks/accuracy/sectors.py "$OUT"` with the original reference dependencies, including Poppler, xlrd and LibreOffice. For row lookups use the two [workbook sets](../domain/README.md) and download the separate lookup-inputs.jsonl URLs to their hash-based filenames in a third directory. Run workbooks.py from the domain suite on each. Run workbook_packets.py with that directory and each view. Use dev1 for baseline and no_flows, then dev2 for packets. No ranking changes or model calls are involved in these comparisons.

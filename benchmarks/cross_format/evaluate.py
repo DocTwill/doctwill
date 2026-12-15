@@ -1,36 +1,19 @@
-"""Exact within-format vector search with independent, source-bound labels."""
+"""Within-format BM25 search with independent, source-bound labels."""
 
 import argparse
 import csv
-import hashlib
-import json
 import re
+import sys
 import unicodedata
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 from capture import BUDGETS, cost
 from texts import dataset
 
-
-def embeddings(root, role):
-    texts = json.loads((root / (role + ".json")).read_text())
-    out = {}
-    for start in range(0, len(texts), 2048):
-        batch = texts[start : start + 2048]
-        with np.load(root / "vectors" / role / f"{start}.npz") as data:
-            expected = hashlib.sha256(json.dumps(batch, ensure_ascii=False).encode()).hexdigest()
-            vectors = data["embeddings"]
-            if (
-                expected != str(data["digest"])
-                or int(data["truncated"])
-                or not np.allclose(np.linalg.norm(vectors, axis=1), 1, atol=1e-5)
-            ):
-                raise ValueError("Unexpected or incomplete vector batch")
-            out.update(zip(batch, vectors, strict=True))
-    return out
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from lexical import rank as lexical_rank
 
 
 @lru_cache(maxsize=30000)
@@ -69,7 +52,7 @@ def hit(doc, q, c, with_context):
     return " " + q["q"] + " " + " ".join(ans) + " " in " " + text + " "
 
 
-def run(bucket, budget, vectors, queries):
+def run(bucket, budget):
     questions = [(doc, i, q) for doc in bucket for i, q in enumerate(doc["queries"])]
     if not questions:
         return
@@ -77,9 +60,7 @@ def run(bucket, budget, vectors, queries):
     lengths = {}
     for mode, col in [("plain", 1), ("graph", 1), ("index_titles", 2)]:
         if mode != "graph" and chunks:
-            matrix = np.stack([vectors[c[col]] for c in chunks])
-            qvec = np.stack([queries[q["q"]] for _, _, q in questions])
-            order = np.argsort(-(qvec @ matrix.T), axis=1, kind="stable")
+            order = list(lexical_rank([c[col] for c in chunks], [q["q"] for _, _, q in questions]))
         elif not chunks:
             order = [[] for _ in questions]
         for (doc, i, q), ranked in zip(questions, order, strict=True):
@@ -160,11 +141,9 @@ def main():
                 )
             )
     save(a.dest / "coverage.csv", "group format sha budget probes chunks titled prefixed error", files)
-    vectors = embeddings(a.root, "passages")
-    queries = embeddings(a.root, "queries")
     for batch in buckets.values():
         for budget in BUDGETS:
-            rows.extend(run(batch, budget, vectors, queries))
+            rows.extend(run(batch, budget))
     if len(rows) != sum(len(doc["queries"]) for doc in docs) * len(BUDGETS) * 3:
         raise ValueError("A probe was dropped")
     save(
@@ -192,7 +171,7 @@ def main():
     save(
         a.dest / "summary.csv", "group format budget mode probes top1 top5 cap2048 cap4096 won5 lost5", totals
     )
-    print(len(docs), "documents including retry controls", len(rows), "paired scores")
+    print(len(docs), "documents captured inputs", len(rows), "paired scores")
 
 
 if __name__ == "__main__":

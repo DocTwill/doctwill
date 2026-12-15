@@ -1,4 +1,4 @@
-"""Compare fixed top five and fixed reading budget, with the same E5 index across outline sources."""
+"""Compare fixed top five and fixed reading budget, with the same lexical index across outline sources."""
 
 import argparse
 import csv
@@ -8,10 +8,9 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
-import numpy as np
 from corpus import QA, ROOT, rows, verified
 from prepare import measure
-from score import evaluate, vectors
+from score import evaluate, rank
 
 
 def load(root, name, mode, budget):
@@ -27,26 +26,19 @@ def score(root, budget, cap):
     finance = rows(verified(root, next(r for r in manifest if r["file"] == QA)))
     probes = rows(ROOT / "taiwan.jsonl")
     docs = defaultdict(list)
-    for name, labels in [("finance", finance), ("taiwan", probes)]:
-        qvec = vectors(root, "queries", name, [q["question"] for q in labels])
+    for labels in (finance, probes):
         for i, q in enumerate(labels):
-            docs[q.get("doc_name", "twmig")].append((q.get("financebench_id", str(i)), q, qvec[i]))
+            docs[q.get("doc_name", "twmig")].append((q.get("financebench_id", str(i)), q))
     for d in manifest:
         split = d["split"]
         if split == "qa":
             continue
         name = Path(d["file"]).stem
         rules = load(root, name, "context", budget)
-        reviewed = load(root, name, "reviewed_context", budget)
-        for r, h in zip(rules, reviewed, strict=True):
-            if any(r[k] != h[k] for k in ("text", "blocks", "pages", "cost")):
-                raise ValueError("Scope sources disagree on the primary evidence")
-        matrix = vectors(root, "context", name, [c["text"] for c in rules])
-        scores = np.array([vec for _, _, vec in docs[name]]) @ matrix.T
-        order = np.argsort(-scores, kind="stable")
+        order = list(rank([c["text"] for c in rules], [q["question"] for _, q in docs[name]]))
         base = [{**c, "inherited": []} for c in rules]
-        for mode, chunks in [("baseline", base), ("context", rules), ("reviewed_context", reviewed)]:
-            for (qid, q, _), ranked in zip(docs[name], order, strict=True):
+        for mode, chunks in [("baseline", base), ("context", rules)]:
+            for (qid, q), ranked in zip(docs[name], order, strict=True):
                 used = n = 0
                 for idx in ranked:
                     c = chunks[idx]

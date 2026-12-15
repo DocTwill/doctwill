@@ -138,17 +138,25 @@ class DocumentGraph:
                     found = candidate
         return found
 
-    def outline_candidates(self):
-        """Return candidate IDs, their original titles and positions, without answering any query."""
-        from .structure import candidates
+    def link_records(self, source, target, *, keys, fields, source_table=None, target_table=None):
+        """Link visible rows in two tables using exact user-declared keys. Returns counts per source row."""
+        from ._associations import link_records
 
-        return candidates(self)
+        return link_records(
+            self,
+            source,
+            target,
+            keys=keys,
+            fields=fields,
+            source_table=source_table,
+            target_table=target_table,
+        )
 
-    def outline(self, *, headings=None):
+    def outline(self):
         """Return the document's inferred hierarchy with source positions and subtree extents."""
         from .structure import project, sections
 
-        return sections(project(self, headings))
+        return sections(project(self))
 
     def chunks(
         self,
@@ -157,7 +165,6 @@ class DocumentGraph:
         measure: Callable[[str], int] = len,
         pack_rows: bool = True,
         graph_aided: bool = False,
-        headings=None,
         index_titles: bool = False,
     ) -> list[LayoutChunk]:
         """Pack related siblings. Size includes the heading path and repeated table header.
@@ -165,8 +172,7 @@ class DocumentGraph:
         Supply a tokenizer's length function to bound tokens instead of characters.
         On long sheets pack adjacent rows with a shared header. Set pack_rows=False
         for individually indexed rows. IDs are local to a graph and content hash.
-        Set graph_aided=True for separate index_text and context_nodes. Supplying
-        validated external headings also opts in. Text and primary sources are unchanged.
+        Set graph_aided=True for separate index_text and context_nodes. Text and primary sources are unchanged.
         Use index_titles=True to prefix index_text with titles only where the whole body fits.
         """
         if max_size < 1:
@@ -349,10 +355,10 @@ class DocumentGraph:
             if isolate:
                 flush()
         flush()
-        if graph_aided or headings is not None or index_titles:
+        if graph_aided or index_titles:
             from .structure import enrich
 
-            return enrich(self, chunks, max_size, measure, headings, index_titles=index_titles)
+            return enrich(self, chunks, max_size, measure, index_titles=index_titles)
         return chunks
 
 
@@ -764,22 +770,40 @@ def _merged_worksheets(path):
         yield table["source"]["sheet"], table["range"], raw[start:end].decode()
 
 
-def _sheets(graph, path, include_workflows, sheet_mode):
+def _sheets(graph, path, include_workflows, sheet_mode, native=None):
     from openpyxl.formula import Tokenizer
     from openpyxl.formula.tokenizer import TokenizerError
 
-    from doctwill import DocumentError
+    from doctwill import DocumentError, Loader
     from doctwill.contextual import _physical_tables, _tables
     from doctwill.workbook import read_workbook
     from doctwill.workbook.package import range_position
 
+    def load_inventory():
+        nonlocal native
+        if native is None:
+            native = Loader(include_formulas=True, include_workflows=include_workflows).load(path)
+        if native.metadata["sha256"] != graph.digest:
+            raise ValueError("Workbook changed during extraction")
+        return native
+
+    expanded = None
     merged = None
+    definitions = []
+    visibility = {}
     with read_workbook(path, include_formulas=True) as book:
         for sheet in book.sheets:
             if sheet.state != "visible":
                 continue
             hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
+            definitions.extend((sheet.name, *d) for d in sheet._table_definitions)
             from doctwill.workbook.package import cell_position
+
+            if hidden or hidden_cols:
+                visibility[sheet.name.casefold()] = (
+                    sorted(hidden),
+                    sorted(cell_position(c + "1")[1] for c in hidden_cols),
+                )
 
             def hidden_cell(ref, hidden=hidden, hidden_cols=hidden_cols):
                 pos = cell_position(ref)
@@ -823,6 +847,23 @@ def _sheets(graph, path, include_workflows, sheet_mode):
                         if addr not in sheet.formulas:
                             continue
                         formula = sheet.formulas[addr]
+                        # A shared formula follower stores only a group number. The
+                        # native reader expands it relative to the anchor cell.
+                        if formula is None:
+                            if expanded is None:
+                                try:
+                                    items = load_inventory().metadata.get("formulas", ())
+                                except DocumentError:
+                                    graph.warnings.append(
+                                        "Shared formulas unavailable. Using cached cells only."
+                                    )
+                                    items = ()
+                                expanded = {
+                                    (item["sheet"], item["cell"]): item["formula"]
+                                    for item in items
+                                    if item.get("formula") not in (None, "", "=")
+                                }
+                            formula = expanded.get((sheet.name, addr))
                         formulas[addr] = formula
                         if formula:
                             try:
@@ -868,13 +909,11 @@ def _sheets(graph, path, include_workflows, sheet_mode):
 
     inventory = {}
     if include_workflows:
-        from doctwill import Loader
-
-        doc = Loader(include_workflows=True).load(path)
+        doc = load_inventory()
         graph.warnings.extend(doc.warnings)
         inventory = doc.metadata["workflows"]
         add_workflows(graph, inventory)
-    resolve_links(graph, inventory)
+    resolve_links(graph, inventory, definitions, visibility)
     if include_workflows:
         from ._workflows import formula_evidence
 

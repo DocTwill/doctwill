@@ -12,15 +12,15 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev4
+## Development preview · 0.2.0.dev5
 
 Build this checkout for the preview. The installation command above installs the published release.
 
-[Loader failures and retrieval across all 32 formats](benchmarks/cross_format/README.md) now cover 42 file extensions and four archive routes. On 1,461 input entries, the native reader recovered two previous failures and an optional external converter recovered six early DWGs with partial reads. An empty drawing remains empty. The [failure analysis](benchmarks/cross_format/results/diagnostics.csv) separates missing evidence from ranking misses.
+[Run the offline benchmark](benchmarks/rules/README.md) with `python -I benchmarks/run.py` after building the checkout. It checks 24 non-image formats, six domains, citation integrity, exact joins, formula dependencies and retrieval. [OCR provider scores](benchmarks/rules/results/ocr.csv) are separate.
 
-[Graph-aided chunks](docs/graph-chunking.md) attach source-backed headings and relationships to a passage without changing its default index text. A field on page 86 can carry the message code from page 84 while retaining its own citation. Use `read_layout(path).chunks(max_size=1200, graph_aided=True)` for a character budget, or pass a tokenizer through `measure`.
+[Graph-aided chunks](docs/graph-chunking.md) use local rules for layout, table headers, formula references and explicitly declared keys. Only OCR can use a language model. DocTwill does not run a retriever. Callers choose their own index and size budget.
 
-On a Taiwan invoice specification, 384-token passages with a 4,096-token reading limit located the correct field, page and message in **199 of 291** probes with the original text, **216** with local headings and **218** with externally reviewed headings. In [84 financial PDFs and the Taiwan specification](benchmarks/outline/README.md), the benefit varied by task. Compare [six passage sizes at the same reading budget](benchmarks/outline/sizes.md) before changing an index.
+On [14 public workbooks](benchmarks/rules/README.md#optional-public-replication), four supplied 484 eligible direct references. DocTwill linked all 256 same-sheet and 228 cross-sheet references. The first five BM25 results recovered a complete sheet, label and value for 118 of 125 public questions when indexing data packets. See [per-file outcomes](benchmarks/rules/results/lookups.csv) and the [larger source audit](benchmarks/cross_format/README.md).
 
 [Structured agent output](docs/agent-output.md) separates document data, static formulas and workflows, CAD drawings, media and source references. For a single-hit answer, give the model the complete packet. See the [industry guide](docs/industry.md) for workbook and CAD conventions.
 
@@ -31,8 +31,6 @@ drawing = read_agent("assembly.dwg")
 packet = next(drawing.chunks(category="drawing"))
 print(packet["evidence"], packet["text"])
 ~~~
-
-In [125 public spreadsheet lookups](benchmarks/accuracy/README.md), the first five results contained the source sheet, label and number together for **115** queries, up from 90 in dev1. The first result matched 84. These are lexical retrieval checks. A separate single-packet exercise tested ten generated questions with Gemini 4.
 
 ## Benchmarks
 
@@ -115,7 +113,7 @@ Complex tables retain row and column spans in HTML by default. `table_style="mar
 
 ## OCR and quality checks
 
-OCR and judging are off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, OpenAI-compatible servers, Gemini, Anthropic, Vertex Gemini and Vertex Anthropic. TypeSafe Jev can independently assess PDF legibility, repeated headers and OCR refusals. Enabling a hosted provider sends document data to that provider.
+OCR is off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, OpenAI-compatible servers, Gemini, Anthropic, Vertex Gemini and Vertex Anthropic. Enabling a hosted provider sends document data to that provider.
 
 ~~~python
 from doctwill import Loader

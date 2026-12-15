@@ -12,11 +12,11 @@ The native engine covers extraction, typed workbook views, archives, source-awar
 
 ## Graph-aided retrieval preparation
 
-The [Python preview](graph-chunking.md) exports section ranges, source relationships and a separate index passage. The [benchmark](../benchmarks/outline/README.md) found a gain on repeated XML field names and regressions when prefixing English financial passages. Chunk size remains configurable.
+The [Python preview](graph-chunking.md) exports section ranges, source relationships and a separate index passage. The [benchmark](../benchmarks/outline/README.md) found a gain on repeated XML field names and losses when added context displaced relevant results. Chunk size remains configurable.
 
 1. Prioritize source-backed links between repeated table headers, continued rows, footnotes, periods and units. Track every missing or contradictory citation, especially for evidence on multiple pages.
 2. Label fresh tasks across industries, languages, drawings and workbooks. Compare fixed Top K and equal reading budgets before changing any default.
-3. Validate the Python representation and source invariants before exposing equivalent graph options in the Rust API and CLI. Keep embedding, search and external review under caller control.
+3. Validate the Python representation and source invariants before exposing equivalent graph options in the Rust API and CLI. Keep retrieval under caller control.
 
 ## Consumer adoption
 

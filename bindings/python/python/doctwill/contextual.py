@@ -82,19 +82,25 @@ def _tables(sheet, digest):
         return addr and (addr[0] in hidden or ref.rstrip("0123456789") in hidden_cols)
 
     def entries(table, rows, cols, grid):
+        summaries = set(table.summary_rows)
         for row in rows:
             if row.hidden or row.number in hidden:
                 continue
             values, cells, addresses = [], [], []
+            derived = []
+            types = []
             for i, col in cols:
                 original = table.columns[i].name
                 addr = f"{col.letter}{row.number}"
                 val = row.values[i]
+                types.append("s" if isinstance(val, str) else "n" if type(val) in (int, float) else "-")
                 if original in row.filled_from and excluded(row.filled_from[original]):
                     values.append("")
                     continue
                 if val is None and original in row.uncached_formulas:
                     val = "[no cached result]"
+                if original in row.filled_from or (isinstance(val, str) and _label(val) != val):
+                    derived.append(addr)
                 values.append(_label(val) if val is not None else "")
                 if val is not None:
                     cells.append(f"{col.name}: {val}")
@@ -113,7 +119,13 @@ def _tables(sheet, digest):
                         " | ".join(cells),
                         loc,
                         grid.id,
-                        {"values": values, "row": row.number},
+                        {
+                            "values": values,
+                            "row": row.number,
+                            "key_types": "".join(types),
+                            **({"derived": derived} if derived else {}),
+                            **({"summary": True} if row.number in summaries else {}),
+                        },
                     ),
                     addresses,
                 )
@@ -155,9 +167,12 @@ def _fragments(block, grid, budget, measure):
     key = f"{names[0]}: {values[0]}" if values[0] else ""
     group = []
     active = []
+    first_prefix = ""
 
     def make(text, columns, **metadata):
         address = f"{columns[0]}{number}:{columns[-1]}{number}"
+        if key and letters[0] not in columns and first_prefix.endswith(f" · {key}\n"):
+            metadata["identity_cell"] = f"{letters[0]}{number}"
         source = {**block.source, "range": address, "row": number, "columns": list(columns), **metadata}
         return LayoutChunk(text, [block.id], [source], block.parent, 0)
 
@@ -194,6 +209,7 @@ def _fragments(block, grid, budget, measure):
         if group:
             yield make(group[0], active)
             group.clear()
+        first_prefix = prefix
         if measure(prefix + field) <= budget:
             group.append(prefix + field)
             active = [letter]
@@ -381,7 +397,6 @@ def iter_contextual_records(
     context_size: int = 2400,
     measure: Callable[[str], int] = len,
     graph_aided: bool = False,
-    headings=None,
     index_titles: bool = False,
 ) -> Iterator[ContextualRecord]:
     """Emit request inputs and source references with bounded neighbor buffering.
@@ -399,13 +414,12 @@ def iter_contextual_records(
                 chunk_size,
                 measure=measure,
                 graph_aided=graph_aided,
-                headings=headings,
                 index_titles=index_titles,
             )
         )
         links, groups = _visual_index(source)
     else:
-        if graph_aided or headings is not None or index_titles:
+        if graph_aided or index_titles:
             raise ValueError("Pass a DocumentGraph for graph-aided context")
         stream = iter(source)
         links, groups = {}, {}

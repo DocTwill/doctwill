@@ -1,4 +1,4 @@
-"""Check packet scope on independently located schema pages and count multi-window inputs."""
+"""Check packet scope on independently located schema pages."""
 
 import argparse
 import csv
@@ -7,7 +7,6 @@ import re
 import zlib
 from pathlib import Path
 
-import numpy as np
 from corpus import ROOT, rows
 
 
@@ -18,19 +17,10 @@ def audit(root, budget):
         if oracle.setdefault(q["page"], q["code"]) != q["code"]:
             raise ValueError("Ambiguous reference page")
     codes = set(oracle.values())
-    windowed = count = 0
-    for item in rows(ROOT / "manifest.jsonl"):
-        if item["split"] == "qa":
-            continue
-        name = Path(item["file"]).stem
-        with np.load(root / "vectors" / "context" / (name + ".npz")) as data:
-            assert not int(data["truncated"])
-            assert not int(data.get("windowed", 0)) or int(data["pool_version"]) == 1
-            matrix = data["embeddings"]
-            assert np.allclose(np.linalg.norm(matrix, axis=1), 1.0, atol=1e-5)
-            count += len(matrix)
-            windowed += int(data.get("windowed", 0))
-    for mode in ("context", "reviewed_context"):
+    count = sum(
+        len(json.loads(zlib.decompress(f.read_bytes()))["chunks"]) for f in (root / "context").glob("*.z")
+    )
+    for mode in ("context",):
         chunks = json.loads(zlib.decompress((root / mode / "twmig.z").read_bytes()))["chunks"]
         matching = missing = conflict = 0
         covered = set()
@@ -46,7 +36,7 @@ def audit(root, budget):
                 matching += 1
             else:
                 conflict += 1
-        yield (budget, mode, count, windowed, len(covered), matching, missing, conflict)
+        yield (budget, mode, count, len(covered), matching, missing, conflict)
 
 
 if __name__ == "__main__":
@@ -63,7 +53,6 @@ if __name__ == "__main__":
                 "budget",
                 "mode",
                 "chunks",
-                "multi_window",
                 "schema_pages",
                 "matching_code",
                 "no_code",

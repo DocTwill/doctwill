@@ -43,22 +43,30 @@ The design borrows the idea of a [source outline](https://github.com/VectifyAI/P
 
 Numbering rules cover selected English and Chinese conventions. Visual prominence depends on the extracted geometry. Repetition filters suppress some running titles. Contents lists, missing headings, multi-column layouts and captions can still lead to a wrong ancestor. Treat inferred relationships as hints and preserve the source. The projection cannot recover a table cell that the loader missed.
 
-## Optional caller-owned heading review
+## Rules for connecting fields and tables
+
+The native sheet reader expands shared Excel formulas at the correct relative location. The Python graph uses these expanded forms when a follower has no local expression. It also handles direct A1 references, single-column table references such as `Catalog[Price]`, current-row expressions such as `[@Quantity]` and a column in `#This Row`. A visible scalar target can carry its field name, source cell and value. Cached formula results are labeled. A range stays a range. Dynamic targets, hidden coordinates, unsupported selectors and external workbooks do not acquire invented local targets.
+
+When a relation is implicit in a business key, declare the key and the specific destination fields. No join is inferred from repeated names alone.
 
 ~~~python
-options = graph.outline_candidates()
-# Illustrative local selector. An external reviewer can return the same pairs.
-choices = [
-    {"id": opt["id"], "level": opt["level"]}
-    for opt in options if opt["signal"] == "numbering"
-]
-reviewed = graph.outline(headings=choices)
-hits = graph.chunks(1200, headings=choices)
+from doctwill import read_agent
+
+book = read_agent("orders.xlsx")
+stats = book.graph.link_records(
+    "Orders", "Price list",
+    keys={"Branch": "Plant", "SKU": "Item"},
+    fields=["Cost"],
+)
+for packet in book.chunks(graph_aided=True, category="data"):
+    if packet["data"].get("sheet") == "Orders":
+        prices = [n for n in packet.get("context_nodes", []) if n["signal"] == "lookup"]
+        print(packet["evidence"], prices)
 ~~~
 
-Supplying `headings` replaces the local inferred selections. Existing native headings remain anchors. An empty list abstains from adding headings. Use the same list with the outline and all projections of the same graph. Only candidate IDs and integer levels from 1 through 6 are accepted. Unknown or duplicate IDs, extra fields, generated titles and supplied parents are rejected. Order comes from the source. Cache decisions by file digest and candidate sequence. Recompute them after any change to extraction or candidate order.
+`link_records` mutates the in-memory graph. Repeating the same mapping does not duplicate edges. Use table mode and pass `source_table` and `target_table` as A1 ranges if either sheet has several grids. A mapping can connect two different tables on one sheet. Matching is exact and case sensitive. Text IDs retain leading zeros and are distinct from numbers. Empty, computed or filled keys are skipped. The counts report linked, missing, ambiguous and invalid source rows. A linked row does not guarantee that a particular output cell has a value.
 
-A caller may obtain pairs from a human, rules or a separate model service. Candidate titles can contain sensitive text. The application chooses what can leave its environment. The [Hydrogen comparison](../benchmarks/outline/adjudicate.py) lives in the benchmark only. The existing TypeSafe adapter does not implement this selection step.
+The graph exposes `depends_on` and `lookup` separately. The latter includes source key cells and target key cells. Hits that omit a required key column do not inherit that link. A wide row can repeat its first field as `data.identity` with its own evidence coordinate. The compact physical index text can omit this repetition. Use `packet.get("index_text", packet["text"])` to index and pass the cited packet to the reader.
 
 ## Bounded output for a downstream reader
 
@@ -76,12 +84,12 @@ for packet in doc.chunks(graph_aided=True, max_text_size=512, max_size=4096):
     )
 ~~~
 
-The serialized packet budget includes compact UTF-8 JSON measured as a Python string by default. A custom measure applies to both the text and the JSON. The text budget is at most one third of the packet budget. For 1,024 tokens of text allow at least 3,072 tokens for the packet and provide a token counter. Packet references resolve against `layout.nodes` in this envelope. IDs in `doc.graph` belong to the underlying graph. For external review use `doc.graph.outline_candidates()` and pass its choices to both `to_dict` and `chunks`.
+The serialized packet budget includes compact UTF-8 JSON measured as a Python string by default. A custom measure applies to both the text and the JSON. The text budget is at most one third of the packet budget. For 1,024 tokens of text allow at least 3,072 tokens for the packet and provide a token counter. Packet references resolve against `layout.nodes` in this envelope. IDs in `doc.graph` belong to the underlying graph.
 
 The packet keeps primary citations first. Dense prose may split on source blocks. A wide row may split on cells, with each dependency kept with its own value. A title can be compacted to its ID, signal and label. A missing `index_text` means use `text`. An omission count or missing context calls for a larger packet or a lookup in the envelope. An oversized indivisible primary citation can still raise `ValueError`. For stable index IDs use the layout chunks, since packet partitions depend on the size budget.
 
 ## What remains to validate
 
 1. Label cross-page table continuations, footnote references, period, currency and unit relationships independently. Measure coverage of **all** evidence pages and contradictory links under a fixed retrieval budget.
-2. Test more issuers, languages and industries on a fresh split. Add relevance labels for spreadsheets, drawings, patents, legislation and multi-page specifications. Current format checks establish preservation and API coverage.
-3. Compare a second embedding model and a consumer's actual tokenizer on the same labeled tasks. Keep the model comparison outside the document library. Promote index changes only with paired gains on unseen sources and a clear account of regressions.
+2. Test more issuers, languages and industries on a fresh split. Add relevance labels for spreadsheets, drawings, patents, legislation and multi-page specifications. Current label counts vary by format.
+3. Check retrieval at multiple reading limits and report the cost of including context. Keep ranking outside the library.

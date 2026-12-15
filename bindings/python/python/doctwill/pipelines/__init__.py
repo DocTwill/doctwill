@@ -6,7 +6,7 @@ from ..compat import UnifiedDocumentLoader
 class ItemLoader:
     def __init__(self, path, ocr=None):
         self.path = path
-        self.loader = UnifiedDocumentLoader(ocr_provider=ocr, judge="none")
+        self.loader = UnifiedDocumentLoader(ocr_provider=ocr)
         self._layout_sources = False
 
     def convert_to_json(self, extract_images=False, ocr_images=False, show_progress=False):

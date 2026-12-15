@@ -73,7 +73,6 @@ class Loader:
         include_workflows: bool = False,
         include_table_cells: bool = False,
         ocr: Any = None,
-        judge: Any = None,
         cache_dir: str | PathLike[str] | None = None,
         cache_ttl: int | None = None,
         force_ocr: bool = False,

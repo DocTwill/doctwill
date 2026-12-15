@@ -17,7 +17,7 @@ The December 15 evaluation covers 1,250 distinct public files, including 570 PDF
 | Numeric occurrences in the final 100, shared successes | 12,587 / 12,607 | 12,599 / 12,607 |
 | Labeled synthetic values with their row and headers after splitting | 1,107 / 1,438 | 1,438 / 1,438 |
 
-The accuracy tests above disabled OCR. The native and application cohorts differ because a doc2mark standalone run hit a time limit. The Linux client had no office converter, which affects older file types. The separate [live OCR tests](providers.md) ran all six provider endpoints and TypeSafe. The earlier OpenAI comparison below used dev8.
+The accuracy tests above disabled OCR. The native and application cohorts differ because a doc2mark standalone run hit a time limit. The Linux client had no office converter, which affects older file types. The separate [live OCR tests](providers.md) ran all six provider endpoints. The earlier OpenAI comparison below used dev8.
 
 The [rule-based extraction notes](../../docs/rule-based-extraction.md) cover the algorithm sources, handling of partial tables and limitations. The independent layout case generator writes 32 borderless financial tables with varying column counts and positions. Verify the table geometry first. Supply application run names to the scorer for the downstream check. Each run must contain a compressed array of cleaned chunks per input under the dataset's evidence directory.
 
@@ -53,18 +53,17 @@ The local December 15 run used doc2mark 0.10.0 at 498a95c5 and DocTwill 0.1.0.de
 
 The large-set doc2mark timing is reused from the dev7 comparison with the same environment, input hashes and five-worker settings. The 50-PDF comparison used fresh runs, DocTwill first. One doc2mark worker exceeded the memory cap on one input. Paired scores exclude this file. These are observed times on a shared Mac. The field checks count matching date, ID, currency and percentage occurrences per document, with source evidence from two independent readers. Exact field coverage and table associations still need review before an unconditional replacement.
 
-### Rechecking OCR and TypeSafe
+### Rechecking OCR
 
-Run these from the checkout with both packages and their respective optional dependencies installed. The local OCR comparison requires Tesseract and the eng, chi_tra and cym language packs. The corpus path must contain the frozen 1,000 files, their text witnesses and the four previously identified image-only scans. The judge comparison takes a doc2mark checkout. It makes no model requests.
+Run these from the checkout with both packages and their respective optional dependencies installed. The local OCR comparison requires Tesseract and the eng, chi_tra and cym language packs. The corpus path must contain the frozen 1,000 files, their text witnesses and the four previously identified image-only scans.
 
 ~~~sh
 export CORPUS=/path/to/real-world-1000
 export OMP_THREAD_LIMIT=1
 python benchmarks/realworld/ocr_local.py /tmp/doctwill-local
-python benchmarks/realworld/judge_parity.py /path/to/doc2mark
 ~~~
 
-The local comparison renders 24 pages from 24 real PDFs into image-only PDFs, scores OCR output against source text and also measures six generated cases and four original scans. One low-confidence bilingual page triggered the primary-language retry. That change increased mean token F1 across 24 pages from 92.39% to 96.46%. Doc2mark reached 94.59%. One two-page original scan still required review. A total of 3,416 simulated TypeSafe decision comparisons on 427 inputs agreed, including question payloads, cache replay and action thresholds. This measures adapter parity only.
+The local comparison renders 24 pages from 24 real PDFs into image-only PDFs, scores OCR output against source text and also measures six generated cases and four original scans. One low-confidence bilingual page triggered the primary-language retry. That change increased mean token F1 across 24 pages from 92.39% to 96.46%. Doc2mark reached 94.59%. One two-page original scan still required review.
 
 The optional live comparison sends six generated images to OpenAI through each library. It requires an OpenAI API key, incurs charges and uses a new output directory. The live command is separate from the local benchmark. Both agents use structured output. Doc2mark requests its raw document schema. DocTwill requests transcription and status only.
 

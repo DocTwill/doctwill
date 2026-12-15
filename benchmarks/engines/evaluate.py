@@ -1,4 +1,4 @@
-"""Evaluate the first-pass Markdown and all repeat timings without a model judge."""
+"""Evaluate the first-pass Markdown and all repeat timings with deterministic metrics."""
 
 import argparse
 import csv
