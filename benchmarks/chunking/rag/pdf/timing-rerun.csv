@@ -1,0 +1,4 @@
+split,files,sum_ms_baseline,median_ms_baseline,p95_ms_baseline,sum_ms_candidate,median_ms_candidate,p95_ms_candidate,delta_pct,bootstrap_low_pct,bootstrap_high_pct
+all,849,152381.971,104.41,261.139,151126.453,105.833,253.807,-0.824,-2.184,0.461
+development,188,27945.389,102.377,250.375,27455.83,103.069,244.134,-1.752,-3.385,0.233
+held_out,661,124436.582,105.73,262.197,123670.622,106.532,263.548,-0.616,-2.214,0.838
