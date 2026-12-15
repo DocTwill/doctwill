@@ -161,3 +161,81 @@ def test_repeated_quotation_at_same_position_is_not_recounted():
     phrase = "Seven words are needed for this intro and the conclusion adds the other seven."
     para = office.Paragraph("body/p:1", phrase + " " + phrase)
     assert len(office.select([para], [])) == 1
+
+
+def test_layout_blank_body_bookmark_is_not_text(tmp_path):
+    case = package(
+        tmp_path / "blank.docx",
+        {
+            "word/document.xml": '<document><body><p><bookmarkStart name="internal"/><bookmarkEnd/></p></body></document>'
+        },
+    )
+    facts = office.layout_evidence(case)
+    assert facts["word/document.xml/body/nonempty_text"] == "0"
+    assert facts["word/document.xml/body/paragraphs"] == "1"
+
+
+def test_layout_zero_slides_excludes_templates(tmp_path):
+    case = package(
+        tmp_path / "empty.pptx",
+        {
+            "ppt/presentation.xml": "<presentation><sldIdLst/></presentation>",
+            "ppt/slideLayouts/slideLayout1.xml": "<layout><sp><p>Label</p></sp></layout>",
+        },
+    )
+    assert office.layout_evidence(case) == {"ppt/presentation.xml/sldIdLst": "0"}
+
+
+def test_master_and_notes_separation(tmp_path):
+    case = package(
+        tmp_path / "one.odp",
+        {
+            "content.xml": '<content><body><presentation><page master-page-name="chosen"><frame class="title"><text-box/></frame></page></presentation></body></content>',
+            "styles.xml": '<styles><master-page name="other"><frame class="footer">skip</frame></master-page><master-page name="chosen"><notes><frame class="footer">private</frame></notes><frame class="footer"><p>public</p></frame></master-page></styles>',
+        },
+    )
+    assert office.layout_evidence(case) == {
+        "slide:1/styles.xml/master-page:chosen/footer": "public",
+        "slide:1/content.xml/title": "0",
+    }
+
+
+def test_scoped_chart_metadata_orders_indices_and_avoids_flattening(tmp_path):
+    chart = ET.fromstring("""<chartSpace><chart><plotArea>
+    <lineChart><grouping val="standard"/><ser><cat><strLit>
+    <pt idx="8"><v>East</v></pt><pt idx="2"><v>West</v></pt>
+    </strLit></cat></ser></lineChart>
+    <barChart><ser><cat><multiLvlStrCache><lvl><pt idx="0"><v>Life</v></pt>
+    <pt idx="1"><v>Nonlife</v></pt></lvl></multiLvlStrCache></cat></ser></barChart>
+    </plotArea></chart></chartSpace>""")
+    rows = list(office.chart_layout(chart, "slide:4/chart:2"))
+    assert [r.answer for r in rows] == ["lineChart", "standard", "West, East", "barChart"]
+    assert rows[2].locator == "slide:4/chart:2/plot:1/series:1/cat"
+
+
+def test_shapes_exclude_nested_hidden_groups_textboxes_and_placeholders():
+    slide = ET.fromstring("""<sld>
+    <grpSp><nvGrpSpPr><cNvPr hidden="true"/></nvGrpSpPr><sp><spPr><prstGeom prst="star"/></spPr></sp></grpSp>
+    <sp><cNvSpPr txBox="1"/><spPr><prstGeom prst="rect"/></spPr></sp>
+    <sp><ph/><spPr><prstGeom prst="triangle"/></spPr></sp>
+    <sp><spPr><prstGeom prst="ellipse"/></spPr></sp>
+    <grpSp><sp><spPr><prstGeom prst="ellipse"/></spPr></sp></grpSp></sld>""")
+    assert [q.answer for q in office.shape_layout(slide, "slide:1")] == ["ellipse", "2"]
+
+
+def test_duplicate_picture_occurrences_but_one_source_size(tmp_path):
+    import base64
+
+    one = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    )
+    case = package(
+        tmp_path / "image.docx",
+        {
+            "word/document.xml": '<document><body><pic><blip embed="r1"/></pic><pic><blip embed="r1"/></pic></body></document>',
+            "word/_rels/document.xml.rels": '<rels><r Id="r1" Target="media/image.png"/></rels>',
+            "word/media/image.png": one,
+        },
+    )
+    results = office.source(case)
+    assert [(q.kind, q.answer) for q in results] == [("picture_size", "1x1"), ("image_occurrences", "2")]

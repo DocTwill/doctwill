@@ -244,3 +244,50 @@ slide:1/shape:16/p:1|What reporting cycle follows Corporate Commitment on Pay?|2
 slide:2/shape:15/p:3|Quel sigle désigne l'organisme qui fixe la norme sur la diapositive en français ?|BDPRH
 slide:2/shape:15/p:6|Comment le nom du système de saisie est-il orthographié en français ?|Phénix
 slide:2/shape:150/p:2|Quel libellé français désigne la catégorie de retard la plus longue ?|Retard (plus de 30 jours)
+# A fourth column denotes a visually reviewed layout fact checked with layout_evidence.
+@0cde4019e31cf05f229e5955c6021fd07c863a2936a7f4de0d9169d426f4fe59.docx
+word/document.xml/body/nonempty_text|How many nonempty text runs occur in the document body, excluding bookmark names?|0|negative_control
+@18a574b263de41798126aa2c2e9ecba873e3fd2b634bee143a19120228a71614.pptx
+slide:1/shape:1/prstGeom|Which preset shape forms the blue symbol in the middle of slide 1?|chevron|shape_geometry
+slide:1/shape:1/point|In which direction does the central symbol point on slide 1?|right|direction
+slide:1/shape:1/center|Where is the midpoint of the shape relative to the slide boundaries?|center|position
+@2094b5bddffe9cf973d61fe03388413804f034160718494a65db7e98da40d35d.docx
+word/document.xml/body/paragraphs|How many body paragraphs precede the section properties in this document?|0|negative_control
+@358ba16289fc12f9c50a22d74ab610ef4dc74563c5ed7c889ac48f372b956dd0.docx
+word/document.xml/body/nonempty_text|How many nonempty body text runs can be extracted from the bookmarked paragraph?|0|negative_control
+@546b286667a8891d6e9206f754014112de86c05e9d9dc4500aef8ce5410cc2bd.docx
+word/document.xml/body/nonempty_text|Excluding the internal bookmark, how many runs of body text are populated?|0|negative_control
+@560b0e299a592f6b7d1ec9abab98648f1d92bf8fa684ce544a0424fdde798903.docx
+word/document.xml/body/nonempty_text|How many nonempty text runs are present between the beginning of the document body and its section settings?|0|negative_control
+@664dc13965c7ea24688256d1ecd869936ca51a2e94d2aefe0f614bb8554976ea.pptx
+slide:1/spTree/objects|How many drawing objects are directly on slide 1, excluding elements belonging to its notes master?|0|negative_control
+slide:1/notes/body|What word appears in the presenter’s body placeholder attached to slide 1, excluding the automatic slide number?|Notes|notes_text
+@6f2a9083194f537179b582ba962c9fc324bba76fd18f50e8446e7760ffb5d7eb.pptx
+ppt/presentation.xml/sldIdLst|How many slide entries are declared in this presentation, excluding its reusable layouts?|0|negative_control
+@76b8a109c450fedce7a44bf03b385a327ad0bf99d583e492fa49b760860a77db.pptx
+ppt/presentation.xml/sldIdLst|How many slides are explicitly in presentation order when masters and layout definitions are excluded?|0|negative_control
+@86d8810fe970cd68d72faeb28e731b911300d9dba970e3b12158cc9ed0362418.pptx
+ppt/presentation.xml/sldIdLst|How many presentation slides exist in the file that stores an image in a layout?|0|negative_control
+@88539e71347a30b291c03ce59d978fb824b969307334cb46455fd0002d7518bb.pptx
+ppt/presentation.xml/sldIdLst|How many actual slide entries appear on the presentation's slide list?|0|negative_control
+@a4159b1d184bf06d4aeb0864cceb14efad5fb9b8448fccf7fcb71c930f0d128c.pptx
+slide:1/spTree/objects|How many drawing objects are on the sole slide, ignoring the root group's properties?|0|negative_control
+@a8639e12e763a01d889a6178e154c21db2dd4275f8f35ac81a458f81e26b2c18.pptx
+slide:1/spTree/prstGeom:flowChartExtract|How many small triangular markers flank the upright blocks in this diagram?|8|integer
+slide:1/spTree/prstGeom:flowChartExtract/solidFill|What six-digit hexadecimal RGB fill is assigned to the triangular markers?|D60093|rgb
+slide:1/spTree/prstGeom:flowChartDelay|How many delay symbols are encoded in the four repeated groups on slide 1?|4|integer
+slide:1/spTree/prstGeom:roundRect|How many rounded rectangle objects are encoded across the groups in the slide XML, including overlaps?|16|integer
+slide:1/spTree/grpSp|How many group elements are defined below the root shape tree, including nested groups?|11|integer
+slide:1/spTree/rect/portrait|How many upright gray rectangular blocks are visible above the horizontal supports?|4|integer
+slide:1/spTree/rect/landscape|How many separate long gray rectangular supports are visible below the upright shapes?|2|integer
+slide:1/spTree/rect/solidFill|What hexadecimal RGB fill is shared by the gray blocks and supports?|C0C0C0|rgb
+@c786aecfc72a2ff55ede5a21c4dfda14af298cebf1e788da685262da7025c833.odp
+slide:1/styles.xml/master-page:Default/footer|Which text appears at the bottom of the otherwise blank slide through the linked master page?|Master footer is here|located_text
+slide:1/content.xml/title|How many populated title paragraphs are on slide 1, excluding inherited footer text?|0|negative_control
+@ca4607658668001afc795507efb6df4b9425eade6521b1f999629e6923d35920.pptx
+slide:1/picture:1/relationship|How is the picture on slide 1 stored according to its relationship target mode?|External|attachment_mode
+slide:1/picture:1/embedded|How many embedded image references back the picture on slide 1 when linked resources are excluded?|0|negative_control
+@eb885bd1892b1c4a67c5ce7d997b24323aa63233f8bf10939e71f661b180083d.docx
+word/document.xml/body/nonempty_text|How many nonempty text runs occur in the single body paragraph?|0|negative_control
+@fa33b35e5d433ed89144e93d69ca017fe8d17bc83162823fadda786c5158a986.pptx
+ppt/presentation.xml/sldIdLst|How many slides would be available for playback from this presentation's slide list?|0|negative_control

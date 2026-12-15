@@ -1,6 +1,6 @@
 """Independent Office questions from OOXML/ODF parts and sandboxed LibreOffice legacy proxies.
 
-Run with Python 3.12, lxml and olefile. See office.md for scope, exclusions and evaluation.
+Run with Python 3.12, lxml, Pillow and olefile. See office.md for scope, exclusions and evaluation.
 """
 
 from __future__ import annotations
@@ -296,12 +296,14 @@ def slides(z):
         for r in rel
         if r.get("Type", "").endswith("/slide") and r.get("TargetMode") != "External"
     }
+    pictures = set()
     for ix, slide_id in enumerate(pres.findall("{*}sldIdLst/{*}sldId"), 1):
         key = next(val for k, val in slide_id.attrib.items() if k.endswith("}id"))
         slide = xml(z, paths[key])
         if attr(slide, "show") in {"0", "false"}:
             continue
-        yield from graphics(z, slide, paths[key], f"slide:{ix}")
+        yield from graphics(z, slide, paths[key], f"slide:{ix}", pictures)
+        yield from shape_layout(slide, f"slide:{ix}")
         table_id = shape_id = 0
         for item in slide.iter():
             tag = local(item)
@@ -575,6 +577,100 @@ def grids(obj):
             yield from phrase_questions(loc, f"{scope}, cell {c.address}", c.value, "table")
 
 
+def layout_evidence(path):
+    """Verify the reviewed observations against original package records, including true empty inputs."""
+    with ZipFile(path) as z:
+        if path.suffix == ".docx":
+            body = xml(z, "word/document.xml").find("{*}body")
+            return {
+                "word/document.xml/body/nonempty_text": str(
+                    sum(bool(clean(t.text or "")) for t in body.iter("{*}t"))
+                ),
+                "word/document.xml/body/paragraphs": str(len(body.findall("{*}p"))),
+            }
+        if path.suffix == ".odp":
+            page = xml(z, "content.xml").find("{*}body/{*}presentation/{*}page")
+            name = attr(page, "master-page-name")
+            master = next(o for o in xml(z, "styles.xml").iter("{*}master-page") if attr(o, "name") == name)
+            footer = next(f for f in master.findall("{*}frame") if attr(f, "class") == "footer")
+            title = next(f for f in page.findall("{*}frame") if attr(f, "class") == "title")
+            return {
+                f"slide:1/styles.xml/master-page:{name}/footer": text_content(footer, True),
+                "slide:1/content.xml/title": str(
+                    sum(bool(text_content(p, True)) for p in title.iter("{*}p"))
+                ),
+            }
+        pres = xml(z, "ppt/presentation.xml")
+        slide_ids = pres.findall("{*}sldIdLst/{*}sldId")
+        facts = {"ppt/presentation.xml/sldIdLst": str(len(slide_ids))}
+        if not slide_ids:
+            return facts
+        key = next(v for k, v in slide_ids[0].attrib.items() if k.endswith("}id"))
+        first = next(t for t in xml(z, "ppt/_rels/presentation.xml.rels") if attr(t, "Id") == key)
+        part = normpath("ppt/" + attr(first, "Target"))
+        tree = xml(z, part).find("{*}cSld/{*}spTree")
+        facts["slide:1/spTree/objects"] = str(
+            sum(local(o) in {"pic", "sp", "cxnSp", "graphicFrame", "grpSp"} for o in tree)
+        )
+        facts["slide:1/spTree/grpSp"] = str(len(list(tree.iter("{*}grpSp"))))
+        rel = xml(z, "ppt/slides/_rels/" + Path(part).name + ".rels")
+        for r in rel:
+            if attr(r, "Type").endswith("/notesSlide") and attr(r, "TargetMode") != "External":
+                notes = xml(z, normpath("ppt/slides/" + attr(r, "Target")))
+                facts["slide:1/notes/body"] = clean(
+                    " ".join(
+                        text_content(o)
+                        for o in notes.iter("{*}sp")
+                        if attr(o.find(".//{*}ph"), "type") == "body"
+                    )
+                )
+        pic = tree.find("{*}pic/{*}blipFill/{*}blip")
+        if pic is not None:
+            link = next(r for r in rel if attr(r, "Id") == attr(pic, "link"))
+            facts["slide:1/picture:1/relationship"] = attr(link, "TargetMode")
+            facts["slide:1/picture:1/embedded"] = str(int(bool(attr(pic, "embed"))))
+        shapes = list(tree.iter("{*}sp"))
+        if len(shapes) == 1:
+            geom = attr(shapes[0].find("{*}spPr/{*}prstGeom"), "prst")
+            facts["slide:1/shape:1/prstGeom"] = geom
+            xf = shapes[0].find("{*}spPr/{*}xfrm")
+            if geom == "chevron" and not attr(xf, "rot") and not attr(xf, "flipH"):
+                facts["slide:1/shape:1/point"] = "right"
+            size = pres.find("{*}sldSz")
+            off, ext = xf.find("{*}off"), xf.find("{*}ext")
+            if all(
+                2 * int(off.get(axis)) + int(ext.get("c" + axis)) == int(size.get("c" + axis))
+                for axis in ("x", "y")
+            ):
+                facts["slide:1/shape:1/center"] = "center"
+        by_type = defaultdict(list)
+        for shape in shapes:
+            by_type[attr(shape.find("{*}spPr/{*}prstGeom"), "prst")].append(shape)
+        for kind, group in by_type.items():
+            loc = "slide:1/spTree/prstGeom:" + kind
+            facts[loc] = str(len(group))
+            fills = {attr(o.find("{*}spPr/{*}solidFill/{*}srgbClr"), "val") for o in group}
+            if len(fills) == 1:
+                facts[loc + "/solidFill"] = next(iter(fills))
+        gray = []
+        for s in by_type["rect"]:
+            color = attr(s.find("{*}spPr/{*}solidFill/{*}srgbClr"), "val")
+            if len(color) == 6 and color[:2] == color[2:4] == color[4:] and color[:2] not in {"00", "FF"}:
+                gray.append(s)
+        if gray:
+            sizes = [s.find("{*}spPr/{*}xfrm/{*}ext") for s in gray]
+            facts["slide:1/spTree/rect/portrait"] = str(
+                sum(int(s.get("cx")) < int(s.get("cy")) for s in sizes)
+            )
+            facts["slide:1/spTree/rect/landscape"] = str(
+                sum(int(s.get("cx")) > int(s.get("cy")) for s in sizes)
+            )
+            facts["slide:1/spTree/rect/solidFill"] = attr(
+                gray[0].find("{*}spPr/{*}solidFill/{*}srgbClr"), "val"
+            )
+        return facts
+
+
 def reviewed():
     results = defaultdict(list)
     for line in Path(__file__).with_name("office_review.txt").read_text().splitlines():
@@ -583,8 +679,12 @@ def reviewed():
         if line.startswith("@"):
             name = line[1:]
             continue
-        loc, question, answer = line.split("|")
-        results[name].append(Question(loc, question, answer, "office_reading", origin="agent"))
+        loc, question, answer, *category = line.split("|")
+        if category:
+            kind = "office_negative" if category[0] == "negative_control" else "office_layout"
+            results[name].append(Question(loc, question, answer, kind, category[0], "agent"))
+        else:
+            results[name].append(Question(loc, question, answer, "office_reading", origin="agent"))
     return results
 
 
@@ -626,8 +726,15 @@ def select(objects, authored, extra=()):
     for obj in tables:
         for q in grids(obj):
             add(q)
+    supplementary = []
     for q in extra:
-        add(q)
+        if q.kind in LAYOUT_KINDS:
+            supplementary.append(q)
+        else:
+            add(q)
+    if len(output) + sum(map(len, categories.values())) < 30:
+        for q in supplementary:
+            add(q)
     sizes = {key: 0 for key in categories}
     while len(output) + sum(sizes.values()) < 50:
         previous = sum(sizes.values())
@@ -683,13 +790,123 @@ def chart_questions(chart, loc):
                 )
 
 
-def graphics(z, root, part, scope):
+# Supplement short inputs with independent evidence from linked parts. Keep source
+# objects distinct from what is visible after scaling, cropping or applying a theme.
+LAYOUT_KINDS = {"plot_type", "plot_grouping", "axis_labels", "picture_size", "shape_presets", "shape_count"}
+
+
+def chart_layout(chart, loc):
+    scope = human_locator(loc)
+    plots = chart.find("{*}chart/{*}plotArea")
+    if plots is None:
+        return
+    seen = set()
+    for ix, plot in enumerate((p for p in plots if local(p).endswith("Chart")), 1):
+        part = f"{loc}/plot:{ix}"
+        yield Question(
+            part,
+            f"Which OOXML chart element defines plot {ix} in {scope}?",
+            local(plot),
+            "plot_type",
+            "xml_name",
+        )
+        grouping = attr(plot.find("{*}grouping"), "val")
+        if grouping:
+            yield Question(
+                part + "/grouping",
+                f"What grouping mode does plot {ix} use in {scope}?",
+                grouping,
+                "plot_grouping",
+                "xml_name",
+            )
+        # A hierarchy needs multiple levels. A single list would lose that context.
+        for idx, series in enumerate(plot.findall("{*}ser"), 1):
+            cat = series.find("{*}cat")
+            if cat is None or cat.find(".//{*}lvl") is not None:
+                continue
+            points = [(p.get("idx", ""), clean(p.findtext("{*}v", ""))) for p in cat.iter("{*}pt")]
+            if len(points) < 2 or any(not key.isdigit() or not text for key, text in points):
+                continue
+            keys = [int(k) for k, _ in points]
+            if len(set(keys)) != len(keys):
+                continue
+            labels = ", ".join(text for _, text in sorted(points, key=lambda p: int(p[0])))
+            if clean_value(labels) and labels not in seen:
+                seen.add(labels)
+                yield Question(
+                    f"{part}/series:{idx}/cat",
+                    f"In {scope}, which category labels are cached for series {idx} of plot {ix}, in ascending point index order?",
+                    labels,
+                    "axis_labels",
+                    "ordered_list",
+                )
+
+
+def shape_layout(slide, scope):
+    geometries = Counter()
+    for o in slide.iter("{*}sp"):
+        if (
+            any(
+                local(a) == "Fallback"
+                or (local(a) == "grpSp" and attr(a.find("{*}nvGrpSpPr/{*}cNvPr"), "hidden") in {"1", "true"})
+                for a in o.iterancestors()
+            )
+            or o.find(".//{*}ph") is not None
+        ):
+            continue
+        if attr(o.find(".//{*}cNvPr"), "hidden") in {"1", "true"} or attr(
+            o.find(".//{*}cNvSpPr"), "txBox"
+        ) in {"1", "true"}:
+            continue
+        geom = attr(o.find("{*}spPr/{*}prstGeom"), "prst")
+        if geom:
+            geometries[geom] += 1
+    names = ", ".join(geometries)
+    if clean_value(names):
+        yield Question(
+            f"{scope}/spTree/prstGeom",
+            f"Which distinct non-hidden DrawingML shape presets occur in {human_locator(scope)}, in first occurrence order, excluding pictures, placeholders and text boxes?",
+            names,
+            "shape_presets",
+            "ordered_list",
+        )
+    for geom, count in geometries.items():
+        if count > 1:
+            yield Question(
+                f"{scope}/spTree/prstGeom:{geom}",
+                f"How many non-hidden shapes use the {geom} preset on {human_locator(scope)}, including nested groups but excluding pictures, placeholders and text boxes?",
+                str(count),
+                "shape_count",
+                "integer",
+            )
+
+
+def picture_size(z, path, scope, images):
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with z.open(path) as stream, Image.open(stream, formats=("PNG", "JPEG", "TIFF", "GIF")) as picture:
+            width, height = picture.size
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        return
+    yield Question(
+        f"{scope}/picture:{images}/{path}",
+        f"What are the encoded pixel dimensions of embedded picture {images} in {human_locator(scope)} before cropping or resizing, in width by height order?",
+        f"{width}x{height}",
+        "picture_size",
+        "pixel_dimensions",
+    )
+
+
+def graphics(z, root, part, scope, pictures=None):
     """Follow only local relationships referenced by a picture or chart in this part."""
     from posixpath import basename, dirname, join
 
     rels = join(dirname(part), "_rels", basename(part) + ".rels")
     if rels not in z.namelist():
         return
+    if pictures is None:
+        pictures = set()
     targets = {}
     for r in xml(z, rels):
         if r.get("TargetMode") == "External" or not r.get("Target"):
@@ -742,12 +959,18 @@ def graphics(z, root, part, scope):
             path = targets.get(attr(item, "id"))
             if path and path.endswith(".xml"):
                 charts += 1
-                yield from chart_questions(xml(z, path), f"{scope}/chart:{charts}")
+                chart = xml(z, path)
+                yield from chart_questions(chart, f"{scope}/chart:{charts}")
+                yield from chart_layout(chart, f"{scope}/chart:{charts}")
         else:
             blip = item.find(".//{*}blip")
             if attr(blip, "embed") not in targets:
                 continue
             images += 1
+            target = targets[attr(blip, "embed")]
+            if target not in pictures:
+                pictures.add(target)
+                yield from picture_size(z, target, scope, images)
             data = item.find(".//{*}cNvPr")
             for k in ("descr", "title"):
                 value = clean(attr(data, k))
@@ -844,6 +1067,10 @@ def source(path):
 
 def generate(root, cache, soffice, out, ledger):
     files = inventory(root)
+    groups = {
+        row["file"]: row.get("group", "")
+        for row in map(json.loads, (root / "manifest.jsonl").read_text().splitlines())
+    }
     proxies, skipped = render(files, cache, soffice)
     agent = reviewed()
     counts = Counter()
@@ -868,7 +1095,15 @@ def generate(root, cache, soffice, out, ledger):
                     method = "rtf_literal"
                 if any(isinstance(o, Paragraph) and "/xml-paragraph:" in o.loc for o in items):
                     method = "package_xml_stream"
-                records = select(items, agent.get(name, []), [q for q in items if isinstance(q, Question)])
+                authored = agent.get(name, [])
+                if authored and authored[0].kind in {"office_layout", "office_negative"}:
+                    evidence = layout_evidence(path)
+                    for q in authored:
+                        if evidence.get(q.locator) != q.answer:
+                            raise ValueError(f"Check layout source: {name} {q.locator}")
+                    records = authored
+                else:
+                    records = select(items, authored, [q for q in items if isinstance(q, Question)])
             status = skipped.get(
                 name, "covered" if len(records) >= 30 else "partial" if records else "no_questions"
             )
@@ -880,6 +1115,8 @@ def generate(root, cache, soffice, out, ledger):
             details.append(
                 {
                     "file": name,
+                    "group": groups[name],
+                    "negative": sum(q.scoring == "negative_control" for q in records),
                     "status": status,
                     "count": len(records),
                     "agent": sum(q.origin == "agent" for q in records),
