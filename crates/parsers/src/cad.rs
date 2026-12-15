@@ -769,3 +769,6 @@ pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> R
     }
     .collect(&outcome.stats, encoding, version, &bytes)
 }
+
+#[cfg(test)]
+mod assembly_tests;

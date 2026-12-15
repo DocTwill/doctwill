@@ -1,0 +1,58 @@
+{
+  "dwg": {
+    "consistency": {
+      "array_cells": 0,
+      "attributes": 498,
+      "files": 253,
+      "hidden_attributes": 411,
+      "instances": 386,
+      "nested": 28
+    },
+    "errors": 0,
+    "files": 253,
+    "files_with_instances": 54,
+    "oracle_errors": 0,
+    "partial": 4,
+    "unchanged": {
+      "files": 253,
+      "markdown": 253,
+      "occurrences": 253,
+      "partial": 253
+    }
+  },
+  "dxf": {
+    "consistency": {
+      "array_cells": 15,
+      "attributes": 3,
+      "files": 238,
+      "hidden_attributes": 0,
+      "instances": 189,
+      "nested": 39
+    },
+    "errors": 0,
+    "files": 238,
+    "files_with_instances": 46,
+    "independent": {
+      "declared_drawing_units": 220,
+      "expected_attributes": 3,
+      "expected_paths": 189,
+      "files": 233,
+      "matched_drawing_units": 220,
+      "paths_without_handles": 189,
+      "reported_attributes": 3,
+      "reported_paths": 189,
+      "strict_attributes": 3,
+      "strict_paths": 186
+    },
+    "oracle_errors": 5,
+    "partial": 0,
+    "unchanged": {
+      "files": 238,
+      "markdown": 238,
+      "occurrences": 238,
+      "partial": 238
+    }
+  },
+  "ezdxf": "1.4.5",
+  "files": 491
+}

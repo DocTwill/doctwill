@@ -10,7 +10,27 @@ use std::collections::BTreeMap;
 
 fn units(code: i16) -> Value {
     let raw = code.to_string();
-    let label = super::super::dxf::units(&raw);
+    // Keep the public short labels for common codes. In particular, never
+    // merge US survey units with their international counterparts.
+    let label = match code {
+        3 => "mi",
+        8 => "microinch",
+        9 => "mil",
+        10 => "yd",
+        11 => "angstrom",
+        12 => "nm",
+        15 => "dam",
+        16 => "hm",
+        17 => "Gm",
+        18 => "au",
+        19 => "ly",
+        20 => "pc",
+        21 => "US survey ft",
+        22 => "US survey in",
+        23 => "US survey yd",
+        24 => "US survey mi",
+        _ => super::super::dxf::units(&raw),
+    };
     json!({"code":code, "label":(!label.is_empty()).then_some(label)})
 }
 
