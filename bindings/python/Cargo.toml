@@ -3,7 +3,10 @@ name = "doctwill-python"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+description = "Python bindings for the DocTwill document loader"
+license.workspace = true
+repository.workspace = true
+publish = false
 
 [dependencies]
 doctwill.workspace = true

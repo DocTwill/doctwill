@@ -3,7 +3,14 @@ name = "doctwill-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+description = "Convert documents and archives to Markdown or JSON from the command line"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+categories = ["text-processing", "parser-implementations"]
+keywords = ["pdf", "markdown", "office", "document", "extraction"]
+include = ["src/**", "tests/**", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 doctwill.workspace = true

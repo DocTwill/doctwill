@@ -4,7 +4,15 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-**Local development build 0.1.0.dev9.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
+[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [CLI](https://crates.io/crates/doctwill-cli) · [API reference](https://docs.rs/doctwill) · [Releases](https://github.com/DocTwill/doctwill/releases)
+
+~~~sh
+pip install doctwill
+cargo add doctwill
+cargo install doctwill-cli --locked
+~~~
+
+Choose the line for your environment. The CLI installs the doctwill command. See [migration notes](docs/migration.md) for differences from doc2mark.
 
 ## Benchmarks
 
@@ -22,21 +30,12 @@ These are local results from three warm CPU passes on an Apple M4 Max, with OCR 
 
 ## Quick start
 
-Install a locally built wheel, or use Rust, CMake, a C/C++ toolchain, and CPython 3.10+ to build from the repository root. The AVIF codec builds libaom and may need NASM on x86.
-
-~~~sh
-uv venv --python 3.12
-source .venv/bin/activate
-uv pip install maturin
-maturin develop --release --locked
-python examples/load.py
-~~~
+Install the Python package with **pip install doctwill**. For a first read, pass a file or in-memory data.
 
 ~~~python
-from doctwill import Loader, load_bytes
+from doctwill import load_bytes
 
-loader = Loader()
-document = loader.load("examples/inventory.csv")
+document = load_bytes("inventory.csv", b"sku,stock\nA1,7\n")
 print(document.content)
 print(document.metadata["sha256"])
 print(document.tables[0]["headers"])
@@ -130,3 +129,20 @@ target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
 Markdown is the default output. Rows, records and batches use JSON Lines. Exit codes are 0 for completed conversion, 1 for batch member failures and 2 for command or container errors. Inspect `warnings` and `metadata.incomplete` for degraded OCR.
 
 See [rule-based extraction](docs/rule-based-extraction.md), the [1,250-file validation](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).
+
+## Build from source
+
+Install Rust 1.92 or newer, CMake and a C/C++ toolchain. Install NASM on x86 for the AV1 decoder. Use CPython 3.10 or newer for the extension.
+
+~~~sh
+cargo build --release --locked -p doctwill-cli
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install "maturin>=1.16,<2"
+maturin develop --release --locked
+python examples/load.py
+~~~
+
+## License
+
+DocTwill is available under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. Adapted doc2mark utilities retain their [original MIT notice](bindings/python/python/doctwill/DOC2MARK-LICENSE.txt).

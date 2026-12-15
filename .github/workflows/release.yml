@@ -1,0 +1,154 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Build or publish a tagged release
+        type: choice
+        required: true
+        default: build
+        options: [build, pypi, crates]
+      build_run:
+        description: Successful build run ID for this exact tag (PyPI only)
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: doctwill-${{ inputs.task }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  wheels:
+    if: inputs.task == 'build'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Configure Windows assembler
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm --yes --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Encoding utf8 -Append
+      - name: Configure Intel Mac assembler
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: command -v nasm || brew install nasm
+      - name: Build Linux wheel
+        if: runner.os == 'Linux'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: build
+          maturin-version: "1.16.0"
+          manylinux: "2_28"
+          before-script-linux: |
+            command -v cmake || dnf install -y cmake
+            if [ "$(uname -m)" = x86_64 ]; then command -v nasm || dnf install -y nasm; fi
+          args: --release --locked --out dist -i python3.12
+      - name: Build macOS or Windows wheel
+        if: runner.os != 'Linux'
+        run: |
+          python -m pip install maturin==1.16.0
+          maturin build --release --locked --out dist -i python
+      - name: Verify wheel on this host
+        shell: bash
+        run: |
+          set -eu
+          python -m pip install --no-deps dist/*.whl
+          python -I scripts/check_distribution.py "$(python -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" --folder dist --installed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+  source:
+    if: inputs.task == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Test Rust and build the source distribution
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nasm
+          python -m pip install maturin==1.16.0 twine
+          cargo test --workspace --locked
+          cargo package --workspace --exclude doctwill-python --locked --no-verify
+          maturin sdist --out dist
+          python -I scripts/check_distribution.py "$(python -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" --folder dist
+          twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  pypi:
+    if: inputs.task == 'pypi' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Require a successful release build from the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e '(.path == ".github/workflows/release.yml") and (.head_sha == env.GITHUB_SHA) and (.conclusion == "success") and (.event == "workflow_dispatch") and (.head_repository.full_name == env.GITHUB_REPOSITORY)'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Require a complete set for this tag
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          version = os.environ["GITHUB_REF_NAME"][1:]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+          names = [f.name for f in pathlib.Path("dist").iterdir()]
+          assert len(names) == 6, names
+          assert f"doctwill-{version}.tar.gz" in names
+          assert len([n for n in names if n.startswith(f"doctwill-{version}-cp310-abi3-") and n.endswith(".whl")]) == 5, names
+          PY
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+  crates:
+    if: inputs.task == 'crates' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nasm
+          cargo package --workspace --exclude doctwill-python --locked --no-verify
+      - name: Publish in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: python3 scripts/publish_crates.py

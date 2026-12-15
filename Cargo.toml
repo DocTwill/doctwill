@@ -3,18 +3,21 @@ members = ["crates/*", "bindings/python"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0-dev.9"
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
-publish = false
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DocTwill/doctwill"
+homepage = "https://github.com/DocTwill/doctwill"
+readme = "PACKAGE.md"
 
 [workspace.dependencies]
-doctwill = { path = "." }
-doctwill-core = { path = "crates/core" }
-doctwill-layout = { path = "crates/layout" }
-doctwill-chunking = { path = "crates/chunking" }
-doctwill-parsers = { path = "crates/parsers" }
-doctwill-renderers = { path = "crates/renderers" }
+doctwill = { path = ".", version = "=0.1.0" }
+doctwill-core = { path = "crates/core", version = "=0.1.0" }
+doctwill-layout = { path = "crates/layout", version = "=0.1.0" }
+doctwill-chunking = { path = "crates/chunking", version = "=0.1.0" }
+doctwill-parsers = { path = "crates/parsers", version = "=0.1.0" }
+doctwill-renderers = { path = "crates/renderers", version = "=0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"
@@ -26,7 +29,14 @@ name = "doctwill"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+description = "Extract documents into Markdown, structured tables and layout-aware chunks"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+categories = ["text-processing", "parser-implementations"]
+keywords = ["pdf", "markdown", "office", "document", "extraction"]
+include = ["src/**", "tests/**", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 doctwill-core.workspace = true

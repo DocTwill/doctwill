@@ -55,4 +55,4 @@ The PDF engine disables pdf_oxide's cross-document font cache once per process. 
 - Native media extraction normalizes supported pictures to PNG. Vector artwork, animation frames, uncommon drawing formats and page geometry are not guaranteed to round-trip. Word page hints are separate from verified page matches.
 - The compatibility surface targets the audited consumer calls. It does not recreate every private doc2mark API. Cloud OCR and judging are opt-in. Provider pricing, access control and persistence belong to the caller.
 
-The Python utilities adapted from doc2mark 0.10.0 retain the original [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). This notice applies to those portions. DocTwill's own license remains undecided.
+The Python utilities adapted from doc2mark 0.10.0 retain the original [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). This notice applies to those portions. DocTwill's own code is available under MIT OR Apache-2.0.

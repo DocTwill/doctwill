@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.9,<2"]
+requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
@@ -7,12 +7,33 @@ name = "doctwill"
 description = "Local document extraction and streaming data loading in Rust"
 requires-python = ">=3.10"
 dynamic = ["version"]
+readme = "PACKAGE.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "bindings/python/python/doctwill/DOC2MARK-LICENSE.txt"]
+authors = [{name = "DocTwill contributors"}]
+keywords = ["pdf", "markdown", "office", "document-processing", "rag"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Text Processing :: Markup :: Markdown",
+]
+
+[project.urls]
+Homepage = "https://github.com/DocTwill/doctwill"
+Source = "https://github.com/DocTwill/doctwill"
+Issues = "https://github.com/DocTwill/doctwill/issues"
+Documentation = "https://github.com/DocTwill/doctwill#quick-start"
+Changelog = "https://github.com/DocTwill/doctwill/releases"
 
 [tool.maturin]
 manifest-path = "bindings/python/Cargo.toml"
 python-source = "bindings/python/python"
 module-name = "doctwill._native"
 features = ["pyo3/extension-module"]
+exclude = [".venv/**", "target/**", "dist/**"]
+include = [{ path = "crates/cli/**/*", format = "sdist" }]
 
 [tool.pytest.ini_options]
 testpaths = ["bindings/python/tests"]

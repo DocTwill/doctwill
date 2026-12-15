@@ -1,10 +1,10 @@
 # Native engine roadmap
 
-The local development build covers extraction, typed workbook views, archives, source-aware chunking, local OCR and optional provider adapters. Applications own access policy, storage and indexing.
+The native engine covers extraction, typed workbook views, archives, source-aware chunking, local OCR and optional provider adapters. Applications own access policy, storage and indexing.
 
-## Before distribution
+## Release and validation priorities
 
-1. Decide the project license and review dependency notices. Keep the upstream notice with the Python utilities.
+1. Review dependency notices for each release. Keep the upstream notice with the Python utilities.
 2. Build and test wheels for Linux, macOS and Windows. Exercise a clean installation, CLI, ABI compatibility and codec availability on each supported architecture.
 3. Compare golden output on independently labeled multilingual files. Track merged spans, columns, figures, worksheet types, source locators and incomplete conversions separately.
 4. Stress large mixed archives and sparse sheets. Measure throughput, p95 latency and peak memory at fixed concurrency. Add cancellation and hard worker budgets before processing untrusted uploads in a shared service.
