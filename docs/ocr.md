@@ -2,6 +2,8 @@
 
 The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target PNG, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
 
+See the [live E2E results](../benchmarks/realworld/providers.md) for all six routes, including both Vertex clients and the independent TypeSafe check.
+
 ## Choose one provider
 
 Choose a vision-capable model and install the matching extra. All six routes call the same agent. No search tools are enabled. Read the model ID, URL and secret from your own configuration. A hyphen and an underscore are interchangeable in provider names. Existing callers using `vertex_ai` select Vertex Gemini.

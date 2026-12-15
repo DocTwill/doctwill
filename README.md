@@ -6,6 +6,20 @@ Convert a file, a directory or an archive to Markdown and structured JSON. The R
 
 **Local development build 0.1.0.dev9.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
 
+## Benchmarks
+
+**100 public files in 0.545 seconds, with 89 MiB peak RSS.** DocTwill returned Markdown for every file and retained 99.93% of the reference text tokens. The mix was 40 PDFs, 20 Word documents, 20 slide decks and 20 Excel workbooks.
+
+[![DocTwill converted 183.4 files per second, Xberg 135.2, MarkItDown 11.7, doc2mark 11.2 and Docling 2.0. See the full results table.](benchmarks/engines/results/comparison.svg)](benchmarks/engines/README.md)
+
+On the [98 files all five engines converted](benchmarks/engines/results/shared.csv), DocTwill took 0.535 s, compared with 0.723 s for Xberg, 8.063 s for Microsoft MarkItDown, 8.823 s for doc2mark and 50.052 s for Docling. **Xberg had the lowest median file latency** and was fastest on PPTX. MarkItDown had the highest token F1 on the 40 PDFs.
+
+**Do the numbers stay with the right row?** On 32 generated borderless financial tables, DocTwill and Xberg kept all 245 data rows intact, including all 1,438 values in order. doc2mark and PyMuPDF4LLM kept 224 rows intact, Docling 219 and MarkItDown 140.
+
+These are local results from three warm CPU passes on an Apple M4 Max, with OCR off. Docling retained its layout and table models. The table check is a separate generated test. Token recall measures text retention. It cannot establish whether a model will answer a question correctly.
+
+[Results by engine and format](benchmarks/engines/README.md) · [Public files and hashes](benchmarks/engines/public.jsonl) · [1,250-file validation](benchmarks/realworld/README.md) · [Live OCR tests](benchmarks/realworld/providers.md)
+
 ## Quick start
 
 Install a locally built wheel, or use Rust, CMake, a C/C++ toolchain, and CPython 3.10+ to build from the repository root. The AVIF codec builds libaom and may need NASM on x86.
@@ -115,4 +129,4 @@ target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
 
 Markdown is the default output. Rows, records and batches use JSON Lines. Exit codes are 0 for completed conversion, 1 for batch member failures and 2 for command or container errors. Inspect `warnings` and `metadata.incomplete` for degraded OCR.
 
-See [rule-based extraction](docs/rule-based-extraction.md), the [1,000-file comparison](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).
+See [rule-based extraction](docs/rule-based-extraction.md), the [1,250-file validation](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).

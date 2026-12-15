@@ -1,0 +1,110 @@
+[
+  {
+    "provider": "anthropic",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 1431,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "anthropic",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 1454,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "gemini",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 1329,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "gemini",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 1340,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "openai",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 1392,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "openai",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 1578,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "openai-compatible",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 1340,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "openai-compatible",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 1340,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "vertex-anthropic",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 1431,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "vertex-anthropic",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 1461,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "vertex-gemini",
+    "case": "ledger",
+    "chunks": 1,
+    "first_tokens": 2034,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  },
+  {
+    "provider": "vertex-gemini",
+    "case": "traditional",
+    "chunks": 1,
+    "first_tokens": 2050,
+    "cached_tokens": 0,
+    "chunk_text_matched": true,
+    "raster_byte_identical": true
+  }
+]

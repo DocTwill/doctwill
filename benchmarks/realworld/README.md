@@ -17,7 +17,7 @@ The December 15 evaluation covers 1,250 distinct public files, including 570 PDF
 | Numeric occurrences in the final 100, shared successes | 12,587 / 12,607 | 12,599 / 12,607 |
 | Labeled synthetic values with their row and headers after splitting | 1,107 / 1,438 | 1,438 / 1,438 |
 
-The accuracy tests above disabled OCR. The native and application cohorts differ because a doc2mark standalone run hit a time limit. The Linux client had no office converter, which affects older file types. No live model was involved in the six provider protocol tests. They exercised the actual SDKs with local HTTP responses. Live OpenAI results below are from dev8. A version upgrade does not imply that other commercial endpoints have been tested live.
+The accuracy tests above disabled OCR. The native and application cohorts differ because a doc2mark standalone run hit a time limit. The Linux client had no office converter, which affects older file types. The separate [live OCR tests](providers.md) ran all six provider endpoints and TypeSafe. The earlier OpenAI comparison below used dev8.
 
 The [rule-based extraction notes](../../docs/rule-based-extraction.md) cover the algorithm sources, handling of partial tables and limitations. The independent layout case generator writes 32 borderless financial tables with varying column counts and positions. Verify the table geometry first. Supply application run names to the scorer for the downstream check. Each run must contain a compressed array of cleaned chunks per input under the dataset's evidence directory.
 
