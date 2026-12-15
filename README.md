@@ -4,7 +4,7 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-[Python package](https://pypi.org/project/doctwill/) · [Rust and CLI](#rust-and-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) · [Migration from doc2mark](docs/migration.md)
+[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [API reference](https://docs.rs/doctwill/) · [CLI crate](https://crates.io/crates/doctwill-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) · [Migration from doc2mark](docs/migration.md)
 
 Install the Python package on CPython 3.10 or newer.
 
@@ -111,8 +111,8 @@ The [0.1.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) in
 Choose the first command to add the library to your Cargo project or the second to install the `doctwill` command.
 
 ~~~sh
-cargo add doctwill --git https://github.com/DocTwill/doctwill.git --tag v0.1.0
-cargo install --git https://github.com/DocTwill/doctwill.git --tag v0.1.0 --locked doctwill-cli
+cargo add doctwill
+cargo install doctwill-cli --locked
 ~~~
 
 ~~~rust
