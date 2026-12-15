@@ -1,10 +1,12 @@
 //! Separate definition geometry from placements. Each occurrence carries the full
 //! local-to-world transform, so a shared block can appear under several parents.
+mod assembly;
 use acadrust::types::Matrix3;
 use acadrust::{
     BlockRecord, CadDocument, DwgReadOptions, DwgReader, DxfReader, DxfReaderConfiguration, Entity,
     EntityType, Vector3 as V, entities::Insert, objects::ObjectType,
 };
+use assembly::{Assembly, Attribute};
 use doctwill_core::{Builder, Error, Format, Kind, Merge, Result, Source, invalid};
 use serde_json::{Value, json};
 use std::{
@@ -86,6 +88,7 @@ struct Drawing<'a> {
     out: &'a mut Builder,
     counts: BTreeMap<String, usize>,
     occurrences: Vec<Value>,
+    assembly: Assembly,
     stack: HashSet<u64>,
     layouts: Vec<Value>,
     partial: bool,
@@ -351,7 +354,19 @@ impl Drawing<'_> {
             } else {
                 common.layer.as_str()
             };
-            if common.invisible || self.doc.layers.get(layer).is_some_and(|l| !l.is_visible()) {
+            let visible =
+                !common.invisible && !self.doc.layers.get(layer).is_some_and(|l| !l.is_visible());
+            if let EntityType::AttributeDefinition(attr) = e
+                && attr.is_constant()
+            {
+                self.assembly.attribute(
+                    Attribute::Constant(attr),
+                    layer,
+                    visible && attr.is_visible(),
+                    self.out.limits.max_blocks,
+                );
+            }
+            if !visible {
                 continue;
             }
             let kind = e.entity_type();
@@ -404,17 +419,23 @@ impl Drawing<'_> {
                         };
                         self.out.block(&label, Kind::Text, source.clone(), None)?;
                         let mut attributes = vec![];
-                        for attr in ins
-                            .attributes
-                            .iter()
-                            .filter(|a| a.is_visible() && !a.common.invisible)
-                        {
+                        self.assembly.begin(index, &occurrence, child);
+                        for attr in &ins.attributes {
                             let actual = if attr.common.layer == "0" {
                                 layer
                             } else {
                                 attr.common.layer.as_str()
                             };
-                            if self.doc.layers.get(actual).is_some_and(|l| !l.is_visible()) {
+                            let visible = attr.is_visible()
+                                && !attr.common.invisible
+                                && !self.doc.layers.get(actual).is_some_and(|l| !l.is_visible());
+                            self.assembly.attribute(
+                                Attribute::Attached(attr),
+                                actual,
+                                visible,
+                                self.out.limits.max_blocks,
+                            );
+                            if !visible {
                                 continue;
                             }
                             let value = attr.get_value();
@@ -452,6 +473,7 @@ impl Drawing<'_> {
                             Some(rec) => self.visit(rec, layout, layer, Some(index), next)?,
                             None => self.warn(format!("Unresolved block {name}")),
                         }
+                        self.assembly.end();
                         continue;
                     }
                     let (text, world) = description(e, frame);
@@ -538,10 +560,12 @@ impl Drawing<'_> {
                         .warn("Model placement recovered from explicit DXF entity handles.".into());
                     self.out.field("cad_placement_recovered", true);
                     self.visit(&restored, layout, "0", None, Frame::identity())?;
+                    self.assembly.finish_layout(def, layout);
                     continue;
                 }
             }
             self.visit(def, layout, "0", None, Frame::identity())?;
+            self.assembly.finish_layout(def, layout);
         }
         if stats.skipped_source_records > 0 || stats.recovered_errors > 0 || !stats.stream_completed
         {
@@ -618,6 +642,9 @@ impl Drawing<'_> {
                 );
             }
         }
+        if self.assembly.truncated {
+            self.warn("CAD assembly attributes truncated at max_blocks".into());
+        }
         if self.partial {
             self.out.field("incomplete", true)
         }
@@ -629,6 +656,7 @@ impl Drawing<'_> {
         );
         let cad = self.out.doc.cad.as_mut().unwrap();
         cad["occurrences"] = Value::Array(self.occurrences);
+        cad["assembly"] = self.assembly.finish(self.doc, self.partial);
         cad["native"] = native;
         Ok(())
     }
@@ -734,6 +762,7 @@ pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> R
         out,
         counts: BTreeMap::new(),
         occurrences: vec![],
+        assembly: Assembly::default(),
         stack: HashSet::new(),
         layouts: vec![],
         partial: early || legacy,
