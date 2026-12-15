@@ -429,11 +429,62 @@ def split_table_text(
 
     marker = re.compile(r"<!-- (?:page|slide|sheet) [0-9]+ -->")
 
+    def linked_dates(pieces):
+        """Avoid splitting wrapped dates from the clause they qualify."""
+        ready = iter(pieces)
+        if "日" not in text or "月" not in text:
+            yield from ready
+            return
+        # Only move the boundary, preserving the text and the order of
+        # characters. Never splice across a physical marker or table row.
+        date = re.compile(
+            r"(?<![0-9])[0-9]{2,4}[\s*]{0,8}[年年][\s*]{0,8}(?:0?[1-9]|1[0-2])"
+            r"[\s*]{0,8}月[\s*]{0,8}(?:0?[1-9]|[12][0-9]|3[01])[\s*]{0,8}日"
+        )
+
+        def fits(value):
+            normalized = re.sub(r"\n\s+", "\n", value.strip())
+            return measure(value) <= max_size and measure(normalized) <= max_size
+
+        left = next(ready, None)
+        if left is None:
+            return
+        for right in ready:
+            if (
+                "日" in right[:48]
+                and "|" not in right
+                and "|" not in left
+                and not marker.match(right.strip())
+            ):
+                tail = left[-48:]
+                for match in date.finditer(tail + right[:48]):
+                    if not match.start() < len(tail) < match.end():
+                        continue
+                    after = match.end() - len(tail)
+                    before = len(left) - len(tail) + match.start()
+                    if fits(left[:before]) and fits(left[before:] + right):
+                        left, right = left[:before], left[before:] + right
+                    else:
+                        # If there is no room on the right, prefer to
+                        # move the date and the rest of its clause together.
+                        stop = re.search(r"[，；。！？\n]", right[after : after + 64])
+                        end = after + stop.end() if stop else len(right)
+                        if fits(left + right[:end]) and fits(right[end:]):
+                            left, right = left + right[:end], right[end:]
+                        elif fits(left + right[:after]) and fits(right[after:]):
+                            left, right = left + right[:after], right[after:]
+                    break
+            if left.strip():
+                yield left
+            left = right
+        if left.strip():
+            yield left
+
     def finalized(pieces):
         # A whitespace cleanup between splitting and indexing can increase
         # a BPE token count. Check both forms, without changing stored text.
         pending = ""
-        for piece in pieces:
+        for piece in linked_dates(pieces):
             if marker.fullmatch(piece.strip()):
                 pending = piece.strip()
                 continue

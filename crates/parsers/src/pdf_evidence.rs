@@ -126,6 +126,81 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
 }
 
 impl Secondary {
+    fn read_page(&mut self, pdf: &PdfDocument, index: usize, stream: &[u8]) -> Option<String> {
+        // Do not surface hidden optional content or invisible text.
+        if stream.windows(4).any(|b| b == b"3 Tr") || !compute_default_off_ocgs(pdf).is_empty() {
+            return None;
+        }
+        // The secondary parser can reject an unsupported font or content
+        // operator. Its failure must leave the primary result intact.
+        let candidate = catch_unwind(AssertUnwindSafe(|| {
+            let source = self
+                .source
+                .get_or_insert_with(|| Document::load_mem(&pdf.source_bytes).ok())
+                .as_ref()?;
+            if source.is_encrypted() {
+                return None;
+            }
+            let mut output = String::new();
+            pdf_extract::output_doc_page(
+                source,
+                &mut PlainTextOutput::new(&mut output),
+                index as u32 + 1,
+            )
+            .ok()?;
+            Some(output)
+        }))
+        .ok()??;
+        (candidate.len() <= 512_000).then_some(candidate)
+    }
+
+    // A second parser may agree with a date or amount tied to a baseline
+    // even when the converters disagree on column order. Do not admit a
+    // new page rendering unless it contains exactly the same source glyphs
+    // (except whitespace), preserves every prior value and resolves a loss.
+    pub fn reconcile(
+        &mut self,
+        pdf: &PdfDocument,
+        index: usize,
+        spans: &[TextSpan],
+        md: &str,
+        values: &super::pdf_numbers::Values,
+    ) -> Option<String> {
+        if md.len() > 24_000 || pdf.is_encrypted() || md.contains("|---") || md.contains("](") {
+            return None;
+        }
+        let missing = values.missing(md);
+        if missing == 0 {
+            return None;
+        }
+        let stream = pdf.get_page_content_data(index).ok()?;
+        let candidate = self.read_page(pdf, index, &stream)?;
+        if candidate
+            .chars()
+            .any(|c| c == '\u{fffd}' || c.is_control() && !c.is_whitespace())
+            || values.missing(&candidate) >= missing
+            || super::pdf_numbers::Values::in_text(md).missing(&candidate) > 0
+            || !keeps_words(md, &candidate)
+        {
+            return None;
+        }
+        let mut visible: std::collections::HashMap<char, isize> = std::collections::HashMap::new();
+        for c in spans
+            .iter()
+            .flat_map(|s| s.text.chars())
+            .filter(|c| !c.is_whitespace())
+        {
+            *visible.entry(c).or_default() += 1;
+        }
+        for c in candidate.chars().filter(|c| !c.is_whitespace()) {
+            *visible.get_mut(&c)? -= 1;
+        }
+        visible
+            .values()
+            .all(|v| *v == 0)
+            .then(|| candidate.trim().to_owned())
+    }
+
     pub fn recover(
         &mut self,
         pdf: &PdfDocument,
@@ -154,38 +229,14 @@ impl Secondary {
         if !numeric && !complex {
             return None;
         }
-        // Do not surface hidden optional content or invisible text.
-        if stream.windows(4).any(|b| b == b"3 Tr") || !compute_default_off_ocgs(pdf).is_empty() {
-            return None;
-        }
-        // The secondary parser can reject an unsupported font or content
-        // operator. Its failure must leave the primary result intact.
-        let candidate = catch_unwind(AssertUnwindSafe(|| {
-            let source = self
-                .source
-                .get_or_insert_with(|| Document::load_mem(&pdf.source_bytes).ok())
-                .as_ref()?;
-            if source.is_encrypted() {
-                return None;
-            }
-            let mut output = String::new();
-            pdf_extract::output_doc_page(
-                source,
-                &mut PlainTextOutput::new(&mut output),
-                index as u32 + 1,
-            )
-            .ok()?;
-            Some(output)
-        }))
-        .ok()??;
+        let candidate = self.read_page(pdf, index, &stream)?;
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        if candidate.len() > 512_000
-            || !(complex && credible(&surface, &candidate, fragmented)
-                || numeric && numeric_recovery(md, &candidate))
+        if !(complex && credible(&surface, &candidate, fragmented)
+            || numeric && numeric_recovery(md, &candidate))
         {
             return None;
         }

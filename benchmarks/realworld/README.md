@@ -1,5 +1,33 @@
 # Real-world conversion benchmark
 
+## PDF field checks
+
+The dev5 comparison reused the same 320 public PDFs from the original 1,000-file benchmark. The development set includes these files. Counts describe a regression run on known inputs. PyMuPDF and Poppler independently produced text. Only matching occurrences in both readers entered the denominator. 230 files contributed at least one occurrence. The new reader retained all previously matched occurrences in this comparison. Thirty-four documents still have one or more occurrences retained by doc2mark and missed by DocTwill.
+
+| Pattern | Independent occurrences | doc2mark 0.10.0 | DocTwill dev4 | DocTwill dev5 |
+|---|---:|---:|---:|---:|
+| Complete calendar date | 2,328 | 2,297 | 2,035 | 2,281 |
+| Digit run of length seven or more | 4,976 | 4,970 | 4,890 | 4,954 |
+| Percentage | 20,750 | 20,741 | 20,519 | 20,700 |
+| Currency amount | 21,177 | 21,163 | 21,135 | 21,135 |
+| Number followed by a two-word label | 1,306 | 936 | 1,019 | 1,047 |
+
+These patterns are intentionally narrow. Document-level frequency counts cannot distinguish repeated occurrences attached to the wrong field, validate reading order, or guarantee the correct sign, units or business meaning. Label patterns include ordinary prose. To catch consequential single-field losses, `check_fields.py` also checks five dates bound to their original reference numbers, nine numbered form labels and twenty table values bound to their headers and units. It checks extraction, table coordinates, source page and bounded layout chunks on two visually reviewed files. The pinned checks need the original corpus.
+
+After collecting `witness`, `reference010` and compatibility-loader runs for both releases as described below, install PyMuPDF in the benchmark environment. The following commands assume those compatibility journals are named `span` (dev4) and `quality` (dev5).
+
+~~~sh
+b=benchmarks/realworld
+python "$b/facts.py" quality --before span --reference reference010 --fail-on-loss
+TIKTOKEN_CACHE_DIR=/tmp/data-gym-cache python "$b/check_fields.py"
+~~~
+
+For application checks, supply `--uploads` to `facts.py` with three saved application run names. Each input is a zlib-compressed JSON array of chunk strings in the corresponding evidence folder. No value is counted across a chunk boundary. Pass `--uploads RUN_NAME` to `check_fields.py` to require the same field relationships in the saved chunks.
+
+The runtime diagnostic compares visible PDF spans and rendered output independently on each non-OCR page. A mismatch adds a warning and an entry in `numeric_review`. It can include formatting differences. The absence of a warning does not prove accuracy. The parser reports pages with recovered repeated glyphs in `restored_digit_pages` and pages read in reconstructed visual order in `reflowed_pages`. For raw text without OCR the dev5 run flagged 38 pages in 14 files across 10,322 pages. Invalidate previously cached conversions and rebuild affected text and chunks before relying on corrected output.
+
+## Original benchmark
+
 The local 2026-12-15 run compared doc2mark 0.10.0 (`498a95c5`) with the DocTwill 0.1.0.dev3 release wheel. All 1,000 inputs came from public catalogs. The corpus, fetched metadata, reports and source files stay outside Git. Each local manifest row contains the original URL, publisher, file size, split and SHA-256. The frozen manifest digest was `8cdb0be575409a5b9c88396ae32774c8b187785c719699e62717fd8e2365e1c8`.
 
 ## What the run established

@@ -4,7 +4,7 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-**Local development build 0.1.0.dev4.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
+**Local development build 0.1.0.dev5.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
 
 ## Quick start
 
@@ -32,6 +32,8 @@ print(load_bytes("note.md", "# Report\n\nStock checked.".encode()).passages())
 The basic wheel has no runtime dependency on doc2mark or a model provider. The optional `utilities` extra supplies type helpers and presentation geometry for the advanced Python APIs. For a development environment, install `openpyxl chardet python-pptx` alongside the editable build.
 
 For merged cells, `doctwill.load(path, include_table_cells=True)` keeps each displayed value with its row, column and spans in `doc.tables`. See [structured tables and layout-aware chunking](docs/tables.md).
+
+PDF reads can report `metadata["numeric_review"]` with the one-based page and number of unmatched fields. Where accuracy matters, inspect those pages against the source. The [PDF quality checks](benchmarks/realworld/README.md#pdf-field-checks) include full dates, document numbers, percentages and form labels.
 
 ## Data loading
 

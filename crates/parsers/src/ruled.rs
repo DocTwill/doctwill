@@ -42,9 +42,9 @@ fn segments(paths: &[PathContent]) -> (Vec<Edge>, Vec<Edge>) {
         for op in &path.operations {
             match *op {
                 PathOperation::Rectangle(x, y, w, t) => {
-                    if w.abs() <= 2.0 {
+                    if w.abs() <= 2.5 {
                         edge(&mut v, x + w * 0.5, y, y + t);
-                    } else if t.abs() <= 2.0 {
+                    } else if t.abs() <= 2.5 {
                         edge(&mut h, y + t * 0.5, x, x + w);
                     } else if path.stroke_color.is_some() {
                         for a in [x, x + w] {
@@ -87,8 +87,12 @@ fn join(mut edges: Vec<Edge>) -> Vec<Edge> {
     for e in edges {
         if let Some(last) = result.last_mut()
             && (last.axis - e.axis).abs() < 1.0
-            && e.lo <= last.hi + 1.5
+            && e.lo <= last.hi + 2.5
+            && e.hi >= last.lo - 2.5
         {
+            // Ordering groups rounded axes first, so a later segment
+            // may start earlier, or belong to an entirely different grid.
+            last.lo = last.lo.min(e.lo);
             last.hi = last.hi.max(e.hi);
         } else {
             result.push(e);
@@ -151,6 +155,50 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
         .into_values()
         .filter_map(|(h, v)| build(&h, &v, spans, limit))
         .collect()
+}
+
+// A superscript is sometimes painted before the base text. Accept
+// only a small, raised glyph at the blank in a parenthesized unit.
+// Both spans must have been assigned to this same table cell.
+fn unit_power(small: &TextSpan, base: &TextSpan) -> Option<String> {
+    let exponent = match small.text.trim() {
+        "2" => "²",
+        "3" => "³",
+        _ => return None,
+    };
+    let unit = base.text.trim();
+    let stem = unit.strip_suffix(" )")?.strip_prefix('(')?;
+    let fraction = stem.split_once('/')?;
+    if ![fraction.0, fraction.1]
+        .iter()
+        .all(|s| !s.is_empty() && s.chars().all(char::is_alphabetic))
+    {
+        return None;
+    }
+    let rise = (small.bbox.y - base.bbox.y) / base.font_size;
+    let offset = base.bbox.x + base.bbox.width - small.bbox.x;
+    if small.font_size < base.font_size * 0.75
+        && (0.25..1.35).contains(&rise)
+        && (0.0..base.font_size * 1.5).contains(&offset)
+    {
+        return Some(format!("({stem}{exponent})"));
+    }
+    None
+}
+
+fn unit_wrap(last: &TextSpan, next: &TextSpan) -> bool {
+    let Some(start) = last.text.trim().strip_prefix('(') else {
+        return false;
+    };
+    let Some(end) = next.text.trim().strip_suffix(')') else {
+        return false;
+    };
+    start.contains('/')
+        && start.ends_with(char::is_alphabetic)
+        && end.len() == 1
+        && end.starts_with(|c: char| c.is_ascii_lowercase())
+        && next.bbox.y < last.bbox.y
+        && last.bbox.y - next.bbox.y < 2.5 * last.font_size
 }
 
 fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Region> {
@@ -221,7 +269,7 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
             .total_cmp(&a.bbox.y)
             .then(a.bbox.x.total_cmp(&b.bbox.x))
     });
-    let mut previous = vec![None::<Rect>; nr * nc];
+    let mut previous = vec![None::<&TextSpan>; nr * nc];
     for span in parts {
         let p = span.bbox.center();
         let r = ys
@@ -239,19 +287,36 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
             continue;
         }
         let last = &mut previous[row * nc + col];
+        if let Some(prior) = last
+            && let Some(unit) = unit_power(prior, span)
+        {
+            value.truncate(value.len() - prior.text.trim().len());
+            value.push_str(&unit);
+            *last = Some(span);
+            continue;
+        }
+        let wrapped = last.is_some_and(|s| unit_wrap(s, span));
         let contiguous = last.is_some_and(|prior| {
+            if prior.text.ends_with(char::is_whitespace)
+                || span.text.starts_with(char::is_whitespace)
+            {
+                return false;
+            }
+            let prior = prior.bbox;
             let gap = span.bbox.x - prior.x - prior.width;
             let em = prior.height.min(span.bbox.height);
             (prior.y - span.bbox.y).abs() < em * 0.18 && gap >= -em * 0.15 && gap < em * 0.15
         });
         if !value.is_empty()
+            && !wrapped
             && !(contiguous
-                && value.ends_with(|c: char| c.is_ascii_digit())
-                && word.starts_with(|c: char| c.is_ascii_digit()))
+                && (value.ends_with(|c: char| c.is_ascii_digit())
+                    && word.starts_with(|c: char| c.is_ascii_digit())
+                    || super::pdf_numbers::split_word(value, word)))
         {
             value.push(' ');
         }
-        *last = Some(span.bbox);
+        *last = Some(span);
         value.push_str(word);
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
@@ -262,4 +327,19 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         fields: values,
         merges,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nearby_axes_do_not_swallow_an_earlier_table() {
+        let mut edges = vec![];
+        edge(&mut edges, 11.45, 100., 180.);
+        edge(&mut edges, 11.55, 5., 35.);
+        let merged = join(edges);
+        assert_eq!(merged.len(), 2);
+        assert!(!drawn(&merged, 11.5, 70.));
+        assert!(drawn(&merged, 11.5, 20.));
+    }
 }

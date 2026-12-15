@@ -165,7 +165,11 @@ fn ruled_page(
     height: f32,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
-    let mut items: Vec<_> = spans
+    // Tables are already assigned to regions. Rejoin adjacent
+    // fragments left in the surrounding text, using their original positions.
+    // A separate cell or baseline must never supply part of the number.
+    let mut items = Vec::new();
+    let mut rest = spans
         .iter()
         .filter(|s| {
             !s.text.trim().is_empty()
@@ -173,8 +177,23 @@ fn ruled_page(
                     .iter()
                     .any(|r| r.bbox.contains_point(&s.bbox.center()))
         })
-        .map(|s| (s.bbox, Some(s.text.trim()), None))
-        .collect();
+        .peekable();
+    while let Some(span) = rest.next() {
+        let mut prev = span;
+        let mut rect = span.bbox;
+        let mut value = span.text.trim().to_owned();
+        while let Some(&next) = rest.peek() {
+            let Some(space) = super::pdf_numbers::join_fragments(prev, next) else {
+                break;
+            };
+            value.push_str(space);
+            rect = rect.union(&next.bbox);
+            value.push_str(next.text.trim());
+            prev = next;
+            rest.next();
+        }
+        items.push((rect, Some(value), None));
+    }
     items.extend(regions.into_iter().map(|r| (r.bbox, None, Some(r))));
     items.sort_by(|a, b| b.0.y.total_cmp(&a.0.y).then(a.0.x.total_cmp(&b.0.x)));
     for (rect, text, region) in items {
@@ -182,7 +201,7 @@ fn ruled_page(
         if let Some(r) = region {
             doctwill_renderers::grid(out, &r.fields, r.merges, Source::Page { page })?;
         } else if let Some(s) = text {
-            out.block(s, Kind::Text, Source::Page { page }, None)?;
+            out.block(&s, Kind::Text, Source::Page { page }, None)?;
         }
         for block in idx..out.doc.blocks.len() {
             bbox(boxes, block, rect, height);
@@ -208,6 +227,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let mut unread = Vec::new();
     let mut secondary = super::pdf_evidence::Secondary::default();
     let mut recovered = Vec::new();
+    let mut restored = Vec::new();
+    let mut review = Vec::new();
+    let mut reflowed = Vec::new();
     let estimate = session.options.estimate_ocr && !session.media();
     let mut distinct = HashSet::new();
     let mut page_inputs = 0usize;
@@ -230,12 +252,13 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             let markdown = pdf.to_markdown(i, &Default::default()).map_err(invalid)?;
             preserve_text(&pdf, i, &spans, markdown)
         };
-        let md = if !turned && let Some(alt) = secondary.recover(&pdf, i, &spans, &md) {
+        let mut md = if !turned && let Some(alt) = secondary.recover(&pdf, i, &spans, &md) {
             recovered.push(page);
             alt
         } else {
             md
         };
+
         let empty = md.trim().is_empty();
         let mut pictures = Vec::new();
         if session.media() || session.options.image_references || estimate {
@@ -344,6 +367,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             rendered = true;
         }
         if !read && !empty {
+            let page_start = out.doc.content.len();
             let regions = pdf
                 .extract_paths(i)
                 .map(|mut paths| {
@@ -353,7 +377,26 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                     ruled::regions(&paths, &spans, out.limits.max_cells)
                 })
                 .unwrap_or_default();
+            let visual = super::pdf_flow::visual_order(&spans);
+            let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
             if regions.is_empty() {
+                if !turned && super::pdf_numbers::restore(&spans, &mut md) > 0 {
+                    restored.push(page);
+                }
+                if !turned
+                    && let Some(ref ordered) = visual
+                    && let Some(lines) = super::pdf_flow::recover(ordered, &md, x2 - x)
+                {
+                    reflowed.push(page);
+                    md = lines;
+                }
+                if !turned
+                    && recovered.last() != Some(&page)
+                    && let Some(alt) = secondary.reconcile(&pdf, i, &spans, &md, &values)
+                {
+                    recovered.push(page);
+                    md = alt;
+                }
                 page_text(
                     out,
                     &spans,
@@ -365,6 +408,11 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 )?;
             } else {
                 ruled_page(out, &spans, regions, page, height, &mut boxes)?;
+            }
+            let missing = values.missing(&out.doc.content[page_start..]);
+            if missing != 0 {
+                review.push(json!({"page":page,"unmatched":missing}));
+                out.warn(format!("Check page {page} against the original. The rendered text did not match {missing} numeric field(s)."));
             }
         } else if empty && !whole {
             out.warn(format!(
@@ -403,6 +451,15 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
     out.field("page_routes", routes);
+    if !review.is_empty() {
+        out.field("numeric_review", review);
+    }
+    if !reflowed.is_empty() {
+        out.field("reflowed_pages", reflowed);
+    }
+    if !restored.is_empty() {
+        out.field("restored_digit_pages", restored);
+    }
     if !recovered.is_empty() {
         out.field("recovered_pages", recovered);
     }
@@ -605,6 +662,28 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
         lost
     };
     let lost = missing(&md);
+    // A table inferred from alignment can separate a form's field
+    // numbers from their labels or discard them. Compare the same
+    // rendered page without inferred tables before accepting a loss.
+    if md.contains("|---") && md.len() <= 64_000 {
+        use super::pdf_numbers::{form_labels, matches};
+        let labels = form_labels(spans);
+        if labels.len() >= 3 {
+            let kept = matches(&labels, &md);
+            let alt = pdf_oxide::converters::ConversionOptions {
+                extract_tables: false,
+                ..Default::default()
+            };
+            if kept + 2 <= labels.len()
+                && let Ok(plain) = pdf.to_markdown(page, &alt)
+                && matches(&labels, &plain) >= kept + 2
+                && missing(&plain) <= lost
+                && super::pdf_evidence::keeps_words(&md, &plain)
+            {
+                return plain;
+            }
+        }
+    }
     let nums = super::pdf_evidence::NumberShape::of(&md);
     let check_runs =
         nums.digits >= 80 && nums.isolated >= 10 && md.chars().any(|c| matches!(c, '一'..='鿿'));
