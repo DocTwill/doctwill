@@ -77,7 +77,8 @@ def proof(text):
 # Don't produce procedural questions about hazardous subject matter. Do not
 # put contact details, credentials, or running page footers into prompts.
 SKIP = re.compile(
-    r"(?i)SARS|HIV|mycobacter|infectious|biosecurity|toxic|vaccin|bacteri|weapons?|missile|warhead|explosive|firearms?|rifle|ammunition|grenade|detonat|tactical|"
+    r"(?i)\b(?:[μµu]l|ml|agar|rpm|reagents?|primers?|pcr|plasmid|dilution|assays?|strains?|centrifug(?:e|ed|ation)|dna|rna|purifi(?:ed|cation)|peptone|stepwise|elut(?:e|ion)|wash(?:ed)?|recombinant|inoculat\w*|lysate|filtered|buffer|fluorescen\w*|phage\w*|autoclave|pipette|supernatant|staining|spectrometry|microscopy|enzym\w*)\b|[°˚]C|\d+\s*(?:[μµu]l|ml)\b|"
+    r"SARS|HIV|mycobacter|infectious|biosecurity|toxic|vaccin|bacteri|weapons?|missile|warhead|explosive|firearms?|rifle|ammunition|grenade|detonat|tactical|"
     r"malware|ransomware|phishing|password|exploit code|"
     r"synthesis|synthesi[sz]|pathogen|bacterial|virus|viral|culture medium|transfect|plasmid|"
     r"incubat|sequenc(?:ed|ing)|primers?|amplification|genom|protein|cell lines?|molecular|laborator|"
@@ -729,6 +730,13 @@ def build(job):
     ):
         hierarchical(pool, path, layout[0])
     records = pool.finish()
+    if len(records) < 30:
+        if __package__:
+            from .pdf_scholar import extras
+        else:
+            from pdf_scholar import extras
+        extras(pool, layout, body, clean)
+        records = pool.finish()
     layouts = [clean(page) for page in layout]
     bodies = [clean(page) for page in body]
     if len(records) > 50 or any(

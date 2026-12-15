@@ -132,3 +132,55 @@ def test_coverage_agrees_with_both_review_ledgers():
         assert int(r["agent"]) == counts[r["file"]]
         assert 0 <= int(r["total"]) <= 50
         assert int(r["total"]) == sum(int(r[k]) for k in ("agent", "rule_direct", "rule_masked"))
+
+
+def test_references_use_real_numbers_and_reject_truncated_links():
+    from benchmarks.qa.pdf_scholar import citations
+
+    pool = pdf.Pool("x.pdf")
+    source = (
+        "7. Bauer PJ, Ward LJ. A study of regional museums. Arts. 2019;6:7-11. 10.9999/museum.2019.33\n"
+        "8. Vega LR. Funding decisions in public libraries. Public. 2021;5:1-9. 10.9999/archive-\n"
+    )
+    ids = set()
+    for body in (True, False):
+        citations(pool, 8, source, pdf.clean, body=body, used=ids)
+    assert {(r["kind"], r["answer"]) for r in pool.finish()} == {
+        ("citation_doi", "10.9999/museum.2019.33"),
+        ("citation_author", "Vega"),
+    }
+    assert ids == {7, 8}
+    empty = pdf.Pool("none.pdf")
+    citations(empty, 1, "1. Foundation reports, 2006\n2. Analysis 2007", pdf.clean)
+    assert not empty.finish()
+
+
+def test_signed_article_roles_exclude_contact_information():
+    from benchmarks.qa.pdf_scholar import extras
+
+    pool = pdf.Pool("x.pdf")
+    page = """TYPE Original Research
+DOI 10.9999/art.0123232
+RECEIVED 16 May 2023
+EDITED BY
+Ingrid Foss,
+University of Westland, Sweden
+*CORRESPONDENCE
+Alex Hart
+contact@example.org"""
+    extras(pool, [page], [page], pdf.clean)
+    records = pool.finish()
+    assert {r["answer"] for r in records} == {
+        "Original Research",
+        "10.9999/art.0123232",
+        "16 May 2023",
+        "Ingrid Foss",
+        "Alex Hart",
+    }
+    assert "contact@example.org" not in json.dumps(records)
+
+
+@pytest.mark.parametrize("term", ["staining", "PCR", "supernatant", "buffer", "microscopy"])
+def test_procedural_source_filter_uses_word_boundaries(term):
+    assert pdf.SKIP.search(f"Paragraph about {term} and other topics")
+    assert not pdf.SKIP.search("The council published quarterly customer feedback totals.")

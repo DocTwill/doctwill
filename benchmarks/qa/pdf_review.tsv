@@ -80,6 +80,8 @@ file	page	line	kind	question	answer
 1a79748c78b2687c212c4dd0cf7c07cf4997125e417169ef1fdd571f55709da1.pdf	1	13	entity	Comment s’appelle la base géographique décrite dans la fiche sur les infrastructures en milieu forestier ?	NON_FORES_PROV
 1a79748c78b2687c212c4dd0cf7c07cf4997125e417169ef1fdd571f55709da1.pdf	1	9	entity	Quelle était l'ancienne appellation du jeu de données sur les infrastructures en milieu forestier ?	Non forestier
 25c7651f1f732ecd583780bef2e5b672e282023463f5bc253b96129fbdc7e945.pdf	1	9	context	What existing plans are the emergency action cards designed to complement?	emergency and business-continuity plans
+291202972511def855ddda368148922df39348565c334e3b3523655f7c84e042.pdf	1	20	entity	Which author handles correspondence for the report on unexplained fever and multiple comorbidities?	Sonal Kumar
+291202972511def855ddda368148922df39348565c334e3b3523655f7c84e042.pdf	5	10	entity	Who shares the co-first author designation with Sonal Kumar according to the acknowledgements?	Carlos Rincon-Vazquez
 2a16c08035bd8c8550adea1b8876c19c3787290ed10cdcd38a5bfd98ff5e0e80.pdf	1	10	table	赴韓國考察司法制度計畫列示的決算金額（含保留數）是多少？	651,570
 2a16c08035bd8c8550adea1b8876c19c3787290ed10cdcd38a5bfd98ff5e0e80.pdf	1	10	table	赴韓國考察司法制度計畫的國外旅費預算金額是多少？	1,083,000
 2a498d6e9369156d2205e7628f96e145ff928c08db42fdcd83aa0b7c0c035f45.pdf	1	8	cohort	氣象實務研習計畫除氣象及防救災業務人員之外，還以哪類從業人員為對象？	媒體從業人員
@@ -99,8 +101,32 @@ file	page	line	kind	question	answer
 47d170f326fb480278560503d01bcd55fa68926599958b5b6669423b1427c8a1.pdf	1	3	reference	Which bill is the subject of the Canadian prosecution director's opening remarks for the JUST Committee?	Bill C-29
 4b20e75c5d2dc11732744e29e97cd09d326215ee6f647c9f06dae8934c9abfcc.pdf	1	1	entity	Dans la fiche sur les secteurs d’intervention potentiels, que signifie PAFIO ?	Plan d'aménagement forestier intégré opérationnel
 4b77350359912f3c96b424a9f92768e4bb432133f40a85eb6fb3b05d42233f5c.pdf	1	9	table	In the North branch, what was Unit2's third-quarter sales figure?	5046
+4d059169b488c71b050099bbcfe9a9ae7784412c2be4304d0a43657b6df42a5b.pdf	1	13	entity	Which hospital is named as the first Internal Medicine affiliation in Braga?	Hospital de Braga
+4d059169b488c71b050099bbcfe9a9ae7784412c2be4304d0a43657b6df42a5b.pdf	1	17	entity	Who is designated as the corresponding author in the report published on 16 January 2025?	Ana S. Ramoa Oliveira
+4ee3f767bafb47c43f0e874405774217f749a9c11b37466acfed42a1c19c0441.pdf	1	12	entity	Which author carries the correspondence marker in this quality measurement commentary?	Rozalina G. McCoy
+4ee3f767bafb47c43f0e874405774217f749a9c11b37466acfed42a1c19c0441.pdf	1	12	entity	Who is credited first on Quality Measurement as a Path to High Quality Care?	John C. Matulis III
+4ee3f767bafb47c43f0e874405774217f749a9c11b37466acfed42a1c19c0441.pdf	1	17	entity	Which Chinese city is named as the location of the community healthcare clinics?	Shanghai
+4ee3f767bafb47c43f0e874405774217f749a9c11b37466acfed42a1c19c0441.pdf	1	20	context	Whose involvement in measure development and implementation is emphasized in the commentary abstract?	stakeholder
 514e723248e34aa13b130625d2a74e97fa0603e573bd580138270647e6e94eda.pdf	1	13	table	基隆市基金一路208巷的路邊收費停車格有幾格？	227
 5c5c918d2124b083f64db15697f134a081e42311397be30935aae8ea1a0c3c44.pdf	1	1	entity	南投縣消防安全檢查列管對象半年報由哪個單位編製？	南投縣政府消防局火災預防科
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	15	entity	Which author is affiliated with the clinic marked d?	Ana Maria Ciorsac
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	15	entity	Which contributor has the affiliation marker c?	Stefano Mancin
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	15	entity	Who was listed first in the nursing study's byline?	Mauro Parozzi
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	16	entity	Who shares Paolo Ferrara's affiliation in the nursing simulation article?	Stefano Terzoni
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	18	entity	Which department appears in the first affiliation at Tor Vergata?	Biomedicine and Prevention Department
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	20	entity	Which university is associated with the San Paolo nursing school?	University of Milan
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	23	entity	Which hospital appears under affiliation c?	IRCCS Humanitas Research Hospital Rozzano
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	1	25	entity	Which Milan clinic is listed as the fourth affiliation?	Blue Eye Clinic
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	2	18	cohort	What lower bound does the article cite for the global number of people with a visual impairment?	at least 2.2 billion
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	2	18	reference	Which report by the World Health Organization does the background paragraph cite first?	World Report on Vision
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	2	20	cohort	What estimated number of people in Italy face vision-threatening conditions in this article?	more than 3 million
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	10	context	What kind of setting surrounds the road in the driving scene?	suburban setting
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	11	time	How long does each simulation show the healthy view before the visual change?	30 s
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	6	count	How many distinct viewing experiences are included in the virtual reality simulation?	two
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	7	context	Where and when does the first simulated scene take place?	at a bus stop at night
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	7	context	Which eye condition is represented by the first viewing experience?	glaucoma
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	9	context	Where in the vehicle is the participant's viewpoint in the second scene?	passenger seat
+5ee83ccc1f3b16e312f84f336ce708d77aa5ac83dba9c71c830ab976eed037f6.pdf	3	9	context	Which eye condition is represented by the second viewing experience?	cataracts
 5ffed74d053cf684bc481f835b0cfc2bcb79ba75cd8c107eb813b6b8b9cac202.pdf	1	9	table	What rate does the North branch report for Unit2 in the fourth quarter?	71%
 60fc80b4b3e96378f6c5e161b4836b972e192799f3390c3ad711114566c12a01.pdf	1	5	entity	¿Qué tipos de entidades se incluyen como ejemplos de entidades aplicables en la explicación del pago electivo?	entidades gubernamentales y exentas de impuestos
 6473e06d83f36d9652321691290a23c7ec641cfad13d324fdcfdcde5793f1e46.pdf	1	7	section	What does the Rio travel poster recommend obtaining in its first tip?	comprehensive travel insurance
@@ -136,6 +162,20 @@ file	page	line	kind	question	answer
 696f3b074bea9321306c31d74095ad17170e9429f74b76ee24aea85ea16fc6b8.pdf	1	8	table	連江縣107年度稅課收入預算較上年度增加多少新臺幣千元？	22,275
 69d7c1fd6edaa2ccaa4efada2436ded9b353c4410e39bac7a9d8c09edf87b722.pdf	1	11	field	Quel champ de la cartographie des inondations correspond à l’élévation maximale du transect de captage ?	zmax
 6dc1cbeef6a80b17eec49bc22b2db9ae1c6318578fe534fe1c3b5903b2c2908f.pdf	2	10	section	À quel sujet est consacrée la section 8 du manuel sur les succursales de banques étrangères ?	Téléchargement filtré
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	1	12	entity	Who leads the byline of the comment on youth advisory groups?	Stephanie R. Partridge
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	1	25	entity	Which online health study is named in the plain English summary?	Health4Me
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	1	26	period	For how long did the youth advisors work with the research team?	a year
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	1	28	entity	What name was given to the advisory group established at the University of Sydney?	Health Advisory Panel for Youth
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	1	29	method	What type of training accompanied the focus on building new skills for youth advisors?	leadership training
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	2	27	cohort	Which Australian state did the team recruit the youth advisors from?	New South Wales
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	2	28	method	How often were youth advisors paid?	monthly
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	2	30	method	When did the researchers schedule online meetings to accommodate the advisors?	outside school hours
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	2	7	outcome	Alongside published essays and new research ideas, what digital output resulted from the teamwork?	youth digital health program
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	3	15	table	Which two collaborative tools are listed together in the fourth strategy under working style?	Google Docs and Mural
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	3	21	table	Which key learning in Table 1 addresses co-authorship in scientific publications?	Redefining power dynamics
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	3	4	table	How many young people did the first dilemma in Table 1 describe bringing together?	16
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	3	5	table	Which meeting platform was used for tiered participation in the first strategy?	Zoom
+7108dcb48fbff214da0a9ea6ee52e95bcad20f8fa886911152eed576788ebc22.pdf	3	8	table	Which communication platform is named in the strategy about group chats and private messages?	Slack
 730eefdf97cfd52b49b6771831f836610b0cad8828d718b30bb75624196705a0.pdf	1	12	table	民國110年12月南投縣火災次數分類及時間表列出的火災總數為幾次？	59
 8104e1e2e1117cabaa1b9a99d95c3bce13b02d6459c99ef812551b938381bf65.pdf	1	6	field	In the readmission rates data dictionary, what data type is specified for the year of discharge?	Numeric
 85307f9e2a0409826dd0f54489645935816d16e929f0db4db3ef15badd11d38c.pdf	1	14	date	What date appears beneath the title of the EU regulation on digital operational resilience?	14 December 2022
@@ -173,7 +213,16 @@ file	page	line	kind	question	answer
 877d91ea49a5906703d2c1dbf47d0678e4e65cdb8a31b022d2d96447d69626f7.pdf	9	22	table	What count and percentage were very satisfied with the website information in Table 3?	14 (54%)
 89f713d568bb65e5b2744b250900b0456338330dc7203aba366bc9b4ff2e4c5f.pdf	1	2	reference	基隆市政府採購稽核小組作業要點於民國88年經第幾次市務會議通過？	899
 8d84ba9ff0ebd5ec7b8fc4237297bc26a4ce5e07c8b170cee78ce986702f17ac.pdf	1	15	field	Alongside the referring relationship manager's name and telephone number, what team identifier does the partner referral form request?	Team number
+8d986809d98be3eb3e4c1109464a80e2271d1eb41cc1d2d5002b32ece4549b8b.pdf	1	10	entity	Which author appears first in the byline of the report published on 22 September 2024?	Krishna Geetha Narne
+8d986809d98be3eb3e4c1109464a80e2271d1eb41cc1d2d5002b32ece4549b8b.pdf	1	14	entity	Which department is identified by affiliation number 2 at Saveetha?	General Medicine
+8d986809d98be3eb3e4c1109464a80e2271d1eb41cc1d2d5002b32ece4549b8b.pdf	1	15	entity	Which city is named in the Saveetha University affiliation?	Chennai
 8e4649fee0ae68222c730a9b7032f0eadca5f29c8a3e7d78fd80dc71bf24a00e.pdf	1	7	table	旭宸國際有限公司在名冊中的核准期限為何？	113/10/06
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	19	entity	Who heads the byline of the data article credited to Capela and colleagues?	Ricardo Capela
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	20	entity	Which author is listed with affiliation c alone and a correspondence marker?	Jeanne Garric
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	23	entity	Which municipality is listed for the Interdisciplinary Centre for Marine and Environmental Research?	Matosinhos
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	25	entity	In the data article's affiliation block, what does FCUP stand for?	Faculty of Sciences of the University of Porto
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	27	entity	What is the English name of the institution abbreviated INRAE in affiliation c?	National Research Institute for Agriculture, Food and the Environment
+946597072eb7530bf7703b28b910ed524f451da837ce08fc447ec03198ac8799.pdf	1	28	entity	Which country is named in the third institutional affiliation?	France
 9995b1254997e6a15555a0fe824069ff015f6596b7f0727f2f4ada36827f9449.pdf	1	4	table	Which set of aid codes appears beside ACA Expansion Adult in the grouping schema?	7U, L1, L6, M1, P3, M2, L7
 9b5aae25ae326d2d255e561d50d5f672cf89c701a6526ad963d72fe3af82acd8.pdf	1	2	field	In the citation dictionary, which field is described as the date of violation?	Cited Date
 9e4d273f14858c074925daf2c446e1dc1cb25f5e16bcc648353c0a6a4044f801.pdf	1	20	field	Which role does the consultancies metadata form assign responsibility for data extraction and accuracy?	Data Owner or Custodian
@@ -184,21 +233,134 @@ acdd070c16c5fd2ef7a398ee8408c5ba4b940ab1a46a78247f77d4149d9079b6.pdf	1	17	table	
 bd4b00d16c338a943f9454364303faecc2da7e2f9cf641265729926c0960a443.pdf	1	9	table	How many Queensland Rail meetings did the chair attend during 2022–23?	26
 be590da50295bba1188ea59e0bea4fac8f2bad60fa7635b507dac4ac6aa46d75.pdf	1	13	figure	What share of the three-year penalty chart does the AP breach category account for?	50.0%
 c067cbf737eb98b1ab353dc7a7bdb8914febabfea7dc5b6729099ae078a757a6.pdf	1	1	figure	Which database screen is provided in the eWRIMS data dictionary excerpt?	Uses and Seasons Screen
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	10	period	When did the exploratory study take place, as distinct from the vetting exercise?	December 2022 to February 2023
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	11	method	Which sampling technique did the item vetting researchers use?	purposive sampling
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	13	instrument	What type of interview guide was pilot tested in the content experts study?	semi-structured interview guide
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	15	method	Which form of analysis did the authors apply to the transcribed interviews?	Thematic analysis
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	17	outcome	How many overarching themes emerged from the interview data?	Six
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	17	outcome	How many subthemes did the authors report in the abstract?	fourteen
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	18	abbreviation	Which English phrase does MCQs abbreviate in the abstract?	multiple-choice questions
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	35	entity	Which college in Islamabad is listed under Anbreen Aziz’s name?	HBS Medical and Dental College
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	39	entity	At which university was Mashaal Sabqat affiliated with the assessment institute?	Riphah International University
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	5	entity	Which researcher is listed first in the article on vetting examination items?	Anbreen Aziz
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	1	9	entity	In which Pakistani city did the content experts study take place?	Rawalpindi
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	21	cohort	How many faculty members participated in the item vetting study?	thirteen
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	22	cohort	What percentage of participating faculty came from basic sciences?	53.84%
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	23	cohort	What share of the participants came from clinical sciences?	46.15%
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	25	period	Which months marked the beginning and end of the faculty item vetting exercise?	mid-July to mid-September
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	27	cohort	How many subject experts did each team include alongside its medical education expert?	three
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	42	entity	Which college's ethics committee reviewed the item vetting study?	Army Medical College
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	43	date	What date appears on the ethics approval for the content experts study?	December 12, 2022
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	46	cohort	What was the lowest academic rank of the content experts invited to participate?	Assistant Professor
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	49	method	How were eligible faculty invited to take part in the item vetting research?	email
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	51	period	How long did individual interviews with the item reviewers last?	30 to 40 minutes
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	54	method	At which interview did the researchers say they reached data saturation?	thirteenth
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	2	55	entity	Which two research team members transcribed the interviews, according to their initials?	MS and TIM
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	14	table	Which respondent described a formerly haphazard process that had become better organized?	R5
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	15	table	Which subtheme is directly paired with the code about the usefulness of standardization?	MCQ standardization
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	17	table	Which respondent stressed that everyone had to produce questions of the same standard?	R1
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	18	table	What title does Table I give the second theme?	Meaningful Experiential Learning
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	21	table	Whose quotation describes moving beyond theory to practical experience of moderating questions?	R15
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	27	table	Which respondent said the team helped make the question stem crisper and clearer?	R7
+c16fca9fcdffae6b02cc4bf51db701d88043c28142b0a5338f1e5f643d50196d.pdf	3	8	table	What title does Table I give the first theme?	Organized and Fruitful Activity
 c19ecc2b7a72d4e6facc7ac6977ada71305b7cc0480595b6fc492a076faa5467.pdf	2	17	figure	Which two years are indexed to 100 in the export market GDP growth chart?	1992/2010
 c1d56b850414bb3f533973659e948cbf9cae39a32f0c72b2f130cd6a3c846b98.pdf	1	14	table	Which bank was John C. Williams affiliated with in the June 2019 projections key?	New York Reserve Bank
 c909824d306b1f03be83c8f675078570e18d677461c3fe08f781dd295d311881.pdf	1	6	date	依有感地震報告作業要點修正紀錄，地震震度分級表於何日施行？	109 年 1 月 1 日
 cbcfaf865e38218a2cff928024c71f8af9c6039aa51466ecfc2507812154ece4.pdf	1	1	entity	車輛維修保養紀錄單抬頭列的是基隆市環保局哪一個站？	柴油車排煙檢測站
 cc25a7f1cec231eb9a71a99b6e3279d3678c3d26d6fd3fc2647675d9c46b70c4.pdf	1	30	reference	¿Qué ley se menciona en el ejemplo del gobierno local que invierte en energía limpia?	Ley de Reducción de la Inflación
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	10	entity	Which hospital appears under the first Internal Medicine affiliation?	Mubarak Al-Kabeer Hospital
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	10	entity	Which town follows the name of the hospital in the first affiliation?	Jabriya
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	11	entity	Which department is identified with affiliation number 3?	Department of Ophthalmology
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	15	entity	Who is the corresponding author of the Nine Syndrome case report?	Mohammad Ajwad Al Salkhadi
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	8	entity	Which coauthor is linked to affiliation number 3 in the byline?	Mohammed B. Baker
+cd2baad36b0bc60f118218becb2eba140edfbbe8a67379c9a5392ba1eb95412c.pdf	1	8	entity	Which contributor is listed first in the posterior circulation stroke report?	Asham Al Salkhadi
 cf57dcf380d0c62b409d94e3345171f07285af59fc725ae7b6e53846f4dc6d9f.pdf	1	6	table	What was the actual February shipment count for Aster in the North region?	246
 cf6d7666a6510593241c7a08faf98d700f9f4cf03c84eb6d99204c58d7fd988f.pdf	1	3	figure	À quelle échelle est fourni l’index des tuiles des modèles numériques de terrain hydro cohérents ?	1/250 000
 d1f15be6cf7334635eaddec5e707e36a67947beb1f4e1e8e8ea694da71b59b6d.pdf	1	7	field	Which data type does the fish consumption advisory dictionary assign to latitude?	Number
+d2645c0164625d9460ae6e8735d3e9275e92f88367eb546b150afaf5ee503621.pdf	1	11	entity	Which institute is listed for Exploratory Diagnostic Sciences?	Berlin Institute of Health
+d2645c0164625d9460ae6e8735d3e9275e92f88367eb546b150afaf5ee503621.pdf	1	8	entity	Who authored the editorial for the 2023 Web Server Issue?	Dominik Seelow
+d2645c0164625d9460ae6e8735d3e9275e92f88367eb546b150afaf5ee503621.pdf	2	16	date	When will the upload portal open according to the proposal review changes?	1 November
+d2645c0164625d9460ae6e8735d3e9275e92f88367eb546b150afaf5ee503621.pdf	2	21	count	How many applications does the editorial say are included in the 2023 issue?	81
+da37d67bca1a1a19413da504c7764edf32f3744acae597ed1b1e67fb4aa1cbe8.pdf	1	11	entity	Which journal's editorial board thanks the reviewers in this acknowledgement?	Psychiatry and Clinical Neurosciences Reports
+da37d67bca1a1a19413da504c7764edf32f3744acae597ed1b1e67fb4aa1cbe8.pdf	1	12	period	Which period is covered by this list of reviewers?	27th October 2021 to 30th September 2022
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	11	outcome	What decline in incidence did the authors report compared with April–December 2022?	80%
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	18	cohort	What rounded median age is given in the narrative for patients whose illness began in 2023?	7 years
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	19	cohort	What median age does the report give for February 2020 through January 2022?	9 years
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	20	cohort	What median age is given for the April–December 2022 comparison period?	5 years
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	22	date	When did the revised surveillance case definition take effect?	January 1, 2023
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	23	cohort	How many patients in the comparison had illness onset in 2023?	117
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	1	9	outcome	How many cases per million person-months did the 2023 surveillance report estimate overall?	0.11
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	2	11	table	What are the count and percentage of children younger than one in the table?	8 (6.8)
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	2	12	table	Which count and percentage are shown for children aged one to four?	34 (29.1)
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	2	13	table	What count and percentage fall in the five-to-eleven age group?	50 (42.7)
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	2	14	table	Which count and percentage appear for patients aged twelve to fifteen?	17 (14.5)
+dba35bd83f82709af126c9a4c7d502caba929b3e3556c5f02802f81773cefaf3.pdf	2	9	table	What precise median age and interquartile range does the 2023 table report in years?	6.9 (3.4–11.5)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	16	entity	Who was the first author of the Nepalese secondary school study?	Sabina Shrestha
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	18	entity	Which hospital and medical college appears under the first affiliation?	Kathmandu Medical College and Teaching Hospital
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	31	method	What study design was used for this secondary school survey?	descriptive cross-sectional
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	33	reference	What reference number was assigned to the institutional ethics review?	0609202101
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	35	method	Which recruitment approach does the methods summary name?	whole sampling
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	38	cohort	How many students were included in the overall results?	95
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	38	outcome	What percentage of the full study group had depression?	32.63%
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	38	outcome	Which percentage of all surveyed adolescents had anxiety?	37.89%
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	1	39	outcome	What share of the full sample had stress?	3.16%
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	17	table	What count and percentage appear in the male row under anxiety?	20 (55.56)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	17	table	What count and percentage appear in the male row under depression?	17 (54.84)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	18	table	What count and percentage appear in the female row under depression?	14 (45.16)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	18	table	What count and percentage appear in the female row under stress?	1 (33.33)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	22	instrument	What is the abbreviation of the scale used in the school questionnaire?	DASS-21
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	28	method	Which app did the school use for sharing instructions with students?	Zoom
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	30	table	What count and share does Table 3 report for grade 8 under depression?	5 (16.13)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	31	method	Which service did the students use to submit questionnaire responses?	google forms
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	31	table	What count and share does Table 3 report for grade 9 under anxiety?	17 (47.22)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	32	table	What count and share does Table 3 report for grade 10 under stress?	2 (66.67)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	52	table	What count and share does the mild depression row in Table 1 report?	11 (11.58)
+dc41104b1836a938cb1de40898f76943709a70c52921208a09457a0a213f3699.pdf	2	53	table	What count and share does the moderate depression row in Table 1 report?	20 (21.05)
 de77faf77101f237b2a9edfd4eabf085ae8522ed29a6f6e8906c35e8ee41ad0c.pdf	1	1	reference	¿Qué secciones se citan en el título del documento sobre entidades exentas y crédito por inversión?	§ 48 y § 48E
 df3193b764e4639f4d0199a0056ea6de89c762f37fbdbf7d2258aa47f6c7dcea.pdf	1	14	table	Who was assigned participant number 1 in the June 2020 FOMC projections key?	James Bullard
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	12	entity	Which author is credited with the scoping review on ankle-foot orthoses and balance?	Laidler J.L
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	13	entity	In which Canadian city is the author's university located according to the byline?	Kingston
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	13	entity	Which department at Queen’s University appears in the author's affiliation?	Department of Rehabilitation Therapy
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	24	cohort	Which population did the orthosis review focus on, according to the objective?	community-dwelling older adults
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	28	method	What research design did the review require under inclusion criterion one?	quantitative
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	28	method	Which rehabilitation database completes the search list after MEDLINE, CINAHL and EMBASE?	REHABDATA
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	30	cohort	What age threshold did the authors specify in the second inclusion criterion?	over age 65
+df56b9e0162e67c919d49d6f74c6bdbb199dcde0223b539ea86009fda6158367.pdf	1	32	instrument	Which outcomes could fulfil the review's fifth eligibility criterion?	balance or stability
 e09534b66ff22cdb624ea407ec822cf9ce7f887e362fb2ea06502b5b94d2f2c2.pdf	1	7	table	What is the 2025 count for Schedule 540 EITC Allowed in the statewide January comparison?	169,547
 e09534b66ff22cdb624ea407ec822cf9ce7f887e362fb2ea06502b5b94d2f2c2.pdf	1	8	table	By how much did the allowed YCTC amount increase between the two January reporting periods?	16,376,312
 e2b1fb11ab85c8f744c9a43b7e91486ee9d961ed83fdf188c6220cab6db86887.pdf	1	2	date	中央氣象署火山專家諮詢小組設置要點最初訂定的日期為何？	107年9月25日
 e6a1a9036416c76a34f85003554e99bf9f8853ec6092c1ffbc39631b645f4735.pdf	1	12	date	Quelle date de référence est indiquée pour les données des thèmes récréatifs dans la compilation 2026 ?	12 NOVEMBRE 2025
 e717f2d62d8d07e379b34f7e16b3ab4f1fffb40c309e31f262cf9b9d3b43c857.pdf	1	3	field	Which field type is used for Issued Date in the authorization data dictionary?	Timestamp
+e7edfea435dfa04e4bd0f51f9f31032672f42762898bc5723bd4289f8cd87f3d.pdf	1	1	reference	Which page range is printed in the reference line for the survey in volume 396?	2881–2891
+e7edfea435dfa04e4bd0f51f9f31032672f42762898bc5723bd4289f8cd87f3d.pdf	1	10	entity	Who is affiliated with the second institution in the review's byline?	Lawrence B. Afrin
+e7edfea435dfa04e4bd0f51f9f31032672f42762898bc5723bd4289f8cd87f3d.pdf	1	10	entity	Who is listed first on the review published in volume 396 of the pharmacology archive?	Gerhard J. Molderings
 eeab0feb39dff956a40356848efecd9353f3e2ba54e20165653bf8b6c5c12052.pdf	1	12	table	What total value does the ministerial gifts register record for the handpainted linen dress?	$180.00
 f1b6e7d1803f6488023ad180b2c259e48f0a0bf95e6e36d5e39ad6c939c63c41.pdf	1	7	field	Quelle est la taille du champ UUID dans la grille de présence possible de zone inondable ?	36
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	10	entity	Which coauthor is marked with affiliation four?	Laura Lloyd
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	10	entity	Who is named first on the Innovation Next implementation article?	Jill Antonishak
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	17	entity	Which federal department administered the teen pregnancy prevention program described in the article?	US Department of Health and Human Services
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	17	period	During which years did the federal prevention program provide the funding discussed in the abstract?	2015 to 2021
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	18	entity	Which national nonprofit organization received the funding to encourage innovation?	Power to Decide
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	20	abbreviation	Which design approach is abbreviated HCD in the abstract?	human-centered design
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	20	cohort	How many innovation teams received support from Innovation Next?	twenty
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	22	method	Which two kinds of data did the authors use to summarize implementation findings?	quantitative and qualitative
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	33	cohort	How many young people had the national program served since it began, as reported in the introduction?	more than 1.4 million
+f3792a508113b51b47f64343b84799cc222263016c9ce44e560c9ec51fb24822.pdf	1	33	date	When did the national TPP program begin according to the introduction?	2010
 f3b67fe1e04eab183a3fef85be86d5ed697d9ce52f38777005e4188e910fbec8.pdf	1	8	reference	What form number identifies the acknowledgment of service in the director disqualification notes?	Form N502
+ff553a5502561d9f170758cc3d1ac7eedcb0a23436696ebe72090b606f3aad91.pdf	1	13	entity	Who is listed as coauthor alongside Pauline Van Leeuwen?	Johan Michaux
+ff553a5502561d9f170758cc3d1ac7eedcb0a23436696ebe72090b606f3aad91.pdf	1	16	entity	Which Belgian university appears in the byline of the mammal inventory meta-analysis?	University of Liège
+ff553a5502561d9f170758cc3d1ac7eedcb0a23436696ebe72090b606f3aad91.pdf	1	30	cohort	How many articles were retrieved for this inventory comparison?	28
+ff553a5502561d9f170758cc3d1ac7eedcb0a23436696ebe72090b606f3aad91.pdf	1	30	reference	What grant number is given for the European Innovation Council award?	101059483
+ff553a5502561d9f170758cc3d1ac7eedcb0a23436696ebe72090b606f3aad91.pdf	1	31	cohort	How many taxa did the reviewed articles collectively represent?	more than 900
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	11	entity	What unit appears at the start of the first institutional affiliation?	Behavioural Sciences Unit
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	11	entity	Which school is named under the first paediatrics affiliation?	School of Clinical Medicine
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	18	entity	Which hospital houses the Kids Cancer Centre according to the affiliations?	Sydney Children’s Hospital
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	20	entity	At which hospital is Sydney Youth Cancer Service listed?	Prince of Wales Hospital
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	20	entity	What is the full name of the cancer centre associated with Sydney Youth Cancer Service?	Nelune Comprehensive Cancer Centre
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	22	entity	What cancer centre is named at the Westmead affiliation?	Crown Princess Mary Cancer Centre
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	22	entity	Which hospital is listed for Western Sydney Youth Cancer Service?	Westmead Hospital
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	5	entity	Which author leads the byline of the commentary about embedding psychosocial oncology research?	Ursula Margaret Sansom-Daly
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	5	entity	Which contributor is linked to the Western Sydney Youth Cancer Service by affiliation four?	Joanna Elizabeth Fardell
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	8	entity	Which author lists affiliation five alone?	Michelle Haber
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	8	entity	Who is listed with affiliation two only, rather than the combination of one and two?	Richard Mitchell
+ffc4909df969845348125fd9b1e259dd46cc8509a7d189d0339bdabb70ae7e42.pdf	1	9	entity	Which author has the combination of affiliations one and six?	Claire Elizabeth Wakefield
