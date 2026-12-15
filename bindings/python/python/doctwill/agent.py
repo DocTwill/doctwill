@@ -95,7 +95,7 @@ class AgentDocument:
     def _row(self, node, loc):
         grid = self._nodes[node.parent]
         letters = node.attributes.get("letters", grid.attributes["letters"])
-        allowed = loc.get("columns", letters)
+        allowed = set(loc.get("columns", letters))
         fields = []
         for i, (col, v) in enumerate(zip(letters, node.attributes["values"], strict=True)):
             if not v or col not in allowed:
@@ -457,6 +457,12 @@ class AgentDocument:
         """Include only grounded context that fits after preserving all primary evidence."""
         refs = [{**ref, "id": self._ids[ref["id"]]} for ref in chunk.context_nodes]
         if packet["category"] == "prose" and len(packet["evidence"]) != len(chunk.block_ids):
+            # A local cross-reference cannot follow a sibling into another packet.
+            refs = [
+                r
+                for r in refs
+                if r["signal"] != "xref" or (r.get("mention") and r["mention"] in packet["text"])
+            ]
             # A physical fallback must refer to this segment's first block.
             first = packet["evidence"][0]
             refs = [
@@ -500,20 +506,36 @@ class AgentDocument:
         if measure(_encode({**packet, "context_nodes": refs})) <= budget:
             yield {**packet, "context_nodes": refs}
             return
-        # Prefer the most specific source-backed title. An omission count makes
-        # partial context explicit without clipping any primary evidence.
-        compact = []
-        for ref in reversed(refs):
-            candidate = [{k: ref[k] for k in ("id", "title", "signal") if k in ref}, *compact]
-            if (
-                measure(
-                    _encode(
-                        {**packet, "context_nodes": candidate, "context_omitted": len(refs) - len(candidate)}
-                    )
-                )
-                <= budget
-            ):
-                compact = candidate
+
+        # Keep each cited value together with its address and key provenance.
+        # Reserve space for the omission count before adding redundant labels.
+        def priority(i):
+            ref = refs[i]
+            if "value" in ref and "source" in ref:
+                return 0, -i
+            if ref["signal"] in {"xref", "continues", "caption"}:
+                return 1, -i
+            return 2, -i
+
+        chosen = {}
+        for i in sorted(range(len(refs)), key=priority):
+            ref = refs[i]
+            options = [ref]
+            if "value" in ref and "source" in ref:
+                options.append({k: v for k, v in ref.items() if k not in ("kind", "title")})
+            else:
+                options.append({k: ref[k] for k in ("id", "title", "signal") if k in ref})
+            for option in options:
+                candidate = {**chosen, i: option}
+                trial = {
+                    **packet,
+                    "context_nodes": [candidate[n] for n in sorted(candidate)],
+                    "context_omitted": len(refs) - len(candidate),
+                }
+                if measure(_encode(trial)) <= budget:
+                    chosen = candidate
+                    break
+        compact = [chosen[n] for n in sorted(chosen)]
         # A workbook row with lots of formula edges can still be partitioned.
         # Split only when the complete primary record itself was not clipped.
         if (

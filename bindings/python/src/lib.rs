@@ -277,6 +277,11 @@ impl PyLoader {
             .map(PyDocument)
             .map_err(exception)
     }
+    fn _inputs(&self, path: PathBuf) -> PyResult<PyInputs> {
+        Ok(PyInputs(Mutex::new(Some(
+            doctwill::InputFiles::open(self.0.clone(), path).map_err(exception)?,
+        ))))
+    }
     fn rows(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRows> {
         let reader = py.detach(move || self.0.rows(path)).map_err(exception)?;
         Ok(PyRows(Some(reader)))
@@ -393,8 +398,50 @@ impl PyBatch {
     }
 }
 
+#[pyclass(name = "_InputFiles", module = "doctwill._native")]
+struct PyInputs(Mutex<Option<doctwill::InputFiles>>);
+
+#[pymethods]
+impl PyInputs {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    #[allow(clippy::type_complexity)]
+    fn __next__(
+        &mut self,
+        py: Python<'_>,
+    ) -> PyResult<Option<(String, Option<Py<PyBytes>>, Option<String>)>> {
+        let stream = self
+            .0
+            .get_mut()
+            .map_err(|_| PyOSError::new_err("closed inputs"))?;
+        let Some(item) = py.detach(|| stream.as_mut().and_then(Iterator::next)) else {
+            return Ok(None);
+        };
+        let item = item.map_err(exception)?;
+        Ok(Some(match item.data {
+            Ok(data) => (item.path, Some(PyBytes::new(py, &data).unbind()), None),
+            Err(e) => (item.path, None, Some(e.to_string())),
+        }))
+    }
+    fn close(&mut self) {
+        self.0 = Mutex::new(None);
+    }
+}
+
+/// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
+#[pyfunction]
+fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
+    py.detach(|| {
+        std::panic::catch_unwind(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text))
+            .map_err(|_| PyValueError::new_err("Cannot tokenize this input"))
+    })
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(count_tokens, m)?)?;
+    m.add_class::<PyInputs>()?;
     m.add_class::<PyLoader>()?;
     m.add_class::<worksheet::SheetReader>()?;
     m.add_class::<worksheet::BiffSheet>()?;

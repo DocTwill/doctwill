@@ -1,6 +1,6 @@
 //! Local document loading with a single Rust implementation for every binding.
 mod batch;
-pub use batch::{Batch, BatchItem};
+pub use batch::{Batch, BatchItem, InputFile, InputFiles};
 pub use doctwill_chunking::{Chunk, Passage, chunks, passages};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,

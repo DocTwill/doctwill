@@ -644,7 +644,7 @@ def _slides(graph, path, ocr, include_notes):
         node = shape._element.find("./*/{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")
         return node is not None and node.get("hidden") in ("1", "true")
 
-    deck = Presentation(str(path))
+    deck = Presentation(str(path) if isinstance(path, Path) else path)
     pending = []
 
     def visit(shapes, parent, groups=(), transform=(1, 1, 0, 0)):
@@ -754,11 +754,11 @@ def _slides(graph, path, ocr, include_notes):
                 graph.add("notes", note, {"slide": number})
 
 
-def _merged_worksheets(path):
+def _merged_worksheets(path, native=None):
     """Map visible two-axis grids to the native renderer, without materializing cell dictionaries."""
     from doctwill import Loader
 
-    doc = Loader().load(path)
+    doc = native if native is not None else Loader().load(path)
     raw = doc.content.encode()
     blocks = doc.blocks
     for table in doc.tables:
@@ -791,7 +791,7 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
     merged = None
     definitions = []
     visibility = {}
-    with read_workbook(path, include_formulas=True) as book:
+    with read_workbook(path, filename=graph.filename, include_formulas=True) as book:
         for sheet in book.sheets:
             if sheet.state != "visible":
                 continue
@@ -819,7 +819,7 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                 if any(p[0] != p[2] for p in spans) and any(p[1] != p[3] for p in spans):
                     if merged is None:
                         try:
-                            merged = list(_merged_worksheets(path))
+                            merged = list(_merged_worksheets(path, native))
                         except DocumentError:
                             graph.warnings.append("Native table geometry unavailable. Using typed rows.")
                             merged = []

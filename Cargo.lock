@@ -245,6 +245,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -317,6 +332,17 @@ checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
+]
+
+[[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "regex-automata",
+ "serde_core",
 ]
 
 [[package]]
@@ -712,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -726,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "doctwill-core",
  "roxmltree",
@@ -735,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-cli"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "clap",
  "doctwill",
@@ -745,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -755,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-layout"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -763,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "acadrust",
  "avif-decode",
@@ -798,17 +824,18 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "doctwill",
  "pyo3",
  "pythonize",
  "serde",
+ "tiktoken-rs",
 ]
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.2.0-dev.5"
+version = "0.2.0-dev.6"
 dependencies = [
  "doctwill-core",
 ]
@@ -919,6 +946,17 @@ name = "fallible_collections"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dab93c7205280c4785c44517fe84d99751b81f6deb8450cb196da6be88e332bb"
+
+[[package]]
+name = "fancy-regex"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "fast-float2"
@@ -2495,6 +2533,20 @@ dependencies = [
  "quick-error",
  "weezl 0.1.12",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tiktoken-rs"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2aeff724640cfe13037336ddf35befdffd2909cbdb65cf041cc8a4cf8c584cfa"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bstr",
+ "fancy-regex",
+ "regex",
+ "rustc-hash",
 ]
 
 [[package]]

@@ -33,9 +33,34 @@ enum Input {
     Member(Result<Vec<u8>>),
 }
 
+/// Safe, bounded member bytes for consumers which need more than one source view.
+pub struct InputFile {
+    pub path: String,
+    pub data: Result<Vec<u8>>,
+}
+
+pub struct InputFiles(Receiver<Result<InputFile>>);
+impl Iterator for InputFiles {
+    type Item = Result<InputFile>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.recv().ok()
+    }
+}
+impl InputFiles {
+    pub fn open(loader: Loader, path: PathBuf) -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(0);
+        Producer::launch(loader, Inputs::Root(path), 1, Sink::Files(tx))?;
+        Ok(Self(rx))
+    }
+}
+
+enum Sink {
+    Documents(SyncSender<Result<BatchItem>>),
+    Files(SyncSender<Result<InputFile>>),
+}
 struct Producer {
     loader: Loader,
-    tx: SyncSender<Result<BatchItem>>,
+    tx: Sink,
     pool: Option<rayon::ThreadPool>,
     pending: Vec<(String, Input)>,
     workers: usize,
@@ -47,6 +72,13 @@ impl Batch {
             return Err(Error::Option("workers must be in 1..=64".into()));
         }
         let (tx, rx) = mpsc::sync_channel(0);
+        Producer::launch(loader, path, workers, Sink::Documents(tx))?;
+        Ok(Self(rx))
+    }
+}
+
+impl Producer {
+    fn launch(loader: Loader, path: Inputs, workers: usize, tx: Sink) -> Result<()> {
         // A rendezvous channel applies backpressure. Dropping the iterator disconnects the producer.
         std::thread::Builder::new()
             .name("doctwill-batch".into())
@@ -62,14 +94,19 @@ impl Batch {
                 let result = source.run(path);
                 let flushed = source.flush();
                 if let Err(err) = result.and(flushed) {
-                    let _ = source.tx.send(Err(err));
+                    match source.tx {
+                        Sink::Files(tx) => {
+                            let _ = tx.send(Err(err));
+                        }
+                        Sink::Documents(tx) => {
+                            let _ = tx.send(Err(err));
+                        }
+                    }
                 }
             })?;
-        Ok(Self(rx))
+        Ok(())
     }
-}
 
-impl Producer {
     fn run(&mut self, paths: Inputs) -> Result<()> {
         if self.workers > 1 {
             self.pool = Some(
@@ -111,6 +148,16 @@ impl Producer {
     }
 
     fn enqueue(&mut self, name: String, input: Input) -> Result<()> {
+        if let Sink::Files(tx) = &self.tx {
+            let limit = self.loader.options.limits.max_input_bytes;
+            let data = match input {
+                Input::Path(file) => open_file(&file, limit).and_then(|f| read_bytes(f, limit)),
+                Input::Member(data) => data,
+            };
+            return tx
+                .send(Ok(InputFile { path: name, data }))
+                .map_err(|_| Error::Io(io::ErrorKind::Interrupted.into()));
+        }
         self.pending.push((name, input));
         if self.pending.len() >= self.workers {
             self.flush()?;
@@ -119,6 +166,9 @@ impl Producer {
     }
 
     fn flush(&mut self) -> Result<()> {
+        let Sink::Documents(tx) = &self.tx else {
+            return Ok(());
+        };
         let loader = &self.loader;
         let parse = |(path, input): (String, Input)| {
             let started = std::time::Instant::now();
@@ -139,8 +189,7 @@ impl Producer {
             self.pending.drain(..).map(parse).collect()
         };
         for item in items {
-            self.tx
-                .send(Ok(item))
+            tx.send(Ok(item))
                 .map_err(|_| Error::Io(io::ErrorKind::Interrupted.into()))?;
         }
         Ok(())
@@ -179,7 +228,7 @@ impl Producer {
                 }
                 children.sort_unstable();
                 stack.extend(children.into_iter().rev());
-            } else if Format::detect(&path).is_ok() {
+            } else if matches!(self.tx, Sink::Files(_)) || Format::detect(&path).is_ok() {
                 let name = path
                     .strip_prefix(root)
                     .map_err(invalid)?
@@ -223,7 +272,12 @@ impl Producer {
         } else if size > limit as u64 {
             Err(Error::Limit("max_input_bytes", limit))
         } else {
-            Format::detect(Path::new(&name)).and_then(|_| {
+            let allowed = if matches!(self.tx, Sink::Files(_)) {
+                Ok(())
+            } else {
+                Format::detect(Path::new(&name)).map(|_| ())
+            };
+            allowed.and_then(|_| {
                 let bytes = read_bytes(source, limit)?;
                 if bytes.len() as u64 != size {
                     return Err(invalid("archive member size mismatch"));

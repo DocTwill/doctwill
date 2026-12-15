@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+tiktoken-rs = "=0.12.1"
 doctwill.workspace = true
 pythonize = "0.27"
 serde.workspace = true
