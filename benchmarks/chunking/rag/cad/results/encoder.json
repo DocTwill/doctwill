@@ -1,0 +1,9 @@
+{
+  "model": "minishlab/potion-multilingual-128M",
+  "dimensions": 256,
+  "files": 841,
+  "queries": 22413,
+  "checkpoint_and_load_s": 1.8018213340546936,
+  "query_encode_s": 1.2927298750728369,
+  "max_chars": 1024
+}
