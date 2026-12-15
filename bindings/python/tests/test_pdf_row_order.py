@@ -1,0 +1,111 @@
+"""Row association on generated multi-column reports without drawn borders."""
+
+from __future__ import annotations
+
+import re
+
+import doctwill
+import pytest
+
+
+def report(path, *, angle=0, order="row", heading=True, count=12):
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    if angle:
+        page.translate(585, 100)
+        page.rotate(angle)
+    top = 490 if angle else 710
+    page.setFont("Helvetica-Bold", 13)
+    page.drawString(40, top + 28, "Table 2 Measured runtime at regional branches")
+    labels = ["Branch", "City", "Warehouse", "Runs", "Share", "Price"]
+    xs = [42, 122, 265, 361, 444, 515]
+    values = [
+        [f"Zone {i}", f"Port lane {i + 1}", f"W3-{i:02}", str(1200 + 3 * i), f"{10 + i}.25%", f"$19.{20 + i}"]
+        for i in range(count)
+    ]
+    rows = ([labels] if heading else []) + values
+    positions = [(i, j) for i in range(len(rows)) for j in range(len(xs))]
+    if order == "column":
+        positions.sort(key=lambda pair: pair[1])
+    for i, j in positions:
+        page.setFont("Helvetica-Bold" if heading and not i else "Helvetica", 8)
+        page.drawString(xs[j], top - 15 * i, rows[i][j])
+    page.setFont("Helvetica", 11)
+    page.drawString(42, top - 15 * len(rows) - 23, "All figures reflect recorded observations.")
+    page.save()
+    return values
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+@pytest.mark.parametrize("heading", [True, False])
+def test_ordered_rows_preserve_fields_and_locations(tmp_path, angle, heading):
+    path = tmp_path / "branches.pdf"
+    values = report(path, angle=angle, heading=heading)
+    doc = doctwill.load(path)
+    graph = doctwill.read_layout(path)
+    texts = [doc.content, "\n".join(b.text for b in graph.blocks)]
+    for text in texts:
+        assert "All figures reflect recorded observations." in text
+        for value in values:
+            assert text.count(value[-1]) == 1
+            assert " ".join(value) in " ".join(text.replace("|", " ").split())
+    nodes = [b for b in graph.blocks if b.kind == "table"]
+    assert nodes and all(b.source["page"] == 1 for b in nodes)
+    assert "Zone 0" in texts[1]
+
+
+def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
+    path = tmp_path / "columns.pdf"
+    report(path, order="column")
+    doc = doctwill.load(path)
+    assert not doc.metadata.get("ordered_table_pages")
+    for value in ("$19.20", "W3-08", "1203", "20.25%"):
+        assert value in doc.content
+
+
+def test_two_column_reports_are_not_interleaved(tmp_path):
+    path = tmp_path / "parallel.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    for x, title in [(40, "West"), (345, "East")]:
+        for i in range(12):
+            page.drawString(x, 720 - 22 * i, f"{title} office handled {201 + i} reports.")
+    page.save()
+    doc = doctwill.load(path)
+    assert not doc.metadata.get("ordered_table_pages")
+    assert len(re.findall(r"handled \d+ reports", doc.content)) == 24
+
+
+def test_wrapped_fields_rejoin_only_their_own_logical_row(tmp_path):
+    path = tmp_path / "inventory.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica-Bold", 11)
+    page.drawString(34, 748, "Inventory by region")
+    page.setFont("Helvetica", 8)
+    for i in range(13):
+        y = 698 - 38 * i
+        for x, label in [
+            (40, f"Crate {i:02}"),
+            (205, f"Store {i + 5}"),
+            (320, str(32000 + i)),
+            (427, f"Dock {i + 1}"),
+        ]:
+            page.drawString(x, y, label)
+            if x in [40, 320]:
+                page.drawString(x, y - 10, "Check clearance" if x == 40 else "($2.15)")
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("($2.15)") == 13
+    for i in range(13):
+        row = f"| Crate {i:02} Check clearance | Store {i + 5} | {32000 + i} ($2.15) | Dock {i + 1} |"
+        assert row in doc.content.splitlines()
+
+
+def test_confirmed_headers_remain_with_rows_in_chunks(tmp_path):
+    path = tmp_path / "totals.pdf"
+    rows = report(path)
+    graph = doctwill.read_layout(path)
+    chunks = graph.chunks(460, graph_aided=True)
+    for row in rows:
+        (hit,) = [c for c in chunks if row[-1] in c.text]
+        assert "Branch | City | Warehouse | Runs | Share | Price" in hit.text
+        assert " | ".join(row) in hit.text
+        assert all(s["page"] == 1 for s in hit.sources)

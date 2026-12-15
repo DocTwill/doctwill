@@ -1,4 +1,4 @@
-use super::{media, ruled, services::Session};
+use super::{media, pdf_evidence, pdf_numbers, ruled, services::Session};
 use doctwill_core::{Builder, Error, Kind, Result, Source, invalid};
 use pdf_oxide::{
     PdfDocument,
@@ -13,6 +13,9 @@ use std::sync::LazyLock;
 
 #[path = "pdf_continuation.rs"]
 mod continuation;
+
+#[path = "pdf_row_order.rs"]
+mod row_order;
 
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
@@ -102,6 +105,7 @@ fn page_text(
     out: &mut Builder,
     spans: &[TextSpan],
     md: &str,
+    paint_rows: bool,
     (page, height): (usize, f32),
     seen: &mut HashSet<(bool, String)>,
     boxes: &mut Map<String, Value>,
@@ -143,7 +147,9 @@ fn page_text(
         }
         let kind = if level.is_some() {
             Kind::Heading
-        } else if paragraph.starts_with('|') && paragraph.contains("---") {
+        } else if paragraph.starts_with('|')
+            && (paragraph.contains("---") || paint_rows && paragraph.contains('\n'))
+        {
             Kind::Table
         } else {
             Kind::Text
@@ -235,6 +241,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let mut review = Vec::new();
     let mut figure_text = Vec::new();
     let mut reflowed = Vec::new();
+    let mut row_pages = Vec::new();
     let estimate = session.options.estimate_ocr && !session.media();
     let mut distinct = HashSet::new();
     let mut page_inputs = 0usize;
@@ -444,7 +451,21 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                         }
                     }
                 }
-                page_text(out, &spans, &md, (page, height), &mut seen, &mut boxes)?;
+                let ordered = (!turned)
+                    .then(|| row_order::recover(&spans, &md, &values))
+                    .flatten();
+                if ordered.is_some() {
+                    row_pages.push(page);
+                }
+                page_text(
+                    out,
+                    &spans,
+                    ordered.as_deref().unwrap_or(&md),
+                    ordered.is_some(),
+                    (page, height),
+                    &mut seen,
+                    &mut boxes,
+                )?;
             } else {
                 ruled_page(out, &spans, regions, &mut tracker, page, height, &mut boxes)?;
             }
@@ -514,6 +535,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     }
     if !review.is_empty() {
         out.field("numeric_review", review);
+    }
+    if !row_pages.is_empty() {
+        out.field("ordered_table_pages", row_pages);
     }
     if !reflowed.is_empty() {
         out.field("reflowed_pages", reflowed);
