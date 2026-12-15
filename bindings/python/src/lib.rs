@@ -130,6 +130,35 @@ impl PyDocument {
     fn blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.blocks)
     }
+    /// The compatibility view represents each table as one element.
+    /// Collapse rows before crossing the Python boundary, borrowing the
+    /// original UTF-8 slice instead of encoding and slicing it in Python.
+    fn _compat_blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let doc = &self.0;
+        let mut tables = doc.tables.iter().peekable();
+        let mut items = Vec::new();
+        let mut i = 0;
+        while let Some(block) = doc.blocks.get(i) {
+            let (kind, end) = match tables.peek() {
+                Some(t) if t.start_block == i => {
+                    let end = t.end_block;
+                    if end <= i || end > doc.blocks.len() {
+                        return Err(DocumentError::new_err("invalid table block range"));
+                    }
+                    tables.next();
+                    (doctwill::Kind::Table, end)
+                }
+                _ => (block.kind, i + 1),
+            };
+            let text = doc
+                .content
+                .get(block.start..doc.blocks[end - 1].end)
+                .ok_or_else(|| DocumentError::new_err("invalid block offsets"))?;
+            items.push((i, kind, block.level, &block.source, text));
+            i = end;
+        }
+        view(py, &items)
+    }
     #[getter]
     fn images(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.images)

@@ -48,8 +48,9 @@ class ProcessedDocument:
         }
 
 
-def as_document(doc, judge_usage=None):
-    values = doc.metadata
+def as_document(doc, judge_usage=None, *, values=None):
+    if values is None:
+        values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
     sheets = values.setdefault("sheet_names", None) or []
     values.setdefault("page_count", values.get("slide_count") or len(sheets) or None)
@@ -73,36 +74,26 @@ def as_document(doc, judge_usage=None):
     extra["warnings"] = doc.warnings
     values["extra"] = extra
     content = doc.content
-    raw = content.encode()
     items = []
     sections = []
     tables = []
-    blocks = doc.blocks
-    groups = {t["start_block"]: t["end_block"] for t in doc.tables}
     boxes = values.get("block_boxes", {})
-    i = 0
-    while i < len(blocks):
-        b = blocks[i]
-        end = groups.get(i, i + 1)
-        kind = "table" if i in groups else b["kind"]
-        text = raw[b["start"] : blocks[end - 1]["end"]].decode()
-        source = b["source"]
-        loc = dict(source)
-        page = source.get("page") or source.get("slide") or 1
-        if source.get("sheet") in sheets:
-            page = sheets.index(source["sheet"]) + 1
-        if "element" in source:
-            loc["body_block"] = source["element"]
-        ty = {
-            "image": "image",
-            "ocr": "text:image_description",
-            "caption": "text:caption",
-            "table": "table",
-        }.get(kind, "text:normal")
+    sheet_index = {name: n for n, name in enumerate(sheets, 1)}
+    types = {
+        "image": "image",
+        "ocr": "text:image_description",
+        "caption": "text:caption",
+        "table": "table",
+    }
+    for i, kind, level, loc, text in doc._compat_blocks():
+        page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)
+        if "element" in loc:
+            loc["body_block"] = loc["element"]
+        ty = types.get(kind, "text:normal")
         if kind == "heading":
             text = text.lstrip("#").strip()
-            ty = "text:title" if b["level"] == 1 else "text:section"
-            sections.append({"title": text, "level": b["level"], "page": page})
+            ty = "text:title" if level == 1 else "text:section"
+            sections.append({"title": text, "level": level, "page": page})
         elif kind == "table":
             tables.append(
                 {"content": text, "format": "html" if text.startswith("<") else "markdown", "page": page}
@@ -113,11 +104,10 @@ def as_document(doc, judge_usage=None):
                 "type": ty,
                 "source": loc,
                 "page": page,
-                "level": b["level"],
+                "level": level,
                 "bbox": boxes.get(str(i)),
             }
         )
-        i = end
     meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
     for key, value in values.items():
         if key not in DocumentMetadata.__dataclass_fields__:
@@ -239,12 +229,13 @@ class UnifiedDocumentLoader:
         return self._convert(doc, fmt)
 
     def _convert(self, doc, fmt):
-        usage = doc.metadata.get("judge")
+        values = doc.metadata
+        usage = values.get("judge")
         if self.judge and usage is not None:
             from .judge.questions import PRICE_PER_INPUT_TOKEN
 
             usage["cost_usd"] = round(usage.get("input_tokens", 0) * PRICE_PER_INPUT_TOKEN, 8)
-        result = as_document(doc, usage)
+        result = as_document(doc, usage, values=values)
         if fmt == OutputFormat.JSON:
             result.content = json.dumps(result.to_dict(), ensure_ascii=False, indent=2)
         elif fmt == OutputFormat.TEXT:

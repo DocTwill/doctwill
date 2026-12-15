@@ -75,6 +75,14 @@ pub fn visual_order(spans: &[TextSpan]) -> Option<Vec<&TextSpan>> {
     {
         return None;
     }
+    sort_lines(&mut items);
+    Some(items)
+}
+
+// Adjacent font runs can sit on slightly different baselines. Use a
+// stable band, then read left-to-right inside it. A pairwise comparator
+// with an epsilon is not transitive.
+pub fn sort_lines(items: &mut [&TextSpan]) {
     items.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
     let mut start = 0;
     while start < items.len() {
@@ -89,24 +97,43 @@ pub fn visual_order(spans: &[TextSpan]) -> Option<Vec<&TextSpan>> {
         row.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
         start = end;
     }
-    Some(items)
 }
 
 fn baselines<'a>(items: &'a [&'a TextSpan]) -> impl Iterator<Item = &'a [&'a TextSpan]> {
     items.chunk_by(|a, b| (a.bbox.y - b.bbox.y).abs() < a.font_size.clamp(6., 18.) * 0.20)
 }
 
-pub fn recover(items: &[&TextSpan], current: &str, width: f32) -> Option<String> {
+pub fn recover(
+    items: &[&TextSpan],
+    current: &str,
+    width: f32,
+    values: &super::pdf_numbers::Values,
+) -> Option<String> {
     if current.len() > 48_000
         || items.len() < 5
         || items.len() > 5000
         || !width.is_finite()
         || width <= 0.
-        || current.contains("](")
         || current.chars().filter(|c| cjk(*c)).take(50).count() < 50
         || !current.bytes().any(|b| b.is_ascii_digit())
     {
         return None;
+    }
+    // Self-links duplicate the displayed URL in Markdown. Reapply only
+    // an exact, unambiguous, single-line match after recovering the flow.
+    // Preserve annotated and partially linked text through the original path.
+    let mut links = Vec::new();
+    if current.contains("](") {
+        for line in current.lines().filter(|l| l.contains("](")) {
+            let label = line.strip_prefix('[')?.split_once("](")?.0;
+            if !(label.starts_with("https://") || label.starts_with("http://"))
+                || line != format!("[{label}]({label})")
+                || links.len() >= 16
+            {
+                return None;
+            }
+            links.push((label, line));
+        }
     }
     let mut result = String::new();
     let mut broad = 0;
@@ -150,11 +177,17 @@ pub fn recover(items: &[&TextSpan], current: &str, width: f32) -> Option<String>
         }
         result.push_str(&text);
     }
-    // Never flatten two regular columns or a dense matrix of separate cells.
-    if broad < 4
-        || broad * 3 < line_count
-        || split * 5 > line_count
-        || result.len() > current.len() * 2
+    for (url, link) in links {
+        if result.matches(url).count() != 1 {
+            return None;
+        }
+        result = result.replacen(url, link, 1);
+    }
+    // Only relax the single-flow heuristic for positionally
+    // corroborated fields. Never replace an inferred table this way.
+    let better_fields = !current.contains("|---") && values.improves(current, &result);
+    if result.len() > current.len() * 2
+        || (!better_fields && (broad < 4 || broad * 3 < line_count || split * 5 > line_count))
     {
         return None;
     }
@@ -193,11 +226,34 @@ pub fn recover(items: &[&TextSpan], current: &str, width: f32) -> Option<String>
                 covered.insert(suffix);
             }
         }
-        if existing.difference(&rebuilt).any(|v| !covered.contains(v)) {
-            return None;
+        for &value in existing.difference(&rebuilt) {
+            if covered.contains(value) {
+                continue;
+            }
+            // A column or list number may have been glued onto an ID.
+            // Require the original long prefix at an independent span
+            // boundary. Never sacrifice an unrelated complete ID.
+            if !better_fields
+                || !(1..=3).any(|tail| {
+                    if value.len() < 7 + tail {
+                        return false;
+                    }
+                    let (id, number) = value.split_at(value.len() - tail);
+                    rebuilt.contains(id)
+                        && values.contains(id)
+                        && items.windows(2).any(|pair| {
+                            pair[0].text.trim() == id
+                                && pair[1].text.trim() == number
+                                && !join(pair[0], pair[1])
+                        })
+                })
+            {
+                return None;
+            }
         }
     }
-    (recovered_unit
+    (better_fields
+        || recovered_unit
         || breaks(&result, current) >= 4
         || b.isolated < a.isolated && b.digits == a.digits)
         .then_some(result)

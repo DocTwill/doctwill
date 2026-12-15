@@ -1,5 +1,29 @@
 # Real-world conversion benchmark
 
+## Dev6 comparison
+
+The December 15 run compared the local macOS arm64 dev5 and dev6 wheels on the same 1,000 source files in CPython 3.12. The harness alternated two persistent workers, with only one timed conversion in flight. It reversed the order for each file on the second pass. The results below use the mean of the two times per file. Timing starts at the compatibility loader call and ends after accessing the Markdown string. It includes the file read. It excludes imports, worker startup, hashing, OCR, other model calls and index writes. The OS file cache was warm, and document caching was off. These are local observations on a shared host.
+
+| Metric | dev5 | dev6 |
+|---|---:|---:|
+| Total conversion time | 53.06 s | 40.63 s |
+| Median file | 3.87 ms | 3.52 ms |
+| 95th percentile | 261.87 ms | 230.71 ms |
+| Total for 320 PDFs | 42.39 s | 30.64 s |
+
+The candidate was faster on 730 files. All 995 nonempty reads were retained. The existing PDF field probe found 42 additional matching occurrences across six documents and zero previously matched occurrences lost. The changes were nine dates, eight long digit sequences, 22 percentages and three currency amounts. These patterns are proxies. They cannot establish meaning, and extraction gaps remain. Table cell separators and list markers can affect the counts.
+
+For a paired run, install each local wheel into a separate empty folder. Run from an environment with the same optional dependencies for both workers. Set `CORPUS` to the frozen data directory first.
+
+~~~sh
+python -m pip install --no-deps --target target/before /path/to/previous.whl
+python -m pip install --no-deps --target target/after /path/to/candidate.whl
+python benchmarks/realworld/paired.py target/before target/after "$CORPUS/paired.json"
+python benchmarks/realworld/facts.py v6 --before quality --fail-on-loss
+~~~
+
+The last command expects the dev5 and dev6 compatibility runs in journals named `quality` and `v6`. For new versions choose new journal names. The pinned checks also cover separate row numbers and identifiers, a timeline split across fonts, euro amounts and percentage labels inside placed charts. They require the original frozen corpus.
+
 ## PDF field checks
 
 The dev5 comparison reused the same 320 public PDFs from the original 1,000-file benchmark. The development set includes these files. Counts describe a regression run on known inputs. PyMuPDF and Poppler independently produced text. Only matching occurrences in both readers entered the denominator. 230 files contributed at least one occurrence. The new reader retained all previously matched occurrences in this comparison. Thirty-four documents still have one or more occurrences retained by doc2mark and missed by DocTwill.

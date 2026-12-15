@@ -271,10 +271,32 @@ impl Values {
         }
         values
     }
+    pub fn contains(&self, value: &str) -> bool {
+        self.0.contains_key(value)
+    }
     pub fn in_text(text: &str) -> Self {
         let mut values = Self::default();
         values.collect(&text.replace("**", ""));
         values
+    }
+    // Require a strict improvement over the *same* observed fields,
+    // with multiplicity. A new match cannot compensate for losing one.
+    pub fn improves(&self, old: &str, new: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let before = Self::in_text(old);
+        let after = Self::in_text(new);
+        let mut gain = false;
+        for (k, count) in &self.0 {
+            let a = before.0.get(k).copied().unwrap_or(0).min(*count);
+            let b = after.0.get(k).copied().unwrap_or(0).min(*count);
+            if b < a {
+                return false;
+            }
+            gain |= b > a;
+        }
+        gain
     }
     pub fn missing(&self, rendered: &str) -> usize {
         if self.0.is_empty() {

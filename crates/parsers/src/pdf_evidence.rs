@@ -207,11 +207,11 @@ impl Secondary {
         index: usize,
         spans: &[TextSpan],
         md: &str,
+        stream: &[u8],
     ) -> Option<String> {
         if pdf.is_encrypted() || md.is_empty() || md.len() > 24_000 {
             return None;
         }
-        let stream = pdf.get_page_content_data(index).ok()?;
         let numbers = NumberShape::of(md);
         let numeric = (numbers.digits >= 28
             && numbers.isolated >= 10
@@ -229,7 +229,7 @@ impl Secondary {
         if !numeric && !complex {
             return None;
         }
-        let candidate = self.read_page(pdf, index, &stream)?;
+        let candidate = self.read_page(pdf, index, stream)?;
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())

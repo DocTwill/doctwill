@@ -169,7 +169,7 @@ fn ruled_page(
     // fragments left in the surrounding text, using their original positions.
     // A separate cell or baseline must never supply part of the number.
     let mut items = Vec::new();
-    let mut rest = spans
+    let mut outside: Vec<_> = spans
         .iter()
         .filter(|s| {
             !s.text.trim().is_empty()
@@ -177,7 +177,9 @@ fn ruled_page(
                     .iter()
                     .any(|r| r.bbox.contains_point(&s.bbox.center()))
         })
-        .peekable();
+        .collect();
+    super::pdf_flow::sort_lines(&mut outside);
+    let mut rest = outside.into_iter().peekable();
     while let Some(span) = rest.next() {
         let mut prev = span;
         let mut rect = span.bbox;
@@ -229,6 +231,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
+    let mut figure_text = Vec::new();
     let mut reflowed = Vec::new();
     let estimate = session.options.estimate_ocr && !session.media();
     let mut distinct = HashSet::new();
@@ -246,20 +249,45 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         let mut spans = pdf.extract_spans(i).map_err(invalid)?;
         let turned = quarter_turn(&mut spans, pdf.get_page_rotation(i).unwrap_or(0));
         let height = if turned { x2 - x } else { y2 - y };
-        let md = if turned {
+        // A ruled page is emitted from the positioned spans and grid.
+        // Skip the competing Markdown and secondary renderers altogether
+        // unless the OCR decision still needs the original text view.
+        let cell_limit = out.limits.max_cells;
+        let find_regions = || {
+            pdf.extract_paths(i)
+                .map(|mut paths| {
+                    if turned {
+                        turn_paths(&mut paths, height);
+                    }
+                    ruled::regions(&paths, &spans, cell_limit)
+                })
+                .unwrap_or_default()
+        };
+        let early_regions = (!session.ocr() && !estimate && !spans.is_empty()).then(find_regions);
+        let direct_grid = early_regions.as_ref().is_some_and(|v| !v.is_empty());
+        let md = if direct_grid {
+            String::new()
+        } else if turned {
             surface_lines(&spans)
         } else {
             let markdown = pdf.to_markdown(i, &Default::default()).map_err(invalid)?;
             preserve_text(&pdf, i, &spans, markdown)
         };
-        let mut md = if !turned && let Some(alt) = secondary.recover(&pdf, i, &spans, &md) {
+        let stream = if !turned && !md.is_empty() && md.len() <= 24_000 && !pdf.is_encrypted() {
+            pdf.get_page_content_data(i).ok()
+        } else {
+            None
+        };
+        let mut md = if let Some(ref data) = stream
+            && let Some(alt) = secondary.recover(&pdf, i, &spans, &md, data)
+        {
             recovered.push(page);
             alt
         } else {
             md
         };
 
-        let empty = md.trim().is_empty();
+        let empty = !direct_grid && md.trim().is_empty();
         let mut pictures = Vec::new();
         if session.media() || session.options.image_references || estimate {
             match pdf.page_image_handles(i) {
@@ -275,7 +303,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             .map(|p| p.bbox.width * p.bbox.height)
             .sum::<f32>()
             / ((x2 - x) * (y2 - y)).max(1.);
-        let poor = garbled(&md);
+        let poor = (session.ocr() || estimate) && garbled(&md);
         let judge_bad = session.ocr()
             && !empty
             && !poor
@@ -368,24 +396,17 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         }
         if !read && !empty {
             let page_start = out.doc.content.len();
-            let regions = pdf
-                .extract_paths(i)
-                .map(|mut paths| {
-                    if turned {
-                        turn_paths(&mut paths, height);
-                    }
-                    ruled::regions(&paths, &spans, out.limits.max_cells)
-                })
-                .unwrap_or_default();
+            let regions = early_regions.unwrap_or_else(find_regions);
             let visual = super::pdf_flow::visual_order(&spans);
             let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
-            if regions.is_empty() {
+            let prose = regions.is_empty();
+            if prose {
                 if !turned && super::pdf_numbers::restore(&spans, &mut md) > 0 {
                     restored.push(page);
                 }
                 if !turned
                     && let Some(ref ordered) = visual
-                    && let Some(lines) = super::pdf_flow::recover(ordered, &md, x2 - x)
+                    && let Some(lines) = super::pdf_flow::recover(ordered, &md, x2 - x, &values)
                 {
                     reflowed.push(page);
                     md = lines;
@@ -408,6 +429,19 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 )?;
             } else {
                 ruled_page(out, &spans, regions, page, height, &mut boxes)?;
+            }
+            if prose && let Some(ref data) = stream {
+                for graphic in
+                    super::pdf_figure::charts(&pdf, i, data, &out.doc.content[page_start..])
+                {
+                    let index = out.doc.blocks.len();
+                    bbox(&mut boxes, index, graphic.rect, height);
+                    out.block(&graphic.text, Kind::Text, Source::Page { page }, None)?;
+                    let runs: Vec<_>=graphic.runs.into_iter().map(|(text,r)|json!({
+                        "text":text,"bbox_pt":[r.x,height-r.y-r.height,r.x+r.width,height-r.y]
+                    })).collect();
+                    figure_text.push(json!({"page":page,"block_index":index,"runs":runs}));
+                }
             }
             let missing = values.missing(&out.doc.content[page_start..]);
             if missing != 0 {
@@ -451,6 +485,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
     out.field("page_routes", routes);
+    if !figure_text.is_empty() {
+        out.field("figure_text", figure_text);
+    }
     if !review.is_empty() {
         out.field("numeric_review", review);
     }
@@ -682,6 +719,29 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
             {
                 return plain;
             }
+        }
+    }
+    // A missing currency symbol changes the meaning of a number.
+    // Prefer a complete reading of the same text layer if it recovers
+    // positioned amounts and retains the other values and words.
+    let currency = |c: char| matches!(c, '€' | '£' | '¥' | '$');
+    if spans
+        .iter()
+        .flat_map(|s| s.text.chars())
+        .filter(|&c| currency(c))
+        .count()
+        > md.chars().filter(|&c| currency(c)).count()
+        && !md.contains("](")
+        && let Ok(text) = pdf.extract_text(page)
+        && missing(&text) <= lost
+        && super::pdf_evidence::keeps_words(&md, &text)
+    {
+        let positions = super::pdf_flow::visual_order(spans);
+        let values = super::pdf_numbers::Values::positioned(spans, positions.as_deref());
+        if values.improves(&md, &text)
+            && super::pdf_numbers::Values::in_text(&md).missing(&text) == 0
+        {
+            return text.trim().to_string();
         }
     }
     let nums = super::pdf_evidence::NumberShape::of(&md);

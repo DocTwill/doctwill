@@ -9,6 +9,7 @@ pub use data::{Records, Rows};
 mod media;
 mod pdf;
 mod pdf_evidence;
+mod pdf_figure;
 mod pdf_flow;
 mod pdf_numbers;
 mod ruled;

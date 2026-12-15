@@ -263,12 +263,7 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         .iter()
         .filter(|s| bbox.contains_point(&s.bbox.center()))
         .collect();
-    parts.sort_by(|a, b| {
-        b.bbox
-            .y
-            .total_cmp(&a.bbox.y)
-            .then(a.bbox.x.total_cmp(&b.bbox.x))
-    });
+    super::pdf_flow::sort_lines(&mut parts);
     let mut previous = vec![None::<&TextSpan>; nr * nc];
     for span in parts {
         let p = span.bbox.center();
