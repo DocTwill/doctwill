@@ -51,7 +51,7 @@ impl Default for Tesseract {
 }
 impl Recognizer for Tesseract {
     fn identity(&self) -> Option<String> {
-        Some(format!("tesseract:confidence-v2:{}", self.languages))
+        Some(format!("tesseract:confidence-v3:{}", self.languages))
     }
     fn recognize(&self, png: &[u8], _: &[Vec<u8>]) -> Result<Answer> {
         let tmp = tempfile::tempdir()?;
@@ -63,15 +63,19 @@ impl Recognizer for Tesseract {
             &tmp.path().join("text"),
             &self.languages,
             self.timeout,
+            false,
         )?;
+        if first.confidence.is_none_or(|v| v >= MIN_CONFIDENCE) {
+            return Ok(first);
+        }
         // Latin recognition can turn Chinese glyphs into Latin fragments.
         // Retry only a result that would otherwise be withheld, under the
         // original deadline. Never replace a usable multilingual reading.
-        if first.confidence.is_some_and(|v| v < MIN_CONFIDENCE)
-            && let Some((primary, _)) = self.languages.split_once('+')
+        if let Some((primary, _)) = self.languages.split_once('+')
             && matches!(primary, "chi_tra" | "chi_sim" | "jpn" | "kor")
             && let Some(remaining) = self.timeout.checked_sub(start.elapsed())
-            && let Ok(retry) = Self::pass(&image, &tmp.path().join("retry"), primary, remaining)
+            && let Ok(retry) =
+                Self::pass(&image, &tmp.path().join("retry"), primary, remaining, false)
             && retry.confidence.is_some_and(|v| v >= MIN_CONFIDENCE)
             && retry
                 .text
@@ -83,17 +87,42 @@ impl Recognizer for Tesseract {
         {
             return Ok(retry);
         }
+        // Automatic page segmentation with orientation and script
+        // detection is an optional final local pass. Missing osd data or
+        // a timeout leaves the original low-confidence result for review.
+        if let Some(remaining) = self.timeout.checked_sub(start.elapsed())
+            && let Ok(rotated) = Self::pass(
+                &image,
+                &tmp.path().join("oriented"),
+                &self.languages,
+                remaining,
+                true,
+            )
+            && rotated
+                .confidence
+                .is_some_and(|score| score >= MIN_CONFIDENCE)
+            && !rotated.text.is_empty()
+        {
+            return Ok(rotated);
+        }
         Ok(first)
     }
 }
 const MIN_CONFIDENCE: f64 = 55.0;
 impl Tesseract {
-    fn pass(image: &Path, base: &Path, languages: &str, timeout: Duration) -> Result<Answer> {
-        let mut child = Command::new("tesseract")
-            .arg(image)
-            .arg(base)
-            .arg("-l")
-            .arg(languages)
+    fn pass(
+        image: &Path,
+        base: &Path,
+        languages: &str,
+        timeout: Duration,
+        orient: bool,
+    ) -> Result<Answer> {
+        let mut command = Command::new("tesseract");
+        command.arg(image).arg(base).arg("-l").arg(languages);
+        if orient {
+            command.args(["--psm", "1"]);
+        }
+        let mut child = command
             .args(["-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

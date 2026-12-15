@@ -274,3 +274,37 @@ def test_native_passages_and_encoding():
         assert "SKU" in p["text"] and "城市" in p["text"]
         assert len(p["text"]) <= 120 and len(p["document"]) <= 256
         assert all(key.startswith(doc.metadata["sha256"]) for key in p["block_ids"])
+
+
+@pytest.mark.parametrize(
+    "initial,oriented,expected",
+    [(82, 99, "First read"), (38, 82, "Oriented text"), (38, 51, "")],
+)
+def test_local_orientation_retry(fixtures, tmp_path, monkeypatch, initial, oriented, expected):
+    import os
+
+    if os.name != "posix":
+        pytest.skip("The temporary CLI fixture is a POSIX script")
+    script = tmp_path / "tesseract"
+    calls = tmp_path / "calls.txt"
+    script.write_text("""#!/bin/sh
+set -eu
+echo "$@" >> "$READ_LOG"
+case " $* " in
+  *" --psm 1 "*) score="$SECOND_SCORE"; value="Oriented text" ;;
+  *) score="$FIRST_SCORE"; value="First read" ;;
+esac
+printf '%s\\n' "$value" > "$2.txt"
+printf '5\\t1\\t1\\t1\\t1\\t1\\t2\\t2\\t20\\t20\\t%s\\tword\\n' "$score" > "$2.tsv"
+""")
+    script.chmod(0o700)
+    monkeypatch.setenv("READ_LOG", str(calls))
+    monkeypatch.setenv("FIRST_SCORE", str(initial))
+    monkeypatch.setenv("SECOND_SCORE", str(oriented))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    doc = doctwill.Loader(ocr="tesseract", languages="eng").load(fixtures / "scan.png")
+    assert doc.content.strip() == expected
+    assert bool(doc.metadata.get("incomplete")) == (not expected)
+    lines = calls.read_text().splitlines()
+    assert len(lines) == (1 if initial >= 55 else 2)
+    assert ("--psm 1" in lines[-1]) == (initial < 55)

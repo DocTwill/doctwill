@@ -85,3 +85,7 @@ For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to ins
 A skipped or undecodable embedded image during OCR leaves a warning, a failure count and incomplete metadata. Preserve the text already read and its token usage. Route incomplete documents to review and keep them out of the completed-result cache. Explicit image extraction without OCR still enforces hard resource limits. Some Office screenshots have a bitmap inside an EMF container. Only the single bitmap form is decoded. Arbitrary EMF drawing commands are unsupported.
 
 The local Tesseract adapter uses word confidence weighted by character count. A nonempty transcript with mean confidence below 55 is withheld. This heuristic can reject useful text or accept errors. Review the original page when correct numbers, handwriting or mixed scripts matter.
+
+### Local orientation retry
+
+The local Tesseract provider uses the original language list first. A low-confidence multilingual result can trigger a retry with its primary CJK language. If that still fails, the loader tries automatic orientation and script detection with page segmentation mode 1. Install Tesseract's OSD data to enable that path. All passes share the request deadline and run locally. The final candidate must meet the same character-weighted confidence threshold of 55. A withheld result marks the document incomplete, and earlier successful readings are left alone.
