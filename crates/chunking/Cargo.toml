@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "Source-aware document chunking and contextual passages for DocTwill"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 categories = ["text-processing", "parser-implementations"]
 keywords = ["pdf", "markdown", "office", "document", "extraction"]

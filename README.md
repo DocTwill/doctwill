@@ -132,7 +132,7 @@ See [rule-based extraction](docs/rule-based-extraction.md), the [1,250-file vali
 
 ## Build from source
 
-Install Rust 1.92 or newer, CMake and a C/C++ toolchain. Install NASM on x86 for the AV1 decoder. Use CPython 3.10 or newer for the extension.
+Install Rust 1.92 or newer, CMake and a C/C++ toolchain. Install NASM 2.16.03 on x86 for the AV1 decoder. Use CPython 3.10 or newer for the extension.
 
 ~~~sh
 cargo build --release --locked -p doctwill-cli

@@ -33,10 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ~~~sh
 cargo install doctwill-cli --locked
 doctwill report.pdf -f json
-doctwill reports.zip
+doctwill reports.zip -f batch
 ~~~
 
-Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM on x86. Optional local OCR uses Tesseract and the appropriate language files. Select a Python OCR extra for hosted transcription. Enabling a cloud provider sends the selected content to that provider.
+Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 on x86. Optional local OCR uses Tesseract and the appropriate language files. Select a Python OCR extra for hosted transcription. Enabling a cloud provider sends the selected content to that provider.
 
 [Supported formats and installation](https://github.com/DocTwill/doctwill#quick-start) · [Benchmarks](https://github.com/DocTwill/doctwill/tree/main/benchmarks/engines) · [OCR](https://github.com/DocTwill/doctwill/blob/main/docs/ocr.md) · [Issues](https://github.com/DocTwill/doctwill/issues)
 
