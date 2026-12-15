@@ -1,0 +1,246 @@
+# Independently authored by the AI reviewer from named source parts. Rows are locator | question | exact answer.
+@0027021ea8ac12f63d12e4aeea04db091e447427c8857556f483d6a64a2a5905.pptx
+slide:1/shape:1/p:1|Which conference and year are identified on the Microsoft title slide?|Directions NA 2023
+slide:1/shape:1/p:1|Which online product does the talk address?|Business Central Online
+slide:3/shape:2/p:2|Which agenda item deals with code in a live environment?|Profiling code performance in live environments
+slide:3/shape:2/p:4|What agenda item follows testing with the Performance Toolkit?|Analyzing performance with telemetry
+slide:5/shape:2/p:1|Which activity paired with BCPT concerns simulated demand?|Load Simulation
+slide:5/shape:3/p:2|Which tool is paired with Profiling on the project phases slide?|AL Profiler
+slide:5/shape:4/p:2|Which tool abbreviation accompanies Customization Impact?|BCPT
+slide:5/shape:6/p:2|Where does slide 5 suggest resolving database locks?|Database Locks Page
+slide:5/shape:8/p:2|Which profiler is paired with Customer Profiling?|In-Client Profiler
+slide:5/shape:9/p:2|What tool is paired with Telemetry Monitoring on slide 5?|PowerBI App
+slide:5/shape:10/p:2|What abbreviation is printed beneath Canceling Sessions?|TAC
+slide:7/shape:2/p:1|According to slide 7, what is profiling used to determine?|where the time is spent for a particular scenario
+slide:7/shape:2/p:4|Where is the in-client tool embedded?|Client UI
+slide:7/shape:2/p:9|Which editor hosts the developer profiling tool?|VS Code
+slide:7/shape:2/p:10|What additional detail does the developer profiler provide?|More detailed information about the code execution
+slide:10/shape:1/p:1|What does BCPT stand for?|Business Central Performance Toolkit
+slide:10/shape:2/p:4|What workload does the Multi-user Benchmark Tool simulate?|multiple users running simultaneously
+slide:10/shape:2/p:6|Which detection task appears between measuring performance and testing under load?|Detect Locking Issues
+slide:10/shape:2/p:10|What future measurement idea targets just one user?|Single User Performance Measurement
+slide:10/shape:2/p:12|Which proposed tool is listed immediately before Performance Stress Testing?|Performance Limit Testing
+slide:13/shape:2/p:1|For whom does the support engineer want to analyze performance issues?|customers
+slide:14/shape:2/p:1|Which audience is named in the quick tour on slide 14?|VARs
+slide:15/shape:2/p:1|Where does the developer on slide 15 want to analyze performance issues?|in my apps
+slide:16/shape:2/p:1|Who is the target audience of the Power BI quick tour on slide 16?|ISVs
+slide:17/shape:6/p:1|What is the ISV telemetry app link on the Power BI apps slide?|https://aka.ms/bctelemetry-isv-app
+slide:20/shape:2/p:1|What does the tuning process ask the team to define with the customer?|slow
+slide:20/shape:2/p:6|Which task follows performance measurement in each tuning iteration?|Locate a bottleneck
+slide:20/shape:2/p:9|What should slow operations become comparable to before iterations stop?|the established baseline
+slide:22/shape:1/p:1|What short URL is identified as covering the process and all tools?|aka.ms/bcperformance
+slide:24/shape:4/p:1|Which Go-dos item pairs enabling data collection with performance analysis?|Enable telemetry and analyze performance
+@19558acb71ee28ee3609fe135269a152a3c3a10a143935ddef86fec9a43532d0.doc
+body/p:1|Which department is named on the OGIP cover?|Public Works and Government Services Canada
+body/p:2|What does OGIP stand for on the cover?|Open Government Implementation Plan
+body/p:3|Which month and year appear on the plan cover?|October 2015
+body/p:4|What is the GCDOCS number listed before the October 29 date?|7980612
+body/p:5|Which GCDocs identifier belongs to the French version?|8547767
+body/p:7|Which directorate prepared the plan?|Information Management Directorate
+body/p:7|Which organizational branch is identified by CIOB?|Chief Information Officer Branch
+body/p:9|Under which licence is this document issued?|Open Government Licence – Canada
+body/p:10|On what basis can readers get alternate formats?|on request
+body/p:16|Which city and province are in the enquiries address?|Gatineau, Quebec
+body/p:25|What topic does subsection 4.3 cover?|Critical Success Factors
+body/p:27|How does the contents page expand EKIM?|Enterprise Knowledge and Information Management
+body/p:30|What is the title of section 6 in the contents?|Governance Structures and Decision Processes
+body/p:32|Whose roles and responsibilities appear in subsection 6.2?|Key Stakeholders
+body/p:36|Which requirements does Planning Table A cover?|Directive on Open Government Requirements
+body/p:37|Which action plan and period are named for Planning Table B?|Canada’s Action Plan on Open Government 2014-16
+body/p:38|What subject does Annex A contain?|Key Terms
+body/p:39|How many GC action plan commitments are listed in Annex B?|12
+body/p:42|What does the executive summary call the starting point for all other open government activities?|The proactive release of data and information
+body/p:45|Which item is second in the executive summary's numbered list?|Open Contracting
+body/p:46|Which commitment in the executive summary explicitly concerns public spending?|Open Information on Budgets and Expenditures
+body/p:50|What topic covered by the GC Communications Policy is excluded from this OGIP?|Open Dialogue
+body/p:55|By what year must PWGSC fully comply with the Directive on Open Government?|2020
+body/p:67|Which section of the Directive is cited for expected results?|Section 5.2
+body/p:69|What type of analysis should access to data facilitate?|value-added analysis
+body/p:70|How are socio-economic benefits to be driven, according to the expected results?|through reuse
+body/p:77|Approximately how many employees does the department have?|12,000
+body/p:77|How many branches are described in the mandate section?|10
+body/p:81|How many datasets had PWGSC posted on the Open Data Portal by May 2015?|21
+body/p:86|Which existing resources must be reallocated for the move to open by default?|financial and human resources
+@37f9d6cd0695c09bc01a27f775fd22a24e23ca0862ad44bb03cf60c3a25c3831.pps
+slide:1/shape:1/p:1|Which historical simulation is the subject of the updates?|DSM2
+slide:1/shape:2/p:2|Which office is listed between the authors and their department?|Bay-Delta Office
+slide:1/shape:2/p:3|What department is identified on the opening slide?|Department of Water Resources
+slide:1/shape:2/p:4|On what date was this update presented according to the cover?|June 20, 2018
+slide:2/shape:2/p:1|To which month and year is the historical simulation extended?|December 2017
+slide:2/shape:2/p:6|Besides prerequisites, what type of instructions are supplied in the package?|step-by-step updating procedures
+slide:4/shape:2/p:3|Which source supplies the Yolo Bypass flow from December through May?|YBY
+slide:4/shape:2/p:3|Which source supplies the Yolo Bypass flow during June through November?|LIS
+slide:4/shape:2/p:4|Which starting year is given for the Yolo Bypass flow replacement?|2006
+@499ccd0de7c0778afa4f6ed08793afd2406b62547373a619a5a78658ae65c4b7.ppt
+slide:1/shape:2/p:2|Which Powerpoint version and platform are named in the sample slide?|Powerpoint X for Mac
+slide:1/shape:2/p:3|Which service release is named on the sample slide?|Service Release 1
+@31f0b2821c2003f59094687835a065431a29aa5e6eac4956bac480cb50c2b28f.pptx
+slide:1/shape:11/p:1|Which reporting month and year are in the English pay timeliness heading?|December 2024
+slide:1/shape:14/p:3|What is the reported 12-month average for pay timeliness on the first slide?|79%
+slide:1/shape:15/p:2|What target accompanies the average on the first slide?|80%
+slide:1/shape:16/p:5|Into which system must transactions be entered to meet the stated OCHRO standard?|Phoenix
+slide:1/table:1/R4C1|What is the total intake for all Pay Centre Departments on the English slide?|31,448
+@5a3cef66f7cea05b589632b31038303767014f34e697979006facba9f441c84d.odt
+body/table:1/R2C2|Which court appears alongside Identificatie vredegerecht?|Vredegerecht van het kanton Houthalen-Helchteren
+body/p:1|What date is given for the order in the opening paragraph below the table?|30 januari 2017
+body/p:3|What date follows the town in the closing date line?|31 januari 2017
+@1298d7e5bd4a6a22fcebf525aa3c20a7ab33083ede784544103d6fb69b08f7fe.rtf
+body/p:5|Which line describes switching from bold to italic and ending the bold format?|bold then italic then not bold
+body/p:6|What line describes starting in italics, adding bold and ending italics?|italic then bold then not italic
+@00abd74061cd7b64f821dae79a06b0fed037f9e6d0418a4ef60b2cd5a6ed0ed7.docx
+body/table:1/R3C3|In the North branch, what status covers both first-quarter fields for Unit1?|Closed
+body/table:1/R3C5|What are the second-quarter sales for North Unit1?|69698
+body/table:1/R3C6|Which rate corresponds to second-quarter sales for North Unit1?|35%
+body/table:1/R3C7|What status is merged across the third-quarter fields for North Unit1?|Pending
+body/table:1/R3C9|What sales figure appears for North Unit1 in the fourth quarter?|42965
+body/table:1/R3C10|What rate appears beside the fourth-quarter sales for North Unit1?|90%
+@1fbb574d53faa5b7f5a9ddc139ce770441b321536d57ba03edb196ff9aed7de4.odp
+slide:1/p:1|What is the title of the sociology presentation?|Medicine and Health Care
+slide:2/p:2|Which epidemiology topic does A Look Ahead ask about?|social epidemiology
+slide:3/p:2|Which organization is credited with the definition of health on slide 3?|World Health Organization
+slide:3/p:3|In what does slide 3 say health and diseases are rooted?|the shared meanings of particular cultures
+slide:3/p:4|Which term on slide 3 refers to illness that must be interpreted within a particular social context?|Culture-bound syndrome
+slide:4/p:2|How is an epidemic defined on the fourth slide?|A widespread outbreak of a contagious disease
+slide:4/p:4|What geographic scope is given in the slide's definition of a pandemic?|over a very large area or worldwide
+slide:4/p:6|What does a pathology disrupt in the slide's definition of disease?|the usual functions of the body
+slide:4/p:8|What capacity does slide 4 use to define health?|The capacity to satisfy role requirements
+slide:5/p:3|What is the name of the concept describing expectations about people labeled ill?|Sick role
+slide:6/p:5|Which relationship is listed between Physicians and Nurses among the delivery system components?|The Doctor-Patient Relationship
+slide:6/p:11|Which manufacturers appear immediately before Insurance Companies on slide 6?|Medical Device makers
+slide:7/p:6|Which approach attracts growing interest in the Alternatives section?|holistic medicine
+slide:7/p:7|What proportion does slide 7 attribute to WHO for alternative medicine use in the poorest countries?|80 percent
+slide:8/p:3|In the historical view, by which decade was US health care largely unregulated?|1840s
+slide:8/p:4|Which association is described as institutionalizing its authority through standardized programs?|American Medical Association
+slide:8/p:7|Which two programs does the historical overview say were enacted in 1965?|Medicare and Medicaid
+slide:9/p:3|Which two clinical actions does the primary roles slide assign to physicians?|diagnose, prescribe treatment
+slide:9/p:4|Which two things can physicians certify according to slide 9?|death or competency
+slide:9/p:8|Under whose supervision does the slide say nurses assist in medical settings?|a physician
+slide:10/p:5|Who shares divided hospital authority with physicians on slide 10?|Administrators
+slide:10/p:7|How does the slide characterize multihospital systems?|Hospitals managed by a company
+slide:10/p:10|How is HMO expanded on slide 10?|health maintenance organization
+slide:10/p:11|How frequently is the comprehensive HMO fee described as being charged?|monthly
+slide:11/p:8|Which five countries does slide 11 list as having some type of national health care plan?|China, Great Britain, Kenya, Cuba and Canada
+slide:11/p:9|Which film and director are recommended for comparing American and other plans?|Sicko by Michael Moore
+slide:12/p:2|What past institutions are compared with the status of medicine today?|state religions
+slide:12/p:4|In the Medicalization section, what kind of control does medicine increasingly exercise?|social control
+slide:12/p:6|Who finds it harder to join the discussion when a medical model is used?|common people
+slide:13/p:3|Where does the Inequities section say medical services concentrate?|where wealth is
+@0278a48663c4b828df85aee6969bbbe604a8e8ec2466c904e1fad37e12ac3379.docx
+body/p:1|Which edition of Analysis Services is the ASTrace installation guide for?|SQL Server Analysis Services 2012
+body/p:4|Which consulting firm is named in the V2 Updates credit?|Artis Consulting
+body/p:16|Which trace definition file's event list appears on page 6 in the contents?|Standard.tdf
+body/p:17|Which trace definition file's event list is on page 8 in the contents?|Capture AS Queries.tdf
+body/p:21|What bundled tool does the introduction identify for capturing trace events?|SQL Server Profiler
+body/p:22|What script technology does the guide mention for loading server-side trace files?|PowerShell
+body/p:22|What file extension does the guide give for server-side traces?|.trc
+body/p:23|What two details can ASTrace capture from MDX queries?|text and duration
+body/p:23|Which SSAS issue is given as a troubleshooting example?|locking
+body/p:24|What can version 2.0 monitor simultaneously with one service?|multiple Analysis Services instances
+body/p:27|What preconfigured item determines which data ASTrace collects?|Analysis Services Profiler template
+body/p:27|Where are the collected results stored according to the overview?|SQL Server tables in a logging database
+body/p:28|For which SQL Server version was the utility originally created?|SQL Server 2005
+body/p:29|Where does the guide point readers for related community samples?|CodePlex
+body/p:34|Which management application is listed among the required SQL Server components?|SQL Server Management Studio
+body/p:35|What framework version is named after the SQL Server components?|Microsoft.NET Framework 4.0
+body/p:37|What is the only supported operating mode described in Out of Scope?|as a service
+body/p:41|What is the name of the entire folder to copy during setup?|ASTrace2012
+body/p:45|Which management console file opens the Services applet in the registration section?|services.msc
+body/table:1/R1C2|What warning is printed in the table just before Configure security?|IMPORTANT! Do not start the service yet.
+body/p:54|Which configuration file is to be opened in Notepad?|ASTrace.exe.config
+body/p:56|Which property accepts a comma-separated list of Analysis Services instances?|AnalysisServerNames
+body/p:57|Which configuration property identifies the server instance used to store trace events?|SQLServer
+body/p:58|Which property names the database used for logging events?|SQLServerDatabase
+body/p:59|What schema is assumed when only a table name is supplied?|dbo
+body/p:60|What suffix is added to the second table name when storing past trace rows is enabled?|History
+body/p:61|When monitoring multiple instances, what is appended to the table name automatically?|the instance name
+body/p:62|Which setting identifies a trace template filename?|TraceDefinition
+body/p:64|Which integer setting controls the number of trace reconnection attempts?|RestartRetries
+body/p:65|Which setting specifies the waiting time between attempts in minutes?|RestartDelayMinutes
+@dc320c16b49f2142fa614b0ad8b42a1a5a2d6e14ec52c10ad5606b75adb10b89.rtf
+rtf:header|What facility type is printed in bold in the RTF header?|Animal Hospital
+rtf:header|What pet name precedes the identifier in parentheses?|Hank
+rtf:header|Which age accompanies the pet identifier in the header?|10 Yrs. 8 Mos.
+rtf:header|What weight is printed before Neutered Male?|7 pounds
+rtf:header|What breed text appears after Canine in the final line?|Retriever/Golden
+@00abd74061cd7b64f821dae79a06b0fed037f9e6d0418a4ef60b2cd5a6ed0ed7.docx
+body/table:1/R4C5|Which single entry replaces both second-quarter measures for North Unit2?|Pending
+body/table:1/R4C7|What third-quarter sales value belongs to North Unit2?|57248
+body/table:1/R4C8|What third-quarter rate is recorded for North Unit2?|15%
+body/table:1/R5C5|What second-quarter sales figure appears for North Unit3?|2683
+body/table:1/R5C10|What is North Unit3’s fourth-quarter rate?|37%
+body/table:1/R6C3|Which first-quarter sales figure belongs to East Unit1?|53053
+body/table:1/R6C5|Which status spans every East unit in the second quarter?|Closed
+body/table:1/R6C9|How much is recorded for East Unit1 sales in the fourth quarter?|73694
+body/table:1/R7C4|Which rate is paired with East Unit2 sales in the first quarter?|79%
+body/table:1/R7C9|What is the fourth-quarter sales entry for East Unit2?|76946
+body/table:1/R8C3|What first-quarter sales are listed for East Unit3, whose rate cell is empty?|64017
+body/table:1/R8C9|What does the combined fourth-quarter entry say for East Unit3?|Pending
+body/table:1/R9C3|What sales figure begins the first quarter for South Unit1?|86960
+body/table:1/R9C6|Which second-quarter rate is printed for South Unit1?|48%
+body/table:1/R9C7|Which status covers both measures across all South units for the third quarter?|Closed
+body/table:1/R10C3|What first-quarter sales are shown for South Unit2?|84167
+body/table:1/R10C5|Which status appears for South Unit2 in the second quarter?|Pending
+body/table:1/R11C10|What rate does South Unit3 have in the fourth quarter?|21%
+body/table:1/R12C5|What second-quarter sales figure is recorded for West Unit1?|65924
+body/table:1/R12C8|Which third-quarter rate is associated with West Unit1?|13%
+body/table:1/R12C9|What is the single fourth-quarter status covering all three West units?|Closed
+body/table:1/R13C4|Which rate appears in the first quarter for West Unit2?|3%
+body/table:1/R14C5|What sales value appears in the final West row for the second quarter?|99718
+body/table:1/R14C7|What status is shown for West Unit3 in the third quarter?|Pending
+@06087178b8ccb4764c1d71e5ecaeb244a1ab48e389945bd896aa5216b9449c09.pptx
+slide:1/table:1/R3C3|What sales amount appears under Q1 for North Unit1?|70161
+slide:1/table:1/R3C4|Which first-quarter rate is listed for North Unit1?|72%
+slide:1/table:1/R3C5|What merged Q2 status applies to the entire North branch?|Closed
+slide:1/table:1/R3C7|What is the third-quarter sales figure for the first North unit?|71611
+slide:1/table:1/R4C3|What status covers both Q1 measures for North Unit2?|Pending
+slide:1/table:1/R4C8|What rate did North Unit2 record for Q3?|12%
+slide:1/table:1/R4C9|What are North Unit2's Q4 sales?|1182
+slide:1/table:1/R5C9|What Q4 sales amount appears for North Unit3 next to an empty rate?|97327
+slide:1/table:1/R6C4|Which rate appears in Q1 for East Unit1?|51%
+slide:1/table:1/R6C5|What is the status of both Q2 fields for East Unit1?|Pending
+slide:1/table:1/R6C7|Which single status applies to East Units 1 through 3 in Q3?|Closed
+slide:1/table:1/R7C5|What Q2 sales figure is reported by East Unit2?|50134
+slide:1/table:1/R7C10|What rate is reported for East Unit2 in Q4?|71%
+slide:1/table:1/R8C3|What Q1 sales figure is recorded for East Unit3?|78717
+slide:1/table:1/R8C9|How much did East Unit3 report in Q4 sales?|1650
+slide:1/table:1/R9C3|What Q1 sales amount is shown for South Unit1?|82933
+slide:1/table:1/R9C5|What Q2 sales amount is shown without a rate for South Unit1?|95695
+slide:1/table:1/R9C9|Which status covers both Q4 columns for all South units?|Closed
+slide:1/table:1/R10C7|What Q3 sales figure appears in the second South row?|96700
+slide:1/table:1/R11C4|Which rate is displayed for South Unit3 during Q1?|22%
+slide:1/table:1/R11C7|What status covers the Q3 columns for South Unit3?|Pending
+slide:1/table:1/R12C3|Which status in Q1 spans the three West units?|Closed
+slide:1/table:1/R12C9|What is the Q4 sales figure for West Unit1?|55814
+slide:1/table:1/R12C10|What is the Q4 rate for West Unit1?|97%
+slide:1/table:1/R13C5|What Q2 sales amount is shown in the second West row?|90261
+slide:1/table:1/R13C8|Which rate is given for West Unit2 in Q3?|65%
+slide:1/table:1/R13C9|What single word fills both Q4 fields for West Unit2?|Pending
+slide:1/table:1/R14C5|What are West Unit3's Q2 sales?|6184
+slide:1/table:1/R14C7|What Q3 sales amount is in the final table row?|93745
+slide:1/table:1/R14C10|Which Q4 rate is printed in the bottom-right cell?|30%
+@31f0b2821c2003f59094687835a065431a29aa5e6eac4956bac480cb50c2b28f.pptx
+slide:1/table:1/R2C3|Which three percentages are printed in order for the general New Hire category on slide 1?|91% 7% 2%
+slide:1/table:1/R2C3|What percentage is printed first for New Hire - Students on the English slide?|99%
+slide:1/table:1/R2C3|Which three percentages follow Termination – Resignation, in order?|46% 54% 0%
+slide:1/table:1/R2C3|What percentage is printed first for Termination – End of Specified Term?|98%
+slide:1/table:1/R2C3|What is the ordered percentage breakdown for Termination – Retirement?|84% 15% 1%
+slide:1/table:1/R2C3|Which three percentages are reported in sequence for Seasonal – Recall?|97% 3% 0%
+slide:1/table:1/R2C3|Which transaction label directly follows the Seasonal – Recall percentages?|Seasonal – Layoff
+slide:1/table:1/R2C3|What is the percentage breakdown for promotion within the organisation, in source order?|86% 9% 5%
+slide:1/table:1/R2C3|What sequence is reported for Change in standard hours, without adjusting rounding?|84% 9% 8%
+slide:1/table:1/R2C3|Which three percentages appear for Actings in the row above Acting Extensions?|76% 17% 7%
+slide:1/table:1/R2C3|What is the ordered percentage breakdown for Acting Extensions?|66% 20% 14%
+slide:1/table:1/R2C3|Which sequence of percentages belongs to Demotion?|77% 19% 3%
+slide:1/table:1/R2C3|Which three values are shown for Extension of Term Employment, in order?|97% 2% 1%
+slide:1/table:1/R2C3|What percentage sequence is reported for LWOP - Care of Family?|71% 16% 13%
+slide:1/table:1/R2C3|Which percentages are printed in sequence for LWOP - Education Leave?|76% 10% 14%
+slide:1/table:1/R2C3|What three percentages follow LWOP - Relocation Spouse?|79% 7% 14%
+slide:1/table:1/R2C3|Which percentage breakdown applies to personal needs leave under three months?|77% 12% 11%
+slide:1/table:1/R2C3|Which percentage breakdown applies to personal needs leave over three months and up to one year?|75% 12% 13%
+slide:1/table:1/R2C3|What sequence of percentages is printed for LWOP - Suspension?|41% 41% 19%
+slide:1/table:1/R2C3|Which three percentages appear beside LWOP - Other in the order shown?|55% 23% 22%
+slide:1/shape:16/p:5|When must the action date fall relative to the effective date under the stated English standard?|on, or before the effective date
+slide:1/shape:16/p:1|What reporting cycle follows Corporate Commitment on Pay?|2024-25
+slide:2/shape:15/p:3|Quel sigle désigne l'organisme qui fixe la norme sur la diapositive en français ?|BDPRH
+slide:2/shape:15/p:6|Comment le nom du système de saisie est-il orthographié en français ?|Phénix
+slide:2/shape:150/p:2|Quel libellé français désigne la catégorie de retard la plus longue ?|Retard (plus de 30 jours)
