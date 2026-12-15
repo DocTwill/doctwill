@@ -292,7 +292,7 @@ def write(path, rows):
 
 def run(bank, index, out, candidate):
     if candidate:
-        marker = index.parent / "results8/retrieval.csv"
+        marker = index / "doctwill8/quality.csv"
         if not marker.is_file() or not marker.stat().st_size:
             raise ValueError("Candidate retrieval is still pending")
     items = load(bank, index)

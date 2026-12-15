@@ -1,0 +1,668 @@
+{
+  "name": "chunking/rag",
+  "description": "Compare extraction, fixed embeddings, top-five supporting passages and cited answers by file type.",
+  "reproduce": "See [the cross-engine protocol](../../chunking/rag/REPRODUCE.md).",
+  "checks": [
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill8",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill8_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill8",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill8_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill8",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill8_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "doctwill8",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill8_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "doctwill8",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill8_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "doctwill",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "doctwill",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "doctwill",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "tika",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "tika",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "tika",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "tika",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "tika",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "xberg",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "xberg",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "xberg",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "xberg",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "xberg",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "markitdown",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "markitdown",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "markitdown",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "markitdown",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "markitdown",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "docling",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "docling",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "docling",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "docling",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "docling",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "dimension": "format",
+        "scope": "global",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_global_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "dimension": "format",
+        "scope": "format",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_format_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/retrieval.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "dimension": "format",
+        "scope": "oracle",
+        "name": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_oracle_hit5",
+          "hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/generation.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "panel": "agent",
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_answer_and_citation",
+          "grounded",
+          "n",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/journals.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "cohort": "all",
+        "dimension": "row"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_visible_rows",
+          "visible",
+          "expected",
+          "rows"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/results/native.csv",
+      "where": {
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "content_at5",
+          "content_hit5",
+          "questions",
+          "questions"
+        ],
+        [
+          "detail_at5",
+          "detail_hit5",
+          "questions",
+          "questions"
+        ],
+        [
+          "all_at5",
+          "all_hit5",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/rag/facets/results/candidate/facets.csv",
+      "where": {
+        "engine": "doctwill8",
+        "format": "xlsm",
+        "cohort": "public",
+        "facet": "cache_display"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "sheet_row_display_cache",
+          "matched",
+          "facts",
+          "facts"
+        ]
+      ]
+    }
+  ]
+}

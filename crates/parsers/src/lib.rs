@@ -26,6 +26,7 @@ mod ruled;
 mod services;
 mod sheet_media;
 mod spreadsheet;
+mod spreadsheet_links;
 use doctwill_core::{Builder, Format, Kind, Result, Source, invalid};
 pub use services::{Answer, Recognizer, Services, Tesseract};
 

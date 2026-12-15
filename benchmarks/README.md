@@ -6,9 +6,13 @@ Start with the [reproducible offline suite](rules/README.md). Run `python -I ben
 
 The [dev6 extraction and default ingestion replay](extraction/README.md) covers all 32 canonical formats. It separates decoding, content retention, position, CAD paths, single-packet coverage and actual retrieval at fixed total reading budgets. [Open the current offline report](complete/report.html).
 
-## Dev7 benchmark structure
+## Dev8 benchmark structure
 
-Eight areas group 27 independently addressable cases. The source readers and older runners stay in place for compatibility. These commands verify recorded scores and do not download inputs, provision compute or call a model.
+[Full vector retrieval and answer study](chunking/rag/README.md) · [Offline interactive report](chunking/rag/report.html) · [Replication instructions](chunking/rag/REPRODUCE.md)
+
+The dev8 reader and the six dev7 study exports share the same 6,605 inputs. The table below includes frozen historical experiments. Each case identifies its own input, version and scoring unit.
+
+Eight areas group 28 independently addressable cases. The source readers and older runners stay in place for compatibility. These commands verify recorded scores and do not download inputs, provision compute or call a model.
 
 ~~~sh
 python -I benchmarks/suite.py --list
@@ -25,6 +29,7 @@ To run the engine again, follow the [controlled protocol](complete/README.md), t
 | [`chunking/evidence_completeness`](chunking/evidence_completeness/README.md) | [Definitions](chunking/evidence_completeness/case.json) | [Measurements](chunking/evidence_completeness/scores.csv) |
 | [`chunking/graph_aided`](chunking/graph_aided/README.md) | [Definitions](chunking/graph_aided/case.json) | [Measurements](chunking/graph_aided/scores.csv) |
 | [`chunking/layout_aware`](chunking/layout_aware/README.md) | [Definitions](chunking/layout_aware/case.json) | [Measurements](chunking/layout_aware/scores.csv) |
+| [`chunking/rag`](chunking/rag/README.md) | [Definitions](chunking/rag/case.json) | [Measurements](chunking/rag/scores.csv) |
 | [`chunking/multivector`](chunking/multivector/README.md) | [Definitions](chunking/multivector/case.json) | [Measurements](chunking/multivector/scores.csv) |
 | [`comparison`](comparison/README.md) | [Definitions](comparison/case.json) | [Measurements](comparison/scores.csv) |
 | [`domains/cad`](domains/cad/README.md) | [Definitions](domains/cad/case.json) | [Measurements](domains/cad/scores.csv) |

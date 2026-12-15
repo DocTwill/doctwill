@@ -945,6 +945,10 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
         graph.warnings.extend(doc.warnings)
         inventory = doc.metadata["workflows"]
         add_workflows(graph, inventory)
+    if native is not None and sheet_mode == "tables":
+        from ._workflows import link_row_labels
+
+        link_row_labels(graph, native.metadata.get("linked_row_spacers", ()))
     resolve_links(graph, inventory, definitions, visibility)
     if include_workflows:
         from ._workflows import formula_evidence

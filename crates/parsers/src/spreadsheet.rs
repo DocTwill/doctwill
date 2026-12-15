@@ -27,6 +27,7 @@ struct Band {
     rows: Vec<u32>,
     columns: BTreeSet<u32>,
     spans: Vec<Dimensions>,
+    links: super::spreadsheet_links::Links,
 }
 
 // A trailing column or an entire row may consist of covered cells only.
@@ -85,6 +86,7 @@ fn include_merges(
         {
             left.columns.extend(band.columns);
             left.spans.append(&mut band.spans);
+            left.links.append(band.links);
         } else {
             grouped.push(band);
         }
@@ -249,6 +251,7 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
     }
     let mut worksheet_merges = serde_json::Map::new();
     let mut remaining = out.limits.max_cells;
+    let mut row_links = Vec::new();
     let mut total = 0usize;
     let mut formulas = Vec::new();
     let mut missing = Vec::new();
@@ -264,6 +267,7 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
         let mut uncached = HashSet::new();
         let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
         let mut last = None;
+        let mut inputs = super::spreadsheet_links::RowInputs::default();
         while let Some(cell) = cells.next_cell_with_formula().map_err(invalid)? {
             let (r, c) = cell.pos;
             if c >= 16384 || r >= 1_048_576 {
@@ -273,7 +277,7 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
                 continue;
             }
             let empty = matches!(cell.value, DataRef::Empty);
-            if let Some(f) = cell.formula {
+            if let Some(f) = cell.formula.as_ref() {
                 if empty {
                     uncached.insert((r, c));
                     if missing.len() < 1000 {
@@ -300,6 +304,7 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
             if band.rows.last() != Some(&r) {
                 band.rows.push(r);
             }
+            inputs.observe(&mut band.links, r, c, &cell.value, cell.formula.as_deref());
             band.columns.insert(c);
             last = Some((r, c));
             total += 1;
@@ -344,7 +349,35 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
             })
             .collect();
         let mut next = cells.next_cell_with_style_id().map_err(invalid)?;
-        for band in bands {
+        let mut required = bands
+            .iter()
+            .map(|b| b.columns.len().saturating_mul(b.rows.len()))
+            .fold(0usize, usize::saturating_add);
+        for mut band in bands {
+            let before = band.regions();
+            let mut spacers = Vec::new();
+            let mut left = before[0].0;
+            for pair in before.windows(2) {
+                let last = pair[0].1;
+                let (right, end) = pair[1];
+                if right == last + 2
+                    && end - left < 256
+                    && !hidden.contains(band.rows[0], last + 1)
+                    && required.saturating_add(band.rows.len()) <= remaining
+                    && let Some(rows) = band.links.rows(left, right, band.rows.len())
+                {
+                    required += band.rows.len();
+                    spacers.push(last + 1);
+                    row_links.push(
+                        json!({"sheet":name,"label_column":left+1,"calculation_column":right+1,
+                        "end_column":end+1,"rows":rows.iter().map(|r|r+1).collect::<Vec<_>>()}),
+                    );
+                } else {
+                    left = right;
+                }
+            }
+            band.columns.extend(spacers);
+            required = required.saturating_sub(band.columns.len().saturating_mul(band.rows.len()));
             remaining = remaining
                 .checked_sub(band.columns.len().saturating_mul(band.rows.len()))
                 .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
@@ -399,6 +432,9 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
                 grid.finish(out)?;
             }
         }
+    }
+    if !row_links.is_empty() {
+        out.field("linked_row_spacers", row_links);
     }
     if !missing.is_empty() {
         out.field("uncached_formulas", missing);

@@ -525,6 +525,12 @@ class AgentDocument:
                 passage = data["sheet"] + "\n" + " | ".join(c["value"] for c in values)
                 if measure(passage) <= text_budget:
                     index = passage
+        if packet["kind"] == "row":
+            labels = [r["value"] for r in refs if r["signal"] == "row_label" and r.get("value")]
+            if len(labels) == 1:
+                linked = labels[0] + " · " + index
+                if measure(linked) <= text_budget:
+                    index = linked
         extra = {"context_nodes": refs, "index_text": index}
         if _fits({**packet, **extra}, budget, measure):
             yield {**packet, **extra}

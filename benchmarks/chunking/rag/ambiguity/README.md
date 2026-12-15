@@ -23,7 +23,7 @@ This is a post-hoc diagnostic of saved top-five retrieval results. It does not c
 
 ## Replay
 
-Use Python 3.12 and NumPy 2.5.5. Set `BANK` to the frozen dev7 `bank/qa.sqlite` and `INDEX` to the embedding run's index directory. The code validates the fixed query ID digest, each receipt's ID and source, all rank pairs, and upstream summary counts. It reads no passage or generated answer to decide which file should match. Candidate replay requires the sibling completion marker `results8/retrieval.csv` plus complete `doctwill8` receipts. Omit `--candidate` for only the six frozen readers.
+Use Python 3.12 and NumPy 2.5.5. Set `BANK` to the frozen dev7 `bank/qa.sqlite` and `INDEX` to the embedding run's index directory. The code validates the fixed query ID digest, each receipt's ID and source, all rank pairs, and upstream summary counts. It reads no passage or generated answer to decide which file should match. Candidate replay requires the scored file `doctwill8/quality.csv` plus complete `doctwill8` receipts. Omit `--candidate` for only the six frozen readers.
 
 ```sh
 A=benchmarks/chunking/rag/ambiguity

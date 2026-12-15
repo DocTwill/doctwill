@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DocTwill ｜ 文件解析、檢索與回答實測</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f7f3;color:#162c33;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102e36;color:white;border-top:5px solid #fb783f}main,header>div{max-width:1390px;margin:auto;padding:28px 4vw}
+header p{color:#d5e6e8;max-width:830px}h1{font-size:clamp(27px,4vw,52px);line-height:1.2;letter-spacing:-.035em;margin:23px 0 12px}
+h2,h3{line-height:1.3;margin:6px 0 12px}h2{font-size:22px}h3{font-size:16px;margin-top:26px}small,nav,header b{font-size:13px}header b{color:#ffae82;letter-spacing:.09em}
+a{color:#13665c;text-underline-offset:4px}nav{display:flex;flex-wrap:wrap;gap:10px 24px;margin-bottom:24px}
+section{margin:0 0 24px;padding:24px;background:white;border:1px solid #dedfdc;border-radius:9px;min-width:0}
+section p,small{color:#506269}p{margin:8px 0 15px}strong{color:#bc461c}header strong{color:white}header .stats{display:flex;flex-wrap:wrap;gap:15px 54px;color:#d5e6e8}.stats strong{font-size:24px;margin-right:6px}
+.filters{position:sticky;top:0;z-index:2;background:#f8f7f3f7;display:flex;align-items:center;flex-wrap:wrap;gap:10px 22px;padding:14px 0;border-bottom:1px solid #dbdbd7;margin-bottom:20px}
+select{padding:6px 9px;border:1px solid #abbcb9;border-radius:5px;font:inherit;background:white;color:#18333b;max-width:100%}
+.scroll{overflow:auto;margin:12px 0;max-height:560px}table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;font-size:14px;white-space:nowrap}td,th{padding:9px 13px;border-bottom:1px solid #e8eeef}th{font-size:13px;color:#5a6d70;position:sticky;top:0;background:#f3f6f6;z-index:1}
+td:first-child,th:first-child{position:sticky;left:0;text-align:left;background:white;font-weight:600}th:first-child{z-index:2;background:#f3f6f6}
+tr.new td{background:#fff1e9;color:#99330d}tr:hover td{background:#ebf6f4}td span{display:block;font-size:11px;font-weight:400;color:#5e7075}section[hidden]{display:none}label{display:inline-block;margin-right:10px}article{scroll-margin-top:84px}.plot{display:grid;gap:8px;max-width:940px;margin:17px 0}
+.plot div{display:grid;grid-template-columns:138px 1fr 77px;gap:8px;align-items:center;font-size:13px}.plot i{height:12px;background:#287970}.plot div:first-child i{background:#e8662d}
+@media(max-width:650px){section{padding:15px}td,th{padding:8px}main{padding:14px}.filters{position:static}.plot div{grid-template-columns:100px 1fr 57px}select{font-size:14px}}
+</style>
+<header><div><b>DOCTWILL　 /　0.2.0.dev8　 /　2026.12.16</b>
+<h1>從原檔到有出處的答案</h1>
+<p>六套引擎、同一個向量模型。查看解析保留了多少資訊，前五個片段能否帶回原檔中的正確證據，以及本機模型能否用它回答。</p>
+<div class="stats"><div><strong>6,605</strong>輸入</div><div><strong>34</strong>副檔名</div><div><strong>98,705</strong>文字檢索題</div><div><strong>950</strong>次生成</div></div>
+</div></header>
+<main>
+<nav><a href="README.md">研究報告</a><a href="REPRODUCE.md">重現方式</a><a href="results/matrix.csv">完整矩陣 CSV</a><a href="results/question-types.csv">逐題型 CSV</a><a href="pdf/related-work.md">PDF 原檔對照</a><a href="facets/related-work.md">試算表原檔對照</a><a href="../../report.html">dev7 對照實驗</a></nav>
+<section><h2>找到正確的文件，是最大的落差</h2><p>同一批文字題，用固定的 256 維向量搜尋。命中要求來源檔正確，且片段含有目標詞序。各欄皆採相同分母。已知檔案只用於診斷。PyMuPDF4LLM 的索引只收 PDF。</p><div id="total"></div>
+<small>Qwen 欄為另外抽取的題組，顯示答案完全相符且引用正確的題數。97 題中有 79 題來自 PDF，PyMuPDF4LLM 只參與這 79 題。給 dev8 指定檔案後，同一組答對且引用正確的題數為 62/97。</small></section>
+<div class="filters"><label>副檔名　<select id="format"></select></label><label>檢索範圍　<select id="scope"><option value="format">已知副檔名</option><option value="global">全索引</option><option value="oracle">已知來源檔</option></select></label><a href="#detail">看結構與證據 ↓</a></div>
+<section><h2 id="title"></h2><p id="timing"></p><div id="read"></div>
+<small>dev8 為本機重跑，其餘解析時間取自原始 EC2 併行工作。主機與工作數不同，請勿直接依延遲排名。非空包含占位文字。空結果、失敗及逾時仍保留在可評分分母。— 表示沒有對應量測。</small></section>
+<section id="vector"><h2>向量檢索與索引成本</h2><div class="plot" id="chart"></div><div id="rank"></div><div id="cost"></div>
+<small>圖顯示證據 Hit@5，滿格為 100%。同一斷詞規則每段至多 256 詞，重疊 32 詞。切段含解壓與正規化，索引編碼按格式另計。查詢編碼可共用。搜尋為整批攤提，全索引時間只在總表呈現。</small>
+<h3>dev8 相對各版本的得失</h3><div id="pair"></div><small>失去的題目依文字缺失、找不到檔案、選錯片段依序歸類。同題配對，區間以來源檔為單位重抽 2,000 次。全索引時 PDF 專用引擎面對的干擾文件較少。</small>
+<h3>實驗對照 · 簡化索引文字的符號</h3><div id="projection"></div><small>只更改向量模型看到的部分標點。原文、切段、評分依據與題目相同。此實驗未套用至正式讀取器與生成組。<a href="results/projection.csv">逐項結果</a></small>
+<h3>按題型拆解</h3><label>出題方式與題型　<select id="kind"></select></label><div id="types"></div><small>搜尋時間沿用該格式整批的均值，沒有單獨計時每種題型。</small></section>
+<section id="answers"><h2>限定副檔名的回答測試</h2><p>全量文字題使用抽取規則。Qwen3.8-Flash-Next 另讀前三段，每段至多 1,600 字元。只有答案與出處都吻合才算有據。此區固定使用副檔名篩選。</p><div id="gen"></div>
+<small>agent 來自獨立讀取原檔的代理。supplement 是補足其餘格式的規則題。單一格式可能只有一題。生成時間受排隊、併發及輸出長度影響。</small>
+<h3>DocTwill 原生分段 · 已知檔案</h3><div id="layers"></div><small>各模式使用同一組父段落，每個父段取最高向量分。對照只比較原生層次。三組共用同一次編碼與排序測試。</small></section>
+<article id="detail">
+<section id="papers"><h2>期刊 PDF 與出版商 XML</h2><label>群組　<select id="journal"><option value="all">全部期刊</option><option value="scie">SCIE 證據子集</option><option value="reserved">保留組</option></select></label><label>項目　<select id="metric"></select></label><div id="paper"></div><small>可見文字版會移除 HTML 表格標籤並還原實體。列序吻合無法證明儲存格位置或合併正確。耗時為符合條件文件的整檔解析總和。</small></section>
+<section id="office"><h2>表格、圖表與跨欄關聯</h2><label>群組　<select id="cohort"></select></label><label>項目　<select id="facet"></select></label><div id="facts"></div><small>各項時間使用該項文件的整檔解析時間。證據缺失與空輸出計入分母。顯示值可匹配原始值的格式化版本。<a href="facets/README.md">各項定義</a></small></section>
+<section id="cad"><h2>CAD 物件欄位與圖內檢索</h2><label>項目　<select id="dimension"></select></label><div id="drawing"></div><small>六套原始輸出與 dev7 原生物件投影分列。必須在同一圖面、類型及代碼之下連到正確的屬性值。時間取該格式全部輸入。<a href="cad/README.md">查閱 841 份圖面詳情</a></small></section>
+<section id="ocr"><h2>獨立 OCR 對照</h2><div id="images"></div><small>八種編碼共用同一批影像。每種格式有 22 張收據及 12 張表單，題目只來自收據。Tesseract 僅跑一次共同對照，所有引擎的主測試皆關閉 OCR。</small></section>
+</article><small>離線報告。圖表由本地 CSV 重建，不會連線、下載模型或傳送原檔。</small></main>
+<script>
+const raw=/*DATA*/;
+const d=Object.fromEntries(Object.entries(raw).map(([k,[names,...rows]])=>[k,rows.map(a=>Object.fromEntries(names.map((n,i)=>[n,a[i]])))]));
+const el=id=>document.getElementById(id), pick=id=>el(id).value;
+const readers={doctwill8:'DocTwill dev8',doctwill:'DocTwill dev7',tika:'Apache Tika',xberg:'Xberg',docling:'Docling',markitdown:'MarkItDown',pymupdf4llm:'PyMuPDF4LLM'};
+const names=Object.keys(readers);
+const num=(v,n=0)=>v==null||v===''?'—':Number(v).toLocaleString('en-US',{maximumFractionDigits:n});
+const pct=v=>v==null||v===''?'—':(100*v).toFixed(2)+'%';
+const hit=(a,b)=>+b>0&&a!==''&&a!=null?pct(a/b)+'<span>'+num(a)+' / '+num(b)+'</span>':'—';
+const table=(id,titles,rows)=>{el(id).className='scroll';el(id).innerHTML='<table><thead><tr>'+titles.split('|').map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr class="'+(row[0]===readers.doctwill8?'new':'')+'">'+row.map(t=>'<td>'+t+'</td>').join('')+'</tr>').join('')+'</tbody></table>'};
+const opts=(id,arr,def)=>{const old=el(id).value,keys=[...new Set(arr)];el(id).replaceChildren(...keys.map(v=>new Option(id==='format'?v.toUpperCase():v,v)));el(id).value=keys.includes(old)?old:keys.includes(def)?def:keys[0]||''};
+const byReader=rs=>rs.sort((a,b)=>names.indexOf(a.engine)-names.indexOf(b.engine));
+opts('format',d.matrix.map(r=>r.format),'pdf');opts('metric',d.journals.map(r=>r.dimension),'row');
+table('total','引擎|有目標詞序|全索引 @5|副檔名 @5|已知檔 @5|全索引 ms/題|Qwen 有據',names.map(e=>{
+const find=s=>d.retrieval.find(r=>r.engine===e&&r.scope===s),a=find('global'),g=d.generation.find(r=>r.engine===e&&r.panel==='agent'&&r.format==='all');
+return [readers[e],hit(a.available,a.questions),...['global','format','oracle'].map(s=>hit(find(s).hit5,a.questions)),num(a.search_ms_per_query,4),hit(g.grounded,g.n)]}));
+function render(){
+const f=pick('format'),s=pick('scope'),rows=byReader(d.matrix.filter(r=>r.format===f)),t=d.timing.find(r=>r.format===f),q=rows.filter(r=>+r.qa);
+el('title').textContent=f.toUpperCase()+'　／　'+num(t.attempts)+' 份輸入';
+el('timing').textContent='同機交錯解析 dev7 → dev8　中位 '+num(t.dev7_median_ms,3)+' → '+num(t.dev8_median_ms,3)+' ms　累積 '+num(t.dev7_sum_ms/1000,3)+' → '+num(t.dev8_sum_ms/1000,3)+' 秒　輸出變動 '+num(t.changed)+' 份';
+table('read','引擎|主機|非空 / 嘗試|空|錯誤|逾時|P50 ms|P95 ms|可評分|詞 F1|召回|精確|三詞序|數字召回',rows.map(r=>+r.attempted?[readers[r.engine],r.environment,hit(r.nonempty,r.attempted),r.empty,r.failed,r.timeouts,num(r.median_ms,3),num(r.p95_ms,3),r.scorable,pct(r.macro_f1),pct(r.macro_recall),pct(r.macro_precision),pct(r.macro_order),hit(r.number_matched,r.number_expected)]:[readers[r.engine],'未適用',...Array(12).fill('—')]));
+el('vector').hidden=el('answers').hidden=!q.length;
+if(q.length){
+el('chart').innerHTML=q.map(r=>'<div>'+readers[r.engine]+'<i style="width:'+100*r[s+'_hit5']/r.qa+'%"></i>'+pct(r[s+'_hit5']/r.qa)+'</div>').join('');
+table('rank','引擎|有目標詞序|檔案 @5|證據 @1|證據 @3|證據 @5|MRR@5|搜尋 ms/題',q.map(r=>[readers[r.engine],hit(r.available,r.qa),...['doc5','hit1','hit3','hit5'].map(k=>hit(r[s+'_'+k],r.qa)),num(r[s+'_mrr5'],5),num(r[s+'_search_ms_per_query'],5)]));
+table('cost','引擎|有片段檔案|片段|向量 MiB|切段 s|索引編碼 s|查詢編碼 s',q.map(r=>[readers[r.engine],num(r.with_chunks),num(r.chunks),num(r.vector_bytes/1048576,1),num(r.decode_chunk_ms/1000,3),num(r.index_embedding_s,3),num(r.query_embedding_s,3)]));
+table('pair','比較對象|檔案|題數|新增|失去|無目標詞序|未找回檔案|找錯片段|逐題差距 pp|等權檔案差距 pp|95% 區間 pp',d.paired.filter(r=>r.format===f&&r.scope===s).map(r=>[readers[r.other],num(r.files),num(r.questions),num(r.gained),num(r.lost),num(r.lost_absent),num(r.lost_source),num(r.lost_passage),num(r.micro_delta_pp,3),num(r.mean_file_delta_pp,3),r.low95_pp?num(r.low95_pp,3)+' ～ '+num(r.high95_pp,3):'—']));
+table('projection','引擎|變動片段|原始證據 @5|簡化後證據 @5|淨增題數|簡化後檔案 @5',byReader(d.projection.filter(r=>r.format===f&&r.scope===s)).map(r=>[readers[r.engine],hit(r.changed,r.chunks),hit(r.before,r.questions),hit(r.after,r.questions),num(+r.after-r.before),hit(r.after_doc5,r.questions)]));
+const types=d['question-types'].filter(r=>r.format===f),key=r=>r.origin+' / '+r.kind;
+opts('kind',types.map(key));table('types','引擎|有目標詞序|檔案 @5|證據 @1|證據 @5|抽取有據（副檔名）|副檔名 ms/題',byReader(types.filter(r=>key(r)===pick('kind'))).map(r=>[readers[r.engine],...[r.available,r[s+'_file5'],r[s+'_hit1'],r[s+'_hit5'],r.grounded].map(v=>hit(v,r.questions)),num(r.format_batch_ms_per_query,5)]));
+table('gen','引擎|抽取完全相符|抽取有據|抽取 ms/題|Qwen 題組|前三段有證據|完全相符|回答有據|棄答|P50 ms|P95 ms',q.map(r=>[readers[r.engine],hit(r.em,r.qa),hit(r.supported_em,r.qa),num(r.extract_ms_per_query,4),r.gen_panel,...['evidence','em','grounded','refused'].map(k=>hit(r['gen_'+k],r.gen_n)),num(r.gen_median_ms),num(r.gen_p95_ms)]));
+const n=d.native.find(r=>r.format===f);
+table('layers','表示方式|父段落|向量數|可取得|證據 @1|證據 @5',['content','detail','all'].map((k,i)=>[['內容','內容＋細節','全部層次'][i],num(n.parents),num(n[k+'_vectors']),hit(n.available,n.questions),hit(n[k+'_hit1'],n.questions),hit(n[k+'_hit5'],n.questions)]));
+}
+el('papers').hidden=f!=='pdf';
+table('paper','引擎|合格文件|原始命中|可見文字命中|合格文件解析 s',byReader(d.journals.filter(r=>r.cohort===pick('journal')&&r.dimension===pick('metric'))).map(r=>[readers[r.engine],num(r.eligible),hit(r.raw,r.expected),hit(r.visible,r.expected),num(r.parse_ms/1000,2)]));
+const facts=d.facets.filter(r=>r.format===f);
+el('office').hidden=!facts.length;
+opts('cohort',facts.map(r=>r.cohort),'public');const subset=facts.filter(r=>r.cohort===pick('cohort'));
+opts('facet',subset.map(r=>r.facet),f==='xlsm'?'cache_display':f==='xlsx'?'chart_display':'header_row_value');
+table('facts','引擎|文件|完整分母召回|有可辨識結構時|不可觀測|P50 ms|P95 ms',byReader(subset.filter(r=>r.facet===pick('facet'))).map(r=>[readers[r.engine],num(r.files),r.engine==='pymupdf4llm'?'未適用':hit(r.matched,r.facts),hit(r.matched,r.observable_facts),num(r.unobservable),num(r.median_ms,2),num(r.p95_ms,2)]));
+const cad=d.summary.filter(r=>r.format===f);el('cad').hidden=!cad.length;opts('dimension',cad.map(r=>r.dimension),'all');
+table('drawing','輸出|可評文件|字面命中|欄位與物件正確|正確 @1|正確 @5|來源 P50 ms|準備 s|編碼 s|搜尋 s',cad.filter(r=>r.dimension===pick('dimension')).map(r=>{
+const l=d.latency.find(a=>a.reader===r.reader&&a.format===f&&a.representation===r.representation);
+return [readers[r.reader]+' · '+r.representation,r.eligible_files,...['literal','linked_evidence','linked_at_1','linked_at_5'].map(k=>+l.attempted_files?hit(r[k],r.questions):'未適用'),num(l.source_median_ms,3),num(l.prepare_total_s,3),num(l.encode_total_s,3),num(l.search_total_s,3)]}));
+el('ocr').hidden=!d.images.some(r=>r.format===f);
+table('images','編碼|圖片|辨識命中|證據 @1|證據 @5|收據辨識 s|全部辨識 s|編碼 ms|排名 ms',d.images.map(r=>[r.format.toUpperCase(),r.images,hit(r.literal,r.questions),hit(r.hit1,r.questions),hit(r.hit5,r.questions),num(r.decode_ocr_ms/1000,2),num(r.all_image_ms/1000,2),r.encode_ms,r.rank_ms]));
+}
+document.querySelectorAll('select').forEach(v=>v.addEventListener('change',render));render();
+</script></html>

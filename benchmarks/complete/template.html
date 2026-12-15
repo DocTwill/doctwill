@@ -2,12 +2,12 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DocTwill 0.2.0.dev6 ｜ 文件解析驗證</title>
+<title>DocTwill 0.2.0.dev8 ｜ 文件解析驗證</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#182f37;background:#f6f6f2;font:16px/1.7 system-ui,"PingFang TC",sans-serif}main{margin:auto;width:min(1100px,92%);padding:30px 0}header,nav,.head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-size:14px;letter-spacing:.03em}header b{font-size:21px}header b:before{content:'';display:inline-block;width:15px;height:15px;transform:skew(-16deg);background:#ed6c30;margin-right:10px;border-radius:2px}h1{font-size:clamp(28px,4vw,44px);line-height:1.2;margin:35px 0 10px}h2{font-size:20px;margin:12px 0}p{margin:8px 0 16px}article{border:1px solid #dae1de;background:white;border-radius:15px;padding:22px 28px;margin:16px 0 26px}small,.note{display:block;color:#4f6268;font-size:14px}#stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:24px 0}#stats div{background:#173840;color:white;border-radius:12px;padding:18px 22px}#stats b{display:block;font-weight:590;font-size:31px;font-variant-numeric:tabular-nums;color:#b8f1df}#stats small{color:#e1efee;font-size:13px}nav{justify-content:start;gap:6px;margin:12px 0}button,select{color:#203b40;cursor:pointer;font:inherit;font-weight:520;font-size:14px;background:#f2f5f3;border:1px solid #dce5df;border-radius:7px;padding:9px 14px}button[aria-pressed=true]{background:#176c62;color:white;border-color:#176c62}button:hover{border-color:#176c62}table{width:100%;font-size:14px;text-align:right;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid #e7eceb;padding:9px 6px}th{font-weight:600;color:#486165}td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}td:first-child{font-weight:650}.scroll{overflow-x:auto}i{display:inline-block;width:110px;border-radius:3px;background:#e8efec;height:9px;overflow:hidden}em{display:block;height:100%;background:#167568}tr.low em{background:#ce5b28}tr.low td:nth-child(4){color:#b44115;font-weight:600}#detail{padding:14px;background:#f8f6ef;border-left:3px solid #eb8849;font-size:15px}aside{border-left:3px solid #24756c;padding-left:16px;margin-bottom:24px}a{color:#146e62}details{margin-top:15px}summary{cursor:pointer;font-weight:bold}footer{font-size:13px;color:#55666b;padding-bottom:20px} @media(max-width:690px){#stats{grid-template-columns:1fr;gap:7px}#stats div{padding:10px 14px}#stats b{float:right;font-size:22px}article{padding:12px}button{padding:8px}td,th{padding:7px 4px;font-size:12px}#matrix td:last-child,#matrix th:last-child{display:none}main{width:95%}header{font-size:11px}#stats small{clear:both}}
 </style>
 <main>
-<header><b>DocTwill</b><span>0.2.0.dev6　／　2026.12.16</span></header>
+<header><b>DocTwill</b><span>0.2.0.dev8　／　2026.12.16</span></header>
 <h1>讀取成功後，證據還完整嗎？</h1>
 <p>逐項核對來源座標、欄位關聯、圖表、圖塊與續表。僅使用本機規則，OCR 另行評分。</p>
 <div id="stats"><div>新增公開檔案<b id="count"></b><small>依檔案內容去重，含格式測試樣本</small></div><div>複雜合併表格<b>144 / 144</b><small>生成資料，五種格式、5,788 個合併區域</small></div><div>跨頁續表的明確連結<b id="link"></b><small>現行引擎，依獨立頁對標註核對</small></div></div>
@@ -28,7 +28,7 @@
 <small>「可解析」指讀取時沒有拋出錯誤，包含空結果與部分解析。其他指標只計入能獨立建立參考的項目。檔案數、物件數、座標數各自計分。</small></article>
 <article><h2>跨頁表格｜<span id="paper"></span> 份論文</h2>
 <div class="scroll"><table><thead><tr><th>檢查</th><th>資料</th><th>觀察數 / 標註數</th><th>比例</th></tr></thead><tbody id="pairs"></tbody></table></div>
-<aside><p>現行引擎依表格欄位、續表編號及跨頁對齊連結前後頁。769 個正確連結中，213 個兩端都是原生表格，其餘至少一端是文字片段。這只證明頁面關係。另列僅看表號與續表標記的簡單規則作對照。</p></aside>
+<aside><p>此處為 dev8 續表重測，分段預算與比較引擎保留原實驗版本。現行引擎依表格欄位、續表編號及跨頁對齊連結前後頁。776 個正確連結中，326 個兩端都是原生表格，其餘至少一端是文字片段。這只證明頁面關係。另列僅看表號與續表標記的簡單規則作對照。</p></aside>
 <p class="note">來源為 <a href="https://huggingface.co/datasets/kensho/PubTables-v2">PubTables-v2</a> 頁對標註與 PMC 原始 PDF。878 份候選論文中，26 份超過大小預算，3 份無法取得。849 份讀取完成，811 份具有頁對標註。</p></article>
 <article><h2>切片與規則的壓力測試</h2>
 <div class="scroll"><table><thead><tr><th>面向</th><th>判準</th><th>符合 / 參考</th><th>比例</th></tr></thead><tbody id="challenges"></tbody></table></div>

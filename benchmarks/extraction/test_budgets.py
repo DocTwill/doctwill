@@ -48,7 +48,18 @@ def test_packet_accounting_and_budget():
 def test_pair_labels_did_not_change_and_fragments_are_distinguishable():
     after = budgets.read(HERE.parent / "complete/results/pairs.csv")
     before = budgets.read(HERE / "baseline/pairs.csv")
-    keys = ("paper", "first", "second", "truth", "status", "both_text", "both_tables", "caption_candidate")
+    # Table detection and caption recognition are measured reader outputs.
+    keys = ("paper", "first", "second", "truth", "status", "both_text")
+    assert sum(int(r["graph_link"]) for r in before) == 0
+    assert Counter((r["truth"], r["graph_link"]) for r in after) == {
+        ("1", "1"): 776,
+        ("1", "0"): 300,
+        ("0", "1"): 3,
+        ("0", "0"): 739,
+    }
+    positives = [r for r in after if r["truth"] == "1"]
+    assert sum(int(r["both_tables"]) for r in positives) == 542
+    assert sum(int(r["caption_candidate"]) for r in positives) == 366
     assert len(after) == 1818
     for a, b in zip(before, after, strict=True):
         assert all(a[k] == b[k] for k in keys)

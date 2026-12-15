@@ -41,3 +41,24 @@ A separate in-memory diagnostic changed only the line wrapping inside the two fo
 1. Use the [dev7 comparison environments](../../../comparison/README.md) and the [paired PDF data](per-paper.csv). Select `split=development`. Check the raw PDF and [JATS](../../../domains/scientific/witnesses.jsonl) hashes before scoring. The three examples have PDF digest prefixes `06e27d97`, `3c3fc74a` and `318f3704`.
 2. In the Tika environment run the existing `tika_plain_text()` adapter. Compare each result with the UTF-8 text decompressed by zlib from `output/tika/<sha256>.pdf.z`. For the second pass set the sort flag on a fresh PDF configuration immediately before registering it in the parse context. Keep the same verified JAR, parser, handler, OCR settings and inputs. Use the same [measure function](../../../domains/scientific/papers.py) on both strings. Sum `row_matched` across the 188 pairs. The [archived per-reader scores](../../../comparison/results/full-papers.csv) provide the unchanged comparison.
 3. For the font diagnostic, use PyMuPDF 2.2 in memory. On the pinned third PDF inspect font objects 8 and 15, whose ToUnicode streams are 589 and 411. In each stream retain the original 220 hexadecimal destinations for the inclusive hexadecimal range 0x20–0xFB. Regroup their existing tokens into lines of 1, 2 and 8 values, leaving endpoint codes, array delimiters and mapping order unchanged. Serialize with garbage collection disabled, then call the frozen reader's `load_bytes` on each result. Use an unchanged round trip as a control. None of the variants enters the benchmark.
+
+### Isolating the decoder
+
+A [standalone Rust probe](cmap_probe.rs) calls the public font mapping API of the lockfile dependency pdf_oxide 0.3.78. It never opens a paper, calls DocTwill layout code or uses code from another reader. A synthetic identity mapping of 24 codes from hex 30 through 47 changes only whitespace. With the range and all destinations on one line, all 24 decode correctly. When the destinations occupy separate lines of eight, six codes decode incorrectly and 18 are absent. The numeral 0 maps to 2 and the letter A maps to C. Lines of one or two yield an empty mapping. This explains why falling back to an identity encoding can appear to fix some PDFs while silently losing a custom mapping. See the [complete outcomes](cmap.csv).
+
+The pinned decoder processes a range section line by line. A line containing three destinations can be interpreted as a new scalar range. This is sufficient to reproduce the observed substitutions independently of column detection. It cannot establish that every error on the source page has this cause. No repair is applied to the documents or to the released dependency in this study. A future correction should parse complete ranges across whitespace, handle surrogate pairs and ligatures, bound declared ranges and preserve the order of duplicate mappings. The acceptance criterion is identical codepoint results for all equivalent serializations, including nonidentity mappings.
+
+From the repository root, use the locked Rust dependencies and the installed compiler.
+
+~~~sh
+G=benchmarks/chunking/rag
+W=target/cmap-replay
+mkdir -p "$W"
+LIB=$(cargo build -p doctwill-parsers --locked --offline --message-format=json | python -c 'import json,sys
+for row in map(json.loads,sys.stdin):
+ if row.get("target",{}).get("name")=="pdf_oxide":
+  print(next(f for f in row["filenames"] if f.endswith(".rlib")))')
+rustc --edition=2024 "$G/pdf/cmap_probe.rs" -L dependency="$(dirname "$LIB")" --extern "pdf_oxide=$LIB" -o "$W/font"
+"$W/font" | tee "$W/cmap.csv"
+cmp "$G/pdf/cmap.csv" "$W/cmap.csv"
+~~~

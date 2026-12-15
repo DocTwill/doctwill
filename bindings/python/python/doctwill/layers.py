@@ -112,6 +112,7 @@ def _relations(refs):
             "xref",
             "lookup",
             "depends_on",
+            "row_label",
             "plots",
             "invokes",
             "calls",

@@ -37,7 +37,7 @@ footer{padding:0 0 35px}
 <p>6,605 個輸入案例，6 套引擎。讀取、結構、檢索和題庫分開評量。所有分數皆可追溯到原始紀錄。</p>
 <small id="counts"></small></div></header>
 <main>
-<nav><a href="#sweep">全量比較</a><a href="#timing">受控測速</a><a href="#structure">合併表格</a><a href="#papers">期刊 PDF</a><a href="#vectors">多向量</a><a href="#qa">題庫</a><a href="complete/report.html">格式細項</a><a href="STUDY.md">研究方法</a></nav>
+<nav><a href="chunking/rag/report.html">dev8 檢索與回答</a><a href="#sweep">全量比較</a><a href="#timing">受控測速</a><a href="#structure">合併表格</a><a href="#papers">期刊 PDF</a><a href="#vectors">多向量</a><a href="#qa">題庫</a><a href="complete/report.html">格式細項</a><a href="STUDY.md">研究方法</a></nav>
 <article id="sweep">
 <div class="head"><h2><b>01</b>全量覆蓋與文字保真度</h2><select id="fmt" aria-label="輸入格式"><option value="all">全部輸入</option></select></div>
 <p class="hint">同一輸入的參考文字取自獨立工具。可評分資料的空結果、錯誤與逾時採零分。F1 為逐檔詞頻交集的調和平均，再跨檔案平均。純圖片、CAD 幾何與無參考內容的項目不計文字分數。</p>

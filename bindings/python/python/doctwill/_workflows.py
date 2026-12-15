@@ -253,3 +253,55 @@ def follow(graph, chunks, index, budget, measure, hops):
         if not frontier:
             break
     return found
+
+
+def link_row_labels(graph, groups):
+    """Reuse only the label on the exact visible row attested by a local calculation."""
+    if not groups:
+        return
+    from openpyxl.utils import get_column_letter
+
+    from .workbook.package import range_position
+
+    # Multiple tables on the same sheet can cover overlapping ranges. Resolve
+    # each address against exactly one row or abstain. Never copy sibling data.
+    requests = defaultdict(list)
+    for item in groups:
+        for row in item["rows"]:
+            requests[item["sheet"], row].append(item)
+    grids = {b.id: b for b in graph.blocks if b.kind == "grid"}
+    owners = defaultdict(list)
+    for b in graph.blocks:
+        if b.kind != "row":
+            continue
+        key = b.source["sheet"], b.attributes["row"]
+        if key in requests:
+            grid = grids[b.parent]
+            if grid.attributes.get("physical") or "merged_html" in grid.attributes:
+                continue
+            area = range_position(b.source["range"])
+            if area:
+                owners[key].append((b, area))
+    for key, items in requests.items():
+        sheet, number = key
+        for item in items:
+            left = item["label_column"]
+            first = item["calculation_column"]
+            labels = [b for b, area in owners[key] if area[1] <= left <= area[3]]
+            targets = [b for b, area in owners[key] if area[1] == first and area[3] <= item["end_column"]]
+            if len(labels) != 1 or len(targets) != 1 or targets[0] is labels[0]:
+                continue
+            label, target = labels[0], targets[0]
+            if get_column_letter(first) + str(number) not in target.attributes.get("formulas", {}):
+                continue
+            grid = grids[label.parent]
+            letter = get_column_letter(left)
+            address = letter + str(number)
+            if letter not in grid.attributes["letters"] or address in label.attributes.get("derived", ()):
+                continue
+            idx = grid.attributes["letters"].index(letter)
+            value = label.attributes["values"][idx]
+            if not value or len(value) > 240:
+                continue
+            target.attributes["row_label"] = {"cell": address, "value": value}
+            graph.link(target.id, "row_label", label.id, address=address, value=value, sheet=sheet)

@@ -12,7 +12,11 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev7
+## Development preview · 0.2.0.dev8
+
+[Read the cross-engine study](benchmarks/chunking/rag/README.md) · [Interactive report](benchmarks/chunking/rag/report.html) · [Per-format measurements](benchmarks/chunking/rag/results/matrix.csv)
+
+On 849 publisher PDFs, the new reading order retained 25,467 of 33,140 reference table rows in visible text, up from 16,291. On public XLSM files, 1,011 of 1,292 saved values stayed with their sheet and row labels, up from 935. Across 98,705 questions, the fixed vector index recovered five more answers with dev7 than with dev8 when given only the file type. See the [paired breakdown](benchmarks/chunking/rag/results/paired.csv) for gains, losses and uncertainty by search scope.
 
 Build this checkout for the preview. The installation command above installs the published release.
 
@@ -70,7 +74,7 @@ print(packet["evidence"], packet["text"])
 
 **[Complete benchmark and failure analysis](benchmarks/complete/README.md)** · [Offline report](benchmarks/complete/report.html) · [CSV by format](benchmarks/complete/summary.csv)
 
-The field replay covers 2,736 distinct public files, including 491 CAD drawings. Across new and earlier Office inputs, 757 of 794 populated DOCX tables and 283 of 283 PPTX tables matched every reference anchor. All 59,623 reference XLSX cache points were found. The graph identified 769 of 1,076 annotated positive PDF page pairs and linked 2 of 742 negative pairs. Only 213 true links joined two native grids. The remaining links involve text fragments. See the [field report](benchmarks/complete/README.md) for exact denominators and unverified content.
+The field replay covers 2,736 distinct public files, including 491 CAD drawings. Across new and earlier Office inputs, 757 of 794 populated DOCX tables and 283 of 283 PPTX tables matched every reference anchor. All 59,623 reference XLSX cache points were found. The graph identified 776 of 1,076 annotated positive PDF page pairs and linked 3 of 742 negative pairs. Only 326 true links joined two native grids. The remaining links involve text fragments. See the [field report](benchmarks/complete/README.md) for exact denominators and unverified content.
 
 Run `python -I benchmarks/run.py --complete` after installing the [additional local dependencies](benchmarks/complete/requirements.txt). The [field replay](benchmarks/complete/README.md#run-it) uses separately downloaded public documents. Check the results for each signal before adopting a reader.
 

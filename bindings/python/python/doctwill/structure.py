@@ -269,7 +269,13 @@ def _link_index(graph, lookup):
         node = lookup[edge["target"]]
         signal = edge["type"]
         ref = {"id": node.id, "kind": node.kind, "source": node.source, "signal": signal}
-        if signal == "caption":
+        if signal == "row_label":
+            ref.update(
+                title=f"{edge['sheet']}!{edge['address']}",
+                value=edge["value"],
+                source={"sheet": edge["sheet"], "cell": edge["address"]},
+            )
+        elif signal == "caption":
             ref["title"] = node.text
         elif signal == "continues":
             ref["title"] = edge.get("header") or edge.get("caption") or f"Table on page {node.source['page']}"

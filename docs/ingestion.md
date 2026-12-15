@@ -66,3 +66,11 @@ For a first vector index try `content` and `detail`. Retain one result per paren
 Use `packet["category"]` to distinguish data, prose, program, drawing and media. A formula with an unavailable cached result cannot supply a computed answer. Inspect `limitations`, `context_omitted` and `context_nodes` before making claims. A reported reference follows a supported rule. Ambiguous links, unknown business joins, visual-only information and some proprietary CAD semantics may be missing even from an `ok` document.
 
 For exact, application-declared cross-table keys use the [graph API](graph-chunking.md). For raw workbook sheets, CAD assembly trees or the unchunked native representation use the [structured output](agent-output.md). See the [paired benchmark](../benchmarks/extraction/README.md) before changing an index-wide policy.
+
+### Reading table evidence in dev8
+
+The PDF loader checks whether repeated aligned text positions support the original drawing order when the current layout has separated table rows. A recovered sequence is useful for reading, but it does not guarantee cell coordinates or a reconstructed grid. For numerical answers, keep the source page with the passage.
+
+A workbook can have a blank column between its row labels and calculations. The native reader records a connection only with evidence on at least three rows and at least half the band. It checks local formula references or a shared fixed pivot reference. A separate label or hidden separator blocks the connection. The layout graph can add a `row_label` edge to a uniquely identified row, with the original sheet and address. This does not run VBA, refresh a pivot or change hidden-sheet policy. The default call and token budget are unchanged.
+
+The [retrieval study](../benchmarks/chunking/rag/README.md) compares embedding views independently. Keep the original parent text and citations for display and scoring. In the known-document experiment, adding detail to content raised recall, while using every view with a single maximum score reduced it on average.

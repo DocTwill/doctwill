@@ -32,11 +32,11 @@ The [seven-version results](results/candidate/facets.csv) include a local DocTwi
 
 | Public XLSM association | dev7 | dev8 | Files improved / tied / lower |
 | --- | ---: | ---: | ---: |
-| Sheet, row and displayed cached result | 935 / 1,292 | 962 / 1,292 | 7 / 45 / 0 |
-| Same association with original column offset | 935 / 1,292 | 962 / 1,292 | 7 / 45 / 0 |
-| Row and displayed value | 419 / 471 | 423 / 471 | 3 / 49 / 0 |
+| Sheet, row and displayed cached result | 935 / 1,292 | 1,011 / 1,292 | 13 / 39 / 0 |
+| Same association with original column offset | 935 / 1,292 | 1,011 / 1,292 | 13 / 39 / 0 |
+| Row and displayed value | 419 / 471 | 425 / 471 | 5 / 47 / 0 |
 
-No other eligible file/facet count changed in this candidate. The [prefix analysis](results/candidate/paired-prefix.csv) separates input SHA-256 prefixes 0–3 used for development examples from 4–f. The latter group rose from 622/872 to 632/872 on the first measure, with 3 files improved and 32 unchanged. The descriptive 95% paired interval for the equal-file mean gain is 0.00 to 1.96 percentage points on that group. It is not an independently sampled confirmation set.
+Six files improved on exact cross-sheet cache values and one on each of row pairs and sheet-qualified row pairs. Other public facets had no file-level change. The [prefix analysis](results/candidate/paired-prefix.csv) separates input SHA-256 prefixes 0–3 used for development examples from 4–f. The latter group rose from 622/872 to 663/872 on the first measure, with 7 files improved and 28 unchanged. The descriptive 95% paired interval for the equal-file mean gain is 1.25 to 6.61 percentage points on that group. It is not an independently sampled confirmation set.
 
 Manual inspection of development examples identified an important limitation. Workbook cache questions use the first eligible alphabetic cell to the left. The same physical row can contain several independent panels. Requiring their text together can penalize a meaningful table split. On file prefix 263c1f66, row 60 has separate labels at A, E and I. The result at J belongs to the nearby label at I. Of 68 separated non-filter associations inspected in the development XLSM subset, 36 had multiple alphabetic candidates to the left. In contrast, on prefix 09748431, rows 39–44 have a single label in A and multiple measures separated by blank columns. Formula-cache associations are diagnostic probes of physical layout. A clinical or financial semantic score would require verified per-panel labels. Other observed limitations include scientific notation mistaken for a label and treatment of literal trailing asterisks as Markdown emphasis.
 
@@ -83,7 +83,7 @@ python "$F/paired.py"
 A candidate overlay accepts a complete inventory or a filtered subset and restricts the frozen controls to the same files. Provide a distinct engine name, a CSV with `engine,version,file,format,group,status,ms,output_sha256` and zlib-compressed UTF-8 exports at `OVERLAY/<engine>/<file>.z`. Hash the uncompressed bytes. Keep local candidate timings separate from distributed release measurements. Never commit the local source bank or raw exports.
 
 ```sh
-OVERLAY=target/rag8/overlay
+OVERLAY=target/rag8/final/overlay
 python "$F/run.py" "$B" "$F/.scratch/probes.jsonl.gz" \
   --overlay "$OVERLAY" --overlay-csv "$OVERLAY/documents.csv" \
   --out "$F/results/candidate" --jobs 5

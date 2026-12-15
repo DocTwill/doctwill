@@ -21,7 +21,7 @@ def test_ledger_roundtrip(tmp_path):
     subprocess.run([sys.executable, "-I", str(HERE / "suite.py"), "--out", str(target)], check=True)
     assert target.read_bytes() == (HERE / "scores.csv").read_bytes()
     cases = {r["case"] for r in load("scores.csv")}
-    assert len(cases) == 27 and len({s.split("/")[0] for s in cases}) == 8
+    assert len(cases) == 28 and len({s.split("/")[0] for s in cases}) == 8
     for key in cases:
         assert (HERE / key / "README.md").is_file()
     spec = importlib.util.spec_from_file_location("dashboard", HERE / "report.py")
