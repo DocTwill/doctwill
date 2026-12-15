@@ -1,4 +1,5 @@
 //! Preserve document order and build sparse origin records. HTML and XML share grid placement.
+mod citations;
 use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use htmd::{Element, HtmlToMarkdown, element_handler::Handlers};
@@ -450,7 +451,12 @@ pub(super) fn html(out: &mut Builder, text: &str) -> Result<()> {
     // Keep recursive inline renderers away from excessively deep documents.
     let mut node = tree.root();
     let mut depth = 0usize;
+    let mut links = citations::Html::default();
+    let local_links = text.contains('#');
     loop {
+        if local_links {
+            links.visit(&node, limits.max_blocks)?;
+        }
         if let Some(child) = node.first_child() {
             depth += 1;
             if depth > 160 {
@@ -493,12 +499,14 @@ pub(super) fn html(out: &mut Builder, text: &str) -> Result<()> {
             table.emit(out, None)?;
         }
     }
+    links.finish(out);
     Ok(())
 }
 
 fn xml_walk(
     out: &mut Builder,
     node: roxmltree::Node,
+    links: &mut citations::Xml,
     level: u8,
     left: &mut usize,
     depth: usize,
@@ -556,6 +564,10 @@ fn xml_walk(
     };
     let mut level = level;
     if structural {
+        links.visit(node, out.doc.blocks.len(), false)?;
+        if let Some(title) = title {
+            links.visit(title, out.doc.blocks.len(), true)?;
+        }
         level = (level + 1).min(6);
         let label = title
             .map(|v| Node::Xml(v).value(&mut vec![]))
@@ -619,16 +631,20 @@ fn xml_walk(
             } else {
                 Kind::Text
             };
+            if !structural {
+                links.visit(node, out.doc.blocks.len(), true)?;
+            }
             out.block(&format!("**{tag}**: {value}{units}"), kind, source, None)?;
         }
         return Ok(());
     }
+    let before = out.doc.blocks.len();
     for sub in node.children() {
         if Some(sub) == title {
             continue;
         }
         if sub.is_element() {
-            xml_walk(out, sub, level, left, depth + 1)?;
+            xml_walk(out, sub, links, level, left, depth + 1)?;
         } else if sub.is_text()
             && let Some(value) = sub.text().map(str::trim).filter(|s| !s.is_empty())
         {
@@ -641,6 +657,15 @@ fn xml_walk(
                 None,
             )?;
         }
+    }
+    if !structural
+        && out.doc.blocks.len() > before
+        && matches!(
+            tag,
+            "fig" | "fn" | "ref" | "list-item" | "table-wrap" | "footnote" | "figure"
+        )
+    {
+        links.visit(node, before, false)?;
     }
     Ok(())
 }
@@ -732,5 +757,8 @@ pub(super) fn xml(out: &mut Builder, text: &str) -> Result<()> {
     let root = document.root_element();
     out.field("root_tag", root.tag_name().name());
     let mut left = out.limits.max_cells;
-    xml_walk(out, root, 0, &mut left, 0)
+    let mut links = citations::Xml::new(text, out.limits.max_blocks);
+    xml_walk(out, root, &mut links, 0, &mut left, 0)?;
+    links.finish(out, root);
+    Ok(())
 }

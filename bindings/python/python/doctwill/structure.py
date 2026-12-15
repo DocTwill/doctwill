@@ -271,6 +271,17 @@ def _link_index(graph, lookup):
         ref = {"id": node.id, "kind": node.kind, "source": node.source, "signal": signal}
         if signal == "caption":
             ref["title"] = node.text
+        elif signal == "continues":
+            ref["title"] = edge.get("header") or edge.get("caption") or f"Table on page {node.source['page']}"
+        elif signal == "xref":
+            # Linked headings are not ancestors of the referring passage.
+            ref.update(
+                kind="reference",
+                target_kind=node.kind,
+                reference=edge["reference"],
+                mention=edge["mention"],
+                title=_clean(node.text)[:256],
+            )
         elif signal in {"depends_on", "lookup", "read", "write", "reference", "plots"}:
             if signal in {"depends_on", "lookup"}:
                 scalar = cells.get((edge["sheet"].casefold(), edge["range"].replace("$", "").upper()))
@@ -350,6 +361,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
         seen = set()
         for key, loc in zip(c.block_ids, c.sources, strict=True):
             for ref in links.get(key, ()):
+                if ref.get("mention") and ref["mention"] not in c.text:
+                    continue
                 coords = ref.get("key_cells") or ([ref["cell"]] if ref.get("cell") else [])
                 if loc.get("columns") and any(
                     address.rstrip("0123456789") not in loc["columns"] for address in coords

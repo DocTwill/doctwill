@@ -503,6 +503,10 @@ def _native_graph(graph, path, ocr, native=None):
                 graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
             table_ids.append(bid)
         previous = graph.blocks[-1]
+    if meta["format"] in ("xml", "html", "md", "txt"):
+        from ._references import resolve
+
+        resolve(graph, blocks, meta)
 
 
 def _parallel_sections(items):

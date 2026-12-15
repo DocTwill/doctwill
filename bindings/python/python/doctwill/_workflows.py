@@ -214,6 +214,8 @@ def follow(graph, chunks, index, budget, measure, hops):
                     continue
                 visited.add(key)
                 for edge in links[key]:
+                    if edge["type"] == "xref" and edge["mention"] not in current.text:
+                        continue
                     if edge["type"] in {"lookup", "depends_on"}:
                         coords = edge.get("key_cells") or ([edge["cell"]] if edge.get("cell") else [])
                         if any(
