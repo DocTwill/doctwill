@@ -1,5 +1,50 @@
 # Real-world conversion benchmark
 
+## Dev8 comparison
+
+The local December 15 run used doc2mark 0.10.0 at 498a95c5 and DocTwill 0.1.0.dev8. Treat the original 1,000 documents and the subsequent 100 PDFs as development sets. The second set exposed a Markdown converter crash and spacing bugs. We froze a separate 50-PDF set after those fixes, with distinct source groups and hashes. No parser changes followed the 50-file test.
+
+| Local OCR-free conversion | doc2mark | DocTwill |
+|---|---:|---:|
+| Original 1,000 inputs, five workers | 174.27 s | 12.40 s |
+| Nonempty documents | 956 | 995 |
+| Median over 956 shared successes | 41.14 ms | 3.99 ms |
+| Source token recall over 951 pairs | 99.42% | 99.81% |
+| Exact numeric matches across 206 PDFs | 49,171 / 49,231 | 49,182 / 49,231 |
+| PDFs preserving every tested number | 192 / 206 | 190 / 206 |
+| PDFs preserving every tested number in TeamSync chunks | 186 / 206 | 184 / 206 |
+| Additional 100 PDFs, numeric matches after fixes | 2,177 / 2,182 | 2,106 / 2,182 |
+| Final 50 PDFs, nonempty documents | 49 | 50 |
+| Final 50 PDFs, median over 49 shared successes | 700.37 ms | 26.40 ms |
+| Final 50 PDFs, mean token recall on paired inputs | 97.33% | 98.20% |
+| Final 50 PDFs, mean three-token order recall on paired inputs | 89.15% | 88.80% |
+| Final 50 PDFs, numeric matches across 30 eligible pairs | 4,821 / 4,826 | 4,815 / 4,826 |
+
+The large-set doc2mark timing is reused from the dev7 comparison with the same environment, input hashes and five-worker settings. The 50-PDF comparison used fresh runs, DocTwill first. One doc2mark worker exceeded the memory cap on one input. Paired scores exclude this file. These are observed times on a shared Mac. The field checks count matching date, ID, currency and percentage occurrences per document, with source evidence from two independent readers. Exact field coverage and table associations still need review before an unconditional replacement.
+
+### Rechecking OCR and TypeSafe
+
+Run these from the checkout with both packages and their respective optional dependencies installed. The local OCR comparison requires Tesseract and the eng, chi_tra and cym language packs. The corpus path must contain the frozen 1,000 files, their text witnesses and the four previously identified image-only scans. The judge comparison takes a doc2mark checkout. It makes no model requests.
+
+~~~sh
+export CORPUS=/path/to/real-world-1000
+export OMP_THREAD_LIMIT=1
+python benchmarks/realworld/ocr_local.py /tmp/doctwill-local
+python benchmarks/realworld/judge_parity.py /path/to/doc2mark
+~~~
+
+The local comparison renders 24 pages from 24 real PDFs into image-only PDFs, scores OCR output against source text and also measures six generated cases and four original scans. One low-confidence bilingual page triggered the primary-language retry. That change increased mean token F1 across 24 pages from 92.39% to 96.46%. Doc2mark reached 94.59%. One two-page original scan still required review. A total of 3,416 simulated TypeSafe decision comparisons on 427 inputs agreed, including question payloads, cache replay and action thresholds. This measures adapter parity only.
+
+The optional live comparison sends six generated images to OpenAI through each library. It requires an OpenAI API key, incurs charges and uses a new output directory. The live command is separate from the local benchmark. Both agents use structured output. Doc2mark requests its raw document schema. DocTwill requests transcription and status only.
+
+~~~sh
+python benchmarks/realworld/ocr_openai.py /tmp/doctwill-live --live
+~~~
+
+The live gpt-5.4-mini trial used 12 requests. Both engines preserved 29 of 30 whole fields and 30 of 30 after allowing horizontal spacing. The Chinese date had spaces between digits. Summed latency was 20.31 seconds for doc2mark and 8.69 for DocTwill. Reported token totals were 38,819 and 5,833. The sample is small and network latency, schemas and output lengths all influence timings.
+
+For separately frozen manifests, set DOCTWILL_BENCH_FILE_COUNT to the exact expected size and use an independent CORPUS directory. The standard run, score and facts scripts check the manifest length and uniqueness. A recorded failed conversion contributes zero facts. Unrecorded missing output still fails the check.
+
 ## Dev7 typed-loader checks
 
 The [loader audit](../../docs/loaders.md) describes the routes. The typed timing includes open, table discovery, walking every row and reading the number of cell positions. Timing does not include digest calculation. Each version uses the same files and interpreter in an isolated process. The first reader alternates, and the next round reverses the order. Data comparison is a separate check. Ordinary extraction is measured independently with the Markdown loader.

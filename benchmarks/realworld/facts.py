@@ -12,7 +12,7 @@ from collections import Counter
 from html import unescape
 
 from run import ROOT, files, read_output
-from score import TAGS
+from score import TAGS, lookup
 
 NUMBER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
 PATTERNS = {
@@ -86,11 +86,23 @@ def main():
     if names != docs.keys():
         raise ValueError("Witnesses do not cover this manifest")
     runs = (args.reference, args.before, args.candidate)
+    # An explicit failure is a measured miss, while a missing journal or
+    # corrupt output is an incomplete benchmark and must still fail loudly.
+    failures = {}
+    for run in set(runs):
+        statuses = lookup(run) if not args.uploads else {}
+        failures[run] = {
+            key
+            for key, row in statuses.items()
+            if row["status"] in {"error", "timeout", "memory_limit", "crash"}
+        }
     records = []
     for name, claims in docs.items():
         if not any(claims.values()):
             continue
-        readings = [rendered(tag, name, args.uploads) for tag in runs]
+        readings = [
+            extract("") if name in failures[tag] else rendered(tag, name, args.uploads) for tag in runs
+        ]
         for kind, values in claims.items():
             for value, n in values.items():
                 counts = [min(n, c[kind][value]) for c in readings]

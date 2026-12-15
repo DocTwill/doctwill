@@ -23,7 +23,9 @@ CAP = 32 << 20
 
 def files(split):
     data = [json.loads(s) for s in (ROOT / "manifest.jsonl").read_text().splitlines()]
-    assert len({r["sha256"] for r in data}) == len(data) == 1000
+    expected = int(os.environ.get("DOCTWILL_BENCH_FILE_COUNT", "1000"))
+    if not data or len({r["sha256"] for r in data}) != len(data) or len(data) != expected:
+        raise ValueError(f"Expected {expected} distinct documents in {ROOT / 'manifest.jsonl'}")
     return [r for r in data if split == "all" or r["split"] == split]
 
 

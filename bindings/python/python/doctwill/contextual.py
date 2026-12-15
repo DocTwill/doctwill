@@ -429,17 +429,21 @@ def split_table_text(
 
     marker = re.compile(r"<!-- (?:page|slide|sheet) [0-9]+ -->")
 
-    def linked_dates(pieces):
-        """Avoid splitting wrapped dates from the clause they qualify."""
+    def linked_fields(pieces):
+        """Keep a complete numeric field and its clause on one side of a split."""
         ready = iter(pieces)
-        if "日" not in text or "月" not in text:
+        if not re.search(r"[日%％$€£¥]|[0-9]{7}|[0-9]{4}[-/]", text):
             yield from ready
             return
         # Only move the boundary, preserving the text and the order of
         # characters. Never splice across a physical marker or table row.
-        date = re.compile(
+        field = re.compile(
             r"(?<![0-9])[0-9]{2,4}[\s*]{0,8}[年年][\s*]{0,8}(?:0?[1-9]|1[0-2])"
             r"[\s*]{0,8}月[\s*]{0,8}(?:0?[1-9]|[12][0-9]|3[01])[\s*]{0,8}日"
+            r"|(?<![0-9])(?:19|20)[0-9]{2}[-/][01]?[0-9][-/][0-3]?[0-9](?![0-9])"
+            r"|(?<![0-9.,+\-−])[+\-−]?[$€£¥][ \t]*[+\-−]?[0-9][0-9,]*(?:\.[0-9]+)?(?![0-9.,])"
+            r"|(?<![0-9.,+\-−])[+\-−]?[0-9]+(?:\.[0-9]+)?[ \t]*[%％]"
+            r"|(?<![0-9])[0-9]{7,32}(?![0-9])"
         )
 
         def fits(value):
@@ -451,14 +455,22 @@ def split_table_text(
             return
         for right in ready:
             if (
-                "日" in right[:48]
+                re.search(r"[日%％0-9]", right[:48])
+                and not marker.search(left[-48:])
                 and "|" not in right
                 and "|" not in left
                 and not marker.match(right.strip())
             ):
                 tail = left[-48:]
-                for match in date.finditer(tail + right[:48]):
+                for match in field.finditer(tail + right[:48]):
                     if not match.start() < len(tail) < match.end():
+                        continue
+                    # A consumer can strip whitespace, overlap chunks or
+                    # add headings. Do not manufacture a number by stitching
+                    # two independent values at such a boundary.
+                    if not match[0].endswith("日") and (
+                        match[0] not in text or (len(right) > 48 and match.end() == len(tail) + 48)
+                    ):
                         continue
                     after = match.end() - len(tail)
                     before = len(left) - len(tail) + match.start()
@@ -466,7 +478,7 @@ def split_table_text(
                         left, right = left[:before], left[before:] + right
                     else:
                         # If there is no room on the right, prefer to
-                        # move the date and the rest of its clause together.
+                        # move the field and the rest of its clause together.
                         stop = re.search(r"[，；。！？\n]", right[after : after + 64])
                         end = after + stop.end() if stop else len(right)
                         if fits(left + right[:end]) and fits(right[end:]):
@@ -484,7 +496,7 @@ def split_table_text(
         # A whitespace cleanup between splitting and indexing can increase
         # a BPE token count. Check both forms, without changing stored text.
         pending = ""
-        for piece in linked_dates(pieces):
+        for piece in linked_fields(pieces):
             if marker.fullmatch(piece.strip()):
                 pending = piece.strip()
                 continue

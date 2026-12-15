@@ -305,8 +305,7 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         if !value.is_empty()
             && !wrapped
             && !(contiguous
-                && (value.ends_with(|c: char| c.is_ascii_digit())
-                    && word.starts_with(|c: char| c.is_ascii_digit())
+                && (super::pdf_numbers::numeric_boundary(value, word)
                     || super::pdf_numbers::split_word(value, word)))
         {
             value.push(' ');

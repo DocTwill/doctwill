@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
 
@@ -51,24 +51,55 @@ impl Default for Tesseract {
 }
 impl Recognizer for Tesseract {
     fn identity(&self) -> Option<String> {
-        Some(format!("tesseract:confidence-v1:{}", self.languages))
+        Some(format!("tesseract:confidence-v2:{}", self.languages))
     }
     fn recognize(&self, png: &[u8], _: &[Vec<u8>]) -> Result<Answer> {
         let tmp = tempfile::tempdir()?;
         let image = tmp.path().join("input.png");
-        let base = tmp.path().join("text");
         fs::write(&image, png)?;
+        let start = Instant::now();
+        let first = Self::pass(
+            &image,
+            &tmp.path().join("text"),
+            &self.languages,
+            self.timeout,
+        )?;
+        // Latin recognition can turn Chinese glyphs into Latin fragments.
+        // Retry only a result that would otherwise be withheld, under the
+        // original deadline. Never replace a usable multilingual reading.
+        if first.confidence.is_some_and(|v| v < MIN_CONFIDENCE)
+            && let Some((primary, _)) = self.languages.split_once('+')
+            && matches!(primary, "chi_tra" | "chi_sim" | "jpn" | "kor")
+            && let Some(remaining) = self.timeout.checked_sub(start.elapsed())
+            && let Ok(retry) = Self::pass(&image, &tmp.path().join("retry"), primary, remaining)
+            && retry.confidence.is_some_and(|v| v >= MIN_CONFIDENCE)
+            && retry
+                .text
+                .chars()
+                .filter(|c| matches!(c,'一'..='鿿'|'ぁ'..='ヿ'|'가'..='힣'))
+                .take(8)
+                .count()
+                == 8
+        {
+            return Ok(retry);
+        }
+        Ok(first)
+    }
+}
+const MIN_CONFIDENCE: f64 = 55.0;
+impl Tesseract {
+    fn pass(image: &Path, base: &Path, languages: &str, timeout: Duration) -> Result<Answer> {
         let mut child = Command::new("tesseract")
             .arg(image)
-            .arg(&base)
+            .arg(base)
             .arg("-l")
-            .arg(&self.languages)
+            .arg(languages)
             .args(["-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        match child.wait_timeout(self.timeout)? {
+        match child.wait_timeout(timeout)? {
             Some(status) if status.success() => Ok(Answer {
                 confidence: word_confidence(&fs::read_to_string(base.with_extension("tsv"))?),
                 text: fs::read_to_string(base.with_extension("txt"))?
@@ -338,7 +369,11 @@ impl<'a> Session<'a> {
         // A nonempty transcript can be noise on an illustrated scan. Do
         // not index or persist it as a successful read. Keep native text
         // when available and identify the page for another OCR pass.
-        if !text.is_empty() && answer.confidence.is_some_and(|score| score < 55.0) {
+        if !text.is_empty()
+            && answer
+                .confidence
+                .is_some_and(|score| score < MIN_CONFIDENCE)
+        {
             self.incomplete = true;
             s.needs_review += 1;
             s.failed += 1;

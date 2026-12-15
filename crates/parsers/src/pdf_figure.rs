@@ -3,8 +3,11 @@
 //! association is inferred from ordering or color.
 use pdf_extract::content::{Content, Operation};
 use pdf_oxide::{
-    PdfDocument, extractors::TextExtractor, geometry::Rect,
-    optional_content::compute_default_off_ocgs,
+    PdfDocument,
+    extractors::TextExtractor,
+    geometry::Rect,
+    object::Object,
+    optional_content::{check_ocg_excluded, compute_default_off_ocgs, resolve_bdc_properties},
 };
 
 fn tag(op: &Operation, name: &[u8]) -> bool {
@@ -28,6 +31,40 @@ fn bounds(op: &Operation) -> Option<Rect> {
         width,
         height,
     })
+}
+
+// Tagged figures often specify their placement as the first rectangular
+// clipping path instead of an Artifact Layout BBox. Do not infer an extent
+// from arbitrary geometry, transformed coordinates or a nested clip.
+fn figure_clip(ops: &[Operation]) -> Option<Rect> {
+    let [save, rect, clip, end, ..] = ops else {
+        return None;
+    };
+    if save.operator != "q" || rect.operator != "re" || clip.operator != "W" || end.operator != "n"
+    {
+        return None;
+    }
+    let [x, y, w, h] = rect.operands.as_slice() else {
+        return None;
+    };
+    let (x, y, width, height) = (
+        x.as_float().ok()?,
+        y.as_float().ok()?,
+        w.as_float().ok()?,
+        h.as_float().ok()?,
+    );
+    (x.is_finite()
+        && y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width >= 40.
+        && height >= 40.)
+        .then_some(Rect {
+            x,
+            y,
+            width,
+            height,
+        })
 }
 
 pub struct Graphic {
@@ -96,27 +133,65 @@ fn labels(pdf: &PdfDocument, page: usize, ops: &[Operation], rect: Rect) -> Opti
     Some(Graphic { rect, text, runs })
 }
 
+// A document can have unrelated disabled layers. Require every layer
+// referenced on this page to be a resolvable visible group. Reject
+// unknown properties and membership expressions rather than guessing.
+fn visible_layers(pdf: &PdfDocument, page: usize, ops: &[Operation]) -> bool {
+    let off = compute_default_off_ocgs(pdf);
+    let mut groups = ops.iter().filter(|op| tag(op, b"OC")).peekable();
+    if groups.peek().is_none() {
+        return off.is_empty();
+    }
+    let Ok(resources) = pdf.get_page_resources(page) else {
+        return false;
+    };
+    groups.take(65).enumerate().all(|(index, op)| {
+        if index >= 64 {
+            return false;
+        }
+        let Some(name) = op
+            .operands
+            .get(1)
+            .and_then(|o| o.as_name().ok())
+            .and_then(|v| std::str::from_utf8(v).ok())
+        else {
+            return false;
+        };
+        let key = Object::Name(name.into());
+        let Some(props) = resolve_bdc_properties(&key, Some(&resources), Some(pdf)) else {
+            return false;
+        };
+        props.get("Type").and_then(Object::as_name) == Some("OCG")
+            && props.get("Name").and_then(Object::as_string).is_some()
+            && !check_ocg_excluded(&props, pdf, &off)
+    })
+}
+
 pub fn charts(pdf: &PdfDocument, i: usize, data: &[u8], body: &str) -> Vec<Graphic> {
-    if data.len() > 2_000_000
-        || !data.windows(10).any(|x| x == b"/PlacedPDF")
-        || !compute_default_off_ocgs(pdf).is_empty()
-    {
+    if data.len() > 2_000_000 || !data.windows(10).any(|x| x == b"/PlacedPDF") {
         return vec![];
     }
     let Ok(content) = Content::decode(data) else {
         return vec![];
     };
     let ops = &content.operations;
-    if ops.iter().any(|op| op.operator == "Tr" || tag(op, b"OC")) {
+    if ops.iter().any(|op| op.operator == "Tr") || !visible_layers(pdf, i, ops) {
         return vec![];
     }
     let mut found = Vec::new();
     let mut attempts = 0;
     for (idx, pair) in ops.windows(2).enumerate() {
-        if !tag(&pair[0], b"Artifact") || !tag(&pair[1], b"PlacedPDF") {
+        if !tag(&pair[1], b"PlacedPDF") {
             continue;
         }
-        let Some(rect) = bounds(&pair[0]) else {
+        let rect = if tag(&pair[0], b"Artifact") {
+            bounds(&pair[0])
+        } else if tag(&pair[0], b"Figure") {
+            figure_clip(&ops[idx + 2..])
+        } else {
+            None
+        };
+        let Some(rect) = rect else {
             continue;
         };
         if attempts >= 16 {

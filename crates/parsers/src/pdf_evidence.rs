@@ -154,6 +154,93 @@ impl Secondary {
         (candidate.len() <= 512_000).then_some(candidate)
     }
 
+    // The layout engine can put an entire line in one span and then
+    // append its digits at the end. The embedded glyph stream sometimes
+    // still has them in reading order. Demand the same digits, strong
+    // agreement on letters, and a net restoration of whole values.
+    pub fn interleaved(
+        &mut self,
+        pdf: &PdfDocument,
+        index: usize,
+        spans: &[TextSpan],
+        md: &str,
+        stream: &[u8],
+    ) -> Option<String> {
+        if md.len() > 24_000
+            || md.contains("](")
+            || !md.bytes().any(|b| b.is_ascii_digit())
+            || !md.chars().any(|c| matches!(c, '一'..='鿿'))
+        {
+            return None;
+        }
+        // If a converter emits the same cells as a table AND prose,
+        // it can duplicate hundreds of digits. Accept the stream order only
+        // if every source digit is present once and it restores identifiers.
+        let source = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+        let original = NumberShape::of(&source);
+        let current = NumberShape::of(md);
+        let duplicated = md.contains("|---")
+            && original.digits >= 80
+            && current.digits > original.digits + original.digits / 5;
+        if md.contains('|') && !duplicated {
+            return None;
+        }
+        let overlap = spans.windows(2).any(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            let em = a.font_size.min(b.font_size);
+            (a.bbox.y - b.bbox.y).abs() < 0.18 * em
+                && (a.text.bytes().any(|c| c.is_ascii_digit())
+                    || b.text.bytes().any(|c| c.is_ascii_digit()))
+                && a.bbox.x + a.bbox.width > b.bbox.x + 0.18 * em
+                && b.bbox.x + b.bbox.width > a.bbox.x + 0.18 * em
+        });
+        static BROKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+            r"(?:[0-9]+\.[0-9]\s*年|[0-9]{4,}\.[0-9]\s+[0-9]|[0-9]\s*年\s*月|月\s*日|[0-9]\s+[0-9]{6,}|[0-9]\s*[,，]\s*[$€¥£]|約[0-9]+\.[0-9]+\s*\n)"
+        ).unwrap()
+        });
+        if !duplicated && !overlap && !BROKEN.is_match(md) {
+            return None;
+        }
+        let raw = self.read_page(pdf, index, stream)?;
+        let candidate = raw.trim();
+        if candidate.len() > md.len() * 2
+            || candidate.contains('\u{fffd}')
+            || candidate
+                .chars()
+                .any(|c| c.is_control() && !c.is_whitespace())
+            || !candidate.contains('\n')
+            || !keeps_words(md, candidate)
+        {
+            return None;
+        }
+        let before = super::pdf_numbers::Values::in_text(md);
+        let after = super::pdf_numbers::Values::in_text(candidate);
+        if after.missing(md) == 0 || (!duplicated && before.missing(candidate) > 0) {
+            return None;
+        }
+        // Each digit must be present identically often on the original
+        // page. Never accept extra digits from repeated or hidden layers.
+        let digits = original.histogram;
+        if digits != NumberShape::of(candidate).histogram
+            || !duplicated && digits != current.histogram
+        {
+            return None;
+        }
+        let mut letters = std::collections::HashMap::new();
+        for c in source.chars().filter(|c| c.is_alphabetic()) {
+            *letters.entry(c).or_insert(0u32) += 1;
+        }
+        for c in candidate.chars().filter(|c| c.is_alphabetic()) {
+            let n = letters.get_mut(&c)?;
+            *n = n.checked_sub(1)?;
+        }
+        if letters.values().any(|&v| v != 0) {
+            return None;
+        }
+        Some(candidate.to_owned())
+    }
+
     // A second parser may agree with a date or amount tied to a baseline
     // even when the converters disagree on column order. Do not admit a
     // new page rendering unless it contains exactly the same source glyphs

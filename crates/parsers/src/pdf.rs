@@ -268,10 +268,17 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         let md = if direct_grid {
             String::new()
         } else if turned {
-            surface_lines(&spans)
+            surface_lines(&spans, y2 - y)
         } else {
-            let markdown = pdf.to_markdown(i, &Default::default()).map_err(invalid)?;
-            preserve_text(&pdf, i, &spans, markdown)
+            match markdown_page(&pdf, i, &spans, &Default::default()) {
+                Some(markdown) => preserve_text(&pdf, i, &spans, markdown),
+                None => {
+                    out.warn(format!(
+                        "Page {page} used the PDF text layer without Markdown inference."
+                    ));
+                    pdf.extract_text(i).map_err(invalid)?
+                }
+            }
         };
         let stream = if !turned && !md.is_empty() && md.len() <= 24_000 && !pdf.is_encrypted() {
             pdf.get_page_content_data(i).ok()
@@ -417,6 +424,19 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 {
                     recovered.push(page);
                     md = alt;
+                }
+                if recovered.last() != Some(&page)
+                    && let Some(data) = stream.as_deref()
+                    && let Some(alt) = secondary.interleaved(&pdf, i, &spans, &md, data)
+                {
+                    recovered.push(page);
+                    md = alt;
+                }
+                if !turned {
+                    if let Some(items) = visual.as_deref() {
+                        super::pdf_fields::inline_numbers(&pdf, i, items, &mut md);
+                    }
+                    super::pdf_fields::repair(&spans, visual.as_deref(), &mut md);
                 }
                 page_text(
                     out,
@@ -645,16 +665,21 @@ fn turn_paths(paths: &mut [pdf_oxide::elements::PathContent], height: f32) {
     }
 }
 
-fn surface_lines(spans: &[TextSpan]) -> String {
+fn surface_lines(spans: &[TextSpan], width: f32) -> String {
     let mut ordered: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
-    ordered.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    // Rotation transforms the text origin, not the font metrics. Compare
+    // baselines, not the bottoms of mixed-size glyphs (e.g. years and 月).
+    let baseline = |s: &TextSpan| s.bbox.y + s.bbox.height * 0.25;
+    ordered.sort_by(|a, b| baseline(b).total_cmp(&baseline(a)));
+    let gutter = super::pdf_flow::panel_gutter(&ordered, width);
     let mut lines = String::new();
     let mut start = 0;
     while start < ordered.len() {
-        let base = ordered[start].bbox;
+        let base = ordered[start];
         let mut end = start + 1;
         while end < ordered.len()
-            && (ordered[end].bbox.y - base.y).abs() < base.height.clamp(5., 15.) * 0.28
+            && (baseline(ordered[end]) - baseline(base)).abs()
+                < base.bbox.height.clamp(5., 15.) * 0.28
         {
             end += 1;
         }
@@ -664,13 +689,39 @@ fn surface_lines(spans: &[TextSpan]) -> String {
         }
         for (i, s) in ordered[start..end].iter().enumerate() {
             if i > 0 {
-                lines.push(' ');
+                let prev = ordered[start + i - 1];
+                if gutter.is_some_and(|mid| prev.bbox.x + prev.bbox.width <= mid && s.bbox.x >= mid)
+                {
+                    lines.push_str("\n\n");
+                } else {
+                    lines.push(' ');
+                }
             }
             lines.push_str(s.text.trim());
         }
         start = end;
     }
     lines
+}
+
+// pdf_oxide 0.3.78 slices a lone pipe as though it had two delimiters.
+// Bypass the converter for explicit lone pipes. It can also synthesize
+// one during reflow, so isolate that optional conversion from the rest
+// of the document. The page can still be read from the text layer.
+fn markdown_page(
+    pdf: &PdfDocument,
+    page: usize,
+    spans: &[TextSpan],
+    options: &pdf_oxide::converters::ConversionOptions,
+) -> Option<String> {
+    if spans.iter().any(|s| s.text.trim() == "|") {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pdf.to_markdown(page, options)
+    }))
+    .ok()?
+    .ok()
 }
 
 // Markdown layout inference can lose fields on dense forms. Select the
@@ -712,7 +763,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
                 ..Default::default()
             };
             if kept + 2 <= labels.len()
-                && let Ok(plain) = pdf.to_markdown(page, &alt)
+                && let Some(plain) = markdown_page(pdf, page, spans, &alt)
                 && matches(&labels, &plain) >= kept + 2
                 && missing(&plain) <= lost
                 && super::pdf_evidence::keeps_words(&md, &plain)

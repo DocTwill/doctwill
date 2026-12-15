@@ -165,6 +165,42 @@ pub fn matches(labels: &[String], text: &str) -> usize {
         .count()
 }
 
+// Used only after the caller has established the same baseline, no
+// explicit whitespace, a tight gap and (for grids) the same cell.
+pub fn numeric_boundary(left: &str, right: &str) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    if right == "-" || right == "/" || left.ends_with(['-', '/']) && right.starts_with(digit) {
+        // Restrict date joins to the year and month of an ISO-style date.
+        let head = left
+            .trim_end_matches(['-', '/'])
+            .rsplit(|c: char| !c.is_ascii_digit() && c != '-' && c != '/')
+            .next()
+            .unwrap_or_default();
+        let mut parts = head.split(['-', '/']);
+        let year = parts.next().unwrap_or_default();
+        return year.len() == 4
+            && (year.starts_with("19") || year.starts_with("20"))
+            && parts.next().is_none_or(|s| {
+                s.len() == 2 && s.parse::<u8>().is_ok_and(|m| (1..=12).contains(&m))
+            })
+            && parts.next().is_none();
+    }
+    if left.ends_with(digit) {
+        return right.starts_with(digit)
+            || right.starts_with(['%', '％'])
+            || right
+                .strip_prefix(['.', ','])
+                .is_some_and(|s| s.is_empty() || s.starts_with(digit));
+    }
+    if !right.starts_with(digit) {
+        return false;
+    }
+    if let Some(stem) = left.strip_suffix(['.', ',']) {
+        return stem.ends_with(digit);
+    }
+    left.ends_with(['$', '€', '£', '¥']) || matches!(left, "-" | "+" | "−")
+}
+
 /// The caller has already excluded spans inside table cells. A short
 /// baseline gap keeps adjacent runs in one paragraph. Only remove a
 /// boundary when there is no whitespace and the glyphs are touching.

@@ -86,3 +86,64 @@ def test_never_reconnect_dates_across_page_markers():
     parts = ["Invoice 99", "<!-- page 2 -->", "年12月8日 copy"]
     chunks = doctwill.split_table_text("\n".join(parts), max_size=32, measure=len, split_text=lambda s: parts)
     assert chunks[0] == parts[0] and "page 2" in chunks[1]
+
+
+@pytest.mark.parametrize("field,cut", [("009381724", 4), ("-1.15%", 2), ("2025-07-24", 6), ("$1,452.60", 3)])
+def test_linked_numeric_fields_preserve_text_and_limit(field, cut):
+    pieces = ["Prior context " + field[:cut], field[cut:] + " due"]
+    original = "".join(pieces)
+    result = doctwill.split_table_text(original, max_size=20, measure=len, split_text=lambda _: pieces)
+    assert "".join(result) == original
+    assert all(len(piece) <= 20 for piece in result)
+    assert any(field in piece for piece in result)
+
+
+def test_numeric_fields_never_bridge_missing_whitespace():
+    parts = ["First 0123", "45678 second"]
+    assert (
+        doctwill.split_table_text(" ".join(parts), max_size=20, measure=len, split_text=lambda _: parts)
+        == parts
+    )
+
+
+def test_pdf_decimal_grouping_respects_grid_and_whitespace(tmp_path: Path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = tmp_path / "rates.pdf"
+    page = canvas.Canvas(str(path), pagesize=(500, 500), invariant=1)
+    page.setFont("Courier", 10)
+    for x in (50, 160, 270, 380):
+        page.line(x, 160, x, 250)
+    for y in (160, 190, 220, 250):
+        page.line(50, y, 380, y)
+    for i, label in enumerate(("Item", "Rate", "Amount")):
+        page.drawString(62 + i * 110, 230, label)
+    for y, word in [(200, "West"), (170, "East")]:
+        page.drawString(62, y, word)
+        page.drawString(172, y, "47.")
+        page.drawString(190, y, "85")
+        page.drawString(202, y, "%")
+        page.drawString(282, y, "$1,")
+        page.drawString(300, y, "452")
+        page.drawString(318, y, ".")
+        page.drawString(324, y, "6")
+    page.save()
+    doc = doctwill.load(path, include_table_cells=True)
+    values = [c["text"] for t in doc.tables for c in t["cells"]]
+    assert values.count("47.85%") == values.count("$1,452.6") == 2
+
+
+def test_standalone_pipe_in_math_does_not_abort_document(tmp_path: Path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = tmp_path / "math.pdf"
+    page = canvas.Canvas(str(path), pagesize=(480, 600), invariant=1)
+    for label in ("Opening lesson", "Practice exercises", "Appendix material"):
+        page.drawString(60, 500, label)
+        if label == "Practice exercises":
+            page.drawString(60, 430, "|")
+            page.drawString(60, 320, "Exercise number 53671")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.metadata["page_count"] == 3
+    for phrase in ("Opening lesson", "Exercise number 53671", "Appendix material"):
+        assert phrase in doc.content
