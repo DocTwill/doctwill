@@ -4,15 +4,13 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [CLI](https://crates.io/crates/doctwill-cli) · [API reference](https://docs.rs/doctwill) · [Releases](https://github.com/DocTwill/doctwill/releases)
+[Python package](https://pypi.org/project/doctwill/) · [Rust and CLI](#rust-and-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) · [Migration from doc2mark](docs/migration.md)
+
+Install the Python package on CPython 3.10 or newer.
 
 ~~~sh
-pip install doctwill
-cargo add doctwill
-cargo install doctwill-cli --locked
+python -m pip install doctwill
 ~~~
-
-Choose the line for your environment. The CLI installs the doctwill command. See [migration notes](docs/migration.md) for differences from doc2mark.
 
 ## Benchmarks
 
@@ -43,6 +41,8 @@ print(load_bytes("note.md", "# Report\n\nStock checked.".encode()).passages())
 ~~~
 
 The basic wheel has no runtime dependency on doc2mark or a model provider. The optional `utilities` extra supplies type helpers and presentation geometry for the advanced Python APIs. For a development environment, install `openpyxl chardet python-pptx` alongside the editable build.
+
+To retain page, slide or sheet boundaries in Markdown, use `doctwill.load(path, location_markers=True)`. The default keeps source locations in structured fields. See [replaying saved text](docs/migration.md#replaying-saved-text).
 
 For merged cells, `doctwill.load(path, include_table_cells=True)` keeps each displayed value with its row, column and spans in `doc.tables`. See [structured tables and layout-aware chunking](docs/tables.md).
 
@@ -106,6 +106,15 @@ print(document.metadata["page_routes"], document.warnings)
 
 ## Rust and CLI
 
+The [0.1.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) includes CLI binaries for Apple Silicon and Linux ARM64. For source builds, see the [toolchain requirements](#build-from-source).
+
+Choose the first command to add the library to your Cargo project or the second to install the `doctwill` command.
+
+~~~sh
+cargo add doctwill --git https://github.com/DocTwill/doctwill.git --tag v0.1.0
+cargo install --git https://github.com/DocTwill/doctwill.git --tag v0.1.0 --locked doctwill-cli
+~~~
+
 ~~~rust
 fn main() -> doctwill::Result<()> {
     let doc = doctwill::load("examples/inventory.csv")?;
@@ -115,6 +124,8 @@ fn main() -> doctwill::Result<()> {
     Ok(())
 }
 ~~~
+
+Run these examples from a local checkout.
 
 ~~~sh
 cargo build --release --locked -p doctwill-cli
