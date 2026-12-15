@@ -1,4 +1,4 @@
-Third-party notices for the DocTwill 0.1.0 build
+Third-party notices for DocTwill
 
 The following index includes the resolved Rust dependency graph, including optional, development and platform-specific components. Not all of them appear in each distribution. Source archives for each version are linked below. Upstream licenses and notices follow.
 
@@ -27,6 +27,8 @@ avif-decode 1.0.1 | BSD-3-Clause | https://crates.io/crates/avif-decode/1.0.1
 avif-parse 1.4.0 | MPL-2.0 | https://crates.io/crates/avif-parse/1.4.0
 base64 0.22.1 | MIT OR Apache-2.0 | https://crates.io/crates/base64/0.22.1
 base64 0.23.1 | MIT OR Apache-2.0 | https://crates.io/crates/base64/0.23.1
+bit-set 0.8.0 | Apache-2.0 OR MIT | https://crates.io/crates/bit-set/0.8.0
+bit-vec 0.8.0 | Apache-2.0 OR MIT | https://crates.io/crates/bit-vec/0.8.0
 bitflags 2.13.2 | MIT OR Apache-2.0 | https://crates.io/crates/bitflags/2.13.2
 bitreader 0.3.11 | MIT OR Apache-2.0 | https://crates.io/crates/bitreader/0.3.11
 block-buffer 0.10.4 | MIT OR Apache-2.0 | https://crates.io/crates/block-buffer/0.10.4
@@ -35,6 +37,7 @@ block-padding 0.3.3 | MIT OR Apache-2.0 | https://crates.io/crates/block-padding
 block-padding 0.4.2 | MIT OR Apache-2.0 | https://crates.io/crates/block-padding/0.4.2
 brotli 9.1.5 | BSD-3-Clause AND MIT | https://crates.io/crates/brotli/9.1.5
 brotli-decompressor 6.4.2 | BSD-3-Clause/MIT | https://crates.io/crates/brotli-decompressor/6.4.2
+bstr 1.14.0 | MIT OR Apache-2.0 | https://crates.io/crates/bstr/1.14.0
 bumpalo 3.20.4 | MIT OR Apache-2.0 | https://crates.io/crates/bumpalo/3.20.4
 bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://crates.io/crates/bytemuck/1.25.2
 bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT | https://crates.io/crates/bytemuck_derive/1.12.1
@@ -92,6 +95,7 @@ errno 0.3.15 | MIT OR Apache-2.0 | https://crates.io/crates/errno/0.3.15
 euclid 0.20.14 | MIT / Apache-2.0 | https://crates.io/crates/euclid/0.20.14
 euclid 0.22.14 | MIT OR Apache-2.0 | https://crates.io/crates/euclid/0.22.14
 fallible_collections 0.5.2 | MIT OR Apache-2.0 | https://crates.io/crates/fallible_collections/0.5.2
+fancy-regex 0.19.2 | MIT | https://crates.io/crates/fancy-regex/0.19.2
 fast-float2 0.2.4 | MIT OR Apache-2.0 | https://crates.io/crates/fast-float2/0.2.4
 fast_image_resize 6.2.0 | MIT OR Apache-2.0 | https://crates.io/crates/fast_image_resize/6.2.0
 fastrand 2.5.0 | Apache-2.0 OR MIT | https://crates.io/crates/fastrand/2.5.0
@@ -256,6 +260,7 @@ tendril 0.5.1 | MIT OR Apache-2.0 | https://crates.io/crates/tendril/0.5.1
 thiserror 2.0.21 | MIT OR Apache-2.0 | https://crates.io/crates/thiserror/2.0.21
 thiserror-impl 2.0.21 | MIT OR Apache-2.0 | https://crates.io/crates/thiserror-impl/2.0.21
 tiff 0.11.3 | MIT | https://crates.io/crates/tiff/0.11.3
+tiktoken-rs 0.12.1 | MIT | https://crates.io/crates/tiktoken-rs/0.12.1
 tiny-skia 0.12.0 | BSD-3-Clause | https://crates.io/crates/tiny-skia/0.12.0
 tiny-skia-path 0.12.0 | BSD-3-Clause | https://crates.io/crates/tiny-skia-path/0.12.0
 tinyvec 1.13.3 | Zlib OR Apache-2.0 OR MIT | https://crates.io/crates/tinyvec/1.13.3
@@ -13068,3 +13073,141 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+
+========================================================================
+bit-set 0.8.0
+========================================================================
+Unmodified library source: https://crates.io/api/v1/crates/bit-set/0.8.0/download
+Copyright (c) 2023 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
+bit-vec 0.8.0
+========================================================================
+Unmodified library source: https://crates.io/api/v1/crates/bit-vec/0.8.0/download
+Copyright (c) 2023 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+========================================================================
+bstr 1.14.0
+========================================================================
+Unmodified library source: https://crates.io/api/v1/crates/bstr/1.14.0/download
+The MIT License (MIT)
+
+Copyright (c) 2018-2019 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+========================================================================
+fancy-regex 0.19.2
+========================================================================
+Unmodified library source: https://crates.io/api/v1/crates/fancy-regex/0.19.2/download
+The MIT License
+
+Copyright 2015 The Fancy Regex Authors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+========================================================================
+tiktoken-rs 0.12.1
+========================================================================
+Unmodified library source: https://crates.io/api/v1/crates/tiktoken-rs/0.12.1/download
+MIT License
+
+Copyright (c) 2023 Roger Zurawicki
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

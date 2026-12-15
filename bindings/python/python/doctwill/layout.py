@@ -702,24 +702,24 @@ def _slides(graph, path, ocr, include_notes):
                 parts = [title]
                 try:
                     plots = list(chart.plots)
+                    for plot in plots:
+                        try:
+                            labels = [c.label for c in plot.categories]
+                        except (AttributeError, ValueError):
+                            labels = []
+                        for series in plot.series:
+                            parts.append(str(series.name or ""))
+                            parts.extend(
+                                f"{labels[i] if i < len(labels) else i + 1}: {v}"
+                                for i, v in enumerate(series.values)
+                            )
                 except (ValueError, NotImplementedError):
                     # A valid chart can have no python-pptx plot implementation
                     # (e.g. ofPieChart). Its embedded cache still contains labels
                     # and values. Match points by index, never positional zip.
+                    parts = [title]
                     parts.extend(_cached_chart_series(chart._chartSpace))
                     graph.warnings.append(f"Read chart cache on slide {number}")
-                    plots = []
-                for plot in plots:
-                    try:
-                        labels = [c.label for c in plot.categories]
-                    except (AttributeError, ValueError):
-                        labels = []
-                    for series in plot.series:
-                        parts.append(str(series.name or ""))
-                        parts.extend(
-                            f"{labels[i] if i < len(labels) else i + 1}: {v}"
-                            for i, v in enumerate(series.values)
-                        )
                 kind, text = "chart", "\n".join(filter(None, parts))
             elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                 kind = "image"

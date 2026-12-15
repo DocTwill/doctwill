@@ -152,7 +152,9 @@ def _graph(doc, data, name, ocr):
 
 
 def _packets(doc, graph, size):
-    # Reserve space for structured metadata separately from the index cap.
+    # Coordinate maps, CAD vertex lists and fully cited formulas can be much
+    # larger than their index passage. Keep the serialized evidence bounded
+    # independently so metadata cannot force the text to use the whole budget.
     source = AgentDocument(doc, graph)
 
     def cost(s):
@@ -163,10 +165,11 @@ def _packets(doc, graph, size):
             return size_bytes
         return count_tokens(s)
 
+    cost._byte_bound = True
     return [
         p
         for p in source.chunks(
-            max_size=max(4096, size * 3), max_text_size=size, measure=cost, graph_aided=True
+            max_size=max(4096, size * 8), max_text_size=size, measure=cost, graph_aided=True
         )
         if p["text"].strip()
     ]
@@ -186,13 +189,13 @@ def _one(name, data, size, ocr):
     }
     reader_name = path if not corrected else path.with_suffix("." + fmt)
     notices = [f"Using {fmt} from the content signature"] if corrected else []
-    options = dict(
-        include_table_cells=True,
-        include_formulas=True,
-        include_workflows=fmt in ("xlsx", "xlsm"),
-        image_references=fmt == "pdf",
-        ocr=ocr,
-    )
+    options = {
+        "include_table_cells": True,
+        "include_formulas": True,
+        "include_workflows": fmt in ("xlsx", "xlsm"),
+        "image_references": fmt == "pdf",
+        "ocr": ocr,
+    }
     # The native reader handles UTF-8 and BOMs directly. Do not silently substitute
     # invalid Unicode or send failed inputs to a remote detector.
     if fmt in _TEXT and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -229,6 +232,7 @@ def _one(name, data, size, ocr):
         AttributeError,
         OSError,
         ImportError,
+        NotImplementedError,
         zipfile.BadZipFile,
     ) as exc:
         # Retry the already parsed native blocks without another OCR call.
@@ -247,7 +251,10 @@ def _one(name, data, size, ocr):
         meta.get("incomplete")
         or meta.get("unread_pages")
         or result.warnings
-        or any(p.get("limitations") or p.get("context_omitted") for p in result.chunks)
+        or any(
+            p.get("limitations") or p.get("context_omitted") or "context_nodes" not in p
+            for p in result.chunks
+        )
     ):
         result.status = "partial"
         if not result.warnings:
@@ -256,7 +263,7 @@ def _one(name, data, size, ocr):
     return result
 
 
-def ingest(source: str | Path, *, chunk_size: int = 2048, ocr=None) -> Iterator[IngestedDocument]:
+def ingest(source: str | Path, *, chunk_size: int = 4096, ocr=None) -> Iterator[IngestedDocument]:
     """Yield a file outcome for one path, a directory, ZIP or TAR archive.
 
     chunk_size bounds the passage in ordinary o200k tokens. Metadata is separate.
@@ -264,8 +271,9 @@ def ingest(source: str | Path, *, chunk_size: int = 2048, ocr=None) -> Iterator[
     """
     if type(chunk_size) is not int or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer")
-    stream = Loader()._inputs(source)
+    stream = None
     try:
+        stream = Loader()._inputs(source)
         for name, data, error in stream:
             if error is not None:
                 yield IngestedDocument(name, "failed", warnings=[error])
@@ -279,5 +287,10 @@ def ingest(source: str | Path, *, chunk_size: int = 2048, ocr=None) -> Iterator[
             except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
                 result = IngestedDocument(name, "failed", warnings=[str(exc)])
             yield result
+    except (DocumentError, OSError, ValueError) as exc:
+        yield IngestedDocument(
+            str(source), "limit" if isinstance(exc, LimitError) else "failed", warnings=[str(exc)]
+        )
     finally:
-        stream.close()
+        if stream is not None:
+            stream.close()

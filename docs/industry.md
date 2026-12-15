@@ -54,6 +54,8 @@ XML supports section and claim boundaries, UBL-style line records with currency 
 
 ### CAD
 
+Use `doc.cad["assembly"]` for visible placements by layout. Each instance ID joins to the one-based `occurrences` collection for its transform. Root and nested counts, array cells, parents, definition handles, units, and attributes remain distinct. Attached ATTRIB values use owner coordinates. Only constant ATTDEF values come from the definition. Check `visible`, `resolution`, `attributes_truncated` and `partial` before using counts. A drawing inventory alone cannot establish a purchase quantity.
+
 The Rust reader uses [acadrust 0.6.9](https://docs.rs/acadrust/0.6.9/acadrust/) for text and binary DXF and native DWG. Inspect `doc.cad` or the `drawing` section of [the agent output](agent-output.md). The unmodified upstream dependency and its notices appear in THIRD-PARTY-NOTICES.txt.
 
 The `native` member retains the decoder model, including headers, tables, definition-space geometry, handles, objects, styles, dimensions, attributes and block records. `layouts` identifies the roots. Visible `occurrences` reference the original hexadecimal handle and include an occurrence ID, parent, effective layer and layout. A repeated insertion can have many occurrences per handle. A placement's row-major 4 × 4 transform maps a local column vector into layout coordinates. The block base point is subtracted before placement. Array spacing follows the rotated plane independently of block scale. Objects on layer 0 inherit the insertion layer.

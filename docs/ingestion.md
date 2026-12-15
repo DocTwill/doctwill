@@ -1,0 +1,39 @@
+# Ingestion for a vector index
+
+This interface is in the 0.2.0.dev6 checkout. Build it once with `python -m pip install ".[utilities]"`. The utilities extra includes Office layout readers and an encoding detector. The base wheel can return native evidence with a `partial` warning if one of these readers is unavailable.
+
+~~~python
+from doctwill import ingest
+
+for doc in ingest("incoming"):
+    if doc.status != "ok":
+        print(doc.path, doc.status, doc.warnings)
+    for passage, packet in doc.records():
+        print(doc.sha256, packet["id"], passage[:80])
+~~~
+
+Use the passage for embedding. Persist the packet, member path, status and warnings with the hit. Preserve the outer source identifier, access controls and a version of your indexing policy separately. A packet ID is local to its document and chunking policy. Two files can have the same bytes under different paths and permissions.
+
+The input can be a file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. The native loader uses bounded, ordered discovery. It does not extract archive members to disk or recurse into archive members. The iterator holds one document's layout and packets in memory at a time. For a streaming export of very large tables use the lower-level row reader.
+
+## One policy per index
+
+- `chunk_size` defaults to **4,096**. It limits the text returned by `records()` in ordinary o200k tokens counted locally. Keep the default unless your embedding model or service requires a smaller limit. Leave room for any prefixes added by your application. Other tokenizers can disagree.
+- `ocr` defaults to `None`. Set it only for a configured OCR path, such as local Tesseract. The rest of the ingestion pipeline calls no model. It does not create embeddings, run retrieval or execute workbook programs.
+
+The maximum passage size is a ceiling. A short row, section, slide or placed drawing may end a packet early. The compact JSON packet includes citations, values, dependencies and optional context. Its separate limit is `max(4096, 8 * chunk_size)` ordinary o200k tokens including the embedded text. At the default, this means up to 32,768 tokens including metadata. Send only the index passage to an embedding service. The generation model's window, its prompt and the number of hits determine how many full packets a reader can use.
+
+## Route by outcome
+
+| Status | Meaning | Suggested handling |
+|---|---|---|
+| `ok` | Searchable content was returned without reported limitations | Index the passage and store its evidence |
+| `partial` | Cited content is available with a warning or an incomplete relationship | Preserve the warning and inspect the affected packets before relying on them |
+| `needs_ocr` | No usable transcription is available | Queue for approved OCR if needed |
+| `empty` | No searchable primary content | Keep the receipt, skip embedding |
+| `unsupported` | No supported reader was identified | Route to a different loader |
+| `limit` or `failed` | An extraction limit or read error stopped this input | Inspect the warning and keep the original |
+
+Use `packet["category"]` to distinguish data, prose, program, drawing and media. A formula with an unavailable cached result cannot supply a computed answer. Inspect `limitations`, `context_omitted` and `context_nodes` before making claims. A reported reference follows a supported rule. Ambiguous links, unknown business joins, visual-only information and some proprietary CAD semantics may be missing even from an `ok` document.
+
+For exact, application-declared cross-table keys use the [graph API](graph-chunking.md). For raw workbook sheets, CAD assembly trees or the unchunked native representation use the [structured output](agent-output.md). See the [paired benchmark](../benchmarks/extraction/README.md) before changing an index-wide policy.

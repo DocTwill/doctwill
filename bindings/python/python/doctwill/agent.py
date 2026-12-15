@@ -8,11 +8,18 @@ from collections import defaultdict
 from pathlib import Path
 
 from ._native import Loader
-from .layout import DocumentGraph, _native_graph, _pages, read_layout
+from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
 
 
 def _encode(payload):
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _fits(payload, limit, measure):
+    text = _encode(payload)
+    if getattr(measure, "_byte_bound", False) and len(text.encode()) <= limit:
+        return True
+    return measure(text) <= limit
 
 
 def _category(kind):
@@ -315,6 +322,10 @@ class AgentDocument:
                         None,
                     )
         if b.kind == "record":
+            if not chunk.text.endswith(b.text):
+                # The complete object can be huge and would assert fields outside this fragment.
+                item["limitations"].append("partial record")
+                return item
             try:
                 item["data"] = json.loads(b.text.removeprefix("```json\n").removesuffix("\n```"))
             except ValueError:
@@ -322,16 +333,16 @@ class AgentDocument:
         return item
 
     def _fit(self, item, max_size, text_budget, measure, *, force_split=False, block_ids=()):
-        if not force_split and measure(_encode(item)) <= max_size:
+        if not force_split and _fits(item, max_size, measure):
             yield item
             return
         # A dense PDF can have dozens of small independently cited blocks in
         # 256 tokens. Partition only when the original text can be reconstructed
         # exactly. Keep each block with its location and repeat the shared heading.
-        if len(block_ids) > 1 and item["category"] == "prose":
+        if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
             body = "\n".join(b.text for b in blocks)
-            if item["text"].endswith(body) and all(_category(b.kind) == "prose" for b in blocks):
+            if item["text"].endswith(body) and all(_category(b.kind) == item["category"] for b in blocks):
                 prefix = item["text"].removesuffix(body)
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
@@ -346,6 +357,20 @@ class AgentDocument:
                             "evidence": item["evidence"][part],
                             "limitations": list(item["limitations"]),
                         }
+                        if item["category"] == "drawing":
+                            # Recompute the placement and ancestors for this subset only.
+                            section = blocks[part]
+                            segment = self._packet(
+                                LayoutChunk(
+                                    texts[number - 1],
+                                    list(block_ids[part]),
+                                    [b.source for b in section],
+                                    section[0].parent,
+                                    0,
+                                ),
+                                0,
+                            )
+                            segment["id"] = f"{item['id']}.{number}"
                         yield from self._fit(
                             segment, max_size, text_budget, measure, block_ids=block_ids[part]
                         )
@@ -400,10 +425,10 @@ class AgentDocument:
             return
         item["limitations"].append("incomplete evidence: increase max_size before answering")
         for field in ("drawing", "context", "program", "data"):
-            if measure(_encode(item)) <= max_size:
+            if _fits(item, max_size, measure):
                 break
             item.pop(field, None)
-        if measure(_encode(item)) > max_size:
+        if not _fits(item, max_size, measure):
             raise ValueError("max_size cannot hold the text and its citations")
         yield item
 
@@ -456,7 +481,7 @@ class AgentDocument:
     def _with_context(self, packet, chunk, budget, text_budget, measure):
         """Include only grounded context that fits after preserving all primary evidence."""
         refs = [{**ref, "id": self._ids[ref["id"]]} for ref in chunk.context_nodes]
-        if packet["category"] == "prose" and len(packet["evidence"]) != len(chunk.block_ids):
+        if packet["category"] in {"prose", "drawing"} and len(packet["evidence"]) != len(chunk.block_ids):
             # A local cross-reference cannot follow a sibling into another packet.
             refs = [
                 r
@@ -499,11 +524,11 @@ class AgentDocument:
                 if measure(passage) <= text_budget:
                     index = passage
         extra = {"context_nodes": refs, "index_text": index}
-        if measure(_encode({**packet, **extra})) <= budget:
+        if _fits({**packet, **extra}, budget, measure):
             yield {**packet, **extra}
             return
         # Do not sacrifice a primary cell or its formula for optional breadcrumbs.
-        if measure(_encode({**packet, "context_nodes": refs})) <= budget:
+        if _fits({**packet, "context_nodes": refs}, budget, measure):
             yield {**packet, "context_nodes": refs}
             return
 
@@ -532,7 +557,7 @@ class AgentDocument:
                     "context_nodes": [candidate[n] for n in sorted(candidate)],
                     "context_omitted": len(refs) - len(candidate),
                 }
-                if measure(_encode(trial)) <= budget:
+                if _fits(trial, budget, measure):
                     chosen = candidate
                     break
         compact = [chosen[n] for n in sorted(chosen)]
@@ -548,9 +573,9 @@ class AgentDocument:
                 yield from self._with_context(part, chunk, budget, text_budget, measure)
             return
         limited = {**packet, "context_nodes": compact, "context_omitted": len(refs) - len(compact)}
-        if measure(_encode(limited)) <= budget:
+        if _fits(limited, budget, measure):
             yield limited
-        elif measure(_encode({**packet, "context_omitted": len(refs)})) <= budget:
+        elif _fits({**packet, "context_omitted": len(refs)}, budget, measure):
             yield {**packet, "context_omitted": len(refs)}
         else:
             # No extra space. A caller can detect the fallback from missing context_nodes.
