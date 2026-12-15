@@ -354,6 +354,7 @@ class Sheet:
     tables: tuple[Table, ...] = ()
     links: dict[str, str] = field(default_factory=dict)
     comments: dict[str, str] = field(default_factory=dict)
+    _physical: Callable | None = field(default=None, repr=False, compare=False)
     formulas: dict[str, str | None] = field(default_factory=dict)
 
 

@@ -60,11 +60,13 @@ class DocumentGraph:
         max_size: int,
         *,
         measure: Callable[[str], int] = len,
+        follow_links: int = 0,
     ) -> list[LayoutChunk]:
         """Return the hit and adjacent evidence in source order, within the same parent area.
 
         For sections on a Word/PDF page, include sibling subsections under the same
         heading. Other formats keep their group/table boundary. Keep original citations.
+        With follow_links > 0, expand along explicit graph relations instead of neighbors.
         """
         hit = chunks[index]
         if hit.index != index or measure(hit.text) > max_size:
@@ -75,17 +77,34 @@ class DocumentGraph:
             source = c.sources[0]
             parent = lookup.get(c.parent)
             key = c.parent
-            if parent and parent.kind == "heading" and parent.parent:
+            if (
+                parent
+                and parent.kind == "heading"
+                and parent.parent
+                and not parent.attributes.get("boundary")
+            ):
                 key = parent.parent
             return (
                 key,
                 source.get("slide"),
+                source.get("layout"),
+                source.get("layer"),
+                source.get("insert"),
+                source.get("procedure"),
+                source.get("control"),
+                source.get("table_index"),
                 source.get("sheet"),
                 source.get("page", source.get("page_hint")),
             )
 
         if any(i not in lookup for i in hit.block_ids):
             raise ValueError("Chunk belongs to another document")
+        if follow_links:
+            from ._workflows import follow
+
+            if follow_links < 0:
+                raise ValueError("follow_links must be nonnegative")
+            return follow(self, chunks, index, max_size, measure, follow_links)
         if not hit.parent:
             return [hit]
         found = [hit]
@@ -186,9 +205,16 @@ class DocumentGraph:
                 b.source.get("page", b.source.get("page_hint")),
                 b.source.get("slide"),
                 b.source.get("sheet"),
-                b.kind if b.kind in {"table", "chart", "image"} else None,
+                b.source.get("layout"),
+                b.source.get("layer"),
+                b.source.get("insert"),
+                b.kind if b.kind in {"table", "chart", "image", "cad"} else None,
             )
-            isolate = b.kind == "table" or b.id in captions
+            isolate = (
+                b.kind in {"table", "control", "procedure", "record", "code", "formula"}
+                or b.id in captions
+                or (b.kind == "cad" and not b.source.get("insert"))
+            )
             if key != previous or isolate:
                 flush()
             previous = key
@@ -200,6 +226,21 @@ class DocumentGraph:
                     path.append(node.text)
                 parent = node.parent
             heading = " › ".join(reversed(path))
+            if heading and measure(heading + "\n") > max_size // 2:
+                heading = next((v for v in path if v and measure(v + "\n") <= max_size // 2), "")
+            if b.kind == "cad":
+                heading = " › ".join(
+                    dict.fromkeys(
+                        str(x)
+                        for x in (
+                            b.source.get("layout"),
+                            b.source.get("layer"),
+                            b.source.get("block"),
+                            b.attributes.get("units"),
+                        )
+                        if x
+                    )
+                )
             if b.id in captions:
                 caption = captions[b.id].text
                 heading = "\n".join(filter(None, (heading, caption)))
@@ -297,22 +338,86 @@ def _digest(path):
     return h.hexdigest()
 
 
-def read_layout(path, *, ocr=None, include_notes=False, render_word=False) -> DocumentGraph:
-    """Read PDF, DOCX, PPTX or XLSX as ordered blocks with source locations."""
+def read_layout(
+    path, *, ocr=None, include_notes=False, render_word=False, include_workflows=False, sheet_mode="tables"
+) -> DocumentGraph:
+    """Read ordered blocks, preserving source positions. Static workbook workflows are opt-in."""
     path = Path(path)
     fmt = path.suffix.lower()
-    if fmt not in {".pdf", ".docx", ".pptx", ".xlsx"}:
-        raise UnsupportedFormatError(f"No layout reader for {fmt}")
+
+    if sheet_mode not in {"tables", "physical"}:
+        raise ValueError("sheet_mode must be tables or physical")
+    if sheet_mode == "physical" and fmt not in {".xlsm", ".xlsx"}:
+        raise ValueError("physical rows require XLSX or XLSM")
     graph = DocumentGraph(path.name, _digest(path))
-    if fmt == ".xlsx":
-        _sheets(graph, path)
+    if fmt in {".xlsx", ".xlsm"}:
+        _sheets(graph, path, include_workflows, sheet_mode)
     elif fmt == ".pptx":
         _slides(graph, path, ocr, include_notes)
-    else:
+    elif fmt in {".docx", ".pdf"}:
         _pages(graph, path, ocr)
         if fmt == ".docx" and render_word:
             _word_pages(graph, path)
+    else:
+        _native_graph(graph, path, ocr)
     return graph
+
+
+_SECTION = re.compile(
+    r"^(?:(?:article|section|chapter|part|appendix|claim|annex)\s+[A-Z0-9]+(?:[.-]\d+)*\b"
+    r"|§{1,2}\s*\d+(?:[.-]\d+)*|第[一二三四五六七八九十百千零〇0-9]+[編章節條項])",
+    re.IGNORECASE,
+)
+
+
+def _native_graph(graph, path, ocr):
+    from doctwill import Loader
+    from doctwill import UnsupportedFormatError as NativeUnsupported
+
+    try:
+        doc = Loader(ocr=ocr).load(path)
+    except NativeUnsupported as exc:
+        raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
+    graph.warnings.extend(doc.warnings)
+    meta = doc.metadata
+    stack = []
+    previous = None
+    tables = doc.tables
+    table_ids = []
+    for index, kind, level, source, text in doc._compat_blocks():
+        attrs = {}
+        if source["type"] == "cad":
+            kind = "cad"
+            attrs["units"] = meta.get("cad_units", "")
+        if kind == "text" and len(text) <= 140 and (marker := _SECTION.match(text.strip())):
+            kind = "heading"
+            unit = marker.group().lower()
+            level = (
+                1
+                if unit.startswith(("chapter", "part", "annex", "appendix")) or unit.endswith(("章", "編"))
+                else 2
+            )
+        if kind == "heading":
+            text = text.lstrip("#").strip()
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            attrs["boundary"] = True
+        if kind == "table":
+            n = len(table_ids)
+            source["table_index"] = n
+            attrs["range"] = tables[n]["range"]
+            attrs["parent_cell"] = tables[n].get("parent_cell")
+        bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
+        if kind == "heading":
+            stack.append((level, bid))
+        if kind == "table":
+            if previous and previous.kind == "caption":
+                graph.link(bid, "caption", previous.id)
+            box = attrs["parent_cell"]
+            if box and box["table_index"] < len(table_ids):
+                graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
+            table_ids.append(bid)
+        previous = graph.blocks[-1]
 
 
 def _parallel_sections(items):
@@ -578,12 +683,12 @@ def _merged_worksheets(path):
         yield table["source"]["sheet"], table["range"], raw[start:end].decode()
 
 
-def _sheets(graph, path):
+def _sheets(graph, path, include_workflows, sheet_mode):
     from openpyxl.formula import Tokenizer
     from openpyxl.formula.tokenizer import TokenizerError
 
     from doctwill import DocumentError
-    from doctwill.contextual import _tables
+    from doctwill.contextual import _physical_tables, _tables
     from doctwill.workbook import read_workbook
     from doctwill.workbook.package import range_position
 
@@ -599,12 +704,12 @@ def _sheets(graph, path):
                 pos = cell_position(ref)
                 return bool(pos and (pos[0] in hidden or ref.rstrip("0123456789") in hidden_cols))
 
-            root = graph.add("sheet", sheet.name, {"sheet": sheet.name})
+            root = graph.add("sheet", sheet.name, {"sheet": sheet.name}, sheet_kind=sheet.kind)
             # A matrix can contain several unrelated merged headers. In this
             # case typed header inference can hide genuine values. Keep the
             # typed rows and formula links, but chunk its original anchors.
             candidates = {}
-            if sheet.merges and not hidden and not hidden_cols:
+            if sheet_mode == "tables" and sheet.merges and not hidden and not hidden_cols:
                 spans = [p for ref in sheet.merges if (p := range_position(ref))]
                 if any(p[0] != p[2] for p in spans) and any(p[1] != p[3] for p in spans):
                     if merged is None:
@@ -616,10 +721,11 @@ def _sheets(graph, path):
                     for name, ref, text in merged:
                         if name == sheet.name:
                             candidates[ref.split(":")[0]] = (ref, text)
-            for table in sheet.tables:
+            for table in sheet.tables if sheet_mode == "tables" else ():
                 if hidden.intersection(table.header_rows):
                     graph.warnings.append(f"Skipped hidden header: {sheet.name}!{table.range}")
-            for grid, entries in _tables(sheet, graph.digest):
+            read_grids = _physical_tables if sheet_mode == "physical" else _tables
+            for grid, entries in read_grids(sheet, graph.digest):
                 origin = grid.source["range"].split(":")[0]
                 if origin in candidates:
                     ref, text = candidates[origin]
@@ -647,6 +753,13 @@ def _sheets(graph, path):
                             except (TokenizerError, IndexError):
                                 graph.warnings.append(f"Unparsed formula: {sheet.name}!{addr}")
                     row.attributes.update(formulas=formulas, references=references)
+                    dynamic = [
+                        cell
+                        for cell, f in formulas.items()
+                        if f and re.search(r"\b(?:INDIRECT|OFFSET)\s*\(", f, re.IGNORECASE)
+                    ]
+                    if dynamic:
+                        row.attributes["dynamic_references"] = dynamic
                     graph.blocks.append(row)
             for picture in sheet.images:
                 if picture.from_cell and hidden_cell(picture.from_cell):
@@ -670,46 +783,21 @@ def _sheets(graph, path):
                     ],
                 )
 
-    _sheet_links(graph)
+    from ._workflows import add_workflows, resolve_links
 
+    inventory = {}
+    if include_workflows:
+        from doctwill import Loader
 
-def _sheet_links(graph):
-    """Attach local A1 references to their owning table without expanding a cell range."""
-    from doctwill.workbook.package import range_position
+        doc = Loader(include_workflows=True).load(path)
+        graph.warnings.extend(doc.warnings)
+        inventory = doc.metadata["workflows"]
+        add_workflows(graph, inventory)
+    resolve_links(graph, inventory)
+    if include_workflows:
+        from ._workflows import formula_evidence
 
-    tables = {}
-    for node in graph.blocks:
-        if node.kind == "grid":
-            tables.setdefault(node.source["sheet"].casefold(), []).append(
-                (node.id, range_position(node.source["range"]))
-            )
-    by_ref = {}
-    for b in graph.blocks:
-        if b.kind not in {"chart", "row"}:
-            continue
-        sources = [(addr, ref) for addr, refs in b.attributes.get("references", {}).items() for ref in refs]
-        sources.extend(
-            (None, ref) for series in b.attributes.get("series", []) for ref in series.values() if ref
-        )
-        for addr, ref in sources:
-            sheet, sep, cells = ref.rpartition("!")
-            sheet = sheet.strip("'").replace("''", "'") if sep else b.source["sheet"]
-            key = sheet.casefold(), cells.replace("$", "").upper()
-            if key not in by_ref:
-                area = range_position(key[1])
-                by_ref[key] = None
-                if area:
-                    y, x, bottom, right = area
-                    for target, bounds in tables.get(key[0], []):
-                        if (
-                            bounds
-                            and bounds[0] <= y <= bottom <= bounds[2]
-                            and bounds[1] <= x <= right <= bounds[3]
-                        ):
-                            by_ref[key] = target
-                            break
-            if by_ref[key]:
-                graph.link(b.id, "depends_on" if addr else "plots", by_ref[key], cell=addr, reference=ref)
+        formula_evidence(graph)
 
 
 def _cached_chart_series(root):

@@ -144,10 +144,14 @@ def _tables(sheet, digest):
 
 def _fragments(block, grid, budget, measure):
     """Split oversized records only at cell boundaries, or within one labelled value."""
-    names = grid.attributes["columns"]
     values = block.attributes["values"]
-    letters = grid.attributes["letters"]
+    letters = block.attributes.get("letters", grid.attributes["letters"])
     number = block.attributes["row"]
+    names = (
+        [f"{letter}{number}" for letter in letters]
+        if grid.attributes.get("physical")
+        else grid.attributes["columns"]
+    )
     key = f"{names[0]}: {values[0]}" if values[0] else ""
     group = []
     active = []
@@ -206,7 +210,7 @@ def _fragments(block, grid, budget, measure):
 def _row_chunks(grid, rows, budget, measure, pack_rows=True):
     heading = " › ".join(filter(None, (grid.source["sheet"], grid.text)))
     prefix = heading + "\n" + " | ".join(grid.attributes["columns"]) + "\n"
-    compact = pack_rows and grid.attributes["row_count"] > 12
+    compact = pack_rows and not grid.attributes.get("physical") and grid.attributes["row_count"] > 12
     lines, members = [], []
 
     def emit():
@@ -696,3 +700,74 @@ def iter_native_sections(document, *, presentation: bool = False):
                 else f"{'slide' if presentation else 'page'} {page}"
             )
             yield label, text
+
+
+def _physical_tables(sheet, digest):
+    """Index the sparse rows of a form without assuming any header, table, or data types."""
+    from openpyxl.utils import get_column_letter
+
+    if sheet._physical is None or sheet.state != "visible":
+        return
+    hidden_cols = set(sheet.hidden_columns)
+    hidden_rows = set(sheet.hidden_rows)
+    merges = iter(sorted(area for ref in sheet.merges if (area := range_position(ref))))
+    upcoming = next(merges, None)
+    active = []
+    grid = Block(
+        f"{digest}:s{sheet.index}:physical",
+        "grid",
+        "",
+        {"sheet": sheet.name, "range": "A1"},
+        None,
+        {"physical": True, "columns": [], "letters": [], "header_rows": [], "row_count": 0},
+    )
+
+    def entries():
+        nonlocal upcoming, active
+        right = 1
+        for number, hidden, cols, values, uncached in sheet._physical():
+            if hidden or number in hidden_rows:
+                continue
+            active = [rect for rect in active if rect[2] >= number]
+            while upcoming and upcoming[0] <= number:
+                if upcoming[2] >= number:
+                    active.append(upcoming)
+                upcoming = next(merges, None)
+            active.sort(key=lambda a: a[1])
+            letters, display = [], []
+            pos = 0
+            for col, value in zip(cols, values, strict=True):
+                letter = get_column_letter(col)
+                if letter in hidden_cols:
+                    continue
+                while pos < len(active) and active[pos][3] < col:
+                    pos += 1
+                if pos < len(active) and active[pos][1] <= col and (number, col) != active[pos][:2]:
+                    continue
+                if value is None and col in (uncached or {}):
+                    value = "[no cached result]"
+                if value is None or value == "":
+                    continue
+                letters.append(letter)
+                display.append(_label(value))
+                right = max(right, col)
+            if not letters:
+                continue
+            addresses = [f"{letter}{number}" for letter in letters]
+            loc = {"sheet": sheet.name, "range": f"{addresses[0]}:{addresses[-1]}", "row": number}
+            body = " | ".join(f"{a}={v}" for a, v in zip(addresses, display, strict=True))
+            grid.source["range"] = f"A1:{get_column_letter(right)}{number}"
+            grid.attributes["row_count"] += 1
+            yield (
+                Block(
+                    f"{grid.id}:r{number}",
+                    "row",
+                    body,
+                    loc,
+                    grid.id,
+                    {"values": display, "letters": letters, "row": number},
+                ),
+                addresses,
+            )
+
+    yield grid, entries()

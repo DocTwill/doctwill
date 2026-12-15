@@ -28,7 +28,7 @@ The equivalent CLI command is `doctwill report.xlsx --include-table-cells -f jso
 
 Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For supported merged grids both produce table-local labels such as `R4C3:R5C4=Under renovation`. A long value repeats its range on each fragment. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
 
-PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX, the layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
+PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX and XLSM in the development source, the default layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
 
 The Markdown splitter accepts the native flat HTML table syntax and pipe grids. Foreign markup and impossible budgets use the caller's prose path or signal an error. Structural comments are preserved in the original Markdown. A standalone location comment is attached to its following chunk when space permits and omitted from retrieval when it would create a marker-only chunk.
 
@@ -46,3 +46,5 @@ The first command renders each seed as XLSX, DOCX, PPTX and a ruled PDF. The sec
 With the frozen [real-world corpus](../benchmarks/realworld/README.md), run `python benchmarks/realworld/merges.py` to compare the structured output with Office XML. This check audits merge geometry. It does not check the interpretation of cell contents or execute OCR.
 
 For cross-engine results on dense tables, see the [five-format comparison](../benchmarks/engines/merged/README.md). DocTwill 0.1.0 retains rendered HTML spans when converting these Office files and ruled PDFs. When the input itself is HTML, this version extracts the text and loses the cell grid.
+
+The [development reader](industry.md) preserves HTML input tables and supports physical worksheet rows. See the [post-development replay](../benchmarks/domain/README.md#file-coverage) for results separate from the 0.1.0 release.

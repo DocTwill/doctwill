@@ -71,6 +71,7 @@ pub struct Grid {
     anchors: Vec<usize>,
     row: usize,
     next_merge: usize,
+    header_rows: usize,
 }
 impl Grid {
     pub fn new(
@@ -106,8 +107,14 @@ impl Grid {
             anchors: vec![0; columns],
             row: 0,
             next_merge: 0,
+            header_rows: 1,
         })
     }
+    /// Preserve explicitly declared header bands in span-bearing markup.
+    pub fn set_header_rows(&mut self, count: usize) {
+        self.header_rows = count;
+    }
+
     pub fn row(&mut self, out: &mut Builder, fields: &[String], source: Source) -> Result<()> {
         let table = &mut self.table;
         self.row += 1;
@@ -195,7 +202,11 @@ impl Grid {
                 continue;
             }
             if !markdown {
-                out.append(if header { "<th" } else { "<td" })?;
+                out.append(if self.row <= self.header_rows {
+                    "<th"
+                } else {
+                    "<td"
+                })?;
             }
             if let Some(m) = anchor {
                 if m.colspan == 0
@@ -246,7 +257,11 @@ impl Grid {
                 .replace("\r\n", "\n")
                 .replace(['\n', '\r'], "<br>");
             out.append(&escaped)?;
-            out.append(if header { "</th>" } else { "</td>" })?;
+            out.append(if self.row <= self.header_rows {
+                "</th>"
+            } else {
+                "</td>"
+            })?;
         }
         if markdown {
             if header {

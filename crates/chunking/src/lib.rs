@@ -1,6 +1,7 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
 use doctwill_core::{Document, Error, Result, Source};
 use serde::Serialize;
+mod grid;
 
 #[derive(Debug, Serialize)]
 pub struct Chunk<'a> {
@@ -65,6 +66,20 @@ pub struct Passage<'a> {
 
 fn same_area(a: &Source, b: &Source) -> bool {
     match (a, b) {
+        (
+            Source::Cad {
+                insert: Some(i),
+                layout: a,
+                layer: x,
+                ..
+            },
+            Source::Cad {
+                insert: Some(j),
+                layout: b,
+                layer: y,
+                ..
+            },
+        ) => i == j && a == b && x == y,
         (Source::Sheet { sheet: x, .. }, Source::Sheet { sheet: y, .. }) => x == y,
         (Source::Lines { .. }, Source::Lines { .. })
         | (Source::Element { .. }, Source::Element { .. })
@@ -90,8 +105,9 @@ pub fn passages(
     let mut table_idx = 0;
     let mut used = 0;
     let mut header = String::new();
+    let mut grid = grid::Rows::default();
     for (i, block) in doc.blocks.iter().enumerate() {
-        let mut text = doc
+        let text = doc
             .block_text(block)
             .ok_or_else(|| Error::Invalid("invalid block offsets".into()))?;
         let table = doc.tables.get(table_idx);
@@ -112,6 +128,7 @@ pub fn passages(
             && t.start_block == i
         {
             boundary += 1;
+            grid = grid::Rows::default();
             header = t
                 .headers
                 .iter()
@@ -120,6 +137,34 @@ pub fn passages(
                 .join(" | ");
             if header.chars().count() + 2 > max_chars / 2 {
                 header.clear();
+            }
+        }
+        let mut text = text;
+        let rendered;
+        let cad;
+        if in_table
+            && let Some(t) = table
+            && !t.merges.is_empty()
+        {
+            rendered = grid.render(text, i - t.start_block + 1, max_chars)?;
+            if let Some(ref body) = rendered {
+                text = body;
+                header.clear();
+            }
+        } else if let Source::Cad {
+            layout,
+            layer,
+            block,
+            ..
+        } = &block.source
+        {
+            let prefix = match block {
+                Some(b) => format!("{layout} / {layer} / {b}"),
+                None => format!("{layout} / {layer}"),
+            };
+            if prefix.chars().count() < max_chars / 2 {
+                cad = format!("{prefix}: {text}");
+                text = &cad;
             }
         }
         let id = format!("{}:b{}", doc.metadata.sha256, i + 1);
@@ -152,6 +197,13 @@ pub fn passages(
                 && pos > cut / 2
             {
                 cut = pos + 1;
+            }
+            if cut < text.len()
+                && in_table
+                && let Some(bound) = text[..cut].rfind(" | ")
+                && bound >= cut / 3
+            {
+                cut = bound + 3;
             }
             let (part, rest) = text.split_at(cut);
             let body = prefix + part;

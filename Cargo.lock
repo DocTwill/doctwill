@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -691,15 +691,16 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "doctwill-core",
+ "roxmltree",
  "serde",
 ]
 
 [[package]]
 name = "doctwill-cli"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "clap",
  "doctwill",
@@ -709,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -719,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-layout"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -727,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "avif-decode",
  "base64 0.22.1",
@@ -761,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "doctwill",
  "pyo3",
@@ -771,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.1.0"
+version = "0.2.0-dev.1"
 dependencies = [
  "doctwill-core",
 ]

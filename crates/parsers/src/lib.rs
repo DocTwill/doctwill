@@ -1,13 +1,16 @@
 //! File dispatch and native parsers. Optional hooks run only when configured.
 pub mod biff;
 mod data;
+mod dxf;
 mod ods;
 mod office;
 pub mod typed;
 mod visibility;
+mod workflows;
 pub mod worksheet;
 pub use data::{Records, Rows};
 
+mod markup;
 mod media;
 mod pdf;
 mod pdf_aligned;
@@ -38,7 +41,12 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             | Format::Jsonl
             | Format::Xml
     ) {
-        let label = session.services.encoding.as_deref().unwrap_or("utf-8");
+        let label = session
+            .services
+            .encoding
+            .as_deref()
+            .or_else(|| encoding_rs::Encoding::for_bom(&bytes).map(|(e, _)| e.name()))
+            .unwrap_or("utf-8");
         let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
             .ok_or_else(|| doctwill_core::Error::Option(format!("unknown encoding {label}")))?;
         out.field("encoding", encoding.name().to_ascii_lowercase());
@@ -55,6 +63,7 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
         bytes
     };
     match format {
+        Format::Dxf => dxf::parse(out, &bytes, session.services.encoding.as_deref())?,
         Format::Pdf => pdf::parse(out, bytes, session)?,
         Format::Png
         | Format::Jpeg
@@ -89,8 +98,14 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     Some(1),
                 )?;
             }
+            // For an HTML-only MIME part the text accessor strips tables.
+            // Prefer its actual HTML body. Never process attachments or fetch remote content.
             for index in 0..msg.text_body_count() {
-                if let Some(body) = msg.body_text(index) {
+                if let Some(mail_parser::PartType::Html(body)) =
+                    msg.text_part(index as u32).map(|p| &p.body)
+                {
+                    markup::html(out, body)?;
+                } else if let Some(body) = msg.body_text(index) {
                     out.block(
                         body.trim(),
                         Kind::Text,
@@ -121,29 +136,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     doctwill_layout::text(out, text, format == Format::Md)?;
                 }
                 Format::Json | Format::Jsonl => data::json(out, text, options.strict_jsonl)?,
-                Format::Html => {
-                    let converter = htmd::HtmlToMarkdown::builder()
-                        .skip_tags(vec!["script", "style", "head"])
-                        .build();
-                    let markdown = converter.convert(text)?;
-                    out.block(&markdown, Kind::Text, Source::Document, None)?;
-                }
-                Format::Xml => {
-                    let xml = roxmltree::Document::parse(text).map_err(invalid)?;
-                    out.field("root_tag", xml.root_element().tag_name().name());
-                    for (i, node) in xml.descendants().filter(|n| n.is_text()).enumerate() {
-                        let value = node.text().unwrap_or_default().trim();
-                        if !value.is_empty() {
-                            let tag = node.parent_element().unwrap().tag_name().name();
-                            out.block(
-                                &format!("**{tag}**: {value}"),
-                                Kind::Text,
-                                Source::Element { element: i + 1 },
-                                None,
-                            )?;
-                        }
-                    }
-                }
+                Format::Html => markup::html(out, text)?,
+                Format::Xml => markup::xml(out, text)?,
                 _ => unreachable!(),
             }
         }

@@ -28,6 +28,8 @@ class DocumentFormat(Enum):
     RTF = "rtf"
     PPS = "pps"
 
+    DXF = "dxf"
+
     # PDF
     PDF = "pdf"
 

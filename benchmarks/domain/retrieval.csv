@@ -1,0 +1,12 @@
+dataset,view,queries,answer_at_1,scoped_at_1,scoped_at_5,other_answer_at_1,chunks,characters,errors
+generated,release,178,23,22,28,131,96,23706,1
+generated,flat,178,36,24,34,142,105,25751,0
+generated,graph,178,178,178,178,0,183,25264,0
+frozen,release,67,17,7,7,21,645,164212,0
+frozen,flat,67,17,7,7,21,645,164212,0
+frozen,graph,67,15,15,27,3,4385,472844,0
+frozen,physical,67,26,25,51,4,4122,440002,0
+fresh,release,9,2,2,2,0,1,154,1
+fresh,flat,9,3,2,2,0,217,55304,0
+fresh,graph,9,6,6,9,0,607,53537,0
+fresh,physical,9,7,7,8,1,365,38769,0

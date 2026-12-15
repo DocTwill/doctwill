@@ -1,6 +1,6 @@
 # Benchmark and verification report
 
-See the [cross-engine benchmarks](engines/README.md) and the [merged-cell results for 0.1.0](engines/merged/README.md) for current comparisons.
+See the [development retrieval tests](domain/README.md) for workbook, CAD and markup coverage. See the [cross-engine benchmarks](engines/README.md) and the [merged-cell results for 0.1.0](engines/merged/README.md) for current comparisons.
 
 For the current release candidate see the [real-world comparison, acceptance checks and reproduction commands](realworld/README.md). The older controlled fixture timings below are retained for comparison.
 

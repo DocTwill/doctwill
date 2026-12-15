@@ -14,3 +14,4 @@ include = ["/src/**", "/tests/**", "/LICENSE-MIT", "/LICENSE-APACHE"]
 [dependencies]
 doctwill-core.workspace = true
 serde.workspace = true
+roxmltree = "0.21"

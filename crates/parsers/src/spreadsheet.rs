@@ -212,7 +212,18 @@ fn row(
 
 pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
     let visibility = crate::visibility::worksheets(&bytes)?;
-    let mut book = Xlsx::new(Cursor::new(&bytes)).map_err(invalid)?;
+    let filtered;
+    let mut book = match Xlsx::new(Cursor::new(&bytes)) {
+        Ok(book) => book,
+        Err(calamine::XlsxError::RelationshipNotFound) => {
+            filtered = crate::visibility::without_unlinked_hidden(&bytes)?
+                .ok_or_else(|| invalid("unresolved worksheet relationship"))?;
+            out.warn("Excluded hidden sheet declarations with no package relationship.".into());
+            out.field("incomplete", true);
+            Xlsx::new(Cursor::new(&filtered)).map_err(invalid)?
+        }
+        Err(err) => return Err(invalid(err)),
+    };
     let opts = FormatOptions {
         date_system: if book.has_1904_epoch() {
             DateSystem::Date1904
@@ -227,6 +238,9 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
         .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
         .map(|s| s.name.clone())
         .collect();
+    if session.options.include_workflows {
+        super::workflows::inspect(out, &bytes, &visibility, &names);
+    }
     let mut worksheet_merges = serde_json::Map::new();
     let mut remaining = out.limits.max_cells;
     let mut total = 0usize;

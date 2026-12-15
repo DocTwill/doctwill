@@ -12,6 +12,12 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
+## Development preview · 0.2.0.dev1
+
+The [industry document guide](docs/industry.md) covers static XLSM workflows, multi-sheet formula links, physical row indexing, text DXF annotations, nested HTML tables and XML sections. These changes require the development source. The installation command above installs the published release.
+
+On [76 public workbook lookups](benchmarks/domain/README.md), physical rows retrieved the expected sheet, label and number together in the first five results on 59 queries. Inferred tables did so on 36 and fixed Markdown windows on nine. The views have different index sizes. These probes measure source retrieval with BM25. See the report for sampling limits and cases that failed.
+
 ## Benchmarks
 
 **100 public files in 0.545 seconds, with 89 MiB peak RSS.** DocTwill returned Markdown for every file and retained 99.93% of the reference text tokens. The mix was 40 PDFs, 20 Word documents, 20 slide decks and 20 Excel workbooks.
@@ -85,7 +91,8 @@ Batches process bounded groups of 1–64 documents. Results retain relative path
 | ODT, ODP, RTF | Text with available headings or slide numbers |
 | CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON and individually citable JSON Lines records |
 | TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |
-| HTML, HTM, XML, EML | Converted HTML, XML text with parent tags, decoded email subjects and bodies. Email attachments are counted. |
+| HTML, HTM, XHTML, XML, EML | Development builds include span-aware HTML, CALS tables, scientific notation, XML section labels and layout graphs. Email attachments are counted. |
+| Text DXF | Development builds extract visible model and paper space annotations, layer and handle references and insert attributes. No geometry rendering or DWG support. |
 | PNG, JPEG, JPG, BMP, GIF, WebP, TIFF, TIF, HEIC, HEIF, AVIF | Decoded still image, dimensions, optional PNG export and OCR |
 
 Complex tables retain row and column spans in HTML by default. `table_style="markdown_grid"` emits merge annotations and direction markers, and `"styled_html"` adds inline styling. `extract_images=True` includes PNG data in `document.images`. Each entry carries a source, dimensions, digest and base64 data.

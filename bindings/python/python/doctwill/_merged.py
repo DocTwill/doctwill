@@ -161,11 +161,99 @@ def _pack_cells(cells, heading, limit, measure):
         yield pending
 
 
+def _labeled_rows(cells, depth, heading, limit, measure):
+    """Repeat the right header path and any continuing group label on split rows."""
+    from itertools import groupby
+
+    from .layout import _split
+
+    labels = {}
+    head = []
+    groups = {}
+    prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
+    body = False
+    for number, batch in groupby(cells, key=lambda c: c[0]):
+        row = list(batch)
+        if number <= depth:
+            head.extend(row)
+            for _, c, _, w, value in row:
+                if value and len(value) <= 128:
+                    for col in range(c, c + w):
+                        labels.setdefault(col, []).append(value)
+            continue
+        if not body:
+            yield from _pack_cells(head, heading, limit, measure)
+            body = True
+        groups = {k: v for k, v in groups.items() if v[0] >= number}
+        for r, c, h, w, value in row:
+            if c <= 2 and h > 1 and value and len(value) <= 100:
+                groups[c] = (r + h - 1, value)
+        # Include only the first identifying field as a repeatable row key.
+        keys = [item[1] for c, item in sorted(groups.items()) if not any(v[1] == c for v in row)]
+        key = row[0][4] if row[0][1] == 1 and len(row[0][4]) <= 100 else ""
+
+        def context(parts):
+            line = " · ".join(dict.fromkeys(v for v in parts if v))
+            return line + "\n" if line else ""
+
+        group = context(keys)
+        identity = context([*keys, key])
+        pending = ""
+        for idx, (r, c, h, w, value) in enumerate(row):
+            ref = reference(r, c, h, w) + "="
+            # A value spanning several columns only inherits their common headings.
+            path = [s for s in labels.get(c, []) if all(s in labels.get(k, []) for k in range(c + 1, c + w))]
+            label = " / ".join(dict.fromkeys(path))
+            field = (label + " " if label else "") + ref
+            if pending and measure(pending + " | " + field + value) <= limit:
+                pending += " | " + field + value
+                continue
+            if pending:
+                yield pending
+                pending = ""
+            scope = identity if idx else group
+            candidates = [prefix + scope + field, scope + field, prefix + field, field, scope + ref, ref]
+            fit = next((t for t in candidates if measure(t + value) <= limit), None)
+            if fit is not None:
+                pending = fit + value
+                continue
+            tag = next(
+                (t for t in candidates if measure(t + value[:1]) <= limit and measure(t) <= limit * 0.7), ref
+            )
+            for part in _split(value, tag, limit, measure):
+                if not part.startswith(tag):
+                    raise ValueError("Chunk cannot retain the source cell")
+                yield part
+        if pending:
+            yield pending
+    if not body:
+        yield from _pack_cells(head, heading, limit, measure)
+
+
 def chunk_html(lines, heading, limit, measure):
     if len(lines) < 3 or lines[0] not in STARTS or lines[-1] != "</table>":
         return None
     try:
-        return list(pack(html_cells(lines[1:-1]), heading, limit, measure)) or None
+        rows = lines[1:-1]
+        depth = 0
+        for line in rows:
+            if "<th" not in line or "<td" in line:
+                break
+            depth += 1
+        if depth and depth < len(rows) and depth <= 8:
+            # Multi-tier headers are explicit in HTML. An Office corner spanning
+            # two rows alongside horizontal groups also identifies the lower tier.
+            if (
+                depth == 1
+                and len(rows) > 2
+                and rows[0].startswith('<tr><th rowspan="2"')
+                and 'colspan="' in rows[0]
+                and "<td" in rows[1]
+            ):
+                depth = 2
+            if depth > 1 or any('rowspan="' in line for line in rows[1:]):
+                return list(_labeled_rows(html_cells(rows), depth, heading, limit, measure)) or None
+        return list(pack(html_cells(rows), heading, limit, measure)) or None
     except ValueError:
         # Malformed markup or impossibly small budget. Preserve the source.
         return None

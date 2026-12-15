@@ -766,6 +766,16 @@ class _XlsxSheet(_SheetSource):
                 if columns:
                     yield number, hidden, columns, values, uncached
 
+    def physical_rows(self):
+        """Replay stored coordinates through the bounded native XML reader."""
+        self.book.state.check()
+        clock = Clock(self.limits)
+        clock.restart()
+        for record in self.stream(clock):
+            clock.pause()
+            yield record
+            clock.restart()
+
     def fetch(self, wanted, clock):
         found = {}
         if not wanted:
@@ -848,6 +858,10 @@ class _XlsxBook:
         for index, (name, state, rid) in enumerate(entries):
             rel = rels.get(rid or "")
             state = state if state in ("visible", "hidden", "veryHidden") else "visible"
+            if rel is None and state != "visible":
+                # Preserve the original sheet index for scoped names, without inventing a part.
+                sheets.append(Sheet(name, index, "other", state))
+                continue
             if rel is None or rel.external or rel.target not in package:
                 raise InvalidWorkbookError(f"sheet {name!r}: its part is missing")
             if rel.kind == "worksheet":
@@ -946,6 +960,7 @@ class _XlsxBook:
             links=sheet_links,
             comments=sheet_comments,
             formulas=formulas,
+            _physical=source.physical_rows,
         )
         return sheet, headers
 

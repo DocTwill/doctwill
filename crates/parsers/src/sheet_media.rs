@@ -35,7 +35,7 @@ fn text<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<String> {
     Ok(data)
 }
 
-fn links<R: Read + Seek>(
+pub(super) fn links<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     part: &str,
     kind: &str,

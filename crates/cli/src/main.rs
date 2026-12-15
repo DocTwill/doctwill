@@ -48,6 +48,9 @@ struct Args {
     extract_images: bool,
     #[arg(long)]
     include_formulas: bool,
+    /// Add a static workflow inventory to workbook JSON. Never run macros.
+    #[arg(long)]
+    include_workflows: bool,
     /// Include sparse table cells with one-based coordinates in JSON.
     #[arg(long)]
     include_table_cells: bool,
@@ -76,6 +79,7 @@ fn run(args: Args) -> Result<bool> {
     loader.options.table_style = args.table_style.parse()?;
     loader.options.extract_images = args.extract_images;
     loader.options.include_formulas = args.include_formulas;
+    loader.options.include_workflows = args.include_workflows;
     loader.options.include_table_cells = args.include_table_cells;
     loader.options.force_ocr = args.force_ocr;
     let limits = &mut loader.options.limits;

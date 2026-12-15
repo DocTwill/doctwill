@@ -42,6 +42,7 @@ pub enum Format {
     Ppt,
     Pps,
     Xls,
+    Dxf,
     Html,
     Xml,
     Odt,
@@ -75,7 +76,8 @@ impl Format {
             "jsonl" | "ndjson" => Self::Jsonl,
             "pdf" => Self::Pdf,
             "xls" => Self::Xls,
-            "htm" | "html" => Self::Html,
+            "dxf" => Self::Dxf,
+            "htm" | "html" | "xhtml" => Self::Html,
             "xml" => Self::Xml,
             "odt" => Self::Odt,
             "odp" => Self::Odp,
@@ -160,6 +162,8 @@ pub struct Options {
     pub location_markers: bool,
     pub force_ocr: bool,
     pub include_formulas: bool,
+    /// Collect static spreadsheet workflow evidence, without running any macros.
+    pub include_workflows: bool,
     /// Retain nonempty cells and merge anchors before Markdown escaping.
     pub include_table_cells: bool,
 }
@@ -177,6 +181,15 @@ pub struct Metadata {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Source {
+    Cad {
+        layout: String,
+        layer: String,
+        entity: String,
+        handle: Option<String>,
+        block: Option<String>,
+        insert: Option<usize>,
+        element: usize,
+    },
     Cell {
         sheet: String,
         row: usize,

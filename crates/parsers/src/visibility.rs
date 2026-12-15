@@ -14,6 +14,7 @@ use zip::ZipArchive;
 #[derive(Default)]
 pub(crate) struct Hidden {
     pub part: String,
+    pub code_name: Option<String>,
     pub rich: Vec<(usize, u32, u32)>,
     rows: HashSet<u32>,
     columns: HashSet<u32>,
@@ -41,6 +42,12 @@ fn scan(input: impl Read) -> Result<Hidden> {
     let mut row = 0u32;
     loop {
         match xml.read_event_into(&mut buf).map_err(invalid)? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "sheetPr" => {
+                hidden.code_name = tag
+                    .try_get_attribute("codeName")
+                    .map_err(invalid)?
+                    .map(|a| a.value.into_owned());
+            }
             Event::Start(tag) | Event::Empty(tag)
                 if matches!(tag.local_name().as_ref(), "row" | "col") =>
             {
@@ -141,4 +148,64 @@ pub(crate) fn worksheets(bytes: &[u8]) -> Result<HashMap<String, Hidden>> {
         result.insert(name.to_owned(), info);
     }
     Ok(result)
+}
+
+/// Make a private value-reader view on a missing relationship. The original
+/// workbook remains the source for names, sheet indices, signatures and hashes.
+pub(super) fn without_unlinked_hidden(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+    let mut main = String::new();
+    let mut rels = String::new();
+    zip.by_name("xl/workbook.xml")
+        .map_err(invalid)?
+        .read_to_string(&mut main)?;
+    zip.by_name("xl/_rels/workbook.xml.rels")
+        .map_err(invalid)?
+        .read_to_string(&mut rels)?;
+    let registry = roxmltree::Document::parse(&rels).map_err(invalid)?;
+    let known: HashSet<_> = registry
+        .descendants()
+        .filter_map(|n| n.attribute("Id"))
+        .collect();
+    let wb = roxmltree::Document::parse(&main).map_err(invalid)?;
+    let mut cleaned = String::new();
+    let mut pos = 0;
+    for node in wb.descendants().filter(|n| {
+        n.tag_name().name() == "sheet"
+            && n.parent_element()
+                .is_some_and(|p| p.tag_name().name() == "sheets")
+    }) {
+        let linked = node
+            .attributes()
+            .any(|a| a.name() == "id" && known.contains(a.value()));
+        if linked {
+            continue;
+        }
+        if !matches!(node.attribute("state"), Some("hidden" | "veryHidden")) {
+            return Ok(None);
+        }
+        let span = node.range();
+        cleaned.push_str(&main[pos..span.start]);
+        pos = span.end;
+    }
+    if pos == 0 {
+        return Ok(None);
+    }
+    cleaned.push_str(&main[pos..]);
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let file = zip.by_index(i).map_err(invalid)?;
+        let name = file.name().map_err(invalid)?;
+        if name == "xl/workbook.xml" {
+            writer
+                .start_file("xl/workbook.xml", SimpleFileOptions::default())
+                .map_err(invalid)?;
+            writer.write_all(cleaned.as_bytes())?;
+        } else {
+            writer.raw_copy_file(file).map_err(invalid)?;
+        }
+    }
+    Ok(Some(writer.finish().map_err(invalid)?.into_inner()))
 }

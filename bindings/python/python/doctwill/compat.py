@@ -184,7 +184,9 @@ class UnifiedDocumentLoader:
             if supported:
                 return fmt
         ext = file_path.suffix.lower()[1:]
-        return DocumentFormat({"htm": "html", "markdown": "md", "text": "txt", "log": "txt"}.get(ext, ext))
+        return DocumentFormat(
+            {"htm": "html", "xhtml": "html", "markdown": "md", "text": "txt", "log": "txt"}.get(ext, ext)
+        )
 
     def _engine(self, extract_images, ocr_images, delimiter, encoding):
         handler = self.ocr if ocr_images else None
@@ -274,7 +276,7 @@ class UnifiedDocumentLoader:
             batch = engine.batch(root, workers=workers)
         else:
             candidates = root.rglob(pattern) if recursive else root.glob(pattern)
-            allowed = set(self.supported_formats + ["log", "text", "htm", "markdown", "ndjson"])
+            allowed = set(self.supported_formats + ["log", "text", "htm", "xhtml", "markdown", "ndjson"])
             paths = [
                 p
                 for p in sorted(candidates)
@@ -390,7 +392,7 @@ class UnifiedDocumentLoader:
         dest = Path(output_dir) if output_dir else root
         nested = options.get("save_files", True) and is_inside(dest, root) and not is_inside(root, dest)
         paths = root.rglob("*") if recursive else root.glob("*")
-        allowed = set(self.supported_formats + ["log", "text", "htm", "markdown", "ndjson"])
+        allowed = set(self.supported_formats + ["log", "text", "htm", "xhtml", "markdown", "ndjson"])
         files = [
             p
             for p in sorted(paths)
