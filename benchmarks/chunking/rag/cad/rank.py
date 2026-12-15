@@ -19,34 +19,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from capture import FORMATS, LIMIT, packed
 from evidence import classify, windows
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from prepare import encode
+from prepare import load_model as weights
+
 BASE = Path(__file__).resolve().parents[3]
 READERS = ("doctwill", "docling", "markitdown", "pymupdf4llm", "tika", "xberg")
-CHECKPOINT = {
-    "model.safetensors": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397",
-    "tokenizer.json": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1",
-    "config.json": "595e4cab2093732efd5dbe084fd5c1826b5eea693b73b4c1fd971672867d2e54",
-}
 
 
 def database(bundle):
     return sqlite3.connect((bundle / "bank/qa.sqlite").resolve().as_uri() + "?mode=ro", uri=True)
-
-
-def weights(folder):
-    from model2vec import StaticModel
-
-    for name, expected in CHECKPOINT.items():
-        with (folder / name).open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                raise ValueError("Unexpected checkpoint file " + name)
-    return StaticModel.from_pretrained(folder, max_length=None, normalize=True, force_download=False)
-
-
-def encode(model, texts):
-    out = np.asarray(model.encode(texts, max_length=None, normalize=True), dtype=np.float32)
-    if out.shape != (len(texts), 256) or not np.isfinite(out).all():
-        raise ValueError("Invalid encoder result")
-    return out
 
 
 def top(queries, passages):
