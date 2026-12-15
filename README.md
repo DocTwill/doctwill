@@ -4,7 +4,7 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-**Local development build 0.1.0.dev6.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
+**Local development build 0.1.0.dev7.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
 
 ## Quick start
 
@@ -37,6 +37,8 @@ PDF reads can report `metadata["numeric_review"]` with the one-based page and nu
 
 ## Data loading
 
+See [the loader audit](docs/loaders.md) for native processing boundaries, the three typed XLS modes and migration considerations.
+
 - `load(path)` and `load_bytes(filename, data)` produce one document. The extension selects the parser. Pass `encoding="big5"` or another supported encoding for non-UTF-8 text.
 - `loader.rows("sales.csv")` streams UTF-8 CSV or TSV records as lists of strings, including the header. CSV detects comma, semicolon, tab or pipe. `delimiter` overrides CSV detection. TSV preserves literal quotes.
 - `loader.records("events.jsonl")` streams UTF-8 records as pairs of physical line number and decoded value. An invalid record raises `DocumentError`. The next call continues with the following record. `load` skips malformed JSONL lines with a warning unless `strict_jsonl=True`.
@@ -62,7 +64,7 @@ Batches process bounded groups of 1–64 documents. Results retain relative path
 | DOCX, DOC | Ordered elements, paragraphs, captions, headings and tables. Word page locations require optional rendering. |
 | PPTX, PPT, PPS | Physical slide numbers and content without hidden slides or speaker notes. The layout utility can include notes separately. |
 | XLSX, XLSM | Visible sheets and rows, table regions, merged spans, formatted numbers, dates, cached values and optional `include_formulas=True`. Formulas and macros are never executed. |
-| XLS, ODS | Legacy worksheet content and OpenDocument grids. The separate typed XLS reader uses LibreOffice. |
+| XLS, ODS | Legacy worksheet content and OpenDocument grids. Typed BIFF8 tables use Rust. Rich or older XLS files use the LibreOffice compatibility path. |
 | ODT, ODP, RTF | Text with available headings or slide numbers |
 | CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON and individually citable JSON Lines records |
 | TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |

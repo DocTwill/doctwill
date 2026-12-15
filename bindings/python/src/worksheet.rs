@@ -1,4 +1,5 @@
 use doctwill::{Error, Note, RawRow, Worksheet};
+use pyo3::IntoPyObjectExt;
 use pyo3::{prelude::*, types::PyBytes};
 use std::io::{self, Read};
 
@@ -37,6 +38,49 @@ impl SheetReader {
             value_bytes,
         ))
     }
+    fn scan(
+        &mut self,
+        py: Python<'_>,
+        shared: &[u8],
+        temporal: std::collections::HashSet<String>,
+    ) -> PyResult<(Vec<doctwill::typed::ScanRow>, Vec<Note>, bool)> {
+        let (rows, notes, done) = self.batch(py)?;
+        let codes = py.detach(|| {
+            rows.into_iter()
+                .map(|row| doctwill::typed::classify(row, shared, &temporal))
+                .collect()
+        });
+        Ok((codes, notes, done))
+    }
+    fn values(
+        &mut self,
+        py: Python<'_>,
+        shared: &[u8],
+        temporal: std::collections::HashSet<String>,
+    ) -> PyResult<(Py<PyAny>, Vec<Note>, bool)> {
+        use doctwill::typed::Scalar;
+        let (rows, notes, done) = self.batch(py)?;
+        let results = py.detach(|| {
+            rows.into_iter()
+                .map(|r| doctwill::typed::values(r, shared, &temporal))
+                .collect::<Vec<_>>()
+        });
+        let mut output = Vec::with_capacity(results.len());
+        for (n, hidden, columns, fields, refs, special) in results {
+            let mut row = Vec::with_capacity(fields.len());
+            for f in fields {
+                row.push(match f {
+                    Scalar::Integer(v) => v.into_py_any(py)?,
+                    Scalar::Float(v) => v.into_py_any(py)?,
+                    Scalar::Bool(v) => v.into_py_any(py)?,
+                    Scalar::Text(v) => v.into_py_any(py)?,
+                    Scalar::Deferred => py.None(),
+                });
+            }
+            output.push((n, hidden, columns, row, refs, special));
+        }
+        Ok((output.into_py_any(py)?, notes, done))
+    }
     fn batch(&mut self, py: Python<'_>) -> PyResult<(Vec<RawRow>, Vec<Note>, bool)> {
         py.detach(|| {
             let mut rows = Vec::new();
@@ -66,5 +110,128 @@ impl SheetReader {
             }
             Ok((rows, std::mem::take(&mut self.0.notes), eof))
         })
+    }
+}
+
+use doctwill::biff;
+
+#[pyclass(frozen)]
+pub(crate) struct BiffSheet(biff::Sheet);
+
+#[pymethods]
+impl BiffSheet {
+    #[getter]
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+    #[getter]
+    fn state(&self) -> &str {
+        self.0.state
+    }
+    #[getter]
+    fn merges(&self) -> Vec<String> {
+        self.0.merges.clone()
+    }
+    #[getter]
+    fn hidden_columns(&self) -> Vec<(u32, u32)> {
+        self.0.hidden_columns.clone()
+    }
+    #[getter]
+    fn centered(&self) -> Vec<(u32, u32)> {
+        self.0.centered.iter().copied().collect()
+    }
+    #[getter]
+    fn hidden_rows(&self) -> Vec<u32> {
+        self.0.hidden_rows.iter().copied().collect()
+    }
+
+    fn batch(&self, py: Python<'_>, offset: usize) -> PyResult<Py<PyAny>> {
+        let sheet = &self.0;
+        let start = offset.min(sheet.rows.len());
+        let mut count = 0;
+        let mut end = start;
+        while end < sheet.rows.len() && end - start < 256 && count < 4096 {
+            count += sheet.rows[end].1.len();
+            end += 1;
+        }
+        super::view(py, &&sheet.rows[start..end])
+    }
+}
+
+type BiffBook = (bool, std::collections::HashMap<u16, String>, Vec<BiffSheet>);
+#[pyfunction]
+pub(crate) fn read_biff(
+    py: Python<'_>,
+    data: &[u8],
+    sheets: usize,
+    cells: usize,
+    value: usize,
+    merges: usize,
+) -> PyResult<Option<BiffBook>> {
+    let result = py.detach(|| biff::read(data, sheets, cells, value, merges));
+    match result {
+        Ok(book) => Ok(book.map(|v| {
+            (
+                v.date1904,
+                v.formats,
+                v.sheets.into_iter().map(BiffSheet).collect(),
+            )
+        })),
+        Err(Error::Limit(name, max)) => Err(super::LimitError::new_err((name, max))),
+        Err(e) => Err(super::exception(e)),
+    }
+}
+
+#[pyclass]
+pub(crate) struct DelimitedReader(doctwill::typed::Delimited);
+#[pymethods]
+impl DelimitedReader {
+    #[new]
+    fn new(
+        delimiter: char,
+        quoting: bool,
+        skip: usize,
+        columns: usize,
+        value_bytes: usize,
+        field_chars: usize,
+    ) -> Self {
+        Self(doctwill::typed::Delimited::new(
+            delimiter,
+            quoting,
+            skip,
+            columns,
+            value_bytes,
+            field_chars,
+        ))
+    }
+    fn feed(&mut self, py: Python<'_>, data: &str, eof: bool, scan: bool) -> PyResult<Py<PyAny>> {
+        let rows = py.detach(|| self.0.push(data, eof)).map_err(|e| match e {
+            Error::Limit(name, value) => super::LimitError::new_err((name, value)),
+            other => super::exception(other),
+        })?;
+        if scan {
+            let codes = py.detach(|| {
+                rows.into_iter()
+                    .map(|(r, values)| {
+                        (
+                            r,
+                            values
+                                .into_iter()
+                                .map(|(c, v)| c << 4 | doctwill::typed::field_kind(&v))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            return codes.into_py_any(py);
+        }
+        let output = rows
+            .into_iter()
+            .map(|(r, values)| {
+                let (cols, text): (Vec<_>, Vec<_>) = values.into_iter().unzip();
+                (r, false, cols, text, py.None())
+            })
+            .collect::<Vec<_>>();
+        output.into_py_any(py)
     }
 }

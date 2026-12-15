@@ -51,8 +51,15 @@ __all__ = [
 ]
 
 
-def read_workbook(source, *, limits=None, filename=None, include_formulas=False):
-    """Read typed tables, formulas and artwork. The utilities extra supplies the Python type helpers."""
+def read_workbook(source, *, limits=None, filename=None, include_formulas=False, xls_engine="auto"):
+    """Read typed tables, formulas and artwork.
+
+    The default reads tabular BIFF8 files natively. Pass xls_engine="native"
+    to forbid external conversion, or "libreoffice" for the legacy conversion path.
+    The utilities extra supplies the Python type helpers.
+    """
     from .reader import read_workbook as read
 
-    return read(source, limits=limits, filename=filename, include_formulas=include_formulas)
+    return read(
+        source, limits=limits, filename=filename, include_formulas=include_formulas, xls_engine=xls_engine
+    )

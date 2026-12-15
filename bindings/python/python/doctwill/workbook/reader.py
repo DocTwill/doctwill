@@ -21,7 +21,6 @@ from doctwill.utils.number_format import format_cell_value
 from doctwill.workbook import cells as k
 from doctwill.workbook.cells import CellReader, Styles, text_kind
 from doctwill.workbook.delimited import Delimited, caster
-from doctwill.workbook.delimited import text_kind as field_kind
 from doctwill.workbook.drawings import image_from_part, in_cell_pictures, read_drawing
 from doctwill.workbook.layout import Grid, TablePlan, find_tables
 from doctwill.workbook.model import (
@@ -65,16 +64,20 @@ def read_workbook(
     limits: WorkbookLimits | None = None,
     filename: str | None = None,
     include_formulas: bool = False,
+    xls_engine: str = "auto",
 ) -> Workbook:
     """Read a spreadsheet as typed tables.
 
     Args:
         source: a path, a binary file object (seekable or not) or the file's bytes. Formats: ``.xlsx``,
-            ``.xlsm``, ``.xls`` (converted by LibreOffice first), ``.csv`` and ``.tsv``. The format comes from
+            ``.xlsm``, ``.xls`` (BIFF8 or LibreOffice), ``.csv`` and ``.tsv``. The format comes from
             the extension of the path, of ``filename`` or of the stream's ``name``, else from the content.
         limits: bounds on the work the file may cause (:class:`WorkbookLimits`; its defaults when None).
         include_formulas: expose worksheet formulas by cell address, including cached ones.
         filename: the file's name, when ``source`` is a stream or bytes.
+        xls_engine: "auto" reads supported BIFF8 tables in Rust and uses LibreOffice
+            for older or richer workbooks. "native" rejects workbooks that need conversion.
+            "libreoffice" reproduces the converted legacy values and format strings.
 
     Returns:
         An open :class:`Workbook`; close it (or use ``with``) when done. The file is scanned once here; rows
@@ -86,6 +89,8 @@ def read_workbook(
         InvalidWorkbookError: the file is damaged, encrypted or not a spreadsheet.
         ConversionError: LibreOffice could not convert a ``.xls`` file.
     """
+    if xls_engine not in ("auto", "native", "libreoffice"):
+        raise ValueError("xls_engine must be auto, native or libreoffice")
     limits = WorkbookLimits() if limits is None else limits
     if not isinstance(limits, WorkbookLimits):
         raise TypeError("limits must be a WorkbookLimits")
@@ -97,12 +102,20 @@ def read_workbook(
         if fmt in ("csv", "tsv"):
             sheets = _DelimitedBook(stream, fmt, stem, limits, clock, state).read()
         else:
-            if fmt == "xls":
-                stream = _from_xls(stream, clock, closers)
-            book = _XlsxBook(stream, limits, clock, state)
-            book.include_formulas = include_formulas
-            closers.append(book.close)
-            sheets = book.read()
+            sheets = (
+                _read_biff(stream, limits, clock, state, closers)
+                if fmt == "xls" and xls_engine != "libreoffice"
+                else None
+            )
+            if sheets is None:
+                if fmt == "xls":
+                    if xls_engine == "native":
+                        raise UnsupportedFormatError("This XLS requires the LibreOffice compatibility reader")
+                    stream = _from_xls(stream, clock, closers)
+                book = _XlsxBook(stream, limits, clock, state)
+                book.include_formulas = include_formulas
+                closers.append(book.close)
+                sheets = book.read()
         closers.append(state.close)
         return Workbook(fmt, tuple(sheets), _on_close=closers)
     except BaseException:
@@ -284,6 +297,8 @@ class _Cursor:
 
 class _SheetSource:
     """Reads a sheet's rows: ``(number, hidden, columns, values, {column: formula} or None)``."""
+
+    centered: set[tuple[int, int]] | None = None
 
     def __init__(self, limits: WorkbookLimits):
         self.limits = limits
@@ -470,7 +485,7 @@ def _make_tables(
     labels: dict[tuple[int, int], str] = {}
     tables = []
     for plan in plans:
-        names = _names(plan, found)
+        names = _names(plan, found, source.centered)
         for row in plan.header_rows:
             for column in range(plan.low, plan.high + 1):
                 if (row, column) in found:
@@ -527,7 +542,7 @@ def _column(name: str, column: int, kind: str, hint: str | None):
     return Column(name, get_column_letter(column), column, kind, hint)
 
 
-def _names(plan: TablePlan, found) -> list[str]:
+def _names(plan: TablePlan, found, centered=None) -> list[str]:
     """Column names: the header rows' texts, top-down, joined with ``/``; unique."""
     covering: dict[tuple[int, int], tuple[int, int]] = {}
     for merge in plan.header_merges:
@@ -535,6 +550,19 @@ def _names(plan: TablePlan, found) -> list[str]:
             if merge.first_row <= row <= merge.last_row:
                 for column in range(max(plan.low, merge.first_column), min(plan.high, merge.last_column) + 1):
                     covering[(row, column)] = (merge.first_row, merge.first_column)
+    if centered:
+        # Center Across Selection affects header context only. A blank
+        # data cell under the same alignment must still be blank.
+        for row in plan.header_rows:
+            origin = None
+            for column in range(plan.low, plan.high + 1):
+                cell = (row, column)
+                if cell not in centered or cell in covering:
+                    origin = None
+                elif cell in found:
+                    origin = cell
+                elif origin is not None:
+                    covering[cell] = origin
     names: list[str] = []
     used: set[str] = set()
     following: dict[str, int] = {}  # the next suffix to try for a repeated name
@@ -562,6 +590,149 @@ def _names(plan: TablePlan, found) -> list[str]:
 # --------------------------------------------------------------------------- .xlsx
 
 
+class _BiffSheet(_SheetSource):
+    """Replay a bounded BIFF8 cell store. The Rust reader owns the decoded data."""
+
+    def __init__(self, sheet, formats, date1904, limits):
+        super().__init__(limits)
+        self.sheet = sheet
+        self.hidden = set(sheet.hidden_rows)
+        self.centered = set(sheet.centered)
+        self.formats = formats
+        self.cells = CellReader(None, formats, date1904)
+
+    def _records(self, clock):
+        start = 0
+        while True:
+            clock.check()
+            batch = self.sheet.batch(start)
+            if not batch:
+                break
+            start += len(batch)
+            yield from batch
+
+    def stream(self, clock):
+        value = self.cells.value
+        for number, fields in self._records(clock):
+            columns, values = [], []
+            for column, ty, fmt, raw in fields:
+                found = value(ty, fmt, raw)
+                if found is not None:
+                    columns.append(column)
+                    values.append(found)
+            if columns:
+                yield number, number in self.hidden, columns, values, None
+
+    def fetch(self, wanted, clock):
+        found = {}
+        last = max(wanted, default=0)
+        for number, fields in self._records(clock):
+            if number > last:
+                break
+            if number in wanted:
+                for column, ty, fmt, raw in fields:
+                    value = self.cells.value(ty, fmt, raw)
+                    if value is not None:
+                        found[number, column] = (value, self.formats.formats.get(fmt, "General"))
+        return found
+
+    def close(self):
+        super().close()
+        self.sheet = None
+
+    def describe(self, index, budget, state, clock):
+        grid = Grid()
+        kind = self.cells.kind
+        for number, fields in self._records(clock):
+            codes = [col << 4 | typ for col, ty, fmt, raw in fields if (typ := kind(ty, fmt, raw, None))]
+            if codes:
+                grid.add(number, codes)
+                budget.add("cells", len(codes), "max_cells")
+                if len(grid) > self.limits.max_rows:
+                    raise WorkbookLimitError("max_rows", self.limits.max_rows)
+        used = grid.columns()
+        if len(used) > self.limits.max_columns:
+            raise WorkbookLimitError("max_columns", self.limits.max_columns)
+        merges = self.sheet.merges
+        budget.add("merges", len(merges), "max_merges")
+        grid.set_merges(filter(None, map(range_position, merges)), clock.check)
+        tables, _ = _make_tables(
+            self.sheet.name,
+            grid,
+            self,
+            clock,
+            budget,
+            state,
+            [],
+            {},
+            {},
+            lambda kind_name: _as_datetime if kind_name == "datetime" else None,
+        )
+        last_row = grid.rows[-1] if used else 0
+        last_column = max(used, default=0)
+        hidden_cols = sorted(
+            {
+                col
+                for first, last in self.sheet.hidden_columns
+                for col in range(first, min(last, last_column) + 1)
+            }
+        )
+        return Sheet(
+            self.sheet.name,
+            index,
+            "worksheet",
+            self.sheet.state,
+            hidden_rows=tuple(sorted(n for n in self.hidden if n <= last_row)),
+            hidden_columns=tuple(get_column_letter(c) for c in hidden_cols),
+            merges=tuple(merges),
+            tables=tables,
+        )
+
+
+def _read_biff(stream, limits, clock, state, closers):
+    from doctwill._native import DocumentError, LimitError, read_biff
+
+    if stream.seek(0, 2) > limits.max_total_bytes:
+        raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
+    stream.seek(0)
+    if stream.read(8) != _OLE2:
+        stream.seek(0)
+        return None
+    stream.seek(0)
+    data = io.BytesIO()
+    while part := stream.read(1 << 20):
+        clock.check()
+        if data.tell() + len(part) > limits.max_total_bytes:
+            raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
+        data.write(part)
+    try:
+        result = read_biff(
+            data.getvalue(),
+            int(limits.max_sheets),
+            int(limits.max_cells),
+            int(limits.max_value_bytes),
+            int(limits.max_merges),
+        )
+    except LimitError as exc:
+        raise WorkbookLimitError(*exc.args) from exc
+    except DocumentError as exc:
+        raise InvalidWorkbookError(str(exc)) from exc
+    clock.check()
+    if result is None:
+        return None
+    date1904, declared, parts = result
+    styles = Styles()
+    styles.formats = {**k.BUILTIN_FORMATS, **k._EAST_ASIAN_FORMATS, **declared}
+    styles.temporal = {fmt: kind for fmt, code in styles.formats.items() if (kind := k.temporal_kind(code))}
+    budget = _Budget(limits)
+    sheets = []
+    for i, part in enumerate(parts):
+        source = _BiffSheet(part, styles, date1904, limits)
+        closers.append(source.close)
+        sheets.append(source.describe(i, budget, state, clock))
+    return sheets
+
+
 class _XlsxSheet(_SheetSource):
     def __init__(self, book: _XlsxBook, part: str):
         super().__init__(book.limits)
@@ -571,19 +742,27 @@ class _XlsxSheet(_SheetSource):
         value = self.book.cells.value
         with self.book.package.open(self.part) as stream:
             xml = SheetXml(stream, self.part, clock, self.limits)
-            for number, hidden, cells in xml.rows():
-                columns, values, uncached = [], [], None
-                with typed_errors(self.part):
-                    for column, ctype, style, text, formula in cells:
-                        found = value(ctype, style, text)
-                        if found is None:
-                            if formula is None or (ctype == "str" and text is not None):
-                                continue
-                            if uncached is None:
-                                uncached = {}
-                            uncached[column] = _formula(formula)
-                        columns.append(column)
-                        values.append(found)
+            strings = self.book.strings
+            for number, hidden, columns, values, refs, special in xml.values(
+                self.book._shared_kinds, self.book._temporal
+            ):
+                uncached = None
+                for offset, index in refs:
+                    values[offset] = strings[index]
+                if special:
+                    with typed_errors(self.part):
+                        for offset, (column, ctype, style, text, formula) in reversed(special):
+                            found = value(ctype, style, text)
+                            if found is None:
+                                if formula is None or (ctype == "str" and text is not None):
+                                    del columns[offset], values[offset]
+                                    continue
+                                if uncached is None:
+                                    uncached = {}
+                                uncached[column] = _formula(formula)
+                            values[offset] = found
+                    if uncached:
+                        uncached = dict(reversed(uncached.items()))
                 if columns:
                     yield number, hidden, columns, values, uncached
 
@@ -662,6 +841,8 @@ class _XlsxBook:
             elif rel.kind == "styles" and rel.target in package and not self.styles.formats:
                 self.styles.load(package, rel.target)
         self.cells = CellReader(self.strings, self.styles, bool(date1904), in_cell_pictures(package))
+        self._shared_kinds = bytes(self.strings.kinds)
+        self._temporal = set(self.styles.temporal)
         sheets: list[Sheet] = []
         headers: dict[str, dict[tuple[int, int], str]] = {}
         for index, (name, state, rid) in enumerate(entries):
@@ -688,25 +869,24 @@ class _XlsxBook:
         kind, pictures = self.cells.kind, self.cells.pictures
         with self.package.open(part) as stream:
             xml = SheetXml(stream, part, clock, limits)
-            for number, hidden, cells in xml.rows():
+            for number, hidden, codes, cells in xml.scan(self._shared_kinds, self._temporal):
                 if hidden:
                     hidden_rows.append(number)
-                if not cells:
-                    continue
-                codes = []
-                with typed_errors(part):
-                    for column, ctype, style, text, formula in cells:
-                        if self.include_formulas and formula is not None:
-                            budget.add("annotations", 1, "max_annotations")
-                            formulas[f"{get_column_letter(column)}{number}"] = _formula(formula)
-                        found = kind(ctype, style, text, formula)
-                        if found:
-                            codes.append(column << 4 | found)
-                            if found == k.UNCACHED and len(samples) < _MAX_SAMPLES:
-                                samples.append((number, column, _formula(formula)))
-                        elif pictures and ctype and ctype[2:] in pictures and ctype.startswith("vm"):
-                            budget.add("annotations", 1, "max_annotations")
-                            placed.append((number, column, pictures[ctype[2:]]))
+                if cells:
+                    with typed_errors(part):
+                        for column, ctype, style, text, formula in cells:
+                            if self.include_formulas and formula is not None:
+                                budget.add("annotations", 1, "max_annotations")
+                                formulas[f"{get_column_letter(column)}{number}"] = _formula(formula)
+                            found = kind(ctype, style, text, formula)
+                            if found:
+                                codes.append(column << 4 | found)
+                                if found == k.UNCACHED and len(samples) < _MAX_SAMPLES:
+                                    samples.append((number, column, _formula(formula)))
+                            elif pictures and ctype and ctype[2:] in pictures and ctype.startswith("vm"):
+                                budget.add("annotations", 1, "max_annotations")
+                                placed.append((number, column, pictures[ctype[2:]]))
+                    codes.sort()
                 if codes:
                     grid.add(number, codes)
                     budget.add("cells", len(codes), "max_cells")
@@ -950,15 +1130,11 @@ class _DelimitedBook:
         with typed_errors(self.name):
             reader = Delimited(self.stream, self.fmt == "tsv", limits, clock)
         grid, budget = Grid(), _Budget(limits)
-        widest = 0
-        for number, _hidden, columns, values, _ in reader.rows(clock):
-            codes = [column << 4 | kind for column, kind in zip(columns, map(field_kind, values)) if kind]
-            if codes:
-                grid.add(number, codes)
-                widest = max(widest, columns[-1])
-                budget.add("cells", len(codes), "max_cells")
-                if len(grid) > limits.max_rows:
-                    raise WorkbookLimitError("max_rows", limits.max_rows)
+        for number, codes in reader.scan(clock):
+            grid.add(number, codes)
+            budget.add("cells", len(codes), "max_cells")
+            if len(grid) > limits.max_rows:
+                raise WorkbookLimitError("max_rows", limits.max_rows)
         source = _DelimitedSheet(reader, limits)
         tables, _ = _make_tables(self.name, grid, source, clock, budget, self.state, [], {}, {}, caster)
         return [Sheet(self.name, 0, "worksheet", "visible", tables=tables)]

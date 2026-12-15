@@ -31,7 +31,7 @@ def read_output(run, name):
     return zlib.decompress((ROOT / "evidence" / run / (name + ".z")).read_bytes()).decode("utf8")
 
 
-def worker(engine, run):
+def worker(engine, run, xls_engine="auto"):
     from sources import layout, reference, workbook
 
     with contextlib.redirect_stdout(sys.stderr):
@@ -64,7 +64,12 @@ def worker(engine, run):
                 elif engine.startswith("layout-"):
                     text, attrs = layout(package, path, encoder)
                 elif engine.startswith("typed-"):
-                    text, attrs = workbook(package, path)
+                    kwargs = {}
+                    if engine == "typed-native" and path.suffix == ".xls" and xls_engine != "auto":
+                        kwargs["xls_engine"] = xls_engine
+                    text, attrs = workbook(package, path, **kwargs)
+                    if path.suffix == ".xls":
+                        attrs["xls_engine"] = xls_engine if engine == "typed-native" else "libreoffice"
                 else:
                     doc = loader.load(path)
                     text = doc.content
@@ -149,7 +154,16 @@ def run_partition(args, items, n):
                     if args.local and args.engine in ("native", "typed-native", "compat", "layout-native"):
                         env["PYTHONPATH"] = str(SCRIPTS.parents[1] / "bindings/python/python")
                     proc = subprocess.Popen(
-                        [sys.executable, "-u", __file__, args.engine, args.run, "--worker"],
+                        [
+                            sys.executable,
+                            "-u",
+                            __file__,
+                            args.engine,
+                            args.run,
+                            "--worker",
+                            "--xls-engine",
+                            args.xls_engine,
+                        ],
                         cwd=home,
                         env=env,
                         start_new_session=True,
@@ -217,12 +231,13 @@ def main():
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--worker", action="store_true")
     p.add_argument("--local", action="store_true")
+    p.add_argument("--xls-engine", choices=("auto", "native", "libreoffice"), default="auto")
     p.add_argument("--timeout", type=int, default=45)
     p.add_argument("--ext", nargs="+")
     p.add_argument("--limit", type=int)
     args = p.parse_args()
     if args.worker:
-        worker(args.engine, args.run)
+        worker(args.engine, args.run, args.xls_engine)
         return
     dest = ROOT / "evidence" / args.run
     dest.mkdir(parents=True, exist_ok=True)

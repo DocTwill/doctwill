@@ -10,7 +10,7 @@ use std::{
     io::Cursor,
 };
 
-fn address(row: u32, mut col: u32) -> String {
+pub(super) fn address(row: u32, mut col: u32) -> String {
     let mut label = String::new();
     loop {
         label.insert(0, (b'A' + (col % 26) as u8) as char);

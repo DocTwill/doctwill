@@ -210,6 +210,8 @@ class CellReader:
             if text.isdecimal() and len(text) <= 20:
                 return int(text)
             return self._number(text)
+        if ctype == "literal":
+            return text if text and not text.isspace() else None
         if ctype == "str" or ctype == "inlineStr":
             return None if not text or text.isspace() else unescape(text)
         text = text.strip()
@@ -238,7 +240,7 @@ class CellReader:
                 kind = self.strings.kinds[index]
             elif (ctype is None or ctype == "n") and style not in self._temporal and text.isdecimal():
                 kind = YEAR if len(text) == 4 and "1900" <= text <= "2100" else INTEGER
-            elif ctype == "str" or ctype == "inlineStr":
+            elif ctype in ("str", "inlineStr", "literal"):
                 return text_kind(text)
             else:
                 kind = value_kind(self.value(ctype, style, text))

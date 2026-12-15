@@ -209,8 +209,8 @@ def reference(path):
     return "\n".join(" ".join(row) for row in rows), {}
 
 
-def workbook(package, path, *, include_formulas=True):
-    with package.read_workbook(path, include_formulas=include_formulas) as book:
+def workbook(package, path, *, include_formulas=True, **options):
+    with package.read_workbook(path, include_formulas=include_formulas, **options) as book:
         h = hashlib.sha256()
         n = 0
 

@@ -1,0 +1,330 @@
+//! Direct BIFF8 input for the typed workbook reader. Calamine decodes
+//! the cell records. The companion pass keeps the XF and visibility
+//! information that is absent from a calamine Range.
+use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions};
+use doctwill_core::{Error, Result, invalid};
+use std::collections::{BTreeSet, HashMap};
+use std::io::{Cursor, Read};
+
+pub struct Book {
+    pub date1904: bool,
+    pub formats: HashMap<u16, String>,
+    pub sheets: Vec<Sheet>,
+}
+
+pub type Cell = (u32, &'static str, u16, String);
+
+pub struct Sheet {
+    pub name: String,
+    pub state: &'static str,
+    pub hidden_rows: BTreeSet<u32>,
+    pub hidden_columns: Vec<(u32, u32)>,
+    pub centered: BTreeSet<(u32, u32)>,
+    pub merges: Vec<String>,
+    pub rows: Vec<(u32, Vec<Cell>)>,
+}
+
+fn word(bytes: &[u8], pos: usize) -> Result<u16> {
+    let b = bytes
+        .get(pos..pos + 2)
+        .ok_or_else(|| invalid("truncated BIFF record"))?;
+    Ok(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn record<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<(u16, &'a [u8])> {
+    let tag = word(bytes, *pos)?;
+    let size = word(bytes, *pos + 2)? as usize;
+    *pos += 4;
+    let data = bytes
+        .get(*pos..*pos + size)
+        .ok_or_else(|| invalid("truncated BIFF payload"))?;
+    *pos += size;
+    Ok((tag, data))
+}
+
+fn format_code(bytes: &[u8]) -> Result<Option<String>> {
+    let chars = word(bytes, 2)? as usize;
+    let Some(&flag) = bytes.get(4) else {
+        return Err(invalid("missing format flags"));
+    };
+    if flag > 1 {
+        return Ok(None);
+    }
+    if flag == 0 {
+        Ok(bytes
+            .get(5..5 + chars)
+            .map(|v| v.iter().copied().map(char::from).collect()))
+    } else {
+        Ok(bytes.get(5..5 + chars * 2).and_then(|v| {
+            String::from_utf16(
+                &v.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .collect::<Vec<_>>(),
+            )
+            .ok()
+        }))
+    }
+}
+
+#[derive(Default)]
+struct Metadata {
+    hidden_rows: BTreeSet<u32>,
+    hidden_columns: Vec<(u32, u32)>,
+    formats: HashMap<(u32, u32), u16>,
+    centered: BTreeSet<(u32, u32)>,
+}
+
+impl Metadata {
+    fn read(
+        bytes: &[u8],
+        mut pos: usize,
+        xf: &[(u16, bool)],
+        limit: usize,
+    ) -> Result<Option<Self>> {
+        let (tag, header) = record(bytes, &mut pos)?;
+        if tag != 0x0809 || word(header, 0)? != 0x0600 || word(header, 2)? != 0x0010 {
+            return Ok(None);
+        }
+        let mut result = Metadata::default();
+        let mut count = 0usize;
+        loop {
+            let (tag, body) = record(bytes, &mut pos)?;
+            match tag {
+                0x000a => break,
+                // Formulas, annotations, drawings, and nested substreams
+                // require the rich reader. Never silently flatten them.
+                0x0006 | 0x001c | 0x005d | 0x00ec | 0x01b8 | 0x0809 | 0x0221 | 0x04bc => {
+                    return Ok(None);
+                }
+                0x0208 if word(body, 12)? & 0x20 != 0 => {
+                    result.hidden_rows.insert(word(body, 0)? as u32 + 1);
+                }
+                0x007d if word(body, 8)? & 1 != 0 => {
+                    let (first, last) = (word(body, 0)? as u32, word(body, 2)? as u32);
+                    if first > last || last > 256 {
+                        return Err(invalid("invalid BIFF column range"));
+                    }
+                    result.hidden_columns.push((first + 1, last.min(255) + 1));
+                }
+                // Blank and MulBlank cells can extend a visual header
+                // across columns. They are not extra values or real merges.
+                0x0201 | 0x00be => {
+                    let r = word(body, 0)? as u32 + 1;
+                    let c = word(body, 2)? as u32 + 1;
+                    let n = if tag == 0x0201 {
+                        1
+                    } else {
+                        if body.len() < 8 || body.len() % 2 != 0 {
+                            return Err(invalid("invalid MulBlank record"));
+                        }
+                        (body.len() - 6) / 2
+                    };
+                    if c + n as u32 > 257 {
+                        return Err(invalid("BIFF blank outside bounds"));
+                    }
+                    for j in 0..n {
+                        if xf.get(word(body, 4 + 2 * j)? as usize).is_some_and(|x| x.1) {
+                            result.centered.insert((r, c + j as u32));
+                        }
+                    }
+                    if result.centered.len() > limit {
+                        return Err(Error::Limit("max_cells", limit));
+                    }
+                }
+                0x0203 | 0x0204 | 0x0205 | 0x027e | 0x00fd | 0x00d6 | 0x00bd => {
+                    let row = word(body, 0)? as u32;
+                    let col = word(body, 2)? as u32;
+                    let n = if tag == 0x00bd {
+                        if body.len() < 12 || (body.len() - 6) % 6 != 0 {
+                            return Err(invalid("invalid MulRK record"));
+                        }
+                        (body.len() - 6) / 6
+                    } else {
+                        1
+                    };
+                    if col + n as u32 > 256 {
+                        return Err(invalid("BIFF column outside bounds"));
+                    }
+                    count += n;
+                    if count > limit {
+                        return Err(Error::Limit("max_cells", limit));
+                    }
+                    for j in 0..n {
+                        let id = word(body, 4 + j * 6)? as usize;
+                        let Some(&(fmt, center)) = xf.get(id) else {
+                            return Ok(None);
+                        };
+                        if center {
+                            result.centered.insert((row + 1, col + j as u32 + 1));
+                        }
+                        if fmt != 0 {
+                            result.formats.insert((row, col + j as u32), fmt);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(result))
+    }
+}
+
+fn number(n: f64) -> String {
+    if n == 0. {
+        return "0".to_owned();
+    }
+    n.to_string()
+}
+
+/// None explicitly selects the compatibility route for rich BIFF records.
+/// Malformed data, encryption and budget errors remain hard failures.
+pub fn read(
+    bytes: &[u8],
+    max_sheets: usize,
+    max_cells: usize,
+    max_value: usize,
+    max_merges: usize,
+) -> Result<Option<Book>> {
+    // Only claim standard little-endian compound files (major version
+    // 3 or 4). An OLE magic prefix alone is not a BIFF8 workbook.
+    if bytes.len() < 512 || !matches!(word(bytes, 26)?, 3 | 4) || word(bytes, 28)? != 0xfffe {
+        return Ok(None);
+    }
+    let mut container = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(invalid)?;
+    if !container.is_stream("Workbook") {
+        return Ok(None);
+    }
+    let mut raw = Vec::new();
+    container
+        .open_stream("Workbook")?
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() > bytes.len() {
+        return Err(invalid("invalid BIFF stream size"));
+    }
+    let mut pos = 0;
+    let (tag, head) = record(&raw, &mut pos)?;
+    if tag != 0x0809 || word(head, 0)? != 0x0600 || word(head, 2)? != 0x0005 {
+        return Ok(None);
+    }
+    let mut xf = Vec::new();
+    let mut formats = HashMap::new();
+    let mut offsets = Vec::new();
+    loop {
+        let (tag, b) = record(&raw, &mut pos)?;
+        match tag {
+            0x000a => break,
+            0x002f => return Err(invalid("password-protected workbook")),
+            0x0085 => {
+                if offsets.len() >= max_sheets {
+                    return Err(Error::Limit("max_sheets", max_sheets));
+                }
+                offsets.push((word(b, 0)? as usize) | ((word(b, 2)? as usize) << 16));
+            }
+            0x00e0 => xf.push((word(b, 2)?, word(b, 6)? & 7 == 6)),
+            0x041e => {
+                let Some(fmt) = format_code(b)? else {
+                    return Ok(None);
+                };
+                formats.insert(word(b, 0)?, fmt);
+            }
+            _ => {}
+        }
+    }
+    let mut unique = std::collections::HashSet::new();
+    let mut details = Vec::new();
+    for offset in offsets {
+        if !unique.insert(offset) || offset < pos {
+            return Err(invalid("invalid BIFF sheet offset"));
+        }
+        let Some(meta) = Metadata::read(&raw, offset, &xf, max_cells)? else {
+            return Ok(None);
+        };
+        details.push(meta);
+    }
+    drop(raw);
+    let mut options = XlsOptions::default();
+    options.max_cells = max_cells;
+    let mut reader = Xls::new_with_options(Cursor::new(bytes), options).map_err(|e| match e {
+        XlsError::CellLimitExceeded { .. } => Error::Limit("max_cells", max_cells),
+        _ => invalid(e),
+    })?;
+    let names = reader.sheets_metadata().to_vec();
+    if names.len() != details.len() {
+        return Err(invalid("inconsistent BIFF sheet directory"));
+    }
+    let mut sheets = Vec::new();
+    let mut merges = 0;
+    for (sheet, meta) in names.into_iter().zip(details) {
+        if sheet.typ != SheetType::WorkSheet {
+            return Ok(None);
+        }
+        let area = reader.worksheet_range(&sheet.name).map_err(invalid)?;
+        let (first, left) = area.start().unwrap_or_default();
+        let mut rows = Vec::new();
+        for (i, row) in area.rows().enumerate() {
+            let mut cells = Vec::new();
+            let r = first + i as u32;
+            for (j, data) in row.iter().enumerate() {
+                let c = left + j as u32;
+                let (ty, text) = match data {
+                    Data::Empty => continue,
+                    Data::Int(n) => ("n", n.to_string()),
+                    Data::Float(n) if n.is_finite() => ("n", number(*n)),
+                    Data::DateTime(n) => ("n", number(n.as_f64())),
+                    Data::Bool(b) => ("b", u8::from(*b).to_string()),
+                    Data::Error(e) => ("e", e.to_string()),
+                    Data::String(s) => ("literal", s.clone()),
+                    _ => return Ok(None),
+                };
+                if text.len() > max_value {
+                    return Err(Error::Limit("max_value_bytes", max_value));
+                }
+                let fmt = meta.formats.get(&(r, c)).copied().unwrap_or_default();
+                cells.push((c + 1, ty, fmt, text));
+            }
+            if !cells.is_empty() {
+                rows.push((r + 1, cells));
+            }
+        }
+        let state = match sheet.visible {
+            SheetVisible::Visible => "visible",
+            SheetVisible::Hidden => "hidden",
+            SheetVisible::VeryHidden => "veryHidden",
+        };
+        let mut spans = reader
+            .merge_cells_by_sheet_name(&sheet.name)
+            .map_err(invalid)?;
+        spans.sort_by_key(|span| span.start);
+        merges += spans.len();
+        if merges > max_merges {
+            return Err(Error::Limit("max_merges", max_merges));
+        }
+        let ranges = spans
+            .into_iter()
+            .map(|s| {
+                format!(
+                    "{}:{}",
+                    super::spreadsheet::address(s.start.0, s.start.1),
+                    super::spreadsheet::address(s.end.0, s.end.1)
+                )
+            })
+            .collect();
+        sheets.push(Sheet {
+            name: sheet.name,
+            state,
+            rows,
+            merges: ranges,
+            hidden_rows: meta.hidden_rows,
+            hidden_columns: meta.hidden_columns,
+            centered: meta.centered,
+        });
+    }
+    Ok(Some(Book {
+        date1904: reader.has_1904_epoch(),
+        formats,
+        sheets,
+    }))
+}

@@ -32,6 +32,15 @@ class SheetXml:
         self.drawing: str | None = None  # relationship id
 
     def rows(self) -> Iterator[tuple[int, bool, list[RawCell]]]:
+        return self._batches(None)
+
+    def scan(self, shared: bytes, temporal: set[str]) -> Iterator[tuple[int, bool, list[int], list[RawCell]]]:
+        return self._batches((shared, temporal))
+
+    def values(self, shared: bytes, temporal: set[str]):
+        return self._batches((shared, temporal), True)
+
+    def _batches(self, scan, decode=False):
         def read(n):
             self._clock.check()
             with typed_errors(self._where):
@@ -41,7 +50,12 @@ class SheetXml:
         done = False
         while not done:
             try:
-                rows, notes, done = reader.batch()
+                if scan is None:
+                    rows, notes, done = reader.batch()
+                elif decode:
+                    rows, notes, done = reader.values(*scan)
+                else:
+                    rows, notes, done = reader.scan(*scan)
             except LimitError as exc:
                 raise WorkbookLimitError(*exc.args) from exc
             except DocumentError as exc:

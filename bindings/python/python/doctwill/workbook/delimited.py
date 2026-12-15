@@ -11,17 +11,15 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 
-from doctwill.workbook import cells as k
+from doctwill._native import DelimitedReader, DocumentError, LimitError
 from doctwill.workbook.model import CellError, InvalidWorkbookError, WorkbookLimitError, WorkbookLimits
 from doctwill.workbook.package import Clock
 
-_MAX_LINE = 4 << 20  # characters
 _SAMPLE = 64 << 10
 _ERRORS = frozenset(
     ("#N/A", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#GETTING_DATA")
 )
 _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,17})", re.ASCII)
-_FLOAT = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", re.ASCII)
 _DATE = re.compile(
     r"([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})"
     r"(?:[ T]([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,6}))?)?)?",
@@ -37,26 +35,6 @@ _ENCODINGS = {
     "ascii": "utf-8",
     "windows-1252": "cp1252",
 }
-
-
-def text_kind(text: str) -> int:
-    """The kind of value a CSV field spells: only spellings that convert back to the same text count as
-    numbers, so a code such as ``007`` stays text."""
-    if not text or text.isspace():
-        return k.BLANK
-    first = text[0]
-    if first.isdigit() or first == "-":
-        if _INTEGER.fullmatch(text):
-            return k.YEAR if len(text) == 4 and k.is_year(int(text)) else k.INTEGER
-        if len(text) <= 18 and _FLOAT.fullmatch(text):
-            return k.FLOAT
-        if _DATE.fullmatch(text) and _date(text) is not None:
-            return k.DATETIME if " " in text or "T" in text else k.DATE
-    elif first == "#" and text in _ERRORS:
-        return k.ERROR
-    elif text.lower() in ("true", "false"):
-        return k.BOOLEAN
-    return k.text_kind(text)
 
 
 def _date(text: str):
@@ -224,54 +202,32 @@ class Delimited:
                 best, score = candidate, found
         return best
 
-    def rows(self, clock: Clock) -> Iterator[tuple[int, bool, list[int], list[str], None]]:
-        """``(row number, False, columns, texts, None)`` of every row with content."""
-        limit = self._limits.max_value_bytes
-        long_text = limit // 4
-        text = self._text()
-        try:
-            reader = csv.reader(self._lines(text, clock), delimiter=self.delimiter, quoting=self._quoting)
-            number = 0
+    def _read(self, clock: Clock, scan: bool):
+        reader = DelimitedReader(
+            self.delimiter,
+            self._quoting != csv.QUOTE_NONE,
+            self._skip,
+            int(self._limits.max_columns),
+            int(self._limits.max_value_bytes),
+            csv.field_size_limit(),
+        )
+        with self._text() as text:
             while True:
-                try:
-                    fields = next(reader)
-                except StopIteration:
-                    return
-                except csv.Error as error:
-                    if "field larger" in str(error):
-                        raise WorkbookLimitError(
-                            "max_value_bytes", min(limit, csv.field_size_limit())
-                        ) from error
-                    raise InvalidWorkbookError(f"line {reader.line_num}: {error}") from error
-                number += 1
-                if number <= self._skip:
-                    continue
-                if len(fields) > self._limits.max_columns:
-                    raise WorkbookLimitError(
-                        "max_columns", self._limits.max_columns, f"row {number - self._skip}"
-                    )
-                columns, values = [], []
-                for column, field in enumerate(fields, 1):
-                    if field and not field.isspace():
-                        if len(field) > long_text and len(field.encode("utf-8", "replace")) > limit:
-                            raise WorkbookLimitError("max_value_bytes", limit)
-                        columns.append(column)
-                        values.append(field)
-                if columns:
-                    yield number - self._skip, False, columns, values, None
-        finally:
-            text.close()
-
-    @staticmethod
-    def _lines(text: io.TextIOWrapper, clock: Clock) -> Iterator[str]:
-        count = 0
-        while True:
-            line = text.readline(_MAX_LINE)
-            if not line:
-                return
-            if len(line) == _MAX_LINE and not line.endswith(("\n", "\r")):
-                raise InvalidWorkbookError(f"a line is longer than {_MAX_LINE:,} characters")
-            count += 1
-            if count % 1024 == 0:
                 clock.check()
-            yield line.replace("\0", "") if "\0" in line else line  # Python 3.10's csv refuses NUL
+                chunk = text.read(65536)
+                try:
+                    rows = reader.feed(chunk, not chunk, scan)
+                except LimitError as exc:
+                    raise WorkbookLimitError(*exc.args) from exc
+                except DocumentError as exc:
+                    raise InvalidWorkbookError(str(exc)) from exc
+                yield from rows
+                if not chunk:
+                    break
+
+    def scan(self, clock: Clock):
+        """Only the structural codes cross the language boundary on the first pass."""
+        yield from self._read(clock, True)
+
+    def rows(self, clock: Clock) -> Iterator[tuple[int, bool, list[int], list[str], None]]:
+        yield from self._read(clock, False)

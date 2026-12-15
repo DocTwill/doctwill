@@ -1,7 +1,9 @@
 //! File dispatch and native parsers. Optional hooks run only when configured.
+pub mod biff;
 mod data;
 mod ods;
 mod office;
+pub mod typed;
 mod visibility;
 pub mod worksheet;
 pub use data::{Records, Rows};

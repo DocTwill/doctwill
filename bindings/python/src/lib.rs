@@ -454,6 +454,9 @@ impl PyBatch {
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLoader>()?;
     m.add_class::<worksheet::SheetReader>()?;
+    m.add_class::<worksheet::BiffSheet>()?;
+    m.add_class::<worksheet::DelimitedReader>()?;
+    m.add_function(wrap_pyfunction!(worksheet::read_biff, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;

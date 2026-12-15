@@ -6,7 +6,7 @@ pub use doctwill_core::{
     Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell, Result,
     Source, Table, TableCell, TableStyle,
 };
-pub use doctwill_parsers::{Answer, Judge, Recognizer, Records, Rows, Services, Tesseract};
+pub use doctwill_parsers::{Answer, Judge, Recognizer, Records, Rows, Services, Tesseract, biff};
 use std::{fs::File, io::Read, path::Path};
 
 #[derive(Default, Clone)]
@@ -103,4 +103,5 @@ impl Loader {
 pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     Loader::default().load(path)
 }
+pub use doctwill_parsers::typed;
 pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};

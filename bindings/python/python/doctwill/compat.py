@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import os
 import re
 import shutil
@@ -242,18 +243,55 @@ class UnifiedDocumentLoader:
             result.content = result.text
         return result
 
-    def load_directory(self, directory, pattern="*", recursive=True, **options):
+    def load_directory(
+        self,
+        directory,
+        pattern="*",
+        recursive=True,
+        output_format=OutputFormat.MARKDOWN,
+        *,
+        extract_images=False,
+        ocr_images=False,
+        show_progress=False,
+        encoding="utf-8",
+        delimiter=None,
+        max_workers=None,
+    ):
+        """Read a directory in deterministic order and log failed members.
+
+        The native batch iterator handles discovery for recursive wildcard
+        reads. Explicit glob patterns retain pathlib's matching semantics.
+        """
         root = Path(directory)
         if not root.is_dir():
             raise ValueError(f"Not a directory: {root}")
-        files = root.rglob(pattern) if recursive else root.glob(pattern)
-        return [
-            self.load(path, **options)
-            for path in sorted(files)
-            if path.is_file()
-            and path.suffix.lower()[1:]
-            in self.supported_formats + ["log", "text", "htm", "markdown", "ndjson"]
-        ]
+        fmt = OutputFormat(output_format.lower()) if isinstance(output_format, str) else output_format
+        workers = max(1, max_workers or 1)
+        engine = self._engine(extract_images, ocr_images, delimiter, encoding)
+        if recursive and pattern == "*":
+            batch = engine.batch(root, workers=workers)
+        else:
+            candidates = root.rglob(pattern) if recursive else root.glob(pattern)
+            allowed = set(self.supported_formats + ["log", "text", "htm", "markdown", "ndjson"])
+            paths = [
+                p
+                for p in sorted(candidates)
+                if not p.is_symlink()
+                and p.is_file()
+                and p.suffix.lower()[1:] in allowed
+                and not (self.cache_dir and is_inside(p, Path(self.cache_dir)))
+            ]
+            batch = engine.batch_files(paths, workers=workers)
+        results = []
+        try:
+            for item in batch:
+                if item.error:
+                    logging.getLogger(__name__).warning("Skipping %s: %s", item.path, item.error)
+                    continue
+                results.append(self._convert(item.document, fmt))
+        finally:
+            batch.close()
+        return results
 
     @staticmethod
     def _save_result(result, output_path, output_format, source=None):

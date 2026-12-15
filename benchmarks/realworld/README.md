@@ -1,5 +1,24 @@
 # Real-world conversion benchmark
 
+## Dev7 typed-loader checks
+
+The [loader audit](../../docs/loaders.md) describes the routes. The typed timing includes open, table discovery, walking every row and reading the number of cell positions. Timing does not include digest calculation. Each version uses the same files and interpreter in an isolated process. The first reader alternates, and the next round reverses the order. Data comparison is a separate check. Ordinary extraction is measured independently with the Markdown loader.
+
+~~~sh
+b=benchmarks/realworld
+python "$b/paired.py" target/before target/after "$CORPUS/paired-typed.json" --typed
+python "$b/paired.py" target/before target/after "$CORPUS/paired-markdown.json"
+python "$b/paired.py" target/before target/after "$CORPUS/typed-sample.json" --typed --sample 5 --reference /path/to/doc2mark
+python "$b/paired.py" target/before target/after "$CORPUS/markdown-sample.json" --sample 5 --reference /path/to/doc2mark
+python "$b/legacy.py" --compare-conversion
+python "$b/run.py" typed-native typed-auto --split all --ext csv xlsx xls
+python "$b/run.py" typed-native typed-converted --xls-engine libreoffice --split all --ext csv xlsx xls
+~~~
+
+Use separate local installs as described below. The reference sample selects the five lowest SHA-256 values in each format with a previously nonempty doc2mark result. This intentionally small comparison overrepresents costly legacy Office conversion. Use the full paired results for the previous-release comparison. All counts and timings describe the known corpus on one shared host.
+
+The 335-file typed timing uses default reads. The strict journals use formula annotations and therefore hit the same 100,000-annotation ceiling on one workbook. Compare the converted journal against the original doc2mark hashes for exact compatibility. The default path can legitimately differ on BIFF8 data. Check the automatic journal separately against the BIFF source with xlrd. The audit checks original cell values and actual merge declarations first. It also counts display format changes and tiny floating-point differences when compared with the converted workbook. The unmodified strict verifier continues to reject any fingerprint difference.
+
 ## Dev6 comparison
 
 The December 15 run compared the local macOS arm64 dev5 and dev6 wheels on the same 1,000 source files in CPython 3.12. The harness alternated two persistent workers, with only one timed conversion in flight. It reversed the order for each file on the second pass. The results below use the mean of the two times per file. Timing starts at the compatibility loader call and ends after accessing the Markdown string. It includes the file read. It excludes imports, worker startup, hashing, OCR, other model calls and index writes. The OS file cache was warm, and document caching was off. These are local observations on a shared host.
