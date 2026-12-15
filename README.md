@@ -4,7 +4,7 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [API reference](https://docs.rs/doctwill/) · [CLI crate](https://crates.io/crates/doctwill-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) · [Migration from doc2mark](docs/migration.md)
+[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [API reference](https://docs.rs/doctwill/) · [CLI crate](https://crates.io/crates/doctwill-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.1) · [Migration from doc2mark](docs/migration.md)
 
 Install the Python package on CPython 3.10 or newer.
 
@@ -12,17 +12,17 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev8
+## DocTwill 0.1.1
 
 [Read the cross-engine study](benchmarks/chunking/rag/README.md) · [Interactive report](benchmarks/chunking/rag/report.html) · [Per-format measurements](benchmarks/chunking/rag/results/matrix.csv)
 
 On 849 publisher PDFs, the new reading order retained 25,467 of 33,140 reference table rows in visible text, up from 16,291. On public XLSM files, 1,011 of 1,292 saved values stayed with their sheet and row labels, up from 935. Across 98,705 questions, the fixed vector index recovered five more answers with dev7 than with dev8 when given only the file type. See the [paired breakdown](benchmarks/chunking/rag/results/paired.csv) for gains, losses and uncertainty by search scope.
 
-Build this checkout for the preview. The installation command above installs the published release.
+The study uses the development build labelled dev8. Version 0.1.1 ships the same reader code. [Migration notes](docs/migration.md#changes-in-011) cover the removal of the optional classifier and TypeSafe extra. Only OCR can call a model.
 
 ### One call for RAG ingestion
 
-Install this checkout with `python -m pip install ".[utilities]"` once to include spreadsheet and presentation layout. Give `ingest` one file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. A damaged member gets a separate outcome.
+Install `python -m pip install "doctwill[utilities]>=0.1.1"` once to include spreadsheet and presentation layout. Give `ingest` one file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. A damaged member gets a separate outcome.
 
 ~~~python
 import doctwill
@@ -177,7 +177,7 @@ print(document.metadata["page_routes"], document.warnings)
 
 ## Rust and CLI
 
-The [0.1.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.1.0) includes CLI binaries for Apple Silicon and Linux ARM64. For source builds, see the [toolchain requirements](#build-from-source).
+The [0.1.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.1.1) includes CLI binaries for Apple Silicon and Linux ARM64. For source builds, see the [toolchain requirements](#build-from-source).
 
 Choose the first command to add the library to your Cargo project or the second to install the `doctwill` command.
 

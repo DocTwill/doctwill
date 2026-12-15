@@ -1,6 +1,6 @@
 # Retrieval from workbooks, drawings and structured documents
 
-These features are in the local 0.2.0.dev4 preview. The published 0.1.0 packages predate them. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
+These features are available in 0.1.1. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
 
 ## Choose the retrieval unit first
 

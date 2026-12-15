@@ -1,6 +1,6 @@
 # Reading one piece of evidence at a time
 
-The 0.2.0.dev3 preview supports two representations. A document envelope inventories the source. A chunk is a separately citable answer context. For example, a workbook may contain a stock count, its formula and a button that invokes a procedure. The three facts have different provenance and can be indexed separately.
+Version 0.1.1 supports two representations. A document envelope inventories the source. A chunk is a separately citable answer context. For example, a workbook may contain a stock count, its formula and a button that invokes a procedure. The three facts have different provenance and can be indexed separately.
 
 See [graph-aided chunks](graph-chunking.md) to attach inherited section titles and explicit relationships, including the behavior when citations consume most of the packet budget.
 

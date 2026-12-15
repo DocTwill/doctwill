@@ -3,7 +3,7 @@ members = ["crates/*", "bindings/python"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0-dev.8"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
@@ -11,12 +11,12 @@ repository = "https://github.com/DocTwill/doctwill"
 readme = "PACKAGE.md"
 
 [workspace.dependencies]
-doctwill = { path = ".", version = "=0.2.0-dev.8" }
-doctwill-core = { path = "crates/core", version = "=0.2.0-dev.8" }
-doctwill-layout = { path = "crates/layout", version = "=0.2.0-dev.8" }
-doctwill-chunking = { path = "crates/chunking", version = "=0.2.0-dev.8" }
-doctwill-parsers = { path = "crates/parsers", version = "=0.2.0-dev.8" }
-doctwill-renderers = { path = "crates/renderers", version = "=0.2.0-dev.8" }
+doctwill = { path = ".", version = "=0.1.1" }
+doctwill-core = { path = "crates/core", version = "=0.1.1" }
+doctwill-layout = { path = "crates/layout", version = "=0.1.1" }
+doctwill-chunking = { path = "crates/chunking", version = "=0.1.1" }
+doctwill-parsers = { path = "crates/parsers", version = "=0.1.1" }
+doctwill-renderers = { path = "crates/renderers", version = "=0.1.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"

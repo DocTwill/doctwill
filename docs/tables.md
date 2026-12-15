@@ -47,4 +47,4 @@ With the frozen [real-world corpus](../benchmarks/realworld/README.md), run `pyt
 
 For cross-engine results on dense tables, see the [five-format comparison](../benchmarks/engines/merged/README.md). DocTwill 0.1.0 retains rendered HTML spans when converting these Office files and ruled PDFs. When the input itself is HTML, this version extracts the text and loses the cell grid.
 
-The [development reader](industry.md) preserves HTML input tables and supports physical worksheet rows. See the [post-development replay](../benchmarks/domain/README.md#file-coverage) for results separate from the 0.1.0 release.
+The [0.1.1 reader](industry.md) preserves HTML input tables and supports physical worksheet rows. See the [post-development replay](../benchmarks/domain/README.md#file-coverage) for results separate from the 0.1.0 release.

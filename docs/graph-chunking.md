@@ -1,6 +1,6 @@
 # Graph-aided chunks
 
-This Python preview adds source-backed context to the same chunks a vector index can already consume. Use it when a value or a field name makes sense only in its original section, sheet, slide or drawing. The Rust loader still supplies the underlying document. This projection is available through `DocumentGraph` and `AgentDocument` in the Python package. It does not change the Rust or CLI chunk APIs.
+The Python API adds source-backed context to the same chunks a vector index can already consume. Use it when a value or a field name makes sense only in its original section, sheet, slide or drawing. The Rust loader still supplies the underlying document. This projection is available through `DocumentGraph` and `AgentDocument` in the Python package. It does not change the Rust or CLI chunk APIs.
 
 ## One chunk, two uses
 

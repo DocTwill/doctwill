@@ -57,6 +57,6 @@ The PDF engine disables pdf_oxide's cross-document font cache once per process. 
 The Python utilities adapted from doc2mark 0.10.0 retain the original [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). This notice applies to those portions. DocTwill's own code is available under MIT OR Apache-2.0.
 
 
-## Development API changes
+## Changes in 0.1.1
 
-The 0.2.0.dev5 preview removes the optional classification callback from Python and Rust and drops externally supplied heading selections. Remove any classifier argument from loader construction. Use `graph_aided=True` for deterministic context. The parser bases page routing and repetitive header decisions on source evidence. Existing OCR provider options remain independent.
+Version 0.1.1 removes the TypeSafe extra and the optional classification callback from Python and Rust and drops externally supplied heading selections. Remove any classifier argument from loader construction. Use `graph_aided=True` for deterministic context. The parser bases page routing and repetitive header decisions on source evidence. Existing OCR provider options remain independent.

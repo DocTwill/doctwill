@@ -1,6 +1,6 @@
 # Ingestion for a vector index
 
-This interface is in the 0.2.0.dev6 checkout. Build it once with `python -m pip install ".[utilities]"`. The utilities extra includes Office layout readers and an encoding detector. The base wheel can return native evidence with a `partial` warning if one of these readers is unavailable.
+Install with `python -m pip install "doctwill[utilities]>=0.1.1"`. The utilities extra includes Office layout readers and an encoding detector. The base wheel can return native evidence with a `partial` warning if one of these readers is unavailable.
 
 ~~~python
 from doctwill import ingest
@@ -67,7 +67,7 @@ Use `packet["category"]` to distinguish data, prose, program, drawing and media.
 
 For exact, application-declared cross-table keys use the [graph API](graph-chunking.md). For raw workbook sheets, CAD assembly trees or the unchunked native representation use the [structured output](agent-output.md). See the [paired benchmark](../benchmarks/extraction/README.md) before changing an index-wide policy.
 
-### Reading table evidence in dev8
+### Reading table evidence in 0.1.1
 
 The PDF loader checks whether repeated aligned text positions support the original drawing order when the current layout has separated table rows. A recovered sequence is useful for reading, but it does not guarantee cell coordinates or a reconstructed grid. For numerical answers, keep the source page with the passage.
 
