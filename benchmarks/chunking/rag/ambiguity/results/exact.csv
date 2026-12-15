@@ -1,0 +1,15 @@
+reader,scope,exact_prompts,repeated_prompts,repeated_queries,max_target_hits_one_ranking,rank_collisions
+doctwill,format,46127,4919,57497,16845,0
+doctwill,global,44388,5639,59956,18926,0
+docling,format,46127,4919,57497,16845,0
+docling,global,44388,5639,59956,18926,0
+markitdown,format,46127,4919,57497,16845,0
+markitdown,global,44388,5639,59956,18926,0
+pymupdf4llm,format,18123,1770,17839,6389,0
+pymupdf4llm,global,18123,1770,17839,6389,0
+tika,format,46127,4919,57497,16845,0
+tika,global,44388,5639,59956,18926,0
+xberg,format,46127,4919,57497,16845,0
+xberg,global,44388,5639,59956,18926,0
+doctwill8,format,46127,4919,57497,16845,0
+doctwill8,global,44388,5639,59956,18926,0
