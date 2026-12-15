@@ -610,6 +610,14 @@ def _pages(graph, path, ocr, native=None):
             elif last.kind == "caption" and kind in {"table", "image", "image_description"}:
                 graph.link(block, "caption", last.id)
         last = graph.blocks[-1]
+    if pdf:
+        from ._pdf_tables import connect
+
+        connect(
+            graph,
+            getattr(doc.metadata, "table_continuations", ()),
+            getattr(doc.metadata, "aligned_table_margins", ()),
+        )
 
 
 def _word_pages(graph, path):

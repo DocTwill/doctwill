@@ -21,6 +21,7 @@ impl Edge {
 }
 
 pub struct Region {
+    pub column_rules: Vec<f32>,
     pub bbox: Rect,
     pub fields: Vec<Vec<String>>,
     pub merges: Vec<Merge>,
@@ -317,6 +318,7 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         return None;
     }
     Some(Region {
+        column_rules: xs,
         bbox,
         fields: values,
         merges,

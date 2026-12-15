@@ -196,6 +196,7 @@ fn detect(rows: &[Row], start: usize, limit: usize) -> Option<(usize, Region)> {
     Some((
         end,
         Region {
+            column_rules: vec![],
             bbox,
             fields,
             merges,
@@ -275,6 +276,15 @@ pub fn supplement(regions_out: &mut Vec<Region>, items: &[&TextSpan], md: &str, 
                 })
             })
         };
+        // Keep the original boundary coordinates when both readers agree.
+        // An identical borderless replacement would discard the physical
+        // rules needed to determine continuity across a page break.
+        if regions_out
+            .iter()
+            .any(|r| overlaps(r) && r.fields == larger.fields)
+        {
+            continue;
+        }
         if regions_out.iter().filter(|r| overlaps(r)).all(covered) {
             regions_out.retain(|r| !overlaps(r));
             regions_out.push(larger);

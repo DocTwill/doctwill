@@ -11,6 +11,9 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+#[path = "pdf_continuation.rs"]
+mod continuation;
+
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
 
@@ -157,6 +160,7 @@ fn ruled_page(
     out: &mut Builder,
     spans: &[TextSpan],
     regions: Vec<ruled::Region>,
+    tracker: &mut continuation::Tracker,
     page: usize,
     height: f32,
     boxes: &mut Map<String, Value>,
@@ -197,8 +201,9 @@ fn ruled_page(
     for (rect, text, region) in items {
         let idx = out.doc.blocks.len();
         if let Some(r) = region {
-            doctwill_renderers::grid(out, &r.fields, r.merges, Source::Page { page })?;
+            tracker.emit(out, r, page, height)?;
         } else if let Some(s) = text {
+            tracker.text(&s);
             out.block(&s, Kind::Text, Source::Page { page }, None)?;
         }
         for block in idx..out.doc.blocks.len() {
@@ -223,6 +228,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
+    let mut tracker = continuation::Tracker::default();
     let mut secondary = super::pdf_evidence::Secondary::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
@@ -398,6 +404,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             let visual = super::pdf_flow::visual_order(&spans);
             let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
             if !turned && let Some(items) = visual.as_deref() {
+                tracker.geometry(items, page, height);
                 super::pdf_aligned::supplement(&mut regions, items, &md, cell_limit);
             }
             if regions.is_empty() {
@@ -439,7 +446,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 }
                 page_text(out, &spans, &md, (page, height), &mut seen, &mut boxes)?;
             } else {
-                ruled_page(out, &spans, regions, page, height, &mut boxes)?;
+                ruled_page(out, &spans, regions, &mut tracker, page, height, &mut boxes)?;
             }
             if let Some(ref data) = stream {
                 for graphic in
@@ -496,6 +503,12 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
     out.field("page_routes", routes);
+    if !tracker.aligned.is_empty() {
+        out.field("aligned_table_margins", tracker.aligned);
+    }
+    if !tracker.links.is_empty() {
+        out.field("table_continuations", tracker.links);
+    }
     if !figure_text.is_empty() {
         out.field("figure_text", figure_text);
     }
