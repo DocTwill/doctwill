@@ -34,6 +34,14 @@ print(packet["evidence"], packet["text"])
 
 ## Benchmarks
 
+**[Complete benchmark and failure analysis](benchmarks/complete/README.md)** · [Offline report](benchmarks/complete/report.html) · [CSV by format](benchmarks/complete/summary.csv)
+
+The 0.2.0.dev5 evaluation adds 2,736 distinct public files, including 491 CAD drawings. In the combined Office audit, 583 of 794 populated DOCX tables and 283 of 283 PPTX tables matched their full reference anchors. Excel chart ranges matched in 428 of 428 cases, but some multi-level category labels were lost. On 1,076 annotated positive PDF continuation pairs, the current graph did not explicitly link any pair. The report separates these gaps from the generated 144-grid suite, which passed in both Markdown and native form.
+
+Run `python -I benchmarks/run.py --complete` after installing the [additional local dependencies](benchmarks/complete/requirements.txt). The [field replay](benchmarks/complete/README.md#run-it) uses separately downloaded public documents. Check the results for each signal before adopting a reader.
+
+### Earlier conversion comparisons
+
 **100 public files in 0.545 seconds, with 89 MiB peak RSS.** DocTwill returned Markdown for every file and retained 99.93% of the reference text tokens. The mix was 40 PDFs, 20 Word documents, 20 slide decks and 20 Excel workbooks.
 
 [![DocTwill converted 183.4 files per second, Xberg 135.2, MarkItDown 11.7, doc2mark 11.2 and Docling 2.0. See the full results table.](benchmarks/engines/results/comparison.svg)](benchmarks/engines/README.md)

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import platform
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -195,8 +196,18 @@ def main():
     parser.add_argument(
         "--ocr-report", action="store_true", help="Tabulate only the separate archived OCR receipts"
     )
+    parser.add_argument(
+        "--complete",
+        action="store_true",
+        help="Also run complex table, document, layout and scale challenges",
+    )
+    parser.add_argument("--field-data", type=Path, help="Include the frozen public expansion in --complete")
     parser.add_argument("--record", action="store_true", help="Update tracked deterministic reference CSVs")
     a = parser.parse_args()
+    if a.ocr_report and (a.complete or a.field_data or a.public):
+        parser.error("Run --ocr-report separately from the rule benchmark")
+    if a.field_data and not a.complete:
+        parser.error("--field-data requires --complete")
     reference = ROOT / "results"
     if a.out.resolve() == reference.resolve():
         raise ValueError("Use --record to change references")
@@ -273,6 +284,13 @@ def main():
                     "file scope references linked with_value wrong missing",
                     (r for path in sources(a.public) for r in public_links(path)),
                 )
+    if a.complete:
+        cmd = [sys.executable, "-I", str(BASE / "complete/suite.py"), str(a.out.resolve() / "complete")]
+        if a.field_data:
+            cmd.extend(["--field-data", str(a.field_data.resolve())])
+        if a.record:
+            cmd.append("--record")
+        subprocess.run(cmd, check=True)
     if failures:
         raise SystemExit("Results differ from the committed reference in " + ", ".join(failures))
 

@@ -1,0 +1,7 @@
+route,expected,observed,matched
+csv,100000,100000,100000
+jsonl,100000,100000,100000
+zip,200,200,200
+tar,200,200,200
+tgz,200,200,200
+tar.gz,200,200,200

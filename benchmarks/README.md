@@ -2,6 +2,33 @@
 
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
+## Benchmark map
+
+For the full generated run, install [the additional writers](complete/requirements.txt) and run `python -I benchmarks/run.py --complete`. Add `--public DIRECTORY` for the original 14 workbooks or `--field-data DIRECTORY` for the 2,736 new inputs. See [source manifests, definitions and limitations](complete/README.md), [offline report](complete/report.html) and [per-format CSV](complete/summary.csv). The known misses are part of the regression reference. A successful replay does not mean every probe passed.
+
+| Category | Question | Current evidence |
+|---|---|---|
+| Input coverage | Which formats, aliases and archive members open? | [Native matrix](rules/results/formats.csv), [routes](cross_format/results/routes.csv) |
+| Content fidelity | Are original words, signs and digits retained? | [Public token recall](complete/results/retention.csv), [typed and rendered values](complete/results/metrics.csv) |
+| Complex table geometry | Are labels still at the correct origin with the full span? | [Generated grids](complete/results/tables.csv), [Office declarations](complete/results/office.csv) |
+| Layout and reading order | Are columns read in order and amounts kept with the correct row? | [Column permutations](complete/results/order.csv), [borderless finance](complete/results/borderless.csv) |
+| Multi-page tables | Which page pairs are explicitly joined, and which rows inherit a header? | [Independent labels](complete/results/pairs.csv), [continuation cases](complete/results/probes.csv) |
+| Hierarchical context | Does a hit retain the correct parent and child? | [Ancestor and branch checks](complete/results/metrics.csv) |
+| Dirty inputs | Can a damaged source recover or be explicitly rejected? | [Recoveries and negative cases](complete/results/probes.csv) |
+| Numeric and semantic types | Do dates, percentages, padded codes, units and booleans survive? | [Type and rendering checks](complete/results/metrics.csv) |
+| Multilingual layout | Do mixed scripts and vertical text survive on the right page? | [Language probes](complete/results/probes.csv) |
+| Field association | Does the original group, label and value stay together? | [Matched domains](rules/results/formats.csv) |
+| Cross-table relations | Are exact formula and composite-key links present? | [Public workbook oracle](rules/results/public.csv), [key ambiguity](rules/results/links.csv) |
+| Cross-references | Is an internal reference linked to the indicated target? | [Explicit links and unresolved controls](complete/results/probes.csv) |
+| Information contamination | Does a chunk include the wrong customer's values, a hidden field or stale data? | [Isolation checks](complete/results/metrics.csv) |
+| Layout-aware chunks | Does splitting preserve geometry, citations and budgets? | [Range survival](complete/results/table_chunks.csv) |
+| Single-hit evidence | Does one bounded packet carry both the identity and cited target? | [Three packet sizes](complete/results/metrics.csv) |
+| Graph-aided retrieval | Do headings help under identical ranking and reading budgets? | [Public PDF results](outline/README.md), [125 lookups](rules/results/lookups.csv) |
+| Industry formats | Do sheet figures, controls, CAD layers, transforms and annotations agree with independent references? | [New Office and CAD sources](complete/results/rich.csv), [city blocks](complete/results/civil.csv) |
+| Performance and scale | How much time and memory does conversion require? | [Public three-engine comparison](complete/results/engines.csv), [streaming and archive checks](complete/results/scale.csv) |
+
+OCR is excluded from the 18 categories above. [Separate OCR receipts](rules/results/ocr.csv) can be scored without sending any documents.
+
 ## Additional suites
 
 See the [32-format loader and retrieval audit](cross_format/README.md) for paired input failures, re-encoded scans, archive checks, source evidence and per-format retrieval results.
