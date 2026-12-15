@@ -1,0 +1,182 @@
+{
+  "name": "domains/scientific",
+  "description": "Science controls test scope and value binding. They do not establish industry-wide accuracy.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "extraction/results/controlled.csv",
+      "rows": 25,
+      "where": {
+        "industry": "Science",
+        "token_limit": "4096"
+      },
+      "metrics": [
+        [
+          "scope_and_value",
+          "matched",
+          "expected",
+          "controlled facts"
+        ]
+      ]
+    },
+    {
+      "source": "domains/scientific/results.csv",
+      "rows": 83,
+      "where": {
+        "scie": "1"
+      },
+      "metrics": [
+        [
+          "scie_word",
+          "word_matched",
+          "word_expected",
+          "word items"
+        ],
+        [
+          "scie_numeric",
+          "numeric_matched",
+          "numeric_expected",
+          "numeric items"
+        ],
+        [
+          "scie_title",
+          "title_matched",
+          "title_expected",
+          "title items"
+        ],
+        [
+          "scie_section",
+          "section_matched",
+          "section_expected",
+          "section items"
+        ],
+        [
+          "scie_figure",
+          "figure_matched",
+          "figure_expected",
+          "figure items"
+        ],
+        [
+          "scie_table",
+          "table_matched",
+          "table_expected",
+          "table items"
+        ],
+        [
+          "scie_row",
+          "row_matched",
+          "row_expected",
+          "row items"
+        ],
+        [
+          "scie_mention",
+          "mention_matched",
+          "mention_expected",
+          "mention items"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "doctwill",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "docling",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "markitdown",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "tika",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "xberg",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/papers-summary.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "metric": "row",
+        "cohort": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_row_tokens",
+          "matched",
+          "expected",
+          "ordered rows"
+        ]
+      ]
+    }
+  ]
+}

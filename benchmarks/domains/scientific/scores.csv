@@ -1,0 +1,16 @@
+metric,observed,denominator,percent,unit,ledger,records
+scope_and_value,375,375,100.0000,controlled facts,extraction/results/controlled.csv,25
+scie_word,383878,385512,99.5761,word items,domains/scientific/results.csv,83
+scie_numeric,20918,21235,98.5072,numeric items,domains/scientific/results.csv,83
+scie_title,83,83,100.0000,title items,domains/scientific/results.csv,83
+scie_section,1234,1241,99.4359,section items,domains/scientific/results.csv,83
+scie_figure,272,290,93.7931,figure items,domains/scientific/results.csv,83
+scie_table,261,281,92.8826,table items,domains/scientific/results.csv,83
+scie_row,1080,3123,34.5821,row items,domains/scientific/results.csv,83
+scie_mention,1052,1052,100.0000,mention items,domains/scientific/results.csv,83
+doctwill_row_tokens,12894,33140,38.9077,ordered rows,comparison/results/papers-summary.csv,1
+docling_row_tokens,26669,33140,80.4737,ordered rows,comparison/results/papers-summary.csv,1
+markitdown_row_tokens,16107,33140,48.6029,ordered rows,comparison/results/papers-summary.csv,1
+tika_row_tokens,29749,33140,89.7677,ordered rows,comparison/results/papers-summary.csv,1
+xberg_row_tokens,22168,33140,66.8920,ordered rows,comparison/results/papers-summary.csv,1
+pymupdf4llm_row_tokens,19791,33140,59.7194,ordered rows,comparison/results/papers-summary.csv,1

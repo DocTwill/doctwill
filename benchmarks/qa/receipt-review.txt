@@ -1,0 +1,242 @@
+000|header|帳單日期是哪一天|25/12/2018
+000|header|商店所在城市為何|JOHOR BAHRU
+000|header|郵遞區號是多少|81100
+000|basket|黏土品項的數量與單位為何|1 PC
+000|basket|該品項的折扣是多少|0.00
+000|settlement|進位調整額為何|0.00
+000|settlement|含調整後應付多少令吉|9.00
+000|settlement|付現多少|10.00
+000|settlement|應找多少錢|1.00
+000|footer|商品是否能退換|不可退換
+001|header|交易日期為何|19/10/2018
+001|header|交易時間是多少|20:49:59
+001|basket|會員卡標價是多少|10.00
+001|basket|檯燈的商品編號為何|62483
+001|basket|檯燈折扣前的價格是多少|55.90
+001|basket|折扣率是多少|10.00%
+001|basket|實際折抵多少令吉|5.59
+001|basket|商品總件數是多少|2
+001|settlement|尾差調整前金額是多少|60.31
+001|settlement|尾差調整是多少|−0.01
+001|settlement|調整後金額是多少|60.30
+001|settlement|付現多少|70.30
+001|settlement|找零多少|10.00
+002|header|公司名稱是什麼|MR D.I.Y. (JOHOR) SDN BHD
+002|header|公司登記編號是多少|933109-X
+002|header|發票列出的門市名稱是什麼|MR DIY TESCO TEBRAU
+002|header|公司登記地的郵遞區號是多少|43300
+002|header|登記地址位於哪個州|SELANGOR
+002|header|登記地址的地段編號是什麼|1851-A & 1851-B
+002|basket|砧板的長寬是幾公分|35.5 × 25.5
+002|basket|砧板的商品碼是多少|8970669
+002|basket|砧板的售價是多少令吉|19.00
+002|basket|噴霧器的容量是多少公升|1.5
+002|basket|噴霧器的型號為何|SX-575-1
+002|basket|噴霧器的商品碼是多少|9066468
+002|basket|噴霧器的售價是多少令吉|8.02
+002|basket|擋風玻璃清潔劑的品牌是什麼|WAXCO
+002|basket|擋風玻璃清潔劑的容量為幾毫升|120
+002|basket|清潔劑的售價是多少令吉|3.02
+002|basket|透明膠帶的規格是什麼|48MM*100M
+002|basket|透明膠帶的售價是多少令吉|3.88
+002|basket|整筆交易有幾個不同品項|4
+002|basket|哪個品項單價最高|砧板
+002|basket|哪個品項單價最低|擋風玻璃清潔劑
+002|settlement|未調整尾差前的總額是多少|33.92
+002|settlement|尾差調整金額是多少|−0.02
+002|settlement|最終收取的總額是多少|33.90
+002|settlement|付現多少|50.00
+002|settlement|找零多少|16.10
+002|footer|交易日期的原始寫法是什麼|12-01-19
+002|footer|交易時間為何|21:13
+002|footer|操作員身分標示為何|TRAINEE CASHIER
+002|footer|交換商品的期限是幾天|7
+002|footer|換貨需要提供什麼憑證|收據
+002|footer|是否可以現金退款|不可以
+003|header|文件類型為何|SIMPLIFIED TAX INVOICE
+003|header|交易日期為何|25/12/2018
+003|basket|商品編號是多少|E8318
+003|basket|該品項的稅別代碼是什麼|SR
+003|basket|總件數是多少|1
+003|settlement|未計入 GST 的總額是多少|80.91
+003|settlement|尾差調整額是多少|−0.01
+003|settlement|實收總額是多少|80.90
+003|settlement|付現額是多少|100.00
+003|settlement|找零是多少|19.10
+004|header|門市名稱是什麼|TESCO PUTRA NILAI
+004|basket|WD40 價格為何|11.23
+004|basket|手帕價格為何|4.50
+004|basket|商品共幾件|5
+004|settlement|原始總額是多少|30.91
+004|settlement|尾差調整額是多少|−0.01
+004|settlement|應收多少|30.90
+004|settlement|付現額是多少|51.00
+004|settlement|找零金額是多少|20.10
+004|footer|交易日期為何|18-11-18
+005|header|商家名稱為何|ABC HO TRADING
+005|header|交易日期為何|09/01/2019
+005|basket|購買品名是什麼|Plastic
+005|basket|購買數量是多少|2
+005|basket|單價是多少|15.50
+005|settlement|應收總額是多少|31.00
+005|settlement|付現多少|101.00
+005|settlement|找零多少|70.00
+006|header|交易日期為何|11/01/2019
+006|basket|引擎機油的售價是多少|17.00
+006|basket|修理費是多少|80.00
+006|basket|商品 70561 的數量是多少|2
+006|basket|商品 70561 的單價是多少|18.00
+006|basket|商品 70561 的小計是多少|36.00
+006|basket|總件數是多少|9
+006|settlement|現金收款金額是多少|327.00
+006|settlement|找零金額是多少|0.00
+007|footer|發票號碼為何|22497
+007|footer|交易日期為何|23-01-2019
+007|basket|商品代碼是多少|4132
+007|basket|品項數量是多少|1
+007|settlement|交易總額多少|20.00
+007|settlement|找零多少|0.00
+019|header|加油站代號是多少|1066
+019|basket|加油量為幾公升|35.10
+019|basket|油槍編號是多少|02
+019|basket|所購買的油品名稱為何|V-Power 97
+019|basket|每公升單價是多少令吉|2.450
+019|settlement|以何種卡別付款|Visa
+019|settlement|總額多少令吉|86.00
+019|settlement|GST 金額為何|4.87
+019|footer|本次獲得多少點數|35
+019|footer|交易日期的原始寫法為何|18/03/18
+008|header|商家為何|PERNIAGAAN ZHENG HUI
+008|header|日期為何|12/02/2018
+008|basket|商品2016的數量是多少|3
+008|basket|商品2016的單價是多少|0.70
+008|basket|商品2016的小計是多少|2.10
+008|basket|管鉗的價格是多少|50.00
+008|basket|總件數是多少|9
+008|settlement|未稅總計是多少|106.10
+008|settlement|GST 稅額為何|6.37
+008|settlement|尾差調整金額是多少|−0.02
+009|header|門市編號是多少|328
+009|header|日期為何|18/01/2018
+009|header|訂單號為何|50
+009|basket|ChicMcMuffin 買了幾個|2
+009|basket|粥品的價格是多少|5.60
+009|basket|鬆餅套餐的價格是多少|10.00
+009|settlement|外帶含稅總額是多少|26.60
+009|settlement|交付現金多少|100.00
+009|settlement|找零金額為何|73.40
+009|settlement|總額內含 GST 多少|1.51
+010|header|公司名稱是什麼|SAM SAM TRADING CO
+010|basket|黏膠售價是多少|5.20
+010|basket|彩色紙售價是多少|8.90
+010|settlement|適用 6% 稅率的未稅額是多少|13.30
+010|settlement|GST 金額是多少|0.80
+010|settlement|合計多少|14.10
+010|settlement|找零多少|5.90
+010|footer|購買日期為何|29-12-2017
+011|basket|伸縮膜的規格中寬度為幾毫米|500
+011|basket|購買總數量是多少|1
+011|settlement|含稅實收是多少|15.00
+011|footer|稅前金額是多少|14.15
+011|footer|稅額是多少|0.85
+011|footer|換貨期限多長|1 週
+011|footer|換貨憑證有什麼要求|原始帳單
+012|header|交易日期為何|22/12/2017
+012|basket|品項代碼是什麼稅別|SR
+012|settlement|未稅金額是多少|15.00
+012|settlement|含稅金額是多少|15.90
+012|settlement|付款多少|50.00
+012|settlement|找零多少|34.10
+012|footer|退貨期限為幾天|7
+013|header|終端代碼為何|C1
+013|header|餐桌代號為何|CT1
+013|basket|商品名為何|MAKANAN
+013|basket|商品稅別代碼為何|ZR
+013|settlement|收取的 GST 為多少|0.00
+013|settlement|應收總額多少|15.00
+014|header|商店名稱為何|ASIA MART
+014|header|交易日期為何|22/12/2017
+014|header|列印時間為何|00:06:00
+014|header|文件號碼為何|CS02070163
+014|basket|巧克力數量是多少|17
+014|basket|巧克力單件重量幾克|50
+014|basket|巧克力未稅單價是多少|0.85
+014|basket|巧克力含稅單價是多少|0.90
+014|basket|巧克力印出的含稅小計是多少|15.25
+014|basket|哪個品名被標記為 ZRL|GARDENIA ORIGINAL CLASSIC JUMBO
+014|basket|麵包重量幾克|600
+014|basket|麵包含稅金額為何|3.55
+014|basket|DOREMON CATCAT JOY 出現幾行|2
+014|basket|每包 DOREMON CATCAT JOY 重多少克|15
+014|basket|每包 DOREMON CATCAT JOY 含稅價格是多少|1.51
+014|basket|每瓶 MINUTE MAID PULPY 幾毫升|350
+014|basket|MINUTE MAID PULPY 每瓶未稅單價是多少|2.30
+014|basket|MINUTE MAID PULPY 每瓶含稅售價是多少|2.44
+014|basket|100 PLUS 此列的含稅金額是多少|2.90
+014|settlement|總購買件數是多少|25
+014|settlement|品項區末尾列出的總額為何|32.69
+014|settlement|未稅銷售合計為何|31.03
+014|settlement|折扣是多少|0.00
+014|settlement|總稅額是多少|1.65
+014|settlement|尾差調整是多少|0.02
+014|settlement|最終應收金額為何|32.70
+014|settlement|付現多少|40.00
+014|settlement|找零多少|7.30
+014|footer|SR 稅率是多少|6%
+014|footer|SR 類別的未稅金額是多少|27.48
+014|footer|ZRL 類別的 GST 金額為何|0.00
+014|footer|是否允許退貨|不允許
+016|header|票據類型為何|TAX INVOICE
+016|header|帳單日期為何|20/12/2017
+016|basket|接頭的品號為何|CH50514
+016|basket|軌道燈的數量是多少|2
+016|basket|軌道燈的未稅單價為何|33.02
+016|basket|軌道燈的未稅小計為何|66.04
+016|settlement|未稅小計是多少|68.87
+016|settlement|稅款是多少|4.13
+016|settlement|總金額是多少|73.00
+016|footer|共購入多少件商品|3.0
+017|header|單據種類為何|CREDIT NOTE
+017|header|貸項通知單編號是什麼|LCN00211
+017|header|帳單日期為何|20/11/2017
+017|basket|本張單據參照哪個號碼|LCS03158
+017|basket|燈具的功率為多少瓦|18
+017|settlement|小計多少|37.55
+017|settlement|稅額多少|2.25
+017|settlement|合計多少|39.80
+020|header|用餐桌號是什麼|A10
+020|header|用餐日期是什麼|06/03/2018
+020|basket|花生滷肉飯的單價是多少|7.00
+020|basket|熱茉莉綠茶的數量為幾杯|2
+020|basket|熱茉莉綠茶單價是多少|2.30
+020|basket|燒肉加燒雞飯的價格是多少|11.90
+020|settlement|總份數是多少|7
+020|settlement|未稅合計為何|51.42
+020|settlement|稅額多少|3.08
+020|settlement|含稅總價是多少|54.50
+021|header|交易日期為何|18/01/2018
+021|basket|尺的長度是幾公分|30
+021|basket|尺的原價為何|3.50
+021|basket|尺享有多少百分比折扣|5.69%
+021|basket|護貝膜折扣後的金額為何|1.30
+021|settlement|品項未稅小計是多少|4.60
+021|settlement|稅額為何|0.28
+021|settlement|尾差調整額是多少|0.02
+021|settlement|合計應收為何|4.90
+022|header|商店名稱是什麼|FUYI MINI MARKET
+022|header|交易日期是什麼|25/01/2018
+022|basket|Summer Cup 包裝標示的規格為何|48X230ML
+022|basket|未稅單價為何|8.49
+022|settlement|GST 金額是多少|0.51
+022|settlement|應收總額為何|9.00
+022|settlement|收現金額為何|50.00
+022|settlement|找零金額是多少|41.00
+023|header|收據日期為何|17/01/2018
+023|basket|護貝膜的品牌是什麼|LION FILE
+023|basket|商品定價為何|28.00
+023|basket|折扣率是多少|7.14%
+023|basket|折後商品價格是多少|26.00
+023|settlement|稅額為何|1.56
+023|settlement|尾差調整的金額是多少|−0.01
+023|settlement|應收總額是多少|27.55
+023|settlement|找零是多少|0.00

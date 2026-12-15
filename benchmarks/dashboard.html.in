@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DocTwill | 文件解析與檢索實驗</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142e37;--pale:#f6f5ef;--accent:#bb461e;--green:#016858;--mute:#4d6169;--line:#d5dedb}
+body{margin:0;color:var(--ink);background:var(--pale);font:16px/1.65 system-ui,"PingFang TC",sans-serif}
+header{background:#102c33;color:white;border-top:6px solid #f3814e}
+main,.inner{width:min(1136px,94%);margin:auto}
+.inner{padding:30px 0 36px}
+small,footer{color:var(--mute);font-size:.88rem}
+header small{color:#b3cfca;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(27px,4vw,47px);line-height:1.23;margin:24px 0 9px;letter-spacing:-.04em}
+h2{font:700 clamp(19px,2vw,26px)/1.4 system-ui;margin:0}
+header p{max-width:800px;color:#d3e6e4;margin:.75em 0}
+nav{display:flex;gap:20px;overflow:auto;border-bottom:1px solid var(--line);padding:15px 0}
+nav a{white-space:nowrap}a{color:var(--green);text-underline-offset:4px}
+article{margin:40px 0;padding-bottom:28px;border-bottom:1px solid var(--line)}
+.head{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-bottom:12px}
+h2 b{font-size:15px;color:var(--accent);margin-right:10px;vertical-align:middle}
+select{background:white;color:var(--ink);padding:8px 14px;font-size:1rem;border:1px solid #a7bbb5;border-radius:4px}
+.hint{max-width:910px;font-size:.95rem;color:var(--mute)}
+.scroll{overflow-x:auto;margin:15px 0}
+table{width:100%;white-space:nowrap;border-collapse:collapse;background:white;font-variant-numeric:tabular-nums;font-size:.92rem}
+th,td{text-align:right;padding:10px 13px;border-bottom:1px solid #e0e6e4}
+td:first-child,th:first-child{text-align:left}
+th{background:#e4ece9;font-weight:600}
+tr.focus{background:#fef2e9;font-weight:650}
+.bar{display:inline-block;background:#ebeeef;border-radius:2px;vertical-align:middle;width:60px;height:8px;margin-right:8px}
+.bar i{display:block;background:var(--green);height:100%}.focus .bar i{background:var(--accent)}
+.note{padding:14px 18px;border-left:4px solid #c65424;background:#ffeddf}
+footer{padding:0 0 35px}
+</style>
+<header><div class="inner"><small>DOCTWILL　 /　0.2.0.dev7　 /　2026.12.16　 /　實驗紀錄</small>
+<h1>找得到文字，能找回完整證據嗎？</h1>
+<p>6,605 個輸入案例，6 套引擎。讀取、結構、檢索和題庫分開評量。所有分數皆可追溯到原始紀錄。</p>
+<small id="counts"></small></div></header>
+<main>
+<nav><a href="#sweep">全量比較</a><a href="#timing">受控測速</a><a href="#structure">合併表格</a><a href="#papers">期刊 PDF</a><a href="#vectors">多向量</a><a href="#qa">題庫</a><a href="complete/report.html">格式細項</a><a href="STUDY.md">研究方法</a></nav>
+<article id="sweep">
+<div class="head"><h2><b>01</b>全量覆蓋與文字保真度</h2><select id="fmt" aria-label="輸入格式"><option value="all">全部輸入</option></select></div>
+<p class="hint">同一輸入的參考文字取自獨立工具。可評分資料的空結果、錯誤與逾時採零分。F1 為逐檔詞頻交集的調和平均，再跨檔案平均。純圖片、CAD 幾何與無參考內容的項目不計文字分數。</p>
+<div class="scroll" id="mainTable"></div>
+<p class="note" id="scope"></p>
+<small>所有格式以副檔名分列。PyMuPDF4LLM 只測 PDF。EC2 併行批次各程序的工作數不同，這裡的 P50 與 P95 供診斷。同機測速請看 02。<a href="comparison/results/full-files.csv">逐檔資料</a></small></article>
+<article id="timing">
+<div class="head"><h2><b>02</b>固定主機上的速度與準確率</h2><select id="type" aria-label="受控測速資料"><option value="all">100 份混合文件</option><option value="pdf">40 份 PDF</option><option value="docx">20 份 DOCX</option><option value="pptx">20 份 PPTX</option><option value="xlsx">20 份 XLSX</option></select></div>
+<p class="hint">Apple M4 Max，暖機後獨立執行三輪。依批次秒數排序，不含模型下載、冷啟動或網路。Tika 輸出純文字，其餘讀取各自的 Markdown 匯出。</p><div class="scroll" id="timed"></div></article>
+<article id="structure">
+<div class="head"><h2><b>03</b>複雜合併表格</h2><select id="grid" aria-label="合併表格格式"><option value="merged">144 份合併表格</option><option>pdf</option><option>docx</option><option>xlsx</option><option>pptx</option><option>html</option><option value="plain">無合併負例</option></select></div>
+<p class="hint">已知答案的生成表格。原生格線和匯出格式分開。沒有顯式合併範圍的 Markdown 仍可能保留所有文字。Tika 純文字不評範圍。下列耗時為單輪總計。</p>
+<div class="scroll" id="grids"></div></article>
+<article id="papers">
+<div class="head"><h2><b>04</b>原始論文 PDF 與獨立 JATS 對照</h2><select id="science" aria-label="期刊資料"><option value="all">849 份 PMC 論文</option><option value="scie">五本 SCIE 期刊，83 份</option></select></div>
+<p class="hint">正文詞和數字採多重集合召回。標題和圖表說明採前 12 詞。完整列要求所有有效欄位的詞依序連續出現。點算文字順序無法驗證 rowspan、colspan 或推理正確性。</p>
+<div class="scroll" id="journals"></div><p id="rows" class="note"></p></article>
+<article id="vectors">
+<div class="head"><h2><b>05</b>同一組證據，多種向量</h2><select id="task" aria-label="檢索工作"><option value="workbooks">公開工作簿</option><option value="tw">台灣電子發票規格</option><option value="finance">FinanceBench 子集</option><option value="science">論文圖表說明</option><option value="matched">跨格式生成控制</option><option value="ocr">轉錄後控制</option></select></div>
+<p class="hint">本機 Voyage-4-nano，2,048 維。每題搜尋相同候選，取每個父片段最高餘弦相似度後再排 Top 5。排序時間只含已存在記憶體中的向量計分與去重。財報要求所有證據頁，其他題目要求同一個片段包含指定證據。</p>
+<div class="scroll" id="vec"></div><small>每組輸入的層數不同。所有組別保留原文。向量數量表示索引成本，不是不同文件數。<a href="chunking/multivector/results/intervals.csv">配對差與信賴區間</a></small></article>
+<article id="qa">
+<div class="head"><h2><b>06</b>原檔題庫覆蓋</h2><select id="qaExt" aria-label="題庫格式"></select></div>
+<p class="hint">代理直接編寫與規則衍生分開。部分題目只驗證空白、結構或缺字。未使用 LLM 代答，沒有生成式問答正確率。</p><div class="scroll" id="bank"></div>
+<p id="deficit" class="note"></p><h3>唯一答案片段的可檢索性</h3>
+<p class="hint">只評在獨立參考文字中出現一次、沒有在題目中洩漏、正規化後至少四字元的不同答案。下表採文件內 BM25 和固定詞窗。命中字串仍可能缺少正確欄位或單位。PyMuPDF4LLM 的分母僅有 PDF。</p><div class="scroll" id="literal"></div>
+<small><a href="qa/results/coverage.csv">逐檔題數</a>　<a href="qa/README.md">題庫製作方式</a></small></article>
+<footer>來源與限制見 <a href="STUDY.md">研究紀錄</a>。這份離線報告不使用外部字型、追蹤或 API。</footer></main>
+<script>
+const d=/*METRICS*/,el=id=>document.getElementById(id),n=x=>Number(x).toLocaleString('en-US'),fix=(x,k=2)=>x===''?'—':Number(x).toFixed(k)
+const names={doctwill:"DocTwill",pymupdf4llm:"PyMuPDF4LLM",tika:"Apache Tika",markitdown:"MarkItDown",docling:"Docling",xberg:"Xberg"}
+const order=Object.keys(names),engine=x=>names[x.engine]
+const ratio=(a,b)=>b>0?n(a)+' / '+n(b):'—',pct=(x,bar=false)=>x===''?'—':(bar?'<span class="bar"><i style="width:'+Math.min(100,100*x)+'%"></i></span>':'')+fix(100*x)+'%'
+function table(id,head,rows){
+ el(id).innerHTML='<table><thead><tr>'+head.map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr'+(r[0]==='DocTwill'?' class="focus"':'')+'>'+r.map(s=>'<td>'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+el('counts').textContent=d.areas+' 大類　/　'+d.cases+' 個分項　/　'+d.measurements+' 項統計　/　35,041 次主測試'
+for(const r of d.qa){for(const id of ['fmt','qaExt']){if(id==='fmt'&&r.format==='all')continue;el(id).add(new Option((r.format==='all'?'全部':r.format.toUpperCase())+'　'+n(r.files),r.format))}}
+function show(){
+ const k=el('fmt').value,ss=d.sweep.filter(v=>v.cohort===(k==='all'?'all':'format')&&v.key===k&&+v.attempted)
+ table('mainTable',['引擎','非空 / 嘗試','錯誤','逾時','可評分','召回率','F1','三詞順序','P50 ms','P95 ms'],ss.map(r=>[engine(r),ratio(r.nonempty,r.attempted),r.failed,r.timeouts,n(r.scorable),pct(r.macro_recall),pct(r.macro_f1,true),pct(r.macro_order),fix(r.median_ms),fix(r.p95_ms)]))
+ el('scope').textContent=k==='all'?'Docling 原始環境缺少 OpenDocument 選配依賴。整組 164 份補測後，文字 F1 為 '+pct(d.odf.macro_f1)+'。原始結果仍列在上表。':+ss[0].scorable?'正確的字詞仍可能位於錯誤的列、欄或段落。':'本格式沒有共同的非空文字參考，非空輸出可能只是占位符或中繼資料。'
+ const speed=d.speed.filter(v=>v.format===el('type').value).sort((a,b)=>a.seconds-b.seconds)
+ table('timed',['引擎','版本','非空 / 嘗試','批次秒數','P50 ms','P95 ms','召回率','三詞順序'],speed.map(r=>[engine(r),r.version,ratio(r.nonempty,r.files),fix(r.seconds,3),fix(r.p50_ms),fix(r.p95_ms),pct(r.recall_pct/100),pct(r.order_pct/100)]))
+ const grids=d.grids.filter(v=>v.format===el('grid').value)
+ table('grids',['引擎','輸出','文字標記','合併範圍','全表相符','耗時 ms'],grids.map(r=>[engine(r),({plain:'純文字',native:'原生',md:'Markdown'})[r.mode],ratio(r.found,r.labels),r.matched===''?'—':ratio(r.matched,r.expected),r.exact===''?'—':ratio(r.exact,r.files),fix(r.ms)]))
+ const ps=d.papers.filter(v=>v.cohort===el('science').value)
+ const results=order.map(e=>[names[e],...['word','numeric','section','table','figure','row'].map(k=>pct(ps.find(v=>v.engine===e&&v.metric===k).recall,k==='row'))])
+ table('journals',['引擎','正文詞','數字','章節','表說','圖說','完整列'],results)
+ const row=ps.find(v=>v.engine==='doctwill'&&v.metric==='row')
+ el('rows').textContent='DocTwill 完整順序匹配 '+ratio(row.matched,row.expected)+' 列。'+n(row.eligible)+' 份文件有符合條件的表格列。'
+ const labels={content:'只用原文',scope:'加範圍',detail:'加局部明細',relation:'加關聯',all:'四層合併'}
+ table('vec',['索引內容','向量數','可達題數','Top 1','Top 5','多命中 / 少命中','排序 P50 ms'],Object.keys(labels).map(k=>{const r=d.dense.find(x=>x.group===el('task').value&&x.mode===k);return [labels[k],n(r.vectors),ratio(r.reachable,r.questions),ratio(r.top1,r.questions),ratio(r.top5,r.questions),r.won5+' / '+r.lost5,fix(r.search_p50_ms,4)]}))
+ const qa=d.qa.find(r=>r.format===el('qaExt').value)
+ table('bank',['資料','題數','代理撰寫','規則衍生','30 題以上 / 輸入','不含填空仍達標','全由代理達標'],[[qa.format.toUpperCase(),n(qa.questions),n(qa.agent),n(qa.rule),ratio(qa.at_least_30,qa.files),n(qa.without_masked_30),n(qa.agent_30)]])
+ el('deficit').textContent=n(qa.partial)+' 個案例不足 30 題，另有 '+n(qa.zero)+' 個案例沒有題目。'+n(qa.only_negative)+' 個案例僅有負例。'
+ table('literal',['引擎','可評分輸入','唯一答案','保留','Top 1','Top 5'],d.literal.map(r=>[engine(r),n(r.files_with_probe),n(r.eligible),pct(r.retained/r.eligible),pct(r.top1/r.eligible),pct(r.top5/r.eligible)]))
+}
+document.querySelectorAll('select').forEach(v=>v.onchange=show);show()
+</script></html>

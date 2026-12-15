@@ -1,0 +1,2 @@
+metric,observed,denominator,percent,unit,ledger,records
+scope_and_value,375,375,100.0000,controlled facts,extraction/results/controlled.csv,25

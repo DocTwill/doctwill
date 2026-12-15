@@ -1,0 +1,4 @@
+metric,observed,denominator,percent,unit,ledger,records
+ingest,1.27609387,,,mean ms per input,performance/timings.csv,450
+project,0.04468738,,,mean ms per input,performance/timings.csv,450
+streamed,200000,200000,100.0000,records,complete/results/scale.csv,2

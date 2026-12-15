@@ -1,0 +1,14 @@
+metric,observed,denominator,percent,unit,ledger,records
+dwg_geometry,11209,11209,100.0000,source items,complete/summary.csv,1
+dxf_geometry,17513,17513,100.0000,source items,complete/summary.csv,1
+dxf_labels,480,491,97.7597,source items,complete/summary.csv,1
+dxf_entity,644,681,94.5668,source items,complete/summary.csv,1
+dxf_insert,132,136,97.0588,source items,complete/summary.csv,1
+dxf_matrix,133,136,97.7941,source items,complete/summary.csv,1
+strict_path,186,189,98.4127,DXF paths,extraction/results/cad_assembly.json,1
+dxf_cases,396,,,inputs,qa/results/formats.csv,1
+dxf_30_qa,171,396,43.1818,inputs,qa/results/formats.csv,1
+dwg_cases,439,,,inputs,qa/results/formats.csv,1
+dwg_30_qa,271,439,61.7312,inputs,qa/results/formats.csv,1
+dxfb_cases,6,,,inputs,qa/results/formats.csv,1
+dxfb_30_qa,6,6,100.0000,inputs,qa/results/formats.csv,1

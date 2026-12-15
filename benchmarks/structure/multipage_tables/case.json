@@ -1,0 +1,69 @@
+{
+  "name": "structure/multipage_tables",
+  "description": "Check labeled continuations and false links. A fragment relationship does not certify a restored grid.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "complete/results/pairs.csv",
+      "rows": 1076,
+      "where": {
+        "truth": "1"
+      },
+      "metrics": [
+        [
+          "true_links",
+          "graph_link",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/pairs.csv",
+      "rows": 742,
+      "where": {
+        "truth": "0"
+      },
+      "metrics": [
+        [
+          "false_links",
+          "graph_link",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 48,
+      "where": {
+        "dimension": "pagination",
+        "metric": "inherited_header"
+      },
+      "metrics": [
+        [
+          "inherited_header",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "performance/timings.csv",
+      "rows": 3,
+      "where": {
+        "test": "challenge",
+        "name": "continuation"
+      },
+      "metrics": [
+        [
+          "fixture_and_scoring_ms",
+          "mean:elapsed_ms",
+          null,
+          "mean ms/run including fixture and checks"
+        ]
+      ]
+    }
+  ]
+}

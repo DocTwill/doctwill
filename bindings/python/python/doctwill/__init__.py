@@ -52,6 +52,7 @@ _exports = {
     "core": ("DocumentFormat", "OutputFormat", "ConversionError", "ProcessingError", "check_mime_support"),
     "ocr": ("OCRConfig", "OCRAgent", "ChatModelOCR"),
     "agent": ("AgentDocument", "read_agent"),
+    "layers": ("embedding_layers", "EmbeddingLayer", "LayeredRecord", "ChunkPacket"),
     "ingestion": ("ingest", "IngestedDocument"),
     "layout": ("LayoutChunk", "GraphChunk", "DocumentGraph", "read_layout"),
     "workbook": (

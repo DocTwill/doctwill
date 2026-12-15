@@ -1,0 +1,3 @@
+metric,observed,denominator,percent,unit,ledger,records
+reference_tokens,43212998,43726396,98.8259,tokens,extraction/results/files.csv,2215
+ordered_triples,36342384,43721972,83.1216,trigrams,extraction/results/files.csv,2215

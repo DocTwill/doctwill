@@ -1,0 +1,29 @@
+{
+  "name": "extraction/text_fidelity",
+  "description": "Token presence and order differ. The text cohort excludes pixels and CAD geometry.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "extraction/results/files.csv",
+      "rows": 2215,
+      "where": {
+        "unit": "tokens",
+        "reference": "ok"
+      },
+      "metrics": [
+        [
+          "reference_tokens",
+          "matched",
+          "expected",
+          "tokens"
+        ],
+        [
+          "ordered_triples",
+          "ordered",
+          "triples",
+          "trigrams"
+        ]
+      ]
+    }
+  ]
+}

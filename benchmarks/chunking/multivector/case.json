@@ -1,0 +1,467 @@
+{
+  "name": "chunking/multivector",
+  "description": "Ablate document scope, local details and explicit relations while keeping the parent constant.",
+  "reproduce": "See [the optional Voyage study](../../chunking/multivector/README.md) for the separate retrieval index and exact question sets.",
+  "checks": [
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "tw",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "tw_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "tw_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "tw",
+        "case": "all",
+        "mode": "scope"
+      },
+      "metrics": [
+        [
+          "tw_scope_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "tw_scope_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "tw",
+        "case": "all",
+        "mode": "detail"
+      },
+      "metrics": [
+        [
+          "tw_detail_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "tw_detail_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "tw",
+        "case": "all",
+        "mode": "relation"
+      },
+      "metrics": [
+        [
+          "tw_relation_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "tw_relation_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "tw",
+        "case": "all",
+        "mode": "all"
+      },
+      "metrics": [
+        [
+          "tw_all_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "tw_all_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "workbooks_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "scope"
+      },
+      "metrics": [
+        [
+          "workbooks_scope_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_scope_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "detail"
+      },
+      "metrics": [
+        [
+          "workbooks_detail_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_detail_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "relation"
+      },
+      "metrics": [
+        [
+          "workbooks_relation_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_relation_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "all"
+      },
+      "metrics": [
+        [
+          "workbooks_all_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_all_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "science",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "science_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "science_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "science",
+        "case": "all",
+        "mode": "scope"
+      },
+      "metrics": [
+        [
+          "science_scope_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "science_scope_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "science",
+        "case": "all",
+        "mode": "detail"
+      },
+      "metrics": [
+        [
+          "science_detail_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "science_detail_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "science",
+        "case": "all",
+        "mode": "relation"
+      },
+      "metrics": [
+        [
+          "science_relation_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "science_relation_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "science",
+        "case": "all",
+        "mode": "all"
+      },
+      "metrics": [
+        [
+          "science_all_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "science_all_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "finance_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "scope"
+      },
+      "metrics": [
+        [
+          "finance_scope_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_scope_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "detail"
+      },
+      "metrics": [
+        [
+          "finance_detail_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_detail_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "relation"
+      },
+      "metrics": [
+        [
+          "finance_relation_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_relation_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "all"
+      },
+      "metrics": [
+        [
+          "finance_all_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_all_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "name": "domains/cad",
+  "description": "Score primitive geometry, identities, placement paths, matrices and annotation text separately.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dwg",
+        "metric": "geometry"
+      },
+      "metrics": [
+        [
+          "dwg_geometry",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dxf",
+        "metric": "geometry"
+      },
+      "metrics": [
+        [
+          "dxf_geometry",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dxf",
+        "metric": "labels"
+      },
+      "metrics": [
+        [
+          "dxf_labels",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dxf",
+        "metric": "entity"
+      },
+      "metrics": [
+        [
+          "dxf_entity",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dxf",
+        "metric": "insert"
+      },
+      "metrics": [
+        [
+          "dxf_insert",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "dxf",
+        "metric": "matrix"
+      },
+      "metrics": [
+        [
+          "dxf_matrix",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "extraction/results/cad_assembly.json",
+      "rows": 1,
+      "where": {},
+      "metrics": [
+        [
+          "strict_path",
+          "dxf.independent.strict_paths",
+          "dxf.independent.expected_paths",
+          "DXF paths"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "dxf"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "dxf_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "dxf_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "dwg"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "dwg_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "dwg_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "dxfb"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "dxfb_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "dxfb_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    }
+  ]
+}

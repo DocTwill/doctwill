@@ -1,0 +1,59 @@
+{
+  "name": "extraction/format_compatibility",
+  "description": "Native reads and nonempty outputs use separate denominators on the 3,005-input cohort.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "extraction/results/formats.csv",
+      "rows": 32,
+      "where": {},
+      "metrics": [
+        [
+          "opened",
+          "opened",
+          "files",
+          "files"
+        ],
+        [
+          "nonempty",
+          "nonempty",
+          "files",
+          "files"
+        ],
+        [
+          "reference_available",
+          "scorable",
+          "files",
+          "files"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "inputs_with_any_question",
+          "has_qa",
+          "files",
+          "inputs, including negative controls"
+        ],
+        [
+          "inputs_with_30_questions",
+          "at_least_30",
+          "files",
+          "inputs, including generated questions"
+        ],
+        [
+          "inputs_with_30_agent_questions",
+          "agent_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    }
+  ]
+}

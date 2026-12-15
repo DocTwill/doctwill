@@ -23,6 +23,35 @@ The input can be a file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. The n
 
 The maximum passage size is a ceiling. A short row, section, slide or placed drawing may end a packet early. The compact JSON packet includes citations, values, dependencies and optional context. Its separate limit is `max(4096, 8 * chunk_size)` ordinary o200k tokens including the embedded text. At the default, this means up to 32,768 tokens including metadata. Send only the index passage to an embedding service. The generation model's window, its prompt and the number of hits determine how many full packets a reader can use.
 
+## Multiple vector inputs per chunk
+
+~~~python
+from doctwill import ingest
+
+for document in ingest("incoming"):
+    for record in document.layered_records():
+        parent = (record["path"], record["document_sha256"], record["chunk_id"])
+        evidence = record["packet"]
+        for layer in record["layers"]:
+            vector_key = (*parent, layer["id"])
+            print(vector_key, layer["kind"], layer["text"][:80])
+~~~
+
+Each `doctwill.layers.v1` record holds **one** unchanged `doctwill.chunk.v1` packet and its candidate vector inputs. Index only the selected strings. Keep the original packet in storage once. Add your own tenant, outer container, document identity and ingestion-policy version to the parent key. Keep access checks at the parent and vector level. The parent ID depends on the file and the chunking policy. Layer IDs are unique within one parent.
+
+| Kind | Index text | When available |
+|---|---|---|
+| `content` | Original single-vector passage | Every nonempty chunk |
+| `scope` | Source heading path, sheet and row identity, field names or drawing scope | Grounded labels that fit |
+| `detail` | Short local passages, a table row with its heading, or a compact projection of spreadsheet values | Long or structured passages |
+| `relation` | Explicit references and their cited destinations, including already-resolved values | Relationships surviving the packet's scope and budget checks |
+
+The primary text retains the configured limit. Each auxiliary view is bounded by the smaller of 256 ordinary o200k tokens and the ingestion limit. Blank and whitespace-equivalent duplicate views within a packet are skipped. A standalone fragment can have only one view. The optional projections do not consume the compact JSON packet's evidence budget. `source_ids` identify supporting blocks within the same document. These are block-level references, not character offsets.
+
+For existing code, read `packet.layers` from an ingestion or agent packet, `chunk.layers` from a Python layout chunk, or call `doctwill.embedding_layers(packet)` on a persisted dictionary or a native span/passage dictionary. A persisted packet cannot restore a nondefault auxiliary budget. Use `layered_records()` to persist the exact projections. The ordinary `records()` iterable and the JSON of each evidence packet remain unchanged.
+
+For a first vector index try `content` and `detail`. Retain one result per parent before taking top k. More layers can change rankings and storage requirements. The [Voyage study](../benchmarks/chunking/multivector/README.md) reports gains and regressions. Your application supplies embeddings, ranking and the retrieval store. No vector model, model service or additional tuning parameter is required by DocTwill.
+
 ## Route by outcome
 
 | Status | Meaning | Suggested handling |

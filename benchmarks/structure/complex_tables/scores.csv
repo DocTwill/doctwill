@@ -1,0 +1,16 @@
+metric,observed,denominator,percent,unit,ledger,records
+doctwill_whole,144,144,100.0000,tables,comparison/results/structure.csv,1
+doctwill_spans,5788,5788,100.0000,merges,comparison/results/structure.csv,1
+doctwill_time,89.7941,,,ms per batch,comparison/results/structure.csv,1
+docling_whole,120,144,83.3333,tables,comparison/results/structure.csv,1
+docling_spans,4938,5788,85.3144,merges,comparison/results/structure.csv,1
+docling_time,45208.0243,,,ms per batch,comparison/results/structure.csv,1
+xberg_whole,24,144,16.6667,tables,comparison/results/structure.csv,1
+xberg_spans,940,5788,16.2405,merges,comparison/results/structure.csv,1
+xberg_time,162.657,,,ms per batch,comparison/results/structure.csv,1
+docx_whole_table,757,794,95.3401,source items,complete/summary.csv,1
+pptx_whole_table,283,283,100.0000,source items,complete/summary.csv,1
+pptx_cases,611,,,inputs,qa/results/formats.csv,1
+pptx_30_qa,523,611,85.5974,inputs,qa/results/formats.csv,1
+docx_cases,685,,,inputs,qa/results/formats.csv,1
+docx_30_qa,571,685,83.3577,inputs,qa/results/formats.csv,1

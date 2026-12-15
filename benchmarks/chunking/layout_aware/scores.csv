@@ -1,0 +1,3 @@
+metric,observed,denominator,percent,unit,ledger,records
+exact,288,288,100.0000,cases,complete/results/table_chunks.csv,288
+over_limit,0,,,overflowing chunks,complete/results/table_chunks.csv,288

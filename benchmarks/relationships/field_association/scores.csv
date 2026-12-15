@@ -1,0 +1,3 @@
+metric,observed,denominator,percent,unit,ledger,records
+paired,2250,2250,100.0000,facts,extraction/results/controlled.csv,150
+extra,0,,,unexpected associations,extraction/results/controlled.csv,150

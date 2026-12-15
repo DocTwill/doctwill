@@ -1,0 +1,5 @@
+metric,observed,denominator,percent,unit,ledger,records
+recover,10,10,100.0000,cases,complete/results/probes.csv,10
+safe_rejection,10,10,100.0000,cases,complete/results/probes.csv,10
+member_isolation,1,1,100.0000,cases,complete/results/probes.csv,1
+fixture_and_scoring_ms,2.49881667,,,mean ms/run including fixture and checks,performance/timings.csv,3

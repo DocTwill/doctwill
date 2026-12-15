@@ -1,0 +1,4 @@
+metric,observed,denominator,percent,unit,ledger,records
+ancestor_path,60,60,100.0000,cases,complete/results/probes.csv,60
+exclude_siblings,60,60,100.0000,cases,complete/results/probes.csv,60
+fixture_and_scoring_ms,30.13461,,,mean ms/run including fixture and checks,performance/timings.csv,3

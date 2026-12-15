@@ -1,0 +1,5 @@
+metric,observed,denominator,percent,unit,ledger,records
+resolved,36,36,100.0000,cases,complete/results/probes.csv,36
+abstained,12,12,100.0000,cases,complete/results/probes.csv,12
+aligned_destinations,1311,1311,100.0000,emitted HTML edges,extraction/results/public-xrefs.csv,13
+fixture_and_scoring_ms,2.30061,,,mean ms/run including fixture and checks,performance/timings.csv,3

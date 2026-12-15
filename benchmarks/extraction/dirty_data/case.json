@@ -1,0 +1,71 @@
+{
+  "name": "extraction/dirty_data",
+  "description": "Recovery, safe refusal and isolation within a batch are different tests.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 10,
+      "where": {
+        "dimension": "dirty",
+        "metric": "recover"
+      },
+      "metrics": [
+        [
+          "recover",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 10,
+      "where": {
+        "dimension": "dirty",
+        "metric": "safe_rejection"
+      },
+      "metrics": [
+        [
+          "safe_rejection",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 1,
+      "where": {
+        "dimension": "dirty",
+        "metric": "member_isolation"
+      },
+      "metrics": [
+        [
+          "member_isolation",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "performance/timings.csv",
+      "rows": 3,
+      "where": {
+        "test": "challenge",
+        "name": "dirty"
+      },
+      "metrics": [
+        [
+          "fixture_and_scoring_ms",
+          "mean:elapsed_ms",
+          null,
+          "mean ms/run including fixture and checks"
+        ]
+      ]
+    }
+  ]
+}

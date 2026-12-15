@@ -1,0 +1,103 @@
+{
+  "name": "ocr",
+  "description": "Score archived vision transcripts independently from extraction or retrieval. This command makes no model requests.",
+  "reproduce": "Re-score archived provider receipts via `python -I benchmarks/run.py --ocr-report`.",
+  "checks": [
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6"
+      },
+      "metrics": [
+        [
+          "anthropic_claude-sonnet-4-6",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "gemini",
+        "model": "gemini-2.5-flash"
+      },
+      "metrics": [
+        [
+          "gemini_gemini-2.5-flash",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "openai",
+        "model": "gpt-5.4-mini"
+      },
+      "metrics": [
+        [
+          "openai_gpt-5.4-mini",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "openai-compatible",
+        "model": "gpt-5.4-mini"
+      },
+      "metrics": [
+        [
+          "openai-compatible_gpt-5.4-mini",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "vertex-anthropic",
+        "model": "claude-sonnet-4-6"
+      },
+      "metrics": [
+        [
+          "vertex-anthropic_claude-sonnet-4-6",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/ocr.csv",
+      "rows": 1,
+      "where": {
+        "provider": "vertex-gemini",
+        "model": "gemini-2.5-flash"
+      },
+      "metrics": [
+        [
+          "vertex-gemini_gemini-2.5-flash",
+          "literal",
+          "expected",
+          "literal fields"
+        ]
+      ]
+    }
+  ]
+}

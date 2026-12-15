@@ -1,0 +1,4 @@
+metric,observed,denominator,percent,unit,ledger,records
+cross_links,228,228,100.0000,references,rules/results/public.csv,14
+same_links,256,256,100.0000,references,rules/results/public.csv,14
+orders_joined,288,288,100.0000,orders,rules/results/links.csv,12

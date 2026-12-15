@@ -1,0 +1,17 @@
+group,mode,questions,documents,delta,lo95,hi95
+tw,scope,291,1,-0.065292,,
+tw,detail,291,1,0.164948,,
+tw,relation,291,1,0.003436,,
+tw,all,291,1,0.140893,,
+workbooks,scope,125,14,0.048,-0.000163,0.099016
+workbooks,detail,125,14,0.08,0.032258,0.122222
+workbooks,relation,125,14,-0.008,-0.016854,0.0
+workbooks,all,125,14,0.064,0.02439,0.10989
+finance,scope,17,8,0.0,0.0,0.0
+finance,detail,17,8,-0.058824,-0.166667,0.0
+finance,relation,17,8,0.0,0.0,0.0
+finance,all,17,8,-0.058824,-0.166667,0.0
+science,scope,360,78,-0.075,-0.107246,-0.04386
+science,detail,360,78,0.013889,-0.021055,0.04847
+science,relation,360,78,-0.011111,-0.022663,-0.002653
+science,all,360,78,-0.005556,-0.041885,0.03125

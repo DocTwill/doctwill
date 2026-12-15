@@ -243,7 +243,7 @@ if __name__ == "__main__":
     p.add_argument("files", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("dest", type=Path)
-    p.add_argument("--engines", nargs="+", choices=ENGINES, default=ENGINES)
+    p.add_argument("--engines", nargs="+", choices=(*ENGINES, "tika"), default=ENGINES)
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--aligned", type=Path)
     params = p.parse_args()

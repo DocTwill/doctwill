@@ -1,0 +1,5 @@
+metric,observed,denominator,percent,unit,ledger,records
+true_links,769,1076,71.4684,cases,complete/results/pairs.csv,1076
+false_links,2,742,0.2695,cases,complete/results/pairs.csv,742
+inherited_header,48,48,100.0000,cases,complete/results/probes.csv,48
+fixture_and_scoring_ms,40.91751333,,,mean ms/run including fixture and checks,performance/timings.csv,3

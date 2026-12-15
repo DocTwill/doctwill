@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ._native import Loader
+from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
 
 
@@ -474,9 +475,10 @@ class AgentDocument:
             for packet in self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids):
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
-                    yield from self._with_context(packet, chunk, max_size, text_budget, measure)
+                    for ready in self._with_context(packet, chunk, max_size, text_budget, measure):
+                        yield ChunkPacket(ready, text_budget)
                 else:
-                    yield packet
+                    yield ChunkPacket(packet, text_budget)
 
     def _with_context(self, packet, chunk, budget, text_budget, measure):
         """Include only grounded context that fits after preserving all primary evidence."""

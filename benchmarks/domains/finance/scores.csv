@@ -1,0 +1,6 @@
+metric,observed,denominator,percent,unit,ledger,records
+scope_and_value,375,375,100.0000,controlled facts,extraction/results/controlled.csv,25
+finance_content_at_5,14,17,82.3529,questions,chunking/multivector/results/summary.csv,1
+finance_content_vectors,2617,,,vectors,chunking/multivector/results/summary.csv,1
+finance_all_at_5,13,17,76.4706,questions,chunking/multivector/results/summary.csv,1
+finance_all_vectors,9159,,,vectors,chunking/multivector/results/summary.csv,1

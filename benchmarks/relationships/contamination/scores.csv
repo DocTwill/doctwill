@@ -1,0 +1,7 @@
+metric,observed,denominator,percent,unit,ledger,records
+ambiguous_or_missing,9,9,100.0000,cases,complete/results/probes.csv,9
+cache_by_content,12,12,100.0000,cases,complete/results/probes.csv,12
+new_table_reset,96,96,100.0000,cases,complete/results/probes.csv,96
+other_column_or_hidden,96,96,100.0000,cases,complete/results/probes.csv,96
+sibling_exclusion,60,60,100.0000,cases,complete/results/probes.csv,60
+wrong_target,87,87,100.0000,cases,complete/results/probes.csv,87

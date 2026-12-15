@@ -1,0 +1,28 @@
+{
+  "name": "relationships/field_association",
+  "description": "Require a field, value and correct nearest scope in one passage.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "extraction/results/controlled.csv",
+      "rows": 150,
+      "where": {
+        "token_limit": "4096"
+      },
+      "metrics": [
+        [
+          "paired",
+          "matched",
+          "expected",
+          "facts"
+        ],
+        [
+          "extra",
+          "extra",
+          null,
+          "unexpected associations"
+        ]
+      ]
+    }
+  ]
+}

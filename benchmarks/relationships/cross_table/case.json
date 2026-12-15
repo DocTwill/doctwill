@@ -1,0 +1,50 @@
+{
+  "name": "relationships/cross_table",
+  "description": "Count direct cell links and explicitly declared joins only. Do not infer business keys.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "rules/results/public.csv",
+      "rows": 14,
+      "where": {
+        "scope": "cross"
+      },
+      "metrics": [
+        [
+          "cross_links",
+          "linked",
+          "references",
+          "references"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/public.csv",
+      "rows": 14,
+      "where": {
+        "scope": "same"
+      },
+      "metrics": [
+        [
+          "same_links",
+          "linked",
+          "references",
+          "references"
+        ]
+      ]
+    },
+    {
+      "source": "rules/results/links.csv",
+      "rows": 12,
+      "where": {},
+      "metrics": [
+        [
+          "orders_joined",
+          "joined",
+          "orders",
+          "orders"
+        ]
+      ]
+    }
+  ]
+}

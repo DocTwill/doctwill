@@ -12,7 +12,7 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev6
+## Development preview · 0.2.0.dev7
 
 Build this checkout for the preview. The installation command above installs the published release.
 
@@ -34,6 +34,19 @@ for item in doctwill.ingest("incoming"):
 The default ceiling is **4,096 ordinary o200k tokens per passage**. A row, title, caption, figure or section can finish earlier. When a downstream index requires a smaller bound, set `chunk_size=2048` once for the pipeline. The source packet has a separate metadata allowance. Only the optional `ocr` argument can enable transcription. Neither a model nor an embedding service is required.
 
 [Default behavior and status handling](docs/ingestion.md) · [Paired 2,048 vs 4,096 tests and all 32 formats](benchmarks/extraction/README.md)
+
+### Multiple vectors for the same evidence
+
+~~~python
+for document in doctwill.ingest("incoming"):
+    for hit in document.layered_records():
+        for layer in hit["layers"]:
+            print(hit["chunk_id"], layer["id"], layer["kind"], layer["text"][:80])
+~~~
+
+Each result carries one original packet and the available content, scope, detail and relation texts. Use your own encoder and group hits by source and parent before taking top k. See the [layer schema](docs/ingestion.md#multiple-vector-inputs-per-chunk) and [retrieval ablation](benchmarks/chunking/multivector/README.md).
+
+[Research report](benchmarks/STUDY.md) · [Interactive dashboard](benchmarks/report.html) · [6,605 inputs and five alternatives](benchmarks/comparison/README.md) · [Raw-source QA](benchmarks/qa/README.md)
 
 ### Advanced interfaces
 

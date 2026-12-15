@@ -1,0 +1,68 @@
+{
+  "name": "relationships/cross_reference",
+  "description": "Require explicit, unambiguous local destinations.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 36,
+      "where": {
+        "dimension": "references",
+        "metric": "correct_destination"
+      },
+      "metrics": [
+        [
+          "resolved",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 12,
+      "where": {
+        "dimension": "references",
+        "metric": "missing_target_abstention"
+      },
+      "metrics": [
+        [
+          "abstained",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "extraction/results/public-xrefs.csv",
+      "rows": 13,
+      "where": {},
+      "metrics": [
+        [
+          "aligned_destinations",
+          "aligned",
+          "edges",
+          "emitted HTML edges"
+        ]
+      ]
+    },
+    {
+      "source": "performance/timings.csv",
+      "rows": 3,
+      "where": {
+        "test": "challenge",
+        "name": "references"
+      },
+      "metrics": [
+        [
+          "fixture_and_scoring_ms",
+          "mean:elapsed_ms",
+          null,
+          "mean ms/run including fixture and checks"
+        ]
+      ]
+    }
+  ]
+}

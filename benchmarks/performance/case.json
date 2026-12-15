@@ -1,0 +1,46 @@
+{
+  "name": "performance",
+  "description": "Warm process measurements keep conversion separate from ingestion and projection.",
+  "reproduce": "Run `python -I benchmarks/performance/profile.py OUTPUT.csv` to repeat the three passes.",
+  "checks": [
+    {
+      "source": "performance/timings.csv",
+      "rows": 450,
+      "where": {
+        "test": "matched"
+      },
+      "metrics": [
+        [
+          "ingest",
+          "mean:ingest_ms",
+          null,
+          "mean ms per input"
+        ],
+        [
+          "project",
+          "mean:layers_ms",
+          null,
+          "mean ms per input"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/scale.csv",
+      "rows": 2,
+      "where": {
+        "route": [
+          "csv",
+          "jsonl"
+        ]
+      },
+      "metrics": [
+        [
+          "streamed",
+          "matched",
+          "expected",
+          "records"
+        ]
+      ]
+    }
+  ]
+}

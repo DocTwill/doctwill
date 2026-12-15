@@ -1,0 +1,7 @@
+metric,observed,denominator,percent,unit,ledger,records
+anthropic_claude-sonnet-4-6,9,10,90.0000,literal fields,rules/results/ocr.csv,1
+gemini_gemini-2.5-flash,9,10,90.0000,literal fields,rules/results/ocr.csv,1
+openai_gpt-5.4-mini,9,10,90.0000,literal fields,rules/results/ocr.csv,1
+openai-compatible_gpt-5.4-mini,9,10,90.0000,literal fields,rules/results/ocr.csv,1
+vertex-anthropic_claude-sonnet-4-6,9,10,90.0000,literal fields,rules/results/ocr.csv,1
+vertex-gemini_gemini-2.5-flash,10,10,100.0000,literal fields,rules/results/ocr.csv,1

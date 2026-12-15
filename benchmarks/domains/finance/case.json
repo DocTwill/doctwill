@@ -1,0 +1,69 @@
+{
+  "name": "domains/finance",
+  "description": "Finance controls test scope and value binding. They do not establish industry-wide accuracy.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "extraction/results/controlled.csv",
+      "rows": 25,
+      "where": {
+        "industry": "Finance",
+        "token_limit": "4096"
+      },
+      "metrics": [
+        [
+          "scope_and_value",
+          "matched",
+          "expected",
+          "controlled facts"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "finance_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "finance",
+        "case": "all",
+        "mode": "all"
+      },
+      "metrics": [
+        [
+          "finance_all_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "finance_all_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    }
+  ]
+}

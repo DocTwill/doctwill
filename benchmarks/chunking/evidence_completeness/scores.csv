@@ -1,0 +1,8 @@
+metric,observed,denominator,percent,unit,ledger,records
+single_packet_1024,29,29,100.0000,cases,complete/results/probes.csv,29
+complete_256,18,48,37.5000,cases,extraction/results/long-records.csv,48
+complete_2048,36,48,75.0000,cases,extraction/results/long-records.csv,48
+complete_4096,42,48,87.5000,cases,extraction/results/long-records.csv,48
+fixture_and_scoring_ms,11.73464,,,mean ms/run including fixture and checks,performance/timings.csv,3
+unique_answer_retained,97309,98705,98.5857,unique literal probes,qa/results/literal.csv,1
+unique_answer_top5,63920,98705,64.7586,unique literal probes,qa/results/literal.csv,1

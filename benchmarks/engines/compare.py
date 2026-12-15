@@ -119,7 +119,7 @@ def main():
     p.add_argument("--envs", type=Path, required=True)
     p.add_argument("--home", type=Path, required=True)
     p.add_argument("--offline", action="store_true", help="Use the macOS network-deny sandbox")
-    p.add_argument("--engines", nargs="+", choices=ENGINES, default=ENGINES)
+    p.add_argument("--engines", nargs="+", choices=(*ENGINES, "tika"), default=ENGINES)
     p.add_argument("--rounds", type=int, nargs="+", default=[1, 2, 3])
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--aligned", type=Path)

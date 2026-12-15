@@ -1,0 +1,421 @@
+{
+  "name": "comparison",
+  "description": "Compare five alternatives and DocTwill on the same forty PDFs. Report different formats separately.",
+  "reproduce": "See [protocol](../engines/README.md).",
+  "checks": [
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "doctwill",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "doctwill_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "doctwill_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "doctwill_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "docling",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "docling_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "docling_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "docling_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "markitdown",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "markitdown_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "markitdown_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "markitdown_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "tika",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "tika_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "tika_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "tika_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "xberg",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "xberg_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "xberg_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "xberg_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/by-format.csv",
+      "rows": 1,
+      "where": {
+        "engine": "pymupdf4llm",
+        "format": "pdf"
+      },
+      "metrics": [
+        [
+          "pymupdf4llm_recall",
+          "recall_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "pymupdf4llm_f1",
+          "pdf_f1_pct",
+          null,
+          "macro percent"
+        ],
+        [
+          "pymupdf4llm_elapsed",
+          "seconds",
+          null,
+          "median batch seconds"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "doctwill",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "doctwill_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "doctwill_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "doctwill_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "doctwill_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "doctwill_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "docling",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docling_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "docling_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "docling_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "docling_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "docling_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "markitdown",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "markitdown_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "markitdown_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "markitdown_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "markitdown_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "markitdown_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "tika",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "tika_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "tika_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "tika_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "tika_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "tika_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "xberg",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xberg_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "xberg_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "xberg_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "xberg_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "xberg_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/full-summary.csv",
+      "where": {
+        "engine": "pymupdf4llm",
+        "cohort": "all",
+        "key": "all"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pymupdf4llm_attempts",
+          "attempted",
+          null,
+          "attempted files"
+        ],
+        [
+          "pymupdf4llm_failures",
+          "failed",
+          null,
+          "read errors"
+        ],
+        [
+          "pymupdf4llm_timeout",
+          "timeouts",
+          null,
+          "timeouts"
+        ],
+        [
+          "pymupdf4llm_scorable",
+          "scorable",
+          "attempted",
+          "witnesses"
+        ],
+        [
+          "pymupdf4llm_macro_f1",
+          "macro_f1",
+          null,
+          "macro F1 [0,1]"
+        ]
+      ]
+    }
+  ]
+}

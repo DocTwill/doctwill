@@ -1,10 +1,56 @@
 # Benchmark and verification report
 
+[Research note](STUDY.md) · [Interactive report](report.html) · [All scores](scores.csv) · [Source QA](qa/README.md)
+
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
 The [dev6 extraction and default ingestion replay](extraction/README.md) covers all 32 canonical formats. It separates decoding, content retention, position, CAD paths, single-packet coverage and actual retrieval at fixed total reading budgets. [Open the current offline report](complete/report.html).
 
-## Benchmark map
+## Dev7 benchmark structure
+
+Eight areas group 27 independently addressable cases. The source readers and older runners stay in place for compatibility. These commands verify recorded scores and do not download inputs, provision compute or call a model.
+
+~~~sh
+python -I benchmarks/suite.py --list
+python -I benchmarks/suite.py structure/complex_tables
+python -I benchmarks/suite.py domains
+python -I benchmarks/suite.py --out target/verified-scores.csv
+python benchmarks/report.py
+~~~
+
+To run the engine again, follow the [controlled protocol](complete/README.md), the [five-engine comparison](comparison/README.md), the [QA rebuild](qa/README.md) and optional [dense-vector evaluation](chunking/multivector/README.md). Updating a scorecard with `--record` requires verifying the upstream observations first. The [per-case source definitions](scores.csv) carry the ledger path and matching record count. A missing or duplicated row can change the denominator and must be investigated.
+
+| Case | Sources | Results |
+|---|---|---|
+| [`chunking/evidence_completeness`](chunking/evidence_completeness/README.md) | [Definitions](chunking/evidence_completeness/case.json) | [Measurements](chunking/evidence_completeness/scores.csv) |
+| [`chunking/graph_aided`](chunking/graph_aided/README.md) | [Definitions](chunking/graph_aided/case.json) | [Measurements](chunking/graph_aided/scores.csv) |
+| [`chunking/layout_aware`](chunking/layout_aware/README.md) | [Definitions](chunking/layout_aware/case.json) | [Measurements](chunking/layout_aware/scores.csv) |
+| [`chunking/multivector`](chunking/multivector/README.md) | [Definitions](chunking/multivector/case.json) | [Measurements](chunking/multivector/scores.csv) |
+| [`comparison`](comparison/README.md) | [Definitions](comparison/case.json) | [Measurements](comparison/scores.csv) |
+| [`domains/cad`](domains/cad/README.md) | [Definitions](domains/cad/case.json) | [Measurements](domains/cad/scores.csv) |
+| [`domains/erp`](domains/erp/README.md) | [Definitions](domains/erp/case.json) | [Measurements](domains/erp/scores.csv) |
+| [`domains/finance`](domains/finance/README.md) | [Definitions](domains/finance/case.json) | [Measurements](domains/finance/scores.csv) |
+| [`domains/legal`](domains/legal/README.md) | [Definitions](domains/legal/case.json) | [Measurements](domains/legal/scores.csv) |
+| [`domains/manufacturing`](domains/manufacturing/README.md) | [Definitions](domains/manufacturing/case.json) | [Measurements](domains/manufacturing/scores.csv) |
+| [`domains/patents`](domains/patents/README.md) | [Definitions](domains/patents/case.json) | [Measurements](domains/patents/scores.csv) |
+| [`domains/scientific`](domains/scientific/README.md) | [Definitions](domains/scientific/case.json) | [Measurements](domains/scientific/scores.csv) |
+| [`domains/utilities`](domains/utilities/README.md) | [Definitions](domains/utilities/case.json) | [Measurements](domains/utilities/scores.csv) |
+| [`extraction/dirty_data`](extraction/dirty_data/README.md) | [Definitions](extraction/dirty_data/case.json) | [Measurements](extraction/dirty_data/scores.csv) |
+| [`extraction/format_compatibility`](extraction/format_compatibility/README.md) | [Definitions](extraction/format_compatibility/case.json) | [Measurements](extraction/format_compatibility/scores.csv) |
+| [`extraction/numeric_fidelity`](extraction/numeric_fidelity/README.md) | [Definitions](extraction/numeric_fidelity/case.json) | [Measurements](extraction/numeric_fidelity/scores.csv) |
+| [`extraction/text_fidelity`](extraction/text_fidelity/README.md) | [Definitions](extraction/text_fidelity/case.json) | [Measurements](extraction/text_fidelity/scores.csv) |
+| [`ocr`](ocr/README.md) | [Definitions](ocr/case.json) | [Measurements](ocr/scores.csv) |
+| [`performance`](performance/README.md) | [Definitions](performance/case.json) | [Measurements](performance/scores.csv) |
+| [`relationships/contamination`](relationships/contamination/README.md) | [Definitions](relationships/contamination/case.json) | [Measurements](relationships/contamination/scores.csv) |
+| [`relationships/cross_reference`](relationships/cross_reference/README.md) | [Definitions](relationships/cross_reference/case.json) | [Measurements](relationships/cross_reference/scores.csv) |
+| [`relationships/cross_table`](relationships/cross_table/README.md) | [Definitions](relationships/cross_table/case.json) | [Measurements](relationships/cross_table/scores.csv) |
+| [`relationships/field_association`](relationships/field_association/README.md) | [Definitions](relationships/field_association/case.json) | [Measurements](relationships/field_association/scores.csv) |
+| [`structure/complex_tables`](structure/complex_tables/README.md) | [Definitions](structure/complex_tables/case.json) | [Measurements](structure/complex_tables/scores.csv) |
+| [`structure/hierarchy`](structure/hierarchy/README.md) | [Definitions](structure/hierarchy/case.json) | [Measurements](structure/hierarchy/scores.csv) |
+| [`structure/layout`](structure/layout/README.md) | [Definitions](structure/layout/case.json) | [Measurements](structure/layout/scores.csv) |
+| [`structure/multipage_tables`](structure/multipage_tables/README.md) | [Definitions](structure/multipage_tables/case.json) | [Measurements](structure/multipage_tables/scores.csv) |
+
+## Earlier benchmark map
 
 For the full generated run, install [the additional writers](complete/requirements.txt) and run `python -I benchmarks/run.py --complete`. Add `--public DIRECTORY` for the original 14 workbooks or `--field-data DIRECTORY` for the 2,736 new inputs. See [source manifests, definitions and limitations](complete/README.md), [offline report](complete/report.html) and [per-format CSV](complete/summary.csv). The known misses are part of the regression reference. A successful replay does not mean every probe passed.
 

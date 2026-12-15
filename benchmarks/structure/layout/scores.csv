@@ -1,0 +1,5 @@
+metric,observed,denominator,percent,unit,ledger,records
+column_permutations,12,12,100.0000,cases,complete/results/order.csv,12
+ordered_rows,245,245,100.0000,rows,complete/results/borderless.csv,32
+amounts_with_row,1438,1438,100.0000,amounts,complete/results/borderless.csv,32
+vertical_text,8,8,100.0000,cases,complete/results/probes.csv,8

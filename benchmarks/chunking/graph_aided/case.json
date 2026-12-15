@@ -1,0 +1,58 @@
+{
+  "name": "chunking/graph_aided",
+  "description": "Pair retrieval questions under fixed index and reading budgets.",
+  "reproduce": "See [the optional Voyage study](../../chunking/multivector/README.md) for the separate retrieval index and exact question sets.",
+  "checks": [
+    {
+      "source": "extraction/results/retrieval.csv",
+      "rows": 1,
+      "where": {
+        "budget": "256",
+        "split": "test",
+        "cap": "8192"
+      },
+      "metrics": [
+        [
+          "finance_all_pages_256",
+          "cap_all",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "extraction/results/retrieval.csv",
+      "rows": 1,
+      "where": {
+        "budget": "2048",
+        "split": "test",
+        "cap": "8192"
+      },
+      "metrics": [
+        [
+          "finance_all_pages_2048",
+          "cap_all",
+          "questions",
+          "questions"
+        ]
+      ]
+    },
+    {
+      "source": "extraction/results/retrieval.csv",
+      "rows": 1,
+      "where": {
+        "budget": "4096",
+        "split": "test",
+        "cap": "8192"
+      },
+      "metrics": [
+        [
+          "finance_all_pages_4096",
+          "cap_all",
+          "questions",
+          "questions"
+        ]
+      ]
+    }
+  ]
+}

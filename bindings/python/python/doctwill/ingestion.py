@@ -12,6 +12,7 @@ from typing import Literal
 
 from ._native import DocumentError, LimitError, Loader, UnsupportedFormatError, count_tokens
 from .agent import AgentDocument
+from .layers import ChunkPacket, LayeredRecord, layered_records
 from .layout import DocumentGraph, _native_graph, _pages, _sheets, _slides
 
 Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed", "limit"]
@@ -25,10 +26,14 @@ class IngestedDocument:
     status: Status
     format: str | None = None
     sha256: str | None = None
-    chunks: list[dict] = field(default_factory=list)
+    chunks: list[ChunkPacket] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
-    def records(self) -> Iterator[tuple[str, dict]]:
+    def layered_records(self) -> Iterator[LayeredRecord]:
+        """Yield one JSON-ready group of embedding inputs and its unchanged evidence packet."""
+        return layered_records(self.path, self.chunks)
+
+    def records(self) -> Iterator[tuple[str, ChunkPacket]]:
         """Yield the index projection and the corresponding complete evidence packet."""
         for packet in self.chunks:
             yield packet.get("index_text", packet["text"]), packet

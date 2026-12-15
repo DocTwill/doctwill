@@ -1,0 +1,7 @@
+metric,observed,denominator,percent,unit,ledger,records
+opened,3003,3005,99.9334,files,extraction/results/formats.csv,32
+nonempty,2965,3005,98.6689,files,extraction/results/formats.csv,32
+reference_available,2664,3005,88.6522,files,extraction/results/formats.csv,32
+inputs_with_any_question,6605,6605,100.0000,"inputs, including negative controls",qa/results/formats.csv,1
+inputs_with_30_questions,4564,6605,69.0992,"inputs, including generated questions",qa/results/formats.csv,1
+inputs_with_30_agent_questions,25,6605,0.3785,inputs,qa/results/formats.csv,1

@@ -1,0 +1,23 @@
+{
+  "name": "domains/patents",
+  "description": "Patents controls test scope and value binding. They do not establish industry-wide accuracy.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "extraction/results/controlled.csv",
+      "rows": 25,
+      "where": {
+        "industry": "Patents",
+        "token_limit": "4096"
+      },
+      "metrics": [
+        [
+          "scope_and_value",
+          "matched",
+          "expected",
+          "controlled facts"
+        ]
+      ]
+    }
+  ]
+}

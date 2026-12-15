@@ -1,0 +1,170 @@
+{
+  "name": "structure/complex_tables",
+  "description": "Count exact grids and individual horizontal, vertical and two-axis merge rectangles separately.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "comparison/results/structure.csv",
+      "rows": 1,
+      "where": {
+        "mode": "native",
+        "engine": "doctwill",
+        "format": "merged"
+      },
+      "metrics": [
+        [
+          "doctwill_whole",
+          "exact",
+          "files",
+          "tables"
+        ],
+        [
+          "doctwill_spans",
+          "matched",
+          "expected",
+          "merges"
+        ],
+        [
+          "doctwill_time",
+          "ms",
+          null,
+          "ms per batch"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/structure.csv",
+      "rows": 1,
+      "where": {
+        "mode": "native",
+        "engine": "docling",
+        "format": "merged"
+      },
+      "metrics": [
+        [
+          "docling_whole",
+          "exact",
+          "files",
+          "tables"
+        ],
+        [
+          "docling_spans",
+          "matched",
+          "expected",
+          "merges"
+        ],
+        [
+          "docling_time",
+          "ms",
+          null,
+          "ms per batch"
+        ]
+      ]
+    },
+    {
+      "source": "comparison/results/structure.csv",
+      "rows": 1,
+      "where": {
+        "mode": "native",
+        "engine": "xberg",
+        "format": "merged"
+      },
+      "metrics": [
+        [
+          "xberg_whole",
+          "exact",
+          "files",
+          "tables"
+        ],
+        [
+          "xberg_spans",
+          "matched",
+          "expected",
+          "merges"
+        ],
+        [
+          "xberg_time",
+          "ms",
+          null,
+          "ms per batch"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "docx",
+        "metric": "whole_table"
+      },
+      "metrics": [
+        [
+          "docx_whole_table",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "pptx",
+        "metric": "whole_table"
+      },
+      "metrics": [
+        [
+          "pptx_whole_table",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "pptx"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "pptx_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "pptx_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "docx"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "docx_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "docx_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    }
+  ]
+}

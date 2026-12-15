@@ -12,6 +12,7 @@ from pathlib import Path
 from doctwill.core.base import UnsupportedFormatError
 
 from ._merged import chunk_html, pack
+from .layers import EmbeddingLayer, embedding_layers
 
 
 @dataclass
@@ -31,6 +32,17 @@ class LayoutChunk:
     sources: list[dict]
     parent: str | None
     index: int
+
+    @property
+    def layers(self) -> list[EmbeddingLayer]:
+        return embedding_layers(
+            {
+                "text": self.text,
+                "index_text": getattr(self, "index_text", self.text),
+                "evidence": [{**s, "id": key} for key, s in zip(self.block_ids, self.sources, strict=True)],
+                "context_nodes": getattr(self, "context_nodes", []),
+            }
+        )
 
 
 @dataclass

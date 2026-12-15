@@ -30,12 +30,59 @@ def xberg_grids(nodes):
             )
 
 
+TIKA_VERSION = "3.3.1"
+
+
+def tika_plain_text():
+    """One persistent JVM per pass. Only local text, no rendered-page or embedded OCR."""
+    import jdk4py
+    import jpype
+
+    jar = Path(sys.prefix) / f"tika-app-{TIKA_VERSION}.jar"
+    if (
+        hashlib.sha256(jar.read_bytes()).hexdigest()
+        != "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27103"
+    ):
+        raise ValueError("Unexpected Tika JAR")
+    lib = next(p for p in jdk4py.JAVA_HOME.rglob("libjvm.*") if p.name in {"libjvm.dylib", "libjvm.so"})
+    jpype.startJVM(str(lib), "-Xmx4g", "-XX:ActiveProcessorCount=4", classpath=[str(jar)])
+    cls = jpype.JClass
+    reader = cls("org.apache.tika.parser.AutoDetectParser")()
+    pdf = cls("org.apache.tika.parser.pdf.PDFParserConfig")
+    ocr = cls("org.apache.tika.parser.ocr.TesseractOCRConfig")
+    ctx = cls("org.apache.tika.parser.ParseContext")
+    handler = cls("org.apache.tika.sax.BodyContentHandler")
+    metadata = cls("org.apache.tika.metadata.Metadata")
+    stream = cls("java.io.FileInputStream")
+
+    def convert(path):
+        options = ctx()
+        settings = pdf()
+        settings.setOcrStrategy(pdf.OCR_STRATEGY.NO_OCR)
+        options.set(pdf.class_, settings)
+        images = ocr()
+        images.setSkipOcr(True)
+        options.set(ocr.class_, images)
+        options.set(cls("org.apache.tika.parser.Parser").class_, reader)
+        output = handler(32 << 20)
+        data = stream(str(path))
+        try:
+            reader.parse(data, output, metadata(), options)
+            return str(output.toString())
+        finally:
+            data.close()
+
+    return convert
+
+
 def converter(engine, tables=False):
+    if engine == "tika":
+        return tika_plain_text()
     if engine == "docling":
         from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
         from docling.datamodel.base_models import ConversionStatus, InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
-        from docling.document_converter import DocumentConverter, PdfFormatOption
+        from docling.document_converter import DocumentConverter, ImageFormatOption, PdfFormatOption
 
         options = PdfPipelineOptions(
             do_ocr=False,
@@ -44,7 +91,10 @@ def converter(engine, tables=False):
             artifacts_path=Path(os.environ["DOCLING_ARTIFACTS_PATH"]),
         )
         loader = DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+            format_options={
+                InputFormat.PDF: PdfFormatOption(pipeline_options=options),
+                InputFormat.IMAGE: ImageFormatOption(pipeline_options=options),
+            }
         )
 
         def convert(path):
@@ -66,6 +116,21 @@ def converter(engine, tables=False):
             return doc.document.export_to_markdown()
 
         return convert
+
+    if engine in {"markitdown", "pymupdf4llm"} and (n := os.getenv("DOCTWILL_BENCH_ORT_THREADS")):
+        # ONNX defaults to an entire host per session, even with OMP_NUM_THREADS set.
+        # Only constrain the thread pool in multi-process sweeps.
+        import onnxruntime as ort
+
+        original = ort.InferenceSession.__init__
+
+        def bounded(self, path_or_bytes, sess_options=None, *args, **kwargs):
+            options = sess_options if sess_options is not None else ort.SessionOptions()
+            options.intra_op_num_threads = int(n)
+            options.inter_op_num_threads = 1
+            return original(self, path_or_bytes, options, *args, **kwargs)
+
+        ort.InferenceSession.__init__ = bounded
 
     if engine == "markitdown":
         from markitdown import MarkItDown
@@ -143,7 +208,10 @@ def main():
         values["peak_mib"] = round(rss / (1048576 if sys.platform == "darwin" else 1024), 2)
         print(json.dumps(values), file=out, flush=True)
 
-    send(setup_ms=(time.perf_counter_ns() - start) / 1e6, version=importlib.metadata.version(args.engine))
+    send(
+        setup_ms=(time.perf_counter_ns() - start) / 1e6,
+        version=TIKA_VERSION if args.engine == "tika" else importlib.metadata.version(args.engine),
+    )
     for line in sys.stdin:
         req = json.loads(line)
         path = Path(req["path"])

@@ -1,0 +1,103 @@
+{
+  "name": "relationships/contamination",
+  "description": "Test unrelated rows, ambiguous keys, hidden cells and document cache boundaries.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 9,
+      "where": {
+        "dimension": "contamination",
+        "metric": "ambiguous_or_missing"
+      },
+      "metrics": [
+        [
+          "ambiguous_or_missing",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 12,
+      "where": {
+        "dimension": "contamination",
+        "metric": "cache_by_content"
+      },
+      "metrics": [
+        [
+          "cache_by_content",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 96,
+      "where": {
+        "dimension": "contamination",
+        "metric": "new_table_reset"
+      },
+      "metrics": [
+        [
+          "new_table_reset",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 96,
+      "where": {
+        "dimension": "contamination",
+        "metric": "other_column_or_hidden"
+      },
+      "metrics": [
+        [
+          "other_column_or_hidden",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 60,
+      "where": {
+        "dimension": "contamination",
+        "metric": "sibling_exclusion"
+      },
+      "metrics": [
+        [
+          "sibling_exclusion",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 87,
+      "where": {
+        "dimension": "contamination",
+        "metric": "wrong_target"
+      },
+      "metrics": [
+        [
+          "wrong_target",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    }
+  ]
+}

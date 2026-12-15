@@ -1,0 +1,4 @@
+metric,observed,denominator,percent,unit,ledger,records
+finance_all_pages_256,41,94,43.6170,questions,extraction/results/retrieval.csv,1
+finance_all_pages_2048,30,94,31.9149,questions,extraction/results/retrieval.csv,1
+finance_all_pages_4096,30,94,31.9149,questions,extraction/results/retrieval.csv,1

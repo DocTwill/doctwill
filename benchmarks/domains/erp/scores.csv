@@ -1,0 +1,16 @@
+metric,observed,denominator,percent,unit,ledger,records
+xlsx_figure,114,114,100.0000,source items,complete/summary.csv,1
+xlsx_levels,16859,16859,100.0000,source items,complete/summary.csv,1
+xlsx_point_exact,59623,59623,100.0000,source items,complete/summary.csv,1
+xlsm_formula,35498,35498,100.0000,source items,complete/summary.csv,1
+xlsm_button,137,137,100.0000,source items,complete/summary.csv,1
+xlsm_procedure,2108,2110,99.9052,source items,complete/summary.csv,1
+workbooks_content_at_5,64,125,51.2000,questions,chunking/multivector/results/summary.csv,1
+workbooks_content_vectors,5032,,,vectors,chunking/multivector/results/summary.csv,1
+workbooks_detail_at_5,74,125,59.2000,questions,chunking/multivector/results/summary.csv,1
+workbooks_detail_vectors,15078,,,vectors,chunking/multivector/results/summary.csv,1
+fixture_and_scoring_ms,31.02241667,,,mean ms/run including fixture and checks,performance/timings.csv,3
+xlsx_cases,992,,,inputs,qa/results/formats.csv,1
+xlsx_30_qa,769,992,77.5202,inputs,qa/results/formats.csv,1
+xlsm_cases,121,,,inputs,qa/results/formats.csv,1
+xlsm_30_qa,84,121,69.4215,inputs,qa/results/formats.csv,1

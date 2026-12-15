@@ -1,0 +1,73 @@
+{
+  "name": "extraction/numeric_fidelity",
+  "description": "Check original data types, displayed values and exact digits separately.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 256,
+      "where": {
+        "dimension": "semantics",
+        "metric": [
+          "typed_boolean",
+          "typed_date",
+          "typed_identifier",
+          "typed_long_id",
+          "typed_money",
+          "typed_percent",
+          "typed_unit",
+          "typed_zero_fill"
+        ]
+      },
+      "metrics": [
+        [
+          "stored_type",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "complete/results/probes.csv",
+      "rows": 256,
+      "where": {
+        "dimension": "semantics",
+        "metric": [
+          "rendered_boolean",
+          "rendered_date",
+          "rendered_identifier",
+          "rendered_long_id",
+          "rendered_money",
+          "rendered_percent",
+          "rendered_unit",
+          "rendered_zero_fill"
+        ]
+      },
+      "metrics": [
+        [
+          "display_value",
+          "passed",
+          "#rows",
+          "cases"
+        ]
+      ]
+    },
+    {
+      "source": "performance/timings.csv",
+      "rows": 3,
+      "where": {
+        "test": "challenge",
+        "name": "data_types"
+      },
+      "metrics": [
+        [
+          "fixture_and_scoring_ms",
+          "mean:elapsed_ms",
+          null,
+          "mean ms/run including fixture and checks"
+        ]
+      ]
+    }
+  ]
+}

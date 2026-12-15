@@ -1,0 +1,49 @@
+metric,observed,denominator,percent,unit,ledger,records
+doctwill_recall,99.86116897,,,macro percent,comparison/results/by-format.csv,1
+doctwill_f1,99.64688997,,,macro percent,comparison/results/by-format.csv,1
+doctwill_elapsed,0.36689396,,,median batch seconds,comparison/results/by-format.csv,1
+docling_recall,96.24890885,,,macro percent,comparison/results/by-format.csv,1
+docling_f1,97.34280951,,,macro percent,comparison/results/by-format.csv,1
+docling_elapsed,36.9685925,,,median batch seconds,comparison/results/by-format.csv,1
+markitdown_recall,99.90003108,,,macro percent,comparison/results/by-format.csv,1
+markitdown_f1,99.74823027,,,macro percent,comparison/results/by-format.csv,1
+markitdown_elapsed,5.33882237,,,median batch seconds,comparison/results/by-format.csv,1
+tika_recall,99.9477687,,,macro percent,comparison/results/by-format.csv,1
+tika_f1,92.9658746,,,macro percent,comparison/results/by-format.csv,1
+tika_elapsed,0.64637733,,,median batch seconds,comparison/results/by-format.csv,1
+xberg_recall,98.79378397,,,macro percent,comparison/results/by-format.csv,1
+xberg_f1,99.2117053,,,macro percent,comparison/results/by-format.csv,1
+xberg_elapsed,0.43110483,,,median batch seconds,comparison/results/by-format.csv,1
+pymupdf4llm_recall,98.79851745,,,macro percent,comparison/results/by-format.csv,1
+pymupdf4llm_f1,98.13290807,,,macro percent,comparison/results/by-format.csv,1
+pymupdf4llm_elapsed,10.6151175,,,median batch seconds,comparison/results/by-format.csv,1
+doctwill_attempts,6605,,,attempted files,comparison/results/full-summary.csv,1
+doctwill_failures,8,,,read errors,comparison/results/full-summary.csv,1
+doctwill_timeout,0,,,timeouts,comparison/results/full-summary.csv,1
+doctwill_scorable,5357,6605,81.1052,witnesses,comparison/results/full-summary.csv,1
+doctwill_macro_f1,0.9245356,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1
+docling_attempts,6605,,,attempted files,comparison/results/full-summary.csv,1
+docling_failures,1644,,,read errors,comparison/results/full-summary.csv,1
+docling_timeout,85,,,timeouts,comparison/results/full-summary.csv,1
+docling_scorable,5357,6605,81.1052,witnesses,comparison/results/full-summary.csv,1
+docling_macro_f1,0.6817257,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1
+markitdown_attempts,6605,,,attempted files,comparison/results/full-summary.csv,1
+markitdown_failures,868,,,read errors,comparison/results/full-summary.csv,1
+markitdown_timeout,0,,,timeouts,comparison/results/full-summary.csv,1
+markitdown_scorable,5357,6605,81.1052,witnesses,comparison/results/full-summary.csv,1
+markitdown_macro_f1,0.8184341,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1
+tika_attempts,6605,,,attempted files,comparison/results/full-summary.csv,1
+tika_failures,55,,,read errors,comparison/results/full-summary.csv,1
+tika_timeout,0,,,timeouts,comparison/results/full-summary.csv,1
+tika_scorable,5357,6605,81.1052,witnesses,comparison/results/full-summary.csv,1
+tika_macro_f1,0.8970193,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1
+xberg_attempts,6605,,,attempted files,comparison/results/full-summary.csv,1
+xberg_failures,463,,,read errors,comparison/results/full-summary.csv,1
+xberg_timeout,0,,,timeouts,comparison/results/full-summary.csv,1
+xberg_scorable,5357,6605,81.1052,witnesses,comparison/results/full-summary.csv,1
+xberg_macro_f1,0.9102809,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1
+pymupdf4llm_attempts,2016,,,attempted files,comparison/results/full-summary.csv,1
+pymupdf4llm_failures,0,,,read errors,comparison/results/full-summary.csv,1
+pymupdf4llm_timeout,1,,,timeouts,comparison/results/full-summary.csv,1
+pymupdf4llm_scorable,1994,2016,98.9087,witnesses,comparison/results/full-summary.csv,1
+pymupdf4llm_macro_f1,0.96957,,,"macro F1 [0,1]",comparison/results/full-summary.csv,1

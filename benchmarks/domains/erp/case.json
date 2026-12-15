@@ -1,0 +1,213 @@
+{
+  "name": "domains/erp",
+  "description": "Workbooks, cross-sheet inputs, anchored figures and static program declarations. No macros are executed.",
+  "reproduce": "See the [source replay](../../complete/README.md) for the independent readers, exclusions and download commands.",
+  "checks": [
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsx",
+        "metric": "figure"
+      },
+      "metrics": [
+        [
+          "xlsx_figure",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsx",
+        "metric": "levels"
+      },
+      "metrics": [
+        [
+          "xlsx_levels",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsx",
+        "metric": "point_exact"
+      },
+      "metrics": [
+        [
+          "xlsx_point_exact",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsm",
+        "metric": "formula"
+      },
+      "metrics": [
+        [
+          "xlsm_formula",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsm",
+        "metric": "button"
+      },
+      "metrics": [
+        [
+          "xlsm_button",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "complete/summary.csv",
+      "rows": 1,
+      "where": {
+        "cohort": "all",
+        "format": "xlsm",
+        "metric": "procedure"
+      },
+      "metrics": [
+        [
+          "xlsm_procedure",
+          "matched",
+          "expected",
+          "source items"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "content"
+      },
+      "metrics": [
+        [
+          "workbooks_content_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_content_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "chunking/multivector/results/summary.csv",
+      "rows": 1,
+      "where": {
+        "group": "workbooks",
+        "case": "all",
+        "mode": "detail"
+      },
+      "metrics": [
+        [
+          "workbooks_detail_at_5",
+          "top5",
+          "questions",
+          "questions"
+        ],
+        [
+          "workbooks_detail_vectors",
+          "vectors",
+          null,
+          "vectors"
+        ]
+      ]
+    },
+    {
+      "source": "performance/timings.csv",
+      "rows": 3,
+      "where": {
+        "test": "challenge",
+        "name": "figures"
+      },
+      "metrics": [
+        [
+          "fixture_and_scoring_ms",
+          "mean:elapsed_ms",
+          null,
+          "mean ms/run including fixture and checks"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "xlsx"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xlsx_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "xlsx_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    },
+    {
+      "source": "qa/results/formats.csv",
+      "where": {
+        "format": "xlsm"
+      },
+      "rows": 1,
+      "metrics": [
+        [
+          "xlsm_cases",
+          "files",
+          null,
+          "inputs"
+        ],
+        [
+          "xlsm_30_qa",
+          "at_least_30",
+          "files",
+          "inputs"
+        ]
+      ]
+    }
+  ]
+}

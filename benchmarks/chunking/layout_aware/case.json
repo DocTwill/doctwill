@@ -1,0 +1,26 @@
+{
+  "name": "chunking/layout_aware",
+  "description": "Verify merged cells across both independent chunk paths at the recorded bounds.",
+  "reproduce": "Regenerate the controlled observations with `python -I benchmarks/run.py --complete`. Timing includes case setup and verification. See [performance](../../performance/README.md) for the protocol.",
+  "checks": [
+    {
+      "source": "complete/results/table_chunks.csv",
+      "rows": 288,
+      "where": {},
+      "metrics": [
+        [
+          "exact",
+          "exact",
+          "#rows",
+          "cases"
+        ],
+        [
+          "over_limit",
+          "over_budget",
+          null,
+          "overflowing chunks"
+        ]
+      ]
+    }
+  ]
+}

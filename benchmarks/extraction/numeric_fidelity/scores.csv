@@ -1,0 +1,4 @@
+metric,observed,denominator,percent,unit,ledger,records
+stored_type,255,256,99.6094,cases,complete/results/probes.csv,256
+display_value,256,256,100.0000,cases,complete/results/probes.csv,256
+fixture_and_scoring_ms,4.54340333,,,mean ms/run including fixture and checks,performance/timings.csv,3
