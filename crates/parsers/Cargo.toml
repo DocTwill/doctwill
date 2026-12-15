@@ -40,3 +40,4 @@ encoding_rs = "0.8"
 heic-rs = { version = "0.1.5",default-features = false,features=["std"] }
 avif-decode = { version = "=1.0.1", default-features=false }
 pdf-extract = "=0.12.1"
+acadrust = { version = "=0.6.9", default-features = false, features = ["serde"] }

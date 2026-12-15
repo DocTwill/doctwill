@@ -1,0 +1,10 @@
+dataset,view,queries,answer_at_1,scoped_at_1,scoped_at_5,other_answer_at_1
+frozen,baseline,67,26,25,51,4
+frozen,no_flows,67,31,28,64,10
+frozen,packets,67,47,44,64,4
+fresh,baseline,9,7,7,8,1
+fresh,no_flows,9,8,8,8,0
+fresh,packets,9,7,7,8,1
+holdout,baseline,49,21,21,31,4
+holdout,no_flows,49,29,29,42,5
+holdout,packets,49,33,33,43,2

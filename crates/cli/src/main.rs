@@ -10,6 +10,7 @@ use std::{
 enum Output {
     Markdown,
     Json,
+    Agent,
     Rows,
     Records,
     Batch,
@@ -78,9 +79,10 @@ fn run(args: Args) -> Result<bool> {
     loader.services.encoding = args.encoding;
     loader.options.table_style = args.table_style.parse()?;
     loader.options.extract_images = args.extract_images;
-    loader.options.include_formulas = args.include_formulas;
+    loader.options.include_formulas = args.include_formulas || matches!(args.format, Output::Agent);
     loader.options.include_workflows = args.include_workflows;
-    loader.options.include_table_cells = args.include_table_cells;
+    loader.options.include_table_cells =
+        args.include_table_cells || matches!(args.format, Output::Agent);
     loader.options.force_ocr = args.force_ocr;
     let limits = &mut loader.options.limits;
     if let Some(value) = args.max_input_bytes {
@@ -140,6 +142,9 @@ fn run(args: Args) -> Result<bool> {
         output => {
             let doc = loader.load(args.path)?;
             match output {
+                Output::Agent => {
+                    serde_json::to_writer(&mut out, &doc.to_agent()).map_err(io::Error::other)?
+                }
                 Output::Json => serde_json::to_writer(&mut out, &doc).map_err(io::Error::other)?,
                 _ => {
                     for warning in &doc.warnings {

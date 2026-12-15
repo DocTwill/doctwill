@@ -38,7 +38,7 @@ fn decode(bytes: &[u8], label: Option<&str>) -> Result<String> {
     Ok(text.into_owned())
 }
 
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     static CODES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)%%[dpc]|\\U\+[a-f0-9]{4}|\\[ACFHQTW][^;\\]{0,128};|\\S[^;]{1,96};|\\[LOKP~{}\\]|[{}]").unwrap()
     });
@@ -65,7 +65,7 @@ fn plain(s: &str) -> String {
         .to_owned()
 }
 
-fn units(code: &str) -> &str {
+pub(super) fn units(code: &str) -> &str {
     match code {
         "0" => "unitless",
         "1" => "in",

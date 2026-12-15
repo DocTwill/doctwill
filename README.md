@@ -12,11 +12,21 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev1
+## Development preview · 0.2.0.dev2
 
-The [industry document guide](docs/industry.md) covers static XLSM workflows, multi-sheet formula links, physical row indexing, text DXF annotations, nested HTML tables and XML sections. These changes require the development source. The installation command above installs the published release.
+Build this checkout for the preview. The installation command above installs the published release.
 
-On [76 public workbook lookups](benchmarks/domain/README.md), physical rows retrieved the expected sheet, label and number together in the first five results on 59 queries. Inferred tables did so on 36 and fixed Markdown windows on nine. The views have different index sizes. These probes measure source retrieval with BM25. See the report for sampling limits and cases that failed.
+[Structured agent output](docs/agent-output.md) separates document data, static formulas and workflows, CAD drawings, media and source references. For a single-hit answer, give the model the complete packet. See the [industry guide](docs/industry.md) for workbook and CAD conventions.
+
+~~~python
+from doctwill import read_agent
+
+drawing = read_agent("assembly.dwg")
+packet = next(drawing.chunks(category="drawing"))
+print(packet["evidence"], packet["text"])
+~~~
+
+In [125 public spreadsheet lookups](benchmarks/accuracy/README.md), the first five results contained the source sheet, label and number together for **115** queries, up from 90 in dev1. The first result matched 84. These are lexical retrieval checks. A separate single-packet exercise tested ten generated questions with Gemini 4.
 
 ## Benchmarks
 
@@ -92,7 +102,7 @@ Batches process bounded groups of 1–64 documents. Results retain relative path
 | CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON and individually citable JSON Lines records |
 | TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |
 | HTML, HTM, XHTML, XML, EML | Development builds include span-aware HTML, CALS tables, scientific notation, XML section labels and layout graphs. Email attachments are counted. |
-| Text DXF | Development builds extract visible model and paper space annotations, layer and handle references and insert attributes. No geometry rendering or DWG support. |
+| DXF, binary DXF and DWG | Development builds read drawing definitions, object data, layers, model and paper space, nested block placements, dimensions, attributes and geometry. See [coverage and limits](docs/industry.md#cad). |
 | PNG, JPEG, JPG, BMP, GIF, WebP, TIFF, TIF, HEIC, HEIF, AVIF | Decoded still image, dimensions, optional PNG export and OCR |
 
 Complex tables retain row and column spans in HTML by default. `table_style="markdown_grid"` emits merge annotations and direction markers, and `"styled_html"` adds inline styling. `extract_images=True` includes PNG data in `document.images`. Each entry carries a source, dimensions, digest and base64 data.

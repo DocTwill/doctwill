@@ -167,6 +167,13 @@ impl PyDocument {
     fn tables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.tables)
     }
+    #[getter]
+    fn cad(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.cad)
+    }
+    fn to_agent(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.to_agent())
+    }
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0)
     }

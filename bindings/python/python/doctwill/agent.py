@@ -1,0 +1,422 @@
+"""Structured evidence for single-chunk readers. This module never calls a model."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+
+from ._native import Loader
+from .layout import DocumentGraph, _native_graph, _pages, read_layout
+
+
+def _encode(payload):
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _category(kind):
+    if kind in {"procedure", "control", "formula", "code"}:
+        return "program"
+    if kind == "cad":
+        return "drawing"
+    if kind in {"grid", "row", "table", "record"}:
+        return "data"
+    if kind in {"image", "image_description", "chart", "ocr"}:
+        return "media"
+    return "prose"
+
+
+class AgentDocument:
+    """One parsed document, its source graph, and individually citable evidence packets."""
+
+    def __init__(self, doc, graph):
+        if graph.digest != doc.metadata["sha256"]:
+            raise ValueError("Document changed during layout extraction")
+        self.document = doc
+        self.graph = graph
+        self._nodes = {b.id: b for b in graph.blocks}
+        self._ids = {b.id: f"g{i}" for i, b in enumerate(graph.blocks, 1)}
+        self._links = defaultdict(list)
+        self._cells = {}
+        for edge in graph.relations:
+            self._links[edge["source"]].append(edge)
+        for b in graph.blocks:
+            if b.kind != "row":
+                continue
+            grid = self._nodes[b.parent]
+            for letter, value in zip(
+                b.attributes.get("letters", grid.attributes["letters"]), b.attributes["values"], strict=True
+            ):
+                if value:
+                    self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
+        self._tables = doc.tables
+        self._meta = doc.metadata
+        self._formulas = {
+            (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
+        }
+        self._cad = doc.cad
+        self._entities = {}
+        if self._cad:
+            for wrapped in self._cad["native"]["entities"]:
+                name, fields = next(iter(wrapped.items()))
+                common = fields.get("common") if isinstance(fields, dict) else None
+                if common and common.get("handle") is not None:
+                    self._entities[format(common["handle"], "X")] = (name, fields)
+
+    def to_dict(self):
+        """The Rust envelope plus typed, explicitly linked layout nodes."""
+        result = self.document.to_agent()
+        result["layout"] = {
+            "nodes": [
+                {
+                    "id": self._ids[b.id],
+                    "kind": b.kind,
+                    "source": b.source,
+                    "parent": self._ids.get(b.parent),
+                    "text": b.text,
+                    "attributes": b.attributes,
+                }
+                for b in self.graph.blocks
+            ],
+            "relations": [
+                {**edge, "source": self._ids[edge["source"]], "target": self._ids[edge["target"]]}
+                for edge in self.graph.relations
+            ],
+            "warnings": self.graph.warnings,
+        }
+        return result
+
+    def _row(self, node, loc):
+        grid = self._nodes[node.parent]
+        letters = node.attributes.get("letters", grid.attributes["letters"])
+        allowed = loc.get("columns", letters)
+        fields = []
+        for i, (col, v) in enumerate(zip(letters, node.attributes["values"], strict=True)):
+            if not v or col not in allowed:
+                continue
+            address = col + str(node.attributes["row"])
+            item = {"cell": address, "value": v}
+            if not grid.attributes.get("physical"):
+                item["field"] = grid.attributes["columns"][i]
+            if address in node.attributes.get("formulas", {}):
+                item["value_source"] = "cached" if v != "[no cached result]" else "missing"
+            fields.append(item)
+        return fields
+
+    def _drawing(self, loc):
+        if not self._cad or "element" not in loc:
+            return None
+        occurrences = self._cad["occurrences"]
+        item = occurrences[loc["element"] - 1]
+        chain = []
+        owner = item["parent"]
+        while owner is not None:
+            parent = occurrences[owner - 1]
+            chain.append(
+                {k: parent[k] for k in ("id", "handle", "block", "array", "attributes", "transform")}
+            )
+            owner = parent["parent"]
+        out = {
+            "units": self._meta.get("cad_units") or "unspecified",
+            "occurrence": item,
+            "ancestors": list(reversed(chain)),
+            "coordinates": "world fields are in layout space; transform maps definition to layout",
+        }
+        if "world" not in item and "transform" not in item and item["handle"] in self._entities:
+            name, fields = self._entities[item["handle"]]
+            out["definition"] = {"type": name, "local": {k: v for k, v in fields.items() if k != "common"}}
+        return out
+
+    def _dependencies(self, b, addr=None):
+        refs = []
+        for edge in self._links[b.id]:
+            if edge["type"] not in ("depends_on", "read", "write", "reference", "plots"):
+                continue
+            if addr is not None and edge.get("cell") != addr:
+                continue
+            key = edge["sheet"].casefold(), edge["range"].replace("$", "").upper()
+            ref = {
+                "relation": edge["type"],
+                "sheet": edge["sheet"],
+                "range": edge["range"],
+                "reference": edge["reference"],
+            }
+            target = self._cells.get(key)
+            if target is not None:
+                row, value = target
+                ref.update(id=self._ids[row.id], value=value)
+                if key in self._formulas:
+                    ref["value_source"] = "cached"
+            else:
+                ref.update(id=self._ids[edge["target"]], value_source="range or unavailable")
+            refs.append(ref)
+        return refs
+
+    def _program(self, b, addresses=None):
+        if b.kind in ("control", "procedure"):
+            todo = [b]
+            seen = set()
+            nodes = []
+            while todo and len(nodes) < 16:
+                node = todo.pop(0)
+                if node.id in seen:
+                    continue
+                seen.add(node.id)
+                edges = [e for e in self._links[node.id] if e["type"] in ("calls", "invokes")]
+                nodes.append(
+                    {
+                        "id": self._ids[node.id],
+                        "kind": node.kind,
+                        "source": node.source,
+                        "summary": node.text,
+                        "references": self._dependencies(node),
+                        "targets": [self._ids[e["target"]] for e in edges],
+                        "unresolved": node.attributes.get("unresolved", 0)
+                        or int(node.kind == "control" and not edges),
+                    }
+                )
+                todo.extend(self._nodes[e["target"]] for e in edges)
+            return {
+                "mode": "static",
+                "executed": False,
+                "nodes": nodes,
+                "partial": bool(todo) or any(n["unresolved"] for n in nodes),
+            }
+        if b.kind not in ("formula", "row"):
+            return None
+        row = b
+        if b.kind == "formula":
+            row = next(self._nodes[e["target"]] for e in self._links[b.id] if e["type"] == "result_of")
+            addresses = {b.source["cell"]}
+        cells = []
+        for addr, expr in row.attributes.get("formulas", {}).items():
+            if addresses is not None and addr not in addresses:
+                continue
+            key = row.source["sheet"].casefold(), addr
+            item = self._formulas.get(key, {})
+            inputs = self._dependencies(row, addr)
+            dynamic = addr in row.attributes.get("dynamic_references", [])
+            unresolved = [
+                ref
+                for ref in row.attributes.get("references", {}).get(addr, [])
+                if not any(r["reference"] == ref for r in inputs)
+            ]
+            cells.append(
+                {
+                    "cell": addr,
+                    "sheet": row.source["sheet"],
+                    "expression": expr,
+                    "cached": item.get("cached"),
+                    "inputs": inputs,
+                    "dynamic": dynamic,
+                    "unresolved": unresolved,
+                }
+            )
+        if not cells:
+            return None
+        return {
+            "mode": "static",
+            "executed": False,
+            "formulas": cells,
+            "partial": any(
+                c["dynamic"]
+                or c["unresolved"]
+                or c["cached"] is None
+                or any("value" not in ref for ref in c["inputs"])
+                for c in cells
+            ),
+        }
+
+    def _packet(self, chunk, number):
+        b = self._nodes[chunk.block_ids[0]]
+        path = []
+        parent = b.parent
+        while parent:
+            n = self._nodes[parent]
+            if n.text:
+                path.append(n.text)
+            parent = n.parent
+        item = {
+            "schema": "doctwill.chunk.v1",
+            "id": f"c{number}",
+            "document": {"name": self.graph.filename, "sha256": self.graph.digest},
+            "category": _category(b.kind),
+            "kind": b.kind,
+            "context": path[::-1],
+            "text": chunk.text,
+            "evidence": [
+                {"id": self._ids[key], **loc} for key, loc in zip(chunk.block_ids, chunk.sources, strict=True)
+            ],
+            "limitations": [],
+        }
+        if self._meta.get("incomplete"):
+            item["limitations"].append("partial document")
+        if b.kind == "row":
+            cells = self._row(b, chunk.sources[0])
+            item["data"] = {"sheet": b.source["sheet"], "cells": cells}
+            scope = {c["cell"] for c in cells}
+        else:
+            scope = None
+        program = self._program(b, scope)
+        if program:
+            item["program"] = program
+            if program["partial"]:
+                item["limitations"].append("unresolved or unavailable inputs; do not infer runtime results")
+        if b.kind == "cad":
+            drawing = self._drawing(chunk.sources[0])
+            if drawing:
+                item["drawing"] = drawing
+                unique = dict.fromkeys(loc["element"] for loc in chunk.sources if "element" in loc)
+                current = drawing["occurrence"]["id"]
+                drawing["members"] = [self._cad["occurrences"][i - 1] for i in unique if i != current]
+                if drawing["occurrence"].get("parent") is None and drawing["occurrence"].get("kind") in (
+                    "MINSERT",
+                    "INSERT",
+                ):
+                    drawing["scope"] = "single block placement"
+
+        if b.kind in {"table", "grid"}:
+            item["data"] = {
+                "addresses": "one-based table-local coordinates",
+                "parent_cell": b.attributes.get("parent_cell"),
+            }
+            table_index = b.source.get("table_index")
+            if table_index is not None and table_index < len(self._tables):
+                table = self._tables[table_index]
+                data = item["data"]
+                data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
+                coords = {
+                    (int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", chunk.text)
+                }
+                if coords:
+                    data["cells"] = [
+                        cell for cell in (table.get("cells") or ()) if (cell["row"], cell["column"]) in coords
+                    ]
+                elif table.get("cells") and b.text in chunk.text:
+                    data["cells"] = table["cells"]
+                if parent := data["parent_cell"]:
+                    owner = self._tables[parent["table_index"]]
+                    data["parent_text"] = next(
+                        (
+                            c["text"]
+                            for c in owner.get("cells") or []
+                            if c["row"] == parent["row"] and c["column"] == parent["column"]
+                        ),
+                        None,
+                    )
+        if b.kind == "record":
+            try:
+                item["data"] = json.loads(b.text.removeprefix("```json\n").removesuffix("\n```"))
+            except ValueError:
+                item["limitations"].append("unparsed record")
+        return item
+
+    def _fit(self, item, max_size, text_budget, measure):
+        if measure(_encode(item)) <= max_size:
+            yield item
+            return
+        # Keep each calculated value together with its own dependencies. Partition
+        # wide rows by cell, retaining the identifier and the original row citation.
+        cells = item.get("data", {}).get("cells", []) if item["kind"] == "row" else []
+        if len(cells) > 1 and not item["evidence"][0].get("part"):
+            pivot = (len(cells) + 1) // 2
+            key = item["data"].get("identity", cells[0])
+            for part, selected in enumerate((cells[:pivot], cells[pivot:]), 1):
+                packet = {
+                    **item,
+                    "id": f"{item['id']}.{part}",
+                    "data": {**item["data"], "cells": selected},
+                    "limitations": list(item["limitations"]),
+                }
+                addresses = {c["cell"] for c in selected}
+                ref = item["evidence"][0]
+                packet["evidence"] = [
+                    {
+                        **ref,
+                        "range": selected[0]["cell"] + ":" + selected[-1]["cell"],
+                        "columns": [c["cell"].rstrip("0123456789") for c in selected],
+                    }
+                ]
+                if key["cell"] not in addresses and len(key["value"]) <= 100:
+                    packet["data"]["identity"] = key
+                else:
+                    packet["data"].pop("identity", None)
+
+                def describe(cell):
+                    return (cell["field"] + ": " if "field" in cell else "") + cell["value"]
+
+                row = " | ".join(map(describe, selected))
+                prefix = item["data"]["sheet"] + "\n"
+                if (
+                    "identity" in packet["data"]
+                    and measure(prefix + describe(key) + " | " + row) <= text_budget
+                ):
+                    row = describe(key) + " | " + row
+                packet["text"] = prefix + row
+                if measure(packet["text"]) > text_budget:
+                    packet["text"] = row
+                if "program" in item:
+                    formulas = [c for c in item["program"]["formulas"] if c["cell"] in addresses]
+                    if formulas:
+                        packet["program"] = {**item["program"], "formulas": formulas}
+                    else:
+                        packet.pop("program")
+                yield from self._fit(packet, max_size, text_budget, measure)
+            return
+        item["limitations"].append("incomplete evidence: increase max_size before answering")
+        for field in ("drawing", "context", "program", "data"):
+            if measure(_encode(item)) <= max_size:
+                break
+            item.pop(field, None)
+        if measure(_encode(item)) > max_size:
+            raise ValueError("max_size cannot hold the text and its citations")
+        yield item
+
+    def chunks(self, max_size=4096, *, measure=len, category=None, max_text_size=None):
+        """Yield self-contained dictionaries. The budget includes the full compact JSON representation."""
+        if category is not None and category not in {"data", "program", "drawing", "prose", "media"}:
+            raise ValueError("Unknown agent category")
+        if max_size < 3 or (max_text_size is not None and max_text_size < 1):
+            raise ValueError("Invalid packet or text budget")
+        text_budget = min(max_size // 3, max_text_size if max_text_size is not None else max_size // 3)
+        for i, chunk in enumerate(
+            self.graph.chunks(max_size=text_budget, measure=measure, pack_rows=False), 1
+        ):
+            if category and _category(self._nodes[chunk.block_ids[0]].kind) != category:
+                continue
+            item = self._packet(chunk, i)
+            # A cell address is a citation, not a term describing the subject.
+            # Keep it on the same packet without making every column a search term.
+            if item["kind"] == "row" and "part" not in chunk.sources[0]:
+                data = item["data"]
+                cells = data["cells"]
+                if cells and not any("field" in c for c in cells):
+                    compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in cells)
+                    if measure(compact) <= text_budget:
+                        item["text"] = compact
+            yield from self._fit(item, max_size, text_budget, measure)
+
+
+def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):
+    """Read one source. OCR and static workbook workflow analysis require explicit opt-in."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if sheet_mode != "tables" and ext not in {".xlsx", ".xlsm"}:
+        raise ValueError("physical rows require XLSX or XLSM")
+    doc = Loader(
+        include_workflows=include_workflows,
+        include_formulas=True,
+        include_table_cells=True,
+        image_references=ext == ".pdf",
+        ocr=None if ext == ".pptx" else ocr,
+    ).load(path)
+    if ext in {".xlsx", ".xlsm", ".pptx"}:
+        graph = read_layout(path, include_workflows=include_workflows, sheet_mode=sheet_mode, ocr=ocr)
+    else:
+        graph = DocumentGraph(path.name, doc.metadata["sha256"])
+        if ext in {".docx", ".pdf"}:
+            _pages(graph, path, ocr, doc)
+        else:
+            _native_graph(graph, path, ocr, doc)
+    return AgentDocument(doc, graph)

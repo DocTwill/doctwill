@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "doctwill-cad-oracle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cadkit-core = "=0.5.8"
+cadkit-dwg = "=0.5.8"
+cadkit-dxf = "=0.5.8"
+serde_json = "1"
+acadrust = { version = "=0.6.9", default-features = false, features = ["serde"] }

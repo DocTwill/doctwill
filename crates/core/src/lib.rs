@@ -1,4 +1,6 @@
 //! The versioned document model shared by Rust, Python and the CLI.
+mod agent;
+pub use agent::AgentView;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -43,6 +45,7 @@ pub enum Format {
     Pps,
     Xls,
     Dxf,
+    Dwg,
     Html,
     Xml,
     Odt,
@@ -76,7 +79,8 @@ impl Format {
             "jsonl" | "ndjson" => Self::Jsonl,
             "pdf" => Self::Pdf,
             "xls" => Self::Xls,
-            "dxf" => Self::Dxf,
+            "dxf" | "dxfb" => Self::Dxf,
+            "dwg" => Self::Dwg,
             "htm" | "html" | "xhtml" => Self::Html,
             "xml" => Self::Xml,
             "odt" => Self::Odt,
@@ -254,6 +258,9 @@ pub struct Document {
     pub images: Vec<Picture>,
     #[serde(default)]
     pub tables: Vec<Table>,
+    /// Native drawing graph and resolved CAD occurrences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cad: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -365,6 +372,7 @@ impl Builder {
                 warnings: Vec::new(),
                 images: vec![],
                 tables: vec![],
+                cad: None,
             },
             limits,
         })

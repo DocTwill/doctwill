@@ -1,5 +1,6 @@
 //! File dispatch and native parsers. Optional hooks run only when configured.
 pub mod biff;
+mod cad;
 mod data;
 mod dxf;
 mod ods;
@@ -63,7 +64,7 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
         bytes
     };
     match format {
-        Format::Dxf => dxf::parse(out, &bytes, session.services.encoding.as_deref())?,
+        Format::Dxf | Format::Dwg => cad::parse(out, bytes, session.services.encoding.as_deref())?,
         Format::Pdf => pdf::parse(out, bytes, session)?,
         Format::Png
         | Format::Jpeg

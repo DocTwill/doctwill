@@ -1,6 +1,6 @@
 # Retrieval from workbooks, drawings and structured documents
 
-These features are in the local 0.2.0.dev1 preview. The published 0.1.0 packages predate them. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
+These features are in the local 0.2.0.dev2 preview. The published 0.1.0 packages predate them. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
 
 ## Choose the retrieval unit first
 
@@ -54,4 +54,12 @@ XML supports section and claim boundaries, UBL-style line records with currency 
 
 ### CAD
 
-Text DXF supports TEXT, MTEXT, DIMENSION, TOLERANCE and INSERT/ATTRIB annotations. A block instance can keep its SKU and material together. Off or frozen layers and explicitly invisible attributes are skipped. Drawing units describe the document. A raw dimension value can differ from displayed text due to style, scale or an override. The reader keeps source handles and original layer and layout identities where present. It does not expand arbitrary block geometry, follow external references, calculate measurements, reproduce a drawing, or open binary DXF or DWG.
+The Rust reader uses [acadrust 0.6.9](https://docs.rs/acadrust/0.6.9/acadrust/) for text and binary DXF and native DWG. Inspect `doc.cad` or the `drawing` section of [the agent output](agent-output.md). The unmodified upstream dependency and its notices appear in THIRD-PARTY-NOTICES.txt.
+
+The `native` member retains the decoder model, including headers, tables, definition-space geometry, handles, objects, styles, dimensions, attributes and block records. `layouts` identifies the roots. Visible `occurrences` reference the original hexadecimal handle and include an occurrence ID, parent, effective layer and layout. A repeated insertion can have many occurrences per handle. A placement's row-major 4 × 4 transform maps a local column vector into layout coordinates. The block base point is subtracted before placement. Array spacing follows the rotated plane independently of block scale. Objects on layer 0 inherit the insertion layer.
+
+The implementation borrows the distinction between linked instances and object geometry from [Blender's DXF importer](https://github.com/blender/blender-addons/blob/main/io_import_dxf/dxfimport/do.py), and composes parent and child transforms as in [VTK's CAD assembly reader](https://github.com/Kitware/VTK/blob/master/IO/OCCT/vtkOCCTReader.cxx). The latter handles STEP and IGES. The DocTwill implementation is Rust and does not load either application.
+
+For supported primitives, `world` reports layout-space endpoints, centers, vertices or other geometric parameters. Curves use transformed basis vectors. Bulges and dimension measurements explicitly marked local refer to the definition. Native CAD tables also appear under `data.tables`. The reading view can omit frozen or hidden layers and inactive entities. The full native model can still contain those definitions.
+
+Review `diagnostics`, `partial` and the warnings. External drawings are not opened. Proxy objects, ACIS solids, dynamic actions, annotation scales and visual fidelity do not have complete semantic validation. A text-only DXF recovery is flagged. Pre-R10 DWG, encrypted drawings and unrecognized streams have no guaranteed reader. File coverage and coordinate agreement are [measured separately](../benchmarks/accuracy/README.md).

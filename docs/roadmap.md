@@ -19,5 +19,15 @@ The project has no hosted service or embedding dependency. Additional language b
 ## Domain coverage
 
 1. Extend static workbook evidence to structured references, shared formulas, named expressions and additional controls. Keep code execution and data refresh outside the reader. Validate individual dependency edges separately from file counts.
-2. Extend text DXF validation to nested block transforms, multi-insert geometry and annotation styles. Evaluate a licensed DWG reader separately. Preserve drawing number, revision, position, layer, source units and BOM joins without guessing their semantics.
+2. Extend DXF and DWG checks to dimensions, dynamic blocks, external references, revision tables and BOM joins. Keep layout transforms, units and definitions separately traceable.
 3. Evaluate independently annotated retrieval tasks for legal cross-references, inline XBRL contexts, scientific equations, dependent patent claims and multi-page manuals. Measure retrieval failures, contradictory values, latency and indexed bytes together.
+
+## Candidate readers
+
+These are proposals, not implemented formats.
+
+| Priority | Formats | Evidence to preserve | Reference implementations |
+|---|---|---|---|
+| 1 | STEP / IGES, IFC | Assemblies, placements, part numbers, property sets, material and quantity relationships | [VTK OCCT reader](https://vtk.org/doc/nightly/html/classvtkOCCTReader.html), [IfcOpenShell](https://github.com/IfcOpenShell/IfcOpenShell) |
+| 2 | glTF / GLB, OBJ, STL | Node transforms, materials, mesh connectivity and explicitly declared units | [Blender import and export](https://docs.blender.org/manual/en/latest/files/import_export/index.html) |
+| 3 | VTK / VTU, OpenFOAM, HDF5 / NetCDF | Time steps, field names, coordinate systems, units and point versus cell values | [ParaView readers](https://docs.paraview.org/en/latest/UsersGuide/dataIngestion.html), [VTK formats](https://docs.vtk.org/en/latest/supported_data_formats.html) |

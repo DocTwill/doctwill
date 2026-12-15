@@ -29,6 +29,7 @@ class DocumentFormat(Enum):
     PPS = "pps"
 
     DXF = "dxf"
+    DWG = "dwg"
 
     # PDF
     PDF = "pdf"

@@ -370,12 +370,12 @@ _SECTION = re.compile(
 )
 
 
-def _native_graph(graph, path, ocr):
+def _native_graph(graph, path, ocr, native=None):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
     try:
-        doc = Loader(ocr=ocr).load(path)
+        doc = native if native is not None else Loader(ocr=ocr).load(path)
     except NativeUnsupported as exc:
         raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
     graph.warnings.extend(doc.warnings)
@@ -386,7 +386,7 @@ def _native_graph(graph, path, ocr):
     table_ids = []
     for index, kind, level, source, text in doc._compat_blocks():
         attrs = {}
-        if source["type"] == "cad":
+        if source["type"] == "cad" and kind != "table":
             kind = "cad"
             attrs["units"] = meta.get("cad_units", "")
         if kind == "text" and len(text) <= 140 and (marker := _SECTION.match(text.strip())):
@@ -471,12 +471,14 @@ def _parallel_sections(items):
     return ordered
 
 
-def _pages(graph, path, ocr):
+def _pages(graph, path, ocr, native=None):
     from doctwill import Loader
     from doctwill.compat import UnifiedDocumentLoader, as_document
 
     pdf = path.suffix.lower() == ".pdf"
-    if pdf and ocr is None:
+    if native is not None:
+        doc = as_document(native)
+    elif pdf and ocr is None:
         doc = as_document(Loader(image_references=True).load(path))
     else:
         doc = UnifiedDocumentLoader(ocr_provider=ocr).load(
