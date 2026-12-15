@@ -56,6 +56,8 @@ def run_pass(args, engine, index, items, warmups):
     ]
     if args.offline:
         command = ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", *command]
+    if args.tables:
+        command.append("--tables")
     log = out / f"round{index}.log"
     journal = out / f"round{index}.jsonl"
     with log.open("w") as err, journal.open("x") as fp:
@@ -119,10 +121,18 @@ def main():
     p.add_argument("--offline", action="store_true", help="Use the macOS network-deny sandbox")
     p.add_argument("--engines", nargs="+", choices=ENGINES, default=ENGINES)
     p.add_argument("--rounds", type=int, nargs="+", default=[1, 2, 3])
-    p.add_argument("--aligned", type=Path)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--aligned", type=Path)
+    mode.add_argument(
+        "--suite", action="store_true", help="Read manifest.jsonl and warmup.jsonl next to files/"
+    )
+    p.add_argument("--tables", action="store_true", help="Measure native table exports in a separate run")
     args = p.parse_args()
-    warm = load_inputs(args.files, HERE / "warmup.jsonl")
-    items = load_inputs(args.files, HERE / "public.jsonl")
+    if args.tables and not set(args.engines) <= {"docling", "xberg", "doctwill"}:
+        p.error("Native grid adapters are available for --engines docling xberg doctwill")
+    suite = args.files.parent if args.suite else HERE
+    warm = load_inputs(args.files, suite / "warmup.jsonl")
+    items = load_inputs(args.files, suite / ("manifest.jsonl" if args.suite else "public.jsonl"))
     if len(items) != len(set(items)) or set(warm) & set(items):
         raise ValueError("Overlapping benchmark inputs")
     if args.aligned:

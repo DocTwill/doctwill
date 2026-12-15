@@ -1,0 +1,273 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="684" viewBox="0 0 1260 684" role="img">
+<title>Excel table from covered-00 with original row and column coordinates</title>
+<rect width="1260" height="684" fill="#fafaf8"/>
+<text x="32" y="34" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#486074" text-anchor="start">XLSX    /    COVERED-00     ·     MARKDOWN EXPORTS</text>
+<text x="32" y="77" font-family="Arial, sans-serif" font-size="32" font-weight="700" fill="#182838" text-anchor="start">Both exports kept all 49 values. Which ones kept their ranges?</text>
+<text x="32" y="107" font-family="Arial, sans-serif" font-size="19" font-weight="400" fill="#182838" text-anchor="start">The worksheet has 17 rows and 12 columns. Some lie entirely inside merged cells.</text>
+<text x="60" y="151" font-family="Arial, sans-serif" font-size="21" font-weight="700" fill="#182838" text-anchor="start">DocTwill 0.1.0</text>
+<text x="612" y="151" font-family="Arial, sans-serif" font-size="18" font-weight="400" fill="#182838" text-anchor="end">17 × 12      49/49 exact</text>
+<text x="83.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">A</text>
+<text x="129.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">B</text>
+<text x="175.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">C</text>
+<text x="221.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">D</text>
+<text x="267.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">E</text>
+<text x="313.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">F</text>
+<text x="359.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">G</text>
+<text x="405.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">H</text>
+<text x="451.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">I</text>
+<text x="497.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">J</text>
+<text x="543.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">K</text>
+<text x="589.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">L</text>
+<text x="49" y="207" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">1</text>
+<text x="49" y="232" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">2</text>
+<text x="49" y="257" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">3</text>
+<text x="49" y="282" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">4</text>
+<text x="49" y="307" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">5</text>
+<text x="49" y="332" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">6</text>
+<text x="49" y="357" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">7</text>
+<text x="49" y="382" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">8</text>
+<text x="49" y="407" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">9</text>
+<text x="49" y="432" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">10</text>
+<text x="49" y="457" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">11</text>
+<text x="49" y="482" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">12</text>
+<text x="49" y="507" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">13</text>
+<text x="49" y="532" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">14</text>
+<text x="49" y="557" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">15</text>
+<text x="49" y="582" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">16</text>
+<text x="49" y="607" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">17</text>
+<rect x="60" y="190" width="552" height="425" fill="#e4e9ec" stroke="none"/>
+<rect x="60" y="190" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="83.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K89013</text>
+<rect x="106" y="190" width="184" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="198.0" y="219.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K41230</text>
+<rect x="290" y="190" width="138" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="359.0" y="206.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K62831</text>
+<rect x="428" y="190" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="219.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K28912</text>
+<rect x="474" y="190" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K34160</text>
+<rect x="520" y="190" width="92" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="566.0" y="231.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K58153</text>
+<rect x="290" y="215" width="92" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="336.0" y="231.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K86800</text>
+<rect x="382" y="215" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="405.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K90796</text>
+<rect x="106" y="240" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="129.0" y="269.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K24572</text>
+<rect x="152" y="240" width="230" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="267.0" y="256.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K87044</text>
+<rect x="428" y="240" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="269.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K92620</text>
+<rect x="152" y="265" width="184" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="244.0" y="294.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K24065</text>
+<rect x="336" y="265" width="92" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="382.0" y="306.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K31836</text>
+<rect x="520" y="265" width="92" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="566.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K91288</text>
+<rect x="60" y="290" width="92" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="106.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K32154</text>
+<rect x="428" y="290" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K94844</text>
+<rect x="474" y="290" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K11374</text>
+<rect x="152" y="315" width="184" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="244.0" y="344.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K15101</text>
+<rect x="60" y="340" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="83.0" y="394.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K20307</text>
+<rect x="106" y="340" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="129.0" y="381.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K63322</text>
+<rect x="336" y="340" width="92" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="382.0" y="356.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K11179</text>
+<rect x="428" y="340" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="381.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K62859</text>
+<rect x="474" y="340" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="369.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K98272</text>
+<rect x="152" y="365" width="92" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="198.0" y="431.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K99302</text>
+<rect x="244" y="365" width="138" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="313.0" y="394.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K45429</text>
+<rect x="382" y="365" width="46" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="405.0" y="431.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K82318</text>
+<rect x="520" y="365" width="92" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="566.0" y="431.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K24307</text>
+<rect x="474" y="390" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="419.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K39020</text>
+<rect x="106" y="415" width="46" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="129.0" y="481.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K71705</text>
+<rect x="244" y="415" width="92" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="290.0" y="431.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K42183</text>
+<rect x="336" y="415" width="46" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="359.0" y="481.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K26844</text>
+<rect x="428" y="415" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="469.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K65482</text>
+<rect x="60" y="440" width="46" height="125" fill="#d4efe5" stroke="#ffffff"/>
+<text x="83.0" y="506.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K50287</text>
+<rect x="244" y="440" width="92" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="290.0" y="469.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K90119</text>
+<rect x="474" y="440" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="494.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K37754</text>
+<rect x="152" y="490" width="138" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="221.0" y="506.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K51124</text>
+<rect x="290" y="490" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="313.0" y="519.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K52498</text>
+<rect x="382" y="490" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="405.0" y="531.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K50105</text>
+<rect x="520" y="490" width="92" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="566.0" y="531.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K93506</text>
+<rect x="152" y="515" width="138" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="221.0" y="544.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K67253</text>
+<rect x="428" y="515" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="544.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K93653</text>
+<rect x="106" y="540" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="129.0" y="581.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K92703</text>
+<rect x="290" y="540" width="92" height="25" fill="#d4efe5" stroke="#ffffff"/>
+<text x="336.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K29356</text>
+<rect x="474" y="540" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="497.0" y="581.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K79599</text>
+<rect x="60" y="565" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="83.0" y="594.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K89716</text>
+<rect x="152" y="565" width="184" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="244.0" y="594.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K16209</text>
+<rect x="336" y="565" width="92" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="382.0" y="594.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K95841</text>
+<rect x="428" y="565" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="451.0" y="594.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K37712</text>
+<rect x="520" y="565" width="92" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="566.0" y="594.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K14103</text>
+<text x="680" y="151" font-family="Arial, sans-serif" font-size="21" font-weight="700" fill="#182838" text-anchor="start">doc2mark 0.10.0</text>
+<text x="1232" y="151" font-family="Arial, sans-serif" font-size="18" font-weight="400" fill="#182838" text-anchor="end">15 × 10      5/49 exact</text>
+<text x="703.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">A</text>
+<text x="749.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">B</text>
+<text x="795.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">C</text>
+<text x="841.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">D</text>
+<text x="887.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">E</text>
+<text x="933.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">F</text>
+<text x="979.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">G</text>
+<text x="1025.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">H</text>
+<text x="1071.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">I</text>
+<text x="1117.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">J</text>
+<text x="1163.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">K</text>
+<text x="1209.0" y="182" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="middle">L</text>
+<text x="669" y="207" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">1</text>
+<text x="669" y="232" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">2</text>
+<text x="669" y="257" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">3</text>
+<text x="669" y="282" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">4</text>
+<text x="669" y="307" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">5</text>
+<text x="669" y="332" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">6</text>
+<text x="669" y="357" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">7</text>
+<text x="669" y="382" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">8</text>
+<text x="669" y="407" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">9</text>
+<text x="669" y="432" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">10</text>
+<text x="669" y="457" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">11</text>
+<text x="669" y="482" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">12</text>
+<text x="669" y="507" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">13</text>
+<text x="669" y="532" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">14</text>
+<text x="669" y="557" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">15</text>
+<text x="669" y="582" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">16</text>
+<text x="669" y="607" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#43596c" text-anchor="end">17</text>
+<rect x="680" y="190" width="552" height="425" fill="#e4e9ec" stroke="none"/>
+<rect x="680" y="190" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="703.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K89013</text>
+<rect x="726" y="190" width="138" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="795.0" y="219.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K41230</text>
+<rect x="864" y="190" width="138" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="933.0" y="206.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K62831</text>
+<rect x="1002" y="190" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="219.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K28912</text>
+<rect x="1048" y="190" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K34160</text>
+<rect x="1094" y="190" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1117.0" y="231.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K58153</text>
+<rect x="864" y="215" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="910.0" y="231.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K86800</text>
+<rect x="956" y="215" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="979.0" y="244.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K90796</text>
+<rect x="726" y="240" width="46" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="749.0" y="269.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K24572</text>
+<rect x="772" y="240" width="184" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="864.0" y="256.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K87044</text>
+<rect x="1002" y="240" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="269.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K92620</text>
+<rect x="772" y="265" width="138" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="841.0" y="294.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K24065</text>
+<rect x="910" y="265" width="92" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="956.0" y="306.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K31836</text>
+<rect x="1094" y="265" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1117.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K91288</text>
+<rect x="680" y="290" width="92" height="50" fill="#d4efe5" stroke="#ffffff"/>
+<text x="726.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K32154</text>
+<rect x="1002" y="290" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K94844</text>
+<rect x="1048" y="290" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="319.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K11374</text>
+<rect x="772" y="315" width="138" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="841.0" y="344.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K15101</text>
+<rect x="680" y="340" width="46" height="100" fill="#d4efe5" stroke="#ffffff"/>
+<text x="703.0" y="394.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K20307</text>
+<rect x="726" y="340" width="46" height="75" fill="#d4efe5" stroke="#ffffff"/>
+<text x="749.0" y="381.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#114f45" text-anchor="middle">K63322</text>
+<rect x="910" y="340" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="956.0" y="356.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K11179</text>
+<rect x="1002" y="340" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="381.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K62859</text>
+<rect x="1048" y="340" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="369.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K98272</text>
+<rect x="772" y="365" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="795.0" y="419.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K99302</text>
+<rect x="818" y="365" width="138" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="887.0" y="394.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K45429</text>
+<rect x="956" y="365" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="979.0" y="419.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K82318</text>
+<rect x="1094" y="365" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1117.0" y="419.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K24307</text>
+<rect x="1048" y="390" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="419.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K39020</text>
+<rect x="726" y="415" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="749.0" y="469.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K71705</text>
+<rect x="818" y="415" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="864.0" y="431.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K42183</text>
+<rect x="910" y="415" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="933.0" y="469.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K26844</text>
+<rect x="1002" y="415" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="456.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K65482</text>
+<rect x="680" y="440" width="46" height="100" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="703.0" y="494.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K50287</text>
+<rect x="818" y="440" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="864.0" y="456.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K90119</text>
+<rect x="1048" y="440" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="481.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K37754</text>
+<rect x="772" y="465" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="818.0" y="481.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K51124</text>
+<rect x="864" y="465" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="887.0" y="494.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K52498</text>
+<rect x="956" y="465" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="979.0" y="506.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K50105</text>
+<rect x="1094" y="465" width="46" height="75" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1117.0" y="506.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K93506</text>
+<rect x="772" y="490" width="92" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="818.0" y="519.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K67253</text>
+<rect x="1002" y="490" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="519.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K93653</text>
+<rect x="726" y="515" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="749.0" y="544.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K92703</text>
+<rect x="864" y="515" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="910.0" y="531.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K29356</text>
+<rect x="1048" y="515" width="46" height="50" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1071.0" y="544.0" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K79599</text>
+<rect x="680" y="540" width="46" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="703.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K89716</text>
+<rect x="772" y="540" width="138" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="841.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K16209</text>
+<rect x="910" y="540" width="92" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="956.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K95841</text>
+<rect x="1002" y="540" width="46" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1025.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K37712</text>
+<rect x="1094" y="540" width="46" height="25" fill="#ffe1ce" stroke="#ffffff"/>
+<text x="1117.0" y="556.5" font-family="Arial, sans-serif" font-size="11" font-weight="600" fill="#862f0d" text-anchor="middle">K14103</text>
+<rect x="60" y="644" width="18" height="18" fill="#d4efe5" stroke="none"/>
+<text x="87" y="659" font-family="Arial, sans-serif" font-size="16" font-weight="400" fill="#182838" text-anchor="start">Correct position and span</text>
+<rect x="370" y="644" width="18" height="18" fill="#ffe1ce" stroke="none"/>
+<text x="397" y="659" font-family="Arial, sans-serif" font-size="16" font-weight="400" fill="#182838" text-anchor="start">Moved or resized</text>
+<rect x="680" y="644" width="18" height="18" fill="#e4e9ec" stroke="none"/>
+<text x="707" y="659" font-family="Arial, sans-serif" font-size="16" font-weight="400" fill="#182838" text-anchor="start">Outside the exported grid</text>
+</svg>

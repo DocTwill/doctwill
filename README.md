@@ -24,6 +24,10 @@ On the [98 files all five engines converted](benchmarks/engines/results/shared.c
 
 These are local results from three warm CPU passes on an Apple M4 Max, with OCR off. Docling retained its layout and table models. The table check is a separate generated test. Token recall measures text retention. It cannot establish whether a model will answer a question correctly.
 
+**What about merged cells?** On [144 generated tables in five formats](benchmarks/engines/merged/README.md), DocTwill 0.1.0 exported 120 exact grids to Markdown in 95 ms. doc2mark exported 112 in 1,149 ms. The eight additional matches were [Excel sheets with fully covered rows and columns](benchmarks/engines/merged/example.svg). Times are median warm batch totals with OCR off.
+
+DocTwill and Docling each reproduced 120 grids through their native table APIs. Both matched all 96 Office inputs. DocTwill matched all 24 ruled PDFs and flattened all 24 HTML tables. Docling matched all 24 HTML tables and had partial success on the PDFs. See the [native API comparison and separate audit of 2,513 public Office merges](benchmarks/engines/merged/README.md#what-survives-in-the-native-table-apis).
+
 [Results by engine and format](benchmarks/engines/README.md) · [Public files and hashes](benchmarks/engines/public.jsonl) · [1,250-file validation](benchmarks/realworld/README.md) · [Live OCR tests](benchmarks/realworld/providers.md)
 
 ## Quick start

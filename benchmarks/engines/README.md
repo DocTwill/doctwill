@@ -48,6 +48,12 @@ The separate [fixture generator](../realworld/aligned.py) produces 32 borderless
 
 A value scores in the middle column when it appears on a Markdown line or HTML row with exactly one recognized row label and that label is the expected one. The last column also requires every amount and percentage in its original order. Grouping commas and whitespace are normalized. Output that deliberately wraps a logical row can score lower. This evaluates Markdown readability for downstream use and does not compare proprietary structured representations or named table APIs. [Per-table results](results/tables.csv)
 
+## Complex merged tables
+
+The [merged-cell benchmark](merged/README.md) measures values, cell positions, explicit ranges and exact grids separately. It uses 144 generated inputs with 5,788 merged ranges and ten plain controls. It compares six Markdown exporters, three native grid APIs and two ways of splitting DocTwill tables. A separate audit checks the original XML in 98 public Office files.
+
+On the 144 merged inputs the published DocTwill 0.1.0 wheel retained 120 exact grids in Markdown, versus 112 for doc2mark. The [Excel example](merged/example.svg) shows why counting values alone misses a change in table structure. These files are separate from the 100 public files timed above.
+
 ## What was measured
 
 - **Inputs.** The [public manifest](public.jsonl) contains source URLs, byte counts and SHA-256 hashes for 100 distinct government files from seven collections in Australia, Canada, Taiwan, the UK and the US. They include 114 PDF pages, 268 slides and 11,336 populated spreadsheet cells. These files are a deterministic subset of the existing development corpus. The [selector](select_public.py) ranks by salted SHA-256 inside each stratum. It uses only format, source, size and reference coverage. Each file is at most 3 MiB with 50 or more reference tokens and at most 120,000 reference characters. Limits are eight pages per PDF, 30 slides per deck and 10,000 populated cells per workbook. This favors shorter, text-bearing inputs. Scans and very large files require a different comparison.

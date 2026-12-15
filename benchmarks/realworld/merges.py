@@ -4,10 +4,8 @@ import collections
 import json
 from zipfile import ZipFile
 
-import doctwill
 from lxml import etree
 from openpyxl.utils.cell import range_boundaries
-from run import ROOT, files
 from sources import parse
 
 
@@ -106,41 +104,45 @@ def detected(doc):
             yield area, m["row"] + top - 1, m["column"] + left - 1, m["rowspan"], m["colspan"]
 
 
+CHECKS = {"xlsx": excel, "pptx": slides, "docx": word}
+
+
+def audit(path):
+    import doctwill
+
+    name, ext = path.name, path.suffix[1:]
+    with ZipFile(path) as z:
+        raw = collections.Counter(CHECKS[ext](z))
+    got = collections.Counter(detected(doctwill.load(path)))
+    declared = got
+    if ext == "xlsx" and (raw or got):
+        declared = collections.Counter()
+        ranges = doctwill.load(path, include_table_cells=True).metadata.get("worksheet_merges", {})
+        for sheet, refs in ranges.items():
+            for ref in refs:
+                c, r, last, bottom = range_boundaries(ref)
+                declared[sheet, r, c, bottom - r + 1, last - c + 1] += 1
+    return {
+        "file": name,
+        "ext": ext,
+        "expected": raw.total(),
+        "rendered": got.total(),
+        "rendered_matches": (raw & got).total(),
+        "metadata_only": list((declared - got).elements()),
+        "extracted": declared.total(),
+        "matched": (raw & declared).total(),
+        "missing": list((raw - declared).elements()),
+        "extra": list((declared - raw).elements()),
+        "unexpected_rendered": list((got - raw).elements()),
+    }
+
+
 def main():
-    checks = {"xlsx": excel, "pptx": slides, "docx": word}
-    report = []
-    for entry in files("all"):
-        name, ext = entry["file"], entry["ext"]
-        if ext not in checks:
-            continue
-        path = ROOT / "files" / name
-        with ZipFile(path) as z:
-            raw = collections.Counter(checks[ext](z))
-        got = collections.Counter(detected(doctwill.load(path)))
-        declared = got
-        if ext == "xlsx" and (raw or got):
-            declared = collections.Counter()
-            ranges = doctwill.load(path, include_table_cells=True).metadata.get("worksheet_merges", {})
-            for sheet, refs in ranges.items():
-                for ref in refs:
-                    c, r, last, bottom = range_boundaries(ref)
-                    declared[sheet, r, c, bottom - r + 1, last - c + 1] += 1
-        report.append(
-            {
-                "file": name,
-                "ext": ext,
-                "expected": raw.total(),
-                "rendered": got.total(),
-                "rendered_matches": (raw & got).total(),
-                "metadata_only": list((declared - got).elements()),
-                "extracted": declared.total(),
-                "matched": (raw & declared).total(),
-                "missing": list((raw - declared).elements()),
-                "extra": list((declared - raw).elements()),
-                "unexpected_rendered": list((got - raw).elements()),
-            }
-        )
-    for ext in checks:
+    import doctwill
+    from run import ROOT, files
+
+    report = [audit(ROOT / "files" / entry["file"]) for entry in files("all") if entry["ext"] in CHECKS]
+    for ext in CHECKS:
         subset = [r for r in report if r["ext"] == ext and (r["expected"] or r["extracted"])]
         print(
             ext,

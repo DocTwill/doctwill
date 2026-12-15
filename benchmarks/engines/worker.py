@@ -13,7 +13,24 @@ import zlib
 from pathlib import Path
 
 
-def converter(engine):
+def grids(tables):
+    # Preserve all tables, even when the source has a single grid. Never choose a best match.
+    return json.dumps(list(tables), separators=(",", ":"), ensure_ascii=False)
+
+
+def xberg_grids(nodes):
+    for node in nodes:
+        content = json.loads(str(node.content))
+        if content["node_type"] == "table":
+            grid = content["grid"]
+            yield (
+                grid["rows"],
+                grid["cols"],
+                [(c["row"], c["col"], c["row_span"], c["col_span"], c["content"]) for c in grid["cells"]],
+            )
+
+
+def converter(engine, tables=False):
     if engine == "docling":
         from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
         from docling.datamodel.base_models import ConversionStatus, InputFormat
@@ -34,6 +51,18 @@ def converter(engine):
             doc = loader.convert(path)
             if doc.status != ConversionStatus.SUCCESS:
                 raise ValueError(f"Docling status {doc.status}")
+            if tables:
+                return grids(
+                    (
+                        t.data.num_rows,
+                        t.data.num_cols,
+                        [
+                            (c.start_row_offset_idx, c.start_col_offset_idx, c.row_span, c.col_span, c.text)
+                            for c in t.data.table_cells
+                        ],
+                    )
+                    for t in doc.document.tables
+                )
             return doc.document.export_to_markdown()
 
         return convert
@@ -53,12 +82,20 @@ def converter(engine):
         import xberg
 
         loop = asyncio.new_event_loop()
-        config = xberg.ExtractionConfig(output_format="markdown", disable_ocr=True, use_cache=False)
+        config = xberg.ExtractionConfig(
+            output_format="markdown",
+            disable_ocr=True,
+            use_cache=False,
+            **({"include_document_structure": True} if tables else {}),
+        )
 
         def extract(path):
             result = loop.run_until_complete(xberg.extract({"kind": "uri", "uri": str(path)}, config=config))
             if result.errors or len(result.results) != 1:
                 raise ValueError("Incomplete Xberg result")
+            if tables:
+                doc = result.results[0].document
+                return grids(xberg_grids(doc.nodes) if doc else [])
             return result.results[0].content
 
         return extract
@@ -71,6 +108,19 @@ def converter(engine):
     if engine == "doctwill":
         from doctwill import Loader
 
+        if tables:
+            loader = Loader(include_table_cells=True)
+            return lambda path: grids(
+                (
+                    t["rows"],
+                    t["columns"],
+                    [
+                        (c["row"] - 1, c["column"] - 1, c["rowspan"], c["colspan"], c["text"])
+                        for c in t["cells"]
+                    ],
+                )
+                for t in loader.load(path).tables
+            )
         loader = Loader()
         return lambda path: loader.load(path).content
     raise ValueError(f"Unknown engine {engine}")
@@ -80,12 +130,13 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("engine")
     p.add_argument("dest", type=Path)
+    p.add_argument("--tables", action="store_true")
     args = p.parse_args()
     # Keep library stdout out of the machine-readable status channel.
     out = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
     start = time.perf_counter_ns()
-    fn = converter(args.engine)
+    fn = converter(args.engine, args.tables)
 
     def send(**values):
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

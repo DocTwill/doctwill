@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("files", type=Path)
+    p.add_argument("--merged", action="store_true", help="Fetch only the public Office merge corpus")
     args = p.parse_args()
     args.files.mkdir(parents=True, exist_ok=True)
     os.environ["CORPUS"] = str(args.files.parent)
@@ -20,8 +21,10 @@ def main():
     from collect import fetch, safe
 
     missing = []
-    for name in ("public", "warmup"):
+    count = 0
+    for name in ("merged/public",) if args.merged else ("public", "warmup"):
         for row in map(json.loads, (HERE / (name + ".jsonl")).read_text().splitlines()):
+            count += 1
             digest = row["sha256"]
             path = args.files / row["file"]
             if path.parent != args.files or path.name != digest + "." + row["ext"] or not safe(row["url"]):
@@ -38,7 +41,7 @@ def main():
                 out.write(body)
     if missing:
         raise SystemExit(f"Missing or changed sources. No substitutions were made. {missing}")
-    print("Verified all 104 inputs.")
+    print(f"Verified all {count} inputs.")
 
 
 if __name__ == "__main__":

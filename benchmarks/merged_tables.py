@@ -9,8 +9,6 @@ from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-import doctwill
-
 FORMATS = ("xlsx", "docx", "pptx", "pdf")
 
 
@@ -55,7 +53,11 @@ def plan(seed):
 
 def covered_axes(seed):
     """Duplicate rows and columns inside spans. Office stores the hidden boundaries explicitly."""
-    n, m, cells = plan(seed)
+    return expand_axes(plan(seed), seed)
+
+
+def expand_axes(data, seed):
+    n, m, cells = data
     rng = random.Random(4290 + seed)
     row = rng.randrange(1, n - 1)
     col = rng.randrange(1, m - 1)
@@ -182,6 +184,8 @@ def chunk_errors(parts, cells):
 
 
 def check(path, data):
+    import doctwill
+
     n, m, cells = data
     doc = doctwill.load(path, include_table_cells=True)
     if len(doc.tables) != 1:
