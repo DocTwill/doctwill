@@ -193,3 +193,45 @@ fn persistent_cache_is_bound_to_content_and_settings() {
         1
     );
 }
+
+#[test]
+fn quoted_export_headers_retain_values_and_reject_ambiguous_repairs() {
+    let read = |s: &str| Loader::default().load_bytes("export.xml", s.as_bytes().to_vec());
+    let doc=read(r#"<?xml version="1.0"?><rows><row><"地區>東區</"地區><price">12 &amp; "tax"</price"></row></rows>"#).unwrap();
+    assert!(doc.content.contains("**地區**: 東區"));
+    assert!(doc.content.contains("12 & \"tax\""));
+    assert_eq!(doc.metadata.fields["xml_repaired_elements"], 2);
+    assert!(!doc.warnings.is_empty());
+    for bad in [
+        r#"<r><"a>1</a></r>"#,
+        r#"<r><"a>1</"a><a>2</a></r>"#,
+        r#"<r><"a>1</"b></r>"#,
+        r#"<!DOCTYPE r [<!ENTITY a "x">]><r><"x>&a;</"x></r>"#,
+        r#"<r><"a>1</"a><bad></r>"#,
+    ] {
+        assert!(read(bad).is_err());
+    }
+}
+
+#[test]
+fn legacy_dxf_subset_preserves_coordinates_and_signals_incompleteness() {
+    let loader = Loader::default();
+    let source = b"EXTENTS,1\n0,100,0,100\nLINE,2\n1,2,4,6\nTEXT,2\n2,3,1,0\nPump Station\n";
+    let doc = loader.load_bytes("library.dxf", source.to_vec()).unwrap();
+    let cad = doc.cad.unwrap();
+    assert_eq!(cad["partial"], true);
+    assert_eq!(doc.metadata.fields["incomplete"], true);
+    assert!(doc.content.contains("Pump Station"));
+    assert_eq!(cad["occurrences"][0]["world"]["length"], 5.0);
+    for bad in [
+        "EXTENTS,1\nLINE,2\n3,4,5",
+        "EXTENTS,1\nPOINT,1\nNaN,0",
+        "EXTENTS,1\nBLOCK,1\n0,1\nB\nLINE,2\n0,0,1,1\n",
+    ] {
+        assert!(
+            loader
+                .load_bytes("truncated.dxf", bad.as_bytes().to_vec())
+                .is_err()
+        );
+    }
+}

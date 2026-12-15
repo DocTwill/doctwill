@@ -23,6 +23,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("mode", help="queries or the name of a chunk projection")
+    p.add_argument("--texts", type=Path, help="Optional local JSON array of queries or passages")
     p.add_argument("--split", choices=["dev", "test", "tw", "all"], default="all")
     p.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     a = p.parse_args()
@@ -111,6 +112,15 @@ def main():
         np.savez(path, embeddings=matrix, digest=h, truncated=count, windowed=len(windows), pool_version=1)
         windowed.append(len(windows))
         costs.append(count)
+
+    if a.texts:
+        if a.mode not in {"queries", "passages"}:
+            raise ValueError("Specify queries or passages")
+        texts = json.loads(a.texts.read_text())
+        for i in range(0, len(texts), 2048):
+            write(str(i), texts[i : i + 2048], "query: " if a.mode == "queries" else "passage: ")
+        print(a.mode, len(texts), "truncated", sum(costs), "windowed", sum(windowed))
+        return
 
     manifest = rows(ROOT / "manifest.jsonl")
     if a.mode == "queries":

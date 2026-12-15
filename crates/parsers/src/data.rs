@@ -164,6 +164,37 @@ pub fn json(out: &mut Builder, text: &str, strict: bool) -> Result<()> {
                 _ => 1,
             },
         );
+        // Keep the original pretty-printed array byte-for-byte, while giving
+        // each object a parseable span and its one-based source position.
+        if let Some(items) = value.as_array()
+            && !items.is_empty()
+            && items.iter().all(serde_json::Value::is_object)
+        {
+            out.append("```json\n[\n")?;
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.append(",\n")?;
+                }
+                out.append("  ")?;
+                let start = out.start_block()?;
+                let object = serde_json::to_string_pretty(item).map_err(invalid)?;
+                for (line, body) in object.lines().enumerate() {
+                    if line > 0 {
+                        out.append("\n  ")?;
+                    }
+                    out.append(body)?;
+                }
+                out.finish_block(
+                    start,
+                    Kind::Record,
+                    Source::Element { element: index + 1 },
+                    None,
+                )?;
+            }
+            out.append("\n]\n```")?;
+            out.field("record_count", items.len());
+            return Ok(());
+        }
         out.block(
             &format!(
                 "```json\n{}\n```",

@@ -3,6 +3,7 @@ pub mod biff;
 mod cad;
 mod data;
 mod dxf;
+mod legacy_cad;
 mod ods;
 mod office;
 pub mod typed;

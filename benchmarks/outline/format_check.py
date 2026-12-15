@@ -9,7 +9,7 @@ from pathlib import Path
 import doctwill
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "accuracy"))
-from formats import IMAGES, INDUSTRIES
+from formats import IMAGES, INDUSTRIES, verify_family
 
 
 def check(path):
@@ -54,7 +54,7 @@ if __name__ == "__main__":
     results = []
     for name in INDUSTRIES:
         files = sorted(args.folder.glob(name + ".*"))
-        assert len(files) == 31
+        verify_family(files)
         for f in files:
             try:
                 results.append(check(f))

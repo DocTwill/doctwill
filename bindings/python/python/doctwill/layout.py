@@ -419,6 +419,29 @@ _SECTION = re.compile(
 )
 
 
+_NUMERIC_FIELD = re.compile(r"([^\W\d_][\w ./()-]{0,48}?)\s+[-+]?\d[\d,]*(?:\.\d+)?%?$")
+
+
+def _field_runs(blocks):
+    """Protect runs of distinct key/value pairs from prose heading heuristics."""
+    matches = set()
+    run = []
+    area = None
+    for i, kind, _, source, text in blocks:
+        scope = tuple(source.get(k) for k in ("sheet", "page", "slide", "layout", "table_index"))
+        pair = _NUMERIC_FIELD.fullmatch(text.strip()) if kind == "text" else None
+        if scope != area or not pair:
+            if len({label for _, label in run}) >= 3:
+                matches.update(key for key, _ in run)
+            run.clear()
+        if pair:
+            run.append((i, pair[1].casefold()))
+        area = scope
+    if len({label for _, label in run}) >= 3:
+        matches.update(key for key, _ in run)
+    return matches
+
+
 def _native_graph(graph, path, ocr, native=None):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
@@ -433,12 +456,19 @@ def _native_graph(graph, path, ocr, native=None):
     previous = None
     tables = doc.tables
     table_ids = []
-    for index, kind, level, source, text in doc._compat_blocks():
-        attrs = {}
+    blocks = doc._compat_blocks()
+    fields = _field_runs(blocks)
+    for index, kind, level, source, text in blocks:
+        attrs = {"numeric_field": True} if index in fields else {}
         if source["type"] == "cad" and kind != "table":
             kind = "cad"
             attrs["units"] = meta.get("cad_units", "")
-        if kind == "text" and len(text) <= 140 and (marker := _SECTION.match(text.strip())):
+        if (
+            kind == "text"
+            and index not in fields
+            and len(text) <= 140
+            and (marker := _SECTION.match(text.strip()))
+        ):
             kind = "heading"
             unit = marker.group().lower()
             level = (

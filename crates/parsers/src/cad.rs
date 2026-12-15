@@ -568,6 +568,56 @@ impl Drawing<'_> {
                 .join(", ");
             self.out.block(&label, Kind::Text, Source::Document, None)?;
         }
+        if self.out.doc.content.is_empty() {
+            // Definition libraries and georeferencing records can exist without
+            // a single placed entity. Do not fabricate a model-space placement.
+            let mut unplaced: Vec<_> = self
+                .doc
+                .block_records
+                .iter()
+                .filter(|d| {
+                    !d.is_model_space()
+                        && !d.is_paper_space()
+                        && !d.entity_handles.is_empty()
+                        && !d.name.starts_with('*')
+                        && !d.name.is_empty()
+                })
+                .collect();
+            unplaced.sort_by_key(|d| d.handle.value());
+            for def in unplaced {
+                self.out.block(
+                    &json!({"kind":"block_definition","name":def.name,"handle":handle(def.handle),
+                       "entity_count":def.entity_handles.len(),"base_point":xyz(def.base_point)})
+                    .to_string(),
+                    Kind::Record,
+                    Source::Document,
+                    None,
+                )?;
+            }
+            let mut geo: Vec<_> = self
+                .doc
+                .objects
+                .iter()
+                .filter_map(|(id, object)| match object {
+                    ObjectType::GeoData(v) => Some((id, v)),
+                    _ => None,
+                })
+                .collect();
+            geo.sort_by_key(|(id, _)| id.value());
+            for (id, v) in geo {
+                let mut item = json!({"kind":"geodata","handle":handle(*id),"design_point":xyz(v.design_point)});
+                if v.version >= 2 {
+                    item["reference_point"] = json!(xyz(v.reference_point));
+                }
+                self.out
+                    .block(&item.to_string(), Kind::Record, Source::Document, None)?;
+            }
+            if self.out.doc.content.is_empty() {
+                self.out.warn(
+                    "Drawing has no visible placements or readable definition records.".into(),
+                );
+            }
+        }
         if self.partial {
             self.out.field("incomplete", true)
         }
@@ -585,12 +635,31 @@ impl Drawing<'_> {
 }
 
 pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> Result<()> {
-    let dwg = out.doc.metadata.format == Format::Dwg;
+    let from_dwg = out.doc.metadata.format == Format::Dwg;
+    let legacy = from_dwg && super::legacy_cad::pre_r10(&bytes);
+    let early = !from_dwg && bytes.starts_with(b"EXTENTS,");
+    let signature = String::from_utf8_lossy(bytes.get(..6).unwrap_or_default()).into_owned();
+    let dwg = from_dwg && !legacy;
+    let bytes = if legacy {
+        super::legacy_cad::convert(&bytes, out.limits.max_archive_bytes)?
+    } else if early {
+        super::legacy_cad::early_dxf(&bytes, out.limits.max_archive_bytes)?
+    } else {
+        bytes
+    };
+    if legacy || early {
+        let method = if legacy {
+            "external dwg2dxf"
+        } else {
+            "early DXF subset"
+        };
+        out.field("cad_normalized_by", method);
+        out.warn(format!("Partial legacy CAD read via {method}. Handles are local to the normalized DXF. Check unsupported records and placements against the original."));
+    }
     let binary = bytes.starts_with(b"AutoCAD Binary DXF");
     if binary && bytes.len() <= 22 {
         return Err(Error::Unsupported("truncated binary DXF".into()));
     }
-    let signature = String::from_utf8_lossy(bytes.get(..6).unwrap_or_default()).into_owned();
     if dwg
         && !matches!(
             signature.as_str(),
@@ -631,7 +700,7 @@ pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> R
     .map_err(|_| invalid("CAD decoder could not read drawing"))?;
     let outcome = match parsed {
         Ok(value) => value,
-        Err(_) if !dwg && !binary => {
+        Err(_) if !from_dwg && !early && !binary => {
             out.warn("DXF recovery: annotation stream only".to_string());
             out.field("incomplete", true);
             return super::dxf::parse(out, &bytes, label);
@@ -646,12 +715,14 @@ pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> R
     {
         return Err(invalid("no DXF records decoded"));
     }
-    let version = if dwg {
+    let version = if early {
+        "pre-R2"
+    } else if from_dwg {
         &signature
     } else {
         doc.version.as_str()
     };
-    let encoding = if dwg {
+    let encoding = if from_dwg {
         "dwg"
     } else if binary {
         "binary_dxf"
@@ -665,7 +736,7 @@ pub(super) fn parse(out: &mut Builder, bytes: Vec<u8>, label: Option<&str>) -> R
         occurrences: vec![],
         stack: HashSet::new(),
         layouts: vec![],
-        partial: false,
+        partial: early || legacy,
     }
     .collect(&outcome.stats, encoding, version, &bytes)
 }

@@ -20,6 +20,20 @@ INDUSTRIES = {
 IMAGES = ("png", "jpeg", "bmp", "webp", "tiff", "gif", "heic", "avif")
 
 
+def supported_formats():
+    """Read the canonical names from the loader itself so a missing output cannot pass."""
+    core = Path(__file__).resolve().parents[2] / "crates/core/src/lib.rs"
+    enum = core.read_text().split("pub enum Format {", 1)[1].split("}", 1)[0]
+    return {s.lower() for s in re.findall(r"^\s*(\w+),", enum, re.MULTILINE)}
+
+
+def verify_family(files):
+    actual = {f.suffix[1:] for f in files}
+    expected = supported_formats()
+    if actual != expected or len(files) != len(actual):
+        raise ValueError(f"Missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
+
+
 def generate(args):
     import docx
     import pillow_heif
@@ -98,7 +112,7 @@ def generate(args):
         ("docx", "doc"),
         ("docx", "odt"),
         ("pptx", "ppt"),
-        ("pptx", "pps:MS PowerPoint 97 Autoplay"),
+        ("pptx", "pps:MS PowerPoint 97 AutoPlay"),
         ("pptx", "odp"),
         ("xlsx", "ods"),
     ):
@@ -116,6 +130,10 @@ def generate(args):
             check=True,
             timeout=90,
         )
+        for name in INDUSTRIES:
+            output = root / f"{name}.{target.split(':')[0]}"
+            if not output.is_file() or not output.stat().st_size:
+                raise ValueError(f"LibreOffice failed to create {output.name}")
 
 
 def cad(args):
@@ -134,7 +152,9 @@ def evaluate(args):
 
     records = []
     for i, (name, tags) in enumerate(INDUSTRIES.items()):
-        for f in sorted(args.root.glob(name + ".*")):
+        files = sorted(args.root.glob(name + ".*"))
+        verify_family(files)
+        for f in files:
             try:
                 d = doctwill.load(f, ocr="tesseract" if f.suffix[1:] in IMAGES else None)
                 body = d.content
@@ -188,8 +208,10 @@ def evaluate(args):
         )
         writer.writerows(records)
     print(len(records), "files", [sum(r[i] for r in records) for i in (3, 4, 5, 6)])
-    assert len(records) == 31 * len(INDUSTRIES)
-    assert all(len({r[1] for r in records if r[0] == name}) == 31 for name in INDUSTRIES)
+    assert len(records) == len(supported_formats()) * len(INDUSTRIES)
+    assert all(
+        len({r[1] for r in records if r[0] == name}) == len(supported_formats()) for name in INDUSTRIES
+    )
 
 
 if __name__ == "__main__":

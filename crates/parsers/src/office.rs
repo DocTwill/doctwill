@@ -51,7 +51,18 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             if xml.len() > limit {
                 return Err(Error::Limit("max_archive_bytes", limit));
             }
-            return odf(out, &xml);
+            let mut styles = String::new();
+            if format == Format::Odp
+                && let Ok(part) = package.by_name("styles.xml")
+            {
+                let max = limit.saturating_sub(xml.len());
+                part.take((max as u64).saturating_add(1))
+                    .read_to_string(&mut styles)?;
+                if styles.len() > max {
+                    return Err(Error::Limit("max_archive_bytes", limit));
+                }
+            }
+            return odf(out, &xml, &styles);
         }
     }
     if matches!(format, Format::Xlsx | Format::Xlsm) {
@@ -306,7 +317,56 @@ pub(super) fn emit_row(
     )
 }
 
-fn odf(out: &mut Builder, xml: &str) -> Result<()> {
+fn attribute<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attributes()
+        .find(|a| a.name() == name)
+        .map(|a| a.value())
+}
+
+// Only include the static content of the slide's active master. The notes
+// master and placeholder examples in styles.xml are not slide evidence.
+fn master_text(
+    out: &mut Builder,
+    page: roxmltree::Node<'_, '_>,
+    slide: usize,
+    masters: &std::collections::HashMap<&str, roxmltree::Node<'_, '_>>,
+    properties: &std::collections::HashMap<&str, roxmltree::Node<'_, '_>>,
+) -> Result<()> {
+    let Some(master) = attribute(page, "master-page-name").and_then(|key| masters.get(key)) else {
+        return Ok(());
+    };
+    let style = attribute(page, "style-name").and_then(|key| properties.get(key));
+    let disabled = |key| style.and_then(|p| attribute(*p, key)) == Some("false");
+    if disabled("background-objects-visible") {
+        return Ok(());
+    }
+    for frame in master.children().filter(|n| n.tag_name().name() == "frame") {
+        let role = attribute(frame, "class").unwrap_or_default();
+        if !matches!(role, "header" | "footer")
+            || disabled(if role == "footer" {
+                "display-footer"
+            } else {
+                "display-header"
+            })
+            || attribute(frame, "placeholder") == Some("true")
+        {
+            continue;
+        }
+        for p in frame.descendants().filter(|n| n.tag_name().name() == "p") {
+            let label: String = p
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            if !label.trim().is_empty() {
+                out.block(label.trim(), Kind::Text, Source::Slide { slide }, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn odf(out: &mut Builder, xml: &str, styles: &str) -> Result<()> {
     let tree = roxmltree::Document::parse(xml).map_err(invalid)?;
     let body = tree
         .descendants()
@@ -315,13 +375,47 @@ fn odf(out: &mut Builder, xml: &str) -> Result<()> {
     if out.doc.metadata.format == Format::Ods {
         return crate::ods::parse(out, body);
     }
+    let style_tree = if styles.is_empty() {
+        None
+    } else {
+        roxmltree::Document::parse(styles).ok()
+    };
+    let mut masters = std::collections::HashMap::new();
+    let mut properties = std::collections::HashMap::new();
+    if let Some(styles) = &style_tree {
+        for n in styles
+            .descendants()
+            .filter(|n| n.tag_name().name() == "master-page")
+        {
+            if let Some(key) = attribute(n, "name") {
+                masters.insert(key, n);
+            }
+        }
+        for prop in tree
+            .descendants()
+            .filter(|n| n.tag_name().name() == "drawing-page-properties")
+        {
+            if let Some(key) = prop.parent().and_then(|p| attribute(p, "name")) {
+                properties.insert(key, prop);
+            }
+        }
+    }
     let mut slide = 0;
     let mut element = 0;
     for node in body.descendants().filter(|n| n.is_element()) {
         match node.tag_name().name() {
-            "page" => slide += 1,
+            "page" => {
+                slide += 1;
+                if attribute(node, "visibility") != Some("hidden") {
+                    master_text(out, node, slide, &masters, &properties)?;
+                }
+            }
             "h" | "p" => {
-                if node.ancestors().any(|n| n.tag_name().name() == "notes") {
+                if node.ancestors().any(|n| {
+                    n.tag_name().name() == "notes"
+                        || (n.tag_name().name() == "page"
+                            && attribute(n, "visibility") == Some("hidden"))
+                }) {
                     continue;
                 }
                 let text: String = node
@@ -338,7 +432,16 @@ fn odf(out: &mut Builder, xml: &str) -> Result<()> {
                     _ => Source::Element { element },
                 };
                 if node.tag_name().name() == "h" {
-                    out.block(&format!("## {text}"), Kind::Heading, source, Some(2))?;
+                    let level = attribute(node, "outline-level")
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 6);
+                    out.block(
+                        &format!("{} {text}", "#".repeat(level as usize)),
+                        Kind::Heading,
+                        source,
+                        Some(level),
+                    )?;
                 } else {
                     out.block(&text, Kind::Text, source, None)?;
                 }

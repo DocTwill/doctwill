@@ -1,6 +1,6 @@
 # Retrieval from workbooks, drawings and structured documents
 
-These features are in the local 0.2.0.dev2 preview. The published 0.1.0 packages predate them. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
+These features are in the local 0.2.0.dev4 preview. The published 0.1.0 packages predate them. See the [validation report](../benchmarks/domain/README.md) for measured coverage and errors.
 
 ## Choose the retrieval unit first
 
@@ -63,3 +63,12 @@ The implementation borrows the distinction between linked instances and object g
 For supported primitives, `world` reports layout-space endpoints, centers, vertices or other geometric parameters. Curves use transformed basis vectors. Bulges and dimension measurements explicitly marked local refer to the definition. Native CAD tables also appear under `data.tables`. The reading view can omit frozen or hidden layers and inactive entities. The full native model can still contain those definitions.
 
 Review `diagnostics`, `partial` and the warnings. External drawings are not opened. Proxy objects, ACIS solids, dynamic actions, annotation scales and visual fidelity do not have complete semantic validation. A text-only DXF recovery is flagged. Pre-R10 DWG, encrypted drawings and unrecognized streams have no guaranteed reader. File coverage and coordinate agreement are [measured separately](../benchmarks/accuracy/README.md).
+
+
+### Early CAD compatibility
+
+The native text reader recovers a subset of pre-R2 DXF primitives, text and block records. These files use comma-separated coordinate records. Repeat groups, external shape libraries and unsupported instructions are not expanded. Review the partial flag before relying on the geometry.
+
+Pre-R10 DWG conversion is disabled by default. Set `DOCTWILL_DWG2DXF` to the absolute path of a separately installed [LibreDWG dwg2dxf](https://github.com/LibreDWG/libredwg/blob/master/programs/dwg2dxf.1) executable to opt in. Recognized legacy signatures use a temporary, local R12 DXF file and a 30-second converter timeout. The converter is outside the packages. Its filesystem, process and memory usage must fit the application environment. The loader checks the intermediate size before parsing and does not cache converted legacy documents.
+
+The original digest and file version remain attached to the result. Look for `cad_normalized_by`, `incomplete`, `cad.partial` and warnings. Treat handles as local to the normalized drawing. A definition-only drawing can contain block name, base point and entity count records without a visible placement. Geographical metadata can similarly carry a design point without a drawn entity. A blank drawing remains blank.

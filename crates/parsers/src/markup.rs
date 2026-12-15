@@ -645,22 +645,90 @@ fn xml_walk(
     Ok(())
 }
 
+// Some tabular exporters put the edge quotes of a delimited header into
+// the opening AND closing tag names. Repair only unambiguous, attribute-free
+// names. Never change text, entities, attributes, comments or declarations.
+fn repair_quoted_names(text: &str, limit: usize) -> Option<(String, usize)> {
+    let mut rest = text;
+    let mut result = String::with_capacity(text.len());
+    let mut names = HashMap::new();
+    let mut repaired = 0;
+    if rest.starts_with("<?xml ") {
+        let (decl, body) = rest.split_once("?>")?;
+        result.push_str(decl);
+        result.push_str("?>");
+        rest = body;
+    }
+    while let Some((value, after)) = rest.split_once('<') {
+        let (raw, tail) = after.split_once('>')?;
+        rest = tail;
+        result.push_str(value);
+        result.push('<');
+        let close = raw.starts_with('/');
+        let empty = raw.ends_with('/');
+        if close && empty {
+            return None;
+        }
+        let tag = raw.strip_prefix('/').unwrap_or(raw);
+        let tag = tag.strip_suffix('/').unwrap_or(tag);
+        let name = tag.trim_matches(['"', '\'']);
+        if name.is_empty()
+            || name.contains(['<', '/', '!', '?', '=', ':', '"', '\''])
+            || name.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        // Also reject aliases such as <"amount> and <amount> in the same document.
+        if let Some(old) = names.insert(name, tag)
+            && old != tag
+        {
+            return None;
+        }
+        if names.len() > limit {
+            return None;
+        }
+        if close {
+            result.push('/');
+        }
+        if name != tag && !close {
+            repaired += 1;
+        }
+        result.push_str(name);
+        if empty {
+            result.push('/');
+        }
+        result.push('>');
+    }
+    result.push_str(rest);
+    (repaired > 0).then_some((result, repaired))
+}
+
 pub(super) fn xml(out: &mut Builder, text: &str) -> Result<()> {
-    // Scientific and patent XML often reference a public DTD. We only need the
-    // declaration. Do not enable entity definitions or install an external resolver.
-    let document = roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: !text.contains("<!ENTITY"),
-            nodes_limit: out
-                .limits
-                .max_blocks
-                .saturating_mul(16)
-                .clamp(4096, 8_000_000) as u32,
-            ..Default::default()
-        },
-    )
-    .map_err(invalid)?;
+    let options = || roxmltree::ParsingOptions {
+        allow_dtd: !text.contains("<!ENTITY"),
+        nodes_limit: out
+            .limits
+            .max_blocks
+            .saturating_mul(16)
+            .clamp(4096, 8_000_000) as u32,
+        ..Default::default()
+    };
+    let fixed;
+    let document = match roxmltree::Document::parse_with_options(text, options()) {
+        Ok(doc) => doc,
+        Err(err) => {
+            let Some((repaired, count)) = repair_quoted_names(text, options().nodes_limit as usize)
+            else {
+                return Err(invalid(err));
+            };
+            fixed = repaired;
+            let doc = roxmltree::Document::parse_with_options(&fixed, options())
+                .map_err(|_| invalid(err))?;
+            out.field("xml_repaired_elements", count);
+            out.warn(format!("Removed stray edge quotes from {count} XML element names. Verify the source headers."));
+            doc
+        }
+    };
     let root = document.root_element();
     out.field("root_tag", root.tag_name().name());
     let mut left = out.limits.max_cells;

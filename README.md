@@ -12,9 +12,11 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev3
+## Development preview · 0.2.0.dev4
 
 Build this checkout for the preview. The installation command above installs the published release.
+
+[Loader failures and retrieval across all 32 formats](benchmarks/cross_format/README.md) now cover 42 file extensions and four archive routes. On 1,461 input entries, the native reader recovered two previous failures and an optional external converter recovered six early DWGs with partial reads. An empty drawing remains empty. The [failure analysis](benchmarks/cross_format/results/diagnostics.csv) separates missing evidence from ranking misses.
 
 [Graph-aided chunks](docs/graph-chunking.md) attach source-backed headings and relationships to a passage without changing its default index text. A field on page 86 can carry the message code from page 84 while retaining its own citation. Use `read_layout(path).chunks(max_size=1200, graph_aided=True)` for a character budget, or pass a tokenizer through `measure`.
 
@@ -103,7 +105,7 @@ Batches process bounded groups of 1–64 documents. Results retain relative path
 | XLSX, XLSM | Visible sheets and rows, table regions, merged spans, formatted numbers, dates, cached values and optional `include_formulas=True`. Formulas and macros are never executed. |
 | XLS, ODS | Legacy worksheet content and OpenDocument grids. Typed BIFF8 tables use Rust. Rich or older XLS files use the LibreOffice compatibility path. |
 | ODT, ODP, RTF | Text with available headings or slide numbers |
-| CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON and individually citable JSON Lines records |
+| CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON with individual record spans for top-level arrays of objects, and individually citable JSON Lines records |
 | TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |
 | HTML, HTM, XHTML, XML, EML | Development builds include span-aware HTML, CALS tables, scientific notation, XML section labels and layout graphs. Email attachments are counted. |
 | DXF, binary DXF and DWG | Development builds read drawing definitions, object data, layers, model and paper space, nested block placements, dimensions, attributes and geometry. See [coverage and limits](docs/industry.md#cad). |

@@ -168,3 +168,30 @@ def test_citation_heavy_prose_preserves_the_matching_source_on_every_split(tmp_p
         assert len(json.dumps(packet, ensure_ascii=False, separators=(",", ":"))) <= 1200
         assert packet["text"].splitlines() == [f"item {e['bbox_pt'][1]}" for e in packet["evidence"]]
         assert packet["context_nodes"][0]["id"] == packet["evidence"][0]["id"]
+
+
+def test_prose_headings_and_numeric_line_items_have_separate_roles(tmp_path):
+    f = tmp_path / "warehouse.txt"
+    f.write_text(
+        "Chapter 3 Incoming goods\nPart 726\nStock 80\nPrice 5\n\nSection 4 Inspection\nPass quality control.\n"
+    )
+    graph = doctwill.read_layout(f)
+    assert all(c["title"] != "Part 726" for c in graph.outline_candidates())
+    cited = [c for c in graph.chunks(graph_aided=True) if "Stock 80" in c.text]
+    assert cited and "Incoming goods" in cited[0].text and "Part 726" in cited[0].text
+    assert any("Inspection" in node["title"] for node in graph.outline())
+
+
+def test_json_array_is_citable_by_record_and_rendered_as_one_document(tmp_path):
+    f = tmp_path / "orders.json"
+    data = [{"key": "A05", "cost": 19.5, "related": [1, 4]}, {"key": "B02", "cost": 40}, {}]
+    f.write_text(json.dumps(data))
+    doc = doctwill.read_agent(f)
+    assert doc.document.content == "```json\n" + json.dumps(data, indent=2) + "\n```"
+    assert [r["value"] for r in doc.to_dict()["data"]["records"]] == data
+    packets = list(doc.chunks(graph_aided=True))
+    assert [p["evidence"][0]["element"] for p in packets] == [1, 2, 3]
+    assert [p["data"] for p in packets] == data
+    assert "B02" not in packets[0]["text"]
+    with pytest.raises(doctwill.LimitError):
+        doctwill.load(f, max_blocks=2)

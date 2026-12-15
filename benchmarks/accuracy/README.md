@@ -1,5 +1,7 @@
 # Accuracy checks for DocTwill 0.2.0.dev2
 
+The historical fixture writer missed PPS. The [updated suite](../cross_format/README.md) verifies all 32 formats against the Rust enum.
+
 The tests below ask different questions. A successful decode, a matching coordinate, a retrieved fact and a correct model answer have separate denominators. The public and generated datasets overlap earlier work. Do not add them together as unique customers or independently scored documents.
 
 ## Workbook evidence retrieval
@@ -50,7 +52,7 @@ The [placement check](placements.py) independently composes ezdxf matrices for a
 ## Format and domain coverage
 
 - [Public files by topic](results/sectors.csv) · [File-level hashes and scores](results/sector-files.csv). We replayed 1,000 public files in ten formats from the [original corpus](../realworld/README.md). A deterministic [publisher and subject classifier](sectors.py) assigned 612 files to eight broad topics and left 388 unclassified. The 62 nonempty format/topic cells with independent reference text are indicative. Some contain just one document. Four PDFs had no reference text and one XML input could not be parsed. Mean reference-token recall on 995 scorable files was 99.81%. This measures text retention only.
-- [Generated fields](results/fields.csv). Six controlled contexts cover finance, manufacturing, law, research, patents and utilities. Each supplies five paired labels and integers to writers for all 31 native format families. We recovered 930/930 pairs from the document text, 870/930 from adjacent terms in cited chunk text, and 930/930 when also checking adjacent structured cells on the same row. Excel field and value headers account for the 60 differences. Images use local Tesseract. These are simple legibility and association tests. They do not fill missing real-sector validation.
+- [Generated fields](results/fields.csv). Six controlled contexts cover finance, manufacturing, law, research, patents and utilities. Each supplies five paired labels and integers to writers for 31 input formats available in that historical run. We recovered 930/930 pairs from the document text, 870/930 from adjacent terms in cited chunk text, and 930/930 when also checking adjacent structured cells on the same row. Excel field and value headers account for the 60 differences. Images use local Tesseract. These are simple legibility and association tests. They do not fill missing real-sector validation.
 
 ## Reproduce
 

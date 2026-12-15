@@ -229,7 +229,14 @@ impl Services {
         )?;
         out.table_style = options.table_style;
         out.include_table_cells = options.include_table_cells;
-        let key = self.cache("documents", (&out.doc.metadata, options, &self.encoding));
+        let key = if out.doc.metadata.format == doctwill_core::Format::Dwg
+            && super::legacy_cad::pre_r10(&bytes)
+        {
+            // The operator's external converter can change independently of DocTwill.
+            None
+        } else {
+            self.cache("documents", (&out.doc.metadata, options, &self.encoding))
+        };
         if let Some(mut doc) = self.read::<Document>(&key)
             && doc.metadata.sha256 == out.doc.metadata.sha256
             && doc.metadata.filename == out.doc.metadata.filename

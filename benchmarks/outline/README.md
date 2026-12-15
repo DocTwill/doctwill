@@ -45,6 +45,8 @@ Repacking at inferred headings raised the development index from 20,930 to 25,16
 
 ## Coverage beyond PDFs
 
+This historical run checked preservation only. The [cross-format benchmark](../cross_format/README.md) adds retrieval measurements and covers the missing PPS route.
+
 - [186 generated files](results/format-coverage.csv) cover 31 formats across six business scenarios. All 319 primary chunks kept their original citations and text. 115 had at least one relationship or inherited anchor and 204 used physical source context alone. These simple fixtures had no additional indexed prefixes.
 - [82 independent public files and project fixtures](results/public-files.csv) produced 19,283 layout chunks. Every text, citation and default index passage matched the unmodified projection. 13,600 carried an inherited anchor or explicit relationship. Under a 4,096-character compact JSON budget, 104 of 21,044 packets carried only some extra context and two procedure packets had no space for extra references. These counters do not certify the correctness of the underlying extraction.
 - [Full packet replay on MIG](results/mig-packets.csv) preserved all 822 passages, primary pages and inherited heading paths under 2,048 tokens per serialized packet for both selectors. Under 1,024 tokens, dense citation groups split into 840 packets and one packet per selector lacked extra references. One additional reviewed packet had partial context.

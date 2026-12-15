@@ -1,5 +1,7 @@
 # Benchmark and verification report
 
+See the [32-format loader and retrieval audit](cross_format/README.md) for paired input failures, re-encoded scans, archive checks, source evidence and per-format retrieval results.
+
 See the [public PDF retrieval comparison](outline/README.md) for graph-aided chunks, optional external heading review and [variable token budgets](outline/sizes.md).
 
 See the [development retrieval tests](domain/README.md) for workbook, CAD and markup coverage. See the [cross-engine benchmarks](engines/README.md) and the [merged-cell results for 0.1.0](engines/merged/README.md) for current comparisons.

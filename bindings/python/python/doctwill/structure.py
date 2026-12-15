@@ -73,7 +73,7 @@ def candidates(graph):
     for i, b in enumerate(graph.blocks):
         if b.kind not in _TEXT or not b.text or b.source.get("sheet") or b.source.get("slide"):
             continue
-        if len(b.text) > 192:
+        if b.attributes.get("numeric_field") or len(b.text) > 192:
             continue
         text = _clean(b.text)
         if not 2 <= len(text) <= 150 or not any(c.isalpha() for c in text):
