@@ -147,3 +147,32 @@ def test_standalone_pipe_in_math_does_not_abort_document(tmp_path: Path):
     assert doc.metadata["page_count"] == 3
     for phrase in ("Opening lesson", "Exercise number 53671", "Appendix material"):
         assert phrase in doc.content
+
+
+@pytest.mark.parametrize("seed", [0, 1, 4, 7, 12, 17])
+def test_unruled_financial_rows_keep_column_groups(tmp_path: Path, seed):
+    pytest.importorskip("reportlab")
+    from benchmarks.realworld.aligned import create
+    from benchmarks.realworld.check_aligned import check_table, score
+
+    path = tmp_path / "summary.pdf"
+    case = create(path, seed)
+    check_table(path, case)
+    md = doctwill.load(path).content
+    parts = doctwill.split_table_text(md, max_size=650, measure=len, split_text=lambda v: [v])
+    assert all(len(s) <= 650 for s in parts)
+    values, present, rows, headers = score(parts, case)
+    assert values == present == rows == headers
+
+
+def test_left_aligned_paragraphs_are_not_a_grid(tmp_path: Path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    p = tmp_path / "no-table.pdf"
+    page = canvas.Canvas(str(p), pagesize=(600, 500), invariant=1)
+    for i in range(8):
+        for x, label in [(30, "Opening sentence"), (225, "Heading only"), (405, "Paragraph")]:
+            page.drawString(x, 440 - 16 * i, label)
+    page.save()
+    text = doctwill.load(p).content
+    assert "Opening sentence" in text
+    assert "<td colspan=" not in text

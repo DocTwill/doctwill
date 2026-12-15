@@ -1,27 +1,57 @@
-# One OCR task, three transports
+# One OCR task, six provider routes
 
 The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target PNG, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
 
 ## Choose one provider
 
-Use the corresponding Python extra from the local build. For development, install `langchain-openai`, `langchain-google-genai` or `langchain-anthropic`. Configure the provider's credentials using its SDK and select a vision-capable model you have access to.
+Choose a vision-capable model and install the matching extra. All six routes call the same agent. No search tools are enabled. Read the model ID, URL and secret from your own configuration. A hyphen and an underscore are interchangeable in provider names. Existing callers using `vertex_ai` select Vertex Gemini.
+
+| Provider | Python extra | Authentication and endpoint |
+|---|---|---|
+| `openai` or `openai-official` | `openai` | OpenAI API key. Chat Completions by default, Responses with `use_responses_api=True`. |
+| `openai-compatible` | `openai` | Set `base_url` to the complete API prefix, normally ending in `/v1`. Set the endpoint's `api_key`. |
+| `anthropic` | `anthropic` | Anthropic API key. The SDK appends `/v1/messages`. |
+| `gemini` | `gemini` | Gemini Developer API key. The SDK appends its API version and `generateContent` path. |
+| `vertex-gemini` | `vertex-gemini` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token for the project endpoint. |
+| `vertex-anthropic` | `vertex-anthropic` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token. The Anthropic Vertex SDK appends the project and `rawPredict` path to the API prefix, normally ending in `/v1`. |
 
 ~~~python
 import os
-from doctwill import Loader, OCRAgent, OCRConfig
+from doctwill import Loader, OCRAgent, OCRConfig, UnifiedDocumentLoader
 
 agent = OCRAgent.from_provider(
-    provider=os.environ["VISION_PROVIDER"],  # openai, gemini or anthropic
+    "openai-compatible",
     model=os.environ["VISION_MODEL"],
+    base_url=os.environ["VISION_BASE_URL"],
+    api_key=os.environ["VISION_API_KEY"],
     config=OCRConfig(language="Traditional Chinese", max_concurrency=2),
+    max_tokens=4096,
     timeout=60,
     max_retries=1,
 )
 result = Loader(ocr=agent).load("scan.pdf")
-print(result.content, result.metadata.get("token_usage"), result.warnings)
+print(result.metadata.get("token_usage"), result.warnings)
+
+vertex = UnifiedDocumentLoader(
+    ocr_provider="vertex-gemini",
+    model="gemini-2.5-flash",
+    project=os.environ["GOOGLE_CLOUD_PROJECT"],
+    location="global",
+    thinking_budget=1024,
+)
+document = vertex.load("scan.pdf", ocr_images=True)
 ~~~
 
-`vertex_ai` selects the Vertex transport of the same Gemini integration. `base_url` forwards a custom endpoint. You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with `text` and `status` and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored. This is independent of doc2mark's broader interpretation schema.
+Each route accepts per-agent `base_url` and `api_key`. Custom URLs require explicit credentials to prevent accidental reuse of an unrelated account. Keep credentials out of the URL. The Vertex routes use project-scoped credentials. A static access token is not refreshed. Supply Google credentials for long-lived clients. Keep the deployment and tenant distinct in cache namespaces. Avoid logging settings or client objects.
+
+### Model settings
+
+- For [OpenAI reasoning models](https://developers.openai.com/api/docs/guides/reasoning), pass `reasoning_effort` directly. Responses requests use `reasoning.effort`. Omit sampling controls for reasoning configurations that reject them. Compatible services can forward native parameters with `extra_body`. The legacy OpenAI constructor still forwards private sampling settings to custom endpoints.
+- For [Gemini](https://ai.google.dev/gemini-api/docs/thinking), the GenerateContent adapter uses a level for Gemini 3 and later and a budget for 2.5. Choose one setting. DocTwill offers optional 2.5 presets for `reasoning_effort`. The values for `none`, `minimal`, `low`, `medium`, and `high` are 0, 512, 1024, 4096, and 8192 tokens. These are DocTwill choices. Use `thinking_budget` for an exact limit. Gemini 2.5 Pro rejects zero. Gemini 3 Pro accepts low and high. The Vertex alias uses the same settings.
+- For [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort), `reasoning_effort` maps to `output_config.effort`. Use `thinking={"type": "adaptive"}` where supported. For models with manual budgets, a positive `thinking_budget` must be at least 1024 and smaller than `max_tokens`. Use a model available on your [Vertex Claude endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed).
+- `OCRConfig` supports `reasoning_effort`, `thinking_budget`, `temperature`, `top_p`, `top_k` and `max_tokens`. Explicit agent settings override config defaults. No thinking preset is applied implicitly. Model availability and accepted options still depend on the server. Unknown deployment names cannot be validated exhaustively.
+
+You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with `text` and `status` and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
 
 ## What gets sent
 

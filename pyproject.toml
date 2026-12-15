@@ -25,5 +25,7 @@ target-version = "py310"
 openai = ["langchain-openai>=1,<2"]
 gemini = ["langchain-google-genai>=4,<5"]
 anthropic = ["langchain-anthropic>=1,<2"]
+vertex-gemini = ["langchain-google-genai>=4,<5", "google-auth>=2"]
+vertex-anthropic = ["langchain-anthropic>=1.7,<2", "anthropic[vertex]>=0.80,<3"]
 typesafe = ["typesafe-sdk>=0.7.2,<0.8"]
 utilities = ["openpyxl>=3.1,<4", "chardet>=5", "python-pptx>=1,<2"]

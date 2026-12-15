@@ -280,7 +280,11 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 }
             }
         };
-        let stream = if !turned && !md.is_empty() && md.len() <= 24_000 && !pdf.is_encrypted() {
+        let stream = if !turned
+            && (!md.is_empty() || direct_grid)
+            && md.len() <= 24_000
+            && !pdf.is_encrypted()
+        {
             pdf.get_page_content_data(i).ok()
         } else {
             None
@@ -403,11 +407,13 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         }
         if !read && !empty {
             let page_start = out.doc.content.len();
-            let regions = early_regions.unwrap_or_else(find_regions);
+            let mut regions = early_regions.unwrap_or_else(find_regions);
             let visual = super::pdf_flow::visual_order(&spans);
             let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
-            let prose = regions.is_empty();
-            if prose {
+            if !turned && let Some(items) = visual.as_deref() {
+                super::pdf_aligned::supplement(&mut regions, items, &md, cell_limit);
+            }
+            if regions.is_empty() {
                 if !turned && super::pdf_numbers::restore(&spans, &mut md) > 0 {
                     restored.push(page);
                 }
@@ -437,6 +443,12 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                         super::pdf_fields::inline_numbers(&pdf, i, items, &mut md);
                     }
                     super::pdf_fields::repair(&spans, visual.as_deref(), &mut md);
+                    if let Some(alt) = super::pdf_glyphs::recover(&pdf, i, &spans, &md) {
+                        md = alt;
+                        if reflowed.last() != Some(&page) {
+                            reflowed.push(page);
+                        }
+                    }
                 }
                 page_text(
                     out,
@@ -450,7 +462,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             } else {
                 ruled_page(out, &spans, regions, page, height, &mut boxes)?;
             }
-            if prose && let Some(ref data) = stream {
+            if let Some(ref data) = stream {
                 for graphic in
                     super::pdf_figure::charts(&pdf, i, data, &out.doc.content[page_start..])
                 {

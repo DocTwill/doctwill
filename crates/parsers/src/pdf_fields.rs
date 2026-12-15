@@ -37,9 +37,13 @@ fn restore_percent(items: &[&TextSpan], text: &mut String) {
     }
     let mut edits = Vec::new();
     for (i, span) in items.iter().enumerate().skip(1) {
-        let mark = span.text.trim();
+        let mark = match span.text.trim_start().chars().next() {
+            Some('%') => "%",
+            Some('％') => "％",
+            _ => continue,
+        };
         let last = items[i - 1];
-        if !matches!(mark, "%" | "％") || !last.text.ends_with(|c: char| c.is_ascii_digit()) {
+        if !last.text.ends_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
         let adjacent = |a: &TextSpan, b: &TextSpan| {
@@ -53,8 +57,22 @@ fn restore_percent(items: &[&TextSpan], text: &mut String) {
         if !adjacent(last, span) {
             continue;
         }
-        let digits = last
-            .text
+        // Different font runs can split "77%" into "7", "7", "%".
+        // Walk only contiguous digit glyphs on the same baseline.
+        let mut run = last.text.clone();
+        for j in (i.saturating_sub(8)..i - 1).rev() {
+            let prior = items[j];
+            if !run.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                || !adjacent(prior, items[j + 1])
+                || !prior
+                    .text
+                    .ends_with(|c: char| c.is_ascii_digit() || c == '.')
+            {
+                break;
+            }
+            run.insert_str(0, &prior.text);
+        }
+        let digits = run
             .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
             .next()
             .unwrap_or_default();
@@ -81,7 +99,19 @@ fn restore_percent(items: &[&TextSpan], text: &mut String) {
             );
         }
         if source.chars().filter(|c| c.is_alphabetic()).count() < 2 {
-            continue;
+            // A detached, decimal chart label has no prose prefix.
+            // Require a unique occurrence in the source and destination.
+            if !digits.contains('.')
+                || digits.len() < 4
+                || items
+                    .iter()
+                    .map(|s| s.text.matches(digits).count())
+                    .sum::<usize>()
+                    != 1
+            {
+                continue;
+            }
+            source = prefix(digits);
         }
         let mut found = text.match_indices(digits).filter_map(|(start, _)| {
             let end = start + digits.len();

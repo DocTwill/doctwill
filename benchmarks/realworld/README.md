@@ -1,5 +1,36 @@
 # Real-world conversion benchmark
 
+## Dev9 validation
+
+The December 15 evaluation covers 1,250 distinct public files, including 570 PDFs. The final 100 were selected from new source groups, including 14 Taiwanese PDFs. We froze the manifest before changing the parser and checked the input hashes again before reading them. The previous 1,150 examples serve as regression data. The last two fixes addressed spacing and paragraph regressions on earlier inputs and a custom OCR provider setting. The final 100 had already been scored once, and we compared the final release with that first reading.
+
+| Measurement | doc2mark 0.10.0 | DocTwill dev9 |
+|---|---:|---:|
+| Original 1,000 files, five workers | 187.35 s | 12.67 s |
+| Median latency on 956 shared successes in that run | 43.82 ms | 4.20 ms |
+| Nonempty, standalone | 1,191 | 1,232 |
+| Mean token recall across 1,186 eligible pairs | 99.13% | 99.65% |
+| Mean source triples retained in order | 89.51% | 89.32% |
+| Exact numeric occurrences across 357 paired PDFs | 68,756 / 68,846 | 68,753 / 68,846 |
+| Numeric occurrences preserved through TeamSync | 68,768 / 68,893 | 68,777 / 68,893 |
+| TeamSync PDFs preserving every checked numeric field | 324 / 358 | 322 / 358 |
+| Numeric occurrences in the final 100, shared successes | 12,587 / 12,607 | 12,599 / 12,607 |
+| Labeled synthetic values with their row and headers after splitting | 1,107 / 1,438 | 1,438 / 1,438 |
+
+The accuracy tests above disabled OCR. The native and application cohorts differ because a doc2mark standalone run hit a time limit. The Linux client had no office converter, which affects older file types. No live model was involved in the six provider protocol tests. They exercised the actual SDKs with local HTTP responses. Live OpenAI results below are from dev8. A version upgrade does not imply that other commercial endpoints have been tested live.
+
+The [rule-based extraction notes](../../docs/rule-based-extraction.md) cover the algorithm sources, handling of partial tables and limitations. The independent layout case generator writes 32 borderless financial tables with varying column counts and positions. Verify the table geometry first. Supply application run names to the scorer for the downstream check. Each run must contain a compressed array of cleaned chunks per input under the dataset's evidence directory.
+
+~~~sh
+python benchmarks/realworld/aligned.py /tmp/aligned
+python benchmarks/realworld/check_aligned.py /tmp/aligned
+python benchmarks/realworld/check_aligned.py /tmp/aligned client-original client-nine-release
+~~~
+
+Every counted value must occur on the same line as its expected row name. Its column label and any spanning parent must occur in the same chunk. The geometry check compares native cells, row and column indices and the exact merge rectangles. The downstream check measures co-occurrence only. It cannot prove the accuracy of generated answers.
+
+The original values and the tighter spacing analysis are reported separately. Run field_audit.py after facts.py with the same candidate name to see how much the scores change when prices and percentages require nearby signs and symbols on one physical source line. Missing values and blank forms can otherwise create false amounts across consecutive rows.
+
 ## Dev8 comparison
 
 The local December 15 run used doc2mark 0.10.0 at 498a95c5 and DocTwill 0.1.0.dev8. Treat the original 1,000 documents and the subsequent 100 PDFs as development sets. The second set exposed a Markdown converter crash and spacing bugs. We froze a separate 50-PDF set after those fixes, with distinct source groups and hashes. No parser changes followed the 50-file test.

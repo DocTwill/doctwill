@@ -145,7 +145,7 @@ class UnifiedDocumentLoader:
         self.ocr_config = ocr_config or getattr(ocr_provider, "config", None) or OCRConfig()
         self.ocr = ocr_provider
         if isinstance(ocr_provider, str):
-            name = ocr_provider.lower()
+            name = ocr_provider.lower().replace("-", "_")
             if name in ("none", "disabled", "off"):
                 self.ocr = None
             elif name != "tesseract":
@@ -160,7 +160,9 @@ class UnifiedDocumentLoader:
                     location=location,
                     **settings,
                 )
-                if name == "openai" and not model and not self.ocr_config.model:
+                if name in ("vertex_ai", "vertex_gemini") and not model and not self.ocr_config.model:
+                    model = "gemini-2.5-flash"
+                if name in ("openai", "openai_official") and not model and not self.ocr_config.model:
                     model = "gpt-5.4-mini"
                 from .ocr.openai import OpenAIOCR
                 from .ocr.vertex_ai import VertexAIOCR

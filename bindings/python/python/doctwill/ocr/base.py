@@ -13,6 +13,11 @@ class OCRConfig:
     language: str | None = None
     model: str | None = None
     max_tokens: int | None = None
+    reasoning_effort: str | None = None
+    thinking_budget: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
 
     def __post_init__(self):
         if not 0 <= self.context_pages <= 4:
@@ -65,6 +70,9 @@ class BaseOCR(ABC):
 class OCRProvider(str, Enum):
     TESSERACT = "tesseract"
     OPENAI = "openai"
+    OPENAI_COMPATIBLE = "openai_compatible"
+    VERTEX_GEMINI = "vertex_gemini"
+    VERTEX_ANTHROPIC = "vertex_anthropic"
     GEMINI = "gemini"
     VERTEX_AI = "vertex_ai"
     ANTHROPIC = "anthropic"

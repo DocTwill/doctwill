@@ -4,7 +4,7 @@
 
 Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
 
-**Local development build 0.1.0.dev7.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
+**Local development build 0.1.0.dev9.** Project licensing is undecided. No packages have been published. The [migration guide](docs/migration.md) explains which Python utilities were adapted from doc2mark and where their original license is included.
 
 ## Quick start
 
@@ -60,7 +60,7 @@ Batches process bounded groups of 1–64 documents. Results retain relative path
 
 | Input | Behavior |
 | --- | --- |
-| PDF | Native text, column reading order, paragraph boxes where matched, repeated page-edge filtering, ruled tables and optional per-page or per-picture OCR |
+| PDF | Native text, column reading order, paragraph boxes where matched, repeated page-edge filtering, ruled and aligned numeric tables and optional per-page or per-picture OCR |
 | DOCX, DOC | Ordered elements, paragraphs, captions, headings and tables. Word page locations require optional rendering. |
 | PPTX, PPT, PPS | Physical slide numbers and content without hidden slides or speaker notes. The layout utility can include notes separately. |
 | XLSX, XLSM | Visible sheets and rows, table regions, merged spans, formatted numbers, dates, cached values and optional `include_formulas=True`. Formulas and macros are never executed. |
@@ -75,7 +75,7 @@ Complex tables retain row and column spans in HTML by default. `table_style="mar
 
 ## OCR and quality checks
 
-OCR and judging are off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, Gemini and Anthropic. TypeSafe Jev can independently assess PDF legibility, repeated headers and OCR refusals. Enabling a hosted provider sends document data to that provider.
+OCR and judging are off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, OpenAI-compatible servers, Gemini, Anthropic, Vertex Gemini and Vertex Anthropic. TypeSafe Jev can independently assess PDF legibility, repeated headers and OCR refusals. Enabling a hosted provider sends document data to that provider.
 
 ~~~python
 from doctwill import Loader
@@ -115,4 +115,4 @@ target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
 
 Markdown is the default output. Rows, records and batches use JSON Lines. Exit codes are 0 for completed conversion, 1 for batch member failures and 2 for command or container errors. Inspect `warnings` and `metadata.incomplete` for degraded OCR.
 
-See the [1,000-file comparison](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).
+See [rule-based extraction](docs/rule-based-extraction.md), the [1,000-file comparison](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).

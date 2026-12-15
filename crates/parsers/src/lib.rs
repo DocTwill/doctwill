@@ -10,10 +10,12 @@ pub use data::{Records, Rows};
 
 mod media;
 mod pdf;
+mod pdf_aligned;
 mod pdf_evidence;
 mod pdf_fields;
 mod pdf_figure;
 mod pdf_flow;
+mod pdf_glyphs;
 mod pdf_numbers;
 mod ruled;
 mod services;

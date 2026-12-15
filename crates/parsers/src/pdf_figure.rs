@@ -33,38 +33,78 @@ fn bounds(op: &Operation) -> Option<Rect> {
     })
 }
 
-// Tagged figures often specify their placement as the first rectangular
-// clipping path instead of an Artifact Layout BBox. Do not infer an extent
-// from arbitrary geometry, transformed coordinates or a nested clip.
+// Some publishers leave the previous graphics save open until the next
+// marked-content sequence. The bounding clip can occur after the legend.
+// Accept only one distinct, axis-aligned rectangle in untransformed space.
 fn figure_clip(ops: &[Operation]) -> Option<Rect> {
-    let [save, rect, clip, end, ..] = ops else {
-        return None;
-    };
-    if save.operator != "q" || rect.operator != "re" || clip.operator != "W" || end.operator != "n"
-    {
-        return None;
+    let mut result: Option<Rect> = None;
+    let mut transformed = false;
+    let mut stack = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match op.operator.as_str() {
+            "cm" => transformed = true,
+            "q" => stack.push(transformed),
+            "Q" => transformed = stack.pop().unwrap_or(false),
+            "W" | "W*" => {
+                let rect = ops.get(i.checked_sub(1)?)?;
+                if transformed || rect.operator != "re" || ops.get(i + 1)?.operator != "n" {
+                    return None;
+                }
+                let [x, y, w, h] = rect.operands.as_slice() else {
+                    return None;
+                };
+                let (x, y, width, height) = (
+                    x.as_float().ok()?,
+                    y.as_float().ok()?,
+                    w.as_float().ok()?,
+                    h.as_float().ok()?,
+                );
+                if ![x, y, width, height].iter().all(|v| v.is_finite())
+                    || width < 40.
+                    || height < 40.
+                {
+                    return None;
+                }
+                if let Some(old) = result
+                    && (old.x != x || old.y != y || old.width != width || old.height != height)
+                {
+                    return None;
+                }
+                result = Some(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            }
+            _ => {}
+        }
     }
-    let [x, y, w, h] = rect.operands.as_slice() else {
-        return None;
+    result
+}
+
+// Permit a named graphics state only when it explicitly paints opaque,
+// unmasked text. Unknown resources and transparency must remain excluded.
+fn opaque(pdf: &PdfDocument, resources: &Object, op: &Operation) -> Option<bool> {
+    let name = std::str::from_utf8(op.operands.first()?.as_name().ok()?).ok()?;
+    let resolve = |v: &Object| match v.as_reference() {
+        Some(r) => pdf.load_object(r).ok(),
+        None => Some(v.clone()),
     };
-    let (x, y, width, height) = (
-        x.as_float().ok()?,
-        y.as_float().ok()?,
-        w.as_float().ok()?,
-        h.as_float().ok()?,
-    );
-    (x.is_finite()
-        && y.is_finite()
-        && width.is_finite()
-        && height.is_finite()
-        && width >= 40.
-        && height >= 40.)
-        .then_some(Rect {
-            x,
-            y,
-            width,
-            height,
-        })
+    let states = resolve(resources.as_dict()?.get("ExtGState")?)?;
+    let state = resolve(states.as_dict()?.get(name)?)?;
+    let d = state.as_dict()?;
+    let full = |k: &str| {
+        d.get(k)
+            .is_some_and(|v| v.as_integer() == Some(1) || v.as_real() == Some(1.))
+    };
+    Some(
+        full("ca")
+            && full("CA")
+            && d.get("SMask")?.as_name()? == "None"
+            && d.get("BM")?.as_name()? == "Normal"
+            && !d.contains_key("Font"),
+    )
 }
 
 pub struct Graphic {
@@ -85,12 +125,20 @@ fn labels(pdf: &PdfDocument, page: usize, ops: &[Operation], rect: Rect) -> Opti
     if ops.iter().any(|op| {
         matches!(
             op.operator.as_str(),
-            "gs" | "Do" | "BMC" | "BDC" | "BI" | "sh" | "Tr"
+            "Do" | "BMC" | "BDC" | "BI" | "sh" | "Tr"
         )
     }) {
         return None;
     }
     let resources = pdf.get_page_resources(page).ok()?;
+    let mut checked = std::collections::HashSet::new();
+    for op in ops.iter().filter(|op| op.operator == "gs") {
+        if checked.insert(op.operands.first()?.as_name().ok()?)
+            && (checked.len() > 16 || !opaque(pdf, &resources, op)?)
+        {
+            return None;
+        }
+    }
     let mut reader = TextExtractor::new();
     reader.set_resources(resources.clone());
     reader.set_document(pdf);
@@ -184,16 +232,6 @@ pub fn charts(pdf: &PdfDocument, i: usize, data: &[u8], body: &str) -> Vec<Graph
         if !tag(&pair[1], b"PlacedPDF") {
             continue;
         }
-        let rect = if tag(&pair[0], b"Artifact") {
-            bounds(&pair[0])
-        } else if tag(&pair[0], b"Figure") {
-            figure_clip(&ops[idx + 2..])
-        } else {
-            None
-        };
-        let Some(rect) = rect else {
-            continue;
-        };
         if attempts >= 16 {
             break;
         }
@@ -205,6 +243,22 @@ pub fn charts(pdf: &PdfDocument, i: usize, data: &[u8], body: &str) -> Vec<Graph
         if rest.get(end + 1).is_none_or(|op| op.operator != "EMC") {
             continue;
         }
+        if !rest[..end]
+            .iter()
+            .any(|o| matches!(o.operator.as_str(), "Tj" | "TJ"))
+        {
+            continue;
+        }
+        let rect = if tag(&pair[0], b"Artifact") {
+            bounds(&pair[0])
+        } else if tag(&pair[0], b"Figure") {
+            figure_clip(&rest[..end])
+        } else {
+            None
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
         if let Some(graphic) = labels(pdf, i, &rest[..end], rect)
             && !graphic
                 .runs

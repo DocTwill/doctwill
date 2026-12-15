@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Iterable
+from itertools import chain, islice
 
 # Deliberately accept only the flat, escaped HTML emitted by the Rust grid.
 # Arbitrary input HTML belongs to the caller's normal text path.
@@ -56,7 +57,73 @@ def reference(row, column, height, width):
     return f"{start}:R{row + height - 1}C{column + width - 1}"
 
 
+def _with_column_groups(records, prefix, limit, measure):
+    """Keep short grouped column names with their numeric data rows."""
+    rows = {}
+    for r, c, h, w, v in records:
+        if h != 1 or (r > 1 and w != 1) or not v or len(v) > 80:
+            return None
+        rows.setdefault(r, []).append((c, w, v))
+    if len(rows) < 5 or set(rows) != set(range(1, len(rows) + 1)):
+        return None
+    heads, labels = rows[1], rows[2]
+    if not any(w > 1 for _, w, _ in heads) or any(c == 1 for c, _, _ in heads + labels):
+        return None
+    columns = [c for c, _, _ in labels]
+    if columns != list(range(2, len(columns) + 2)) or columns != [
+        c + i for c, w, _ in heads for i in range(w)
+    ]:
+        return None
+    if any(not any(ch.isalpha() for ch in v) and v not in ("%", "％") for _, _, v in heads + labels):
+        return None
+
+    def line(row):
+        return " | ".join(f"{reference(row, c, 1, w)}={value}" for c, w, value in rows[row])
+
+    header = prefix + line(1) + "\n" + line(2)
+    # A large header can starve the data. In that case keep the regular
+    # streaming path, which can also handle oversized individual fields.
+    if measure(header) > limit // 2:
+        return None
+    pieces = []
+    current = header
+    for row in range(3, len(rows) + 1):
+        fields = rows[row]
+        if [c for c, _, _ in fields] != [1, *columns] or not any(ch.isalpha() for ch in fields[0][2]):
+            return None
+        if any(not re.fullmatch(r"[0-9 ,.+$%％()¥€£−–-]+", value) for _, _, value in fields[1:]):
+            return None
+        detail = "\n" + line(row)
+        if measure(current + detail) > limit:
+            if current == header or measure(header + detail) > limit:
+                return None
+            pieces.append(current)
+            current = header
+        current += detail
+    return [*pieces, current]
+
+
 def pack(cells: Iterable, heading, limit, measure):
+    """Pack whole anchors and repeat compact grouped headers for numeric tables."""
+    stream = iter(cells)
+    first = next(stream, None)
+    if first is None:
+        return
+    cells = chain((first,), stream)
+    if first[0] == 1 and first[1] == 2 and first[2] == 1 and first[3] > 1:
+        # Limit lookahead for large worksheets.
+        batch = list(islice(cells, 513))
+        if len(batch) <= 512:
+            prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 4 else ""
+            grouped = _with_column_groups(batch, prefix, limit, measure)
+            if grouped:
+                yield from grouped
+                return
+        cells = chain(batch, cells)
+    yield from _pack_cells(cells, heading, limit, measure)
+
+
+def _pack_cells(cells, heading, limit, measure):
     """Pack whole anchors. Only a single oversized value is cut, repeating its range."""
     from .layout import _split
 
