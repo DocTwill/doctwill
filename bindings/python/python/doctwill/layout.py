@@ -11,6 +11,8 @@ from pathlib import Path
 
 from doctwill.core.base import UnsupportedFormatError
 
+from ._merged import chunk_html, pack
+
 
 @dataclass
 class Block:
@@ -154,11 +156,23 @@ class DocumentGraph:
                     yield from group
                     continue
                 flush()
+                if "merged_html" in lookup[grid_id].attributes:
+                    # The grid already emitted the original visible cells.
+                    continue
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
 
         for b in ordered():
+            if b.kind == "grid" and "merged_html" in b.attributes:
+                flush()
+                table = b.attributes["merged_html"]
+                parts = chunk_html(table.splitlines(), b.source["sheet"], max_size, measure)
+                if parts is None:
+                    raise ValueError("Cannot fit merged worksheet cells in this chunk budget")
+                for part in parts:
+                    chunks.append(LayoutChunk(part, [b.id], [b.source], b.id, len(chunks)))
+                continue
             if not b.text or b.id in attached or b.kind in {"notes", "header", "footer"}:
                 continue
             if (
@@ -192,8 +206,31 @@ class DocumentGraph:
                 if measure(heading + "\n" + b.text[:1]) > max_size:
                     heading = caption
             text = b.text
-            # Split Markdown tables by complete rows and repeat their header.
+            # Keep merged ranges whole even where they span many visual rows.
             rows = text.splitlines()
+            if b.kind == "table":
+                cells = b.attributes.get("cells")
+                if cells:
+                    try:
+                        fragments = list(pack(cells, heading, max_size, measure))
+                    except ValueError:
+                        fragments = None
+                else:
+                    fragments = chunk_html(rows, heading, max_size, measure)
+                if fragments:
+                    refs = [b] + ([captions[b.id]] if b.id in captions else [])
+                    for fragment in fragments:
+                        chunks.append(
+                            LayoutChunk(
+                                fragment,
+                                [v.id for v in refs],
+                                [v.source for v in refs],
+                                b.parent,
+                                len(chunks),
+                            )
+                        )
+                    continue
+            # Split Markdown tables by complete rows and repeat their header.
             if b.kind == "table" and len(rows) > 2 and re.fullmatch(r"[ |:\-]+", rows[1]):
                 heading = "\n".join(filter(None, [heading, *rows[:2]]))
                 # A prose row can occupy nearly the entire budget. Repeating
@@ -444,9 +481,17 @@ def _slides(graph, path, ocr, include_notes):
                 visit(shape.shapes, group, groups + (shape.shape_id,), child)
                 continue
             kind, text = "text", ""
+            attrs = {}
             if shape.has_table:
                 kind = "table"
                 text = "\n".join(" | ".join(cell.text for cell in row.cells) for row in shape.table.rows)
+                if any(cell.is_merge_origin for cell in shape.table.iter_cells()):
+                    attrs["cells"] = [
+                        (i, j, cell.span_height, cell.span_width, cell.text)
+                        for i, row in enumerate(shape.table.rows, 1)
+                        for j, cell in enumerate(row.cells, 1)
+                        if not cell.is_spanned and (cell.text or cell.is_merge_origin)
+                    ]
             elif shape.has_chart:
                 chart = shape.chart
                 title = chart.chart_title.text_frame.text if chart.has_title else ""
@@ -486,7 +531,9 @@ def _slides(graph, path, ocr, include_notes):
                     pending.append(tuple(int(end[0].get("id")) for end in ends))
                 continue
             if text or kind == "image":
-                ids[shape.shape_id] = graph.add(kind, text, loc, None if kind == "heading" else parent)
+                ids[shape.shape_id] = graph.add(
+                    kind, text, loc, None if kind == "heading" else parent, **attrs
+                )
                 if kind == "heading" and not groups:
                     parent = ids[shape.shape_id]
 
@@ -515,13 +562,32 @@ def _slides(graph, path, ocr, include_notes):
                 graph.add("notes", note, {"slide": number})
 
 
+def _merged_worksheets(path):
+    """Map visible two-axis grids to the native renderer, without materializing cell dictionaries."""
+    from doctwill import Loader
+
+    doc = Loader().load(path)
+    raw = doc.content.encode()
+    blocks = doc.blocks
+    for table in doc.tables:
+        spans = table["merges"]
+        if not any(m["rowspan"] > 1 for m in spans) or not any(m["colspan"] > 1 for m in spans):
+            continue
+        start = blocks[table["start_block"]]["start"]
+        end = blocks[table["end_block"] - 1]["end"]
+        yield table["source"]["sheet"], table["range"], raw[start:end].decode()
+
+
 def _sheets(graph, path):
     from openpyxl.formula import Tokenizer
     from openpyxl.formula.tokenizer import TokenizerError
 
+    from doctwill import DocumentError
     from doctwill.contextual import _tables
     from doctwill.workbook import read_workbook
+    from doctwill.workbook.package import range_position
 
+    merged = None
     with read_workbook(path, include_formulas=True) as book:
         for sheet in book.sheets:
             if sheet.state != "visible":
@@ -534,10 +600,34 @@ def _sheets(graph, path):
                 return bool(pos and (pos[0] in hidden or ref.rstrip("0123456789") in hidden_cols))
 
             root = graph.add("sheet", sheet.name, {"sheet": sheet.name})
+            # A matrix can contain several unrelated merged headers. In this
+            # case typed header inference can hide genuine values. Keep the
+            # typed rows and formula links, but chunk its original anchors.
+            candidates = {}
+            if sheet.merges and not hidden and not hidden_cols:
+                spans = [p for ref in sheet.merges if (p := range_position(ref))]
+                if any(p[0] != p[2] for p in spans) and any(p[1] != p[3] for p in spans):
+                    if merged is None:
+                        try:
+                            merged = list(_merged_worksheets(path))
+                        except DocumentError:
+                            graph.warnings.append("Native table geometry unavailable. Using typed rows.")
+                            merged = []
+                    for name, ref, text in merged:
+                        if name == sheet.name:
+                            candidates[ref.split(":")[0]] = (ref, text)
             for table in sheet.tables:
                 if hidden.intersection(table.header_rows):
                     graph.warnings.append(f"Skipped hidden header: {sheet.name}!{table.range}")
             for grid, entries in _tables(sheet, graph.digest):
+                origin = grid.source["range"].split(":")[0]
+                if origin in candidates:
+                    ref, text = candidates[origin]
+                    box = range_position(ref)
+                    typed = range_position(grid.source["range"])
+                    if box and typed and box[2] >= typed[2] and box[3] >= typed[3]:
+                        grid.attributes["merged_html"] = text
+                        grid.source["range"] = ref
                 grid.parent = root
                 graph.blocks.append(grid)
                 for row, addresses in entries:

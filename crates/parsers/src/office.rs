@@ -146,7 +146,7 @@ fn render(
             }
             return Ok(());
         }
-        Element::Table(table) => return render_table(out, session, table, source),
+        Element::Table(table) => return render_table(out, session, table, source, None, 0),
         Element::Image(im) if session.media() => {
             if let Some(data) = &im.data {
                 return crate::media::embedded(out, session, source, data);
@@ -187,7 +187,13 @@ fn render_table(
     session: &mut Session,
     table: &mut office_oxide::ir::Table,
     source: Source,
+    parent: Option<doctwill_core::ParentCell>,
+    depth: usize,
 ) -> Result<()> {
+    if depth > 32 {
+        return Err(Error::Limit("table nesting", 32));
+    }
+    let mut nested = Vec::new();
     let height = table.rows.len();
     let mut occupied = Vec::new();
     let mut grid = Vec::new();
@@ -225,7 +231,17 @@ fn render_table(
                 }
             }
             let section = Section {
-                elements: std::mem::take(&mut cell.content),
+                elements: std::mem::take(&mut cell.content)
+                    .into_iter()
+                    .filter_map(|element| {
+                        if matches!(element, Element::Table(_)) {
+                            nested.push((r + 1, column + 1, element));
+                            None
+                        } else {
+                            Some(element)
+                        }
+                    })
+                    .collect(),
                 ..Default::default()
             };
             let text = DocumentIR {
@@ -238,7 +254,23 @@ fn render_table(
         }
         grid.push(values);
     }
-    doctwill_renderers::grid(out, &grid, merges, source)
+    let table_index = out.doc.tables.len();
+    doctwill_renderers::grid(out, &grid, merges, source.clone())?;
+    if let Some(table) = out.doc.tables.get_mut(table_index) {
+        table.parent_cell = parent;
+        for (row, column, mut element) in nested {
+            let Element::Table(child) = &mut element else {
+                unreachable!()
+            };
+            let parent = doctwill_core::ParentCell {
+                table_index,
+                row,
+                column,
+            };
+            render_table(out, session, child, source.clone(), Some(parent), depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn sheet_title(out: &mut Builder, name: &str, labeled: bool) -> Result<()> {

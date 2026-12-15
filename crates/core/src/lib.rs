@@ -160,6 +160,8 @@ pub struct Options {
     pub location_markers: bool,
     pub force_ocr: bool,
     pub include_formulas: bool,
+    /// Retain nonempty cells and merge anchors before Markdown escaping.
+    pub include_table_cells: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -262,6 +264,42 @@ pub struct Table {
     pub headers: Vec<String>,
     pub merges: Vec<Merge>,
     pub range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<TableCell>>,
+    /// The containing table and cell for a nested Word table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_cell: Option<ParentCell>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ParentCell {
+    /// Zero-based index in Document.tables. Cell coordinates are one-based.
+    pub table_index: usize,
+    pub row: usize,
+    pub column: usize,
+}
+
+/// One-based, table-local cell origin and its displayed text. Covered
+/// positions have no separate value. Unlisted positions are empty.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TableCell {
+    pub row: usize,
+    pub column: usize,
+    pub rowspan: usize,
+    pub colspan: usize,
+    pub text: String,
+}
+
+impl TableCell {
+    pub fn single(row: usize, column: usize, text: &str) -> Self {
+        Self {
+            row,
+            column,
+            rowspan: 1,
+            colspan: 1,
+            text: text.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -280,6 +318,7 @@ impl Document {
 }
 
 pub struct Builder {
+    pub include_table_cells: bool,
     pending_marker: Option<(&'static str, usize)>,
     pub table_style: TableStyle,
     pub doc: Document,
@@ -303,6 +342,7 @@ impl Builder {
         };
         Ok(Self {
             pending_marker: None,
+            include_table_cells: false,
             table_style: TableStyle::default(),
             doc: Document {
                 schema_version: 1,

@@ -168,6 +168,7 @@ impl Services {
             options.limits,
         )?;
         out.table_style = options.table_style;
+        out.include_table_cells = options.include_table_cells;
         let key = self.cache("documents", (&out.doc.metadata, options, &self.encoding));
         if let Some(mut doc) = self.read::<Document>(&key)
             && doc.metadata.sha256 == out.doc.metadata.sha256

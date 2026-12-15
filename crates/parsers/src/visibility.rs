@@ -19,6 +19,9 @@ pub(crate) struct Hidden {
     columns: HashSet<u32>,
 }
 impl Hidden {
+    pub fn row_hidden(&self, row: u32) -> bool {
+        self.rows.contains(&row)
+    }
     pub fn contains(&self, row: u32, col: u32) -> bool {
         self.rows.contains(&row) || self.columns.contains(&col)
     }

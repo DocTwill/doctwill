@@ -1,0 +1,142 @@
+"""Test coordinates and the values they describe, including covered rows and columns."""
+
+import doctwill
+import pytest
+
+
+@pytest.mark.parametrize("ext", ("xlsx", "docx", "pptx", "pdf"))
+def test_two_axis_tables(tmp_path, ext):
+    pytest.importorskip({"xlsx": "xlsxwriter", "docx": "docx", "pptx": "pptx", "pdf": "reportlab"}[ext])
+    pytest.importorskip("lxml")
+    from benchmarks.merged_tables import covered_axes, html_grid, plan, write
+
+    for n, make in enumerate([plan] if ext == "pdf" else [plan, covered_axes]):
+        path = tmp_path / f"mixed{n}.{ext}"
+        data = make(9)
+        rows, columns, cells = data
+        write(path, data, 9)
+        doc = doctwill.load(path, include_table_cells=True)
+        (table,) = doc.tables
+        assert (table["rows"], table["columns"]) == (rows, columns)
+        assert html_grid(doc.content[doc.content.index("<table>") :]) == cells
+        assert [
+            (t["row"] - 1, t["column"] - 1, t["rowspan"], t["colspan"], t["text"]) for t in table["cells"]
+        ] == cells
+        expected = []
+        for r, c, h, w, value in cells:
+            tag = f"R{r + 1}C{c + 1}"
+            if h * w > 1:
+                tag += f":R{r + h}C{c + w}"
+            expected.append(tag + "=" + value)
+        graph = doctwill.read_layout(path)
+        for chunks in (
+            [c.text for c in graph.chunks(120)],
+            doctwill.split_table_text(doc.content, max_size=120, measure=len, split_text=lambda s: [s]),
+        ):
+            assert chunks and all(len(s) <= 120 for s in chunks)
+            for field in expected:
+                assert sum(s.count(field) for s in chunks) == 1, field
+
+
+def test_cells_are_unescaped_sparse_and_cached_by_option(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "special.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.merge_range("B2:D4", "R&D <2026> | 物流")
+        sheet.write("E2", 0)
+        sheet.write("B6", "Next table")
+    doc = doctwill.load(path, cache_dir=tmp_path)
+    assert "cells" not in doc.tables[0]
+    structured = doctwill.load(path, cache_dir=tmp_path, include_table_cells=True)
+    assert structured.content == doc.content
+    assert [t["range"] for t in structured.tables] == ["B2:E4", "B6:B6"]
+    expected = [
+        {"row": 1, "column": 1, "rowspan": 3, "colspan": 3, "text": "R&D <2026> | 物流"},
+        {"row": 1, "column": 4, "rowspan": 1, "colspan": 1, "text": "0"},
+    ]
+    assert structured.to_dict()["tables"][0]["cells"] == expected
+    assert (
+        doctwill.load(path, include_table_cells=True, table_style="markdown_grid").tables[0]["cells"]
+        == expected
+    )
+    assert doctwill.load(path, cache_dir=tmp_path, include_table_cells=True).metadata["cache_hit"]
+
+
+def test_covered_expansion_respects_limits(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "large.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.merge_range("A1:F30", "Activity")
+    with pytest.raises(doctwill.LimitError, match="max_cells"):
+        doctwill.load(path, max_cells=100, include_table_cells=True)
+
+
+def test_replay_long_merged_value_repeats_range():
+    value = "問題" * 300
+    text = '<table>\n<tr><th rowspan="2" colspan="2">' + value + "</th></tr>\n<tr></tr>\n</table>"
+    pieces = doctwill.split_table_text(text, max_size=64, measure=len, split_text=lambda s: [s])
+    assert all(s.startswith("R1C1:R2C2=") and len(s) <= 64 for s in pieces)
+    assert "".join(s.split("=", 1)[1] for s in pieces) == value
+    for raw in ("~~~\n" + text + "\n~~~", text.replace('rowspan="2"', 'rowspan="3"')):
+        assert doctwill.split_table_text(raw, max_size=2000, measure=len, split_text=lambda s: [s]) == [raw]
+
+
+def test_no_standalone_marker_and_check_normalized_token_budget():
+    def cost(s):
+        return len(s) if "  " in s else len(s) * 2
+
+    parts = doctwill.split_table_text(
+        "<!-- page 4 -->\n\nA\n  BCDEFG",
+        max_size=10,
+        measure=cost,
+        split_text=lambda s: ["<!-- page 4 -->", "A\n  BCDEFG"],
+    )
+    assert all(cost(part) <= 10 for part in parts)
+    assert "".join(parts) == "A\nBCDEFG"
+
+
+def test_nested_word_grid_keeps_parent_cell(tmp_path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    outer = document.add_table(rows=2, cols=2)
+    outer.cell(0, 0).text = "Region"
+    outer.cell(1, 0).text = "North"
+    box = outer.cell(1, 1)
+    box.text = "Figures"
+    child = box.add_table(rows=3, cols=3)
+    child.cell(0, 0).merge(child.cell(1, 1)).text = "Revenue"
+    child.cell(2, 2).text = "128"
+    path = tmp_path / "figures.docx"
+    document.save(path)
+    d = doctwill.load(path, include_table_cells=True)
+    assert len(d.tables) == 2 and d.content.count("Revenue") == 1
+    assert d.tables[1]["parent_cell"] == {"table_index": 0, "row": 2, "column": 2}
+    assert d.tables[1]["cells"][0] == {"row": 1, "column": 1, "rowspan": 2, "colspan": 2, "text": "Revenue"}
+
+
+def test_empty_worksheet_ranges_are_metadata_only(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "template.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet("Plan")
+        sheet.write("A1", "Budget")
+        sheet.merge_range("B5:F7", "", book.add_format({"border": 1}))
+        sheet.merge_range("A10:B11", "Do not include")
+        sheet.set_row(9, None, None, {"hidden": True})
+    doc = doctwill.load(path, include_table_cells=True)
+    assert doc.metadata["worksheet_merges"] == {"Plan": ["B5:F7"]}
+    assert len(doc.tables) == 1 and doc.tables[0]["range"] == "A1:A1"
+    assert "Do not include" not in str(doc.to_dict())
+
+
+def test_oversized_pipe_label_does_not_break_other_merged_tables():
+    text = '<table>\n<tr><th colspan="2">SKU</th></tr>\n</table>\n\n'
+    text += "| " + "x" * 110 + " |\n| --- |\n| qty |"
+    parts = doctwill.split_table_text(
+        text, max_size=60, measure=len, split_text=lambda s: [s[i : i + 60] for i in range(0, len(s), 60)]
+    )
+    assert parts[0] == "R1C1:R1C2=SKU"
+    assert "qty" in "".join(parts)
+    assert sum(t.count("x") for t in parts) == 110

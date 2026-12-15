@@ -418,15 +418,39 @@ def split_table_text(
 ) -> list[str]:
     """Split extracted Markdown without reopening a file or running a second OCR pass.
 
-    Handle doctwill pipe tables only. Other spans go to the consumer's existing
+    Handle DocTwill pipe and merged HTML tables. Other spans go to the consumer's existing
     splitter. Markdown row numbers are relative to the table, never cell citations.
     """
     import re
 
     if max_size < 1:
         raise ValueError("max_size must be positive")
-    if "|" not in text:
-        return split_text(text)
+    from ._merged import STARTS, chunk_html
+
+    marker = re.compile(r"<!-- (?:page|slide|sheet) [0-9]+ -->")
+
+    def finalized(pieces):
+        # A whitespace cleanup between splitting and indexing can increase
+        # a BPE token count. Check both forms, without changing stored text.
+        pending = ""
+        for piece in pieces:
+            if marker.fullmatch(piece.strip()):
+                pending = piece.strip()
+                continue
+            if pending and piece.strip():
+                if not marker.match(piece.strip()) and measure(pending + "\n" + piece) <= max_size:
+                    piece = pending + "\n" + piece
+                pending = ""
+            normalized = re.sub(r"\n\s+", "\n", piece.strip())
+            if normalized != piece and measure(normalized) > max_size:
+                for segment in _split(normalized, "", max_size, measure):
+                    if segment.strip() and not marker.fullmatch(segment.strip()):
+                        yield segment
+            else:
+                yield piece
+
+    if "|" not in text and "<table" not in text:
+        return list(finalized(split_text(text)))
 
     def cells(line):
         stripped = line.strip()
@@ -510,8 +534,23 @@ def split_table_text(
         if fence:
             i += 1
             continue
+        if marker.fullmatch(line):
+            sheet = ""
         if line.lstrip("# ").startswith("Sheet: "):
             sheet = line.lstrip("# ")
+        if line in STARTS:
+            end = i + 1
+            while end < len(lines) and lines[end].startswith("<tr>"):
+                end += 1
+            if end < len(lines) and lines[end].strip() == "</table>":
+                chunks = chunk_html([s.strip() for s in lines[i : end + 1]], sheet, max_size, measure)
+                if chunks:
+                    leading = "".join(lines[start:i])
+                    if leading.strip():
+                        result.extend(split_text(leading))
+                    result.extend(chunks)
+                    start = i = end + 1
+                    continue
         cols = cells(line)
         rule = cells(lines[i + 1])
         if not cols or len(cols) != len(rule) or not all(re.fullmatch(r":?-{3,}:?", c) for c in rule):
@@ -533,14 +572,22 @@ def split_table_text(
         if preceding.strip():
             result.extend(split_text(preceding))
         header = line + "\n" + lines[i + 1].strip()
-        result.extend(table_parts(sheet, header, [s.strip() for s in lines[i + 2 : j]], cols))
+        # A single oversized column label must not force every other
+        # table in the document through a prose-only fallback.
+        try:
+            parts = list(table_parts(sheet, header, [s.strip() for s in lines[i + 2 : j]], cols))
+        except ValueError:
+            parts = split_text("".join(lines[i:j]))
+            if any(measure(part) > max_size for part in parts):
+                raise
+        result.extend(parts)
         start = i = j
     if start == 0:
-        return split_text(text)
+        return list(finalized(split_text(text)))
     tail = "".join(lines[start:])
     if tail.strip():
         result.extend(split_text(tail))
-    return result
+    return list(finalized(result))
 
 
 def render_fields(fields) -> str:

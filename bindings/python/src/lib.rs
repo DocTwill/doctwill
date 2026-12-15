@@ -168,7 +168,7 @@ struct PyLoader(Loader);
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_table_cells=false,ocr=None,judge=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -186,6 +186,7 @@ impl PyLoader {
         estimate_ocr: bool,
         location_markers: bool,
         include_formulas: bool,
+        include_table_cells: bool,
         ocr: Option<Py<PyAny>>,
         judge: Option<Py<PyAny>>,
         cache_dir: Option<PathBuf>,
@@ -252,6 +253,7 @@ impl PyLoader {
         opts.estimate_ocr = estimate_ocr;
         opts.location_markers = location_markers;
         opts.include_formulas = include_formulas;
+        opts.include_table_cells = include_table_cells;
         opts.force_ocr = force_ocr;
         if let Some(n) = max_media_bytes {
             opts.limits.max_media_bytes = n;

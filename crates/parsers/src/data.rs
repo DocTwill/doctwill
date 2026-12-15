@@ -120,23 +120,31 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options) -> Result<()
         },
     )?;
     let mut headers = vec![];
+    let mut cells = options.include_table_cells.then(Vec::new);
     let mut row = 0;
     while rows.read(&mut record)? {
         row += 1;
         if row == 1 {
             headers = record.iter().map(str::to_owned).collect();
         }
+        if let Some(cells) = &mut cells {
+            for (c, value) in record.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                cells.push(doctwill_core::TableCell::single(row, c + 1, value));
+            }
+        }
         table_row(out, record.iter(), width, row == 1, Source::Row { row })?;
     }
     if count > 0 {
         out.doc.tables.push(doctwill_core::Table {
             source: Source::Document,
+            parent_cell: None,
             start_block: 0,
             end_block: count,
             rows: count,
             columns: width,
             headers,
             merges: vec![],
+            cells,
             range: None,
         });
     }

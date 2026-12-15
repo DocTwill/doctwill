@@ -66,6 +66,7 @@ class Loader:
         estimate_ocr: bool = False,
         location_markers: bool = False,
         include_formulas: bool = False,
+        include_table_cells: bool = False,
         ocr: Any = None,
         judge: Any = None,
         cache_dir: str | PathLike[str] | None = None,

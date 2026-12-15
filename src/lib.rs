@@ -3,7 +3,8 @@ mod batch;
 pub use batch::{Batch, BatchItem};
 pub use doctwill_chunking::{Chunk, Passage, chunks, passages};
 pub use doctwill_core::{
-    Block, Document, Error, Format, Kind, Limits, Metadata, Options, Result, Source, TableStyle,
+    Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell, Result,
+    Source, Table, TableCell, TableStyle,
 };
 pub use doctwill_parsers::{Answer, Judge, Recognizer, Records, Rows, Services, Tesseract};
 use std::{fs::File, io::Read, path::Path};

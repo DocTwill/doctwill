@@ -29,6 +29,77 @@ struct Band {
     spans: Vec<Dimensions>,
 }
 
+// A trailing column or an entire row may consist of covered cells only.
+// Start from occupied bands and grow through explicit merges. Uncovered
+// blank rows still separate tables. Never expand the sheet dimension hint.
+fn include_merges(
+    mut bands: Vec<Band>,
+    spans: Vec<Dimensions>,
+    hidden: &super::visibility::Hidden,
+    out: &Builder,
+) -> Result<Vec<Band>> {
+    if spans.is_empty() {
+        return Ok(bands);
+    }
+    let mut budget = out.limits.max_cells;
+    for span in spans {
+        let ((r, c), (last, right)) = (span.start, span.end);
+        if r > last || c > right || right >= 16384 || last >= 1_048_576 {
+            return Err(invalid("invalid worksheet merge"));
+        }
+        if hidden.contains(r, c) {
+            continue;
+        }
+        let i = bands.partition_point(|b| *b.rows.last().unwrap() < r);
+        let Some(band) = bands.get_mut(i).filter(|b| b.rows[0] <= r) else {
+            continue;
+        };
+        // Whole-axis formatting is common on templates. Preserve the
+        // occupied part without materializing a million-row decoration.
+        let mut span = span;
+        if right == 16383 {
+            span.end.1 = (*band.columns.last().unwrap()).max(c);
+        }
+        if last == 1_048_575 {
+            span.end.0 = *band.rows.last().unwrap();
+        }
+        let area = ((span.end.0 - r + 1) as usize).saturating_mul((span.end.1 - c + 1) as usize);
+        budget = budget
+            .checked_sub(area)
+            .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
+        band.columns
+            .extend((c..=span.end.1).filter(|&col| !hidden.contains(r, col)));
+        band.spans.push(span);
+    }
+    let mut grouped: Vec<Band> = Vec::new();
+    for mut band in bands {
+        let end = band
+            .spans
+            .iter()
+            .map(|s| s.end.0)
+            .max()
+            .unwrap_or(0)
+            .max(*band.rows.last().unwrap());
+        if let Some(left) = grouped.last_mut()
+            && *left.rows.last().unwrap() + 1 >= band.rows[0]
+        {
+            left.columns.extend(band.columns);
+            left.spans.append(&mut band.spans);
+        } else {
+            grouped.push(band);
+        }
+        let rows = &mut grouped.last_mut().unwrap().rows;
+        let begin = *rows.last().unwrap() + 1;
+        if begin <= end {
+            if rows.len() + (end - begin + 1) as usize > out.limits.max_blocks {
+                return Err(Error::Limit("max_blocks", out.limits.max_blocks));
+            }
+            rows.extend((begin..=end).filter(|&row| !hidden.row_hidden(row)));
+        }
+    }
+    Ok(grouped)
+}
+
 impl Band {
     fn regions(&self) -> Vec<(u32, u32)> {
         let mut regions: Vec<(u32, u32)> = Vec::new();
@@ -156,6 +227,7 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
         .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
         .map(|s| s.name.clone())
         .collect();
+    let mut worksheet_merges = serde_json::Map::new();
     let mut remaining = out.limits.max_cells;
     let mut total = 0usize;
     let mut formulas = Vec::new();
@@ -216,26 +288,24 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
             }
         }
         drop(cells);
-        {
-            let merges = book.merge_cells_by_sheet_name(name);
-            for span in merges.map_err(invalid)? {
-                if span.start.0 > span.end.0 || span.start.1 > span.end.1 || span.end.1 >= 16384 {
-                    return Err(invalid("invalid worksheet merge"));
-                }
-                let index = bands.partition_point(|b| *b.rows.last().unwrap() < span.start.0);
-                if let Some(band) = bands.get_mut(index)
-                    && band.rows[0] <= span.start.0
-                    && !hidden.contains(span.start.0, span.start.1)
-                {
-                    // Keep blank slots inside merged header bands, without expanding a decorative whole-row merge.
-                    let last = span.end.1.min(*band.columns.last().unwrap());
-                    band.columns.extend(
-                        (span.start.1..=last).filter(|&c| !hidden.contains(span.start.0, c)),
-                    );
-                    band.spans.push(span);
-                }
-            }
+        let spans = book.merge_cells_by_sheet_name(name).map_err(invalid)?;
+        if session.options.include_table_cells && !spans.is_empty() {
+            // Retain even empty template ranges outside an occupied band.
+            // These do not represent new text and should not be indexed.
+            let ranges: Vec<_> = spans
+                .iter()
+                .filter(|s| !hidden.contains(s.start.0, s.start.1))
+                .map(|s| {
+                    Value::String(format!(
+                        "{}:{}",
+                        address(s.start.0, s.start.1),
+                        address(s.end.0, s.end.1)
+                    ))
+                })
+                .collect();
+            worksheet_merges.insert(name.clone(), Value::Array(ranges));
         }
+        let bands = include_merges(bands, spans, hidden, out)?;
         let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
         let formats: Vec<_> = cells
             .styles()
@@ -319,6 +389,9 @@ pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<
     if session.media() {
         let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(invalid)?;
         super::sheet_media::extract(out, session, &mut package, &names, &visibility)?;
+    }
+    if !worksheet_merges.is_empty() {
+        out.field("worksheet_merges", Value::Object(worksheet_merges));
     }
     out.field("sheet_names", names);
     out.field("total_cells", total);

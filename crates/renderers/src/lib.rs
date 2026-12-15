@@ -90,6 +90,7 @@ impl Grid {
         merges.sort_by_key(|m| (m.row, m.column));
         let table = Table {
             source,
+            parent_cell: None,
             start_block: out.doc.blocks.len(),
             end_block: 0,
             rows,
@@ -97,6 +98,7 @@ impl Grid {
             headers: Vec::new(),
             merges,
             range,
+            cells: out.include_table_cells.then(Vec::new),
         };
         Ok(Self {
             table,
@@ -126,6 +128,11 @@ impl Grid {
             table.headers = fields.to_vec();
         }
         if table.merges.is_empty() {
+            if let Some(cells) = &mut table.cells {
+                for (c, value) in fields.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                    cells.push(doctwill_core::TableCell::single(self.row, c + 1, value));
+                }
+            }
             return table_row(
                 out,
                 fields.iter().map(String::as_str),
@@ -195,6 +202,9 @@ impl Grid {
                     || m.rowspan == 0
                     || m.colspan > table.columns - c
                     || m.rowspan > table.rows - self.row + 1
+                    || self.active[c..c + m.colspan]
+                        .iter()
+                        .any(|end| *end >= self.row)
                 {
                     return Err(invalid("merge outside grid"));
                 }
@@ -207,6 +217,17 @@ impl Grid {
                     out.append(&format!(" colspan=\"{}\"", m.colspan))?;
                 }
                 self.next_merge += 1;
+            }
+            if let Some(cells) = &mut table.cells
+                && (anchor.is_some() || !value.is_empty())
+            {
+                cells.push(doctwill_core::TableCell {
+                    row: self.row,
+                    column: c + 1,
+                    rowspan: anchor.map_or(1, |m| m.rowspan),
+                    colspan: anchor.map_or(1, |m| m.colspan),
+                    text: value.to_owned(),
+                });
             }
             if markdown {
                 out.append(" ")?;
