@@ -1,3 +1,5 @@
+#[path = "office_word.rs"]
+mod word;
 use crate::services::Session;
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use doctwill_renderers::table_row;
@@ -10,6 +12,7 @@ use zip::ZipArchive;
 
 pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
     let format = out.doc.metadata.format;
+    let mut aligned = None;
     if matches!(
         format,
         Format::Xlsx
@@ -20,7 +23,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             | Format::Odp
             | Format::Ods
     ) {
-        let mut package = ZipArchive::new(Cursor::new(&bytes)).map_err(invalid)?;
+        let mut package = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(invalid)?;
         if package.len() > out.limits.max_entries {
             return Err(Error::Limit("max_entries", out.limits.max_entries));
         }
@@ -39,6 +42,14 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
                 "max_archive_bytes",
                 out.limits.max_archive_bytes,
             ))?;
+        }
+        if format == Format::Docx {
+            aligned = word::align_rows(
+                &mut package,
+                remaining,
+                out.limits.max_cells,
+                out.limits.max_archive_bytes,
+            )?;
         }
         if matches!(format, Format::Odt | Format::Odp | Format::Ods) {
             let mut xml = String::new();
@@ -80,7 +91,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     // sheets into a Word paragraph destroys cell scope and inflates RAG inputs.
     let mut settings = office_oxide::options::ParseOptions::default();
     settings.limits.embedded_depth = 0;
-    let ir = Document::from_reader_with(Cursor::new(bytes), kind, &settings)
+    let ir = Document::from_reader_with(Cursor::new(aligned.unwrap_or(bytes)), kind, &settings)
         .map_err(invalid)?
         .to_ir();
     let slides = matches!(kind, Office::Ppt | Office::Pptx);
@@ -205,6 +216,7 @@ fn render_table(
         return Err(Error::Limit("table nesting", 32));
     }
     let mut nested = Vec::new();
+    let mut literals = std::collections::HashMap::new();
     let height = table.rows.len();
     let mut occupied = Vec::new();
     let mut grid = Vec::new();
@@ -255,11 +267,17 @@ fn render_table(
                     .collect(),
                 ..Default::default()
             };
-            let text = DocumentIR {
+            let mut ir = DocumentIR {
                 sections: vec![section],
                 ..Default::default()
+            };
+            let text = ir.plain_text();
+            if out.include_table_cells
+                && out.doc.metadata.format == Format::Docx
+                && let Some(plain) = word::literal(&mut ir)
+            {
+                literals.insert((r + 1, column + 1), plain);
             }
-            .plain_text();
             values.push(text.trim().to_owned());
             values.resize_with(end, String::new);
         }
@@ -269,6 +287,16 @@ fn render_table(
     doctwill_renderers::grid(out, &grid, merges, source.clone())?;
     if let Some(table) = out.doc.tables.get_mut(table_index) {
         table.parent_cell = parent;
+        if !literals.is_empty()
+            && let Some(cells) = &mut table.cells
+        {
+            cells.retain_mut(|cell| {
+                if let Some(plain) = literals.remove(&(cell.row, cell.column)) {
+                    cell.text = plain;
+                }
+                !cell.text.is_empty() || cell.rowspan > 1 || cell.colspan > 1
+            });
+        }
         for (row, column, mut element) in nested {
             let Element::Table(child) = &mut element else {
                 unreachable!()

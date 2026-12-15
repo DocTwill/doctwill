@@ -259,6 +259,7 @@ class SheetImage:
     * ``mime_type``: taken from the picture's own bytes (``application/octet-stream`` when unknown).
     * ``size``: in bytes.
     * ``description``: its alternative text, when it has one.
+    * ``is_fallback``: True for a compatibility representation of an unsupported drawing.
     """
 
     sheet: str
@@ -268,6 +269,7 @@ class SheetImage:
     size: int
     description: str | None = None
     _read: Callable[[], bytes] = field(default=bytes, repr=False, compare=False)
+    is_fallback: bool = False
 
     def read(self) -> bytes:
         """The picture's bytes. They are only read when you ask."""
@@ -286,6 +288,11 @@ class ChartSeries:
     * ``categories``: the categories stored with the chart (at most 5,000), empty when none are.
     * ``values``: the values stored with the chart, likewise.
     * ``name_range``: the cell the name comes from.
+    * ``category_levels``: raw category labels in XML order (leaf first).
+      Each level is a tuple of (zero-based point index, original text) pairs.
+      Blank positions are never filled from the preceding group.
+    * ``value_literals``: original cached Y strings by index, with None for gaps.
+      These caches need not equal current worksheet values.
     """
 
     name: str | None
@@ -294,6 +301,8 @@ class ChartSeries:
     categories: tuple[str | int | float | None, ...] = ()
     values: tuple[str | int | float | None, ...] = ()
     name_range: str | None = None
+    category_levels: tuple[tuple[tuple[int, str], ...], ...] = ()
+    value_literals: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True)

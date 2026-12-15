@@ -18,6 +18,7 @@ pub(crate) struct Hidden {
     pub rich: Vec<(usize, u32, u32)>,
     rows: HashSet<u32>,
     columns: HashSet<u32>,
+    dimension: Option<std::ops::Range<usize>>,
 }
 impl Hidden {
     pub fn row_hidden(&self, row: u32) -> bool {
@@ -41,7 +42,22 @@ fn scan(input: impl Read) -> Result<Hidden> {
     let mut hidden = Hidden::default();
     let mut row = 0u32;
     loop {
+        let start = xml.buffer_position() as usize;
         match xml.read_event_into(&mut buf).map_err(invalid)? {
+            // A row-only or column-only dimension is not a usable bounding
+            // rectangle. The optional hint can be dropped because the reader
+            // streams the actual cell coordinates independently.
+            Event::Empty(tag) if tag.local_name().as_ref() == "dimension" => {
+                if let Some(attr) = tag.try_get_attribute("ref").map_err(invalid)?
+                    && let Some((a, b)) = attr.value.split_once(':')
+                    && !a.is_empty()
+                    && !b.is_empty()
+                    && (a.bytes().chain(b.bytes()).all(|v| v.is_ascii_digit())
+                        || a.bytes().chain(b.bytes()).all(|v| v.is_ascii_alphabetic()))
+                {
+                    hidden.dimension = Some(start..xml.buffer_position() as usize);
+                }
+            }
             Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "sheetPr" => {
                 hidden.code_name = tag
                     .try_get_attribute("codeName")
@@ -100,7 +116,12 @@ fn scan(input: impl Read) -> Result<Hidden> {
     Ok(hidden)
 }
 
-pub(crate) fn worksheets(bytes: &[u8]) -> Result<HashMap<String, Hidden>> {
+pub(super) struct WorksheetIndex {
+    pub sheets: HashMap<String, Hidden>,
+    pub repaired: Option<Vec<u8>>,
+}
+
+pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
     let mut workbook = String::new();
     let mut rels = String::new();
@@ -124,9 +145,16 @@ pub(crate) fn worksheets(bytes: &[u8]) -> Result<HashMap<String, Hidden>> {
         .collect();
     let mut result = HashMap::new();
     let doc = roxmltree::Document::parse(&workbook).map_err(invalid)?;
+    let mut state_edits = Vec::new();
+    let mut dimensions = HashMap::new();
     for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
         if matches!(sheet.attribute("state"), Some("hidden" | "veryHidden")) {
             continue;
+        }
+        if let Some(state) = sheet.attribute_node("state")
+            && state.value() == "show"
+        {
+            state_edits.push(state.range_value());
         }
         let name = sheet
             .attribute("name")
@@ -144,17 +172,34 @@ pub(crate) fn worksheets(bytes: &[u8]) -> Result<HashMap<String, Hidden>> {
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
         let mut info = scan(archive.by_name(&part).map_err(invalid)?)?;
+        if let Some(span) = info.dimension.take() {
+            dimensions.insert(part.clone(), span);
+        }
         info.part = part;
         result.insert(name.to_owned(), info);
     }
-    Ok(result)
+    let repaired = if state_edits.is_empty() && dimensions.is_empty() {
+        None
+    } else {
+        let mut xml = String::new();
+        let mut pos = 0;
+        for span in state_edits {
+            xml.push_str(&workbook[pos..span.start]);
+            xml.push_str("visible");
+            pos = span.end;
+        }
+        xml.push_str(&workbook[pos..]);
+        Some(rewrite(archive, &xml, dimensions)?)
+    };
+    Ok(WorksheetIndex {
+        sheets: result,
+        repaired,
+    })
 }
 
 /// Make a private value-reader view on a missing relationship. The original
 /// workbook remains the source for names, sheet indices, signatures and hashes.
 pub(super) fn without_unlinked_hidden(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    use std::io::Write;
-    use zip::{ZipWriter, write::SimpleFileOptions};
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
     let mut main = String::new();
     let mut rels = String::new();
@@ -194,6 +239,18 @@ pub(super) fn without_unlinked_hidden(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     cleaned.push_str(&main[pos..]);
+    rewrite(zip, &cleaned, HashMap::new()).map(Some)
+}
+
+// Only the value reader consumes this in-memory repair. All source identities,
+// links, hidden rows, workflow inventory and other parts use the original bytes.
+fn rewrite(
+    mut zip: ZipArchive<Cursor<&[u8]>>,
+    cleaned: &str,
+    dimensions: HashMap<String, std::ops::Range<usize>>,
+) -> Result<Vec<u8>> {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..zip.len() {
         let file = zip.by_index(i).map_err(invalid)?;
@@ -203,9 +260,25 @@ pub(super) fn without_unlinked_hidden(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
                 .start_file("xl/workbook.xml", SimpleFileOptions::default())
                 .map_err(invalid)?;
             writer.write_all(cleaned.as_bytes())?;
+        } else if let Some(span) = dimensions.get(name.as_ref()) {
+            writer
+                .start_file(name.as_ref(), SimpleFileOptions::default())
+                .map_err(invalid)?;
+            let size = file.size();
+            let mut raw = Vec::new();
+            file.take(size.saturating_add(1)).read_to_end(&mut raw)?;
+            if raw.len() as u64 != size
+                || raw
+                    .get(span.clone())
+                    .is_none_or(|tag| !tag.starts_with(b"<") || !tag.ends_with(b"/>"))
+            {
+                return Err(invalid("invalid worksheet dimension offset"));
+            }
+            writer.write_all(&raw[..span.start])?;
+            writer.write_all(&raw[span.end..])?;
         } else {
             writer.raw_copy_file(file).map_err(invalid)?;
         }
     }
-    Ok(Some(writer.finish().map_err(invalid)?.into_inner()))
+    Ok(writer.finish().map_err(invalid)?.into_inner())
 }

@@ -244,11 +244,21 @@ def _chart_note(chart: SheetChart) -> str:
             item += f" by {series.categories_range}"
         if series.values:
             values = [_text(value) if value is not None else "" for value in series.values[:_POINTS]]
-            if series.categories:
-                values = [
-                    f"{_one_line(_text(category), 30)}: {value}"
-                    for category, value in zip(series.categories, values)
-                ]
+            # Preserve original category strings, including zero-padded
+            # identifiers. A sparse category cache must not drop later values.
+            labels = {}
+            if series.category_levels:
+                for level in reversed(series.category_levels):
+                    for index, label in level:
+                        if index >= len(values):
+                            break
+                        labels.setdefault(index, []).append(_one_line(label, 30))
+            else:
+                for index, label in enumerate(series.categories[: len(values)]):
+                    if label is not None:
+                        labels[index] = [_one_line(_text(label), 30)]
+            for index, path in labels.items():
+                values[index] = f"{' › '.join(path)}: {values[index]}"
             more = len(series.values) - _POINTS
             item += " [" + ", ".join(values) + (f", and {more} more" if more > 0 else "") + "]"
         described.append(item)

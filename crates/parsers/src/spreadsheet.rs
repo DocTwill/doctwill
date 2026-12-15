@@ -211,12 +211,18 @@ fn row(
 }
 
 pub fn xlsx(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
-    let visibility = crate::visibility::worksheets(&bytes)?;
+    let index = crate::visibility::worksheets(&bytes)?;
+    let visibility = index.sheets;
+    if index.repaired.is_some() {
+        out.warn("Normalized a nonstandard worksheet visibility flag or incomplete dimension hint. Cell addresses are unchanged.".into());
+        out.field("worksheet_metadata_repaired", true);
+    }
+    let value_bytes = index.repaired.as_ref().unwrap_or(&bytes);
     let filtered;
-    let mut book = match Xlsx::new(Cursor::new(&bytes)) {
+    let mut book = match Xlsx::new(Cursor::new(value_bytes)) {
         Ok(book) => book,
         Err(calamine::XlsxError::RelationshipNotFound) => {
-            filtered = crate::visibility::without_unlinked_hidden(&bytes)?
+            filtered = crate::visibility::without_unlinked_hidden(value_bytes)?
                 .ok_or_else(|| invalid("unresolved worksheet relationship"))?;
             out.warn("Excluded hidden sheet declarations with no package relationship.".into());
             out.field("incomplete", true);

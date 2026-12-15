@@ -18,6 +18,7 @@ _ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
 _HEAD = 512  # bytes of a picture that tell its format
 _MAX_POINTS = 5_000  # cached values kept per series
 _MAX_SERIES = 255  # Excel's own limit
+_MAX_LEVELS = 32  # independent hierarchy bound, even for empty levels
 
 
 def image_mime_type(head: bytes) -> str:
@@ -38,16 +39,23 @@ def read_drawing(
     path: list[str] = []
     corners: dict[str, dict[str, str]] = {}
     description: list[str | None] = [None]
-    fallback = [0]  # inside mc:Fallback, which repeats what mc:Choice shows
+    alternatives = []
+    skip_depth = 0
 
     def start(tag, attributes):
+        nonlocal skip_depth
         path.append(tag)
-        if tag in _ANCHORS:
-            corners.clear()
-        elif tag == "Fallback":
-            fallback[0] += 1
-        elif fallback[0]:
+        if skip_depth:
             return
+        if tag == "AlternateContent":
+            alternatives.append((len(images), len(charts)))
+        elif tag in {"Choice", "Fallback"}:
+            # Keep the first branch that actually yielded drawing evidence.
+            # A contentPart or broken relationship may have only a preview.
+            if not alternatives or alternatives[-1] != (len(images), len(charts)):
+                skip_depth = len(path)
+        elif tag in _ANCHORS:
+            corners.clear()
         elif tag == "pic":
             description[0] = None
         elif tag == "cNvPr" and "pic" in path:
@@ -64,6 +72,7 @@ def read_drawing(
                         _corner(corners, "to"),
                         description[0],
                         read_media,
+                        is_fallback="Fallback" in path,
                     )
                 )
         elif tag == "chart" and "graphicFrame" in path:
@@ -72,9 +81,14 @@ def read_drawing(
                 charts.append(_chart(package, rel.target, sheet, corners))
 
     def end(tag, text):
+        nonlocal skip_depth
         path.pop()
-        if tag == "Fallback":
-            fallback[0] -= 1
+        if skip_depth:
+            if len(path) < skip_depth:
+                skip_depth = 0
+            return
+        if tag == "AlternateContent":
+            alternatives.pop()
         elif tag in ("col", "row") and path and path[-1] in ("from", "to"):
             corners.setdefault(path[-1], {})[tag] = text.strip()
 
@@ -221,6 +235,8 @@ def _image(
     last: str | None,
     description: str | None,
     read_media: Callable[[str], bytes],
+    *,
+    is_fallback=False,
 ) -> SheetImage:
     try:
         with package.open(part) as stream:
@@ -238,7 +254,14 @@ def _image(
     ):  # a damaged picture does not make the data unreadable
         mime_type = "application/octet-stream"
     return SheetImage(
-        sheet, first, last, mime_type, package.size(part), description, lambda: read_media(part)
+        sheet,
+        first,
+        last,
+        mime_type,
+        package.size(part),
+        description,
+        lambda: read_media(part),
+        is_fallback=is_fallback,
     )
 
 
@@ -251,35 +274,49 @@ def _chart(package: Package, part: str, sheet: str, corners: dict[str, dict[str,
     types: list[str] = []
     title: list[str] = []
     series: list[dict] = []
+    current = None
 
     def start(tag, attributes):
+        nonlocal current
         path.append(tag)
-        if tag == "ser" and path[-2].endswith("Chart") and len(series) < _MAX_SERIES:
-            series.append({})
+        if tag == "ser":
+            current = None
+            if len(path) < 2 or not path[-2].endswith("Chart") or len(series) >= _MAX_SERIES:
+                return
+            current = {}
+            series.append(current)
             kind = path[-2][:-5].lower()
             if kind not in types:
                 types.append(kind)
         elif tag == "series" and "layoutId" in attributes:  # cx:
             if attributes["layoutId"] not in types:
                 types.append(attributes["layoutId"])
-        elif tag == "pt" and "ser" in path:
+        elif tag == "lvl" and current is not None and path[-2] == "multiLvlStrCache":
+            levels = current.setdefault("levels", [])
+            current["level"] = None
+            if len(levels) < _MAX_LEVELS:
+                current["level"] = {}
+                levels.append(current["level"])
+        elif tag == "pt" and current is not None:
             index = attributes.get("idx", "")
-            if series:
-                series[-1]["point"] = int(index) if index.isdecimal() and len(index) < 6 else None
+            current["point"] = int(index) if index.isdecimal() and len(index) < 6 else None
         elif tag.endswith("Chart") and path[-2:-1] == ["plotArea"]:
             kind = tag[:-5].lower()
             if kind not in types:
                 types.append(kind)
 
     def end(tag, text):
+        nonlocal current
         path.pop()
-        if "title" in path and "plotArea" not in path and "legend" not in path:
+        if tag == "ser":
+            current = None
+        elif "title" in path and "plotArea" not in path and "legend" not in path:
             if tag in ("t", "v"):
                 title.append(text)
             elif tag == "p":
                 title.append(" ")
-        elif "ser" in path and series:
-            _series_value(series[-1], path[path.index("ser") + 1 :], tag, text)
+        elif current is not None and "ser" in path:
+            _series_value(current, path[path.index("ser") + 1 :], tag, text)
 
     package.walk(part, start, end)
     return SheetChart(
@@ -298,7 +335,7 @@ _ROLES = {"tx": "name", "cat": "categories", "xVal": "categories", "val": "value
 def _series_value(series: dict, path: list[str], tag: str, text: str) -> None:
     """One ``<f>`` (a range) or ``<v>`` (a cached value) of a series."""
     role = _ROLES.get(path[0]) if path else None
-    if role is None or (tag == "v" and path.count("lvl") and series.get(role + "_lvl_done")):
+    if role is None:
         return
     if tag == "f":
         series.setdefault(role + "_range", text.strip())
@@ -306,24 +343,40 @@ def _series_value(series: dict, path: list[str], tag: str, text: str) -> None:
         if "pt" in path:
             point = series.get("point")
             if point is not None and point < _MAX_POINTS:
-                series.setdefault(role, {}).setdefault(point, text)
+                if role == "categories" and "lvl" in path:
+                    # A multi-level cache reuses the same point indices in
+                    # each level. Never combine a parent into a leaf gap.
+                    level = series.get("level")
+                    if (
+                        level is not None
+                        and series.get("level_count", 0) < _MAX_POINTS
+                        and point not in level
+                    ):
+                        level[point] = text
+                        series["level_count"] = series.get("level_count", 0) + 1
+                else:
+                    series.setdefault(role, {}).setdefault(point, text)
         else:  # a literal name
             series.setdefault(role, {}).setdefault(0, text)
 
 
 def _series(found: dict) -> ChartSeries:
-    def points(role: str) -> tuple:
-        cached = found.get(role, {})
-        return tuple(_point(cached.get(index)) for index in range(max(cached) + 1)) if cached else ()
+    def literals(cached):
+        return tuple(cached.get(index) for index in range(max(cached) + 1)) if cached else ()
 
+    levels = found.get("levels") or ([found["categories"]] if "categories" in found else [])
+    categories = literals(levels[0]) if levels else ()
+    values = literals(found.get("values", {}))
     name = found.get("name", {}).get(0)
     return ChartSeries(
         name=name or None,
         categories_range=found.get("categories_range"),
         values_range=found.get("values_range"),
-        categories=points("categories"),
-        values=points("values"),
+        categories=tuple(map(_point, categories)),
+        values=tuple(map(_point, values)),
         name_range=found.get("name_range"),
+        category_levels=tuple(tuple(sorted(level.items())) for level in levels),
+        value_literals=values,
     )
 
 

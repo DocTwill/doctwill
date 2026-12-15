@@ -893,8 +893,9 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                 graph.add(
                     "image",
                     picture.description or "",
-                    {"sheet": sheet.name, "cell": picture.from_cell},
+                    {"sheet": sheet.name, "cell": picture.from_cell, "to_cell": picture.to_cell},
                     root,
+                    is_fallback=picture.is_fallback,
                 )
             for chart in sheet.charts:
                 if chart.from_cell and hidden_cell(chart.from_cell):
@@ -902,10 +903,17 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                 graph.add(
                     "chart",
                     chart.title or "",
-                    {"sheet": sheet.name, "cell": chart.from_cell},
+                    {"sheet": sheet.name, "cell": chart.from_cell, "to_cell": chart.to_cell},
                     root,
                     series=[
                         {"categories": s.categories_range, "values": s.values_range} for s in chart.series
+                    ],
+                    cached_counts=[
+                        {
+                            "category_levels": [len(level) for level in s.category_levels],
+                            "values": sum(v is not None for v in s.values),
+                        }
+                        for s in chart.series
                     ],
                 )
 

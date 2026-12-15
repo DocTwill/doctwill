@@ -179,6 +179,7 @@ def workbook_truth(path, out):
     formulas = []
     procs = []
     points = []
+    level_points = []
     fallback = []
     buttons = []
     with zipfile.ZipFile(path) as z:
@@ -272,6 +273,20 @@ def workbook_truth(path, out):
                                 role = tag(child)
                                 if role not in ("cat", "val", "xVal", "yVal"):
                                     continue
+                                for ordinal, level in enumerate(child.iter("{*}lvl")):
+                                    for pt in level.findall("{*}pt"):
+                                        value = pt.findtext("{*}v")
+                                        if value is not None and pt.get("idx") is not None:
+                                            level_points.append(
+                                                (
+                                                    label,
+                                                    start,
+                                                    series_index,
+                                                    ordinal,
+                                                    int(pt.get("idx")),
+                                                    value,
+                                                )
+                                            )
                                 for pt in child.iter("{*}pt"):
                                     value = pt.findtext("{*}v")
                                     if value is not None and pt.get("idx") is not None:
@@ -310,7 +325,7 @@ def workbook_truth(path, out):
                         procs.append((module.rsplit(".", 1)[0].casefold(), m[1].casefold()))
             finally:
                 source.close()
-    return images, charts, series, formulas, procs, points, fallback, buttons
+    return images, charts, series, formulas, procs, points, fallback, buttons, level_points
 
 
 def compare_workbook(path, truth, doc, out):
@@ -320,6 +335,8 @@ def compare_workbook(path, truth, doc, out):
     charts = []
     series = []
     points = []
+    fallback_images = []
+    levels_seen = []
     if truth[0] or truth[1] or truth[6]:
         try:
             with doctwill.read_workbook(path) as wb:
@@ -327,18 +344,32 @@ def compare_workbook(path, truth, doc, out):
                     if s.state != "visible":
                         continue
                     for image in s.images:
-                        images.append(
+                        destination = fallback_images if getattr(image, "is_fallback", False) else images
+                        destination.append(
                             (s.name, image.from_cell, image.to_cell, hashlib.sha256(image.read()).hexdigest())
                         )
                     for chart in s.charts:
                         charts.append((s.name, chart.from_cell, chart.to_cell))
                         for series_index, v in enumerate(chart.series):
-                            for role, values in [("x", v.categories), ("y", v.values)]:
-                                points.extend(
-                                    (s.name, chart.from_cell, series_index, role, n, point(vv))
-                                    for n, vv in enumerate(values)
-                                    if vv is not None
-                                )
+                            # Unchanged coordinates and denominator for old readers.
+                            # Independently require the original level ordinal for
+                            # each point in a multi-level category cache.
+                            levels = getattr(v, "category_levels", ()) or (tuple(enumerate(v.categories)),)
+                            for ordinal, level in enumerate(levels):
+                                for n, vv in level:
+                                    if vv is None:
+                                        continue
+                                    points.append((s.name, chart.from_cell, series_index, "x", n, point(vv)))
+                                    if len(levels) > 1:
+                                        levels_seen.append(
+                                            (s.name, chart.from_cell, series_index, ordinal, n, str(vv))
+                                        )
+                            values = getattr(v, "value_literals", ()) or v.values
+                            points.extend(
+                                (s.name, chart.from_cell, series_index, "y", n, point(vv))
+                                for n, vv in enumerate(values)
+                                if vv is not None
+                            )
                             for role, expr in [("x", v.categories_range), ("y", v.values_range)]:
                                 if expr:
                                     series.append((s.name, chart.from_cell, role, expr))
@@ -354,9 +385,10 @@ def compare_workbook(path, truth, doc, out):
         out["controls"] = len(flows.get("controls", ()))
         out["flow_partial"] = int(bool(flows.get("partial")))
     out["fallback_picture"] = len(truth[6])
-    out["fallback_present"] = (Counter(truth[6]) & Counter(images)).total()
+    out["fallback_present"] = (Counter(truth[6]) & Counter(fallback_images)).total()
     if path.suffix == ".xlsm":
         reconcile(out, "button", truth[7], [(e["sheet"], e["target"]) for e in flows.get("controls", ())])
+    reconcile(out, "levels", truth[8], levels_seen)
     out["point_duplicate_axes"] = len(truth[5]) - len({r[:-1] for r in truth[5]})
 
     # Compare the numeric representation independently of exact XML strings.
