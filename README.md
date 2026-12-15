@@ -12,9 +12,30 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev5
+## Development preview · 0.2.0.dev6
 
 Build this checkout for the preview. The installation command above installs the published release.
+
+### One call for RAG ingestion
+
+Install this checkout with `python -m pip install ".[utilities]"` once to include spreadsheet and presentation layout. Give `ingest` one file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. A damaged member gets a separate outcome.
+
+~~~python
+import doctwill
+
+for item in doctwill.ingest("incoming"):
+    if item.status != "ok":
+        print(item.path, item.status, item.warnings)
+    for passage, packet in item.records():
+        # Index the passage. Keep the full packet and source path with the hit.
+        print(item.path, packet["category"], packet["id"], passage[:80])
+~~~
+
+The default ceiling is **4,096 ordinary o200k tokens per passage**. A row, title, caption, figure or section can finish earlier. When a downstream index requires a smaller bound, set `chunk_size=2048` once for the pipeline. The source packet has a separate metadata allowance. Only the optional `ocr` argument can enable transcription. Neither a model nor an embedding service is required.
+
+[Default behavior and status handling](docs/ingestion.md) · [Paired 2,048 vs 4,096 tests and all 32 formats](benchmarks/extraction/README.md)
+
+### Advanced interfaces
 
 [Run the offline benchmark](benchmarks/rules/README.md) with `python -I benchmarks/run.py` after building the checkout. It checks 24 non-image formats, six domains, citation integrity, exact joins, formula dependencies and retrieval. [OCR provider scores](benchmarks/rules/results/ocr.csv) are separate.
 
@@ -36,7 +57,7 @@ print(packet["evidence"], packet["text"])
 
 **[Complete benchmark and failure analysis](benchmarks/complete/README.md)** · [Offline report](benchmarks/complete/report.html) · [CSV by format](benchmarks/complete/summary.csv)
 
-The 0.2.0.dev5 evaluation adds 2,736 distinct public files, including 491 CAD drawings. In the combined Office audit, 583 of 794 populated DOCX tables and 283 of 283 PPTX tables matched their full reference anchors. Excel chart ranges matched in 428 of 428 cases, but some multi-level category labels were lost. On 1,076 annotated positive PDF continuation pairs, the current graph did not explicitly link any pair. The report separates these gaps from the generated 144-grid suite, which passed in both Markdown and native form.
+The field replay covers 2,736 distinct public files, including 491 CAD drawings. Across new and earlier Office inputs, 757 of 794 populated DOCX tables and 283 of 283 PPTX tables matched every reference anchor. All 59,623 reference XLSX cache points were found. The graph identified 769 of 1,076 annotated positive PDF page pairs and linked 2 of 742 negative pairs. Only 213 true links joined two native grids. The remaining links involve text fragments. See the [field report](benchmarks/complete/README.md) for exact denominators and unverified content.
 
 Run `python -I benchmarks/run.py --complete` after installing the [additional local dependencies](benchmarks/complete/requirements.txt). The [field replay](benchmarks/complete/README.md#run-it) uses separately downloaded public documents. Check the results for each signal before adopting a reader.
 

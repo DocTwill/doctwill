@@ -2,6 +2,8 @@
 
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
+The [dev6 extraction and default ingestion replay](extraction/README.md) covers all 32 canonical formats. It separates decoding, content retention, position, CAD paths, single-packet coverage and actual retrieval at fixed total reading budgets. [Open the current offline report](complete/report.html).
+
 ## Benchmark map
 
 For the full generated run, install [the additional writers](complete/requirements.txt) and run `python -I benchmarks/run.py --complete`. Add `--public DIRECTORY` for the original 14 workbooks or `--field-data DIRECTORY` for the 2,736 new inputs. See [source manifests, definitions and limitations](complete/README.md), [offline report](complete/report.html) and [per-format CSV](complete/summary.csv). The known misses are part of the regression reference. A successful replay does not mean every probe passed.

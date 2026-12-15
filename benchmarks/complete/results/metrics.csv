@@ -8,7 +8,7 @@ contamination,wrong_target,87,87
 dirty,member_isolation,1,1
 dirty,recover,10,10
 dirty,safe_rejection,10,10
-evidence,single_packet_1024,0,29
+evidence,single_packet_1024,29,29
 evidence,single_packet_2048,29,29
 evidence,single_packet_4096,29,29
 evidence,within_json_budget,96,96
@@ -28,12 +28,12 @@ language,text_mixed,32,32
 language,text_zh-CN,32,32
 language,text_zh-TW,32,32
 language,vertical_pdf,8,8
-pagination,first_row_is_data,0,6
-pagination,inherited_header,0,48
+pagination,first_row_is_data,6,6
+pagination,inherited_header,48,48
 pagination,repeated_header,48,48
 pagination,row_citation,288,288
 pagination,row_coordinates,288,288
-references,correct_destination,0,36
+references,correct_destination,36,36
 references,missing_target_abstention,12,12
 references,reference_source,48,48
 semantics,percent_numeric_value,32,32

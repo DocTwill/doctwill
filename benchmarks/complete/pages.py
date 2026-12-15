@@ -32,6 +32,8 @@ def inspect(job):
     pages = {}
     table_pages = set()
     links = set()
+    kinds = {}
+    signals = {}
     status = "ok"
     try:
         graph = doctwill.read_layout(filename)
@@ -41,13 +43,18 @@ def inspect(job):
             if not page:
                 continue
             pages.setdefault(page, []).append(b.text)
-            if b.kind == "table":
+            if b.kind == "table" and not b.attributes.get("table_fragment"):
                 table_pages.add(page)
         for edge in graph.relations:
             left = blocks[edge["source"]]
             right = blocks[edge["target"]]
             if left.kind == right.kind == "table" and left.source.get("page") and right.source.get("page"):
-                links.add(tuple(sorted((left.source["page"], right.source["page"]))))
+                if edge["type"] != "continues":
+                    continue
+                key = tuple(sorted((left.source["page"], right.source["page"])))
+                links.add(key)
+                kinds[key] = sum(1 for block in (left, right) if not block.attributes.get("table_fragment"))
+                signals[key] = edge.get("signal", "")
         for c in graph.chunks(512, graph_aided=True):
             locations = sorted(
                 {
@@ -75,6 +82,8 @@ def inspect(job):
                 int(a in table_pages and b in table_pages),
                 int((a, b) in links),
                 int(continuation(first, second)),
+                kinds.get((a, b), ""),
+                signals.get((a, b), ""),
             ]
         )
     return result, [
@@ -111,6 +120,8 @@ def run(root, out, jobs=4):
                 "both_tables",
                 "graph_link",
                 "caption_candidate",
+                "native_endpoints",
+                "signal",
             ]
         )
         for i, (rows, info) in enumerate(pool.map(inspect, tasks), 1):

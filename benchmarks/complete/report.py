@@ -45,6 +45,7 @@ def physical(folder):
                 ("series", total(ref, "series_matched"), total(ref, "series_expected")),
                 ("point_exact", total(ref, "points_matched"), total(ref, "points_expected")),
                 ("point_binary", total(ref, "point_binary_match"), total(ref, "points_expected")),
+                ("levels", total(ref, "levels_matched"), total(ref, "levels_expected")),
                 ("fallback", total(ref, "fallback_present"), total(ref, "fallback_picture")),
                 ("formula", total(ref, "formula_matched"), total(ref, "formula_expected")),
                 ("procedure", total(ref, "procedure_matched"), total(ref, "procedure_expected")),
@@ -59,7 +60,7 @@ def physical(folder):
                     yield [group, ext, key, matched, expected]
 
 
-def report(folder, dest):
+def report(folder, dest, ingestion=HERE.parent / "extraction/results"):
     dest.mkdir(parents=True, exist_ok=True)
     table = list(physical(folder))
     with (dest / "summary.csv").open("w", newline="", encoding="utf8") as f:
@@ -93,6 +94,13 @@ def report(folder, dest):
             sum(r["truth"] == "0" for r in pairs),
         ]
     )
+    payload["pairs"].append(
+        [
+            "graph_false_link",
+            sum(int(r["graph_link"]) for r in pairs if r["truth"] == "0"),
+            sum(r["truth"] == "0" for r in pairs),
+        ]
+    )
     payload["benchmark"] = [
         {
             "engine": r["engine"],
@@ -103,6 +111,15 @@ def report(folder, dest):
         for r in data(folder, "engines")
         if r["format"] == "all"
     ]
+    sizes = data(ingestion, "budgets")
+    payload["budgets"] = [v for v in sizes if v["format"] == "all"]
+    payload["formats"] = data(ingestion, "formats")
+    payload["retrieval"] = [v for v in data(ingestion, "retrieval") if v["split"] != "dev"]
+    long = data(ingestion, "long-records")
+    payload["long"] = {}
+    for size in sorted({v["budget"] for v in long}, key=int):
+        group = [v for v in long if v["budget"] == size]
+        payload["long"][size] = [total(group, "complete"), len(group)]
     template = (HERE / "template.html").read_text(encoding="utf8")
     (dest / "report.html").write_text(
         template.replace("/*RESULTS*/", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")),
@@ -114,5 +131,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, default=HERE / "results")
     parser.add_argument("--out", type=Path, default=HERE)
+    parser.add_argument("--ingestion", type=Path, default=HERE.parent / "extraction/results")
     a = parser.parse_args()
-    report(a.folder, a.out)
+    report(a.folder, a.out, a.ingestion)

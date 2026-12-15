@@ -2,15 +2,25 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DocTwill 0.2.0.dev5 ｜ 文件解析驗證</title>
+<title>DocTwill 0.2.0.dev6 ｜ 文件解析驗證</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#182f37;background:#f6f6f2;font:16px/1.7 system-ui,"PingFang TC",sans-serif}main{margin:auto;width:min(1100px,92%);padding:30px 0}header,nav,.head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-size:14px;letter-spacing:.03em}header b{font-size:21px}header b:before{content:'';display:inline-block;width:15px;height:15px;transform:skew(-16deg);background:#ed6c30;margin-right:10px;border-radius:2px}h1{font-size:clamp(28px,4vw,44px);line-height:1.2;margin:35px 0 10px}h2{font-size:20px;margin:12px 0}p{margin:8px 0 16px}article{border:1px solid #dae1de;background:white;border-radius:15px;padding:22px 28px;margin:16px 0 26px}small,.note{display:block;color:#4f6268;font-size:14px}#stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:24px 0}#stats div{background:#173840;color:white;border-radius:12px;padding:18px 22px}#stats b{display:block;font-weight:590;font-size:31px;font-variant-numeric:tabular-nums;color:#b8f1df}#stats small{color:#e1efee;font-size:13px}nav{justify-content:start;gap:6px;margin:12px 0}button,select{color:#203b40;cursor:pointer;font:inherit;font-weight:520;font-size:14px;background:#f2f5f3;border:1px solid #dce5df;border-radius:7px;padding:9px 14px}button[aria-pressed=true]{background:#176c62;color:white;border-color:#176c62}button:hover{border-color:#176c62}table{width:100%;font-size:14px;text-align:right;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid #e7eceb;padding:9px 6px}th{font-weight:600;color:#486165}td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}td:first-child{font-weight:650}.scroll{overflow-x:auto}i{display:inline-block;width:110px;border-radius:3px;background:#e8efec;height:9px;overflow:hidden}em{display:block;height:100%;background:#167568}tr.low em{background:#ce5b28}tr.low td:nth-child(4){color:#b44115;font-weight:600}#detail{padding:14px;background:#f8f6ef;border-left:3px solid #eb8849;font-size:15px}aside{border-left:3px solid #24756c;padding-left:16px;margin-bottom:24px}a{color:#146e62}details{margin-top:15px}summary{cursor:pointer;font-weight:bold}footer{font-size:13px;color:#55666b;padding-bottom:20px} @media(max-width:690px){#stats{grid-template-columns:1fr;gap:7px}#stats div{padding:10px 14px}#stats b{float:right;font-size:22px}article{padding:12px}button{padding:8px}td,th{padding:7px 4px;font-size:12px}#matrix td:last-child,#matrix th:last-child{display:none}main{width:95%}header{font-size:11px}#stats small{clear:both}}
 </style>
 <main>
-<header><b>DocTwill</b><span>0.2.0.dev5　／　2026.12.16</span></header>
+<header><b>DocTwill</b><span>0.2.0.dev6　／　2026.12.16</span></header>
 <h1>讀取成功後，證據還完整嗎？</h1>
 <p>逐項核對來源座標、欄位關聯、圖表、圖塊與續表。僅使用本機規則，OCR 另行評分。</p>
 <div id="stats"><div>新增公開檔案<b id="count"></b><small>依檔案內容去重，含格式測試樣本</small></div><div>複雜合併表格<b>144 / 144</b><small>生成資料，五種格式、5,788 個合併區域</small></div><div>跨頁續表的明確連結<b id="link"></b><small>現行引擎，依獨立頁對標註核對</small></div></div>
+<article><h2>單一入口｜索引文字上限</h2>
+<p>每種設定都讀取相同的 3,005 筆輸入。包含 2,736 份新增公開檔，以及補充樣本、轉存簡報與收據圖片。預設上限 4,096 tokens，結構化證據另外計算。</p>
+<div class="scroll"><table><thead><tr><th>索引上限</th><th>有輸出檔案</th><th>總片段</th><th>多包引用同一區塊</th><th>省略關聯的包</th><th>結構資料受限的包</th><th>超限 / 無引用</th></tr></thead><tbody id="budgets"></tbody></table></div>
+<p class="note">一個來源區塊可能因拆分、表頭或共用說明被多次引用。省略關聯以明確回報的數量計算。結構資料受限指被標記為 incomplete evidence，和來源本來就缺值的狀況分開。</p>
+<div class="head"><h2>長紀錄與檢索</h2><select id="cap" aria-label="閱讀 tokens 上限"><option value="8192">閱讀上限 8,192</option><option value="32768">閱讀上限 32,768</option></select></div>
+<div class="scroll"><table><thead><tr><th>索引上限</th><th>單包完整紀錄</th><th>財報題找齊所有證據頁</th><th>台灣規格欄位、代碼與頁面</th></tr></thead><tbody id="search"></tbody></table></div>
+<small>單包測試為 6 種格式、8 種長度的生成工單。後兩欄是 85 份 PDF 的文件內 BM25 檢索，計入標題和段落。沒有測試生成答案或向量排序。</small></article>
+<article><div class="head"><h2>32 種格式的獨立核對</h2><select id="unit" aria-label="評分依據"><option value="all">全部</option><option value="tokens">文字</option><option value="geometry">圖元</option><option value="pixels">像素</option></select></div>
+<div class="scroll"><table><thead><tr><th>格式</th><th>單位</th><th>開啟 / 輸入</th><th>可評分</th><th>逐檔平均召回</th><th>合計召回</th><th>三詞順序召回</th></tr></thead><tbody id="formats"></tbody></table></div>
+<small>可評分代表獨立參考有可比對內容。文字採詞頻交集與連續三詞。CAD 僅限指定的基礎圖元。圖片採 RGB 各色差不超過 3 的像素，只驗證解碼。三種分數不能混為整體準確率。</small></article>
 <article><div class="head"><h2>依文件類型檢查</h2><select id="cohort" aria-label="資料群"><option value="all">新增與回歸合看</option><option value="new">僅新增資料</option><option value="previous">僅 Office 回歸資料</option></select></div>
 <nav><button aria-pressed="true">Word / PPT</button><button aria-pressed="false">Excel 圖像</button><button aria-pressed="false">XLSM 工作流程</button><button aria-pressed="false">CAD</button></nav>
 <div class="scroll"><table id="matrix"><thead><tr><th>格式</th><th>檢查項目</th><th>符合 / 參考</th><th>比例</th><th>覆蓋率</th></tr></thead><tbody></tbody></table></div>
@@ -18,12 +28,12 @@
 <small>「可解析」指讀取時沒有拋出錯誤，包含空結果與部分解析。其他指標只計入能獨立建立參考的項目。檔案數、物件數、座標數各自計分。</small></article>
 <article><h2>跨頁表格｜<span id="paper"></span> 份論文</h2>
 <div class="scroll"><table><thead><tr><th>檢查</th><th>資料</th><th>觀察數 / 標註數</th><th>比例</th></tr></thead><tbody id="pairs"></tbody></table></div>
-<aside><p>候選規則要求前頁有相同的表號，後頁還要出現續表標記。這項規則只在 benchmark 中評估，尚未整合進引擎。它能找到部分連結，不能證明已經合併出完整表格。</p></aside>
+<aside><p>現行引擎依表格欄位、續表編號及跨頁對齊連結前後頁。769 個正確連結中，213 個兩端都是原生表格，其餘至少一端是文字片段。這只證明頁面關係。另列僅看表號與續表標記的簡單規則作對照。</p></aside>
 <p class="note">來源為 <a href="https://huggingface.co/datasets/kensho/PubTables-v2">PubTables-v2</a> 頁對標註與 PMC 原始 PDF。878 份候選論文中，26 份超過大小預算，3 份無法取得。849 份讀取完成，811 份具有頁對標註。</p></article>
 <article><h2>切片與規則的壓力測試</h2>
 <div class="scroll"><table><thead><tr><th>面向</th><th>判準</th><th>符合 / 參考</th><th>比例</th></tr></thead><tbody id="challenges"></tbody></table></div>
 <details><summary>數字如何解讀</summary>完整資料包必須在同一包內帶有原始訂單、分站、料號、單價、目標工作表、儲存格及來源。1,024、2,048、4,096 是序列化後的字元上限。交叉引用測試涵蓋文件內部的條款與錨點。這些是受控案例，不能直接推論實際使用成功率。</details></article>
-<article><h2>相同 100 份公開文件的轉換比較</h2>
+<article><h2>歷史比較｜dev5 與其他引擎的 100 份公開文件</h2>
 <div class="scroll"><table><thead><tr><th>引擎</th><th>批次中位數</th><th>文字保留率</th><th>峰值記憶體</th></tr></thead><tbody id="engines"></tbody></table></div>
 <p class="note">同一台 Apple Silicon 主機，暖機後三輪。使用本機文字轉換，未開 OCR。文字保留率不代表表格語意或問答正確率。</p></article>
 <footer>完整資料來源、逐檔結果與重現指令見 repo 內 benchmarks/complete/README.md。這份離線報告沒有模型請求，也不會自動載入外部資源。</footer>
@@ -31,8 +41,24 @@
 <script>
 const d=/*RESULTS*/,q=k=>document.querySelector(k),num=x=>x.toLocaleString('en-US'),rate=(a,b)=>(100*a/b).toFixed(1)+'%',pair=(a,b)=>num(a)+' / '+num(b)
 q('#count').textContent=num(d.files);q('#paper').textContent=num(d.papers);q('#link').textContent=pair(...d.pairs[1].slice(1))
+const digits=x=>num(Number(x)),pct=x=>x===''?'—':(100*Number(x)).toFixed(3)+'%'
+const line=values=>'<tr>'+values.map(v=>'<td>'+v+'</td>').join('')+'</tr>'
+q('#budgets').innerHTML=d.budgets.map(r=>line([digits(r.budget),digits(r.with_chunks),digits(r.chunks),digits(r.split),digits(r.omitted_packets),digits(r.clipped),digits(r.over)+' / '+digits(r.uncited)])).join('')
+function showFormats(){
+ const selected=q('#unit').value
+ q('#formats').innerHTML=d.formats.filter(r=>selected==='all'||r.unit===selected).map(r=>line([r.format.toUpperCase(),{tokens:'文字',geometry:'圖元',pixels:'像素'}[r.unit],digits(r.opened)+' / '+digits(r.files),digits(r.scorable),pct(r.mean_recall),pct(r.micro_recall),pct(r.order_recall)])).join('')
+}
+function showSearch(){
+ const matching=d.retrieval.filter(v=>v.cap===q('#cap').value)
+ q('#search').innerHTML=matching.filter(r=>r.split==='test').map(r=>{
+  const tw=matching.find(v=>v.split==='tw'&&v.budget===r.budget)
+  return line([digits(r.budget),pair(...d.long[r.budget]),pair(+r.cap_all,+r.questions),pair(+tw.cap_scoped,+tw.questions)])
+ }).join('')
+}
+q('#unit').onchange=showFormats;showFormats()
+q('#cap').onchange=showSearch;showSearch()
 const sets=[['doc','docx','pptx'],['xlsx','xlsm'],['xlsm','xls'],['dwg','dxf']]
-const labels={read:"可解析檔案",whole_table:"完整相符的表格",cell:"值及其列欄位置",span:"合併起點與範圍",figure:"工作表、錨點與圖片雜湊",chart:"圖表與錨點",series:"數列來源範圍",point_exact:"快取點十進位精確值",point_binary:"轉為浮點後相同的快取點",fallback:"相容模式備用圖",formula:"可見公式儲存格位置",procedure:"VBA 模組與程序名稱",button:"控制項的巨集目標",geometry:"基本圖元與座標",labels:"標註文字",entity:"圖元代號、類型與圖層",insert:"圖塊名稱與位置歸屬",matrix:"圖塊轉換矩陣"}
+const labels={read:"可解析檔案",whole_table:"完整相符的表格",cell:"值及其列欄位置",span:"合併起點與範圍",figure:"工作表、錨點與圖片雜湊",chart:"圖表與錨點",series:"數列來源範圍",point_exact:"快取點十進位精確值",point_binary:"轉為浮點後相同的快取點",levels:"多層類別的層次、索引與值",fallback:"相容模式備用圖",formula:"可見公式儲存格位置",procedure:"VBA 模組與程序名稱",button:"控制項的巨集目標",geometry:"基本圖元與座標",labels:"標註文字",entity:"圖元代號、類型與圖層",insert:"圖塊名稱與位置歸屬",matrix:"圖塊轉換矩陣"}
 const explanations=["DOCX 與 PPTX 直接對照原始 XML。DOC 另外以 LibreOffice 轉出的 DOCX 作為間接參考。整表必須匹配所有有效儲存格與合併範圍。","主圖和相容模式備用圖分開計數。數列位置正確時，多層分類標籤仍可能遺失。十進位與浮點檢查的差異也包含數值精度。","只做靜態盤點，沒有執行 VBA、重新計算公式、連線刷新或驗證 Power BI 內部模型。檔案建立日期可能繼承自舊範本。","DWG 與 DXF 的幾何參考只涵蓋有識別碼的可見頂層圖元。圖塊、標註與轉換矩陣另以 DXF 核對。此頁的 CAD 數字僅來自新增資料。"]
 let tab=0
 function paint(){
@@ -44,7 +70,7 @@ function paint(){
 document.querySelectorAll('button').forEach((el,i)=>el.onclick=()=>{tab=i;document.querySelectorAll('button').forEach((v,j)=>v.setAttribute('aria-pressed',String(i===j)));paint()})
 q('#cohort').onchange=paint;paint()
 function row(a,b,n,m,negative=false){return '<tr class="'+((negative?n>0:n<m)?'low':'')+'"><td>'+a+'</td><td>'+b+'</td><td>'+pair(n,m)+'</td><td>'+rate(n,m)+'</td></tr>'}
-q('#pairs').innerHTML=d.pairs.map(([k,a,b],i)=>row(['兩頁都抽到表格','現行 graph 明確連結','候選規則辨認續表','候選規則錯連'][i],i===3?'不同表格':'同一表格',a,b,i===3)).join('')
+q('#pairs').innerHTML=d.pairs.map(([k,a,b],i)=>row(['兩頁都抽到表格','現行 graph 明確連結','僅表號規則辨認續表','僅表號規則錯連','現行引擎錯連'][i],i>=3?'不同表格':'同一表格',a,b,i>=3)).join('')
 const tasks={row_coordinates:['跨頁表格','原始列與位置'],repeated_header:['跨頁表格','後頁重複表頭'],inherited_header:['跨頁表格','後頁無表頭時能繼承'],first_row_is_data:['跨頁表格','首筆資料不誤判成表頭'],ancestor_path:['章節','完整祖先路徑'],recover:['髒資料','可恢復輸入'],safe_rejection:['髒資料','正確拒絕'],wrong_target:['資料隔離','無跨站錯連'],ambiguous_or_missing:['資料隔離','歧義或缺值時不連結'],correct_destination:['文件引用','指向正確目標'],horizontal_pdf:['語言','日文橫排 PDF'],vertical_pdf:['語言','日文直排 PDF'],typed_percent:['數值','百分比數值與嚴格型別'],graph_ranges:['圖表','資料引用範圍']}
 q('#challenges').innerHTML=d.tests.map(([a,k,n,m])=>tasks[k]?row(...tasks[k],n,m):k.startsWith('single_packet_')?row('證據完整度',k.split('_')[2]+' 字元',n,m):'').join('')
 q('#engines').innerHTML=d.benchmark.map(v=>'<tr><td>'+v.engine+'</td><td>'+v.seconds.toFixed(3)+' s</td><td>'+v.recall.toFixed(2)+'%</td><td>'+v.peak.toFixed(1)+' MiB</td></tr>').join('')

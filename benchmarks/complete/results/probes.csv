@@ -380,35 +380,35 @@ dirty,safe_rejection,partial.docx,1,1,
 dirty,safe_rejection,partial.xlsx,1,1,
 dirty,safe_rejection,strict.ndjson,1,1,
 dirty,safe_rejection,wide.csv,1,1,
-evidence,single_packet_1024,locations.xlsx,10,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,11,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,12,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,13,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,14,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,15,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,16,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,17,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,18,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,19,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,2,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,20,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,21,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,22,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,23,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,24,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,25,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,26,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,27,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,28,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,29,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,3,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,30,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,4,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,5,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,6,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,7,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,8,0,"missing source key, target value or address"
-evidence,single_packet_1024,locations.xlsx,9,0,"missing source key, target value or address"
+evidence,single_packet_1024,locations.xlsx,10,1,
+evidence,single_packet_1024,locations.xlsx,11,1,
+evidence,single_packet_1024,locations.xlsx,12,1,
+evidence,single_packet_1024,locations.xlsx,13,1,
+evidence,single_packet_1024,locations.xlsx,14,1,
+evidence,single_packet_1024,locations.xlsx,15,1,
+evidence,single_packet_1024,locations.xlsx,16,1,
+evidence,single_packet_1024,locations.xlsx,17,1,
+evidence,single_packet_1024,locations.xlsx,18,1,
+evidence,single_packet_1024,locations.xlsx,19,1,
+evidence,single_packet_1024,locations.xlsx,2,1,
+evidence,single_packet_1024,locations.xlsx,20,1,
+evidence,single_packet_1024,locations.xlsx,21,1,
+evidence,single_packet_1024,locations.xlsx,22,1,
+evidence,single_packet_1024,locations.xlsx,23,1,
+evidence,single_packet_1024,locations.xlsx,24,1,
+evidence,single_packet_1024,locations.xlsx,25,1,
+evidence,single_packet_1024,locations.xlsx,26,1,
+evidence,single_packet_1024,locations.xlsx,27,1,
+evidence,single_packet_1024,locations.xlsx,28,1,
+evidence,single_packet_1024,locations.xlsx,29,1,
+evidence,single_packet_1024,locations.xlsx,3,1,
+evidence,single_packet_1024,locations.xlsx,30,1,
+evidence,single_packet_1024,locations.xlsx,4,1,
+evidence,single_packet_1024,locations.xlsx,5,1,
+evidence,single_packet_1024,locations.xlsx,6,1,
+evidence,single_packet_1024,locations.xlsx,7,1,
+evidence,single_packet_1024,locations.xlsx,8,1,
+evidence,single_packet_1024,locations.xlsx,9,1,
 evidence,single_packet_2048,locations.xlsx,10,1,
 evidence,single_packet_2048,locations.xlsx,11,1,
 evidence,single_packet_2048,locations.xlsx,12,1,
@@ -989,60 +989,60 @@ language,vertical_pdf,vertical.pdf,5,1,
 language,vertical_pdf,vertical.pdf,6,1,
 language,vertical_pdf,vertical.pdf,7,1,
 language,vertical_pdf,vertical.pdf,8,1,
-pagination,first_row_is_data,books-01.pdf,2,0,first data row promoted to header or missing table
-pagination,first_row_is_data,books-03.pdf,2,0,first data row promoted to header or missing table
-pagination,first_row_is_data,books-05.pdf,2,0,first data row promoted to header or missing table
-pagination,first_row_is_data,books-07.pdf,2,0,first data row promoted to header or missing table
-pagination,first_row_is_data,books-09.pdf,2,0,first data row promoted to header or missing table
-pagination,first_row_is_data,books-11.pdf,2,0,first data row promoted to header or missing table
-pagination,inherited_header,books-01.pdf,WX01200,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01201,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01202,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01203,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01204,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01205,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01206,0,header absent from continuation
-pagination,inherited_header,books-01.pdf,WX01207,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03200,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03201,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03202,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03203,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03204,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03205,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03206,0,header absent from continuation
-pagination,inherited_header,books-03.pdf,WX03207,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05200,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05201,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05202,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05203,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05204,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05205,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05206,0,header absent from continuation
-pagination,inherited_header,books-05.pdf,WX05207,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07200,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07201,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07202,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07203,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07204,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07205,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07206,0,header absent from continuation
-pagination,inherited_header,books-07.pdf,WX07207,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09200,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09201,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09202,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09203,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09204,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09205,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09206,0,header absent from continuation
-pagination,inherited_header,books-09.pdf,WX09207,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11200,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11201,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11202,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11203,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11204,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11205,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11206,0,header absent from continuation
-pagination,inherited_header,books-11.pdf,WX11207,0,header absent from continuation
+pagination,first_row_is_data,books-01.pdf,2,1,
+pagination,first_row_is_data,books-03.pdf,2,1,
+pagination,first_row_is_data,books-05.pdf,2,1,
+pagination,first_row_is_data,books-07.pdf,2,1,
+pagination,first_row_is_data,books-09.pdf,2,1,
+pagination,first_row_is_data,books-11.pdf,2,1,
+pagination,inherited_header,books-01.pdf,WX01200,1,
+pagination,inherited_header,books-01.pdf,WX01201,1,
+pagination,inherited_header,books-01.pdf,WX01202,1,
+pagination,inherited_header,books-01.pdf,WX01203,1,
+pagination,inherited_header,books-01.pdf,WX01204,1,
+pagination,inherited_header,books-01.pdf,WX01205,1,
+pagination,inherited_header,books-01.pdf,WX01206,1,
+pagination,inherited_header,books-01.pdf,WX01207,1,
+pagination,inherited_header,books-03.pdf,WX03200,1,
+pagination,inherited_header,books-03.pdf,WX03201,1,
+pagination,inherited_header,books-03.pdf,WX03202,1,
+pagination,inherited_header,books-03.pdf,WX03203,1,
+pagination,inherited_header,books-03.pdf,WX03204,1,
+pagination,inherited_header,books-03.pdf,WX03205,1,
+pagination,inherited_header,books-03.pdf,WX03206,1,
+pagination,inherited_header,books-03.pdf,WX03207,1,
+pagination,inherited_header,books-05.pdf,WX05200,1,
+pagination,inherited_header,books-05.pdf,WX05201,1,
+pagination,inherited_header,books-05.pdf,WX05202,1,
+pagination,inherited_header,books-05.pdf,WX05203,1,
+pagination,inherited_header,books-05.pdf,WX05204,1,
+pagination,inherited_header,books-05.pdf,WX05205,1,
+pagination,inherited_header,books-05.pdf,WX05206,1,
+pagination,inherited_header,books-05.pdf,WX05207,1,
+pagination,inherited_header,books-07.pdf,WX07200,1,
+pagination,inherited_header,books-07.pdf,WX07201,1,
+pagination,inherited_header,books-07.pdf,WX07202,1,
+pagination,inherited_header,books-07.pdf,WX07203,1,
+pagination,inherited_header,books-07.pdf,WX07204,1,
+pagination,inherited_header,books-07.pdf,WX07205,1,
+pagination,inherited_header,books-07.pdf,WX07206,1,
+pagination,inherited_header,books-07.pdf,WX07207,1,
+pagination,inherited_header,books-09.pdf,WX09200,1,
+pagination,inherited_header,books-09.pdf,WX09201,1,
+pagination,inherited_header,books-09.pdf,WX09202,1,
+pagination,inherited_header,books-09.pdf,WX09203,1,
+pagination,inherited_header,books-09.pdf,WX09204,1,
+pagination,inherited_header,books-09.pdf,WX09205,1,
+pagination,inherited_header,books-09.pdf,WX09206,1,
+pagination,inherited_header,books-09.pdf,WX09207,1,
+pagination,inherited_header,books-11.pdf,WX11200,1,
+pagination,inherited_header,books-11.pdf,WX11201,1,
+pagination,inherited_header,books-11.pdf,WX11202,1,
+pagination,inherited_header,books-11.pdf,WX11203,1,
+pagination,inherited_header,books-11.pdf,WX11204,1,
+pagination,inherited_header,books-11.pdf,WX11205,1,
+pagination,inherited_header,books-11.pdf,WX11206,1,
+pagination,inherited_header,books-11.pdf,WX11207,1,
 pagination,repeated_header,books-00.pdf,WX00200,1,
 pagination,repeated_header,books-00.pdf,WX00201,1,
 pagination,repeated_header,books-00.pdf,WX00202,1,
@@ -1667,42 +1667,42 @@ pagination,row_coordinates,books-11.pdf,WX11304,1,
 pagination,row_coordinates,books-11.pdf,WX11305,1,
 pagination,row_coordinates,books-11.pdf,WX11306,1,
 pagination,row_coordinates,books-11.pdf,WX11307,1,
-references,correct_destination,refs.html,0,0,absent or wrong destination
-references,correct_destination,refs.html,1,0,absent or wrong destination
-references,correct_destination,refs.html,2,0,absent or wrong destination
-references,correct_destination,refs.html,3,0,absent or wrong destination
-references,correct_destination,refs.html,4,0,absent or wrong destination
-references,correct_destination,refs.html,5,0,absent or wrong destination
-references,correct_destination,refs.html,6,0,absent or wrong destination
-references,correct_destination,refs.html,7,0,absent or wrong destination
-references,correct_destination,refs.html,8,0,absent or wrong destination
-references,correct_destination,refs.md,0,0,absent or wrong destination
-references,correct_destination,refs.md,1,0,absent or wrong destination
-references,correct_destination,refs.md,2,0,absent or wrong destination
-references,correct_destination,refs.md,3,0,absent or wrong destination
-references,correct_destination,refs.md,4,0,absent or wrong destination
-references,correct_destination,refs.md,5,0,absent or wrong destination
-references,correct_destination,refs.md,6,0,absent or wrong destination
-references,correct_destination,refs.md,7,0,absent or wrong destination
-references,correct_destination,refs.md,8,0,absent or wrong destination
-references,correct_destination,refs.txt,0,0,absent or wrong destination
-references,correct_destination,refs.txt,1,0,absent or wrong destination
-references,correct_destination,refs.txt,2,0,absent or wrong destination
-references,correct_destination,refs.txt,3,0,absent or wrong destination
-references,correct_destination,refs.txt,4,0,absent or wrong destination
-references,correct_destination,refs.txt,5,0,absent or wrong destination
-references,correct_destination,refs.txt,6,0,absent or wrong destination
-references,correct_destination,refs.txt,7,0,absent or wrong destination
-references,correct_destination,refs.txt,8,0,absent or wrong destination
-references,correct_destination,refs.xml,0,0,absent or wrong destination
-references,correct_destination,refs.xml,1,0,absent or wrong destination
-references,correct_destination,refs.xml,2,0,absent or wrong destination
-references,correct_destination,refs.xml,3,0,absent or wrong destination
-references,correct_destination,refs.xml,4,0,absent or wrong destination
-references,correct_destination,refs.xml,5,0,absent or wrong destination
-references,correct_destination,refs.xml,6,0,absent or wrong destination
-references,correct_destination,refs.xml,7,0,absent or wrong destination
-references,correct_destination,refs.xml,8,0,absent or wrong destination
+references,correct_destination,refs.html,0,1,
+references,correct_destination,refs.html,1,1,
+references,correct_destination,refs.html,2,1,
+references,correct_destination,refs.html,3,1,
+references,correct_destination,refs.html,4,1,
+references,correct_destination,refs.html,5,1,
+references,correct_destination,refs.html,6,1,
+references,correct_destination,refs.html,7,1,
+references,correct_destination,refs.html,8,1,
+references,correct_destination,refs.md,0,1,
+references,correct_destination,refs.md,1,1,
+references,correct_destination,refs.md,2,1,
+references,correct_destination,refs.md,3,1,
+references,correct_destination,refs.md,4,1,
+references,correct_destination,refs.md,5,1,
+references,correct_destination,refs.md,6,1,
+references,correct_destination,refs.md,7,1,
+references,correct_destination,refs.md,8,1,
+references,correct_destination,refs.txt,0,1,
+references,correct_destination,refs.txt,1,1,
+references,correct_destination,refs.txt,2,1,
+references,correct_destination,refs.txt,3,1,
+references,correct_destination,refs.txt,4,1,
+references,correct_destination,refs.txt,5,1,
+references,correct_destination,refs.txt,6,1,
+references,correct_destination,refs.txt,7,1,
+references,correct_destination,refs.txt,8,1,
+references,correct_destination,refs.xml,0,1,
+references,correct_destination,refs.xml,1,1,
+references,correct_destination,refs.xml,2,1,
+references,correct_destination,refs.xml,3,1,
+references,correct_destination,refs.xml,4,1,
+references,correct_destination,refs.xml,5,1,
+references,correct_destination,refs.xml,6,1,
+references,correct_destination,refs.xml,7,1,
+references,correct_destination,refs.xml,8,1,
 references,missing_target_abstention,refs.html,10,1,
 references,missing_target_abstention,refs.html,11,1,
 references,missing_target_abstention,refs.html,9,1,

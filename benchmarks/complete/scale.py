@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 import time
@@ -15,6 +16,8 @@ import doctwill
 from reportlab.pdfgen.canvas import Canvas
 
 HERE = Path(__file__).resolve().parents[1]
+# The shared scoring helper imports the optional real-world harness.
+os.environ.setdefault("CORPUS", str(HERE))
 sys.path[:0] = [str(HERE / "engines"), str(HERE / "realworld")]
 from aligned import create
 from evaluate import table_result
