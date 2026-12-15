@@ -723,11 +723,28 @@ def generate(work):
 
 
 def inspected(work):
+    if __package__:
+        from .sheets_layout import supplement
+    else:
+        from sheets_layout import supplement
+
+    path, info = work
+    status = "ok"
     try:
-        return generate(work), "ok"
+        records = generate(work)
     except (xlrd.compdoc.CompDocError, xlrd.biffh.XLRDError, ET.XMLSyntaxError) as exc:
-        print(f"{work[0].name} omitted: {type(exc).__name__} {exc}", file=sys.stderr, flush=True)
-        return [], type(exc).__name__
+        print(f"{path.name} grid omitted: {type(exc).__name__} {exc}", file=sys.stderr, flush=True)
+        records, status = [], type(exc).__name__
+    if len(records) < 30 and info["format"] in ("xls", "xlsx", "xlsm"):
+        raw = path.read_bytes()
+        if digest(raw) != info["sha256"]:
+            raise ValueError(f"Changed input for {path.name}")
+        try:
+            supplement(raw, info["file"], records)
+        except (xlrd.compdoc.CompDocError, xlrd.biffh.XLRDError, ET.XMLSyntaxError) as exc:
+            print(f"{path.name} layout omitted: {type(exc).__name__} {exc}", file=sys.stderr, flush=True)
+            status = type(exc).__name__
+    return records, status
 
 
 def main():

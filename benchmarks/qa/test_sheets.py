@@ -110,3 +110,72 @@ class SheetEvidence(unittest.TestCase):
         file, tab = next(iter(qa.CHECKED))
         with self.assertRaisesRegex(ValueError, "Reviewed answer mismatch"):
             qa.reviews(file, qa.Sheet(tab, "BIFF"))
+
+
+class SparseWorkbookEvidence(unittest.TestCase):
+    @staticmethod
+    def sparse():
+        return package(
+            {
+                "xl/workbook.xml": """<workbook xmlns:r="urn:r"><sheets>
+                    <sheet name="Hours" sheetId="8" r:id="A"/>
+                    <sheet name="Costs" sheetId="2" r:id="B" state="veryHidden"/></sheets>
+                    <definedNames><definedName localSheetId="0" name="_xlnm.Print_Area">Hours!$A$1:$M$34</definedName></definedNames>
+                    </workbook>""",
+                "xl/_rels/workbook.xml.rels": """<Relationships>
+                <Relationship Id="A" Target="worksheets/sheet8.xml"/>
+                <Relationship Id="B" Target="worksheets/sheet2.xml"/>
+                </Relationships>""",
+                "xl/worksheets/sheet8.xml": """<worksheet xmlns:r="urn:r">
+                <sheetData/><mergeCells><mergeCell ref="E6:F6"/></mergeCells>
+                <drawing r:id="drawing"/><controls><control name="Selector" r:id="ctl" shapeId="2020"/>
+                <control name="Selector" shapeId="2020" r:id="ctl"/></controls>
+                <dataValidations><dataValidation sqref="A4:B6" prompt="Choose a region"/></dataValidations>
+                </worksheet>""",
+                "xl/worksheets/_rels/sheet8.xml.rels": """<Relationships>
+                <Relationship Id="drawing" Target="../drawings/object.xml"/>
+                <Relationship Id="ctl" Target="../activeX/object.xml"/>
+                </Relationships>""",
+                "xl/drawings/object.xml": """<drawing><twoCellAnchor><from><col>2</col><row>0</row></from>
+                <to><col>6</col><row>5</row></to><sp><cNvPr name="Selector"/><t>Find region</t></sp></twoCellAnchor></drawing>""",
+                "xl/activeX/object.xml": "<not-parsed>",
+                "xl/worksheets/sheet2.xml": "<must-not-read>",
+            }
+        )
+
+    def test_sparse_non_grid_facts_preserve_old_rows(self):
+        if __package__:
+            from .sheets_layout import supplement
+        else:
+            from sheets_layout import supplement
+        existing = {"question": "What is the saved date?", "answer": "2025-09-20", "locator": "B24"}
+        result = supplement(self.sparse(), "book.xlsm", [existing.copy()])
+        self.assertEqual(result[0], existing)
+        facts = {r["kind"]: r["answer"] for r in result[1:]}
+        self.assertEqual(facts["drawing_anchor"], "C1:G6")
+        self.assertEqual(facts["drawing_text"], "Find region")
+        self.assertEqual(facts["control_binding"], "xl/activeX/object.xml")
+        self.assertEqual(facts["print_area"], "Hours!$A$1:$M$34")
+        self.assertEqual(facts["validation_scope"], "A4:B6")
+        self.assertEqual(facts["merged_range"], "E6:F6")
+        self.assertEqual(facts["sheet_order"], "Hours, Costs")
+        self.assertEqual(facts["hidden_tab"], "Costs")
+        self.assertEqual(sum(row.get("kind") == "control_name" for row in result), 1)
+
+    def test_sparse_review_is_bound_to_verified_evidence(self):
+        if __package__:
+            from .sheets_layout import CHECKED_LAYOUT, supplement
+        else:
+            from sheets_layout import CHECKED_LAYOUT, supplement
+        with self.assertRaisesRegex(ValueError, "Missing layout evidence"):
+            supplement(self.sparse(), next(iter(CHECKED_LAYOUT)), [])
+
+    def test_shortfall_only_no_synthetic_negatives(self):
+        if __package__:
+            from .sheets_layout import supplement
+        else:
+            from sheets_layout import supplement
+        existing = [{"answer": str(i)} for i in range(30)]
+        self.assertEqual(supplement(b"ignored", "book.xlsx", existing.copy()), existing)
+        empty = package({"xl/workbook.xml": "<workbook><sheets/></workbook>"})
+        self.assertEqual(supplement(empty, "blank.xlsx", []), [])
