@@ -53,7 +53,7 @@ _exports = {
     "ocr": ("OCRConfig", "OCRAgent", "ChatModelOCR"),
     "judge": ("TypeSafeJudge",),
     "agent": ("AgentDocument", "read_agent"),
-    "layout": ("LayoutChunk", "DocumentGraph", "read_layout"),
+    "layout": ("LayoutChunk", "GraphChunk", "DocumentGraph", "read_layout"),
     "workbook": (
         "WORKBOOK_SCHEMA_VERSION",
         "Workbook",

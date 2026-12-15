@@ -10,6 +10,14 @@ The native engine covers extraction, typed workbook views, archives, source-awar
 4. Stress large mixed archives and sparse sheets. Measure throughput, p95 latency and peak memory at fixed concurrency. Add cancellation and hard worker budgets before processing untrusted uploads in a shared service.
 5. Qualify opt-in provider integrations with authorized non-sensitive examples and explicit request budgets. Keep native extraction available offline.
 
+## Graph-aided retrieval preparation
+
+The [Python preview](graph-chunking.md) exports section ranges, source relationships and a separate index passage. The [benchmark](../benchmarks/outline/README.md) found a gain on repeated XML field names and regressions when prefixing English financial passages. Chunk size remains configurable.
+
+1. Prioritize source-backed links between repeated table headers, continued rows, footnotes, periods and units. Track every missing or contradictory citation, especially for evidence on multiple pages.
+2. Label fresh tasks across industries, languages, drawings and workbooks. Compare fixed Top K and equal reading budgets before changing any default.
+3. Validate the Python representation and source invariants before exposing equivalent graph options in the Rust API and CLI. Keep embedding, search and external review under caller control.
+
 ## Consumer adoption
 
 Exercise paired reads with immutable source versions. Compare retrieval quality, exact rows, cost preflight and actual token receipts. Change one format at a time and retain the original path for rollback. A matching import surface or a microbenchmark alone cannot establish readiness.

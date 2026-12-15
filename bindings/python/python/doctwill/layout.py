@@ -34,6 +34,24 @@ class LayoutChunk:
 
 
 @dataclass
+class GraphChunk(LayoutChunk):
+    """Text for indexing and a separate, auditable path to the original evidence."""
+
+    index_text: str
+    context_nodes: list[dict]
+
+    @property
+    def section_path(self) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                n["id"]
+                for n in self.context_nodes
+                if n["kind"] in {"heading", "sheet", "grid"} and n["signal"] != "source"
+            )
+        )
+
+
+@dataclass
 class DocumentGraph:
     filename: str
     digest: str
@@ -86,6 +104,7 @@ class DocumentGraph:
                 key = parent.parent
             return (
                 key,
+                getattr(c, "section_path", ()),
                 source.get("slide"),
                 source.get("layout"),
                 source.get("layer"),
@@ -119,14 +138,36 @@ class DocumentGraph:
                     found = candidate
         return found
 
+    def outline_candidates(self):
+        """Return candidate IDs, their original titles and positions, without answering any query."""
+        from .structure import candidates
+
+        return candidates(self)
+
+    def outline(self, *, headings=None):
+        """Return the document's inferred hierarchy with source positions and subtree extents."""
+        from .structure import project, sections
+
+        return sections(project(self, headings))
+
     def chunks(
-        self, max_size: int = 1200, *, measure: Callable[[str], int] = len, pack_rows: bool = True
+        self,
+        max_size: int = 1200,
+        *,
+        measure: Callable[[str], int] = len,
+        pack_rows: bool = True,
+        graph_aided: bool = False,
+        headings=None,
+        index_titles: bool = False,
     ) -> list[LayoutChunk]:
         """Pack related siblings. Size includes the heading path and repeated table header.
 
         Supply a tokenizer's length function to bound tokens instead of characters.
         On long sheets pack adjacent rows with a shared header. Set pack_rows=False
         for individually indexed rows. IDs are local to a graph and content hash.
+        Set graph_aided=True for separate index_text and context_nodes. Supplying
+        validated external headings also opts in. Text and primary sources are unchanged.
+        Use index_titles=True to prefix index_text with titles only where the whole body fits.
         """
         if max_size < 1:
             raise ValueError("max_size must be positive")
@@ -220,7 +261,11 @@ class DocumentGraph:
             previous = key
             path = []
             parent = b.parent
+            visited = set()
             while parent:
+                if parent in visited:
+                    raise ValueError("Cycle in layout parents")
+                visited.add(parent)
                 node = lookup[parent]
                 if node.text:
                     path.append(node.text)
@@ -304,6 +349,10 @@ class DocumentGraph:
             if isolate:
                 flush()
         flush()
+        if graph_aided or headings is not None or index_titles:
+            from .structure import enrich
+
+            return enrich(self, chunks, max_size, measure, headings, index_titles=index_titles)
         return chunks
 
 

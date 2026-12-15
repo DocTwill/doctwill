@@ -12,9 +12,13 @@ Install the Python package on CPython 3.10 or newer.
 python -m pip install doctwill
 ~~~
 
-## Development preview · 0.2.0.dev2
+## Development preview · 0.2.0.dev3
 
 Build this checkout for the preview. The installation command above installs the published release.
+
+[Graph-aided chunks](docs/graph-chunking.md) attach source-backed headings and relationships to a passage without changing its default index text. A field on page 86 can carry the message code from page 84 while retaining its own citation. Use `read_layout(path).chunks(max_size=1200, graph_aided=True)` for a character budget, or pass a tokenizer through `measure`.
+
+On a Taiwan invoice specification, 384-token passages with a 4,096-token reading limit located the correct field, page and message in **199 of 291** probes with the original text, **216** with local headings and **218** with externally reviewed headings. In [84 financial PDFs and the Taiwan specification](benchmarks/outline/README.md), the benefit varied by task. Compare [six passage sizes at the same reading budget](benchmarks/outline/sizes.md) before changing an index.
 
 [Structured agent output](docs/agent-output.md) separates document data, static formulas and workflows, CAD drawings, media and source references. For a single-hit answer, give the model the complete packet. See the [industry guide](docs/industry.md) for workbook and CAD conventions.
 

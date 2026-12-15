@@ -300,6 +300,7 @@ def build_context_requests(
         return (
             c.block_ids[0].partition(":")[0],
             c.parent,
+            getattr(c, "section_path", ()),
             src.get("sheet"),
             src.get("slide"),
             src.get("page", src.get("page_hint")),
@@ -379,6 +380,9 @@ def iter_contextual_records(
     chunk_size: int = 1200,
     context_size: int = 2400,
     measure: Callable[[str], int] = len,
+    graph_aided: bool = False,
+    headings=None,
+    index_titles: bool = False,
 ) -> Iterator[ContextualRecord]:
     """Emit request inputs and source references with bounded neighbor buffering.
 
@@ -390,9 +394,19 @@ def iter_contextual_records(
     if window < 0 or context_size < 1 or chunk_size < 1:
         raise ValueError("Invalid window or size")
     if isinstance(source, DocumentGraph):
-        stream = iter(source.chunks(chunk_size, measure=measure))
+        stream = iter(
+            source.chunks(
+                chunk_size,
+                measure=measure,
+                graph_aided=graph_aided,
+                headings=headings,
+                index_titles=index_titles,
+            )
+        )
         links, groups = _visual_index(source)
     else:
+        if graph_aided or headings is not None or index_titles:
+            raise ValueError("Pass a DocumentGraph for graph-aided context")
         stream = iter(source)
         links, groups = {}, {}
     pending = deque(islice(stream, window + 1))
