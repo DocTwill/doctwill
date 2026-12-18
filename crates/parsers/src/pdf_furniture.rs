@@ -866,9 +866,21 @@ impl Desk {
 
     /// Make the furniture of a document without any other text its text. The
     /// lines are set apart so as not to interrupt the body; where there is no
-    /// body, they are all that the document says.
+    /// body, they are all that the document says. A picture that is only
+    /// referred to, and not read, says nothing.
     pub fn restore(&mut self, out: &mut Builder) -> Result<()> {
-        if !out.doc.content.trim().is_empty() {
+        let doc = &out.doc;
+        let said = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+        let (mut at, mut text) = (0, false);
+        let pictures = doc
+            .blocks
+            .iter()
+            .filter(|b| b.kind == Kind::Image && b.reading.is_none());
+        for picture in pictures {
+            text |= said(doc.content.get(at..picture.start));
+            at = at.max(picture.end);
+        }
+        if text || said(doc.content.get(at..)) {
             return Ok(());
         }
         for line in std::mem::take(&mut self.kept) {

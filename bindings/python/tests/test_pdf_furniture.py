@@ -68,6 +68,50 @@ def test_a_document_of_running_lines_alone_keeps_them(tmp_path):
     assert furniture(doc) == []
 
 
+def gallery(path, body=b"", titled=True):
+    """Three pages with a photograph under a title that the file tags as a running head."""
+    from test_pdf_words import FONT, stream, write
+
+    head = b"/Artifact <</Type /Pagination /Subtype /Header>> BDC BT /F1 14 Tf 72 750 Td (Harbour Gallery) Tj ET EMC\n"
+    head = head if titled else b""
+    photo = b"/Type/XObject/Subtype/Image/Width 60/Height 40/ColorSpace/DeviceGray/BitsPerComponent 8"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>",
+        9: FONT,
+        10: stream(b"\x80" * 2400, photo),
+    }
+    for n in (3, 4, 5):
+        objects[n] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R"
+            b"/Resources<</Font<</F1 9 0 R>>/XObject<</Im1 10 0 R>>>>>>" % (n + 3)
+        )
+        objects[n + 3] = stream(head + b"q 300 0 0 200 72 300 cm /Im1 Do Q\n" + body)
+    return write(path, objects)
+
+
+def test_running_heads_over_pictures_alone_are_the_text(tmp_path):
+    # A picture that is only referred to says nothing, so the passages also
+    # keep the title that is all the document says.
+    path = gallery(tmp_path / "gallery.pdf")
+    for doc in (doctwill.load(path), doctwill.load(path, image_references=True)):
+        assert doc.content.count("Harbour Gallery") == 3
+        assert furniture(doc) == []
+    (item,) = doctwill.ingest(path)
+    assert item.status != "empty"
+    assert any("Harbour Gallery" in text for text, _ in item.records())
+    # With text of its own, the document leaves its running heads out.
+    body = b"BT /F1 10 Tf 72 200 Td (The harbour at dawn, seen from the old pier.) Tj ET\n"
+    path = gallery(tmp_path / "captioned.pdf", body)
+    doc = doctwill.load(path, image_references=True)
+    assert "Harbour Gallery" not in doc.content and "old pier" in doc.content
+    assert [f[1:] for f in furniture(doc)] == [("header", "Harbour Gallery")] * 3
+    # Pictures without any text still say that they need OCR.
+    (item,) = doctwill.ingest(gallery(tmp_path / "scan.pdf", titled=False))
+    assert item.status == "needs_ocr" and not list(item.records())
+    assert any("OCR may be required" in note for note in item.warnings)
+
+
 def test_a_larger_heading_in_the_same_place_stays(tmp_path):
     # The same words with another number in the same place on every page, but larger than the text.
     path = tmp_path / "chapters.pdf"

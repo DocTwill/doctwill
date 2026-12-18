@@ -5,6 +5,7 @@
 ### Fixed
 
 - Text recovery no longer runs the process out of memory on a PDF whose object streams unpack to millions of objects. Complex pages of such a file are not read a second time, and a warning says so.
+- `ingest()` keeps the running head of a PDF that says nothing else, also when its pages hold pictures. It called such a document empty.
 
 ### Documentation
 
