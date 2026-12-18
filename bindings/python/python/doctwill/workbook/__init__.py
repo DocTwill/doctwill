@@ -1,10 +1,8 @@
 # Adapted from doc2mark 0.10.0. See DOC2MARK-LICENSE.txt.
-"""Spreadsheets as typed tables: :func:`read_workbook` and :func:`render_for_model`.
+"""Import typed spreadsheet rows with read_workbook and render_for_model.
 
-One scan of the file finds every sheet's tables (title rows, header, typed columns, merged cells, summary
-rows), pictures, charts, comments and links; rows are then streamed from the file by
-:meth:`Table.iter_rows`, so a large sheet is never in memory as a whole. :func:`render_for_model` writes the
-same tables as text for a language model.
+Keep the workbook open while iterating. The native BIFF8 reader holds decoded
+cells in memory. CSV, TSV and worksheet XML are scanned and read again for rows.
 """
 
 from doctwill.workbook.model import (
@@ -52,11 +50,19 @@ __all__ = [
 
 
 def read_workbook(source, *, limits=None, filename=None, include_formulas=False, xls_engine="auto"):
-    """Read typed tables, formulas and artwork.
+    """Return a replayable Workbook. Close it when done or use a with statement.
 
-    The default reads tabular BIFF8 files natively. Pass xls_engine="native"
-    to forbid external conversion, or "libreoffice" for the legacy conversion path.
-    The utilities extra supplies the Python type helpers.
+    Pass a path, bytes or a binary stream for XLSX, XLSM, XLS, CSV or TSV.
+    Use filename to supply a format hint. Pass a WorkbookLimits instance
+    as limits. Request include_formulas for stored worksheet expressions.
+    The typed view can contain hidden values. Check sheet, row and column flags.
+
+    The reader can open supported XLS files and Standard AES-128 XLSX or XLSM
+    files that use Excel's built-in default password.
+
+    The default xls_engine="auto" reads simple BIFF8 tables directly and can
+    invoke LibreOffice for older or richer XLS files. Select "native" to forbid
+    conversion or "libreoffice" to require it for XLS.
     """
     from .reader import read_workbook as read
 

@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from typing import Literal, TypedDict
 
-from ._native import count_tokens
+from ._index import passage, table
+from ._native import count_tokens, index_text
+from ._units import UNIT, counter, heads, units, widen
 
 LayerKind = Literal["content", "scope", "detail", "relation"]
 
 
-class EmbeddingLayer(TypedDict):
+class _Place(TypedDict, total=False):
+    # [start, end) of the stretch of packet["text"] that a content or detail layer stands for.
+    span: list[int]
+    # Only in ChunkPacket.units: what a hit gives a reader, the names that its stretch needs and lacks, then the
+    # stretch, which starts at excerpt[lead:]: the unit's own, widened with the lines around it in the packet.
+    excerpt: str
+    lead: int
+    # [start, end) of packet["text"] that excerpt[lead:] is. It holds `span`.
+    excerpt_span: list[int]
+    # The blocks that excerpt_span touches, in passage order: they hold every line of the stretch that `source_ids`
+    # do not. All blocks of the packet where their places are not known. It holds `source_ids`.
+    excerpt_source_ids: list[str]
+
+
+class EmbeddingLayer(_Place):
+    """An index view with an ID, kind, text and citations local to its packet."""
+
     id: str
     kind: LayerKind
     text: str
@@ -19,6 +38,8 @@ class EmbeddingLayer(TypedDict):
 
 
 class LayeredRecord(TypedDict):
+    """The path, document digest, chunk ID, layers and corresponding evidence packet."""
+
     schema: str
     path: str
     document_sha256: str
@@ -28,17 +49,35 @@ class LayeredRecord(TypedDict):
 
 
 class ChunkPacket(dict):
-    """A normal chunk.v1 dictionary. Its vector projections are computed only on demand."""
+    """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_limit",)
+    __slots__ = ("_lettering", "_limit", "_units")
 
-    def __init__(self, packet: dict, limit: int = 4096):
+    def __init__(self, packet: dict, limit: int = 4096, units: list[tuple] | None = None):
         super().__init__(packet)
         self._limit = limit
+        # Text, start, end and citations of the search units, where the native reader has cut them.
+        self._units = units
+        # Each line of a drawing's lettering and its index form, where the drawing writes in capitals.
+        self._lettering = None
 
     @property
     def layers(self) -> list[EmbeddingLayer]:
+        """Return the available content, scope, detail and relation views."""
         return embedding_layers(self)
+
+    @property
+    def units(self) -> list[EmbeddingLayer]:
+        """Return detail units when present, otherwise the content layer.
+
+        Each span gives zero-based character offsets in the packet text, with
+        the end excluded. Use source_ids for the unit and excerpt_source_ids
+        for the wider excerpt. Its first lead characters supply missing context.
+        The remainder equals the packet slice selected by excerpt_span.
+        """
+        layers = _layers(self, True)
+        units = [x for x in layers if x["kind"] == "detail" and "span" in x]
+        return units or [x for x in layers if x["kind"] == "content"]
 
 
 def _unique(parts):
@@ -47,29 +86,6 @@ def _unique(parts):
 
 def _fits(value, budget):
     return len(value.encode()) <= budget or count_tokens(value) <= budget
-
-
-def _group(lines, prefix, budget):
-    """Keep a row or line intact when possible. Repeat only the explicit scope and header."""
-    from .layout import _split
-
-    pending = ""
-    for line in lines:
-        if not line.strip():
-            continue
-        attempt = pending + "\n" + line if pending else prefix + line
-        if _fits(attempt, budget):
-            pending = attempt
-            continue
-        if pending:
-            yield pending
-            pending = ""
-        if _fits(prefix + line, budget):
-            pending = prefix + line
-        else:
-            yield from _split(line, prefix, budget, count_tokens)
-    if pending:
-        yield pending
 
 
 def _scope(packet, refs):
@@ -137,7 +153,12 @@ def _relations(refs):
 
 def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
     """Project a single packet, without looking up neighboring text or running a workflow."""
-    primary = packet.get("index_text") or packet["text"]
+    return _layers(packet, False)
+
+
+def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
+    """The layers of a packet; with `excerpts`, its content and detail layers carry what a hit gives."""
+    primary = passage(packet)
     if not primary.strip():
         return []
     # Native spans and contextual passages use block IDs, not graph IDs.
@@ -152,24 +173,57 @@ def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
     refs = packet.get("context_nodes") or []
     evidence = _unique(e.get("id") for e in packet.get("evidence", ()))
     scope, parents = _scope(packet, refs)
+    scope = index_text(scope)
     budget = min(256, getattr(packet, "_limit", 4096))
     layers: list[EmbeddingLayer] = []
-    seen = set()
+    seen: dict[str, set] = {}
     counts = {}
+    # One count of tokens for the units of the passage and for the excerpts that widen them: the lines beside a unit
+    # were counted when its text was cut.
+    measure = counter()
+    # Where the cited blocks stand in the passage, in passage order, where ingest() could place them all. They
+    # neither overlap nor go back (_units.place).
+    placed = [(e["span"], e["id"]) for e in packet.get("evidence", ()) if "span" in e and e.get("id")]
+    starts = [a for (a, _), _ in placed]
+    ends = [b for (_, b), _ in placed]
 
-    def add(kind: LayerKind, text, sources):
+    def touched(start, end, sources):
+        """The blocks that [start, end) of the passage touches, with `sources`, in passage order: as a unit cites the
+        blocks of its own span, its excerpt cites those of its stretch. All blocks where their places are not
+        known."""
+        if not placed:
+            return _unique(evidence + sources)
+        near = {key for _, key in placed[bisect_right(ends, start) : bisect_left(starts, end)]}
+        return _unique([key for key in evidence if key in near or key in sources] + sources)
+
+    def add(kind: LayerKind, text, sources, span=None, names=""):
         key = " ".join(text.split())
-        if not key or key in seen:
+        # A unit is dropped only for the text of the content layer or of another unit: a search may embed
+        # the units alone, and they must cover the passage even where the scope layer repeats one of them,
+        # as the column names of a table do.
+        before = seen.get(key, set())
+        if not key or (before & {"content", "detail"} if kind == "detail" else before):
             return
-        seen.add(key)
+        seen.setdefault(key, set()).add(kind)
         counts[kind] = counts.get(kind, 0) + 1
-        layers.append({"id": f"{kind}.{counts[kind]}", "kind": kind, "text": text, "source_ids": sources})
+        layer = {"id": f"{kind}.{counts[kind]}", "kind": kind, "text": text, "source_ids": sources}
+        if span is not None:
+            layer["span"] = span
+            if excerpts:
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure)
+                stretch = packet["text"][start:end]
+                layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
+                layer["lead"] = len(names) + 1 if names else 0
+                layer["excerpt_span"] = [start, end]
+                layer["excerpt_source_ids"] = touched(start, end, sources)
+        layers.append(layer)
 
-    add("content", primary, evidence)
+    add("content", primary, evidence, [0, len(packet["text"])])
     if budget < 8:
         return layers
-    body = packet["text"]
-    header, lines = _table(body)
+    header, lines = _table(packet["text"])
+    if header:
+        header, _ = table(packet, header, lines)
     anchor = ""
     if packet.get("kind") == "row":
         data = packet.get("data", {})
@@ -185,30 +239,20 @@ def embedding_layers(packet: dict) -> list[EmbeddingLayer]:
     elif header:
         anchor = header
     named = "\n".join(_unique([scope, anchor]))
-    if named and _fits(named, budget):
+    # The search units: those the native reader cut (packed worksheet rows), else the units of a long
+    # passage. A passage that fits in one unit is searched by its content layer.
+    native = getattr(packet, "_units", None)
+    pieces = heads(native, packet["text"]) if native is not None else units(packet, primary, UNIT, measure)
+    if native is None and len(pieces) < 2:
+        pieces = []
+    # A unit of nothing but titles and names says the same, and has a place in the passage.
+    own = {" ".join(piece[0].split()) for piece in pieces}
+    if named and " ".join(named.split()) not in own and _fits(named, budget):
         add("scope", named, _unique(parents + evidence) if anchor else parents or evidence)
-    # Keep the original passage intact. Local details provide finer search keys
-    # for a long body, while the caller still returns the same parent packet.
-    if not _fits(body, budget) or (header and len(lines) > 1):
-        prefix = ""
-        for label in _unique([scope, header]):
-            if _fits(prefix + label + "\n", budget // 2):
-                prefix += label + "\n"
-        if not header and prefix and body.startswith(prefix):
-            lines = body[len(prefix) :].splitlines()
-        if header and len(lines) <= 16:
-            parts = (piece for line in lines for piece in _group([line], prefix, budget))
-        else:
-            parts = _group(lines, prefix, budget)
-        for part in parts:
-            add("detail", part, _unique(parents + evidence))
-    elif anchor and packet.get("kind") == "row":
-        # A compact value-only projection keeps repeated schema labels from
-        # dominating nearest-neighbor search on short tabular records.
-        values = [c["value"] for c in cells if c.get("value")]
-        compact = " | ".join(_unique([scope, anchor, *values]))
-        if _fits(compact, budget):
-            add("detail", compact, _unique(parents + evidence))
+    # Keep the original passage intact. The units of a long passage are finer search keys, each for the
+    # stretch of the passage that it covers, while the caller still returns the same parent packet.
+    for text, start, end, cited, names in pieces:
+        add("detail", text, cited, [start, end], names)
     # Each relation is explicitly grounded in this already-filtered packet.
     # Do not infer targets from prose or reread an entire related sheet.
     line = ""

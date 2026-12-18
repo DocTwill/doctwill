@@ -18,7 +18,7 @@ WORKBOOK_SCHEMA_VERSION = 1
 
 
 class WorkbookError(ProcessingError):
-    """A workbook could not be read. Base class of the two errors below."""
+    """Base class for invalid workbooks and exceeded workbook limits."""
 
 
 class InvalidWorkbookError(WorkbookError):
@@ -260,6 +260,7 @@ class SheetImage:
     * ``size``: in bytes.
     * ``description``: its alternative text, when it has one.
     * ``is_fallback``: True for a compatibility representation of an unsupported drawing.
+    * ``hidden``: True when the file hides the picture, or a group around it.
     """
 
     sheet: str
@@ -270,6 +271,7 @@ class SheetImage:
     description: str | None = None
     _read: Callable[[], bytes] = field(default=bytes, repr=False, compare=False)
     is_fallback: bool = False
+    hidden: bool = False
 
     def read(self) -> bytes:
         """The picture's bytes. They are only read when you ask."""
@@ -317,6 +319,7 @@ class SheetChart:
     * ``from_cell``: as for :class:`SheetImage`.
     * ``to_cell``: as for :class:`SheetImage`.
     * ``series``: the data series.
+    * ``hidden``: True when the file hides the chart, or a group around it.
     """
 
     sheet: str
@@ -325,6 +328,7 @@ class SheetChart:
     from_cell: str | None
     to_cell: str | None
     series: tuple[ChartSeries, ...] = ()
+    hidden: bool = False
 
 
 # --------------------------------------------------------------------------- sheets and the workbook
@@ -384,6 +388,15 @@ class Workbook:
     sheets: tuple[Sheet, ...]
     schema_version: int = WORKBOOK_SCHEMA_VERSION
     _on_close: list[Callable[[], None]] = field(default_factory=list, repr=False, compare=False)
+    # For each visible sheet the cells that do not show the value above, and those that do not tell their
+    # formula. A sheet without any is left out. Whoever shows values asks, and stops when this fails.
+    _unseen: Callable[[], dict] = field(default=dict, repr=False, compare=False)
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def incomplete(self) -> bool:
+        """Whether the reader needed to salvage a damaged package."""
+        return bool(self.warnings)
 
     def close(self) -> None:
         """Release the file. Reading rows or pictures afterwards raises :class:`WorkbookError`."""

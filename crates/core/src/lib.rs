@@ -1,9 +1,19 @@
 //! The versioned document model shared by Rust, Python and the CLI.
 mod agent;
+mod buffered;
+#[doc(hidden)]
+pub mod cancel;
+#[doc(hidden)]
+pub use buffered::json_bytes;
+mod quiet;
+mod shown;
 pub use agent::AgentView;
+#[doc(hidden)]
+pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+pub use shown::{Shown, is_amount, is_number};
 use std::{collections::BTreeMap, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -61,9 +71,52 @@ pub enum Format {
     Gif,
     Heic,
     Avif,
+    Dib,
+    Ico,
+    Pnm,
+    Tga,
+    Pcx,
+    Psd,
+    Pict,
+    Eps,
+    Jp2,
+    Jxl,
+    Jxr,
+    Emf,
+    Wmf,
+    Svg,
 }
 
 impl Format {
+    /// Formats decoded by the common picture reader.
+    pub fn is_picture(self) -> bool {
+        use Format::*;
+        matches!(
+            self,
+            Png | Jpeg
+                | Bmp
+                | Webp
+                | Tiff
+                | Gif
+                | Heic
+                | Avif
+                | Dib
+                | Ico
+                | Pnm
+                | Tga
+                | Pcx
+                | Psd
+                | Pict
+                | Eps
+                | Jp2
+                | Jxl
+                | Jxr
+                | Emf
+                | Wmf
+                | Svg
+        )
+    }
+
     pub fn detect(path: &Path) -> Result<Self> {
         let ext = path
             .extension()
@@ -94,6 +147,20 @@ impl Format {
             "gif" => Self::Gif,
             "heic" | "heif" => Self::Heic,
             "avif" => Self::Avif,
+            "ico" => Self::Ico,
+            "dib" => Self::Dib,
+            "pnm" | "ppm" | "pgm" | "pbm" | "pam" => Self::Pnm,
+            "pcx" => Self::Pcx,
+            "tga" => Self::Tga,
+            "psd" => Self::Psd,
+            "pict" | "pct" => Self::Pict,
+            "jp2" | "j2k" | "j2c" | "jpf" => Self::Jp2,
+            "jxr" | "wdp" | "hdp" => Self::Jxr,
+            "jxl" => Self::Jxl,
+            "emf" | "emz" => Self::Emf,
+            "wmf" | "wmz" => Self::Wmf,
+            "svg" | "svgz" => Self::Svg,
+            "eps" | "epsi" | "ept" => Self::Eps,
             "eml" => Self::Eml,
             "rtf" => Self::Rtf,
             "doc" => Self::Doc,
@@ -108,15 +175,32 @@ impl Format {
     }
 }
 
+/// Resource limits for one document or batch. Byte limits use binary units.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Limits {
+    /// Bytes in a single input, including an archive passed as input. Default 64 MiB.
     pub max_input_bytes: usize,
+    /// Bytes of document text. Default 128 MiB. Serialized output may need more space.
     pub max_output_bytes: usize,
+    /// Expanded archive bytes. Default 512 MiB; set it lower for untrusted uploads.
     pub max_archive_bytes: usize,
+    /// Archive members in a batch, media placements or OCR readings. Default 4,096.
+    /// The files of a folder or a list of paths do not count. To apply a custom
+    /// value to Office package parts as well, use [Limits::set_max_entries].
     pub max_entries: usize,
+    /// Maximum parts per Office or OpenDocument package. With `None`, a nondefault
+    /// `max_entries` applies here too. Otherwise the package default is 100,000.
+    /// An explicit `Some` takes precedence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_package_entries: Option<usize>,
+    /// Document blocks. Default 1,000,000.
     pub max_blocks: usize,
+    /// Table and worksheet cell budget. Default 10,000,000.
     pub max_cells: usize,
+    /// Byte budget for media and image data. Default 64 MiB.
     pub max_media_bytes: usize,
+    /// Pixel budget for a decoded picture or rendered PDF page. Default 32,000,000.
+    /// Individual decoders can impose additional limits.
     pub max_pixels: u64,
 }
 impl Default for Limits {
@@ -124,13 +208,21 @@ impl Default for Limits {
         Self {
             max_input_bytes: 64 << 20,
             max_output_bytes: 128 << 20,
-            max_archive_bytes: 256 << 20,
+            max_archive_bytes: 512 << 20,
             max_entries: 4096,
+            max_package_entries: None,
             max_blocks: 1_000_000,
             max_cells: 10_000_000,
             max_media_bytes: 64 << 20,
             max_pixels: 32_000_000,
         }
+    }
+}
+impl Limits {
+    /// Set the caller's entry ceiling everywhere, including Office packages.
+    pub fn set_max_entries(&mut self, count: usize) {
+        self.max_entries = count;
+        self.max_package_entries = Some(count);
     }
 }
 #[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -151,20 +243,31 @@ impl std::str::FromStr for TableStyle {
         }
     }
 }
+/// Document reader options. All flags default to false.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Options {
+    /// Rendering for tables such as merged grids. Defaults to [TableStyle::MinimalHtml].
     pub table_style: TableStyle,
+    /// Bounds on the work of reading a file. See [Limits] for defaults.
     pub limits: Limits,
+    /// CSV separator, detected by default. Use an ASCII byte other than NUL, CR, LF or
+    /// a double quote. TSV always uses tab.
     pub delimiter: Option<u8>,
+    /// Fail at a malformed JSON Lines record. The default document read keeps its line as text,
+    /// warns and marks the document incomplete.
     pub strict_jsonl: bool,
+    /// Keep supported pictures as base64-encoded PNGs in [Document::images].
     pub extract_images: bool,
-    /// Retain PDF picture placements without decoding the raster.
+    /// Request PDF picture placements without exporting image data.
     pub image_references: bool,
-    /// Estimate distinct PDF OCR inputs without rendering or calling a provider.
+    /// Estimate PDF OCR inputs when OCR and image extraction are both off.
     pub estimate_ocr: bool,
     /// Include document boundaries in Markdown used for text-only replay.
     pub location_markers: bool,
+    /// With OCR enabled, include text-bearing PDF pages and small embedded pictures
+    /// within the selected OCR scope.
     pub force_ocr: bool,
+    /// Collect visible XLSX and XLSM formulas with stored results. No recalculation.
     pub include_formulas: bool,
     /// Collect static spreadsheet workflow evidence, without running any macros.
     pub include_workflows: bool,
@@ -219,6 +322,16 @@ pub enum Source {
     Page {
         page: usize,
     },
+    /// The header of a Word document, read once at the start of the first
+    /// section that shows it. One-based.
+    Header {
+        section: usize,
+    },
+    /// The footer of a Word document, read once at the end of the first
+    /// section that shows it. One-based.
+    Footer {
+        section: usize,
+    },
     Document,
 }
 
@@ -245,6 +358,9 @@ pub struct Block {
     pub kind: Kind,
     pub level: Option<u8>,
     pub source: Source,
+    /// The text was read from a picture: an index in `Document.readings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -261,6 +377,114 @@ pub struct Document {
     /// Native drawing graph and resolved CAD occurrences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cad: Option<Value>,
+    /// Every picture or page that OCR was asked to read, read or not. Empty without OCR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readings: Vec<Reading>,
+}
+
+/// One picture or page given to OCR: where it is, what became of it, and who read it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reading {
+    /// The page, slide, sheet cell or element the picture belongs to.
+    pub source: Source,
+    /// `page` for a rendered PDF page, `file` for a file that is a picture,
+    /// `picture` for a picture inside a document.
+    pub object: String,
+    /// The blocks written from it, `[start_block, end_block)`. Empty unless read.
+    pub start_block: usize,
+    pub end_block: usize,
+    pub status: ReadStatus,
+    /// The recognizer and the model it used, as the caller configured them.
+    pub provider: String,
+    pub model: String,
+    /// The recognizer's own confidence from 0 to 1, where it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// The standard picture: its size and the digest of its pixels.
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+    /// What was sent: one entry for each piece, scaled and cut to the
+    /// limits of the reader. Empty when nothing was sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<Sent>,
+    /// One-based page of a picture file with several pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<usize>,
+    /// The reading of an identical picture whose text stands at its first place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<usize>,
+    /// Why it was not read, in one sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One picture as it went to the reader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadStatus {
+    /// Its text is in the blocks.
+    Read,
+    /// The same picture was read before; its text stands there.
+    Repeat,
+    /// A local check found nothing that could be text, so it was not sent.
+    NoText,
+    /// The recognizer answered with nothing.
+    Empty,
+    /// The recognizer refused to read it.
+    Refused,
+    /// The answer stopped at the recognizer's output limit.
+    Cut,
+    /// The recognizer was not sure enough of what it read.
+    LowConfidence,
+    /// The picture could not be decoded or the recognizer failed.
+    Failed,
+    /// A limit of the reader stopped it before it was read.
+    Skipped,
+}
+
+impl Source {
+    /// The place in words, for warnings: `page 3`, `sheet Costs, cell B12`.
+    pub fn place(&self) -> String {
+        match self {
+            Source::Page { page } => format!("page {page}"),
+            Source::Slide { slide } => format!("slide {slide}"),
+            Source::Cell { sheet, row, column } => {
+                let mut name = String::new();
+                let mut n = *column;
+                while n > 0 {
+                    let digit = (n - 1) % 26;
+                    name.insert(0, char::from(b'A' + digit as u8));
+                    n = (n - 1) / 26;
+                }
+                format!("sheet {sheet}, cell {name}{row}")
+            }
+            Source::Sheet { sheet, row: None } => format!("sheet {sheet}"),
+            Source::Sheet {
+                sheet,
+                row: Some(row),
+            } => format!("sheet {sheet}, row {row}"),
+            Source::Element { element } => format!("element {element}"),
+            Source::Lines { first, last } if first == last => format!("line {first}"),
+            Source::Lines { first, last } => format!("lines {first}-{last}"),
+            Source::Row { row } => format!("row {row}"),
+            Source::Cad { layout, handle, .. } => match handle {
+                Some(handle) => format!("layout {layout}, handle {handle}"),
+                None => format!("layout {layout}"),
+            },
+            Source::Header { section } => format!("the header of section {section}"),
+            Source::Footer { section } => format!("the footer of section {section}"),
+            Source::Document => "the document".into(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -281,7 +505,13 @@ pub struct Table {
     pub end_block: usize,
     pub rows: usize,
     pub columns: usize,
+    /// The name of each column. Where a header has several rows, its names are joined from the
+    /// outside in: `2024 / Net`.
     pub headers: Vec<String>,
+    /// The rows that hold these names, counted from one. Rows above them are titles and notes.
+    /// Empty where no row names the columns.
+    #[serde(default)]
+    pub header_rows: Vec<usize>,
     pub merges: Vec<Merge>,
     pub range: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +538,10 @@ pub struct TableCell {
     pub rowspan: usize,
     pub colspan: usize,
     pub text: String,
+    /// What a worksheet stores, where `text` is not already that number: plain digits, or a date
+    /// and time in ISO 8601 order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 impl TableCell {
@@ -318,6 +552,7 @@ impl TableCell {
             rowspan: 1,
             colspan: 1,
             text: text.to_owned(),
+            value: None,
         }
     }
 }
@@ -343,7 +578,25 @@ pub struct Builder {
     pub table_style: TableStyle,
     pub doc: Document,
     pub limits: Limits,
+    /// While set, every finished block was read from this picture (`Document.readings`).
+    pub reading: Option<usize>,
 }
+
+/// The SHA-256 of some bytes in hexadecimal digits.
+pub fn sha256(bytes: &[u8]) -> String {
+    sha256_of(&[bytes])
+}
+
+/// The same for bytes that come in several parts.
+pub fn sha256_of(parts: &[&[u8]]) -> String {
+    let digit = |value: u8| char::from(b"0123456789abcdef"[usize::from(value)]);
+    let mut hash = Sha256::new();
+    parts.iter().for_each(|part| hash.update(part));
+    let hash = hash.finalize();
+    let pairs = hash.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    pairs.map(digit).collect()
+}
+
 impl Builder {
     pub fn new(path: &Path, format: Format, bytes: &[u8], limits: Limits) -> Result<Self> {
         if bytes.len() > limits.max_input_bytes {
@@ -357,7 +610,7 @@ impl Builder {
                 .into_owned(),
             format,
             size_bytes: bytes.len(),
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: sha256(bytes),
             fields: BTreeMap::new(),
         };
         Ok(Self {
@@ -373,8 +626,10 @@ impl Builder {
                 images: vec![],
                 tables: vec![],
                 cad: None,
+                readings: vec![],
             },
             limits,
+            reading: None,
         })
     }
     pub fn field(&mut self, key: &'static str, value: impl Into<Value>) {
@@ -411,6 +666,7 @@ impl Builder {
         self.pending_marker = Some((unit, number));
     }
     pub fn start_block(&mut self) -> Result<usize> {
+        cancel::check()?;
         if let Some((unit, number)) = self.pending_marker.take() {
             self.append(&format!("<!-- {unit} {number} -->\n\n"))?;
         }
@@ -432,6 +688,7 @@ impl Builder {
             kind,
             level,
             source,
+            reading: self.reading,
         });
         Ok(())
     }
@@ -448,5 +705,15 @@ impl Builder {
         let start = self.start_block()?;
         self.append(text)?;
         self.finish_block(start, kind, source, level)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hashes_are_written_in_small_digits() {
+        let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(super::sha256(b"abc"), known);
+        assert_eq!(super::sha256_of(&[b"a", b"", b"bc"]), known);
     }
 }

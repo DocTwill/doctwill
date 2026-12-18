@@ -10,8 +10,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare import READERS, encode, load_model, questions, rows, save
-from retrieve_score import single
-from search import search
 
 # Nothing is removed from the evidence a downstream reader would receive.
 DECORATION = re.compile(r'(?m)^[ \t]*\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*$|(?<!\\)\||\*{2}|["{}\[\]`]+')
@@ -22,6 +20,9 @@ def project(s):
 
 
 def run(root, model, index, scratch, engine):
+    from retrieve_score import single
+    from search import search
+
     scratch = scratch / engine
     name = "projection"
     source = index / engine

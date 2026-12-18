@@ -1,0 +1,80 @@
+"""A link that a file draws line by line stays one link, with the words of each line."""
+
+from __future__ import annotations
+
+import re
+
+import doctwill
+import pytest
+
+REFERENCES = [
+    (
+        "https://example.org/ref/52",
+        [
+            "Knowlton, N., Weigt, L.A., 1998. New dates and new rates for",
+            "divergence across the Isthmus of Panama. Proc. R. Soc. B 265.",
+        ],
+    ),
+    (
+        "https://example.org/ref/53",
+        [
+            "Kopac, S., Cohan, F.M., 2011. A theory-based pragmatism for",
+            "discovering and classifying newly divergent bacterial species.",
+        ],
+    ),
+]
+
+
+def references(path, reach):
+    """Two references of two lines, each line with its own link area. The area of the
+    first line of the second reference reaches `reach` points up into the line above,
+    and the file lists it first."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Times-Roman", 10)
+    y, areas = 700, []
+    for address, lines in REFERENCES:
+        for k, line in enumerate(lines):
+            canvas.drawString(72, y, line)
+            top = y + 9 + (reach if (address, k) == (REFERENCES[1][0], 0) else 0)
+            areas.append((address, (72, y - 2, 72 + stringWidth(line, "Times-Roman", 10), top)))
+            y -= 12
+        y -= 4
+    canvas.drawString(72, y - 20, "The two works above are cited in the text of the chapter.")
+    for address, area in sorted(areas, key=lambda a: a[0] != REFERENCES[1][0]):
+        canvas.linkURL(address, area, relative=0, thickness=0)
+    canvas.save()
+    return doctwill.load(path).content
+
+
+@pytest.mark.parametrize("reach", [0, 7])
+def test_each_reference_is_one_link(tmp_path, reach):
+    text = references(tmp_path / "refs.pdf", reach)
+    found = re.findall(r"\[([^\]]*)\]\((https://example\.org/ref/\d+)\)", text)
+    assert [address for _, address in found] == [a for a, _ in REFERENCES]
+    for (words, _), (_, lines) in zip(found, REFERENCES):
+        assert words == " ".join(lines)
+
+
+def test_a_link_keeps_the_space_after_its_words(tmp_path):
+    """A link area over a line whose runs change their font: the space that ends one run
+    stays between the words, outside the link, and the two runs make one link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "visit.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    x, y, runs = 72, 700, [("Times-Roman", "To help the society, visit "), ("Helvetica", "example.org")]
+    for font, words in runs:
+        canvas.setFont(font, 10)
+        canvas.drawString(x, y, words)
+        x += stringWidth(words, font, 10)
+    canvas.setFont("Times-Roman", 10)
+    canvas.drawString(x, y, " or call the office.")
+    canvas.linkURL("https://example.org/", (72, y - 2, x, y + 9), relative=0, thickness=0)
+    canvas.save()
+    text = doctwill.load(path).content
+    assert "visit example.org](https://example.org/) or call" in text
+    assert "visitexample" not in text

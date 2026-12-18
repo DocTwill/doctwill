@@ -1,0 +1,709 @@
+//! What of a page nobody can bring to the screen. An element that hides itself, by the `hidden`
+//! attribute or by a style `display:none` or `visibility:hidden` written on it, is left out with
+//! all it holds, unless the page says how a person shows it: a control that shows names it from
+//! outside of it (`aria-controls`, `href="#…"`, `data-target`, `data-bs-target`, `popovertarget`
+//! or `commandfor`), or the page's own program names its id as a quoted word (`'more'`,
+//! `"#more"`, or an item of a selector list) from outside of it, in an event handler (`onclick`
+//! and the like) or a `javascript:` link of an element that shows, or in a script that the page
+//! runs (not one it loads from elsewhere), or its role is one that a click opens (a tab panel,
+//! dialog, menu, list box or tooltip), or it is a `dialog` or a popover. In an element that only
+//! `visibility:hidden` hides, an element that says `visibility:visible` shows.
+//! `hidden="until-found"` hides nothing: the browser shows it when its words are searched. A page
+//! that shows none of its words while some are hidden is hidden until a script shows it, as while
+//! it loads: then nothing is left out, and a warning says so.
+//!
+//! Reason: what no visitor can bring to the screen is not what the page says, and in a search
+//! index it can carry instructions to a model that nobody sees. An element that the page's own
+//! program handles can come to the screen; a planted text has no such name. An id that is an
+//! ordinary word can be named by chance, and then the element is read.
+use htmd::node::{Node as Dom, NodeType};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+};
+
+/// Roles of an element that a click opens.
+const OPENED: [&str; 6] = [
+    "tabpanel",
+    "dialog",
+    "alertdialog",
+    "menu",
+    "listbox",
+    "tooltip",
+];
+
+thread_local! {
+    /// The elements left out of the pages being read on this thread, the innermost page last,
+    /// each with whether elements in it show themselves again.
+    static PAGES: RefCell<Vec<HashMap<Vec<u8>, bool>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A node of one tree, as its `Hash` names it: htmd writes the tree and the place of the node in
+/// it, so equal bytes mean the same node.
+fn key(node: &Dom) -> Vec<u8> {
+    #[derive(Default)]
+    struct Bytes(Vec<u8>);
+    impl Hasher for Bytes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+    let mut bytes = Bytes::default();
+    node.hash(&mut bytes);
+    bytes.0
+}
+
+/// Whether the page being read leaves out an element that hides itself, and if so whether
+/// elements in it show themselves again. Outside of a page, as before this rule, it is left out
+/// whole.
+fn found(node: &Dom) -> Option<bool> {
+    PAGES.with(|pages| match pages.borrow().last() {
+        None => Some(false),
+        Some(page) => page.get(&key(node)).copied(),
+    })
+}
+
+/// Whether the page being read leaves out an element that hides itself.
+pub(super) fn left_out(node: &Dom) -> bool {
+    found(node).is_some()
+}
+
+/// How an element hides itself. A child can show itself again inside an element that only
+/// `visibility:hidden` hides, never inside one that is not displayed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Hiding {
+    Displayed,
+    Visible,
+}
+
+/// What a style written on an element says: whether it is not displayed, and its visibility if
+/// it gives one. The last rule of each counts, as in a browser.
+fn rules(style: Option<&str>) -> (bool, Option<bool>) {
+    let (mut none, mut visible) = (false, None);
+    for rule in style.unwrap_or_default().split(';') {
+        let Some((key, value)) = rule.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.split('!').next().unwrap_or("").trim());
+        if key.eq_ignore_ascii_case("display") {
+            none = value.eq_ignore_ascii_case("none");
+        } else if key.eq_ignore_ascii_case("visibility") {
+            visible = match value {
+                _ if value.eq_ignore_ascii_case("hidden") => Some(false),
+                _ if value.eq_ignore_ascii_case("visible") => Some(true),
+                _ => None,
+            };
+        }
+    }
+    (none, visible)
+}
+
+/// How the element hides itself, if it does: the `hidden` attribute, unless the browser shows it
+/// when its words are searched, or its own style.
+pub(super) fn hiding(hidden: Option<&str>, style: Option<&str>) -> Option<Hiding> {
+    if hidden.is_some_and(|value| !value.trim().eq_ignore_ascii_case("until-found")) {
+        return Some(Hiding::Displayed);
+    }
+    match rules(style) {
+        (true, _) => Some(Hiding::Displayed),
+        (false, Some(false)) => Some(Hiding::Visible),
+        _ => None,
+    }
+}
+
+/// The visibility that a style gives an element, if it gives one.
+fn visibility(style: Option<&str>) -> Option<bool> {
+    rules(style).1
+}
+
+/// Whether the page being read leaves out a node, by itself or by an element around it.
+pub(super) fn within(node: &Dom) -> bool {
+    // An element that says `visibility:visible` shows through an element that only
+    // `visibility:hidden` hides.
+    let mut lit = false;
+    let mut at = Some(node.clone());
+    while let Some(node) = at {
+        if node.node_type() == NodeType::Element {
+            if super::skipped(node.tag_name().unwrap_or("")) {
+                return true;
+            }
+            let style = node.attr("style");
+            let style = style.as_deref();
+            match hiding(node.attr("hidden").as_deref(), style) {
+                Some(Hiding::Displayed) if left_out(&node) => return true,
+                Some(Hiding::Visible) if !lit && left_out(&node) => return true,
+                _ => {}
+            }
+            lit |= visibility(style) == Some(true);
+        }
+        at = node.parent();
+    }
+    false
+}
+
+/// The elements in a left-out element that show themselves again, in order, none inside another.
+pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
+    let mut islands = vec![];
+    if found(node) != Some(true) {
+        return islands;
+    }
+    let mut stack = vec![];
+    let push = |stack: &mut Vec<Dom<'a>>, node: &Dom<'a>| {
+        let mut child = node.last_child();
+        while let Some(node) = child {
+            child = node.prev_sibling();
+            stack.push(node);
+        }
+    };
+    push(&mut stack, node);
+    while let Some(node) = stack.pop() {
+        if node.node_type() != NodeType::Element || super::skipped(node.tag_name().unwrap_or("")) {
+            continue;
+        }
+        let style = node.attr("style");
+        let style = style.as_deref();
+        if hiding(node.attr("hidden").as_deref(), style) == Some(Hiding::Displayed)
+            && left_out(&node)
+        {
+            continue;
+        }
+        if visibility(style) == Some(true) {
+            islands.push(node);
+        } else {
+            push(&mut stack, &node);
+        }
+    }
+    islands
+}
+
+/// How the walk meets a node.
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    Enter,
+    Leave,
+    /// An element that no page shows, such as its `head` or a script: what it holds is not walked.
+    Pass,
+}
+
+/// The elements of a page that no page shows, such as its `head` and scripts, are not walked.
+fn walk<'a>(root: &Dom<'a>, mut step: impl FnMut(&Dom<'a>, Visit)) {
+    let mut open: Vec<Dom<'a>> = Vec::new();
+    let mut next = root.first_child();
+    loop {
+        while let Some(node) = next {
+            let element = node.node_type() == NodeType::Element;
+            if element && super::skipped(node.tag_name().unwrap_or("")) {
+                step(&node, Visit::Pass);
+                next = node.next_sibling();
+                continue;
+            }
+            step(&node, Visit::Enter);
+            if element {
+                next = node.first_child();
+                open.push(node);
+            } else {
+                next = node.next_sibling();
+            }
+        }
+        let Some(done) = open.pop() else {
+            return;
+        };
+        step(&done, Visit::Leave);
+        next = done.next_sibling();
+    }
+}
+
+/// The script types that a browser runs (the JavaScript MIME types of the HTML standard).
+const JAVASCRIPT: [&str; 16] = [
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
+
+/// Whether a script is one that the page runs from its own text: not one that it loads from
+/// elsewhere, which is not read, nor data or a template under a type of its own.
+fn runs(script: &Dom) -> bool {
+    if script.attr("src").is_some() {
+        return false;
+    }
+    let kind = match (script.attr("type"), script.attr("language")) {
+        (Some(kind), _) => kind.to_ascii_lowercase(),
+        (None, Some(language)) if !language.trim().is_empty() => {
+            format!("text/{}", language.trim().to_ascii_lowercase())
+        }
+        _ => String::new(),
+    };
+    let kind = kind.split(';').next().unwrap_or("").trim();
+    kind.is_empty() || kind == "module" || JAVASCRIPT.contains(&kind)
+}
+
+/// The scripts that the page runs in an element that is not walked: the element itself, or
+/// those in the `head`.
+fn scripts<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
+    let mut scripts = vec![];
+    let mut stack = vec![node.clone()];
+    while let Some(node) = stack.pop() {
+        match node.tag_name().unwrap_or("") {
+            "script" if runs(&node) => scripts.push(node),
+            "head" => {
+                let mut child = node.last_child();
+                while let Some(node) = child {
+                    child = node.prev_sibling();
+                    if node.node_type() == NodeType::Element {
+                        stack.push(node);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    scripts
+}
+
+/// The code of an attribute that the page runs, if it holds some: an event handler (`onclick`
+/// and the like), or a `javascript:` link.
+fn code<'v>(key: &str, value: &'v str) -> Option<&'v str> {
+    if key.len() > 2 && key.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on")) {
+        return Some(value);
+    }
+    let value = value.trim_start();
+    let scheme = value
+        .get(..11)
+        .is_some_and(|s| s.eq_ignore_ascii_case("javascript:"));
+    (key == "href" && scheme).then(|| &value[11..])
+}
+
+/// Calls `name` with each quoted word of a program: the text of a string (`'more'`, `"#more"`),
+/// or an item of a selector list in it (`"#one, #two"`), without its `#`. Comments are passed
+/// over, and a quote that its line ends before it closes opens no string, so that a stray quote
+/// costs one line at most. One pass over the code.
+fn quoted(code: &str, name: &mut impl FnMut(&str)) {
+    let bytes = code.as_bytes();
+    let mut at = 0;
+    while let Some(&quote) = bytes.get(at) {
+        match quote {
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at = code[at..].find('\n').map_or(bytes.len(), |end| at + end);
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = code[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| at + 2 + end + 2);
+            }
+            b'\'' | b'"' | b'`' => {
+                let (start, mut end) = (at + 1, at + 1);
+                let closed = loop {
+                    match bytes.get(end) {
+                        None => break false,
+                        Some(b'\\') => end += 2,
+                        Some(&byte) if byte == quote => break true,
+                        Some(b'\n') if quote != b'`' => break false,
+                        Some(_) => end += 1,
+                    }
+                };
+                if !closed {
+                    at = end;
+                    continue;
+                }
+                for item in code[start..end].split(',') {
+                    let item = item.trim();
+                    let id = item.strip_prefix('#').unwrap_or(item);
+                    if !id.is_empty() && !id.contains(char::is_whitespace) {
+                        name(id);
+                    }
+                }
+                at = end + 1;
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// What a page leaves out, how much of each kind, and whether it is hidden until a script shows it.
+#[derive(Default)]
+pub(super) struct Unseen {
+    elements: HashMap<Vec<u8>, bool>,
+    /// The tags of the elements left out, so that the converter can pass over them.
+    pub(super) tags: Vec<String>,
+    /// The parts left out, each counted once whatever it holds, by kind.
+    pub(super) counts: Vec<(&'static str, usize)>,
+    /// All words of the page are hidden: it is read whole.
+    pub(super) loading: bool,
+}
+
+/// An element that hides itself.
+struct Part<'a> {
+    node: Dom<'a>,
+    tag: String,
+    hiding: Hiding,
+    /// Its place in the order of the elements of the page, and the place after its last element.
+    start: usize,
+    end: usize,
+    /// The nearest element around it that hides itself.
+    outer: Option<usize>,
+    /// Its role or its kind says that a click opens it.
+    opened: bool,
+    /// Its letters and digits, and its pictures.
+    letters: usize,
+    pictures: usize,
+    /// Those of them that `visibility:visible` shows again.
+    lit: (usize, usize),
+    /// Its letters and digits that stand in no element in it that hides itself, nor in text for
+    /// browsers without scripts, nor in an element that shows itself again.
+    own: usize,
+}
+
+/// An element being walked.
+struct Frame {
+    part: Option<usize>,
+    hiding: Option<Hiding>,
+    /// Whether `visibility` lets it show.
+    visible: bool,
+    letters: usize,
+    pictures: usize,
+    lit: (usize, usize),
+}
+
+/// A control of the page: its place, the innermost element around it that hides itself, and the
+/// ids that it names.
+struct Control {
+    place: usize,
+    guard: Option<usize>,
+    ids: Vec<String>,
+}
+
+/// Code that the page runs, which can name the elements that it handles: a script, or an element
+/// with an event handler or a `javascript:` link, with its place and the innermost element around
+/// it that hides itself. A script runs wherever it stands.
+struct Program<'a> {
+    node: Dom<'a>,
+    place: usize,
+    guard: Option<usize>,
+}
+
+/// A step of the walk over what can be shown.
+enum Step {
+    Control(usize),
+    Show(usize),
+}
+
+impl Unseen {
+    /// Find what nothing on the page can show.
+    pub(super) fn find(root: &Dom) -> Self {
+        let (mut parts, mut controls) = (Vec::<Part>::new(), Vec::<Control>::new());
+        // The first element with each id, if it hides itself: the one that a control names.
+        let mut ids: HashMap<String, Option<usize>> = HashMap::new();
+        let (mut frames, mut inner) = (Vec::<Frame>::new(), Vec::<usize>::new());
+        // `seen`: the letters and digits that show, outside of what hides itself.
+        let (mut place, mut fallback, mut seen) = (0, 0, 0);
+        let mut programs = Vec::<Program>::new();
+        walk(root, |node, visit| {
+            if visit == Visit::Pass {
+                // Scripts in text for browsers without scripts never run.
+                if fallback == 0 {
+                    for node in scripts(node) {
+                        let guard = None;
+                        programs.push(Program { node, place, guard });
+                        place += 1;
+                    }
+                }
+                return;
+            }
+            let entering = visit == Visit::Enter;
+            if node.node_type() != NodeType::Element {
+                let Some(text) = node.text() else {
+                    return;
+                };
+                let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
+                let Some(frame) = frames.last_mut() else {
+                    seen += letters;
+                    return;
+                };
+                frame.letters += letters;
+                if frame.visible {
+                    frame.lit.0 += letters;
+                }
+                // Text for browsers without scripts says nothing of what the page shows.
+                if fallback > 0 {
+                    return;
+                }
+                match inner.last() {
+                    None => seen += letters,
+                    Some(&part) if frame.visible && parts[part].hiding == Hiding::Visible => {
+                        seen += letters;
+                    }
+                    Some(&part) => parts[part].own += letters,
+                }
+                return;
+            }
+            let tag = node.tag_name().unwrap_or("");
+            if !entering {
+                let Some(frame) = frames.pop() else {
+                    return;
+                };
+                fallback -= usize::from(tag == "noscript");
+                if let Some(at) = frame.part {
+                    inner.pop();
+                    let part = &mut parts[at];
+                    (part.end, part.letters, part.pictures) =
+                        (place, frame.letters, frame.pictures);
+                    part.lit = frame.lit;
+                }
+                if let Some(outer) = frames.last_mut() {
+                    outer.letters += frame.letters;
+                    outer.pictures += frame.pictures;
+                    // Nothing in an element that is not displayed shows.
+                    if frame.hiding != Some(Hiding::Displayed) {
+                        outer.lit.0 += frame.lit.0;
+                        outer.lit.1 += frame.lit.1;
+                    }
+                }
+                return;
+            }
+            let attrs = node.attrs();
+            let hiding = hiding(attrs.get("hidden"), attrs.get("style"));
+            let part = hiding.map(|hiding| {
+                let opened = tag == "dialog"
+                    || attrs.get("popover").is_some()
+                    || (attrs.get("role")).is_some_and(|role| {
+                        let mut roles = role.split_whitespace();
+                        roles.any(|role| OPENED.iter().any(|o| role.eq_ignore_ascii_case(o)))
+                    });
+                parts.push(Part {
+                    node: node.clone(),
+                    tag: tag.to_owned(),
+                    hiding,
+                    start: place,
+                    end: place,
+                    outer: inner.last().copied(),
+                    opened,
+                    letters: 0,
+                    pictures: 0,
+                    lit: (0, 0),
+                    own: 0,
+                });
+                inner.push(parts.len() - 1);
+                parts.len() - 1
+            });
+            if let Some(id) = attrs.get("id").map(str::trim).filter(|id| !id.is_empty()) {
+                ids.entry(id.to_owned()).or_insert(part);
+            }
+            let mut named = vec![];
+            for (key, value) in &attrs {
+                let value = value.trim();
+                match key {
+                    "aria-controls" => named.extend(value.split_whitespace().map(str::to_owned)),
+                    "href" | "data-target" | "data-bs-target" => {
+                        if let Some(id) = value.strip_prefix('#')
+                            && !id.contains(|c: char| c.is_whitespace() || c == ',')
+                        {
+                            named.push(id.to_owned());
+                        }
+                    }
+                    "popovertarget" | "commandfor" => named.push(value.to_owned()),
+                    _ => {}
+                }
+            }
+            named.retain(|id| !id.is_empty());
+            let guard = inner.last().copied();
+            if !named.is_empty() {
+                controls.push(Control {
+                    place,
+                    guard,
+                    ids: named,
+                });
+            }
+            if attrs.iter().any(|(key, value)| code(key, value).is_some()) {
+                let node = node.clone();
+                programs.push(Program { node, place, guard });
+            }
+            fallback += usize::from(tag == "noscript");
+            let visible = visibility(attrs.get("style"))
+                .unwrap_or_else(|| frames.last().is_none_or(|frame| frame.visible));
+            let pictures = usize::from(tag == "img");
+            let lit = (0, if visible { pictures } else { 0 });
+            frames.push(Frame {
+                part,
+                hiding,
+                visible,
+                letters: 0,
+                pictures,
+                lit,
+            });
+            place += 1;
+        });
+        // What the page's program names, each word looked up among the ids of the page.
+        for program in programs {
+            let mut named = HashSet::new();
+            let mut name = |word: &str| {
+                if ids.contains_key(word) && !named.contains(word) {
+                    named.insert(word.to_owned());
+                }
+            };
+            if program.node.tag_name() == Some("script") {
+                let mut child = program.node.first_child();
+                while let Some(node) = child {
+                    child = node.next_sibling();
+                    if let Some(text) = node.text() {
+                        quoted(&text, &mut name);
+                    }
+                }
+            } else {
+                for (key, value) in &program.node.attrs() {
+                    if let Some(code) = code(key, value) {
+                        quoted(code, &mut name);
+                    }
+                }
+            }
+            if !named.is_empty() {
+                controls.push(Control {
+                    place: program.place,
+                    guard: program.guard,
+                    ids: named.into_iter().collect(),
+                });
+            }
+        }
+        Self::settle(&parts, &controls, &ids, seen)
+    }
+
+    /// Which elements that hide themselves a person can bring to the screen: those that a role
+    /// opens, and those that a control that shows names from outside of them.
+    fn settle(
+        parts: &[Part<'_>],
+        controls: &[Control],
+        ids: &HashMap<String, Option<usize>>,
+        seen: usize,
+    ) -> Self {
+        let mut revealed: Vec<bool> = parts.iter().map(|part| part.opened).collect();
+        let mut shown = vec![false; parts.len()];
+        let (mut guarded, mut inside) = (vec![vec![]; parts.len()], vec![vec![]; parts.len()]);
+        let mut work = vec![];
+        for (at, control) in controls.iter().enumerate() {
+            match control.guard {
+                Some(guard) => guarded[guard].push(at),
+                None => work.push(Step::Control(at)),
+            }
+        }
+        for (at, part) in parts.iter().enumerate() {
+            match part.outer {
+                Some(outer) => inside[outer].push(at),
+                None if revealed[at] => work.push(Step::Show(at)),
+                None => {}
+            }
+        }
+        while let Some(step) = work.pop() {
+            match step {
+                Step::Control(at) => {
+                    let control = &controls[at];
+                    for id in &control.ids {
+                        let Some(&Some(target)) = ids.get(id) else {
+                            continue;
+                        };
+                        let part = &parts[target];
+                        // A control inside of the element cannot be reached while it is hidden.
+                        if revealed[target] || (part.start..part.end).contains(&control.place) {
+                            continue;
+                        }
+                        revealed[target] = true;
+                        if part.outer.is_none_or(|outer| shown[outer]) {
+                            work.push(Step::Show(target));
+                        }
+                    }
+                }
+                Step::Show(at) => {
+                    if std::mem::replace(&mut shown[at], true) {
+                        continue;
+                    }
+                    work.extend(guarded[at].iter().map(|&control| Step::Control(control)));
+                    let open = inside[at].iter().filter(|&&part| revealed[part]);
+                    work.extend(open.map(|&part| Step::Show(part)));
+                }
+            }
+        }
+        // The parts left out that stand in no other part left out, with what of them is hidden.
+        let outermost = (0..parts.len())
+            .filter(|&at| !revealed[at] && parts[at].outer.is_none_or(|outer| shown[outer]))
+            .map(|at| {
+                let part = &parts[at];
+                let (letters, pictures) = match part.hiding {
+                    Hiding::Visible => (
+                        part.letters.saturating_sub(part.lit.0),
+                        part.pictures.saturating_sub(part.lit.1),
+                    ),
+                    Hiding::Displayed => (part.letters, part.pictures),
+                };
+                (part, letters, pictures)
+            })
+            .collect::<Vec<_>>();
+        let own: usize = (0..parts.len())
+            .filter(|&at| shown[at])
+            .map(|at| parts[at].own)
+            .sum();
+        if seen + own == 0 && outermost.iter().any(|&(_, letters, _)| letters > 0) {
+            return Self {
+                loading: true,
+                ..Self::default()
+            };
+        }
+        let mut counts: HashMap<&'static str, usize> = HashMap::new();
+        for &(part, letters, pictures) in &outermost {
+            let kind = match part.tag.as_str() {
+                _ if letters == 0 && pictures == 0 => continue,
+                "table" => "tables",
+                "thead" | "tbody" | "tfoot" | "tr" => "rows",
+                "td" | "th" => "cells",
+                "img" => "pictures",
+                _ if letters == 0 => "pictures",
+                _ => "text",
+            };
+            *counts.entry(kind).or_default() += 1;
+        }
+        let mut unseen = Self::default();
+        let mut tags = HashSet::new();
+        for (_, part) in parts.iter().enumerate().filter(|&(at, _)| !revealed[at]) {
+            let islands = part.hiding == Hiding::Visible && part.lit != (0, 0);
+            unseen.elements.insert(key(&part.node), islands);
+            tags.insert(part.tag.clone());
+        }
+        unseen.tags = tags.into_iter().collect();
+        unseen.tags.sort_unstable();
+        unseen.counts = counts.into_iter().collect();
+        unseen.counts.sort_unstable();
+        unseen
+    }
+
+    /// Read the page with what it leaves out, until the returned guard is dropped.
+    pub(super) fn enter(&mut self) -> Reading {
+        let elements = std::mem::take(&mut self.elements);
+        PAGES.with(|pages| pages.borrow_mut().push(elements));
+        Reading
+    }
+}
+
+/// While it lives, the page that was entered is the one being read on this thread.
+pub(super) struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        PAGES.with(|pages| {
+            pages.borrow_mut().pop();
+        });
+    }
+}

@@ -1,0 +1,154 @@
+"""Which rows of a table name its columns: titles above them, several rows, and tables without."""
+
+import doctwill
+import pytest
+
+
+def read(tmp_path, rows):
+    """The names and their rows in a CSV file. Each row is a string with `|` between its cells."""
+    path = tmp_path / "t.csv"
+    width = max(row.count("|") for row in rows)
+    lines = [",".join(f'"{cell}"' for cell in row.split("|")) for row in rows]
+    fill = [line + "," * (width - row.count("|")) for line, row in zip(lines, rows, strict=True)]
+    path.write_text("\n".join(fill) + "\n", encoding="utf-8")
+    (table,) = doctwill.load(path).tables
+    return table["headers"], table["header_rows"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "names", "header"),
+    [
+        (
+            ["Sales by region", "Figures in thousands", "Region|Net|Gross", "North|5|6", "South|7|8"],
+            ["Region", "Net", "Gross"],
+            [3],
+        ),
+        # Groups of columns, whose names come again under each.
+        (
+            ["|2023||2024", "Region|Net|Gross|Net|Gross", "North|5|6|7|8", "South|9|10|11|12"],
+            ["Region", "2023 / Net", "2023 / Gross", "2024 / Net", "2024 / Gross"],
+            [1, 2],
+        ),
+        # Units in a row of their own, also after a blank one.
+        (["Item|Weight|Price", "|kg|€", "Nut|5|6"], ["Item", "Weight / kg", "Price / €"], [1, 2]),
+        (
+            ["Item|Weight|Price", "||", "|kg|€", "Nut|5|6"],
+            ["Item", "Weight / kg", "Price / €"],
+            [1, 3],
+        ),
+        # Codes at the left whose own name is missing.
+        (
+            ["||Oil|Gas|Coal", "||t|m³|t", "A|7|5|6|8", "B|8|7|8|9"],
+            ["", "", "Oil / t", "Gas / m³", "Coal / t"],
+            [1, 2],
+        ),
+        # Names that take two lines, and names for people and for machines.
+        (
+            ["DATA|% of all|% of all", "Age|Men|Women", "Under 5|1.3%|1.2%", "5 to 9|3.4%|3.3%"],
+            ["DATA / Age", "% of all / Men", "% of all / Women"],
+            [1, 2],
+        ),
+        (
+            ["ID|NAME|BEDS|STAFF", "c01|c02|c03|c04", "a1|North|12|40", "a2|South|15|38"],
+            ["ID / c01", "NAME / c02", "BEDS / c03", "STAFF / c04"],
+            [1, 2],
+        ),
+        # The first columns have their names one row below the others.
+        (
+            ["||Cash|Forward", "Year|Week", "1998|1|9.4|8.9", "1998|2|9.1|8.8"],
+            ["Year", "Week", "Cash", "Forward"],
+            [1, 2],
+        ),
+        # Years and hours are names above numbers.
+        (["Country|2019|2020", "Chad|5|6", "Peru|7|8"], ["Country", "2019", "2020"], [1]),
+        (
+            ["Day|0|1|2|3|4|5", "Mon|12|9|8|7|7|9", "Tue|11|9|7|8|6|9"],
+            ["Day", "0", "1", "2", "3", "4", "5"],
+            [1],
+        ),
+        # Numbers as a person writes them, and places without one.
+        (
+            ["Fund|Value|Change", "A|NT$ 1,200|(3.5) %", "B|US$ 1 300|-", "C|€5.00|-2 %"],
+            ["Fund", "Value", "Change"],
+            [1],
+        ),
+    ],
+)
+def test_the_rows_that_name_the_columns(tmp_path, rows, names, header):
+    assert read(tmp_path, rows) == (names, header)
+
+
+def test_names_after_a_long_list_of_properties(tmp_path):
+    properties = [f"Property {n}|{n * 37 % 50}.5" for n in range(38)]
+    rows = ["Tide station", *properties, "Date|Time|Kind|Reading"]
+    rows += [f"0{n}/01/2026|05:1{n}|-1|1.2{n}" for n in range(1, 9)]
+    assert read(tmp_path, rows) == (["Date", "Time", "Kind", "Reading"], [40])
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        # A label and its value in each row: the first row stands in for the names.
+        (["Principal|100000", "Rate|0.05", "Term|15"], []),
+        # The same with a colon, where the first value is a text.
+        (["Company:|ACME", "Principal:|100000", "Rate:|0.05"], []),
+        (["First digit:|the region", "Second digit:|the kind of road"], []),
+        (["Item:|Colour:", "Pump|red", "Valve|blue"], [1]),
+        (["Key|Meaning", "Note 1:|Prices of today", "Note 2:|Prices of 2020"], [1]),
+        # A form before and after somebody fills it in, also with a gap between a label and its value.
+        (["Name:|Town:", "Phone:|Mail:", "Employer:|Since:"], []),
+        (["Name:|Ann|Town:|Oslo", "Phone:||Mail:|", "Employer:|ACME|Since:|2019"], []),
+        (["Name:||Ann", "Town:||Oslo", "Employer:||ACME"], []),
+        # The colon of a time is none of a label.
+        (["Line|8:30|9:30", "A|8:31 from 2|9:31 from 4", "B|8:40 from 1|9:40 from 3"], [1]),
+        # Rows of words, and rows of numbers that go up by chance.
+        (["Name|City", "Ann|Oslo", "Ben|Rome"], [1]),
+        (["Kind|a|b|c", "x|1|2|3", "y|1|2|3", "z|1|2|4"], [1]),
+        # The label of a section, and a row without figures.
+        (["Item|2023|2024", "Income", "Sales|5|6", "Rent|7|8"], [1]),
+        (["City|Men|Women", "Oslo|n/a|n/a", "Rome|5|6", "Bonn|7|8"], [1]),
+        (["Table|Description", "Notes|About the tables", "1|Births", "2|Deaths"], [1]),
+        # The unit and the date of a report stand above the names, and are none.
+        (["Unit: t||Date: 2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
+        (["|Date:|2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
+    ],
+)
+def test_rows_that_are_no_header(tmp_path, rows, header):
+    names, found = read(tmp_path, rows)
+    assert found == header
+    assert "|".join(filter(None, names)) == "|".join(filter(None, rows[(header or [1])[0] - 1].split("|")))
+
+
+def test_merged_names(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.merge_range("A1:G1", "Yearly report")
+        sheet.merge_range("A2:A4", "Region")
+        sheet.merge_range("B2:E2", "Sales")
+        sheet.merge_range("F2:G3", "Staff")
+        sheet.merge_range("B3:C3", "2023")
+        sheet.merge_range("D3:E3", "2024")
+        for n, name in enumerate(["Net", "Gross", "Net", "Gross", "Men", "Women"]):
+            sheet.write(3, n + 1, name)
+        sheet.merge_range("A5:G5", "Europe")
+        for row in range(5, 9):
+            sheet.write_row(row, 0, [f"Place {row}", *(row * n for n in range(2, 8))])
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == [2, 3, 4]
+    assert table["headers"] == [
+        "Region",
+        "Sales / 2023 / Net",
+        "Sales / 2023 / Gross",
+        "Sales / 2024 / Net",
+        "Sales / 2024 / Gross",
+        "Staff / Men",
+        "Staff / Women",
+    ]
+
+
+def test_a_wide_table_of_words(tmp_path):
+    rows = ["|".join(f"r{row}c{column}x" for column in range(3000)) for row in range(80)]
+    names, header = read(tmp_path, rows)
+    assert (len(names), header) == (3000, [1])

@@ -1,0 +1,232 @@
+//! Only export strings in a recognized role. Fold the entire expression before
+//! checking it. In particular a missing operand never exposes a quoted fragment.
+use super::lex::{Syntax, Words};
+use regex::Regex;
+use std::{collections::HashMap, sync::LazyLock};
+
+const TEXT: usize = 1024;
+pub(super) const HOME: &str = "[workbook folder]";
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
+).unwrap()
+});
+
+pub(super) fn safe(s: &str) -> bool {
+    if s.contains(char::REPLACEMENT_CHARACTER)
+        || s.len() > TEXT
+        || s.chars().any(|c| c.is_control() && !c.is_whitespace())
+    {
+        return false;
+    }
+    let compact: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
+        .collect();
+    !SECRET.is_match(&compact)
+        && !s.split_whitespace().any(|word| {
+            word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
+        })
+}
+
+pub(super) fn public(s: &str) -> bool {
+    safe(s) && !s.contains(['\\', '/', '=']) && !s.contains(HOME)
+}
+
+#[derive(Default)]
+pub(super) struct Values {
+    pub local: HashMap<String, String>,
+    pub constants: HashMap<String, String>,
+}
+
+impl Values {
+    pub fn number(&self, t: &Words) -> Option<i32> {
+        let (sign, rest) = match t.key(0) {
+            "-" => (-1, &t[1..]),
+            "+" => (1, &t[1..]),
+            _ => (1, t),
+        };
+        if rest.len() != 1 {
+            return None;
+        }
+        self.get(rest.key(0))
+            .unwrap_or(rest.raw(0))
+            .parse::<i32>()
+            .ok()?
+            .checked_mul(sign)
+    }
+    fn get(&self, k: &str) -> Option<&str> {
+        self.local
+            .get(k)
+            .or_else(|| self.constants.get(k))
+            .map(String::as_str)
+    }
+    /// A plain value or a purely local arithmetic formula. Strings embedded
+    /// in formulas, linked files, queries and hyperlinks stay out.
+    pub fn written(&self, t: &Words, formula: bool) -> String {
+        let Some(s) = self.text(t) else {
+            return String::new();
+        };
+        if s.starts_with('=')
+            && formula
+            && safe(&s)
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || "=(),:+-*/. $".contains(c))
+            && !s[1..].contains('=')
+        {
+            return format!(" with formula {s}");
+        }
+        if !public(&s) || !s.contains(|c: char| !c.is_control()) {
+            return String::new();
+        }
+        format!(" with value “{s}”")
+    }
+    pub fn text(&self, t: &Words) -> Option<String> {
+        self.expression(t, false)
+    }
+    pub fn path(&self, t: &Words) -> Option<String> {
+        let text = self.expression(t, true)?;
+        (safe(&text) && !text.contains([';', '=', '\n', '\r']) && !text.starts_with("\\\\"))
+            .then_some(text)
+    }
+    pub fn expression(&self, mut t: &Words, file: bool) -> Option<String> {
+        let mut value = String::new();
+        loop {
+            let n = match (t.key(0), t.key(1), t.key(2)) {
+                ("string literal", _, _) => {
+                    let raw = t.raw(0);
+                    value.push_str(&raw[1..raw.len() - 1].replace("\"\"", "\""));
+                    1
+                }
+                ("thisworkbook", ".", "path") if file => {
+                    value.push_str(HOME);
+                    3
+                }
+                ("application", ".", "pathseparator") if file => {
+                    value.push('/');
+                    3
+                }
+                ("format", "(", "now" | "date") if file => {
+                    let (args, _) = t[1..].arguments();
+                    if args.len() != 3 || args.key(1) != "," || args.key(2) != "string literal" {
+                        return None;
+                    }
+                    let mask = args.raw(2).trim_matches('"');
+                    if !mask.chars().all(|c| "yYdDmMhHnNsS _:-".contains(c)) {
+                        return None;
+                    }
+                    value.push_str(&format!("[{mask}]"));
+                    t.after(1)
+                }
+                ("vbcrlf" | "vbnewline" | "vbcr" | "vblf" | "vbtab", _, _) => {
+                    value.push(' ');
+                    1
+                }
+                (k, _, _) if !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()) => {
+                    value.push_str(k);
+                    1
+                }
+                (k, _, _) if !k.is_empty() && safe(k) => {
+                    value.push_str(self.get(k)?);
+                    1
+                }
+                _ => return None,
+            };
+            if value.len() > TEXT {
+                return None;
+            }
+            t = &t[n..];
+            if t.is_empty() {
+                return Some(value);
+            }
+            if t.key(0) != "&" {
+                return None;
+            }
+            t = &t[1..];
+        }
+    }
+    pub fn assignment(&mut self, name: &str, t: &Words, constant: bool) {
+        self.local.remove(name);
+        if !safe(name) {
+            return;
+        }
+        if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {
+            if constant {
+                self.constants.insert(name.to_string(), value);
+            } else {
+                self.local.insert(name.to_string(), value);
+            }
+        }
+    }
+}
+
+/// A database file can be a useful citation. Only the value of the file
+/// parameter may leave the connection string, never a server or credentials.
+pub(super) fn database_file(s: &str) -> Option<&str> {
+    for part in s.split(';') {
+        let Some((key, path)) = part.split_once('=') else {
+            continue;
+        };
+        let path = path.trim();
+        if matches!(
+            key.trim().to_ascii_lowercase().as_str(),
+            "database" | "dbq" | "data source"
+        ) && matches!(
+            path.rsplit('.').next()?.to_ascii_lowercase().as_str(),
+            "db" | "sqlite" | "sqlite3" | "mdb" | "accdb"
+        ) && !path.contains('=')
+            && !path.starts_with("\\\\")
+            && safe(path)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+pub(super) fn program(name: &str, arg: Option<String>) -> String {
+    static PYTHON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"^\s*import\s+([\pL_]\w*(?:\.[\pL_]\w*)*)\s*;\s*([\pL_]\w*(?:\.[\pL_]\w*)*)\.([\pL_]\w*)\(\s*\)\s*$"
+    ).unwrap()
+    });
+    let arg = arg.as_deref().unwrap_or("");
+    match name {
+        "runpython" => {
+            if let Some(m) = PYTHON.captures(arg)
+                && m[1] == m[2]
+                && safe(arg)
+            {
+                return format!(
+                    "runs Python function {}.{}() through RunPython",
+                    &m[1], &m[3]
+                );
+            }
+            "runs Python through RunPython".into()
+        }
+        _ => {
+            let via = if name == "runfrozenpython" {
+                " through RunFrozenPython"
+            } else {
+                ""
+            };
+            if !arg.is_empty()
+                && safe(arg)
+                && !arg.starts_with("\\\\")
+                && !arg.contains([';', '=', '|', '&', '\n', '\r'])
+            {
+                let file = if let Some(quoted) = arg.strip_prefix('"') {
+                    quoted.split('"').next().unwrap_or_default()
+                } else {
+                    arg.split_whitespace().next().unwrap_or_default()
+                };
+                if !file.is_empty()
+                    && (file.to_ascii_lowercase().ends_with(".exe") || super::lex::identifier(file))
+                {
+                    return format!("starts program {file}{via}");
+                }
+            }
+            format!("starts a program{via}")
+        }
+    }
+}

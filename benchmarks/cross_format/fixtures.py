@@ -10,7 +10,11 @@ from email.message import EmailMessage
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "accuracy"))
-from formats import IMAGES, INDUSTRIES, supported_formats, verify_family
+from formats import IMAGES as PICTURE_FORMATS
+from formats import INDUSTRIES, ORIGINAL_IMAGE_WRITERS, supported_formats, verify_family
+
+# This comparison uses the image encodings in its original data set.
+IMAGES = tuple(ORIGINAL_IMAGE_WRITERS)
 
 SCOPES = ("Alder", "Birch", "Cedar")
 
@@ -180,11 +184,12 @@ def receipts(args):
 
 
 def check(root, *, images=True):
+    nonimages = supported_formats() - set(PICTURE_FORMATS)
     for name in INDUSTRIES:
         files = sorted((root / "matched").glob(name + ".*"))
         if images:
-            verify_family([p for p in files if p.suffix != ".dxfb"])
-        elif not (supported_formats() - set(IMAGES)).issubset({p.suffix[1:] for p in files}):
+            verify_family([p for p in files if p.suffix != ".dxfb"], expected=nonimages | set(IMAGES))
+        elif not nonimages.issubset({p.suffix[1:] for p in files}):
             raise ValueError("Missing non-image format")
 
         if not (root / "matched" / (name + ".dxfb")).read_bytes().startswith(b"AutoCAD Binary DXF"):

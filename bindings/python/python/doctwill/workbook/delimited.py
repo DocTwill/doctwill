@@ -172,9 +172,9 @@ class Delimited:
 
     @staticmethod
     def _guess(sample: bytes) -> str:
-        import chardet
+        from .._native import guess_encoding
 
-        found = (chardet.detect(sample).get("encoding") or "").lower()
+        found = guess_encoding(sample).lower()
         for name in (_ENCODINGS.get(found, found), "cp950", "gb18030", "cp932", "cp1252"):
             if not name:
                 continue

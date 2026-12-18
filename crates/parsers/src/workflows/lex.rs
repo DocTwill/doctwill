@@ -1,0 +1,253 @@
+//! One logical line at a time. Keep the spelling for citations and a folded
+//! key for VBA's case-insensitive identifiers. Never tokenize quoted text again.
+use std::borrow::Cow;
+
+const LINE_BYTES: usize = 32 << 10;
+const TOKENS: usize = 4096;
+
+#[derive(Clone, Debug)]
+pub(super) struct Token<'a> {
+    pub raw: &'a str,
+    pub key: Cow<'a, str>,
+    span: usize,
+}
+pub(super) type Words<'a> = [Token<'a>];
+
+pub(super) trait Syntax {
+    fn key(&self, at: usize) -> &str;
+    fn raw(&self, at: usize) -> &str;
+    fn after(&self, at: usize) -> usize;
+    fn position(&self, key: &str) -> Option<usize>;
+    fn arguments(&self) -> (&Self, &Self);
+    fn first_arg(&self) -> &Self;
+    fn arg(&self, name: &str, index: usize) -> &Self;
+}
+impl Syntax for Words<'_> {
+    fn key(&self, at: usize) -> &str {
+        self.get(at).map_or("", |t| t.key.as_ref())
+    }
+    fn raw(&self, at: usize) -> &str {
+        self.get(at).map_or("", |t| t.raw)
+    }
+    fn after(&self, at: usize) -> usize {
+        at + self.get(at).map_or(0, |t| t.span)
+    }
+    fn position(&self, key: &str) -> Option<usize> {
+        let mut i = 0;
+        while i < self.len() {
+            if self.key(i) == key {
+                return Some(i);
+            }
+            i = self.after(i);
+        }
+        None
+    }
+    fn arguments(&self) -> (&Self, &Self) {
+        if self.key(0) != "(" || self.after(0) > self.len() {
+            return (&[], self);
+        }
+        let end = self.after(0);
+        (&self[1..end - 1], &self[end..])
+    }
+    fn first_arg(&self) -> &Self {
+        &self[..self.position(",").unwrap_or(self.len())]
+    }
+    fn arg(&self, name: &str, index: usize) -> &Self {
+        let mut args = self;
+        let mut at = 0;
+        while !args.is_empty() {
+            let first = args.first_arg();
+            if first.key(1) == ":=" {
+                if first.key(0) == name {
+                    return &first[2..];
+                }
+            } else if at == index {
+                return first;
+            }
+            at += 1;
+            args = args.get(first.len() + 1..).unwrap_or_default();
+        }
+        &[]
+    }
+}
+
+pub(super) fn identifier(s: &str) -> bool {
+    s.len() <= 1024
+        && s.starts_with(char::is_alphabetic)
+        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
+    while !line.is_empty() {
+        line = line.trim_start();
+        let Some(c) = line.chars().next() else { break };
+        if c == '\'' {
+            return Some(());
+        }
+        if out.len() >= TOKENS {
+            return None;
+        }
+        if c == char::REPLACEMENT_CHARACTER {
+            return None;
+        }
+        let mut n = c.len_utf8();
+        let key = if c == '"' {
+            loop {
+                n += line.get(n..)?.find('"')? + 1;
+                if line.as_bytes().get(n) != Some(&b'"') {
+                    break;
+                }
+                n += 1;
+            }
+            Cow::Borrowed("string literal")
+        } else if c == '#'
+            && line[1..].starts_with(|c: char| c.is_ascii_digit())
+            && let Some(end) = line[1..].find('#')
+            && line[1..end + 1].contains([':', '/', '-'])
+            && line[1..end + 1]
+                .chars()
+                .all(|v| v.is_ascii_digit() || " -/:aApPmM".contains(v))
+        {
+            n = end + 2;
+            Cow::Borrowed("date literal")
+        } else if c == '[' {
+            n = line.find(']')? + 1;
+            Cow::Borrowed("bracket")
+        } else if c.is_alphanumeric() || c == '_' {
+            n = line
+                .find(|v: char| !v.is_alphanumeric() && v != '_')
+                .unwrap_or(line.len());
+            let word = &line[..n];
+            if word.eq_ignore_ascii_case("rem")
+                && out
+                    .last()
+                    .is_none_or(|t| matches!(t.key.as_ref(), ":" | "then" | "else"))
+            {
+                break;
+            }
+            // The type character in f$ is not part of the variable's name.
+            if c.is_alphabetic()
+                && line[n..].starts_with(['$', '%', '@', '#', '&', '!'])
+                && !line[n + 1..]
+                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '[' | '_'))
+            {
+                n += 1;
+            }
+            if c.is_alphabetic() {
+                Cow::Owned(word.to_lowercase())
+            } else {
+                Cow::Borrowed(word)
+            }
+        } else {
+            if matches!(line.get(..2), Some(":=" | "<>" | ">=" | "<=")) {
+                n = 2
+            }
+            Cow::Borrowed(&line[..n])
+        };
+        out.push(Token {
+            raw: if c.is_alphabetic() {
+                line[..n].trim_end_matches(['$', '%', '@', '#', '&', '!'])
+            } else {
+                &line[..n]
+            },
+            key,
+            span: 1,
+        });
+        line = &line[n..];
+    }
+    Some(())
+}
+
+fn balance(words: &mut Words) -> Option<()> {
+    let mut stack = Vec::new();
+    for i in 0..words.len() {
+        match words.key(i) {
+            "(" => stack.push(i),
+            ")" => {
+                let start = stack.pop()?;
+                words[start].span = i - start + 1;
+            }
+            ":" if !stack.is_empty() => return None,
+            _ => (),
+        }
+    }
+    stack.is_empty().then_some(())
+}
+
+/// VBA permits continuation in comments too. Join before scanning, so the
+/// comment consumes subsequent physical lines and a time literal keeps its colons.
+/// An empty token list is reserved for one damaged logical line.
+pub(super) fn lines(
+    code: &str,
+    mut visit: impl FnMut(usize, usize, &Words) -> Option<()>,
+) -> Option<()> {
+    let mut logical = String::new();
+    let mut start = 1;
+    let mut over = false;
+    let mut last = 0;
+    for (idx, line) in code.lines().enumerate() {
+        last = idx + 1;
+        let line = line.trim_end();
+        let part = line
+            .strip_suffix('_')
+            .filter(|s| s.ends_with(char::is_whitespace));
+        if logical.len() + line.len() > LINE_BYTES {
+            over = true
+        }
+        if part.is_some() {
+            if !over {
+                logical.push_str(part.unwrap_or_default());
+            }
+            continue;
+        }
+        if over {
+            visit(start, last, &[])?
+        } else {
+            let line = if logical.is_empty() {
+                line
+            } else {
+                logical.push_str(line);
+                &logical
+            };
+            let mut tokens = vec![];
+            if scan(line, &mut tokens)
+                .and_then(|_| balance(&mut tokens))
+                .is_none()
+            {
+                visit(start, last, &[])?;
+            } else if !tokens.is_empty() {
+                visit(start, last, &tokens)?
+            }
+        }
+        logical.clear();
+        over = false;
+        start = last + 1;
+    }
+    if start <= last {
+        visit(start, last, &[])?
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn comments_quotes_and_keywords_survive_continuation() {
+        let code = "Rem ignored: Foo\n 'Missing _\nignored \"\nCall 世界( _\n  prompt:=\"Who \"\"me\"\": here\"): Rem ignored: Foo";
+        let mut count = 0;
+        lines(code, |start, end, t| {
+            assert_eq!((start, end), (4, 5));
+            let (args, tail) = t[2..].arguments();
+            assert_eq!(args.arg("prompt", 0).raw(0), "\"Who \"\"me\"\": here\"");
+            assert_eq!(tail.len(), 1);
+            count += 1;
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        for broken in ["\"unterminated", "Range(1", "foo: )", "abc _"] {
+            assert!(lines(broken, |_, _, t| (!t.is_empty()).then_some(())).is_none());
+        }
+    }
+}

@@ -1,0 +1,2905 @@
+// Modified by DocTwill from pdf_oxide 0.3.78 for read-only document extraction.
+//! Markdown output converter.
+//!
+//! Converts ordered text spans to Markdown format.
+
+use crate::error::Result;
+use crate::layout::FontWeight;
+use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
+use crate::structure::table_extractor::Table;
+use crate::text::HyphenationHandler;
+use regex::Regex;
+use std::sync::LazyLock;
+
+use super::OutputConverter;
+
+static RE_URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
+static RE_EMAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})").unwrap());
+
+/// The text with every whitespace character removed.
+///
+/// Used to compare what a table rendered against what a span carries when the
+/// two sides disagree only about spacing.
+fn squash_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Put `out` at the start of a line before a block-level marker is written
+/// into it.
+///
+/// A heading prefix only opens a heading at the start of a line. Written after
+/// text it is three literal `#` characters welded to the preceding word, and
+/// the heading it was meant to open is lost as well as the word boundary — a
+/// form's reset-button label came out as `au Luxembourg### Réinitialiser`.
+///
+/// This is only ever additive: it inserts a newline that CommonMark requires
+/// and never removes one, so a caller that already ended its line is
+/// unaffected.
+fn begin_block(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// Detect markdown table separator rows like `|---|---|` or
+/// `| :--- | ---: |`. A line qualifies if every `|`-delimited cell is
+/// a sequence of `-` (with optional surrounding `:` for alignment) and
+/// optional spaces. At least two cells required so single-pipe lines
+/// (which are the very pattern we're trying to escape) do not match.
+fn is_table_separator_line(line: &str) -> bool {
+    let Some(inner) = line
+        .trim()
+        .strip_prefix('|')
+        .and_then(|s| s.strip_suffix('|'))
+    else {
+        return false;
+    };
+    inner.contains('|')
+        && inner.split('|').all(|cell| {
+            let c = cell.trim();
+            !c.is_empty() && c.bytes().all(|ch| matches!(ch, b'-' | b':'))
+        })
+}
+
+/// Issue #10 band-aid. Walk the rendered markdown line by line; for any
+/// line that starts with `|` but is *not* part of a markdown table block
+/// (defined as the line itself being a separator, or the next line being
+/// a separator, or the previous line already classified as in-table),
+/// escape the leading `|` as `\|`. Without this, stray header/footer
+/// fragments leak into prose and downstream markdown parsers misread
+/// them as malformed table rows, fragmenting subsequent text.
+fn escape_stray_leading_pipes(s: &str) -> Result<String> {
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut in_table = vec![false; lines.len()];
+
+    // First pass: classify separator lines and the lines immediately
+    // above (header) and below (data rows) that are clearly part of
+    // the same table block.
+    for (i, line) in lines.iter().enumerate() {
+        // A lone rule can also be synthesized during reflow. There is
+        // no cell or prose to attach it to. Preserve the text-layer
+        // fallback used for pages with isolated rules in the source.
+        if line.trim() == "|" {
+            return Err(crate::error::Error::LayoutAnalysis(
+                "Isolated table delimiter after Markdown reflow".into(),
+            ));
+        }
+        if is_table_separator_line(line) {
+            in_table[i] = true;
+            if i > 0 && lines[i - 1].trim_start().starts_with('|') {
+                in_table[i - 1] = true;
+            }
+            // Mark contiguous downstream data rows that also start with `|`.
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim_start().starts_with('|') {
+                in_table[j] = true;
+                j += 1;
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(s.len());
+    for (i, line) in lines.iter().enumerate() {
+        if !in_table[i] {
+            let leading_ws_len = line.len() - line.trim_start().len();
+            let trimmed = &line[leading_ws_len..];
+            if let Some(rest) = trimmed.strip_prefix('|') {
+                out.push_str(&line[..leading_ws_len]);
+                out.push_str("\\|");
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        } else {
+            out.push_str(line);
+        }
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Heuristic for the 2-fragment wrapped-heading case used by
+/// `merge_consecutive_same_level_headings` (issue #4). Returns true
+/// when the two heading fragments visually look like ONE heading split
+/// across two lines (wrap), as opposed to two distinct same-level
+/// sections.
+///
+/// Generic, script-agnostic signals (no English word lists):
+///   1. First fragment does NOT end with a sentence-terminating
+///      punctuation (`.`, `?`, `!`, and their CJK/Arabic equivalents
+///      `。`, `？`, `！`, `؟`). Sentence-end is the strong split
+///      signal across scripts.
+///   2. AND one of:
+///      a) first ends with continuation punctuation (`,`, `;`, `、`,
+///         `；` — comma / semicolon variants), OR
+///      b) second fragment opens with a Unicode-lowercase letter
+///         (`\p{Ll}`). A wrapped heading's continuation is virtually
+///         always lowercase (or non-cased in scripts that lack case)
+///         while a distinct following heading typically begins with a
+///         capitalized word.
+fn looks_like_heading_wrap(first: &str, second: &str) -> bool {
+    let first_trim = first.trim_end();
+    if let Some(last) = first_trim.chars().last() {
+        // Sentence terminators (Latin + CJK + Arabic).
+        if matches!(last, '.' | '?' | '!' | '。' | '？' | '！' | '\u{061F}') {
+            return false;
+        }
+        // Continuation punctuation (Latin comma/semicolon + CJK + middle dot).
+        if matches!(last, ',' | ';' | '、' | '；' | '·') {
+            return true;
+        }
+    }
+    // Lowercase opener on the second fragment, Unicode-aware via
+    // char.is_lowercase() (matches `\p{Ll}`).
+    let second_first = second.trim_start().chars().next();
+    if let Some(c) = second_first {
+        if c.is_lowercase() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Issue #1 + #4 fix. Merge runs of consecutive same-level markdown
+/// headings into a single heading when the run is unambiguously ONE
+/// logical heading. See `looks_like_heading_wrap` for the 2-fragment
+/// wrapped-heading rule; otherwise require 3+ fragments each <= 2
+/// words (canonical PowerPoint word-per-heading pattern).
+/// Is `line` a Markdown list-item marker line (`- `, `* `, `+ `, or an ordered
+/// `N.`/`N)` marker)? Used to tighten lists.
+fn is_md_list_item_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if let Some(rest) = t
+        .strip_prefix("- ")
+        .or_else(|| t.strip_prefix("* "))
+        .or_else(|| t.strip_prefix("+ "))
+    {
+        return !rest.trim().is_empty() || rest.is_empty();
+    }
+    // Ordered marker: leading ASCII digits then '.' or ')' then a space.
+    let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0
+        && matches!(t.as_bytes().get(digits), Some(b'.') | Some(b')'))
+        && t.as_bytes().get(digits + 1) == Some(&b' ')
+}
+
+/// Collapse blank lines that sit between two consecutive list-item marker lines
+/// so the list renders tight (CommonMark §5.3) rather than loose. The span
+/// flush in [`MarkdownOutputConverter::convert`] always appends a blank line
+/// after each item, which would otherwise wrap every item in its own `<p>` and
+/// fragment the document's list structure. Blank lines that separate a list
+/// item from non-list content (the end of the list) are preserved.
+fn tighten_list_items(s: &str) -> String {
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        out.push(lines[i].to_string());
+        if is_md_list_item_line(lines[i]) {
+            // Look past blank lines to the next content line.
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim().is_empty() {
+                j += 1;
+            }
+            // Only collapse when the next content line is also a list item AND
+            // at least one blank line separated them (so we actually tighten).
+            if j > i + 1 && j < lines.len() && is_md_list_item_line(lines[j]) {
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.join("\n")
+}
+
+fn merge_consecutive_same_level_headings(s: &str) -> String {
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        // Capture leading `#`s, require space after.
+        let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+        let is_heading =
+            (1..=6).contains(&level) && trimmed.as_bytes().get(level).copied() == Some(b' ');
+        if !is_heading {
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+
+        // Accumulate consecutive same-level headings separated only by
+        // blank lines. No word-count gate here — policy decision is
+        // made AFTER collection so the wrapped-2-fragment case (which
+        // tolerates longer fragments) is reachable.
+        let mut texts: Vec<String> = vec![trimmed[level + 1..].trim().to_string()];
+        let mut j = i + 1;
+        loop {
+            // Skip blank lines.
+            while j < lines.len() && lines[j].trim().is_empty() {
+                j += 1;
+            }
+            if j >= lines.len() {
+                break;
+            }
+            let next_trim = lines[j].trim_start();
+            let next_level = next_trim.bytes().take_while(|&b| b == b'#').count();
+            let next_is_heading =
+                next_level == level && next_trim.as_bytes().get(next_level).copied() == Some(b' ');
+            if !next_is_heading {
+                break;
+            }
+            let next_text = next_trim[next_level + 1..].trim().to_string();
+            // Hard guard: refuse to even ATTEMPT merge if any single
+            // fragment is implausibly long for a heading (> 15 words).
+            // That cap is high enough that no real wrapped heading
+            // exceeds it, while still preventing pathological fusion.
+            if next_text.split_whitespace().count() > 15 {
+                break;
+            }
+            texts.push(next_text);
+            j += 1;
+        }
+
+        // Two policies that both prove the run is one logical heading:
+        //   A) 3+ fragments AND each <= 2 words — canonical PowerPoint
+        //      word-per-heading pattern.
+        //   B) Exactly 2 fragments AND the FIRST ends with a
+        //      continuation-strength punctuation (`,` or `;`) or no
+        //      sentence-terminator (`.`, `?`, `!`, `:`). The second
+        //      fragment must visually look like a continuation: start
+        //      lowercase or with a connector word ("and"/"or"/"the"/
+        //      "with"/"of"/...). This matches the reporter's wrapped-
+        //      heading shape `## Despite seasonal slowdown,` +
+        //      `## warehouse operations maintained...` while still
+        //      keeping `# First Heading` / `# Second Heading` apart
+        //      (no trailing comma, second word "Second" is capitalized
+        //      and not a connector).
+        let three_plus_short =
+            texts.len() >= 3 && texts.iter().all(|t| t.split_whitespace().count() <= 2);
+        let wrapped_two = texts.len() == 2 && looks_like_heading_wrap(&texts[0], &texts[1]);
+        if three_plus_short || wrapped_two {
+            let merged = texts.join(" ");
+            let hashes = "#".repeat(level);
+            out.push(format!("{} {}", hashes, merged));
+            i = j;
+        } else {
+            out.push(line.to_string());
+            i += 1;
+        }
+    }
+    out.join("\n")
+}
+
+/// Issue #11 (partial) band-aid. Detect runs of 2+ consecutive numeric-only
+/// H1/H2 headings (e.g. `# 23,500`, `# 99.2%`, `# 87%`, `# 4.2 days`)
+/// produced when a KPI dashboard's large numbers were spatially read as
+/// stand-alone headings. Convert the run into a bulleted list so the
+/// values render as data instead of as section titles. Conservative:
+/// every heading in the run must match the numeric pattern; if any one
+/// fails, the run is left alone.
+fn collapse_numeric_heading_runs(s: &str) -> String {
+    // Matches a heading line whose body is a short numeric/percentage/
+    // currency/duration value. Allowed: digits, comma/period/colon/dash/
+    // slash, `%`, `$`, `£`, `€`, optional letters for "K"/"M"/"B"/"days"/
+    // "hrs"/"min"/"sec". Capped length keeps real numeric headings
+    // (e.g. "# 2024 Annual Report") from matching by accident.
+    static RE_NUMERIC_HEADING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(#{1,2})\s+([\$£€]?\d[\d,.:\-/]*\s*(?:%|K|M|B|days|day|hrs|hr|min|sec)?)\s*$")
+            .unwrap()
+    });
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        // Skip blank lines normally.
+        if !RE_NUMERIC_HEADING.is_match(lines[i]) {
+            out.push(lines[i].to_string());
+            i += 1;
+            continue;
+        }
+        // Found one — look ahead for more numeric headings of the same
+        // level, allowing blank-line separators.
+        let level = lines[i]
+            .trim_start()
+            .bytes()
+            .take_while(|&b| b == b'#')
+            .count();
+        let mut values: Vec<String> = Vec::new();
+        let mut last_match_idx = i;
+        let mut j = i;
+        while j < lines.len() {
+            if lines[j].trim().is_empty() {
+                j += 1;
+                continue;
+            }
+            let trim = lines[j].trim_start();
+            let l = trim.bytes().take_while(|&b| b == b'#').count();
+            if l != level {
+                break;
+            }
+            if let Some(caps) = RE_NUMERIC_HEADING.captures(lines[j]) {
+                let v = caps
+                    .get(2)
+                    .map(|m| m.as_str().trim().to_string())
+                    .unwrap_or_default();
+                if v.chars().count() > 20 {
+                    break;
+                }
+                values.push(v);
+                last_match_idx = j;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if values.len() < 2 {
+            out.push(lines[i].to_string());
+            i += 1;
+            continue;
+        }
+        // Emit as a bulleted list.
+        for v in &values {
+            out.push(format!("- {}", v));
+        }
+        out.push(String::new()); // trailing blank line
+        i = last_match_idx + 1;
+    }
+    out.join("\n")
+}
+
+/// Issue #12 (narrow) band-aid. Within a single bold block `**...**`,
+/// detect the CamelCase fragmentation pattern produced when a word
+/// rendered with mixed fonts (e.g. bold first letter, regular rest) is
+/// emitted as space-separated fragments inside one bold span. The
+/// canonical example from the reporter's corpus is `**S alesF orce**`
+/// (intended: `**SalesForce**`).
+///
+/// Match criteria: a single uppercase ASCII letter followed by a space,
+/// then a lowercase chunk that itself contains a later uppercase letter
+/// (the CamelCase indicator), then a space and another lowercase chunk.
+/// All three pieces must live inside the same `**...**` pair. Replacing
+/// `**A bcD efg**` with `**AbcDefg**`.
+///
+/// Conservative on purpose: matching mid-prose "I am Bob" or "USB Type C"
+/// would corrupt legitimate text, so the regex requires the CamelCase
+/// signal to be unambiguous (lowercase+uppercase within a single inner
+/// fragment).
+fn coalesce_camelcase_bold_fragments(s: &str) -> String {
+    // Unicode-aware (script-agnostic): `\p{Lu}` matches any
+    // uppercase letter in Unicode, `\p{Ll}` matches any lowercase
+    // letter. The CamelCase signal — a lowercase-letter run
+    // containing a later uppercase letter inside one fragment — is
+    // unambiguous across Latin, Cyrillic, Greek, Armenian, Coptic,
+    // and other cased scripts. Non-cased scripts (CJK, Arabic,
+    // Hebrew) lack CamelCase entirely so the pattern can never
+    // match — that's correct behavior.
+    //
+    // Pass 1 — inline form: `**A bcD ef**` (closing `**` after the
+    // lowercase tail). Three fragments inside one bold pair.
+    static RE_CAMELCASE_BOLD_INLINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\*\*(\p{Lu})\s+(\p{Ll}+\p{Lu}\p{Ll}*)\s+(\p{Ll}+)\*\*").unwrap()
+    });
+    // Pass 2 — bound form: `**A bcD** ef` (closing `**` mid-CamelCase,
+    // lowercase tail outside the bold). Two fragments inside the bold
+    // pair, tail immediately (or after one optional space) after.
+    static RE_CAMELCASE_BOLD_BOUND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\*\*(\p{Lu})\s+(\p{Ll}+\p{Lu}\p{Ll}*)\*\*\s*(\p{Ll}+)").unwrap()
+    });
+    let pass1 = RE_CAMELCASE_BOLD_INLINE
+        .replace_all(s, |caps: &regex::Captures| {
+            format!("**{}{}{}**", &caps[1], &caps[2], &caps[3])
+        })
+        .to_string();
+    RE_CAMELCASE_BOLD_BOUND
+        .replace_all(&pass1, |caps: &regex::Captures| {
+            format!("**{}{}{}**", &caps[1], &caps[2], &caps[3])
+        })
+        .to_string()
+}
+
+/// Markdown output converter.
+///
+/// Converts ordered text spans to Markdown format with optional formatting:
+/// - Bold text using `**text**` markers
+/// - Italic text using `*text*` markers
+/// - Heading detection based on font size (when enabled)
+/// - Paragraph separation based on vertical gaps
+/// - Table detection and formatting
+/// - Layout preservation with whitespace
+/// - URL/Email linkification
+/// - Whitespace normalization
+pub struct MarkdownOutputConverter {
+    /// Line spacing threshold ratio for paragraph detection.
+    paragraph_gap_ratio: f32,
+}
+
+impl MarkdownOutputConverter {
+    /// Create a new Markdown converter with default settings.
+    pub fn new() -> Self {
+        Self {
+            paragraph_gap_ratio: 1.5,
+        }
+    }
+
+    /// Check if a span should be rendered as bold.
+    fn is_bold(&self, span: &OrderedTextSpan, config: &TextPipelineConfig) -> bool {
+        use crate::pipeline::config::BoldMarkerBehavior;
+
+        match span.span.font_weight {
+            FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold => {
+                match config.output.bold_marker_behavior {
+                    BoldMarkerBehavior::Aggressive => true,
+                    BoldMarkerBehavior::Conservative => {
+                        // Only apply bold to content-bearing text
+                        span.span.text.chars().any(|c| !c.is_whitespace())
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Check if a span should be rendered as italic.
+    fn is_italic(&self, span: &OrderedTextSpan) -> bool {
+        span.span.is_italic && span.span.text.chars().any(|c| !c.is_whitespace())
+    }
+
+    /// Apply linkification to text (URLs and emails).
+    fn linkify(&self, text: &str) -> String {
+        // Quick pre-check: skip regex for spans that can't contain URLs or emails.
+        // This avoids regex overhead for ~95% of regular text spans.
+        let might_have_url = text.contains("://") || text.contains("www.");
+        let might_have_email = text.contains('@');
+
+        if !might_have_url && !might_have_email {
+            return text.to_string();
+        }
+
+        let mut result = if might_have_url {
+            RE_URL
+                .replace_all(text, |caps: &regex::Captures| {
+                    let url = &caps[0];
+                    format!("[{}]({})", url, url)
+                })
+                .to_string()
+        } else {
+            text.to_string()
+        };
+
+        if might_have_email {
+            result = RE_EMAIL
+                .replace_all(&result, |caps: &regex::Captures| {
+                    let email = &caps[0];
+                    format!("[{}](mailto:{})", email, email)
+                })
+                .to_string();
+        }
+
+        result
+    }
+
+    /// Normalize whitespace in text.
+    fn normalize_whitespace(&self, text: &str) -> String {
+        // Replace multiple spaces with single space
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Detect paragraph breaks between spans based on vertical spacing.
+    ///
+    /// Two break signals:
+    /// 1. Vertical gap larger than `paragraph_gap_ratio × line_height`
+    ///    (the classic geometric heuristic).
+    /// 2. The current line begins with a list marker (bullet glyph or
+    ///    ordered marker) while the previous line did not — list-items
+    ///    must always start a fresh paragraph regardless of how tightly
+    ///    they sit under the preceding paragraph (issue #377 D4: many
+    ///    untagged docs use a sub-1.5× line gap before lists, which
+    ///    glues the first item to the intro sentence).
+    fn is_paragraph_break(&self, current: &OrderedTextSpan, previous: &OrderedTextSpan) -> bool {
+        let line_height = current.span.font_size.max(previous.span.font_size);
+        let gap = (previous.span.bbox.y - current.span.bbox.y).abs();
+        if gap > line_height * self.paragraph_gap_ratio {
+            return true;
+        }
+        // List-prefix transition guard. Bullet glyph or `1.` / `a)` /
+        // `i.` ordered marker at the start of the current line, with
+        // the previous line on a different baseline and not itself a
+        // list item. The ordered-marker detection is conservative
+        // (single digit/letter at line start) so figure captions
+        // ("1.1 Foo") and years ("1986") are not promoted to lists.
+        let line_changed =
+            (previous.span.bbox.y - current.span.bbox.y).abs() > current.span.font_size * 0.5;
+        if line_changed {
+            let cur_text = current.span.text.trim_start();
+            let cur_starts_list = Self::is_bullet_span(cur_text)
+                || Self::starts_with_bullet(cur_text)
+                || Self::is_ordered_list_marker(cur_text).is_some();
+            let prev_text = previous.span.text.trim_start();
+            let prev_starts_list = Self::is_bullet_span(prev_text)
+                || Self::starts_with_bullet(prev_text)
+                || Self::is_ordered_list_marker(prev_text).is_some();
+            if cur_starts_list && !prev_starts_list {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Detect a markdown ordered-list marker at the start of `text`.
+    /// Recognises `1.`, `12.`, `a.`, `iv.`, `1)`, `a)` followed by a
+    /// space. Returns the (1-based) position number when known
+    /// (Roman numerals coerced to position 1 for now), or `None`.
+    ///
+    /// Conservative on purpose — only single digit/letter tokens at
+    /// the very start of the trimmed text qualify, so figure captions
+    /// like "1.1 Foo" and years like "1986" are not falsely promoted
+    /// to numbered lists. See issue #377 D3.
+    fn is_ordered_list_marker(text: &str) -> Option<u32> {
+        super::is_ordered_list_marker(text)
+    }
+
+    /// Check if a span consists of a single bullet character.
+    ///
+    /// Common bullet characters used in PDF documents:
+    /// ► • ▪ ▸ ‣ ◦ ● ■ ◆ ○ □ ❍ ❖ ✓ ✔ ➢ ➤ 
+    fn is_bullet_span(text: &str) -> bool {
+        super::is_bullet_span(text)
+    }
+
+    /// A percent, currency, plus or minus sign at a number of a right-to-left
+    /// line.
+    ///
+    /// The face of the line often has no such sign, so it is painted from
+    /// another one. On a left-to-right line the sign is part of its number by
+    /// now. On a page with tags the order of the tags joins them.
+    fn is_rtl_unit(spans: &[&OrderedTextSpan], idx: usize) -> bool {
+        let unit = |c| {
+            matches!(
+                c,
+                '%' | '$' | '£' | '¥' | '٪' | '‰' | '﷼' | '\u{20a0}'..='\u{20cf}'
+            )
+        };
+        let sign = &spans[idx].span;
+        let gap = match sign.text.trim() {
+            // A dash with a blank beside it stands between words.
+            "+" | "-" | "−" => 0.1,
+            text if text.chars().all(unit) => 0.35,
+            _ => return false,
+        } * sign.font_size;
+        if sign.mcid.is_some() {
+            return false;
+        }
+        let line = || {
+            let around = &spans[idx.saturating_sub(4)..spans.len().min(idx + 5)];
+            let level = |s: &&TextSpan| (s.bbox.y - sign.bbox.y).abs() <= sign.font_size * 0.1;
+            around.iter().map(|s| &s.span).filter(level)
+        };
+        let touches = |s: &TextSpan| {
+            (s.bbox.x + s.bbox.width - sign.bbox.x).abs() <= gap
+                || (sign.bbox.x + sign.bbox.width - s.bbox.x).abs() <= gap
+        };
+        line().any(|s| crate::text::bidi::looks_rtl(&s.text))
+            && line().any(|s| touches(s) && s.text.contains(char::is_numeric))
+    }
+
+    /// Check if text starts with a bullet character (for inline bullets).
+    fn starts_with_bullet(text: &str) -> bool {
+        super::starts_with_bullet(text)
+    }
+
+    /// Validate that a string looks like a heading (not a paragraph or noise).
+    ///
+    /// Content-based guards only — no language/locale-specific keyword lists.
+    fn is_valid_heading_text(text: &str) -> bool {
+        let trimmed = text.trim();
+        let text_len = trimmed.chars().count();
+        // Headings must be non-trivial but also not full paragraphs.
+        // 200 chars is ~35 words, which safely accommodates long wrapped titles
+        // while excluding paragraph-length runs that share a larger font.
+        if !(2..=200).contains(&text_len) {
+            return false;
+        }
+        // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
+        // superscript ordinal is split from its number ("May 5th" → "May 5" +
+        // superscript "th"). On its own it is never a heading; promoting it emits
+        // a stray "#### th" that fragments the document outline.
+        if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "st" | "nd" | "rd" | "th"
+        ) {
+            return false;
+        }
+        // Sentence-length guards: a heading rarely exceeds 20 words and
+        // almost never contains a full stop followed by more text (that's
+        // a paragraph, even if it happens to be set in a larger font).
+        let word_count = trimmed.split_whitespace().count();
+        if word_count > 20 {
+            return false;
+        }
+        // Exclude runs with mid-sentence punctuation ("foo. Bar baz") —
+        // real headings don't contain sentence boundaries.
+        let bytes = trimmed.as_bytes();
+        for i in 0..bytes.len().saturating_sub(2) {
+            if bytes[i] == b'.' && bytes[i + 1] == b' ' {
+                let next = bytes[i + 2];
+                if next.is_ascii_alphabetic() {
+                    return false;
+                }
+            }
+        }
+
+        // Reject if dominated by digits/punctuation (KPI numbers, page numbers,
+        // "$100", "23.5K"). Require a minimum alphabetic ratio that scales:
+        // very short strings need at least 2 letters; longer strings need
+        // >=30% alphabetic characters.
+        let alpha_count = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+        if text_len <= 8 {
+            if alpha_count < 2 {
+                return false;
+            }
+        } else if alpha_count * 10 < text_len * 3 {
+            return false;
+        }
+
+        // Reject KPI-style values ("4.2 days", "+15% QoQ", "$1.2M Total"):
+        // strings that LEAD with a number/sign/currency symbol are almost
+        // always data values, not headings, even in a larger font. A real
+        // heading leads with a word.
+        let first = trimmed.chars().next().unwrap_or(' ');
+        if first.is_ascii_digit() || matches!(first, '+' | '-' | '$' | '€' | '£' | '¥' | '%') {
+            return false;
+        }
+
+        // Reject leader/rule/separator artifacts: a run of 4+ identical fill
+        // characters (dot leaders, dashed rules, table separators) is TOC/table
+        // furniture, never a heading — e.g. a font-listing row
+        // "Embedded font--------------------Bavhavs" that a font-size tier would
+        // otherwise promote (172 spurious `#` observed on one font-sample doc).
+        {
+            let mut run = 1usize;
+            let mut prev = '\0';
+            for c in trimmed.chars() {
+                run = if c == prev && matches!(c, '-' | '_' | '.' | '·' | '—' | '=' | '*') {
+                    run + 1
+                } else {
+                    1
+                };
+                if run >= 4 {
+                    return false;
+                }
+                prev = c;
+            }
+        }
+
+        // Reject a run that reads as a piece of a sentence rather than a
+        // title — one ending on a function word, or opening lowercase and
+        // closing on a full stop. See `reads_as_a_sentence_fragment`.
+        if super::reads_as_a_sentence_fragment(trimmed) {
+            return false;
+        }
+
+        // Reject a line ending in a hyphen: that is a mid-word line break
+        // ("...three categories: com-"), i.e. a wrapped body line, not a heading.
+        if trimmed.ends_with('-') {
+            return false;
+        }
+
+        // Reject a lowercase-initial multi-word run: a real multi-word heading
+        // leads with a capital; a lowercase start on 5+ words is a body
+        // continuation wrongly caught by a font-size tier. (CJK/Arabic have no
+        // case, so `is_lowercase()` is false there and those headings pass.)
+        if word_count >= 5 {
+            if let Some(f) = trimmed.chars().find(|c| c.is_alphabetic()) {
+                if f.is_lowercase() {
+                    return false;
+                }
+            }
+        }
+
+        // Title-case vs sentence-case: this is the line-shape signal that a
+        // pure font-size heuristic (pymupdf4llm) lacks and an ML layout model
+        // (marker) captures. A long line whose Latin-script words are mostly
+        // lowercase is flowing prose — body text glued onto a promoted span —
+        // not a heading, however large the font. Real multi-word headings are
+        // title-cased (or short, <=8 words, which are exempt). Only cased-script
+        // words are counted, so CJK/Arabic/numeric headings are unaffected.
+        if word_count > 8 {
+            let cased: Vec<char> = trimmed
+                .split_whitespace()
+                .filter_map(|w| w.chars().next())
+                .filter(|c| c.is_uppercase() || c.is_lowercase())
+                .collect();
+            if !cased.is_empty() {
+                let upper = cased.iter().filter(|c| c.is_uppercase()).count();
+                // < 40% of cased words capitalised → sentence-case body.
+                if upper * 5 < cased.len() * 2 {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+
+    /// Re-validate every emitted heading against its COMPLETE line, demoting
+    /// (dropping the `#` prefix) any that no longer reads as a heading.
+    ///
+    /// Heading level is decided per span (before the line's spans are
+    /// concatenated), so a short span that passed [`Self::is_valid_heading_text`]
+    /// can accrete a body continuation into a long, sentence-case line. This
+    /// applies the same gate at line granularity — the block-level view an ML
+    /// layout model would take. Demotion-only: a genuine heading always passes,
+    /// so this can never remove a real heading nor create a false one.
+    fn demote_body_like_headings(md: &str) -> String {
+        let mut out = String::with_capacity(md.len());
+        for (i, line) in md.split('\n').enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let hashes = line.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+                let text = line[hashes + 1..].trim();
+                if !Self::is_valid_heading_text(text) {
+                    // Demote to a plain paragraph line (keep the text verbatim).
+                    out.push_str(line[hashes + 1..].trim_start());
+                    continue;
+                }
+            }
+            out.push_str(line);
+        }
+        out
+    }
+
+    /// Distinct left-edge x-positions of list-marker spans, ascending,
+    /// collapsed to ~3pt buckets. A list item's nesting depth (WS2.5) is the
+    /// number of these levels strictly to its left. A flat list yields one
+    /// level, so every item is depth 0 and its markdown is byte-identical to
+    /// the pre-nesting output — inert unless a document genuinely indents.
+    fn list_marker_x_levels(spans: &[&OrderedTextSpan]) -> Vec<f32> {
+        let mut xs: Vec<f32> = spans
+            .iter()
+            .filter(|s| {
+                let t = s.span.text.trim_start();
+                Self::is_bullet_span(&s.span.text)
+                    || Self::starts_with_bullet(&s.span.text)
+                    || Self::is_ordered_list_marker(t).is_some()
+            })
+            .map(|s| s.span.bbox.x)
+            .collect();
+        xs.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
+        let mut levels: Vec<f32> = Vec::new();
+        for x in xs {
+            if levels.last().is_none_or(|&l| x - l > 3.0) {
+                levels.push(x);
+            }
+        }
+        levels
+    }
+
+    /// Two-space markdown indent for a list marker at `x` (two spaces per level
+    /// to its left; empty at the leftmost level).
+    fn list_indent(x: f32, levels: &[f32]) -> String {
+        "  ".repeat(levels.iter().filter(|&&l| x > l + 3.0).count())
+    }
+
+    /// Append a `- ` list marker to `line`, prefixed with the WS2.5 nesting
+    /// indent when `line` is empty (i.e. at the start of a fresh list line —
+    /// mid-line bullets are left unindented). Flat lists yield an empty indent,
+    /// keeping output byte-identical to before.
+    fn push_list_marker(line: &mut String, x: f32, levels: &[f32]) {
+        if line.is_empty() {
+            line.push_str(&Self::list_indent(x, levels));
+        }
+        line.push_str("- ");
+    }
+
+    /// Flush-time trim that preserves a list item's leading indent. Identical
+    /// to `str::trim()` for every non-list line, but keeps leading spaces when
+    /// the trimmed content is a markdown list marker — so WS2.5 nesting
+    /// survives the line flush. Inert on flat lists (their indent is empty).
+    fn flush_line(s: &str) -> &str {
+        let te = s.trim_end();
+        if te.trim_start().starts_with("- ") {
+            te
+        } else {
+            te.trim_start()
+        }
+    }
+
+    /// Strip the leading bullet character from text, returning the rest.
+    fn strip_bullet(text: &str) -> &str {
+        let t = text.trim_start();
+        // Bullet characters are single Unicode code points; skip first char
+        if Self::starts_with_bullet(t) {
+            let mut chars = t.chars();
+            chars.next(); // skip bullet
+            chars.as_str().trim_start()
+        } else {
+            text
+        }
+    }
+
+    /// Detect heading level from the span's font size relative to the
+    /// document's body size (caller-provided, typically the mode of
+    /// observed sizes). Ratios: H1 >=1.8x, H2 >=1.4x, H3 >=1.2x, or
+    /// H4 for bold at >=1.05x.
+    ///
+    /// The bold-threshold tier exists for documents whose section
+    /// headings are set in the same family as body text but bumped by
+    /// only a few percent of point size — common in corporate manuals
+    /// (issue #377 D2: amt_handbook_sample, nougat_032, technical
+    /// docs). Without the bold gate this would over-promote
+    /// emphasised inline phrases.
+    fn heading_level_ratio(&self, span: &OrderedTextSpan, base_font_size: f32) -> Option<u8> {
+        if !Self::is_valid_heading_text(span.span.text.trim()) {
+            return None;
+        }
+        if base_font_size <= 0.0 {
+            return None;
+        }
+        let size_ratio = span.span.font_size / base_font_size;
+        let is_bold = matches!(
+            span.span.font_weight,
+            FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold
+        );
+        if size_ratio >= 1.8 {
+            Some(1)
+        } else if size_ratio >= 1.4 {
+            Some(2)
+        } else if size_ratio >= 1.2 {
+            Some(3)
+        } else if is_bold && size_ratio >= 1.05 {
+            // Bold text with even slight size increase is a heading signal.
+            // H4 (was H3) since the weaker signal warrants a lower level.
+            Some(4)
+        } else {
+            None
+        }
+    }
+
+    /// WS2.4: promote a multi-level numbered section title ("2.1.3 Results")
+    /// to a heading whose level is its dot-depth (2.1.3 → H3), capped at H6.
+    /// Only DOTTED patterns (≥1 dot) qualify — a bare "1. " leads an ordered
+    /// list item, and a bare "2 Foo" is too ambiguous — so this never steals
+    /// from the list path. Used only as a FALLBACK when the font-size heuristic
+    /// finds no heading, so it is purely additive: it adds section headings a
+    /// same-font-size numbered document would otherwise flatten, and never
+    /// changes a size-derived level.
+    fn numbered_heading_level(text: &str) -> Option<u8> {
+        let t = text.trim_start();
+        // Leading "N.N(.N)*" then whitespace then a non-digit title word.
+        let mut chars = t.char_indices().peekable();
+        let mut dots = 0u8;
+        let mut saw_digit = false;
+        let mut end = 0usize;
+        while let Some(&(i, c)) = chars.peek() {
+            if c.is_ascii_digit() {
+                saw_digit = true;
+                end = i + 1;
+                chars.next();
+            } else if c == '.' {
+                // A trailing "1. " (dot then space) is an ordered-list marker,
+                // not a section number — require another digit after the dot.
+                let after = t[i + 1..].chars().next();
+                if after.is_some_and(|n| n.is_ascii_digit()) {
+                    dots += 1;
+                    end = i + 1;
+                    chars.next();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !saw_digit || dots == 0 {
+            return None;
+        }
+        // Require a real title after the number (whitespace then a letter).
+        let rest = t[end..].trim_start();
+        let starts_alpha = rest.chars().next().is_some_and(|c| c.is_alphabetic());
+        if !starts_alpha || rest.len() < 2 || rest.len() > 120 {
+            return None;
+        }
+        Some((dots + 1).min(6))
+    }
+
+    /// Render a Table as a markdown table string.
+    ///
+    /// Normalizes column counts so every row has the same number of pipe-delimited
+    /// cells. Without this, markdown parsers silently drop trailing cells from
+    /// short rows, which causes data loss (e.g. "CERTIFICATE NO.: 403852" missing
+    /// from converted output).
+    fn render_table_markdown(&self, table: &Table, config: &TextPipelineConfig) -> String {
+        if table.rows.is_empty() {
+            return String::new();
+        }
+
+        let mut output = String::new();
+
+        // Determine header row index - use first row if has_header, or first is_header row
+        let header_end = if table.has_header {
+            table.rows.iter().position(|r| !r.is_header).unwrap_or(1)
+        } else {
+            // Treat first row as header for markdown (markdown requires a header row)
+            1
+        };
+
+        // Find the maximum effective column count across all rows.
+        // Each cell contributes `colspan` columns (default 1).
+        let max_cols = table
+            .rows
+            .iter()
+            .map(|row| {
+                row.cells
+                    .iter()
+                    .map(|c| c.colspan.max(1) as usize)
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+
+        for (row_idx, row) in table.rows.iter().enumerate() {
+            output.push('|');
+            let mut cols_written: usize = 0;
+            for cell in &row.cells {
+                output.push(' ');
+
+                // Render bold/italic from span metadata when available;
+                // fall back to plain text for cells without span info.
+                let cell_text = if !cell.spans.is_empty() {
+                    let mut cell_md = String::new();
+                    let mut active_bold = false;
+                    let mut active_italic = false;
+
+                    // Order per-span emit: close-old-markers → inter-span
+                    // space → open-new-markers → text. This keeps whitespace
+                    // OUTSIDE emphasis delimiters, which CommonMark requires
+                    // (`** text**` and `**text **` are both rejected as
+                    // literal asterisks by strict renderers).
+                    for (i, span) in cell.spans.iter().enumerate() {
+                        // A Markdown header row is already rendered bold by
+                        // readers (via the `|---|` separator beneath it), so
+                        // explicit `**` in a header cell is redundant and
+                        // diverges from the conventional rendering
+                        // ("| Region |", not "| **Region** |"). Suppress bold
+                        // in the header row ONLY when the table actually has
+                        // data rows beneath it — a single-row table is all
+                        // "header", so its emphasis is real content and must be
+                        // kept. Data cells always keep their bold.
+                        let has_data_rows = table.rows.len() > header_end;
+                        let is_header = row_idx < header_end && has_data_rows;
+                        let is_bold = !is_header && self.is_bold_raw(span, config);
+                        let is_italic = span.is_italic;
+                        let formatting_changed =
+                            is_bold != active_bold || is_italic != active_italic;
+
+                        if formatting_changed {
+                            if active_italic {
+                                cell_md.push('*');
+                            }
+                            if active_bold {
+                                cell_md.push_str("**");
+                            }
+                        }
+
+                        if i > 0 {
+                            let prev = &cell.spans[i - 1];
+                            // Insert an inter-span space when there is a visible
+                            // gap OR when the word-boundary detector already
+                            // determined this span begins a new word (splitting a
+                            // fused run). The cell path previously used the gap
+                            // alone and so glued tight-set word pairs like
+                            // "Value"+"Aktien" -> "ValueAktien" that the main text
+                            // path separates via that same boundary metadata.
+                            let has_gap = super::has_horizontal_gap(prev, span)
+                                || super::spans_are_stacked(prev, span)
+                                || span.split_boundary_before;
+                            let already_has_space =
+                                cell_md.ends_with(' ') || span.text.starts_with(' ');
+                            if has_gap && !already_has_space {
+                                cell_md.push(' ');
+                            }
+                        }
+
+                        if formatting_changed {
+                            if is_bold {
+                                cell_md.push_str("**");
+                            }
+                            if is_italic {
+                                cell_md.push('*');
+                            }
+                            active_bold = is_bold;
+                            active_italic = is_italic;
+                        }
+
+                        // Apply column-spanning-decimal split (issue 487
+                        // nougat_018): sailing-score cells emitted as a
+                        // single Tj "1.10" with sparse char_widths split
+                        // into two tokens "1 10".
+                        let mut processed_text = String::new();
+                        crate::document::PdfDocument::push_span_text(&mut processed_text, span);
+                        let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
+                        let just_opened = is_bold || is_italic;
+                        if just_opened && (cell_md.ends_with("**") || cell_md.ends_with('*')) {
+                            while text.starts_with(' ') {
+                                text.remove(0);
+                            }
+                        }
+                        cell_md.push_str(&text);
+                    }
+
+                    // Final close: CommonMark forbids whitespace adjacent
+                    // to closing markers; strip it before the markers and
+                    // re-append after.
+                    if active_italic || active_bold {
+                        let content_end = cell_md.trim_end().len();
+                        let trailing = cell_md[content_end..].to_string();
+                        cell_md.truncate(content_end);
+                        if active_italic {
+                            cell_md.push('*');
+                        }
+                        if active_bold {
+                            cell_md.push_str("**");
+                        }
+                        cell_md.push_str(&trailing);
+                    }
+
+                    cell_md
+                } else {
+                    cell.text.replace('|', "\\|").replace('\n', " ")
+                };
+
+                output.push_str(cell_text.trim());
+                output.push(' ');
+                // Handle colspan by adding extra | separators
+                let span = cell.colspan.max(1) as usize;
+                for _ in 1..span {
+                    output.push_str("| ");
+                }
+                output.push('|');
+                cols_written += span;
+            }
+            // Pad short rows with empty cells so every row has `max_cols` columns.
+            for _ in cols_written..max_cols {
+                output.push_str(" |");
+            }
+            output.push('\n');
+
+            // Add header separator after header rows
+            if row_idx + 1 == header_end {
+                output.push('|');
+                // Separator must also match max_cols
+                let header_cols: usize = row.cells.iter().map(|c| c.colspan.max(1) as usize).sum();
+                for _ in 0..max_cols.max(header_cols) {
+                    output.push_str("---|");
+                }
+                output.push('\n');
+            }
+        }
+
+        output
+    }
+
+    /// Resolve bold emphasis for a raw TextSpan honoring config.
+    fn is_bold_raw(&self, span: &crate::layout::TextSpan, config: &TextPipelineConfig) -> bool {
+        use crate::pipeline::config::BoldMarkerBehavior;
+        match span.font_weight {
+            FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold => {
+                match config.output.bold_marker_behavior {
+                    BoldMarkerBehavior::Aggressive => true,
+                    BoldMarkerBehavior::Conservative => {
+                        span.text.chars().any(|c| !c.is_whitespace())
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Core rendering logic shared between convert() and convert_with_tables().
+    fn render_spans(
+        &self,
+        spans: &[OrderedTextSpan],
+        tables: &[Table],
+        config: &TextPipelineConfig,
+    ) -> Result<String> {
+        if spans.is_empty() && tables.is_empty() {
+            return Ok(String::new());
+        }
+
+        // Sort by reading order
+        let mut sorted: Vec<_> = spans.iter().collect();
+        sorted.sort_by_key(|s| s.reading_order);
+
+        // Body-font size for the heading-ratio reference. Span-count
+        // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
+        // text wins over headings when counts are close. Capped at 12pt
+        // so that heading-only documents still produce sensible ratios.
+        let base_font_size = super::base_heading_font_size(&sorted, config.output.detect_headings);
+
+        // Footnote detection (WS2.7). Conservative, high-precision: an
+        // inline superscript marker is only rewritten to `[^N]` when a
+        // matching page-bottom definition block starting with the SAME
+        // token is also present, and vice-versa. When either half is
+        // missing the plan is empty and rendering is byte-identical to
+        // before. See `detect_footnotes` for the heuristics.
+        let footnote_plan = detect_footnotes(&sorted, base_font_size);
+
+        // Per-block margins: the rightmost edge and the leftmost edge any span
+        // sharing a paragraph `block_id` reaches. A *wrapped* prose line runs to
+        // the column margin (the right edge for left-to-right text, the LEFT
+        // edge for right-to-left text); a deliberately short line (a shell
+        // command, a record row, a paragraph's last line) stops well short of
+        // it. Used to gate the structure-authoritative paragraph reflow below.
+        let mut block_right_max: std::collections::HashMap<u32, f32> =
+            std::collections::HashMap::new();
+        let mut block_left_min: std::collections::HashMap<u32, f32> =
+            std::collections::HashMap::new();
+        for s in &sorted {
+            if let Some(b) = s.block_id {
+                let right = s.span.bbox.x + s.span.bbox.width;
+                let e = block_right_max.entry(b).or_insert(f32::MIN);
+                if right > *e {
+                    *e = right;
+                }
+                let l = block_left_min.entry(b).or_insert(f32::MAX);
+                if s.span.bbox.x < *l {
+                    *l = s.span.bbox.x;
+                }
+            }
+        }
+
+        // Track which tables have been rendered
+        let mut tables_rendered = vec![false; tables.len()];
+        // Pre-render table markdown so we can check for orphaned spans.
+        let table_mds: Vec<String> = tables
+            .iter()
+            .map(|t| self.render_table_markdown(t, config))
+            .collect();
+        // Collect spans skipped because they fall inside a table region.
+        let mut table_skipped_spans: Vec<Vec<&OrderedTextSpan>> = vec![Vec::new(); tables.len()];
+
+        let mut result = String::new();
+        let mut prev_span: Option<&OrderedTextSpan> = None;
+        let mut current_line = String::new();
+        // Track open inline formatting to consolidate adjacent bold/italic spans.
+        // When consecutive same-line spans share the same bold or italic style,
+        // we keep the markers open and only close them when the style changes or
+        // the line is flushed, producing e.g. **ACME GLOBAL LTD.** instead
+        // of **ACME** **GLOBAL** **LTD.**.
+        let mut active_bold = false;
+        let mut active_italic = false;
+        let mut current_heading_level: Option<u8> = None;
+        // Whether every non-blank span accumulated into `current_line` so far is
+        // monospace (a fixed-pitch / code font). A plain paragraph that is all
+        // monospace is a code line; consecutive ones are fused into a fenced
+        // block by `fence_monospace_blocks` after rendering.
+        let mut current_line_all_mono = true;
+
+        /// Close any open bold/italic markers on `line`.
+        ///
+        /// CommonMark forbids whitespace adjacent to closing emphasis markers
+        /// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
+        /// whitespace before closing, then restore it after the markers.
+        fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
+            if !*bold && !*italic {
+                return;
+            }
+            let content_end = line.trim_end().len();
+            let trailing_ws = line[content_end..].to_string();
+            line.truncate(content_end);
+            // Close in reverse order of opening: italic first, then bold.
+            if *italic {
+                line.push('*');
+                *italic = false;
+            }
+            if *bold {
+                line.push_str("**");
+                *bold = false;
+            }
+            line.push_str(&trailing_ws);
+        }
+
+        // Strip markdown emphasis markers (**bold**, *italic*) from a line.
+        // Used when emitting heading lines, where the `#` prefix already
+        // provides emphasis and nested markers (e.g. `# **Title**`) are
+        // redundant and can confuse strict CommonMark renderers.
+        fn strip_emphasis(s: &str) -> String {
+            let mut out = String::with_capacity(s.len());
+            let chars: Vec<char> = s.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if chars[i] == '*' {
+                    // Skip one or two asterisks
+                    i += 1;
+                    if i < chars.len() && chars[i] == '*' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+            out
+        }
+
+        // WS2.5: left-edge levels for list-item nesting depth (inert on flat lists).
+        let list_x_levels = Self::list_marker_x_levels(&sorted);
+
+        for (idx, span) in sorted.iter().enumerate() {
+            // Skip artifacts (pagination, headers, footers) unless the
+            // caller opted in via `config.output.include_artifacts`
+            // (default true).
+            if !config.output.include_artifacts && span.span.artifact_type.is_some() {
+                continue;
+            }
+
+            // Suppress spans that make up a confirmed page-bottom footnote
+            // definition block: they are re-emitted as `[^N]: …` lines at
+            // the end of the document instead of appearing inline as body
+            // text. (Empty set when no footnotes were confirmed.)
+            if footnote_plan.definition_spans.contains(&idx) {
+                continue;
+            }
+
+            // Whether this span is a confirmed inline footnote marker
+            // (a raised superscript token with a matching bottom def).
+            let footnote_marker_label = footnote_plan.inline_markers.get(&idx);
+
+            // Skip "noise" spans: isolated single-character fragments that
+            // are purely punctuation/symbol (e.g. a bare "|" or "—" on its
+            // own baseline from a decorative PDF separator). These add no
+            // semantic value but pollute output as lone-line paragraphs.
+            // Bullet characters are excluded from this filter since they
+            // are meaningful list markers handled downstream.
+            //
+            // EXCEPTION: a space-bearing punctuation span (" ," / " .") that is
+            // FLANKED by right-to-left text on its own baseline is a
+            // producer-drawn inter-word separator, not decoration. RTL scripts
+            // emit the comma/period between two words as its own span, so
+            // dropping it glues the words ("הטורפים, ממשפחת" → "הטורפיםממשפחת").
+            // The RTL-context gate is deliberate: a lone decorative mark, or an
+            // isolated punctuation fragment in a left-to-right data region,
+            // has no RTL neighbour on its line and is still dropped (keeping it
+            // there would fragment the line into one paragraph per mark).
+            {
+                let t = span.span.text.trim();
+                let char_count = t.chars().count();
+                if char_count > 0
+                    && char_count <= 2
+                    && !t.chars().any(|c| c.is_alphanumeric())
+                    && !Self::is_bullet_span(t)
+                    && !Self::starts_with_bullet(t)
+                    && footnote_marker_label.is_none()
+                {
+                    let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
+                    let rtl_separator = carries_space && {
+                        let y = span.span.bbox.y;
+                        let tol = span.span.font_size.max(1.0) * 1.5;
+                        sorted.iter().enumerate().any(|(j, other)| {
+                            j != idx
+                                && (other.span.bbox.y - y).abs() <= tol
+                                && crate::text::bidi::looks_rtl(&other.span.text)
+                        })
+                    };
+                    // A separately tagged numeric separator is ink
+                    // between contiguous digit groups. Structural order
+                    // can traverse the physical neighbours either way.
+                    let numeric_separator =
+                        matches!(t, "-" | "/") && idx > 0 && idx + 1 < sorted.len() && {
+                            let a = &sorted[idx - 1].span;
+                            let b = &span.span;
+                            let c = &sorted[idx + 1].span;
+                            let touches =
+                                |left: &crate::layout::TextSpan,
+                                 right: &crate::layout::TextSpan| {
+                                    left.bbox.y == right.bbox.y
+                                        && left.bbox.x < right.bbox.x
+                                        && (left.bbox.x + left.bbox.width - right.bbox.x).abs()
+                                            <= left.font_size * 0.05
+                                };
+                            b.wmode == 0
+                                && b.rotation_degrees == 0.
+                                && !b.mirrored
+                                && b.bbox.width > 0.
+                                && b.artifact_type.is_none()
+                                && a.text.ends_with(char::is_numeric)
+                                && c.text.starts_with(char::is_numeric)
+                                && ((touches(a, b) && touches(b, c))
+                                    || (touches(c, b) && touches(b, a)))
+                        };
+                    if !rtl_separator && !numeric_separator && !Self::is_rtl_unit(&sorted, idx) {
+                        continue;
+                    }
+                }
+            }
+
+            // Check if this span belongs to a table region
+            if !tables.is_empty() {
+                if let Some(table_idx) = super::span_in_table(span, tables) {
+                    if !tables_rendered[table_idx] {
+                        // Flush current line
+                        close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                        if !current_line.is_empty() {
+                            push_plain_paragraph(
+                                &mut result,
+                                current_line.trim(),
+                                current_line_all_mono,
+                            );
+                            current_line.clear();
+                        }
+
+                        // Render the table
+                        result.push_str(&table_mds[table_idx]);
+                        result.push('\n');
+                        tables_rendered[table_idx] = true;
+                        prev_span = None;
+                    }
+                    // Track span for orphan recovery
+                    table_skipped_spans[table_idx].push(span);
+                    // Skip this span (it's part of a table)
+                    continue;
+                }
+            }
+
+            // Heading level: structure-tree role takes precedence over
+            // font-size heuristics when the source PDF is tagged. This
+            // is the issue #377 D1 unlock — Word/Acrobat tagged PDFs
+            // that set body and heading text in the same point size
+            // would otherwise lose all heading hierarchy.
+            let span_heading_level = match span.struct_role {
+                Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
+                _ if config.output.detect_headings => {
+                    // Font-size heuristic first; fall back to numbered-section
+                    // promotion (WS2.4) so same-point-size numbered headings
+                    // ("2.1 Method") are still recovered.
+                    self.heading_level_ratio(span, base_font_size).or_else(|| {
+                        if Self::is_valid_heading_text(span.span.text.trim()) {
+                            Self::numbered_heading_level(&span.span.text)
+                        } else {
+                            None
+                        }
+                    })
+                }
+                _ => None,
+            };
+
+            // List-item role from the structure tree. When set, we emit
+            // a markdown `- ` bullet at the start of the line for this
+            // span (mirroring `is_bullet_span`/`starts_with_bullet`
+            // detection used for untagged docs).
+            let is_list_item_role = matches!(
+                span.struct_role,
+                Some(StructRole::ListItemBody)
+                    | Some(StructRole::ListItem)
+                    | Some(StructRole::ListItemLabel)
+            );
+
+            // Whether this span's own text already carries an ordered marker
+            // (`1.`, `a)`). Ordered items must not also get a `- ` prefix.
+            let span_is_ordered =
+                Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+
+            // Force-flush an open heading before a list item begins, so a bullet
+            // or ordered marker never glues onto the heading line.
+            let span_starts_list = is_list_item_role
+                || Self::is_bullet_span(&span.span.text)
+                || Self::starts_with_bullet(&span.span.text)
+                || span_is_ordered;
+            if span_starts_list && !current_line.trim().is_empty() {
+                if let Some(level) = current_heading_level {
+                    close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                    begin_block(&mut result);
+                    let prefix = "#".repeat(level as usize);
+                    result.push_str(&format!(
+                        "{} {}\n\n",
+                        prefix,
+                        strip_emphasis(current_line.trim())
+                    ));
+                    current_line.clear();
+                    current_heading_level = None;
+                }
+            }
+
+            // Check for paragraph break or line break
+            let mut same_line = prev_span
+                .map(|prev| (span.span.bbox.y - prev.span.bbox.y).abs() < span.span.font_size * 0.5)
+                .unwrap_or(true);
+
+            // Close a soft-hyphen wrap, using the same geometry the text
+            // assembler uses. §14.8.2.2.3 makes U+00AD a break offered *inside*
+            // a word, and §9.4.2 leaves the glyph positions as the only evidence
+            // of where the line ended — evidence that is gone once the markdown
+            // is a string, which is why the downstream pass cannot decide this.
+            //
+            // Two signals must coincide: the baseline drops about one line, and
+            // the continuation returns left of where the previous run ended.
+            // Over the corpus that accepts genuine wraps and rejects the false
+            // joins a re-ordered scan offers, whose baseline "drop" is band
+            // jitter rather than a line advance.
+            let mut wrap_closed = false;
+            if let Some(prev) = prev_span {
+                let em = prev.span.font_size.max(span.span.font_size).max(6.0);
+                let drop = prev.span.bbox.y - span.span.bbox.y;
+                let seam_gap = span.span.bbox.x - (prev.span.bbox.x + prev.span.bbox.width);
+                if current_line
+                    .strip_suffix('\u{00AD}')
+                    .is_some_and(|t| t.ends_with(char::is_alphabetic))
+                    && span.span.text.starts_with(char::is_alphabetic)
+                    && drop >= em * 0.6
+                    && drop <= em * 1.6
+                    && seam_gap < -em
+                {
+                    current_line.pop();
+                    same_line = true;
+                    wrap_closed = true;
+                }
+            }
+
+            if let Some(prev) = prev_span {
+                // Group boundary: when group_id changes, insert a paragraph break
+                // to keep spatially partitioned regions (e.g. columns) contiguous.
+                let group_changed = match (span.group_id, prev.group_id) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                };
+
+                let heading_changed = current_heading_level != span_heading_level;
+
+                // A reading-order group change only forces a paragraph break
+                // when the visual line also changes — this keeps horizontally
+                // split elements (e.g. multi-span footer lines) together.
+                let group_flush = group_changed && !same_line;
+
+                let prev_was_list_item = matches!(
+                    prev.struct_role,
+                    Some(StructRole::ListItemBody)
+                        | Some(StructRole::ListItem)
+                        | Some(StructRole::ListItemLabel)
+                );
+                let list_item_changed = is_list_item_role != prev_was_list_item;
+
+                // Tagged-PDF block boundary (issue #377 D5): adjacent
+                // spans whose nearest paragraph-level structure ancestor
+                // differs are explicitly separate paragraphs even when
+                // the geometric gap is small (pdfa_049 has body-tight
+                // inter-paragraph gaps that the gap heuristic never
+                // catches).
+                //
+                // D5b refinement: gate this on `!same_line` so a tagged
+                // form whose horizontal heading band is split into
+                // multiple /P sub-elements on one line (irs_f1040 has
+                // `Form` + `1040` + `U.S. Individual Income Tax Return`
+                // as three sibling /P blocks at the same y) does not
+                // become three separate `# Form` / `# 1040` / ... lines.
+                //
+                // D5c refinement: when same_line is true but a
+                // multi-column gutter separates the spans (large
+                // horizontal gap), restore the break. Newspapers
+                // (IA_0047) and other multi-column tagged docs
+                // otherwise produce concatenated tokens like
+                // `andmight` from adjacent-column content sharing a
+                // baseline.
+                let column_gap = is_column_gap(prev, span);
+                let line_truly_continuous = same_line && !column_gap;
+                let block_changed = match (span.block_id, prev.block_id) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                } && !line_truly_continuous;
+
+                // For heading transitions: same logic — visual line
+                // continuity wins over structure-tree fragmentation.
+                // For list-item transitions: ALWAYS break because a
+                // bullet `- ` needs its own markdown line regardless
+                // of whether the source PDF rendered the marker
+                // inline with a leading caption.
+                let heading_changed_break = heading_changed && !line_truly_continuous;
+
+                // Structure-authoritative paragraph reflow (ISO 32000-1 §14.8.3:
+                // one `<P>` BLSE is a single paragraph that "can be split
+                // between lines of text"). When two spans share a paragraph
+                // block, the *geometric* gap heuristic must not split a wrapped
+                // line — but only when this is genuinely a mid-sentence wrap.
+                // The continuation signals (cheap, language-neutral) keep
+                // intentional same-block line breaks intact: form fields and
+                // record rows start with a capitalised label, code is tagged
+                // preformatted, and a sentence end is a hard boundary.
+                let same_block = matches!(
+                    (span.block_id, prev.block_id),
+                    (Some(a), Some(b)) if a == b
+                );
+                let plain_para = current_heading_level.is_none()
+                    && span_heading_level.is_none()
+                    && !is_list_item_role
+                    && !prev_was_list_item
+                    && !span.preformatted
+                    && !prev.preformatted;
+                // The next line continues the sentence when it starts lowercase
+                // (`…downtown by\nnine…`), with a caseless-script letter
+                // (Hebrew/Arabic/CJK/Indic have no capitalisation, so a letter
+                // at the line start is always a continuation, never a new
+                // sentence/field), or with a number that is not an ordered-list
+                // marker (`…downtown by\n2028`). An ordered marker (`2.` / `3)`)
+                // is a deliberate new item and must not merge.
+                let next_trim = span.span.text.trim_start();
+                let next_continues_lowercase = next_trim.chars().next().is_some_and(|c| {
+                    c.is_lowercase()
+                        || (c.is_alphabetic() && !c.is_uppercase())
+                        || (c.is_ascii_digit()
+                            && super::is_ordered_list_marker(next_trim).is_none())
+                });
+                let prev_trimmed = current_line.trim_end();
+                let prev_unterminated = prev_trimmed
+                    .chars()
+                    .last()
+                    .is_none_or(|c| !matches!(c, '.' | '!' | '?' | ':' | ';'));
+                // A line broken mid-word at a hyphen (`…three sub-\nNeptune…`)
+                // is always a wrap, even when the continuation is capitalised (a
+                // proper noun) — the trailing hyphen is the continuation signal.
+                let next_continues_lowercase =
+                    next_continues_lowercase || prev_trimmed.ends_with('-');
+                // The previous line must have run to the column margin — a
+                // genuine wrap. A short ragged line (shell command, mis-tagged
+                // code, a record value) is a deliberate break and is preserved.
+                // Left-to-right lines fill toward the RIGHT margin; right-to-left
+                // lines (Arabic/Hebrew) start at the right and fill toward the
+                // LEFT margin, so the test is mirrored for them.
+                let tol = prev.span.font_size.max(8.0) * 1.5;
+                let prev_is_rtl = crate::text::bidi::looks_rtl(&prev.span.text);
+                let prev_fills_column = prev.block_id.is_some_and(|b| {
+                    if prev_is_rtl {
+                        block_left_min
+                            .get(&b)
+                            .is_some_and(|&lo| prev.span.bbox.x <= lo + tol)
+                    } else {
+                        block_right_max
+                            .get(&b)
+                            .is_some_and(|&hi| prev.span.bbox.x + prev.span.bbox.width >= hi - tol)
+                    }
+                });
+                let merge_wrapped_line = same_block
+                    && plain_para
+                    && next_continues_lowercase
+                    && prev_unterminated
+                    && prev_fills_column;
+                // A genuine intra-paragraph wrap (same block, plain body text,
+                // previous line filled the column margin, next line continues)
+                // is one paragraph, so it suppresses every *soft* break — the
+                // geometric gap, a reading-order group change, and a structure
+                // block change (the same `<P>` re-entered). It does NOT override
+                // a list-item transition or a real column gutter.
+                let soft_break = group_flush
+                    || self.is_paragraph_break(span, prev)
+                    || heading_changed_break
+                    || block_changed;
+                if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap {
+                    close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                    if !current_line.is_empty() {
+                        if let Some(level) = current_heading_level {
+                            begin_block(&mut result);
+                            let prefix = "#".repeat(level as usize);
+                            result.push_str(&format!(
+                                "{} {}\n\n",
+                                prefix,
+                                strip_emphasis(current_line.trim())
+                            ));
+                        } else {
+                            push_plain_paragraph(
+                                &mut result,
+                                current_line.trim(),
+                                current_line_all_mono,
+                            );
+                        }
+                        current_line.clear();
+                    }
+                    current_heading_level = span_heading_level;
+                    if is_list_item_role && !span_is_ordered {
+                        Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                    }
+                } else if !same_line {
+                    // Different visual line but within paragraph spacing.
+                    // Check if a bullet or ordered-marker item starts here
+                    // — if so, start a new line. Issue #377 D3 guards
+                    // numbered lists (`1. Foo` / `2. Bar` / `3. Baz`) at
+                    // the same X across consecutive baselines: the items
+                    // must not concatenate into one line of running text.
+                    //
+                    // Only fire on a list-item *transition* (the body of
+                    // a wrapped LI keeps the same role across visual
+                    // lines and must NOT emit a fresh bullet on each
+                    // wrapped line).
+                    let is_bullet = Self::is_bullet_span(&span.span.text)
+                        || Self::starts_with_bullet(&span.span.text);
+                    let is_ordered =
+                        Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+                    // Tagged docs: each /LI gets its own `block_id`,
+                    // so wrapped multi-line items share the same id
+                    // and we should only fire on a TRANSITION
+                    // (different block_id or list_item_changed).
+                    // Untagged docs (block_id None on both): can't
+                    // tell which body lines are wrapped vs which are
+                    // new items, so fall back to "any list-role on a
+                    // new baseline starts a new item".
+                    let starts_new_list_item = if span.block_id.is_some() && prev.block_id.is_some()
+                    {
+                        is_list_item_role && (list_item_changed || block_changed)
+                    } else {
+                        is_list_item_role
+                    };
+                    if is_bullet || is_ordered || starts_new_list_item {
+                        // Bullet on new line → flush current line and start list item
+                        close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                        if !current_line.is_empty() {
+                            if let Some(level) = current_heading_level {
+                                begin_block(&mut result);
+                                let prefix = "#".repeat(level as usize);
+                                result.push_str(&format!(
+                                    "{} {}\n\n",
+                                    prefix,
+                                    strip_emphasis(current_line.trim())
+                                ));
+                            } else {
+                                result.push_str(Self::flush_line(&current_line));
+                                result.push('\n');
+                            }
+                            current_line.clear();
+                        }
+                        current_heading_level = span_heading_level;
+                        if starts_new_list_item && !span_is_ordered {
+                            Self::push_list_marker(
+                                &mut current_line,
+                                span.span.bbox.x,
+                                &list_x_levels,
+                            );
+                        }
+                    } else {
+                        // Different visual line within the same paragraph — close
+                        // open formatting before the line-join space so that
+                        // formatting is re-evaluated for the new line's spans.
+                        close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                        if config.output.preserve_layout {
+                            let spacing = (span.span.bbox.x - prev.span.bbox.x).max(0.0) as usize;
+                            for _ in 0..spacing.min(20) {
+                                current_line.push(' ');
+                            }
+                        } else if !current_line.trim_end().ends_with('-')
+                            && !vertical_neighbors(prev, span)
+                        {
+                            // A line wrapped mid-word at a hyphen (`frozen-` /
+                            // `thawed`) joins WITHOUT a space — `frozen- thawed`
+                            // (a space after the hyphen) is never correct. Whether
+                            // to also DROP the hyphen is genuinely ambiguous (a real
+                            // compound `frozen-thawed` keeps it), so leave the hyphen
+                            // and only suppress the spurious space.
+                            current_line.push(' ');
+                        }
+                    }
+                }
+            } else {
+                current_heading_level = span_heading_level;
+                if is_list_item_role && !span_is_ordered {
+                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                }
+            }
+
+            // Standalone bullet-glyph span → markdown list marker.
+            if Self::is_bullet_span(&span.span.text) {
+                if !current_line.ends_with("- ") {
+                    if !current_line.is_empty() && !current_line.ends_with(' ') {
+                        current_line.push(' ');
+                    }
+                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                }
+                prev_span = Some(span);
+                continue;
+            }
+
+            // Apply column-spanning-decimal / char_widths-boundary split
+            // (issue 487 nougat_018).  Mirrors `push_span_text` in the text
+            // extractor so sailing-score cells like "1.10" (sparse cw,
+            // really `1` + `10` in adjacent columns) split into two tokens
+            // for markdown output too.
+            let mut text_str = String::new();
+            crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
+
+            // Confirmed inline footnote marker: replace the raw superscript
+            // token (e.g. "1" / "*") with markdown footnote-reference
+            // syntax `[^N]`. It then flows through the normal same-line
+            // append path and glues onto the preceding body text.
+            if let Some(label) = footnote_marker_label {
+                text_str = label.clone();
+            }
+
+            // Normalize known mis-extracted bullet glyphs (DEL from Zapf
+            // Dingbats mappings, ❍ from ligature remaps) to U+2022 so the
+            // bullet-span logic above can recognize them uniformly.
+            //
+            // POSITION-AWARE (issue #13 / user-content-preservation
+            // principle): only replace the FIRST occurrence when it
+            // sits at the very start of the span (a bullet position).
+            // Mid-prose `❍` / DEL must survive verbatim — if the
+            // source PDF actually contains those codepoints in body
+            // text, rewriting them is content corruption. Bullet
+            // detection at line start is intact; arbitrary text-stream
+            // codepoints are no longer mutated.
+            let trim_start = text_str.trim_start();
+            if let Some(first) = trim_start.chars().next() {
+                if first == '\x7f' || first == '❍' {
+                    let leading_ws_len = text_str.len() - trim_start.len();
+                    // Replace just this leading char, leave any later
+                    // occurrences inside the same span verbatim.
+                    let bullet_byte_len = first.len_utf8();
+                    text_str = format!(
+                        "{}•{}",
+                        &text_str[..leading_ws_len],
+                        &text_str[leading_ws_len + bullet_byte_len..]
+                    );
+                }
+            }
+
+            // Pipe characters are only markdown-syntactic inside table
+            // cells; in paragraph flow they are just text. Pipe escaping
+            // for tables is handled in render_table_markdown. Leaving `|`
+            // alone in flow avoids showing `&#124;` in user-visible prose.
+
+            let mut text = text_str.as_str();
+
+            // Handle inline bullets (text starts with bullet char)
+            if Self::starts_with_bullet(text) {
+                let stripped = Self::strip_bullet(text);
+                if !current_line.ends_with("- ") {
+                    if !current_line.is_empty() && !current_line.ends_with(' ') {
+                        current_line.push(' ');
+                    }
+                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                }
+                text = stripped;
+            }
+
+            let normalized;
+            if !config.output.preserve_layout {
+                // In PDFs, adjacent spans on the same line often have slightly
+                // overlapping bboxes (negative horizontal gap) with the inter-span
+                // whitespace encoded as leading/trailing spaces in the span text
+                // itself.  normalize_whitespace collapses internal runs of spaces
+                // but would also strip these boundary spaces, causing words from
+                // neighbouring spans to merge (e.g. "visitwww.example.comto").
+                // Preserve a leading space when a same-line predecessor exists and
+                // a trailing space unconditionally so the next span can abut
+                // correctly.  The plain-text converter avoids this problem by
+                // skipping per-span normalization entirely.
+                let had_leading_space =
+                    same_line && prev_span.is_some() && text.starts_with(char::is_whitespace);
+                let had_trailing_space = text.ends_with(char::is_whitespace);
+                let mut norm = self.normalize_whitespace(text);
+                if had_leading_space && !norm.starts_with(' ') {
+                    norm.insert(0, ' ');
+                }
+                if had_trailing_space && !norm.ends_with(' ') && !norm.is_empty() {
+                    norm.push(' ');
+                }
+                normalized = norm;
+                text = &normalized;
+            }
+
+            // A span inside a /Link annotation becomes a markdown link
+            // `[text](uri)` — but only for safe schemes (reject javascript:,
+            // data:, … to avoid injecting active content). Otherwise fall back
+            // to autolinking bare URLs in the text.
+            let linkified = match span.link_uri.as_deref() {
+                Some(uri) if super::is_safe_link_uri(uri) => {
+                    let words = text.trim();
+                    let link = format!(
+                        "[{}]({})",
+                        words,
+                        uri.replace(' ', "%20").replace(')', "%29")
+                    );
+                    // Modified by DocTwill: the spaces at the ends of the run stay
+                    // outside the link, where they part its words from the words
+                    // beside it ("visit [cancer.org.au](...)", not "visitcancer").
+                    let lead = if text.starts_with(char::is_whitespace) {
+                        " "
+                    } else {
+                        ""
+                    };
+                    let trail = if text.ends_with(char::is_whitespace) {
+                        " "
+                    } else {
+                        ""
+                    };
+                    if words.is_empty() {
+                        link
+                    } else {
+                        format!("{lead}{link}{trail}")
+                    }
+                }
+                _ => self.linkify(text),
+            };
+
+            let is_bold = self.is_bold(span, config);
+            let is_italic = self.is_italic(span);
+
+            // Issue #260: Detect horizontal gaps between same-line spans and
+            // insert a space.  PDFs generated by PDFKit.NET (and similar) place
+            // each word in its own BT/ET block with absolute positioning.  The
+            // spans carry no leading/trailing whitespace so the PR #273
+            // whitespace-preservation logic above cannot help.  We replicate the
+            // same gap heuristic used by extract_text()'s should_insert_space():
+            // gap > 15% of font size → space, but not if > 5× font size (column
+            // boundary).
+            if same_line && !current_line.is_empty() {
+                if let Some(prev) = prev_span {
+                    let no_existing_ws =
+                        !current_line.ends_with(' ') && !linkified.starts_with(' ');
+                    // Visual gap heuristic (issue #260).
+                    let visual_gap = super::has_horizontal_gap(&prev.span, &span.span);
+                    // Punctuation/case heuristic: when prev ends in a sentence
+                    // boundary (`.`, `,`, `;`, `:`, `?`, `!`) and the next span
+                    // begins with an uppercase letter or digit, it's overwhelmingly
+                    // likely a missing space — even if the bbox gap is below the
+                    // visual threshold (tightly typeset academic PDFs are common
+                    // offenders, producing text like "methods.The financial...").
+                    let punct_boundary = current_line
+                        .chars()
+                        .last()
+                        .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
+                        && linkified
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+                    // A closed wrap joins its halves directly — the marker was
+                    // the hyphenation point, not a word boundary.
+                    // A footnote marker sits at the base word's advance edge,
+                    // so `has_horizontal_gap` declines it; the base being a
+                    // prose word rather than a subscript host is what separates
+                    // it from `H2O`.
+                    let marker_boundary =
+                        super::is_reference_marker_boundary(&prev.span, &span.span);
+                    if !wrap_closed
+                        && no_existing_ws
+                        && (visual_gap || punct_boundary || marker_boundary)
+                    {
+                        current_line.push(' ');
+                    }
+                }
+            }
+
+            // Consolidate adjacent spans with the same formatting style into
+            // a single bold/italic block instead of wrapping each span
+            // individually (e.g. **ACME GLOBAL LTD.** not
+            // **ACME** **GLOBAL** **LTD.**).
+            //
+            // When the formatting changes we close the old markers and open
+            // new ones.  When it stays the same we just append the text.
+            if is_bold != active_bold || is_italic != active_italic {
+                // Close previous formatting markers (if any)
+                close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+                // Open new markers
+                if is_bold {
+                    current_line.push_str("**");
+                    active_bold = true;
+                }
+                if is_italic {
+                    current_line.push('*');
+                    active_italic = true;
+                }
+            }
+
+            // Track whether the line being built is entirely monospace. At this
+            // point `current_line` reflects the post-flush state (a break above
+            // cleared it), so an empty / bullet-only line re-arms the flag before
+            // this span's content lands; each non-blank span then narrows it.
+            if current_line.trim_start_matches("- ").trim().is_empty() {
+                current_line_all_mono = true;
+            }
+            if span.span.text.chars().any(|c| !c.is_whitespace()) {
+                current_line_all_mono &= span.span.is_monospace;
+            }
+
+            current_line.push_str(&linkified);
+
+            prev_span = Some(span);
+        }
+
+        // Close any open formatting before final flushes
+        close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
+
+        // Recover orphaned spans: spans inside a table region whose text does
+        // not appear in the rendered table output.
+        for (table_idx, skipped) in table_skipped_spans.iter().enumerate() {
+            if !tables_rendered[table_idx] || skipped.is_empty() {
+                continue;
+            }
+            let rendered = &table_mds[table_idx];
+            // Compare on the glyph sequence, not on the spacing. The cell
+            // builder joins its member spans with a space while the flow
+            // assembler joins the same glyphs with none, so a span the table
+            // already renders can fail a literal substring test purely on
+            // whitespace and be re-emitted beside the table. Whitespace is a
+            // rendering choice of each side; the glyphs are the content. The
+            // row's `|` delimiters are not whitespace and so survive the
+            // squash, which keeps a span that straddles two cells from
+            // matching the concatenation of their texts.
+            let rendered_glyphs = squash_whitespace(rendered);
+            let mut orphans: Vec<&&OrderedTextSpan> = skipped
+                .iter()
+                .filter(|s| {
+                    let trimmed = s.span.text.trim();
+                    if trimmed.is_empty() {
+                        return false;
+                    }
+                    let glyphs = squash_whitespace(trimmed);
+                    !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
+                })
+                .collect();
+            if !orphans.is_empty() {
+                orphans.sort_by_key(|s| s.reading_order);
+                for orphan in orphans {
+                    if !result.ends_with(' ') && !result.ends_with('\n') {
+                        result.push(' ');
+                    }
+                    // Apply column-spanning-decimal / char_widths-boundary
+                    // split (issue 487 nougat_018): orphan score spans
+                    // emitted as "25.10" with sparse cw split into "25 10".
+                    let mut processed = String::new();
+                    crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
+                    result.push_str(&processed);
+                }
+            }
+        }
+
+        // Render any tables that weren't matched to spans (e.g., all spans were in tables)
+        for (i, table) in tables.iter().enumerate() {
+            if !tables_rendered[i] && !table.is_empty() {
+                if !current_line.is_empty() {
+                    if let Some(level) = current_heading_level {
+                        begin_block(&mut result);
+                        let prefix = "#".repeat(level as usize);
+                        result.push_str(&format!(
+                            "{} {}\n\n",
+                            prefix,
+                            strip_emphasis(current_line.trim())
+                        ));
+                    } else {
+                        push_plain_paragraph(
+                            &mut result,
+                            current_line.trim(),
+                            current_line_all_mono,
+                        );
+                    }
+                    current_line.clear();
+                }
+                result.push_str(&table_mds[i]);
+                result.push('\n');
+            }
+        }
+
+        // Flush remaining content
+        if !current_line.is_empty() {
+            if let Some(level) = current_heading_level {
+                begin_block(&mut result);
+                let prefix = "#".repeat(level as usize);
+                result.push_str(&format!(
+                    "{} {}\n",
+                    prefix,
+                    strip_emphasis(current_line.trim())
+                ));
+            } else if current_line_all_mono {
+                // Trailing monospace paragraph — sentinel-wrap so the fence pass
+                // fuses it with any preceding code lines.
+                result.push(MONO_SENTINEL);
+                result.push_str(Self::flush_line(&current_line));
+                result.push(MONO_SENTINEL);
+                result.push('\n');
+            } else {
+                result.push_str(Self::flush_line(&current_line));
+                result.push('\n');
+            }
+        }
+
+        // Final whitespace normalization
+        let mut final_result = if config.output.preserve_layout {
+            result
+        } else {
+            let cleaned = result
+                .split("\n\n")
+                .map(|para| para.trim())
+                .filter(|para| !para.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+
+            if result.ends_with('\n') && !cleaned.ends_with('\n') {
+                format!("{}\n", cleaned)
+            } else {
+                cleaned
+            }
+        };
+
+        // Merge key-value pairs that were split across lines due to column-based
+        // reading order (e.g. "Grand Total\n$750.00" → "Grand Total $750.00").
+        final_result = super::merge_key_value_pairs(&final_result);
+
+        // Band-aid post-processing for known extraction-quality issues
+        // reported against v0.3.51/v0.3.52 markdown output. The deeper
+        // fixes (root-cause changes to the spatial-table detector,
+        // heading-fragmentation prevention upstream, font-CMap recovery)
+        // happen on follow-up branches; these post-process steps remove
+        // the most damaging surface symptoms so downstream consumers
+        // (LLM ingestion, RAG pipelines) get usable text now.
+        //
+        // Step order is deliberate:
+        //   1. Pipe escape — clean up stray pipes BEFORE table-block
+        //      detection runs again in subsequent steps.
+        //   2. Degenerate-table simplification (#3, #6, partial #11).
+        //   3. Heading merge (#1, #4) — only after degenerate tables
+        //      have been collapsed so leftover heading fragments are
+        //      contiguous and visible to the merger.
+        //   4. Page-number filter (#9).
+        //   5. Bullet glyph normalization (#13).
+        //
+        // SPEC-ALIGNMENT GATE (ISO 32000-1:2008 §14.8.4). When the
+        // document carries an explicit structure tree — any span has a
+        // resolved `struct_role` — the heading levels, table cells, and
+        // block boundaries are AUTHORITATIVE per the spec
+        // (§14.8.4.3.2: each H/H1-H6 is a distinct heading element).
+        // In that case we must NOT apply the layout-recovery heuristics
+        // that guess at structure, because they could override correct,
+        // author-specified tagging (e.g. fuse three legitimately-
+        // distinct H1 sections). The heuristic structure recovery is
+        // ONLY valid for UNTAGGED documents, where the markdown
+        // structure was itself derived heuristically (font-size ratios,
+        // spatial grouping) and is therefore fair game to refine.
+        let is_tagged = sorted.iter().any(|s| s.struct_role.is_some());
+
+        // Always-safe steps (no semantic structure change): markdown
+        // escaping, whitespace-only bold-fragment recovery, and
+        // exact-duplicate paragraph dedup. These run for both tagged
+        // and untagged documents.
+        final_result = escape_stray_leading_pipes(&final_result)?;
+        final_result = coalesce_camelcase_bold_fragments(&final_result);
+        // Fuse consecutive monospace (fixed-pitch / code-font) paragraphs into a
+        // fenced code block. A `Code` element renders its lines monospace even
+        // when the producer left the block untagged.
+        final_result = fence_monospace_blocks(&final_result);
+        // Tight lists: drop blank lines between consecutive list-item markers.
+        // The span flush always appends a blank line, which turns every list
+        // into a Markdown "loose" list (each item wrapped in <p>); the golden
+        // corpus and most renderers expect a "tight" list. CommonMark §5.3.
+        final_result = tighten_list_items(&final_result);
+
+        // Structure-recovery heuristics — UNTAGGED documents only.
+        // For tagged PDFs the structure tree is authoritative (§14.8.4)
+        // so these are skipped.
+        if !is_tagged {
+            final_result = collapse_numeric_heading_runs(&final_result);
+            final_result = merge_consecutive_same_level_headings(&final_result);
+            // Line-level heading re-validation: the level is decided per span,
+            // before the line's spans are concatenated, so a short promoted span
+            // can accrete a body continuation into a long, sentence-like line.
+            // Re-apply the heading gate to each COMPLETE line and demote body
+            // text back to a paragraph (marker-style block-level classification).
+            // Tagged PDFs are skipped — their `/H` tags are authoritative.
+            final_result = Self::demote_body_like_headings(&final_result);
+        }
+        // INTENTIONALLY NOT INVOKED — these would damage legitimate
+        // content and were removed after a 70-PDF baseline-vs-HEAD
+        // regression sweep proved real-world breakage:
+        //
+        //  * simplify_degenerate_tables — flattened a REAL country-
+        //    data table (google_doc_document.pdf: countries × Continent
+        //    / Capital / Currency / Population) into one prose line,
+        //    because legitimate tables can be mostly single-word. A
+        //    markdown-layer heuristic cannot reliably tell a spurious
+        //    multi-column-prose "table" from a real sparse one. The
+        //    correct fix is upstream: stop the spatial-table detector
+        //    from firing on prose columns in the first place.
+        //  * dedup_consecutive_paragraphs — removed DISTINCT form
+        //    widgets that share a label (annotation-button-widget.pdf:
+        //    several real radio buttons all labelled "Radio button,
+        //    unselected") and collapsed legitimately-repeated headings
+        //    (ArabicCIDTrueType.pdf). "Looks duplicated" != "is an
+        //    extraction artifact". The correct fix is upstream: stop
+        //    the structured + plaintext paths from double-emitting.
+        //  * filter_page_number_lines — dropped real "Page N" text;
+        //    correct fix is `/Artifact` handling (§14.8.2.2).
+        //  * normalize_bullet_glyphs — rewrote codepoints; correct fix
+        //    is ToUnicode-CMap fallback (§9.10).
+        //
+        // dedup_identical_header_cells is also retired from the active
+        // path: blanking "duplicate" header cells assumes the
+        // duplication is an artifact, which the same content-
+        // preservation principle rejects without upstream certainty.
+
+        // Apply hyphenation reconstruction if enabled
+        if config.enable_hyphenation_reconstruction {
+            let handler = HyphenationHandler::new();
+            final_result = handler.process_text(&final_result);
+        }
+
+        // RTL emphasis cleanup (#377 D7-fix). The original D7 also
+        // unconditionally re-ordered each RTL line via
+        // `reorder_visual_to_logical`, on the assumption that PDF
+        // content streams always emit RTL runs in *visual* order. In
+        // practice some PDFs (notably the pdfium hebrew_mirrored.pdf
+        // test fixture and Arabic CID-TrueType samples) already store
+        // text in *logical* order and our blanket reorder reversed
+        // them again, breaking previously-correct output (`בנימין` →
+        // `ןימינב`, `# heading` → `heading #`). Without a reliable
+        // way to detect which order the source uses we drop the
+        // reorder step. The other half of D7 — stripping spurious
+        // `**bold**` / `*italic*` markers that the font-weight
+        // detector emits around Arabic contextual glyph forms — is
+        // safe and stays.
+        if crate::text::bidi::looks_rtl(&final_result) {
+            // `str::lines()` strips trailing newlines, so `join("\n")` would
+            // silently drop a terminal `\n` (or `\n\n`) that the whitespace
+            // normalisation step above carefully preserved.  Restore the
+            // suffix after reassembly so callers see a consistent document.
+            let trailing_newlines: String = final_result
+                .chars()
+                .rev()
+                .take_while(|&c| c == '\n')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            final_result = final_result
+                .lines()
+                .map(|line| {
+                    if crate::text::bidi::looks_rtl(line) {
+                        strip_inline_emphasis_in_rtl(line)
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !trailing_newlines.is_empty() {
+                final_result.push_str(&trailing_newlines);
+            }
+        }
+
+        // Bidi-isolation markers (UAX #9 §2.4 — #537 follow-up).
+        //
+        // The v0.3.54 #537 detector landed the geometric visual-vs-
+        // logical RTL classifier in `text::bidi::detect_visual_order_run`
+        // and the extractor now reverses content-stream visual-order
+        // runs into logical order. That fixed the *codepoint sequence*
+        // (Hebrew letters appear in correct reading order).
+        //
+        // What it did not fix: bidi-rendering contamination at run
+        // boundaries. When a markdown viewer (Pandoc, GitHub, VS Code
+        // preview, Obsidian) reads a paragraph with mixed LTR + RTL
+        // content and applies the Unicode Bidirectional Algorithm, the
+        // *neutral* characters at run boundaries (parens, commas,
+        // periods, spaces) migrate visually across the boundary
+        // because they inherit direction from surrounding strong
+        // characters. UAX #9 §2.4 fixes this with explicit isolation
+        // markers: U+2067 RLI / U+2069 PDI around an RTL run inside an
+        // LTR paragraph, U+2066 LRI / U+2069 PDI around an LTR run
+        // inside an RTL paragraph.
+        //
+        // Markdown ONLY — `extract_text` and `PlainTextConverter` skip
+        // this step. Plain-text consumers do not honour UAX #9 and
+        // would render the markers as literal garbage. Per the v0.3.55
+        // plan `docs/releases/plans/v0.3.55/fix-537-followup-bidi-isolation-markers.md`.
+        if crate::text::bidi::looks_rtl(&final_result) {
+            final_result = wrap_bidi_isolates_per_line(&final_result);
+        }
+
+        // Append confirmed footnote definitions as a trailing block of
+        // `[^N]: text` lines, separated from the body by a blank line.
+        // Emitted after all body post-processing so the definition
+        // markers are never mistaken for table/list syntax. Empty when
+        // no footnotes were confirmed (byte-identical output).
+        if !footnote_plan.definitions.is_empty() {
+            let trailing_nl = final_result
+                .chars()
+                .rev()
+                .take_while(|&c| c == '\n')
+                .count();
+            for _ in trailing_nl..2 {
+                final_result.push('\n');
+            }
+            for def in &footnote_plan.definitions {
+                final_result.push_str(def);
+                final_result.push('\n');
+            }
+        }
+
+        Ok(final_result)
+    }
+}
+
+/// A footnote reference token: either a run of digits (`1`, `12`) or a
+/// single footnote symbol (`*`, `†`, `‡`, `§`, `¶`). Markers and
+/// definitions are matched by the equality of these tokens.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum FootnoteToken {
+    /// Numeric marker; stored as the raw digit string so `[^12]` keeps
+    /// the author's number.
+    Number(String),
+    /// Symbol marker (`*`/`†`/`‡`/`§`/`¶`).
+    Symbol(char),
+}
+
+impl FootnoteToken {
+    /// String used to match a marker against a definition (`"1"`, `"*"`).
+    fn key(&self) -> String {
+        match self {
+            FootnoteToken::Number(s) => s.clone(),
+            FootnoteToken::Symbol(c) => c.to_string(),
+        }
+    }
+}
+
+/// The result of footnote detection over one page's spans.
+///
+/// All index fields are positions into the `sorted` slice passed to
+/// `detect_footnotes` (which is exactly the enumeration index used by
+/// the render loop). Every collection is empty when no footnote was
+/// confirmed, in which case rendering is byte-for-byte unchanged.
+#[derive(Default)]
+struct FootnotePlan {
+    /// span index → inline replacement text (`"[^1]"`).
+    inline_markers: std::collections::HashMap<usize, String>,
+    /// span indices belonging to a confirmed definition block (suppressed
+    /// from normal body rendering).
+    definition_spans: std::collections::HashSet<usize>,
+    /// assembled definition lines (`"[^1]: Smith et al. 2019"`), ordered.
+    definitions: Vec<String>,
+}
+
+/// Parse a whole span's text as a footnote *marker* token. Accepts a run
+/// of 1–3 digits or a single footnote symbol; anything else (letters, an
+/// ordinal suffix like `th`, multi-symbol runs) yields `None`.
+fn parse_footnote_marker_token(text: &str) -> Option<FootnoteToken> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.chars().count() == 1 {
+        let c = t.chars().next().unwrap();
+        if matches!(c, '*' | '†' | '‡' | '§' | '¶') {
+            return Some(FootnoteToken::Symbol(c));
+        }
+    }
+    if t.len() <= 3 && t.chars().all(|c| c.is_ascii_digit()) {
+        return Some(FootnoteToken::Number(t.to_string()));
+    }
+    None
+}
+
+/// Parse a page-bottom definition line: a leading footnote token, an
+/// optional single `.`/`)`/`:` separator, then the definition text. The
+/// marker must be followed by whitespace or a separator (so `1st` or
+/// `12x` do not falsely parse), and the remaining definition must be
+/// non-empty.
+fn split_leading_footnote_def(line: &str) -> Option<(FootnoteToken, String)> {
+    let t = line.trim_start();
+    let first = t.chars().next()?;
+    let (token, consumed) = if matches!(first, '*' | '†' | '‡' | '§' | '¶') {
+        (FootnoteToken::Symbol(first), first.len_utf8())
+    } else if first.is_ascii_digit() {
+        let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() > 3 {
+            return None;
+        }
+        let len = digits.len();
+        (FootnoteToken::Number(digits), len)
+    } else {
+        return None;
+    };
+    let after = &t[consumed..];
+    // Boundary: marker must be delimited from the definition text.
+    if !(after.starts_with(char::is_whitespace) || after.starts_with(['.', ')', ':'])) {
+        return None;
+    }
+    let rest = after.strip_prefix(['.', ')', ':']).unwrap_or(after);
+    let def = rest.trim();
+    if def.is_empty() {
+        return None;
+    }
+    // A footnote definition is prose (a citation or note), not a stray numeric
+    // run. Require a few letters so a math/table row like "2 2 1 2" — which
+    // happens to lead with a digit token — is not mistaken for a definition.
+    // Because a footnote is only emitted when a marker has a MATCHING
+    // definition, rejecting the garbage def also suppresses the spurious inline
+    // `[^n]` marker (the false-positive seen on math-heavy arXiv text).
+    if def.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+        return None;
+    }
+    Some((token, def.to_string()))
+}
+
+/// Find the adjacent body span for a candidate superscript marker at
+/// index `i`: the immediate predecessor or successor whose text carries a
+/// letter (real prose, not another marker), preferring the larger font.
+fn adjacent_body_span(spans: &[&OrderedTextSpan], i: usize) -> Option<usize> {
+    let candidates = [i.checked_sub(1), (i + 1 < spans.len()).then_some(i + 1)];
+    let mut best: Option<usize> = None;
+    for c in candidates.into_iter().flatten() {
+        if !spans[c].span.text.chars().any(|ch| ch.is_alphabetic()) {
+            continue;
+        }
+        best = match best {
+            Some(b) if spans[b].span.font_size >= spans[c].span.font_size => Some(b),
+            _ => Some(c),
+        };
+    }
+    best
+}
+
+/// Conservative, high-precision footnote detection (WS2.7).
+///
+/// A footnote is only emitted when BOTH halves are found and their tokens
+/// match: (a) an inline superscript marker in body text — a small, raised
+/// digit/symbol span — AND (b) a page-bottom definition line starting with
+/// the same token in a smaller-than-body font. Missing either half leaves
+/// the text untouched (a false footnote is worse than a missed one).
+///
+/// Thresholds (chosen for precision): a marker font must be < 0.75× its
+/// adjacent body span and its baseline raised by > 0.1× that body font;
+/// the definition band is the bottom 18% of the page's baseline range and
+/// its leading span must be < 0.92× the body font.
+fn detect_footnotes(spans: &[&OrderedTextSpan], base_font_size: f32) -> FootnotePlan {
+    use std::collections::{HashMap, HashSet};
+    let mut plan = FootnotePlan::default();
+    if spans.len() < 2 || base_font_size <= 0.0 {
+        return plan;
+    }
+
+    // Page baseline extent. Higher y = higher on the page.
+    let (mut y_min, mut y_max) = (f32::MAX, f32::MIN);
+    for s in spans {
+        let y = s.span.bbox.y;
+        y_min = y_min.min(y);
+        y_max = y_max.max(y);
+    }
+    let y_range = y_max - y_min;
+    if y_range <= 0.0 {
+        return plan;
+    }
+    let bottom_cut = y_min + 0.18 * y_range;
+
+    // --- Candidate definitions from the bottom band. ---
+    let mut bottom: Vec<usize> = (0..spans.len())
+        .filter(|&i| spans[i].span.bbox.y <= bottom_cut)
+        .collect();
+    bottom.sort_by(|&a, &b| {
+        crate::utils::safe_float_cmp(spans[b].span.bbox.y, spans[a].span.bbox.y).then(
+            crate::utils::safe_float_cmp(spans[a].span.bbox.x, spans[b].span.bbox.x),
+        )
+    });
+    // Group bottom-band spans into lines by baseline proximity.
+    let mut def_lines: Vec<Vec<usize>> = Vec::new();
+    for &i in &bottom {
+        let y = spans[i].span.bbox.y;
+        if let Some(last) = def_lines.last_mut() {
+            let ly = spans[last[0]].span.bbox.y;
+            let tol = spans[i].span.font_size.max(1.0) * 0.6;
+            if (ly - y).abs() <= tol {
+                last.push(i);
+                continue;
+            }
+        }
+        def_lines.push(vec![i]);
+    }
+    // token, member-span indices, definition text.
+    let mut cand_defs: Vec<(FootnoteToken, Vec<usize>, String)> = Vec::new();
+    for line in &def_lines {
+        let mut ordered = line.clone();
+        ordered.sort_by(|&a, &b| {
+            crate::utils::safe_float_cmp(spans[a].span.bbox.x, spans[b].span.bbox.x)
+        });
+        // The leading (marker) span must be in a smaller-than-body font.
+        if spans[ordered[0]].span.font_size >= base_font_size * 0.92 {
+            continue;
+        }
+        let mut text = String::new();
+        for &si in &ordered {
+            let t = spans[si].span.text.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if !text.is_empty() && !text.ends_with(' ') {
+                text.push(' ');
+            }
+            text.push_str(t);
+        }
+        if let Some((token, def)) = split_leading_footnote_def(&text) {
+            cand_defs.push((token, ordered, def));
+        }
+    }
+    if cand_defs.is_empty() {
+        return plan;
+    }
+
+    // --- Candidate inline markers in body text. ---
+    let mut cand_markers: Vec<(usize, FootnoteToken)> = Vec::new();
+    for i in 0..spans.len() {
+        let s = spans[i];
+        if s.span.bbox.y <= bottom_cut {
+            continue; // markers live in body text, not the bottom band
+        }
+        let token = match parse_footnote_marker_token(&s.span.text) {
+            Some(t) => t,
+            None => continue,
+        };
+        let adj = match adjacent_body_span(spans, i) {
+            Some(a) => a,
+            None => continue,
+        };
+        let body = spans[adj];
+        // Meaningfully smaller font.
+        if s.span.font_size >= body.span.font_size * 0.75 {
+            continue;
+        }
+        // Baseline raised relative to the body span (superscript).
+        if s.span.bbox.y <= body.span.bbox.y + body.span.font_size * 0.1 {
+            continue;
+        }
+        // Still on roughly the same line (inline, not a separate row).
+        if (s.span.bbox.y - body.span.bbox.y).abs() > body.span.font_size * 1.2 {
+            continue;
+        }
+        // A footnote reference attaches to the end of a WORD ("compressible¹").
+        // A raised digit that immediately follows another digit (or a lone
+        // variable) is a sub/superscript inside an equation, not a footnote —
+        // the false positive in math-heavy academic text, where a math
+        // subscript coincidentally matches a real footnote number. Suppress a
+        // marker whose immediate predecessor on the same line ends in a digit.
+        if let Some(prev) = i.checked_sub(1) {
+            let p = spans[prev];
+            let same_line =
+                (p.span.bbox.y - s.span.bbox.y).abs() <= s.span.font_size.max(1.0) * 1.5;
+            if same_line {
+                if let Some(last) = p.span.text.trim_end().chars().next_back() {
+                    if last.is_ascii_digit() {
+                        continue;
+                    }
+                }
+            }
+        }
+        cand_markers.push((i, token));
+    }
+    if cand_markers.is_empty() {
+        return plan;
+    }
+
+    // --- Confirm tokens present in BOTH sets, assign labels. ---
+    let def_tokens: HashSet<String> = cand_defs.iter().map(|(t, _, _)| t.key()).collect();
+    // token key → label name used inside `[^ ]` (digits, or a sequential
+    // id for symbols in first-appearance order).
+    let mut token_name: HashMap<String, String> = HashMap::new();
+    let mut symbol_counter: u32 = 0;
+    for (i, token) in &cand_markers {
+        let key = token.key();
+        if !def_tokens.contains(&key) {
+            continue;
+        }
+        let name = token_name
+            .entry(key)
+            .or_insert_with(|| match token {
+                FootnoteToken::Number(s) => s.clone(),
+                FootnoteToken::Symbol(_) => {
+                    symbol_counter += 1;
+                    symbol_counter.to_string()
+                }
+            })
+            .clone();
+        plan.inline_markers.insert(*i, format!("[^{name}]"));
+    }
+    if plan.inline_markers.is_empty() {
+        return plan;
+    }
+
+    // --- Emit definitions for confirmed tokens (first line per token). ---
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ordered_defs: Vec<(u32, String)> = Vec::new();
+    for (token, indices, def) in &cand_defs {
+        let key = token.key();
+        let name = match token_name.get(&key) {
+            Some(n) => n.clone(),
+            None => continue,
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        for &si in indices {
+            plan.definition_spans.insert(si);
+        }
+        let order = name.parse::<u32>().unwrap_or(u32::MAX);
+        ordered_defs.push((order, format!("[^{name}]: {def}")));
+    }
+    ordered_defs.sort_by_key(|(o, _)| *o);
+    plan.definitions = ordered_defs.into_iter().map(|(_, s)| s).collect();
+    plan
+}
+
+/// Walk `text` line by line and wrap each line's RTL runs (or LTR
+/// runs inside RTL-dominant lines) with Unicode bidi-isolation
+/// markers per UAX #9 §2.4. Pure-LTR lines (no RTL chars) are
+/// returned unchanged byte-for-byte.
+///
+/// Block direction is decided per *line* because markdown line
+/// breaks (`\n`) implicitly start a new bidi paragraph in every
+/// viewer that honours UAX #9. We use
+/// [`crate::text::bidi::paragraph_is_rtl`] which follows §3.3.1
+/// (first-strong-character rule).
+///
+/// Trailing newlines are preserved (`str::lines()` would otherwise
+/// drop them) so the document-level newline shape stays intact.
+fn wrap_bidi_isolates_per_line(text: &str) -> String {
+    let trailing_newlines: String = text
+        .chars()
+        .rev()
+        .take_while(|&c| c == '\n')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len() + 16);
+    for (i, line) in lines.iter().enumerate() {
+        if crate::text::bidi::looks_rtl(line) {
+            let block_is_rtl = crate::text::bidi::paragraph_is_rtl(line);
+            out.push_str(&crate::text::bidi::wrap_rtl_isolates(line, block_is_rtl));
+        } else {
+            out.push_str(line);
+        }
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    if !trailing_newlines.is_empty() {
+        out.push_str(&trailing_newlines);
+    }
+    out
+}
+
+/// Remove markdown `**` and `*` emphasis pairs that surround RTL
+/// (Arabic / Hebrew) tokens. Inserted by the bold/italic detector
+/// when the source PDF reports a font-weight change between
+/// contextual glyph forms (initial / medial / final shapes); they
+/// fragment the line into spurious emphasis spans and break bidi
+/// reordering. Keeps emphasis around purely LTR runs intact.
+///
+/// Implementation note: the byte-position search via
+/// `find_matching` is safe even on multi-byte UTF-8 because we only
+/// look for ASCII `*` (0x2A) which never appears as a continuation
+/// byte; matched indices always fall on a UTF-8 boundary. We then
+/// build the output by appending UTF-8 string slices between the
+/// matched positions, never reinterpreting individual bytes as
+/// chars. (Copilot review #3108056051: the previous implementation
+/// emitted `bytes[i] as char` for non-marker bytes and corrupted
+/// non-ASCII content like `בנימין * world` → `×<ctrl>×<ctrl>... * world`.)
+fn strip_inline_emphasis_in_rtl(line: &str) -> String {
+    // Cheap path: if there are no asterisks, nothing to do.
+    if !line.contains('*') {
+        return line.to_string();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let mut last_copy = 0;
+    while i < bytes.len() {
+        // Try to match `**` first.
+        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            if let Some(close) = find_matching(bytes, i + 2, b"**") {
+                // Copy any text that came before this `**` token verbatim.
+                if i > last_copy {
+                    out.push_str(&line[last_copy..i]);
+                }
+                let inner = &line[i + 2..close];
+                if crate::text::bidi::looks_rtl(inner) {
+                    out.push_str(inner);
+                } else {
+                    out.push_str("**");
+                    out.push_str(inner);
+                    out.push_str("**");
+                }
+                i = close + 2;
+                last_copy = i;
+                continue;
+            }
+        }
+        // Then `*` (italic).
+        if bytes[i] == b'*' {
+            if let Some(close) = find_matching(bytes, i + 1, b"*") {
+                if i > last_copy {
+                    out.push_str(&line[last_copy..i]);
+                }
+                let inner = &line[i + 1..close];
+                if crate::text::bidi::looks_rtl(inner) {
+                    out.push_str(inner);
+                } else {
+                    out.push('*');
+                    out.push_str(inner);
+                    out.push('*');
+                }
+                i = close + 1;
+                last_copy = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if last_copy < bytes.len() {
+        out.push_str(&line[last_copy..]);
+    }
+    out
+}
+
+fn find_matching(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    let mut i = from;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Detect a multi-column gutter between two spans on the same baseline.
+///
+/// Used by the markdown converter to refine its `same_line` gate: two
+/// spans at the same y but separated by a large horizontal gap are
+/// almost certainly in different columns (newspaper / two-column
+/// academic paper). They must NOT be merged into one paragraph even
+/// if their `block_id`s suggest a structural transition would be
+/// suppressed by D5b.
+///
+/// Returns true in two distinct shapes (issue #377 D5d):
+///
+/// 1. **Forward column gap.** The horizontal gap from the right edge
+///    of the previous span to the left edge of the current span
+///    exceeds `max(3 × font_size, 30 pt)`. 3× font size catches
+///    typical body-text columns (12pt body → 36pt gutter); the 30pt
+///    floor catches small-font cases where a literal 36pt gap would
+///    be too lenient.
+///
+/// 2. **Backward column wrap (x went backwards on the same baseline).**
+///    LTR text on a single visual line always advances x forward; if
+///    the current span starts to the left of the previous span by
+///    more than `2 × font_size`, that is a column-major reading order
+///    wrapping from the end of one column back to the top of the
+///    next. The IA_0047 newspaper struct tree emits content this way:
+///    `constitution` at x=976 ends a column, `Assailing` at x=192
+///    starts the next, both at the same baseline. Without the
+///    backward-wrap detection the converter joins them into the
+///    nonsense token `constitutionAssailing`.
+///
+/// Marker wrapped around a fully-monospace plain paragraph at flush time so
+/// `fence_monospace_blocks` can recognise and fuse consecutive ones. NUL never
+/// occurs in extracted text, so it is unambiguous and is always removed.
+const MONO_SENTINEL: char = '\u{0}';
+
+/// Emit a plain (non-heading, non-list) paragraph, wrapping it in
+/// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
+/// can fuse a run of them into one code block.
+fn push_plain_paragraph(result: &mut String, line: &str, mono: bool) {
+    if mono && !line.is_empty() {
+        result.push(MONO_SENTINEL);
+        result.push_str(line);
+        result.push(MONO_SENTINEL);
+    } else {
+        result.push_str(line);
+    }
+    result.push_str("\n\n");
+}
+
+/// Fuse consecutive monospace paragraphs (each flagged with [`MONO_SENTINEL`])
+/// into a single fenced code block, preserving their internal line breaks.
+/// A run of one or more sentinel-marked paragraphs becomes:
+/// line 1
+/// line 2
+/// Non-marked paragraphs pass through unchanged; the markers are always
+/// stripped (so even a lone inline NUL, which never occurs anyway, is removed).
+fn fence_monospace_blocks(s: &str) -> String {
+    if !s.contains(MONO_SENTINEL) {
+        return s.to_string();
+    }
+    let paras: Vec<&str> = s.split("\n\n").collect();
+    let mut out: Vec<String> = Vec::with_capacity(paras.len());
+    let mut code: Vec<String> = Vec::new();
+    let flush_code = |code: &mut Vec<String>, out: &mut Vec<String>| {
+        if !code.is_empty() {
+            let body = code.join("\n");
+            // A fence around whitespace-only content carries no information and,
+            // on a scanned / blank page (whose only spans are stray whitespace),
+            // it would make the page's Markdown non-empty — masking the empty
+            // state and suppressing the `[OCR REQUIRED]` annotation. Drop it.
+            if body.trim().is_empty() {
+                code.clear();
+                return;
+            }
+            out.push(format!("```\n{body}\n```"));
+            code.clear();
+        }
+    };
+    for p in paras {
+        let trimmed = p.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix(MONO_SENTINEL)
+            .and_then(|t| t.strip_suffix(MONO_SENTINEL))
+        {
+            code.push(inner.to_string());
+        } else {
+            flush_code(&mut code, &mut out);
+            // Defensive: strip any stray sentinel from a normal paragraph.
+            if p.contains(MONO_SENTINEL) {
+                out.push(p.replace(MONO_SENTINEL, ""));
+            } else {
+                out.push(p.to_string());
+            }
+        }
+    }
+    flush_code(&mut code, &mut out);
+    out.join("\n\n")
+}
+
+/// In a vertical caption a producer can position each upright glyph
+/// explicitly with Td, even in a horizontal font (ISO 32000-1 §9.4.2).
+/// Consecutive Han or Kana glyphs set solid occupy adjoining em squares.
+/// A new y here advances one character within the same column. Only omit
+/// the wrap space, after table and paragraph boundaries have been handled.
+fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
+    use unicode_script::{Script, UnicodeScript};
+    let (a, b) = (&a.span, &b.span);
+    let cell = |s: &crate::layout::TextSpan| {
+        s.font_size > 0.
+            && s.font_size.is_finite()
+            && s.wmode == 0
+            && s.rotation_degrees == 0.
+            && !s.mirrored
+            && s.text_rise == 0.
+            && s.bbox.width == s.font_size
+            && s.text.chars().next().is_some_and(|c| {
+                s.text.len() == c.len_utf8()
+                    && matches!(
+                        c.script(),
+                        Script::Han | Script::Hiragana | Script::Katakana
+                    )
+            })
+    };
+    a.bbox.x == b.bbox.x
+        && a.font_size == b.font_size
+        && a.bbox.y - a.font_size == b.bbox.y
+        && a.sequence.checked_add(1) == Some(b.sequence)
+        && a.mcid == b.mcid
+        && a.mcid_scope == b.mcid_scope
+        && cell(a)
+        && cell(b)
+}
+
+fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
+    let prev_right = prev.span.bbox.x + prev.span.bbox.width;
+    let cur_left = current.span.bbox.x;
+    let font_size = current.span.font_size.max(prev.span.font_size).max(1.0);
+
+    // Right-to-left text reads with *decreasing* X, so the backward-X "column
+    // wrap" heuristic below (which assumes left-to-right flow) is inverted for
+    // it: an RTL line's spans, ordered into logical reading order, step left on
+    // every word. Treating that as a column boundary splits the line into one
+    // paragraph/heading per word (Arabic/Hebrew titles and prose). The RTL
+    // reading-order pass has already placed these spans correctly, so skip the
+    // backward-X branch when both sides are RTL.
+    // A whitespace / neutral span between two RTL words is part of the RTL
+    // flow (it has no direction of its own), so it must not break the RTL
+    // context — otherwise every word→space→word step inside a right-to-left
+    // line reads as a same-baseline column gap and the line shatters into one
+    // paragraph per word. This covers both a pure-space separator and a short
+    // neutral-punctuation one (e.g. " ," / " ." between two words): per UAX #9
+    // such neutrals inherit the surrounding right-to-left direction, so a span
+    // of ≤2 non-alphanumeric chars is RTL-friendly too.
+    let rtl_friendly = |t: &str| {
+        let s = t.trim();
+        crate::text::bidi::looks_rtl(t)
+            || s.is_empty()
+            || (s.chars().count() <= 2 && !s.chars().any(|c| c.is_alphanumeric()))
+    };
+    let both_rtl = rtl_friendly(&prev.span.text)
+        && rtl_friendly(&current.span.text)
+        && (crate::text::bidi::looks_rtl(&prev.span.text)
+            || crate::text::bidi::looks_rtl(&current.span.text));
+
+    // Backward wrap: x went meaningfully backwards. This is the signature of
+    // BOTH a within-column line wrap (X resets to the column's left margin) and
+    // a genuine column transition (X jumps to the next column). They are told
+    // apart by Y: a normal line wrap steps DOWN by about one line, whereas a
+    // column transition jumps back UP to the next column's top (Y increases) or
+    // drops far more than a line. Only the latter is a column boundary —
+    // treating a plain wrap as one splits every wrapped line in a narrow column
+    // into its own paragraph (multi-column newspaper / journal bodies).
+    if !both_rtl && cur_left + font_size * 2.0 < prev.span.bbox.x {
+        // A within-column line wrap drops by about ONE line; a column
+        // transition either jumps back UP (Y increases), drops far more than a
+        // line, or stays on roughly the SAME baseline (a balanced column whose
+        // next column resumes at the same height). Only a ~one-line downward
+        // step is an ordinary wrap.
+        let y_drop = prev.span.bbox.y - current.span.bbox.y;
+        if y_drop > font_size * 0.5 && y_drop < font_size * 2.0 {
+            return false; // ordinary line wrap, not a column boundary
+        }
+        return true;
+    }
+
+    // Forward gutter: gap exceeds typical inter-word spacing.
+    let gap = cur_left - prev_right;
+    if gap <= 0.0 {
+        return false;
+    }
+    let threshold = (font_size * 3.0).max(30.0);
+    gap > threshold
+}
+
+impl Default for MarkdownOutputConverter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OutputConverter for MarkdownOutputConverter {
+    fn convert(&self, spans: &[OrderedTextSpan], config: &TextPipelineConfig) -> Result<String> {
+        self.render_spans(spans, &[], config)
+    }
+
+    fn convert_with_tables(
+        &self,
+        spans: &[OrderedTextSpan],
+        tables: &[Table],
+        config: &TextPipelineConfig,
+    ) -> Result<String> {
+        self.render_spans(spans, tables, config)
+    }
+
+    fn name(&self) -> &'static str {
+        "MarkdownOutputConverter"
+    }
+
+    fn mime_type(&self) -> &'static str {
+        "text/markdown"
+    }
+}
+
+#[test]
+fn isolate_a_single_rule_without_slicing_past_it() {
+    for s in ["|", "\u{3000}|\t", "||", "|--|", "|:-|語|"] {
+        assert!(!is_table_separator_line(s));
+    }
+    assert!(escape_stray_leading_pipes("before\n  |\nafter").is_err());
+    let table = "|A|B|\n|:-|-:|\n|1|2|";
+    assert!(is_table_separator_line("|:-|-:|"));
+    assert_eq!(escape_stray_leading_pipes(table).unwrap(), table);
+    assert_eq!(escape_stray_leading_pipes(" |text").unwrap(), " \\|text");
+}

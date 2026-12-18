@@ -1,0 +1,461 @@
+//! Where one table ends and the next begins on a sheet that puts several of them close together.
+//!
+//! `bands` cuts a sheet at blank rows and columns. A form or a dashboard needs more: tables stand
+//! beside each other in rows that are never blank together, and a header in the middle starts a new
+//! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers. A
+//! plain table has none and stays whole.
+use super::{
+    layout::{Line, cell_at, is_label},
+    model::{Area, Block, Book, Cell, Kind, Sheet},
+};
+use calamine::Dimensions;
+
+/// Lines below a name that show what its column holds.
+const BELOW: usize = 6;
+/// Cuts inside cuts. More of them would be noise.
+const DEPTH: usize = 8;
+const TITLES: usize = 3;
+/// Empty columns between a label and its value.
+pub(super) const SPACER: u32 = 3;
+
+/// Lines that belong together, each with its cells between the same two columns.
+pub(super) struct Part<'a> {
+    pub lines: Vec<Line<'a>>,
+    /// Text above the part that it shares with its neighbours.
+    pub titles: Vec<&'a Cell>,
+}
+
+/// Names side by side in one line.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    line: usize,
+    left: u32,
+    right: u32,
+    /// Nothing else stands in the line.
+    whole: bool,
+}
+
+struct Cutter<'a, 'b> {
+    book: &'a Book,
+    merges: &'b [Dimensions],
+    parts: Vec<Part<'a>>,
+}
+
+/// A block with one area needs only one forward pass over the cells.
+fn single_area<'a>(sheet: &'a Sheet, rows: &[u32], left: u32, right: u32) -> Vec<Line<'a>> {
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut at = rows.first().map_or(0, |&first| {
+        sheet.cells.partition_point(|cell| cell.row < first)
+    });
+    for &row in rows {
+        while sheet.cells.get(at).is_some_and(|cell| cell.row < row) {
+            at += 1;
+        }
+        let from = at;
+        while sheet.cells.get(at).is_some_and(|cell| cell.row == row) {
+            at += 1;
+        }
+        let cells = &sheet.cells[from..at];
+        let line = narrow(&Line { row, cells }, left, right);
+        if !line.cells.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// For neighbouring areas, seek directly to the requested columns.
+/// Scanning to the end of each row for each area revisits every cell
+/// once per list, including those outside the list being considered.
+fn lines<'a>(sheet: &'a Sheet, rows: &[u32], left: u32, right: u32) -> Vec<Line<'a>> {
+    let mut lines = Vec::with_capacity(rows.len());
+    for &row in rows {
+        let cells = sheet.row(row, left, right);
+        if !cells.is_empty() {
+            lines.push(Line { row, cells });
+        }
+    }
+    lines
+}
+
+fn narrow<'a>(line: &Line<'a>, left: u32, right: u32) -> Line<'a> {
+    let from = line.cells.partition_point(|cell| cell.column < left);
+    let to = line.cells.partition_point(|cell| cell.column <= right);
+    Line {
+        row: line.row,
+        cells: &line.cells[from..to.max(from)],
+    }
+}
+
+fn slice<'a>(lines: &[Line<'a>], left: u32, right: u32) -> Vec<Line<'a>> {
+    lines
+        .iter()
+        .map(|line| narrow(line, left, right))
+        .filter(|line| !line.cells.is_empty())
+        .collect()
+}
+
+/// A name that looks like one: words, a year or a date in bold type or on a fill.
+fn proud(book: &Book, cell: &Cell) -> bool {
+    is_label(cell) && {
+        let look = book.look(cell);
+        look.bold || look.fill.is_some()
+    }
+}
+
+/// How many of the next cells of a column are words, years or dates, and how many there are.
+fn labels(lines: &[Line<'_>], column: u32, most: usize) -> (usize, usize) {
+    lines
+        .iter()
+        .filter_map(|line| cell_at(line, column))
+        .take(most)
+        .fold((0, 0), |(found, all), cell| {
+            (found + usize::from(is_label(cell)), all + 1)
+        })
+}
+
+/// Whether the second area has values but nothing that tells its rows apart, and the first one
+/// has labels for them.
+fn unlabelled(book: &Book, sheet: &Sheet, block: &Block, left: (u32, u32), next: &Area) -> bool {
+    let (Some(&first), Some(&last)) = (next.columns.first(), next.columns.last()) else {
+        return false;
+    };
+    if first - left.1 > SPACER + 1 {
+        return false;
+    }
+    let values = lines(sheet, &block.rows[next.rows.clone()], first, last);
+    let body = &values[usize::from(values.len() > 2)..];
+    let (own, all) = body
+        .iter()
+        .filter_map(|line| cell_at(line, first))
+        .filter(|cell| !proud(book, cell))
+        .take(64)
+        .fold((0, 0), |(own, all), cell| {
+            (own + usize::from(is_label(cell)), all + 1)
+        });
+    if all == 0 || own * 4 > all {
+        return false;
+    }
+    let seen = values.len().min(64);
+    let named = values[..seen]
+        .iter()
+        .filter(|line| {
+            let cells = sheet.row(line.row, left.0, left.1);
+            cells.iter().any(|cell| cell.kind == Kind::Text)
+        })
+        .count();
+    named * 3 >= seen * 2
+}
+
+/// The parts of a block from left to right and from top to bottom.
+pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<Part<'a>> {
+    let mut groups: Vec<(u32, u32, std::ops::Range<usize>)> = Vec::new();
+    for area in &block.areas {
+        let (Some(&left), Some(&right)) = (area.columns.first(), area.columns.last()) else {
+            continue;
+        };
+        if let Some(group) = groups.last_mut()
+            && unlabelled(book, sheet, block, (group.0, group.1), area)
+        {
+            group.1 = right;
+            group.2 = group.2.start.min(area.rows.start)..group.2.end.max(area.rows.end);
+        } else {
+            groups.push((left, right, area.rows.clone()));
+        }
+    }
+    let mut cutter = Cutter {
+        book,
+        merges: &block.merges,
+        parts: Vec::new(),
+    };
+    let read = if block.areas.len() == 1 {
+        single_area
+    } else {
+        lines
+    };
+    for (left, right, rows) in groups {
+        let lines = read(sheet, &block.rows[rows], left, right);
+        cutter.cut(lines, Vec::new(), 0);
+    }
+    cutter.parts
+}
+
+impl<'a> Cutter<'a, '_> {
+    fn proud(&self, cell: &Cell) -> bool {
+        proud(self.book, cell)
+    }
+
+    /// Whether numbers stand below one of these names.
+    fn leads(&self, names: &[Cell], below: &[Line<'a>]) -> bool {
+        names.iter().any(|name| {
+            below
+                .iter()
+                .take(BELOW)
+                .filter_map(|line| cell_at(line, name.column))
+                .find(|cell| !self.proud(cell))
+                .is_some_and(|cell| matches!(cell.kind, Kind::Number | Kind::Date))
+        })
+    }
+
+    /// Whether these lines begin with the header of a new table: names in a look of their own for
+    /// every column of the rows below. Where a column has no name, the words only open a section.
+    fn opens(&self, lines: &[Line<'a>]) -> bool {
+        let whole = |line: &&Line<'a>| line.cells.iter().all(|cell| self.proud(cell));
+        let head = lines.iter().take(BELOW).take_while(whole).count();
+        let names = lines[..head].iter().flat_map(|line| line.cells);
+        let mut names: Vec<_> = names.map(|cell| cell.column).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut last = None;
+        let mut body = lines[head..].iter().take(BELOW).take_while(|line| {
+            let near = last.is_none_or(|last| line.row == last + 1);
+            last = Some(line.row);
+            near
+        });
+        let named =
+            |cell: &Cell| cell.column < names[0] || names.binary_search(&cell.column).is_ok();
+        names.len() > 1 && head < lines.len() && body.all(|line| line.cells.iter().all(named))
+    }
+
+    /// Names in the middle of a table: side by side, in a look of their own and above numbers or
+    /// below an empty row, or a line of words between lines of numbers.
+    fn runs(&self, lines: &[Line<'a>]) -> Vec<Run> {
+        let mut runs = Vec::new();
+        // The look of names says nothing where rows among the others have it, as every second one
+        // of a striped list does.
+        let (mut data, mut plain, mut striped) = (false, true, false);
+        for (i, line) in lines.iter().enumerate() {
+            let cells = line.cells;
+            let below = i > 0 && line.row > lines[i - 1].row + 1;
+            let whole = cells.iter().all(|cell| self.proud(cell));
+            let opens = data && whole && below && !striped && self.opens(&lines[i..]);
+            striped |= whole && !below && i > 0 && plain && cells.len() > 1;
+            plain = !whole;
+            data |= !self.is_title(line);
+            if opens {
+                runs.push(Run {
+                    line: i,
+                    left: cells[0].column,
+                    right: cells[cells.len() - 1].column,
+                    whole: true,
+                });
+                continue;
+            }
+            if cells.len() < 2 {
+                continue;
+            }
+            let mut from = 0;
+            while from < cells.len() {
+                if !self.proud(&cells[from]) {
+                    from += 1;
+                    continue;
+                }
+                let mut to = from + 1;
+                while to < cells.len() && self.proud(&cells[to]) {
+                    if cells[to].column - cells[to - 1].column > 1 {
+                        // Behind a gap, labels begin a table of their own.
+                        let rest = &lines[i + 1..];
+                        let (words, all) = labels(rest, cells[to].column, BELOW);
+                        if all > 0 && 2 * words >= all {
+                            break;
+                        }
+                    }
+                    to += 1;
+                }
+                let names = &cells[from..to];
+                if names.len() > 1 && self.leads(names, &lines[i + 1..]) {
+                    runs.push(Run {
+                        line: i,
+                        left: names[0].column,
+                        right: names[names.len() - 1].column,
+                        whole: names.len() == cells.len(),
+                    });
+                }
+                from = to;
+            }
+            let none = runs.last().is_none_or(|run| run.line != i);
+            if none
+                && i > 0
+                && cells.len() > 2
+                && cells.iter().all(|c| c.kind == Kind::Text)
+                && self.interrupts(line, &lines[..i], &lines[i + 1..])
+            {
+                runs.push(Run {
+                    line: i,
+                    left: cells[0].column,
+                    right: cells[cells.len() - 1].column,
+                    whole: true,
+                });
+            }
+        }
+        runs
+    }
+
+    /// Words in columns that hold numbers before and after them.
+    fn interrupts(&self, line: &Line<'a>, above: &[Line<'a>], below: &[Line<'a>]) -> bool {
+        let (Some(before), Some(after)) = (above.last(), below.first()) else {
+            return false;
+        };
+        let numbers = |line: &Line<'a>, column| {
+            cell_at(line, column).is_some_and(|cell| cell.kind == Kind::Number)
+        };
+        line.cells
+            .iter()
+            .filter(|cell| numbers(before, cell.column) && numbers(after, cell.column))
+            .count()
+            > 1
+    }
+
+    fn is_title(&self, line: &Line<'a>) -> bool {
+        line.cells.len() <= 2 && line.cells.iter().all(|cell| self.proud(cell))
+    }
+
+    fn cut(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
+        if lines.is_empty() {
+            return;
+        }
+        let gap = |i: usize| lines[i].row > lines[i - 1].row + 1;
+        let runs = if depth < DEPTH {
+            self.runs(&lines)
+        } else {
+            Vec::new()
+        };
+        if runs.is_empty() {
+            self.parts.push(Part { lines, titles });
+            return;
+        }
+        let mut cuts: Vec<usize> = Vec::new();
+        let mut last = None;
+        for run in &runs {
+            let i = run.line;
+            let goes_on = last.is_some_and(|l| l + 1 >= i);
+            last = Some(i);
+            if goes_on || i == 0 {
+                continue;
+            }
+            let mut at = i;
+            while at > 0 && i - at < TITLES && self.is_title(&lines[at - 1]) {
+                at -= 1;
+            }
+            let data = lines[..at].iter().any(|line| !self.is_title(line));
+            if data && (run.whole || at < i || gap(at)) && cuts.last().is_none_or(|&c| c < at) {
+                cuts.push(at);
+            }
+        }
+        if !cuts.is_empty() {
+            return self.pieces(&lines, &cuts, titles, depth);
+        }
+        // Single lines above everything else are titles of both sides.
+        let top = lines
+            .iter()
+            .take_while(|line| line.cells.len() == 1)
+            .count();
+        if let Some((left, right)) = self.seam(&lines[top..], top, &runs) {
+            let mut shared = titles;
+            shared.extend(lines[..top].iter().flat_map(|line| line.cells));
+            let body = &lines[top..];
+            self.cut(slice(body, 0, left), shared.clone(), depth + 1);
+            self.cut(slice(body, right, u32::MAX), shared, depth + 1);
+            return;
+        }
+        self.parts.push(Part { lines, titles });
+    }
+
+    fn pieces(
+        &mut self,
+        lines: &[Line<'a>],
+        cuts: &[usize],
+        mut titles: Vec<&'a Cell>,
+        depth: usize,
+    ) {
+        let mut from = 0;
+        for &to in cuts.iter().chain([&lines.len()]) {
+            let titles = std::mem::take(&mut titles);
+            self.cut(lines[from..to].to_vec(), titles, depth + 1);
+            from = to;
+        }
+    }
+
+    /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
+    /// reaches across, and the right side has labels of its own.
+    fn seam(&self, lines: &[Line<'a>], top: usize, runs: &[Run]) -> Option<(u32, u32)> {
+        let mut filled = std::collections::BTreeSet::new();
+        for line in lines {
+            filled.extend(line.cells.iter().map(|cell| cell.column));
+        }
+        let (first, last) = (lines.first()?.row, lines.last()?.row);
+        let runs: Vec<_> = runs.iter().filter(|run| run.line >= top).collect();
+        let mut seams: Vec<(u32, u32)> = runs
+            .iter()
+            .flat_map(|run| {
+                let after = filled.range(run.right + 1..).next();
+                let before = filled.range(..run.left).next_back();
+                [
+                    after.map(|&right| (run.right, right)),
+                    before.map(|&left| (left, run.left)),
+                ]
+            })
+            .flatten()
+            .collect();
+        seams.sort_unstable();
+        seams.dedup();
+        seams.into_iter().find(|&(left, right)| {
+            let crossed = runs.iter().any(|r| r.left <= left && r.right >= right)
+                || self.merges.iter().any(|m| {
+                    m.start.1 <= left && m.end.1 >= right && m.start.0 <= last && m.end.0 >= first
+                });
+            if crossed {
+                return false;
+            }
+            let (words, all) = lines
+                .iter()
+                .filter_map(|line| cell_at(line, right))
+                .filter(|cell| !self.proud(cell))
+                .fold((0, 0), |(words, all), cell| {
+                    (words + usize::from(is_label(cell)), all + 1)
+                });
+            words > 1 && 2 * words >= all
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::visibility::Hidden;
+    use calamine::DataRef;
+
+    #[test]
+    fn neighbouring_lists_keep_only_their_own_cells_and_nonempty_rows() {
+        let mut book = Book::new(1 << 20);
+        book.sheet("Inventory", &Hidden::default());
+        let rows = [1, 2, 5, 6, 9];
+        for row in rows {
+            for i in 0..256 {
+                let first = 4 * i;
+                book.cell((row, first), &DataRef::Int(1), 0, "1").unwrap();
+                if row != 2 {
+                    book.cell((row, first + 1), &DataRef::Int(2), 0, "2")
+                        .unwrap();
+                    book.cell((row, first + 2), &DataRef::Int(3), 0, "3")
+                        .unwrap();
+                }
+            }
+        }
+        let sheet = &book.sheets[0];
+        for i in 0..256 {
+            let first = 4 * i + 1;
+            let found = lines(sheet, &rows, first, first + 1);
+            assert_eq!(
+                found.iter().map(|l| l.row).collect::<Vec<_>>(),
+                [1, 5, 6, 9]
+            );
+            for line in &found {
+                assert_eq!(line.cells.len(), 2);
+                assert_eq!(line.cells[0].column, first);
+                assert_eq!(line.cells[1].column, first + 1);
+            }
+            assert!(lines(sheet, &rows, first + 2, first + 2).is_empty());
+        }
+    }
+}

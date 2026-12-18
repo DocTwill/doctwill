@@ -24,7 +24,7 @@ classifiers = [
 Homepage = "https://github.com/DocTwill/doctwill"
 Source = "https://github.com/DocTwill/doctwill"
 Issues = "https://github.com/DocTwill/doctwill/issues"
-Documentation = "https://github.com/DocTwill/doctwill#quick-start"
+Documentation = "https://github.com/DocTwill/doctwill#convert-any-document"
 Changelog = "https://github.com/DocTwill/doctwill/releases"
 
 [tool.maturin]
@@ -32,7 +32,7 @@ manifest-path = "bindings/python/Cargo.toml"
 python-source = "bindings/python/python"
 module-name = "doctwill._native"
 features = ["pyo3/extension-module"]
-exclude = [".venv/**", "target/**", "dist/**"]
+exclude = [".venv/**", "target/**", "dist/**", "**/__pycache__/**", "**/*.pyc"]
 include = [{ path = "crates/cli/**/*", format = "sdist" }]
 
 [tool.pytest.ini_options]
@@ -48,4 +48,5 @@ gemini = ["langchain-google-genai>=4,<5"]
 anthropic = ["langchain-anthropic>=1,<2"]
 vertex-gemini = ["langchain-google-genai>=4,<5", "google-auth>=2"]
 vertex-anthropic = ["langchain-anthropic>=1.7,<2", "anthropic[vertex]>=0.80,<3"]
-utilities = ["openpyxl>=3.1,<4", "chardet>=5", "python-pptx>=1,<2"]
+# Empty: the readers it used to add are part of doctwill. Kept so that old install lines work.
+utilities = []

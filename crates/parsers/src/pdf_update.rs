@@ -1,0 +1,354 @@
+//! Corrections for the PDF library, as an update in memory.
+//!
+//! PDF allows a file to grow by appended objects that replace earlier ones.
+//! Where the library would misread a part of a file, append the same content
+//! in a form it reads correctly and open that copy. The file on disk, its
+//! bytes and the hash reported to the caller stay those of the original.
+use doctwill_pdf::{
+    PdfDocument,
+    encryption::{EncryptionHandler, EncryptionWriteHandler},
+    object::{Object, ObjectRef},
+};
+use std::collections::BTreeMap;
+use std::io::{Cursor, Result, Write};
+
+#[cfg(test)]
+mod short_rc4;
+
+/// Encrypted files open without a password or not at all.
+struct Cipher {
+    reader: EncryptionHandler,
+    writer: EncryptionWriteHandler,
+}
+
+impl Cipher {
+    fn open(pdf: &PdfDocument) -> Option<Self> {
+        let reader = pdf.update_cipher()?;
+        let key = reader.encryption_key()?.to_vec();
+        let writer = EncryptionWriteHandler::from_key(key, reader.algorithm(), true);
+        Some(Self { reader, writer })
+    }
+}
+
+/// Objects to append to a document.
+pub(super) struct Update<'a> {
+    pub pdf: &'a PdfDocument,
+    cipher: Option<Cipher>,
+    tail: Vec<u8>,
+    offsets: BTreeMap<u32, (ObjectRef, usize)>,
+    /// Where the data of each appended stream lies in the tail.
+    streams: Vec<(ObjectRef, std::ops::Range<usize>)>,
+    next: u32,
+}
+
+impl<'a> Update<'a> {
+    /// None when the key of an encrypted file is not known.
+    pub fn new(pdf: &'a PdfDocument) -> Option<Self> {
+        let cipher = match pdf.is_encrypted() {
+            true => Some(Cipher::open(pdf)?),
+            false => None,
+        };
+        let trailer = pdf.trailer().as_dict();
+        let size = trailer.and_then(|trailer| trailer.get("Size")?.as_integer());
+        Some(Self {
+            pdf,
+            cipher,
+            tail: Vec::new(),
+            offsets: BTreeMap::new(),
+            streams: Vec::new(),
+            next: size.and_then(|size| size.try_into().ok()).unwrap_or(1),
+        })
+    }
+
+    /// The decoded content of a stream in the document.
+    pub fn stream(&self, id: ObjectRef) -> Option<Vec<u8>> {
+        let object = self.pdf.load_object(id).ok()?;
+        match &self.cipher {
+            Some(cipher) => object.decode_stream_data_with_decryption(
+                Some(&|data| cipher.reader.decrypt_stream(data, id.id, id.r#gen.into())),
+                id.id,
+                id.r#gen.into(),
+            ),
+            None => object.decode_stream_data(),
+        }
+        .ok()
+    }
+
+    /// Raw bytes before decoding with a smaller output limit. Direct
+    /// streams have no object key.
+    pub fn decrypted<'b>(
+        &self,
+        id: Option<ObjectRef>,
+        data: &'b [u8],
+    ) -> Option<std::borrow::Cow<'b, [u8]>> {
+        match (&self.cipher, id) {
+            (Some(cipher), Some(id)) => cipher
+                .reader
+                .decrypt_stream(data, id.id, id.r#gen.into())
+                .ok()
+                .map(Into::into),
+            _ => Some(data.into()),
+        }
+    }
+
+    /// Bytes to append so far.
+    pub fn len(&self) -> usize {
+        self.tail.len()
+    }
+
+    pub fn replace(&mut self, id: ObjectRef, object: &Object) {
+        self.tail.push(b'\n');
+        let start = self.pdf.source_bytes.len() + self.tail.len();
+        self.offsets.insert(id.id, (id, start));
+        // Writing to memory cannot fail.
+        let _ = self.write(id, object);
+    }
+
+    pub fn replace_stream(&mut self, id: ObjectRef, data: Vec<u8>) {
+        let dict = Default::default();
+        self.replace(
+            id,
+            &Object::Stream {
+                dict,
+                data: data.into(),
+            },
+        );
+    }
+
+    /// The reference to a new object.
+    pub fn add(&mut self, object: &Object) -> ObjectRef {
+        loop {
+            let id = ObjectRef::new(self.next, 0);
+            self.next += 1;
+            // The trailer of a damaged file can state too small a size.
+            if matches!(self.pdf.load_object(id), Ok(Object::Null) | Err(_)) {
+                self.replace(id, object);
+                return id;
+            }
+        }
+    }
+
+    fn write(&mut self, id: ObjectRef, object: &Object) -> Result<()> {
+        let (number, generation) = (id.id, id.r#gen);
+        writeln!(self.tail, "{number} {generation} obj")?;
+        let seal = |text: &[u8]| match &self.cipher {
+            Some(cipher) => cipher.writer.encrypt_string(text, number, generation),
+            None => text.to_vec(),
+        };
+        let Object::Stream { dict, data } = object else {
+            write_object(&mut self.tail, object, &seal)?;
+            return self.tail.write_all(b"\nendobj\n");
+        };
+        let data = match &self.cipher {
+            Some(cipher) => cipher.writer.encrypt_stream(data, number, generation),
+            None => data.to_vec(),
+        };
+        let mut dict = dict.clone();
+        dict.insert("Length".into(), Object::Integer(data.len() as i64));
+        write_object(&mut self.tail, &Object::Dictionary(dict), &seal)?;
+        self.tail.extend(b"\nstream\n");
+        let start = self.tail.len();
+        self.tail.extend(data);
+        self.streams.push((id, start..self.tail.len()));
+        self.tail.write_all(b"\nendstream\nendobj\n")
+    }
+
+    fn table(&mut self) -> Result<()> {
+        // Without a usable table the library scans the file, and the last
+        // definition of an object counts.
+        let source = &self.pdf.source_bytes;
+        let (Ok(previous), Some(trailer)) = (
+            doctwill_pdf::xref::find_xref_offset(&mut Cursor::new(source)),
+            self.pdf.trailer().as_dict(),
+        ) else {
+            return Ok(());
+        };
+        let start = source.len() + self.tail.len();
+        let out = &mut self.tail;
+        out.extend(b"xref\n");
+        for (id, offset) in self.offsets.values() {
+            write!(out, "{} 1\n{offset:010} {:05} n \n", id.id, id.r#gen)?;
+        }
+        write!(out, "trailer\n<</Size {}", self.next)?;
+        for key in ["Root", "Info", "Encrypt", "ID"] {
+            if let Some(value) = trailer.get(key) {
+                write!(out, "/{key} ")?;
+                write_object(out, value, &<[u8]>::to_vec)?;
+            }
+        }
+        write!(out, "/Prev {previous}>>\nstartxref\n{start}\n%%EOF\n")
+    }
+
+    /// The corrected document, if it has the same pages and holds every
+    /// appended stream.
+    pub fn open(mut self, pages: usize) -> Option<PdfDocument> {
+        self.table().ok()?;
+        let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
+        let copy = PdfDocument::from_bytes(copy).ok()?;
+        let complete = copy.page_count().is_ok_and(|n| n == pages)
+            && self.streams.iter().all(|(id, data)| {
+                matches!(copy.load_object(*id), Ok(Object::Stream { data: stored, .. })
+                    if stored[..] == self.tail[data.clone()])
+            });
+        complete.then_some(copy)
+    }
+}
+
+fn write_object(out: &mut Vec<u8>, object: &Object, seal: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<()> {
+    match object {
+        Object::Null => out.write_all(b"null"),
+        Object::Boolean(v) => write!(out, "{v}"),
+        Object::Integer(v) => write!(out, "{v}"),
+        Object::Real(v) => write!(out, "{v}"),
+        Object::Name(name) => {
+            out.push(b'/');
+            for &c in name.as_bytes() {
+                if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+') {
+                    out.push(c);
+                } else {
+                    write!(out, "#{c:02X}")?;
+                }
+            }
+            Ok(())
+        }
+        Object::String(text) => {
+            out.push(b'<');
+            for c in seal(text) {
+                write!(out, "{c:02X}")?;
+            }
+            out.push(b'>');
+            Ok(())
+        }
+        Object::Array(items) => {
+            out.push(b'[');
+            for item in items {
+                write_object(out, item, seal)?;
+                out.push(b' ');
+            }
+            out.push(b']');
+            Ok(())
+        }
+        Object::Dictionary(entries) | Object::Stream { dict: entries, .. } => {
+            out.extend(b"<<");
+            for (key, value) in entries {
+                write_object(out, &Object::Name(key.clone()), seal)?;
+                out.push(b' ');
+                write_object(out, value, seal)?;
+            }
+            out.extend(b">>");
+            Ok(())
+        }
+        Object::Reference(id) => write!(out, "{} {} R", id.id, id.r#gen),
+    }
+}
+
+#[cfg(test)]
+pub(super) mod sample {
+    use super::*;
+    use doctwill_pdf::encryption::{Algorithm, EncryptDictBuilder, compute_encryption_key};
+
+    const ID: &[u8] = b"sixteen byte key";
+
+    /// A file of these objects. The first one is the catalog.
+    pub fn plain(objects: &[String]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut places = String::new();
+        for (i, body) in objects.iter().enumerate() {
+            places += &format!("{:010} 00000 n \n", out.len());
+            write!(out, "{} 0 obj\n{body}\nendobj\n", i + 1).unwrap();
+        }
+        let (table, size) = (out.len(), objects.len() + 1);
+        write!(
+            out,
+            "xref\n0 {size}\n0000000000 65535 f \n{places}trailer\n\
+             <</Size {size}/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n"
+        )
+        .unwrap();
+        out
+    }
+
+    /// A file whose pages have these entries and contents. The objects follow
+    /// with the number 3.
+    pub fn pages(pages: &[(String, String)], objects: &[String]) -> PdfDocument {
+        let first = 3 + objects.len();
+        let kids = (0..pages.len()).map(|i| format!("{} 0 R ", first + 2 * i));
+        let kids: String = kids.collect();
+        let mut all = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Kids[{kids}]/Count {}>>", pages.len()),
+        ];
+        all.extend_from_slice(objects);
+        for (i, (entries, content)) in pages.iter().enumerate() {
+            let contents = first + 2 * i + 1;
+            all.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents {contents} 0 R{entries}>>"
+            ));
+            all.push(stream("", content));
+        }
+        PdfDocument::from_bytes(plain(&all)).unwrap()
+    }
+
+    pub fn stream(entries: &str, data: &str) -> String {
+        let size = data.len();
+        format!("<<{entries}/Length {size}>>\nstream\n{data}\nendstream")
+    }
+
+    /// A file with one page that opens without a password. Streams are given
+    /// with their number and generation.
+    pub fn encrypted(
+        algorithm: Algorithm,
+        page: &str,
+        content: &str,
+        objects: &[(u32, &str)],
+        streams: &[(u32, u16, &str)],
+    ) -> Vec<u8> {
+        let build = EncryptDictBuilder::new(algorithm).owner_password(b"owner");
+        let (lock, key) = build.build_with_key(ID).unwrap();
+        let key = key.unwrap_or_else(|| {
+            let (owner, bits) = (&lock.owner_password, lock.permissions);
+            let size = algorithm.key_length();
+            compute_encryption_key(b"", owner, bits, ID, lock.revision, size, true).unwrap()
+        });
+        let writer = EncryptionWriteHandler::from_key(key, algorithm, true);
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        let page =
+            format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R{page}>>");
+        let mut bodies = vec![
+            (1, "<</Type/Catalog/Pages 2 0 R>>"),
+            (2, "<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+            (3, page.as_str()),
+        ];
+        bodies.extend(objects);
+        for (number, body) in bodies {
+            offsets.push((number, 0, out.len()));
+            write!(out, "{number} 0 obj\n{body}\nendobj\n").unwrap();
+        }
+        for &(number, generation, body) in [(4, 0, content)].iter().chain(streams) {
+            offsets.push((number, generation, out.len()));
+            let data = writer.encrypt_stream(body.as_bytes(), number, generation);
+            let size = data.len();
+            write!(
+                out,
+                "{number} {generation} obj\n<</Length {size}>>\nstream\n"
+            )
+            .unwrap();
+            out.extend(data);
+            out.extend(b"\nendstream\nendobj\n");
+        }
+        offsets.push((90, 0, out.len()));
+        out.extend(b"90 0 obj\n");
+        write_object(&mut out, &lock.to_object(), &<[u8]>::to_vec).unwrap();
+        out.extend(b"\nendobj\n");
+        let table = out.len();
+        out.extend(b"xref\n0 1\n0000000000 65535 f \n");
+        for (number, generation, offset) in offsets {
+            write!(out, "{number} 1\n{offset:010} {generation:05} n \n").unwrap();
+        }
+        let id = Object::Array(vec![Object::String(ID.to_vec()); 2]);
+        out.extend(b"trailer\n<</Size 91/Root 1 0 R/Encrypt 90 0 R/ID");
+        write_object(&mut out, &id, &<[u8]>::to_vec).unwrap();
+        write!(out, ">>\nstartxref\n{table}\n%%EOF\n").unwrap();
+        out
+    }
+}

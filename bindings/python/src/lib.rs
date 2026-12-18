@@ -1,56 +1,253 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
+mod deck;
+mod parsed;
+mod png;
+mod stream;
+mod token_count;
+mod workbook;
+use stream::Stream;
 mod worksheet;
-use doctwill::{Answer, Batch, Document, Error, Loader, Recognizer, Records, Rows, Tesseract};
-use pyo3::types::{PyBytes, PyList};
+use doctwill::{
+    Answer, BatchOptions, Document, Error, Loader, Recognizer, Records, Rows, Tesseract,
+};
+use pyo3::types::{PyBytes, PyList, PyString};
 use pyo3::{
     create_exception,
     exceptions::{PyOSError, PyValueError},
     prelude::*,
 };
-use std::{fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
+use std::{
+    borrow::Cow, cell::Cell, fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex,
+    time::Duration,
+};
 
+/// A document becomes millions of short texts, and a fifth of the time went
+/// into the allocator of the system. Python keeps its own.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// A recognizer written in Python: `OCRAgent`, or a caller's own object with
+/// `recognize(picture, neighbors)`. It may name its `provider`, `model` and
+/// `picture_profile`, and say with `markdown = False` that it answers plain lines.
 struct Agent {
     obj: Py<PyAny>,
     identity: Option<String>,
+    profile: String,
+    provider: String,
+    model: String,
+    markdown: bool,
+    client_video: bool,
 }
 impl Agent {
     fn new(py: Python<'_>, obj: Py<PyAny>) -> Self {
-        let identity = obj
-            .getattr(py, "cache_key")
+        let text = |name: &str| {
+            obj.getattr(py, name)
+                .ok()
+                .and_then(|v| v.extract::<String>(py).ok())
+                .filter(|s| !s.trim().is_empty())
+        };
+        let identity = text("cache_key");
+        let profile = text("picture_profile").unwrap_or_else(|| "default".into());
+        let provider = text("provider")
+            .map(|p| p.replace('_', "-"))
+            .unwrap_or_else(|| "custom".into());
+        let model = text("model")
+            .or_else(|| identity.clone())
+            .unwrap_or_default();
+        let markdown = obj
+            .getattr(py, "markdown")
             .ok()
-            .and_then(|v| v.extract::<String>(py).ok())
-            .filter(|s| !s.trim().is_empty());
-        Self { obj, identity }
+            .and_then(|v| v.extract::<bool>(py).ok())
+            .unwrap_or(true);
+        let client_video = text("_execution").as_deref() == Some("client");
+        Self {
+            client_video,
+            obj,
+            identity,
+            profile,
+            provider,
+            model,
+            markdown,
+        }
     }
 }
 impl Recognizer for Agent {
     fn identity(&self) -> Option<String> {
         self.identity.clone()
     }
-    fn recognize(&self, png: &[u8], neighbors: &[Vec<u8>]) -> doctwill::Result<Answer> {
-        Python::attach(|py| -> PyResult<Answer> {
-            let pages = PyList::new(py, neighbors.iter().map(|v| PyBytes::new(py, v)))?;
-            let response = self
-                .obj
-                .bind(py)
-                .call_method1("recognize", (PyBytes::new(py, png), pages))?;
-            if let Ok(text) = response.extract::<String>() {
-                return Ok(Answer {
-                    text,
-                    ..Default::default()
-                });
-            }
-            pythonize::depythonize(&response).map_err(|e| PyValueError::new_err(e.to_string()))
+    fn profile(&self) -> &str {
+        &self.profile
+    }
+    fn reader(&self) -> (String, String) {
+        (self.provider.clone(), self.model.clone())
+    }
+    fn markdown(&self) -> bool {
+        self.markdown
+    }
+    fn recognize(&self, picture: &[u8], neighbors: &[Vec<u8>]) -> doctwill::Result<Answer> {
+        doctwill::before_ocr()?;
+        Python::attach(|py| {
+            doctwill::start_ocr()?;
+            let answer = || -> PyResult<Answer> {
+                let pages = PyList::new(py, neighbors.iter().map(|v| PyBytes::new(py, v)))?;
+                py.check_signals()?;
+                let response = self
+                    .obj
+                    .bind(py)
+                    .call_method1("recognize", (PyBytes::new(py, picture), pages))?;
+                if let Ok(text) = response.extract::<String>() {
+                    return Ok(Answer {
+                        text,
+                        ..Default::default()
+                    });
+                }
+                pythonize::depythonize(&response).map_err(|e| {
+                    let error = PyErr::from(e);
+                    if error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                        PyValueError::new_err(error.to_string())
+                    } else {
+                        error
+                    }
+                })
+            };
+            answer().map_err(|error| {
+                if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                    return doctwill::stop_batch(interrupt(error));
+                }
+                // A wrong setting stops the read with its own sentence; any
+                // other failure is named by its kind only, since provider
+                // messages can carry request details.
+                let value = error.value(py);
+                let setting = value
+                    .getattr("setting")
+                    .and_then(|v| v.is_truthy())
+                    .unwrap_or(false);
+                if setting {
+                    return Error::Option(value.to_string());
+                }
+                let kind = value
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|_| "an error".into());
+                Error::Invalid(format!("the OCR provider raised {kind}"))
+            })
         })
-        .map_err(|_| Error::Invalid("OCR provider did not return a valid answer".into()))
     }
 }
-create_exception!(_native, DocumentError, PyValueError);
-create_exception!(_native, LimitError, DocumentError);
-create_exception!(_native, UnsupportedFormatError, DocumentError);
+// A control-flow exception must retain its identity and traceback across the
+// detached Rust parser, including when the callback interrupts an HTTP call.
+fn interrupt(error: PyErr) -> Error {
+    Error::Io(std::io::Error::new(std::io::ErrorKind::Interrupted, error))
+}
+
+impl doctwill::VideoReader for Agent {
+    fn local_segments(&self) -> bool {
+        self.client_video
+    }
+    fn check(&self) -> doctwill::Result<()> {
+        Python::attach(|py| py.check_signals().map_err(interrupt))
+    }
+    fn identity(&self) -> Option<String> {
+        self.identity.clone()
+    }
+    fn reader(&self) -> (String, String) {
+        (self.provider.clone(), self.model.clone())
+    }
+    fn recognize(
+        &self,
+        data: &[u8],
+        clip: &doctwill::Clip,
+    ) -> doctwill::Result<doctwill::VideoAnswer> {
+        Python::attach(|py| {
+            let answer = || -> PyResult<doctwill::VideoAnswer> {
+                py.check_signals()?;
+                let response = self
+                    .obj
+                    .bind(py)
+                    .call_method1("recognize", (PyBytes::new(py, data), view(py, clip)?))?;
+                pythonize::depythonize(&response).map_err(|e| PyValueError::new_err(e.to_string()))
+            };
+            answer().map_err(|error| {
+                if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                    return interrupt(error);
+                }
+                let value = error.value(py);
+                if value
+                    .getattr("setting")
+                    .and_then(|v| v.is_truthy())
+                    .unwrap_or(false)
+                {
+                    return Error::Option(value.to_string());
+                }
+                let kind = value
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|_| "an error".into());
+                Error::Invalid(format!("The video reader raised {kind}."))
+            })
+        })
+    }
+}
+
+/// The built-in Python provider can wait for a slot and retry a request
+/// inside one recognize() call. Check again at that boundary.
+#[pyfunction]
+fn _before_ocr(py: Python<'_>) -> PyResult<()> {
+    py.detach(doctwill::before_ocr).map_err(exception)?;
+    doctwill::start_ocr().map_err(exception)?;
+    py.check_signals()
+}
+
+/// A block's place, and the reading of the picture its text came from, if any.
+#[derive(serde::Serialize)]
+struct Located<'a> {
+    #[serde(flatten)]
+    source: &'a doctwill::Source,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reading: Option<usize>,
+}
+
+/// Geometry needed for citations. The cell values stay on the native
+/// document until a passage includes them separately from its text.
+#[derive(serde::Serialize)]
+struct TableLayout<'a> {
+    rows: usize,
+    columns: usize,
+    merges: bool,
+    range: Option<&'a str>,
+    parent_cell: Option<&'a doctwill::ParentCell>,
+}
+
+create_exception!(
+    _native,
+    DocumentError,
+    PyValueError,
+    "The reader could not parse a document. Also exported as ProcessingError."
+);
+create_exception!(
+    _native,
+    LimitError,
+    DocumentError,
+    "The input or its processing exceeded a reader limit."
+);
+create_exception!(
+    _native,
+    UnsupportedFormatError,
+    DocumentError,
+    "The requested reader does not support this input format."
+);
 
 fn exception(e: Error) -> PyErr {
     match e {
+        Error::Io(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+            if let Some(error) = err.into_inner().and_then(|e| e.downcast::<PyErr>().ok()) {
+                *error
+            } else {
+                pyo3::exceptions::PyKeyboardInterrupt::new_err(())
+            }
+        }
         Error::Io(err) => err.into(),
         Error::Unsupported(_) => UnsupportedFormatError::new_err(e.to_string()),
         Error::Limit(_, _) => LimitError::new_err(e.to_string()),
@@ -58,28 +255,52 @@ fn exception(e: Error) -> PyErr {
         _ => DocumentError::new_err(e.to_string()),
     }
 }
+
+// Native passes made after parsing or by the typed workbook API. Keep
+// Python errors as they are, including an interruption in a read callback.
+fn read_part<T>(part: &str, work: impl FnOnce() -> T) -> PyResult<T> {
+    doctwill::reading(part, || Ok(work())).map_err(exception)
+}
+
 fn view(py: Python<'_>, value: &impl serde::Serialize) -> PyResult<Py<PyAny>> {
     pythonize::pythonize(py, value)
         .map(|obj| obj.unbind())
         .map_err(|e| DocumentError::new_err(e.to_string()))
 }
 
+type TablePassage = (
+    String,
+    Vec<usize>,
+    Option<(usize, usize)>,
+    Option<(usize, usize)>,
+);
+
+/// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
+/// Use to_dict() to serialize the model and to_agent() for a structured evidence inventory.
 #[pyclass(name = "Document", module = "doctwill", frozen)]
 struct PyDocument(Document);
 #[pymethods]
 impl PyDocument {
+    /// Markdown text of the document.
     #[getter]
     fn content(&self) -> &str {
         &self.0.content
     }
+    /// Whether the text is empty or white space, without copying it to Python.
+    fn _blank(&self) -> bool {
+        self.0.content.trim().is_empty()
+    }
+    /// File identity and format-specific fields, including hidden_content counts when applicable.
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.metadata)
     }
+    /// Reader notices, including partial results that need review.
     #[getter]
     fn warnings(&self) -> Vec<String> {
         self.0.warnings.clone()
     }
+    /// Blocks in reading order. The half-open start and end offsets count UTF-8 bytes in content.
     #[getter]
     fn blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.blocks)
@@ -108,29 +329,111 @@ impl PyDocument {
                 .content
                 .get(block.start..doc.blocks[end - 1].end)
                 .ok_or_else(|| DocumentError::new_err("invalid block offsets"))?;
-            items.push((i, kind, block.level, &block.source, text));
+            let source = Located {
+                source: &block.source,
+                reading: block.reading,
+            };
+            items.push((i, kind, block.level, source, text));
             i = end;
         }
         view(py, &items)
     }
+    fn _is_picture(&self) -> bool {
+        self.0.metadata.format.is_picture()
+    }
+    /// Picture and recording readings. A block’s reading field indexes this list from zero.
+    #[getter]
+    fn readings(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.readings)
+    }
+    /// Exported images, with source locations and base64 PNG data.
     #[getter]
     fn images(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.images)
     }
+    /// Table dimensions, ranges, headers and merges, plus sparse cells when requested.
     #[getter]
     fn tables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.tables)
     }
+    fn _table_layout(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let layout: Vec<_> = self
+            .0
+            .tables
+            .iter()
+            .map(|table| TableLayout {
+                rows: table.rows,
+                columns: table.columns,
+                merges: !table.merges.is_empty(),
+                range: table.range.as_deref(),
+                parent_cell: table.parent_cell.as_ref(),
+            })
+            .collect();
+        view(py, &layout)
+    }
+    fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
+        let table = self
+            .0
+            .tables
+            .get(index)
+            .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("invalid table index"))?;
+        view(py, &table.cells)
+    }
+    /// Structured drawing data, or None. The native inventory can include invisible definitions.
     #[getter]
     fn cad(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.cad)
     }
+    /// `doc.cad["occurrences"]` alone, or None: the native model of a large
+    /// drawing takes as long to turn into Python as the drawing takes to read.
+    fn _cad_occurrences(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        view(py, &self.0.cad.as_ref().and_then(|c| c.get("occurrences")))
+    }
+    /// The handle of each object of `doc.cad["native"]["entities"]`, in order,
+    /// where its fields name one, as `{type: {"common": {"handle": n}}}`.
+    fn _cad_handles(&self) -> Vec<Option<u64>> {
+        let entities =
+            (self.0.cad.as_ref()).and_then(|c| c.get("native")?.get("entities")?.as_array());
+        entities.map_or_else(Vec::new, |list| {
+            list.iter()
+                .map(|wrapped| {
+                    let (_, fields) = wrapped.as_object()?.iter().next()?;
+                    let common = fields.as_object()?.get("common")?.as_object()?;
+                    common.get("handle")?.as_u64()
+                })
+                .collect()
+        })
+    }
+    /// One object of `doc.cad["native"]["entities"]`, as `doc.cad` gives it.
+    fn _cad_entity(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
+        let entities =
+            (self.0.cad.as_ref()).and_then(|c| c.get("native")?.get("entities")?.as_array());
+        view(py, &entities.and_then(|list| list.get(index)))
+    }
+    /// Return the doctwill.agent.v1 inventory as a dictionary.
     fn to_agent(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0.to_agent())
     }
+    /// Return a dictionary of the document model, including warnings and requested inventories.
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         view(py, &self.0)
     }
+    /// Render the data already read as markdown, text, html, xml or json.
+    /// The default output limit is 128 MiB. Request any additional inventories when loading.
+    #[pyo3(signature=(to="markdown", *, max_output_bytes=None))]
+    fn render(
+        &self,
+        py: Python<'_>,
+        to: &str,
+        max_output_bytes: Option<usize>,
+    ) -> PyResult<String> {
+        let to: doctwill::Output = to.parse().map_err(exception)?;
+        let limit = max_output_bytes.unwrap_or(doctwill::Limits::default().max_output_bytes);
+        py.detach(|| doctwill::render(&self.0, to, limit))
+            .map_err(exception)
+    }
+    /// Return passage dictionaries with source IDs, index text and optional neighboring context.
+    /// Budgets count characters and require 0 < max_chars <= context_chars.
     #[pyo3(signature=(max_chars=1200,*,context_chars=2400,window=1))]
     fn passages(
         &self,
@@ -144,6 +447,60 @@ impl PyDocument {
             .map_err(exception)?;
         view(py, &parts)
     }
+    /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
+    /// Each comes with the blocks above the table that it shows, and with its first and last row:
+    /// those of the table, and those of the sheet or file.
+    #[pyo3(signature=(table, size, lead, measure=None, counter=None))]
+    fn _table_passages(
+        &self,
+        py: Python<'_>,
+        table: usize,
+        size: usize,
+        lead: &str,
+        measure: Option<Py<PyAny>>,
+        mut counter: Option<PyRefMut<'_, token_count::Counter>>,
+    ) -> PyResult<Vec<TablePassage>> {
+        let doc = &self.0;
+        let mut local = token_count::Counter::default();
+        let shared = counter.as_deref_mut().unwrap_or(&mut local);
+        let pieces = py.detach(|| {
+            let failed = Cell::new(None);
+            let tokens = std::cell::RefCell::new(shared);
+            let count = |text: &str| match &measure {
+                None => tokens.borrow_mut().table(text),
+                Some(measure) => Python::attach(|py| {
+                    let size = measure.call1(py, (text,)).and_then(|size| size.extract(py));
+                    size.unwrap_or_else(|error| {
+                        failed.set(Some(error));
+                        text.len()
+                    })
+                }),
+            };
+            let room = doctwill::Room {
+                size,
+                measure: &count,
+                bytes: measure.is_none(),
+            };
+            let style = doctwill::Style { lead, rule: true };
+            let pieces = doctwill::table_pieces(doc, table, &room, style);
+            failed.take().map_or_else(|| pieces.map_err(exception), Err)
+        })?;
+        let start = doc.tables[table].start_block;
+        let row = |block: usize| match doc.blocks[block].source {
+            doctwill::Source::Sheet { row, .. } => row,
+            doctwill::Source::Row { row } => Some(row),
+            _ => None,
+        };
+        let passage = |piece: doctwill::Piece| {
+            let (above, own): (Vec<_>, Vec<_>) = piece.blocks.iter().partition(|b| **b < start);
+            let ends = (own.iter().min().copied()).zip(own.iter().max().copied());
+            let rows = ends.map(|(first, last)| (first - start + 1, last - start + 1));
+            let source = ends.and_then(|(first, last)| row(first).zip(row(last)));
+            (piece.text, above, rows, source)
+        };
+        Ok(pieces.into_iter().map(passage).collect())
+    }
+    /// Return per-block text spans up to max_chars characters, with UTF-8 byte offsets.
     #[pyo3(signature=(max_chars=1200))]
     fn chunks(&self, py: Python<'_>, max_chars: usize) -> PyResult<Py<PyAny>> {
         let chunks = py
@@ -153,12 +510,33 @@ impl PyDocument {
     }
 }
 
+/// Reusable reader for local files and byte strings. All settings are keyword-only.
+/// Read with load() or load_bytes(). Use rows() for CSV and TSV, records() for
+/// JSON Lines and batch() or batch_files() for ordered results.
+///
+/// The defaults return Markdown, blocks, metadata, tables and reader warnings.
+/// Request sparse table values with include_table_cells, workbook formulas with
+/// include_formulas and static workflow metadata with include_workflows.
+///
+/// OCR, recording analysis, image export and disk caching are off by default.
+/// Hosted readers receive selected media. Configure a private cache_dir if needed.
+/// Byte limits are integers. The defaults allow 64 MiB of input and 128 MiB of
+/// document text. See docs/loaders.md for the other limits and stream settings.
 #[pyclass(name = "Loader", module = "doctwill", frozen)]
 struct PyLoader(Loader);
+
+fn options(workers: usize, max_batch_bytes: Option<usize>) -> BatchOptions {
+    let mut options = BatchOptions::from(workers);
+    if let Some(bytes) = max_batch_bytes {
+        options.max_batch_bytes = bytes;
+    }
+    options
+}
+
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_table_cells=false,ocr=None,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -179,6 +557,9 @@ impl PyLoader {
         include_workflows: bool,
         include_table_cells: bool,
         ocr: Option<Py<PyAny>>,
+        video: Option<Py<PyAny>>,
+        max_video_seconds: Option<f64>,
+        max_video_calls: u64,
         cache_dir: Option<PathBuf>,
         cache_ttl: Option<u64>,
         force_ocr: bool,
@@ -201,23 +582,36 @@ impl PyLoader {
         loader.services.encoding = encoding;
         loader.services.cache_ttl = cache_ttl.map(Duration::from_secs);
         if let Some(obj) = ocr {
-            if let Ok(name) = obj.extract::<String>(py) {
-                if name != "tesseract" {
-                    return Err(PyValueError::new_err(
-                        "ocr must be tesseract or an OCRAgent",
-                    ));
-                }
+            // One meaning of ocr= everywhere: doctwill.ocr.setting.resolve.
+            let (reader, languages, scope): (Py<PyAny>, String, String) = py
+                .import("doctwill.ocr.setting")?
+                .call_method1("resolve", (obj, languages))?
+                .extract()?;
+            loader.services.scope = scope.parse().map_err(exception)?;
+            if reader.extract::<String>(py).is_ok_and(|r| r == "tesseract") {
                 loader.services.ocr = Some(Arc::new(Tesseract {
-                    languages: languages.to_owned(),
+                    languages,
                     timeout: Duration::from_secs(timeout),
                 }));
-            } else {
-                if !obj.bind(py).getattr("recognize")?.is_callable() {
-                    return Err(PyValueError::new_err("OCR provider requires recognize()"));
-                }
-                loader.services.ocr = Some(Arc::new(Agent::new(py, obj)));
+            } else if !reader.is_none(py) {
+                loader.services.ocr = Some(Arc::new(Agent::new(py, reader)));
             }
         }
+        if let Some(obj) = video {
+            let reader = py
+                .import("doctwill.video")?
+                .call_method1("resolve", (obj,))?;
+            if !reader.is_none() {
+                loader.services.video = Some(Arc::new(Agent::new(py, reader.unbind())));
+            }
+        }
+        if max_video_seconds.is_some_and(|n| !n.is_finite() || n < 0.) {
+            return Err(PyValueError::new_err(
+                "max_video_seconds must be non-negative and finite.",
+            ));
+        }
+        loader.services.max_video_seconds = max_video_seconds;
+        loader.services.max_video_calls = Some(max_video_calls);
         let opts = &mut loader.options;
         opts.extract_images = extract_images;
         opts.image_references = image_references;
@@ -251,7 +645,7 @@ impl PyLoader {
             limits.max_archive_bytes = n;
         }
         if let Some(n) = max_entries {
-            limits.max_entries = n;
+            limits.set_max_entries(n);
         }
         if let Some(n) = max_blocks {
             limits.max_blocks = n;
@@ -261,11 +655,25 @@ impl PyLoader {
         }
         Ok(Self(loader))
     }
+    /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
         py.detach(move || self.0.load(path))
             .map(PyDocument)
             .map_err(exception)
     }
+    /// Return one PNG byte string per picture or PDF page, using this loader's limits.
+    /// A binary file is read from its current position and stays open.
+    /// DPI applies only to PDFs and defaults to the OCR resolution for each page.
+    #[pyo3(signature = (source, *, dpi=None))]
+    fn to_png<'py>(
+        &self,
+        py: Python<'py>,
+        source: &Bound<'py, PyAny>,
+        dpi: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        png::convert(py, &self.0, source, dpi)
+    }
+    /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
         if data.len() > self.0.options.limits.max_input_bytes {
             return Err(exception(Error::Limit(
@@ -277,40 +685,112 @@ impl PyLoader {
             .map(PyDocument)
             .map_err(exception)
     }
-    fn _inputs(&self, path: PathBuf) -> PyResult<PyInputs> {
-        Ok(PyInputs(Mutex::new(Some(
-            doctwill::InputFiles::open(self.0.clone(), path).map_err(exception)?,
-        ))))
+    /// The document of a PPT or PPS deck, and the speaker notes of each shown slide by its
+    /// one-based number, which the document leaves out.
+    fn _deck(
+        &self,
+        py: Python<'_>,
+        name: PathBuf,
+        data: &[u8],
+    ) -> PyResult<(PyDocument, Vec<(usize, String)>)> {
+        if data.len() > self.0.options.limits.max_input_bytes {
+            return Err(exception(Error::Limit(
+                "max_input_bytes",
+                self.0.options.limits.max_input_bytes,
+            )));
+        }
+        py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
+            .map(|(doc, notes)| (PyDocument(doc), notes))
+            .map_err(exception)
     }
+    /// The document of a workbook without its cells, the packets that hold them, and what is
+    /// missing from them.
+    #[allow(clippy::type_complexity)]
+    fn _workbook<'py>(
+        &self,
+        py: Python<'py>,
+        name: PathBuf,
+        data: &[u8],
+        size: usize,
+    ) -> PyResult<(PyDocument, Bound<'py, PyList>, Vec<String>)> {
+        let mut book = workbook::read(py, &self.0, &name, data, size).map_err(exception)?;
+        let packets = read_part("workbook passages", || workbook::packets(py, &mut book))??;
+        let lost = std::mem::take(&mut book.lost);
+        Ok((PyDocument(book.document), packets, lost))
+    }
+    #[pyo3(signature=(source, workers, max_batch_bytes, chunks, convert))]
+    fn _parsed(
+        &self,
+        py: Python<'_>,
+        source: Py<PyAny>,
+        workers: usize,
+        max_batch_bytes: Option<usize>,
+        chunks: Option<usize>,
+        convert: bool,
+    ) -> PyResult<parsed::ParsedFiles> {
+        parsed::open(
+            py,
+            &self.0,
+            source,
+            workers,
+            max_batch_bytes,
+            chunks,
+            convert,
+        )
+    }
+    fn _inputs(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyInputs> {
+        let files = py
+            .detach(|| doctwill::InputFiles::open(self.0.clone(), path))
+            .map_err(exception)?;
+        Ok(PyInputs(Mutex::new(Some(files))))
+    }
+    /// Stream UTF-8 rows from a CSV or TSV path. The extension selects the format.
     fn rows(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRows> {
         let reader = py.detach(move || self.0.rows(path)).map_err(exception)?;
         Ok(PyRows(Some(reader)))
     }
+    /// Stream UTF-8 JSON Lines. A malformed line raises an error. Iteration can continue.
     fn records(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRecords> {
         let reader = py.detach(move || self.0.records(path)).map_err(exception)?;
         Ok(PyRecords(Some(reader)))
     }
-    #[pyo3(signature=(paths,*,workers=1))]
+    /// Read a list of paths in order. Use 1 to 64 workers and a positive read-ahead budget
+    /// in bytes (default 256 MiB). Work already in progress can exceed the budget.
+    #[pyo3(signature=(paths,*,workers=1,max_batch_bytes=None))]
     fn batch_files(
         &self,
         py: Python<'_>,
         paths: Vec<PathBuf>,
         workers: usize,
+        max_batch_bytes: Option<usize>,
     ) -> PyResult<PyBatch> {
-        let stream = py
-            .detach(move || self.0.batch_files(paths, workers))
-            .map_err(exception)?;
-        Ok(PyBatch(Mutex::new(Some(stream))))
+        let opts = options(workers, max_batch_bytes);
+        if self.0.services.video.is_some() {
+            return PyBatch::video(py, &self.0, doctwill::Inputs::List(paths), opts);
+        }
+        Stream::start(py, move || self.0.batch_files(paths, opts))
+            .map(|s| PyBatch(BatchReader::Documents(s)))
     }
-    #[pyo3(signature=(path,*,workers=1))]
-    fn batch(&self, py: Python<'_>, path: PathBuf, workers: usize) -> PyResult<PyBatch> {
-        let reader = py
-            .detach(move || self.0.batch(path, workers))
-            .map_err(exception)?;
-        Ok(PyBatch(Mutex::new(Some(reader))))
+    /// Read a file, directory tree or archive in order. The defaults are one worker and
+    /// a 256 MiB read-ahead budget. Call close() on the iterator if you stop early.
+    #[pyo3(signature=(path,*,workers=1,max_batch_bytes=None))]
+    fn batch(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        workers: usize,
+        max_batch_bytes: Option<usize>,
+    ) -> PyResult<PyBatch> {
+        let opts = options(workers, max_batch_bytes);
+        if self.0.services.video.is_some() {
+            return PyBatch::video(py, &self.0, doctwill::Inputs::Root(path), opts);
+        }
+        Stream::start(py, move || self.0.batch(path, opts))
+            .map(|s| PyBatch(BatchReader::Documents(s)))
     }
 }
 
+/// Iterator of UTF-8 CSV or TSV rows as lists of strings, including the header.
 #[pyclass(name = "Rows", module = "doctwill")]
 struct PyRows(Option<Rows<Take<File>>>);
 #[pymethods]
@@ -325,11 +805,13 @@ impl PyRows {
         }
         next.transpose().map_err(exception)
     }
+    /// Release the file and end iteration.
     fn close(&mut self) {
         self.0 = None;
     }
 }
 
+/// Iterator of JSON Lines pairs (one-based line number, parsed value). Blank lines are skipped.
 #[pyclass(name = "Records", module = "doctwill")]
 struct PyRecords(Option<Records<Take<File>>>);
 #[pymethods]
@@ -345,11 +827,13 @@ impl PyRecords {
         let (line, value) = next.map_err(exception)?;
         Ok(Some((line, view(py, &value)?)))
     }
+    /// Release the file and end iteration.
     fn close(&mut self) {
         self.0 = None;
     }
 }
 
+/// One path and its duration in seconds, with either a Document or an error string.
 #[pyclass(name = "BatchItem", module = "doctwill", frozen)]
 struct PyItem {
     #[pyo3(get)]
@@ -362,26 +846,62 @@ struct PyItem {
     error: Option<String>,
 }
 
+/// Ordered iterator of BatchItem results. Call close() when stopping early.
 #[pyclass(name = "Batch", module = "doctwill")]
-struct PyBatch(Mutex<Option<Batch>>);
+struct PyBatch(BatchReader);
+
+enum BatchReader {
+    Documents(Stream<Document>),
+    Video(Stream<Vec<u8>>, Box<Loader>),
+}
+
+impl PyBatch {
+    fn video(
+        py: Python<'_>,
+        loader: &Loader,
+        paths: doctwill::Inputs,
+        opts: BatchOptions,
+    ) -> PyResult<Self> {
+        let stream = Stream::start(py, move || {
+            doctwill::Batch::inputs(loader.clone(), paths, opts, false)
+        })?;
+        Ok(Self(BatchReader::Video(stream, Box::new(loader.clone()))))
+    }
+}
 #[pymethods]
 impl PyBatch {
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyItem>> {
-        let stream = self
-            .0
-            .get_mut()
-            .map_err(|_| PyOSError::new_err("closed batch"))?;
-        let next = py.detach(|| stream.as_mut().and_then(Iterator::next));
-        if !matches!(next, Some(Ok(_))) {
-            *stream = None;
-        }
-        let Some(item) = next else {
-            return Ok(None);
+        let item = match &self.0 {
+            BatchReader::Documents(reader) => {
+                let Some(item) = reader.next(py)? else {
+                    return Ok(None);
+                };
+                item
+            }
+            BatchReader::Video(reader, loader) => {
+                let Some(item) = reader.next(py)? else {
+                    return Ok(None);
+                };
+                let now = std::time::Instant::now();
+                let result = py.detach(|| {
+                    item.result
+                        .and_then(|bytes| loader.load_bytes(&item.path, bytes))
+                });
+                if matches!(&result,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::Interrupted)
+                {
+                    reader.close(py);
+                    return Err(exception(result.unwrap_err()));
+                }
+                doctwill::BatchItem {
+                    path: item.path,
+                    result,
+                    duration: item.duration + now.elapsed(),
+                }
+            }
         };
-        let item = item.map_err(exception)?;
         let (document, error) = match item.result {
             Ok(doc) => (Some(Py::new(py, PyDocument(doc))?), None),
             Err(e) => (None, Some(e.to_string())),
@@ -393,8 +913,12 @@ impl PyBatch {
             error,
         }))
     }
-    fn close(&mut self) {
-        self.0 = Mutex::new(None);
+    /// Stop reading and wait for outstanding work. Started provider calls can still be billed.
+    fn close(&mut self, py: Python<'_>) {
+        match &self.0 {
+            BatchReader::Documents(reader) => reader.close(py),
+            BatchReader::Video(reader, _) => reader.close(py),
+        }
     }
 }
 
@@ -429,24 +953,195 @@ impl PyInputs {
     }
 }
 
+/// The format the content shows, with the name as a hint, and a notice when the
+/// name points elsewhere. Archives and unknown content raise.
+#[pyfunction]
+fn route(py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<(&'static str, Option<String>)> {
+    let routed = py
+        .detach(|| doctwill::route(&name, data))
+        .map_err(exception)?;
+    Ok((doctwill::label(routed.format), routed.notice))
+}
+
+/// The text encoding `load` reads undeclared bytes in: UTF-8 when valid, else its guess.
+#[pyfunction]
+fn guess_encoding(data: &[u8]) -> &'static str {
+    doctwill::guess_encoding(data).name()
+}
+
+/// The kind of archive the bytes are (ZIP, TAR, gzip ...), or None.
+#[pyfunction]
+fn archive(data: &[u8]) -> Option<&'static str> {
+    doctwill::archive(data)
+}
+
 /// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
 #[pyfunction]
 fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
+    py.detach(|| tokens(text))
+        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+}
+
+fn tokens(text: &str) -> Option<usize> {
+    doctwill::quietly(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text)).ok()
+}
+
+/// The same for a limit. Text that has no token count takes one token per byte, the most there is.
+fn count(text: &str) -> usize {
+    tokens(text).unwrap_or(text.len())
+}
+
+/// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
+/// a character ends after it, so every offset can cut the text.
+#[pyfunction]
+fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
     py.detach(|| {
-        std::panic::catch_unwind(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text))
-            .map_err(|_| PyValueError::new_err("Cannot tokenize this input"))
+        doctwill::quietly(|| {
+            let bpe = tiktoken_rs::o200k_base_singleton();
+            let mut ends = Vec::new();
+            let (mut bytes, mut chars) = (0, 0);
+            let mut starts = text.char_indices().map(|(at, _)| at).peekable();
+            for token in bpe._decode_native_and_split(bpe.encode_ordinary(text)) {
+                bytes += token.len();
+                while starts.next_if(|&at| at < bytes).is_some() {
+                    chars += 1;
+                }
+                ends.push(chars);
+            }
+            ends
+        })
+        .map_err(|_| PyValueError::new_err("Cannot tokenize this input"))
     })
+}
+
+fn project<'py>(
+    text: &Bound<'py, PyString>,
+    read: fn(&str) -> Cow<'_, str>,
+) -> PyResult<Bound<'py, PyString>> {
+    let py = text.py();
+    let raw = text.to_str()?;
+    Ok(match py.detach(|| read(raw)) {
+        Cow::Borrowed(_) => text.clone(),
+        Cow::Owned(value) => PyString::new(py, &value),
+    })
+}
+
+/// Use the Office reader's alternative text rule on worksheet drawings.
+#[pyfunction]
+fn written_description(text: &str) -> bool {
+    doctwill::picture::written_description(text)
+}
+
+/// A private copy for the typed spreadsheet and slide layout readers.
+#[pyfunction]
+fn _recover_package<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    name: PathBuf,
+    limit: usize,
+) -> PyResult<Option<(Bound<'py, PyBytes>, String)>> {
+    let mut limits = doctwill::Limits::default();
+    limits.max_archive_bytes = limits.max_archive_bytes.min(limit);
+    let format = doctwill::Format::detect(&name).map_err(exception)?;
+    let result = py
+        .detach(|| doctwill::Services::recover_package(data, format, limits))
+        .map_err(exception)?;
+    Ok(result.map(|(bytes, message)| (PyBytes::new(py, &bytes), message)))
+}
+
+/// A verified package for the typed workbook reader.
+#[pyfunction]
+fn _excel_package<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    limit: usize,
+) -> PyResult<Option<(&'static str, Bound<'py, PyBytes>)>> {
+    let mut limits = doctwill::Limits::default();
+    limits.max_archive_bytes = limits.max_archive_bytes.min(limit);
+    let (route, package) = py
+        .detach(|| doctwill::route_input(std::path::Path::new(""), data, limits))
+        .map_err(exception)?;
+    Ok(package.map(|v| (doctwill::label(route.format), PyBytes::new(py, &v))))
+}
+
+/// Prepare prose and rendered tables for indexing. Remove layout marks and eligible
+/// numeric amounts in table cells. Cite the original text when answering a question.
+#[pyfunction]
+fn index_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::index_text)
+}
+
+/// The same for a piece of a rendered table, where a cut row can lack its edges.
+#[pyfunction]
+fn index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::index_rows)
+}
+
+/// The places of the words that the index form of a lettering block of a
+/// drawing in capitals writes in lower case, as [start, end) in code points of
+/// the text, in order.
+#[pyfunction]
+fn cad_lettering(text: &str, entity: &str) -> Vec<(usize, usize)> {
+    let words = doctwill::lettering::index_words(text, entity);
+    if text.is_ascii() {
+        return words.into_iter().map(|w| (w.start, w.end)).collect();
+    }
+    // The places come in order, so one pass counts the code points before each.
+    let (mut byte, mut point) = (0, 0);
+    let mut points = |to: usize| {
+        point += text[byte..to].chars().count();
+        byte = to;
+        point
+    };
+    words
+        .into_iter()
+        .map(|w| (points(w.start), points(w.end)))
+        .collect()
+}
+
+/// Decode only a requested interval of the recording already in memory.
+#[pyfunction]
+fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let spec = pythonize::depythonize(query)
+        .map_err(|_| PyValueError::new_err("Invalid video request."))?;
+    let result = py.detach(|| doctwill::video_client::sample(data, spec));
+    py.check_signals()?;
+    let sample = result.map_err(|reason| {
+        if doctwill::video_client::interrupted(&reason) {
+            pyo3::exceptions::PyKeyboardInterrupt::new_err(())
+        } else {
+            PyValueError::new_err(reason)
+        }
+    })?;
+    view(py, &sample)
 }
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    stream::register(m)?;
+    m.add_function(wrap_pyfunction!(_video_sample, m)?)?;
+    m.add_class::<deck::Archive>()?;
+    m.add_class::<token_count::Counter>()?;
     m.add_function(wrap_pyfunction!(count_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(token_ends, m)?)?;
+    m.add_function(wrap_pyfunction!(route, m)?)?;
+    m.add_function(wrap_pyfunction!(_recover_package, m)?)?;
+    m.add_function(wrap_pyfunction!(_excel_package, m)?)?;
+    m.add_function(wrap_pyfunction!(archive, m)?)?;
+    m.add_function(wrap_pyfunction!(guess_encoding, m)?)?;
+    m.add_function(wrap_pyfunction!(_before_ocr, m)?)?;
+    m.add_function(wrap_pyfunction!(written_description, m)?)?;
+    m.add_function(wrap_pyfunction!(index_text, m)?)?;
+    m.add_function(wrap_pyfunction!(index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
+    m.add_class::<parsed::ParsedFiles>()?;
     m.add_class::<PyInputs>()?;
     m.add_class::<PyLoader>()?;
     m.add_class::<worksheet::SheetReader>()?;
     m.add_class::<worksheet::BiffSheet>()?;
     m.add_class::<worksheet::DelimitedReader>()?;
     m.add_function(wrap_pyfunction!(worksheet::read_biff, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
     m.add_class::<PyRecords>()?;

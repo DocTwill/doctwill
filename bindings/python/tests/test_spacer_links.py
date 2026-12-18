@@ -33,14 +33,12 @@ def test_repeat_calculation_keeps_original_offsets_and_owner(tmp_path):
     (group,) = d.metadata["linked_row_spacers"]
     assert group["rows"] == [2, 3, 4, 5, 6, 7, 8]
     (doc,) = doctwill.ingest(f)
-    candidates = [(x, p) for x, p in doc.records() if p["kind"] == "row" and "3007" in p["text"]]
-    ((passage, packet),) = candidates
-    assert "L-7" in passage and "L-8" not in passage
-    if "L-7" not in packet["text"]:
-        (label,) = [v for v in packet["context_nodes"] if v["signal"] == "row_label"]
-        assert label["source"] == {"sheet": "Costs", "cell": "A7"}
-        assert label["value"] == "L-7"
-        assert any("L-7" in v["text"] for v in packet.layers if v["kind"] == "relation")
+    # The rows share a passage, and each balance stands on one line with its own label.
+    (packet,) = [p for p in doc.chunks if p["kind"] == "row" and "3007" in p["text"]]
+    (line,) = [line for line in packet["text"].splitlines() if "3007" in line]
+    assert "L-7" in line and "L-8" not in line
+    cells = {c["cell"]: c for c in packet["data"]["cells"]}
+    assert (cells["A7"]["value"], cells["F7"]["value"], cells["F7"]["field"]) == ("L-7", "3007", "Balance")
 
 
 @pytest.mark.parametrize(
@@ -55,23 +53,26 @@ def test_repeat_calculation_keeps_original_offsets_and_owner(tmp_path):
         ('=IF(1,"B{0}","")', {}),
     ],
 )
-def test_no_invented_join(tmp_path, formula, options):
+def test_no_invented_link(tmp_path, formula, options):
     f = tmp_path / "neg.xlsx"
     book(f, formula, **options)
     d = doctwill.load(f)
     assert not d.metadata.get("linked_row_spacers")
-    assert [t["range"] for t in d.tables[:2]] == ["A1:C8", "E1:F8"]
+    # Values without labels of their own stay in the rows of the labels at their left all the same
+    apart = "label_at" in options
+    assert [t["range"] for t in d.tables[:-1]] == (["A1:C8", "E1:F8"] if apart else ["A1:F8"])
     (doc,) = doctwill.ingest(f)
     assert not any(v["signal"] == "row_label" for p in doc.chunks for v in p.get("context_nodes", []))
 
 
-def test_hidden_row_ends_the_observed_band(tmp_path):
+def test_hidden_row_stays_out_of_a_linked_table(tmp_path):
     f = tmp_path / "hidden.xlsx"
     book(f, "=B{0}/C{0}", anchor=True)
     d = doctwill.load(f)
-    assert d.tables[0]["range"] == "A1:F5"
+    # A hidden row with data lies inside its table, as in a filtered list
+    assert [t["range"] for t in d.tables] == ["A1:F8", "B2:B2"]
     assert "L-6" not in d.content and "3006" not in d.content
-    assert d.metadata["linked_row_spacers"][0]["rows"] == [2, 3, 4, 5]
+    assert d.metadata["linked_row_spacers"][0]["rows"] == [2, 3, 4, 5, 7, 8]
     assert all(6 not in r["rows"] for r in d.metadata["linked_row_spacers"])
 
 

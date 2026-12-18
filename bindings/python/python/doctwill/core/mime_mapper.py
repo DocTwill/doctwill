@@ -220,8 +220,8 @@ class MimeTypeMapper:
             >>> mapper = MimeTypeMapper()
             >>> mapper.get_mime_from_format(DocumentFormat.PDF)
             'application/pdf'
-            >>> mapper.get_mime_from_format(DocumentFormat.PDF, primary_only=False)
-            {'application/pdf', 'application/x-pdf', 'application/acrobat'}
+            >>> sorted(mapper.get_mime_from_format(DocumentFormat.PDF, primary_only=False))
+            ['application/acrobat', 'application/pdf', 'application/x-pdf']
         """
         if primary_only:
             return self._FORMAT_TO_MIME.get(doc_format)
@@ -415,7 +415,7 @@ class MimeTypeMapper:
         Examples:
             >>> mapper = MimeTypeMapper()
             >>> mapper.suggest_format('text/x-custom-markup')
-            <DocumentFormat.TXT: 'txt'>  # Suggests TXT for unknown text/* types
+            <DocumentFormat.TXT: 'txt'>
         """
         normalized = mime_type.lower().split(";")[0].strip()
 

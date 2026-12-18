@@ -1,0 +1,1268 @@
+//! Passages of data: as many rows as fit, under the names of their columns.
+use super::{
+    layout::{Line, Table, cell_at},
+    model::{Book, Cell, Formula, Kind},
+    packet::{CELL, Maker, Packet, letters, node, placed, range},
+};
+use crate::spreadsheet::address;
+use serde_json::{Map, Value, json};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
+
+mod units;
+
+/// Bytes of one title, of everything that stands above the rows of a passage, and of one name.
+const TITLE: usize = 160;
+const ABOVE: usize = 420;
+const NAME: usize = 200;
+/// A reader can count this many columns. In a wider table each value has the name of its column.
+const BY_PLACE: usize = 24;
+/// Bytes of a merged value that each row under it repeats.
+const REPEAT: usize = 80;
+/// Lines below a heading in which to look for a row with data.
+const NEAR: usize = 4;
+/// What a formula takes in a packet besides its text and the name of its sheet, and a merged area.
+const FORMULA: usize = 40;
+const MERGED: usize = 12;
+
+pub(super) fn clip(text: &str, most: usize) -> String {
+    // Normalize as we read. The budget applies to the words after
+    // joining, and one long word must not force scanning its entire tail.
+    let mut joined = String::new();
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            gap = !joined.is_empty();
+            continue;
+        }
+        if gap {
+            joined.push(' ');
+            gap = false;
+        }
+        joined.push(c);
+        if joined.len() > most {
+            break;
+        }
+    }
+    if joined.len() <= most {
+        return joined;
+    }
+    let text = joined;
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = text[..end]
+        .rfind(' ')
+        .filter(|&i| i > most / 2)
+        .unwrap_or(end);
+    format!("{}…", &text[..end])
+}
+
+/// A cell value on one line.
+fn flat(text: &str) -> String {
+    if text.contains(['\n', '\r', '\t']) || text.starts_with(' ') || text.ends_with(' ') {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Merged cells that reach over several rows, as the rows go by.
+struct Tall<'a> {
+    waiting: std::iter::Peekable<std::vec::IntoIter<&'a calamine::Dimensions>>,
+    /// By column: the last row, and the cell with the value.
+    open: BTreeMap<u32, (u32, &'a Cell)>,
+}
+
+impl<'a> Tall<'a> {
+    fn new(table: &'a Table<'a>) -> Self {
+        let mut merges: Vec<_> = table
+            .merges
+            .iter()
+            .filter(|m| m.end.0 > m.start.0)
+            .collect();
+        merges.sort_unstable_by_key(|m| m.start);
+        Self {
+            waiting: merges.into_iter().peekable(),
+            open: BTreeMap::new(),
+        }
+    }
+
+    /// Goes on to a row below the last one.
+    fn reach(&mut self, table: &Table<'a>, row: u32) {
+        while let Some(merge) = self.waiting.next_if(|m| m.start.0 < row) {
+            if merge.end.0 >= row
+                && let Some(cell) = table.sheet.at(merge.start.0, merge.start.1)
+            {
+                self.open.insert(cell.column, (merge.end.0, cell));
+            }
+        }
+    }
+
+    /// The merged cell from above that covers this column.
+    fn over(&self, row: u32, column: u32) -> Option<&'a Cell> {
+        let (last, cell) = self.open.get(&column)?;
+        (*last >= row).then_some(*cell)
+    }
+}
+
+/// What stands above a line for a reader who starts there, as positions of lines.
+#[derive(Clone, Copy, Default)]
+struct Under {
+    /// The last line inside the table that is only a heading.
+    section: Option<usize>,
+    /// The last line with a label in the first column.
+    label: Option<usize>,
+}
+
+/// What the passages of one table have in common.
+struct Frame<'a> {
+    book: &'a Book,
+    sheet: usize,
+    table: &'a Table<'a>,
+    titles: Vec<String>,
+    /// The sheet and the titles, in one line.
+    head: String,
+    sheet_id: String,
+    table_id: String,
+    range: String,
+    /// What the name of each column takes of the limit, and the name of the sheet.
+    costs: Vec<usize>,
+    cost: usize,
+    /// Whether each value has the name of its column.
+    paired: bool,
+    told: &'a RefCell<Told>,
+}
+
+/// The titles and column names of a sheet that have a passage with their full text.
+pub(super) type Told = BTreeSet<(u32, u32)>;
+
+/// What a passage holds beside its rows.
+#[derive(Clone, Copy, Default)]
+struct Top {
+    titles: bool,
+    header: bool,
+}
+
+/// A column in the text of a row: its position in the table, where it begins, with its name if the
+/// text has that, and where its value is.
+struct Place {
+    column: usize,
+    start: usize,
+    value: Range<usize>,
+}
+
+/// One row as a passage shows it, with the cells that the group of columns has in it.
+struct Row<'a> {
+    /// Its position in the lines of the table, and on the sheet.
+    at: usize,
+    row: u32,
+    text: String,
+    /// What the text takes of the limit.
+    cost: usize,
+    /// Where the columns stand in the text.
+    places: Vec<Place>,
+    cells: Vec<(usize, &'a Cell)>,
+    /// The header may not be about this row.
+    loose: bool,
+}
+
+pub(super) fn passages(
+    maker: &mut Maker<'_>,
+    book: &Book,
+    sheet: usize,
+    sheet_id: &str,
+    table: &Table<'_>,
+    told: &RefCell<Told>,
+) {
+    let name = &book.sheets[sheet].name;
+    let (head, titles) = heading(maker, table);
+    let (&left, &right) = (
+        table.columns.first().unwrap(),
+        table.columns.last().unwrap(),
+    );
+    let (first, last) = (table.lines[0].row, table.lines[table.lines.len() - 1].row);
+    let frame = Frame {
+        book,
+        sheet,
+        table,
+        head,
+        titles,
+        sheet_id: sheet_id.into(),
+        table_id: maker.id(),
+        range: range((first, left), (last, right)),
+        costs: (0..table.columns.len())
+            .map(|i| maker.count(&table.name(i, NAME)) + 1)
+            .collect(),
+        cost: maker.count(name),
+        paired: !table.header.is_empty() && table.columns.len() > BY_PLACE,
+        told,
+    };
+    let groups = frame.groups(maker);
+    let under = frame.under();
+    for (n, (group, lines)) in groups.iter().zip(frame.shares(&groups, &under)).enumerate() {
+        frame.write(maker, group, &lines, &under, n == 0);
+    }
+}
+
+/// The sheet and the titles of a table in one line, and the titles alone.
+pub(super) fn heading(maker: &Maker<'_>, table: &Table<'_>) -> (String, Vec<String>) {
+    let mut titles = Vec::new();
+    let mut head = clip(&table.sheet.name, TITLE);
+    for cell in &table.titles {
+        let title = clip(table.sheet.shown(cell), TITLE);
+        if title.is_empty() || titles.contains(&title) || head == title {
+            continue;
+        }
+        if head.len() + title.len() > ABOVE
+            || maker.count(&head) + maker.count(&title) > maker.size / 4
+        {
+            break;
+        }
+        // A label and its value stand in one row.
+        head.push_str(if head.ends_with(':') { " " } else { " › " });
+        head.push_str(&title);
+        titles.push(title);
+    }
+    (head, titles)
+}
+
+impl<'a> Frame<'a> {
+    fn header(&self) -> &[Line<'a>] {
+        &self.table.lines[self.table.header.clone()]
+    }
+
+    /// Columns that one passage can hold, as positions. The labels at the left are in each group.
+    fn groups(&self, maker: &Maker<'_>) -> Vec<Vec<usize>> {
+        let table = self.table;
+        let count = table.columns.len();
+        let body = &table.lines[table.body..];
+        // The usual length of a value, for the names may be short and the values long.
+        let mut sizes = vec![(0usize, 0usize); count];
+        // What the formulas take where no cell above has the same.
+        let mut formulas = vec![0usize; count];
+        let step = (body.len() / 64).max(1);
+        for line in body.iter().step_by(step) {
+            for cell in line.cells {
+                let size = &mut sizes[table.position(cell.column)];
+                let shown = table.sheet.shown(cell);
+                size.0 += if shown.len() > 400 {
+                    200
+                } else {
+                    maker.count(shown)
+                };
+                size.1 += 1;
+                let formula = table.sheet.formula(cell.row, cell.column);
+                if let Some(formula) = formula.filter(|f| !table.sheet.repeats(f)) {
+                    formulas[table.position(cell.column)] += self.formula(maker, formula);
+                }
+            }
+        }
+        let seen = body.len().div_ceil(step).max(1);
+        // Tokens of the name, of a value, and of a cell in the evidence. Names that stand with
+        // each value take the same room as the value.
+        let width = |i: usize| {
+            let (name, value) = (self.costs[i], sizes[i].0 / seen + 1);
+            let proof = 2 * (name + CELL) + value + formulas[i].div_ceil(seen);
+            match self.paired {
+                true => [0, value + name * sizes[i].1 / seen, proof],
+                false => [name, value, proof],
+            }
+        };
+        let add = |a: [usize; 3], b: [usize; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        let room = [
+            maker.size * 3 / 8,
+            if self.paired {
+                maker.size * 3 / 4
+            } else {
+                maker.size / 2
+            },
+            maker.budget.saturating_sub(2 * maker.size),
+        ];
+        let fits = |used: [usize; 3], share: usize| (0..3).all(|i| used[i] <= room[i] / share);
+        if fits((0..count).map(width).fold([0; 3], add), 1) {
+            return vec![(0..count).collect()];
+        }
+        let mut labels = table.labels;
+        let fixed = |labels| (0..labels).map(width).fold([0; 3], add);
+        while labels > 1 && !fits(fixed(labels), 2) {
+            labels -= 1;
+        }
+        let mut groups = Vec::new();
+        let mut used = fixed(labels);
+        let mut group: Vec<usize> = (0..labels).collect();
+        for i in labels..count {
+            if group.len() > labels && !fits(add(used, width(i)), 1) {
+                groups.push(std::mem::replace(&mut group, (0..labels).collect()));
+                used = fixed(labels);
+            }
+            group.push(i);
+            used = add(used, width(i));
+        }
+        groups.push(group);
+        groups
+    }
+
+    /// The line with the column names, empty when the table has none.
+    fn names(&self, group: &[usize]) -> String {
+        if self.table.header.is_empty() {
+            return String::new();
+        }
+        let names: Vec<_> = group.iter().map(|&i| self.table.name(i, NAME)).collect();
+        names.join(" | ").trim_end_matches([' ', '|']).to_owned()
+    }
+
+    /// Whether a line stands after a blank row and fills few columns. Such a line is often a
+    /// remark or a figure of its own, so that nothing says the header speaks about it.
+    fn is_loose(&self, i: usize) -> bool {
+        let lines = &self.table.lines;
+        let gap = |i: usize| i < lines.len() && lines[i].row > lines[i - 1].row + 1;
+        i > self.table.body
+            && !self.table.header.is_empty()
+            && lines[i].cells.len() * 2 < self.table.columns.len()
+            && (gap(i) || (i > 1 && gap(i - 1)))
+            && (i + 1 >= lines.len() || gap(i + 1) || i + 2 >= lines.len() || gap(i + 2))
+    }
+
+    /// Whether a line is a heading for those below it: a single text that looks unlike the rows
+    /// with data, reaches over several columns, or stands further out than the next line. Without
+    /// such a sign it can be an entry of a list, a remark, or a question that nobody answered.
+    fn opens(&self, at: usize) -> bool {
+        let table = self.table;
+        let line = &table.lines[at];
+        let [cell] = line.cells else {
+            return false;
+        };
+        if cell.kind != Kind::Text
+            || !table.columns[..table.labels].contains(&cell.column)
+            || (table.columns.len() < 3 && table.header.is_empty())
+        {
+            return false;
+        }
+        let below = &table.lines[at + 1..];
+        let Some(next) = below.first() else {
+            return false;
+        };
+        let look = self.book.look(cell);
+        let place = (cell.row, cell.column);
+        let merge = table
+            .merges
+            .binary_search_by_key(&place, |merge| merge.start);
+        if look.spread || merge.is_ok_and(|i| table.merges[i].end.1 > cell.column) {
+            return true;
+        }
+        let data = below.iter().take(NEAR).find(|line| line.cells.len() > 1);
+        let other = self.book.look(&data.unwrap_or(next).cells[0]);
+        (look.bold && !other.bold)
+            || (look.fill.is_some() && look.fill != other.fill)
+            || look.indent < self.book.look(&next.cells[0]).indent
+    }
+
+    /// For each line with data what it stands under.
+    fn under(&self) -> Vec<Under> {
+        let table = self.table;
+        let mut under = Under::default();
+        let lines = table.lines.iter().enumerate().skip(table.body);
+        lines
+            .map(|(at, line)| {
+                let before = under;
+                if self.opens(at) {
+                    under = Under {
+                        section: Some(at),
+                        label: None,
+                    };
+                } else if cell_at(line, table.columns[0]).is_some_and(|key| key.kind == Kind::Text)
+                {
+                    under.label = Some(at);
+                }
+                before
+            })
+            .collect()
+    }
+
+    /// The lines that each group of columns has something to say about. A line of labels alone
+    /// goes to the first group, and to others when it is the heading of what they hold.
+    fn shares(&self, groups: &[Vec<usize>], under: &[Under]) -> Vec<Vec<usize>> {
+        let table = self.table;
+        let all = table.body..table.lines.len();
+        if groups.len() < 2 {
+            return vec![all.collect()];
+        }
+        // The labels that every group repeats. There can be more in the table than that.
+        let pairs = groups[0].iter().zip(&groups[1]);
+        let labels = pairs.take_while(|(a, b)| a == b).count();
+        let mut owner = vec![0; table.columns.len()];
+        for (n, group) in groups.iter().enumerate() {
+            for &i in &group[labels..] {
+                owner[i] = n;
+            }
+        }
+        let mut shares: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+        let mut sections = vec![None; groups.len()];
+        for at in all {
+            let mut alone = true;
+            for cell in table.lines[at].cells {
+                let i = table.position(cell.column);
+                if i < labels {
+                    continue;
+                }
+                alone = false;
+                let n = owner[i];
+                if shares[n].last() == Some(&at) {
+                    continue;
+                }
+                let section = under[at - table.body].section;
+                if n > 0 && sections[n] != section {
+                    sections[n] = section;
+                    shares[n].extend(section);
+                }
+                shares[n].push(at);
+            }
+            if alone {
+                shares[0].push(at);
+            }
+        }
+        shares
+    }
+
+    /// The text of a row, and where its columns stand in it.
+    fn line(
+        &self,
+        line: &Line<'a>,
+        group: &[usize],
+        tall: &Tall<'a>,
+        loose: bool,
+    ) -> (String, Vec<Place>) {
+        let table = self.table;
+        let (mut text, mut places) = (String::new(), Vec::with_capacity(line.cells.len()));
+        let mut named = !table.header.is_empty() && !loose;
+        let filled = group
+            .iter()
+            .filter(|&&i| cell_at(line, table.columns[i]).is_some())
+            .count();
+        // Most cells of the row are empty, so that the values name their columns themselves.
+        let sparse = named && (self.paired || (group.len() > 3 && filled * 5 < group.len() * 2));
+        if sparse {
+            named = false;
+        }
+        let sheet = table.sheet;
+        let pairs =
+            table.columns.len() == 2 && table.header.is_empty() && line.cells[0].kind == Kind::Text;
+        let mut empty = 0;
+        for (n, &i) in group.iter().enumerate() {
+            let column = table.columns[i];
+            let value = match cell_at(line, column) {
+                Some(cell) => flat(sheet.shown(cell)),
+                None => (!loose)
+                    .then_some(tall)
+                    .and_then(|tall| tall.over(line.row, column))
+                    .map(|cell| flat(sheet.shown(cell)))
+                    .filter(|text| text.len() <= REPEAT)
+                    .unwrap_or_default(),
+            };
+            if value.is_empty() && !named {
+                continue;
+            }
+            if value.is_empty() {
+                empty += 1;
+                if n > 0 {
+                    text.push_str(" |");
+                }
+                continue;
+            }
+            empty = 0;
+            if !text.is_empty() || (n > 0 && named) {
+                text.push_str(if pairs && !text.ends_with(':') {
+                    ": "
+                } else if pairs {
+                    " "
+                } else {
+                    " | "
+                });
+            }
+            let start = text.len();
+            if sparse && !table.names[i].is_empty() {
+                text.push_str(&table.name(i, 120));
+                text.push_str(": ");
+            }
+            let from = text.len();
+            text.push_str(&value);
+            places.push(Place {
+                column: i,
+                start,
+                value: from..text.len(),
+            });
+        }
+        // Empty cells at the end say nothing.
+        for _ in 0..empty {
+            if let Some(cut) = text.strip_suffix(" |") {
+                text.truncate(cut.len());
+            }
+        }
+        (text, places)
+    }
+
+    fn write(
+        &self,
+        maker: &mut Maker<'_>,
+        group: &[usize],
+        lines: &[usize],
+        under: &[Under],
+        leading: bool,
+    ) {
+        let table = self.table;
+        let mut names = self.names(group);
+        let most = maker.size * 3 / 8;
+        if maker.count(&names) > most {
+            names = maker
+                .cut(&names, most)
+                .first()
+                .map_or_else(String::new, |&part| part.to_owned());
+        }
+        // The address of the cells comes to the head.
+        let fixed = maker.count(&self.head) + 12;
+        let named = maker.count(&names);
+        let mut tall = Tall::new(table);
+        let mut rows: Vec<Row<'a>> = Vec::new();
+        // What the text takes, and what the evidence takes.
+        let mut used = (0, 0);
+        // What the rows stand under when a passage starts in the middle of a group.
+        let mut above = String::new();
+        let mut top = Top {
+            titles: leading,
+            header: true,
+        };
+        // What the cells above the rows take in the evidence.
+        let titles = if leading { &table.titles[..] } else { &[] };
+        let headers = titles.iter().copied().chain(self.headers(group));
+        let headers: usize = headers
+            .map(|cell| {
+                let shown = table.sheet.shown(cell);
+                let formula = table.sheet.formula(cell.row, cell.column);
+                CELL + self.merged(cell)
+                    + formula.map_or(0, |formula| self.formula(maker, formula))
+                    + if shown.len() > 400 {
+                        200
+                    } else {
+                        maker.count(shown)
+                    }
+            })
+            .sum();
+        for &at in lines {
+            let line = &table.lines[at];
+            tall.reach(table, line.row);
+            let loose = self.is_loose(at);
+            let cells: Vec<_> = group
+                .iter()
+                .filter_map(|&i| Some((i, cell_at(line, table.columns[i])?)))
+                .collect();
+            let (text, places) = self.line(line, group, &tall, loose);
+            let cost = maker.count(&text) + 1;
+            let fields = self.fields(&cells);
+            let below = rows.last().is_some_and(|last| last.row + 1 == line.row);
+            let mut proof = fields + cost + self.formulas(maker, &cells, below);
+            let full =
+                used.0 + cost > maker.size || 2 * (used.0 + cost) + used.1 + proof > maker.budget;
+            if full && !rows.is_empty() {
+                self.emit(maker, group, &names, &above, under, &rows, top, used);
+                rows.clear();
+                if below {
+                    proof = fields + cost + self.formulas(maker, &cells, false);
+                }
+                top = Top::default();
+                if self.paired {
+                    names.clear();
+                }
+            }
+            if rows.is_empty() {
+                above = self.above(at, under);
+                let names = if names.is_empty() { 0 } else { named };
+                let headers = if top.header { headers } else { 0 };
+                used = (
+                    fixed + names + maker.count(&above[self.head.len()..]),
+                    headers,
+                );
+            }
+            used = (used.0 + cost, used.1 + proof);
+            rows.push(Row {
+                at,
+                row: line.row,
+                text,
+                cost,
+                places,
+                cells,
+                loose,
+            });
+        }
+        let alone = rows.is_empty() && top.header && (leading || named > 0);
+        if alone {
+            (above, used) = (self.head.clone(), (fixed + named, headers));
+        }
+        if !rows.is_empty() || alone {
+            self.emit(maker, group, &names, &above, under, &rows, top, used);
+        }
+    }
+
+    /// What the area of a merged cell takes in a packet.
+    fn merged(&self, cell: &Cell) -> usize {
+        self.table.sheet.merge(cell).map_or(0, |_| MERGED)
+    }
+
+    /// What cells take in a packet beside their values and formulas.
+    fn fields(&self, cells: &[(usize, &'a Cell)]) -> usize {
+        cells
+            .iter()
+            .map(|&(i, cell)| self.costs[i] + CELL + self.merged(cell))
+            .sum()
+    }
+
+    fn extra(&self, maker: &Maker<'_>, cells: &[(usize, &'a Cell)]) -> usize {
+        let sheet = self.table.sheet;
+        cells
+            .iter()
+            .map(|&(_, cell)| {
+                let mut cost = 0;
+                let shown = sheet.shown(cell);
+                if cell.kind == Kind::Text
+                    && shown.bytes().any(|b| b < 32 || matches!(b, b'"' | b'\\'))
+                {
+                    // The line may have collapsed white space completely.
+                    cost += 3 * maker.quoted(shown);
+                }
+                // The displayed text is accounted for in the line, but a
+                // rounded number may also carry its full precision in JSON.
+                if cell.kind != Kind::Missing {
+                    let stored = sheet.value(cell, self.book.dates);
+                    if stored != shown {
+                        cost += maker.count(&stored) + 5;
+                    }
+                }
+                if !sheet.formulas.is_empty()
+                    && (sheet.anchor(cell).is_some()
+                        || sheet.formula(cell.row, cell.column).is_some())
+                {
+                    cost += 6;
+                }
+                cost
+            })
+            .sum()
+    }
+
+    fn formula(&self, maker: &Maker<'_>, formula: &Formula) -> usize {
+        maker.quoted(self.table.sheet.expression(formula)) + FORMULA + self.cost
+    }
+
+    /// What the formulas of a row take in a packet. One that goes on from the row above, which the
+    /// packet has as well, takes nothing.
+    fn formulas(&self, maker: &Maker<'_>, cells: &[(usize, &'a Cell)], below: bool) -> usize {
+        let sheet = self.table.sheet;
+        if sheet.formulas.is_empty() {
+            return 0;
+        }
+        let all = cells.iter();
+        all.filter_map(|(_, cell)| sheet.formula(cell.row, cell.column))
+            .filter(|formula| !below || !sheet.repeats(formula))
+            .map(|formula| self.formula(maker, formula))
+            .sum()
+    }
+
+    /// The sheet, the titles and what else stands above a line.
+    fn above(&self, at: usize, under: &[Under]) -> String {
+        let line = &self.table.lines[at];
+        let standing = match self.opens(at) {
+            true => String::new(),
+            false => self.standing(line, under[at - self.table.body]),
+        };
+        match standing.is_empty() {
+            true => self.head.clone(),
+            false => format!("{} › {standing}", self.head),
+        }
+    }
+
+    /// The heading and the label above a line, unless the line has a label of its own.
+    fn standing(&self, line: &Line<'_>, under: Under) -> String {
+        let table = self.table;
+        let key = table.columns[0];
+        let label = under.label.filter(|_| cell_at(line, key).is_none());
+        let cells = [
+            under.section.map(|at| &table.lines[at].cells[0]),
+            label.and_then(|at| cell_at(&table.lines[at], key)),
+        ];
+        let texts: Vec<_> = cells
+            .into_iter()
+            .flatten()
+            .map(|cell| clip(table.sheet.shown(cell), TITLE))
+            .collect();
+        texts.join(" › ")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        &self,
+        maker: &mut Maker<'_>,
+        group: &[usize],
+        names: &str,
+        above: &str,
+        under: &[Under],
+        rows: &[Row<'a>],
+        top: Top,
+        cost: (usize, usize),
+    ) {
+        if (cost.0 > maker.size || 2 * cost.0 + cost.1 > maker.budget) && rows.len() == 1 {
+            return self.long(maker, group, above, &rows[0], top);
+        }
+        let mut text = match (rows.first(), rows.last()) {
+            (Some(upper), Some(lower)) => self.placed(above, group, upper.row, lower.row),
+            _ => above.to_owned(),
+        };
+        // Where each row starts.
+        let mut starts = Vec::with_capacity(rows.len());
+        if !names.is_empty() {
+            text.push('\n');
+            text.push_str(names);
+        }
+        for row in rows {
+            text.push('\n');
+            starts.push(text.len());
+            text.push_str(&row.text);
+        }
+        if rows.is_empty() && cost.0 > maker.size && !maker.fits(&text) {
+            // Titles and a header, with no data below them.
+            text = maker
+                .cut(&text, maker.size)
+                .first()
+                .map_or_else(String::new, |&part| part.to_owned());
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        let over = (2 * cost.0 + cost.1).saturating_sub(maker.budget);
+        let mut packet = self.packet(maker, group, rows, top, &text, over);
+        packet.lead = text[..self.lead(&text)].to_owned();
+        let first = top.header;
+        let (index, units) = self.index(
+            maker, group, names, above, under, rows, &starts, &text, first,
+        );
+        packet.cost = (cost.0, 2 * cost.0 + cost.1);
+        packet.index = Some(index);
+        packet.units = units;
+        packet.text = text;
+        // Wait until grouping, display formats and the index projection
+        // are known. Measuring only near the boundary avoids changing the
+        // grouping of ordinary rows whose stored values already fit.
+        let extra: usize = rows.iter().map(|r| self.extra(maker, &r.cells)).sum();
+        packet.cost.1 += extra;
+        if !rows.is_empty()
+            && ((cost.0 >= maker.size && !maker.fits(&packet.text))
+                || (packet.cost.1 > maker.budget && !maker.fits_row(self.book, &packet)))
+        {
+            if rows.len() == 1 {
+                return self.long(maker, group, above, &rows[0], top);
+            }
+            let (first, last) = rows.split_at(rows.len() / 2);
+            for (part, top) in [(first, top), (last, Top::default())] {
+                let mut proof = 0;
+                let mut size = 0;
+                let head = self.above(part[0].at, under);
+                for (i, row) in part.iter().enumerate() {
+                    let below = i > 0 && part[i - 1].row + 1 == row.row;
+                    size += row.cost;
+                    proof += row.cost
+                        + self.fields(&row.cells)
+                        + self.formulas(maker, &row.cells, below);
+                }
+                size += maker.count(&head) + maker.count(names) + 12;
+                self.emit(maker, group, names, &head, under, part, top, (size, proof));
+            }
+            return;
+        }
+        maker.packets.push(packet);
+    }
+
+    /// Adds the formulas behind the values of these cells. `over` is what the packet holds beyond
+    /// the limit, which can only be when a single row has very long ones.
+    fn program(
+        &self,
+        maker: &Maker<'_>,
+        packet: &mut Packet,
+        cells: impl Iterator<Item = &'a Cell>,
+        mut over: usize,
+    ) {
+        let sheet = self.table.sheet;
+        if sheet.formulas.is_empty() {
+            return;
+        }
+        let mut groups =
+            sheet.groups(cells.filter_map(|cell| sheet.formula(cell.row, cell.column)));
+        let mut left_out = Vec::new();
+        while over > 0
+            && let Some((i, cost)) = groups
+                .iter()
+                .map(|group| self.formula(maker, group.formula))
+                .enumerate()
+                .max_by_key(|&(_, cost)| cost)
+        {
+            let group = groups.remove(i);
+            left_out.push(range(group.first, group.last));
+            over = over.saturating_sub(cost);
+        }
+        if let Some(first) = left_out.first() {
+            let more = match left_out.len() {
+                1 => String::new(),
+                n => format!(" and of {} more places", n - 1),
+            };
+            packet.limitations.push(format!(
+                "The formula of {first}{more} is too long for this packet."
+            ));
+        }
+        if groups.is_empty() {
+            return;
+        }
+        groups.sort_unstable_by_key(|group| group.first);
+        let name = &self.book.sheets[self.sheet].name;
+        let formulas: Vec<_> = groups
+            .iter()
+            .map(|group| {
+                let mut entry = json!({
+                    "cell": address(group.first.0, group.first.1),
+                    "sheet": name,
+                    "expression": format!("={}", sheet.expression(group.formula)),
+                });
+                if group.first != group.end() {
+                    entry["range"] = json!(range(group.first, group.end()));
+                }
+                entry
+            })
+            .collect();
+        packet.program = Some(json!({"mode": "static", "executed": false, "formulas": formulas}));
+    }
+
+    /// The cells stand in the text, so that an answer can name them.
+    fn placed(&self, above: &str, group: &[usize], upper: u32, lower: u32) -> String {
+        let [first, last] = self.area(group, upper, lower);
+        placed(above, self.lead(above), &range(first, last))
+    }
+
+    /// The first and the last cell of these rows.
+    fn area(&self, group: &[usize], upper: u32, lower: u32) -> [(u32, u32); 2] {
+        let columns = &self.table.columns;
+        let (left, right) = (columns[group[0]], columns[group[group.len() - 1]]);
+        [(upper, left), (lower, right)]
+    }
+
+    /// The part of a text that only names the sheet.
+    fn lead(&self, text: &str) -> usize {
+        let name = clip(&self.book.sheets[self.sheet].name, TITLE);
+        match text.starts_with(&name) {
+            true => name.len(),
+            false => 0,
+        }
+    }
+
+    /// The cells that name the columns of a group.
+    fn headers(&self, group: &[usize]) -> Vec<&'a Cell> {
+        let table = self.table;
+        let cells = self.header().iter().flat_map(|line| line.cells);
+        cells
+            .filter(|cell| group.binary_search(&table.position(cell.column)).is_ok())
+            .collect()
+    }
+
+    /// Titles and column names of which the passage has only the start, each in full in a passage
+    /// of its own.
+    fn notes(&self, maker: &mut Maker<'_>, cells: &[&'a Cell]) {
+        let sheet = &self.book.sheets[self.sheet];
+        let name = clip(&sheet.name, TITLE);
+        for &cell in cells {
+            if !self.told.borrow_mut().insert((cell.row, cell.column)) {
+                continue;
+            }
+            let place = address(cell.row, cell.column);
+            let value = sheet.shown(cell).trim();
+            let head = format!("{name}!{place}");
+            let taken = maker.count(&head) + 1;
+            let texts = if maker.quoted(value) > maker.budget / 3 {
+                let (head, room) = if taken * 3 > maker.size * 2 {
+                    ("", maker.size)
+                } else {
+                    (head.as_str(), maker.size - taken)
+                };
+                maker
+                    .cell_parts(value, room)
+                    .into_iter()
+                    .map(|v| {
+                        let text = if head.is_empty() {
+                            v.to_owned()
+                        } else {
+                            format!("{head}\n{v}")
+                        };
+                        (text, 0..1)
+                    })
+                    .collect()
+            } else {
+                maker.pack(&head, &[value.to_owned()])
+            };
+            let parts = texts.len();
+            for (n, (text, _)) in texts.into_iter().enumerate() {
+                let start = match text.split_once('\n') {
+                    Some((head, _)) if head.ends_with(&place) => head.len() + 1,
+                    _ => 0,
+                };
+                let piece = text[start..].to_owned();
+                let mut evidence = json!({"id": maker.id(), "sheet": sheet.name, "range": place,
+                    "role": "title"});
+                if parts > 1 {
+                    evidence["part"] = json!(n + 1);
+                    evidence["parts"] = json!(parts);
+                }
+                let cost = maker.count(&text);
+                let mut packet = Packet {
+                    category: "data",
+                    kind: "row",
+                    context: vec![sheet.name.clone()],
+                    evidence: vec![evidence],
+                    sheet: Some(sheet.name.clone()),
+                    cells: vec![self.book.refer(self.sheet, cell, None)],
+                    nodes: vec![self.node()],
+                    units: maker.units(&text, &name, &[(piece.clone(), start..text.len())]),
+                    lead: text[..self.lead(&text)].to_owned(),
+                    cost: (cost, 3 * cost + CELL),
+                    text,
+                    ..Default::default()
+                };
+                if let Some(area) = sheet.merge(cell) {
+                    let area = range(area.start, area.end);
+                    packet.data.insert("merged".into(), json!([area]));
+                }
+                if n == 0 {
+                    let formula = sheet.formula(cell.row, cell.column);
+                    packet.cost.1 += formula.map_or(0, |formula| self.formula(maker, formula));
+                    let over = packet.cost.1.saturating_sub(maker.budget);
+                    self.program(maker, &mut packet, std::iter::once(cell), over);
+                }
+                if parts > 1 {
+                    packet.part = Some(piece);
+                    // Parts of one text stay apart, as their evidence is the same cell.
+                    packet.cost.1 = maker.budget;
+                }
+                maker.packets.push(packet);
+            }
+        }
+    }
+
+    /// The sheet as context.
+    fn node(&self) -> Value {
+        let sheet = &self.book.sheets[self.sheet].name;
+        let source = json!({"sheet": sheet});
+        node(&self.sheet_id, "sheet", sheet, "native", source)
+    }
+
+    /// The evidence for a text with these rows. The first passage of a table also answers for its
+    /// titles, and the first one of a group of columns for their names. `over` is what the packet
+    /// holds beyond the limit.
+    fn packet(
+        &self,
+        maker: &mut Maker<'_>,
+        group: &[usize],
+        rows: &[Row<'a>],
+        top: Top,
+        text: &str,
+        over: usize,
+    ) -> Packet {
+        let table = self.table;
+        let sheet = &self.book.sheets[self.sheet].name;
+        let header: Vec<_> = self.header().iter().map(|line| line.row + 1).collect();
+        let (mut cells, mut evidence) = (Vec::new(), Vec::new());
+        if let (Some(upper), Some(lower)) = (rows.first(), rows.last()) {
+            let (left, right) = (group[0], group[group.len() - 1]);
+            let mut place = json!({"id": maker.id(), "sheet": sheet,
+                "range": range((upper.row, table.columns[left]), (lower.row, table.columns[right])),
+                "table": self.range});
+            if !header.is_empty() {
+                place["header_rows"] = json!(header);
+            }
+            if right - left + 1 != group.len() {
+                let columns: Vec<_> = group.iter().map(|&i| letters(table.columns[i])).collect();
+                place["columns"] = json!(columns);
+            }
+            evidence.push(place);
+        }
+        let titles = if top.titles {
+            table.titles.as_slice()
+        } else {
+            &[]
+        };
+        let headers = if top.header {
+            self.headers(group)
+        } else {
+            Vec::new()
+        };
+        let mut merged = Vec::new();
+        let mut area = |cell: &Cell| {
+            let area = table.sheet.merge(cell);
+            merged.extend(area.map(|area| Value::from(range(area.start, area.end))));
+        };
+        let (above, cut): (Vec<_>, Vec<_>) =
+            titles.iter().copied().chain(headers).partition(|cell| {
+                let shown = table.sheet.shown(cell);
+                maker.quoted(shown) <= maker.budget / 3
+                    && (text.contains(&flat(shown)) || text.contains(&clip(shown, usize::MAX)))
+            });
+        self.notes(maker, &cut);
+        for cell in &above {
+            area(cell);
+            cells.push(self.book.refer(self.sheet, cell, None));
+        }
+        if top.titles {
+            let mut places: Vec<(u32, u32, u32)> = Vec::new();
+            for cell in &table.titles {
+                match places.last_mut() {
+                    Some((row, _, right)) if *row == cell.row => *right = cell.column,
+                    _ => places.push((cell.row, cell.column, cell.column)),
+                }
+            }
+            for (row, left, right) in places {
+                evidence.push(json!({"id": maker.id(), "sheet": sheet,
+                    "range": range((row, left), (row, right)), "role": "title"}));
+            }
+        }
+        if evidence.is_empty() {
+            evidence.push(json!({"id": maker.id(), "sheet": sheet, "range": self.range}));
+        }
+        for row in rows {
+            cells.extend(row.cells.iter().map(|&(i, cell)| {
+                let name = (!table.names[i].is_empty() && !row.loose)
+                    .then(|| group.partition_point(|&g| g < i));
+                area(cell);
+                self.book.refer(self.sheet, cell, name)
+            }));
+        }
+        let mut data = Map::new();
+        if !merged.is_empty() {
+            data.insert("merged".into(), merged.into());
+        }
+        let source = json!({"sheet": sheet, "range": self.range});
+        let nodes = vec![
+            self.node(),
+            match self.titles.last() {
+                Some(title) => node(&self.table_id, "grid", title, "native", source),
+                None => {
+                    let title = format!("{sheet}!{}", self.range);
+                    node(&self.table_id, "grid", &title, "grid", source)
+                }
+            },
+        ];
+        let mut context = vec![sheet.clone()];
+        context.extend(self.titles.iter().cloned());
+        let mut packet = Packet {
+            category: "data",
+            kind: "row",
+            context,
+            evidence,
+            sheet: Some(sheet.clone()),
+            cells,
+            names: group.iter().map(|&i| table.name(i, NAME)).collect(),
+            data,
+            nodes,
+            ..Default::default()
+        };
+        let cells = rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .map(|&(_, cell)| cell);
+        self.program(maker, &mut packet, above.into_iter().chain(cells), over);
+        packet
+    }
+
+    /// A row that does not fit in one passage: each value with the name of its column, and a long
+    /// text in parts.
+    fn long(
+        &self,
+        maker: &mut Maker<'_>,
+        group: &[usize],
+        above: &str,
+        row: &Row<'a>,
+        mut top: Top,
+    ) {
+        let table = self.table;
+        let sheet = &self.book.sheets[self.sheet];
+        if top.header {
+            // The names of columns that are empty here would stand nowhere else.
+            let mut names = self.headers(group);
+            let filled = |column| {
+                let own = |&(i, _): &(usize, _)| table.columns[i];
+                row.cells.binary_search_by_key(&column, own).is_ok()
+            };
+            names.retain(|cell| !filled(cell.column));
+            self.notes(maker, &names);
+        }
+        let mut head = above.to_owned();
+        if let Some(&(i, key)) = row.cells.first()
+            && i < table.labels
+            && row.cells.len() > 1
+            && sheet.shown(key).len() <= REPEAT
+        {
+            head.push_str(" › ");
+            head.push_str(&flat(sheet.shown(key)));
+        }
+        let mut taken = maker.count(&head) + 13;
+        if taken * 2 > maker.size {
+            (head, taken) = (String::new(), 0);
+        }
+        let room = maker.size - taken;
+        // Text, the cells it comes from, and the part of a cell that is too long for one passage.
+        type Ready<'a> = (
+            String,
+            Vec<(usize, &'a Cell)>,
+            Option<(String, usize, usize)>,
+        );
+        let mut ready: Vec<Ready<'a>> = Vec::new();
+        let (mut text, mut cells, mut used) = (String::new(), Vec::new(), 0);
+        let mut metadata = 0;
+        for &(i, cell) in &row.cells {
+            let mut name = table.name(i, NAME);
+            let mut named = maker.count(&name) + 2;
+            if name.is_empty() || named * 2 > room || row.loose {
+                (name, named) = (String::new(), 0);
+            } else {
+                name.push_str(": ");
+            }
+            let value = sheet.shown(cell).trim();
+            let cost = named + maker.count(value) + 1;
+            let fields = self.fields(&[(i, cell)]) + self.extra(maker, &[(i, cell)]);
+            if used > 0
+                && (used + cost > room
+                    || 3 * (used + cost) + 2 * taken + metadata + fields > maker.budget)
+            {
+                ready.push((std::mem::take(&mut text), std::mem::take(&mut cells), None));
+                used = 0;
+                metadata = 0;
+            }
+            if cost > room || 3 * cost + 2 * taken + fields > maker.budget {
+                let pieces = maker.cell_parts(value, room - named);
+                let count = pieces.len();
+                ready.extend(pieces.into_iter().enumerate().map(|(n, piece)| {
+                    let part = Some((piece.to_owned(), n + 1, count));
+                    (format!("{name}{piece}"), vec![(i, cell)], part)
+                }));
+                continue;
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&name);
+            text.push_str(value);
+            cells.push((i, cell));
+            used += cost;
+            metadata += fields;
+        }
+        if !text.is_empty() {
+            ready.push((text, cells, None));
+        }
+        for (body, cells, part) in ready {
+            let columns: Vec<_> = cells.iter().map(|&(i, _)| i).collect();
+            let one = Row {
+                at: row.at,
+                row: row.row,
+                text: String::new(),
+                cost: 0,
+                places: Vec::new(),
+                cells,
+                loose: row.loose,
+            };
+            let text = match head.is_empty() {
+                true => body.clone(),
+                false => format!("{}\n{body}", self.placed(&head, &columns, row.row, row.row)),
+            };
+            let extra = if part.is_some() {
+                0
+            } else {
+                self.extra(maker, &one.cells)
+            };
+            let proof = self.fields(&one.cells) + extra + self.formulas(maker, &one.cells, false);
+            let used = 3 * maker.quoted(&body) + 2 * taken + proof;
+            let over = used.saturating_sub(maker.budget);
+            // The parts of a long text have its formula and the name of its column once.
+            let again = part.as_ref().is_some_and(|&(_, n, _)| n > 1);
+            let header = top.header && !again;
+            let mut packet = self.packet(
+                maker,
+                &columns,
+                &[one],
+                Top { header, ..top },
+                &text,
+                if again { 0 } else { over },
+            );
+            top.titles = false;
+            if let Some((piece, n, count)) = part {
+                packet.evidence[0]["part"] = json!(n);
+                packet.evidence[0]["parts"] = json!(count);
+                packet.part = Some(piece);
+            }
+            if again {
+                packet.program = None;
+            }
+            packet.text = text;
+            let mut at = packet.text.len() - body.len();
+            let lines: Vec<_> = body
+                .split('\n')
+                .map(|line| {
+                    let start = at;
+                    at += line.len() + 1;
+                    (line.to_owned(), start..start + line.len())
+                })
+                .collect();
+            packet.units = maker.units(&packet.text, &head, &lines);
+            packet.lead = packet.text[..self.lead(&packet.text)].to_owned();
+            let cost = maker.count(&packet.text);
+            packet.cost = (cost, maker.budget);
+            maker.packets.push(packet);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_equal_the_normalized_whole_text_up_to_the_limit() {
+        // Reference implementation deliberately normalizes the entire value.
+        fn reference(text: &str, most: usize) -> String {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.len() <= most {
+                return text;
+            }
+            let end = text.floor_char_boundary(most);
+            let end = text[..end]
+                .rfind(' ')
+                .filter(|&i| i > most / 2)
+                .unwrap_or(end);
+            format!("{}…", &text[..end])
+        }
+        let mut seed = 2357u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as usize
+        };
+        let parts = [
+            "Über", "\r\n", "普通", "\t", "    ", "  ", "\u{2003}", "é", "📐", "Mass", "\n",
+        ];
+        for _ in 0..10_000 {
+            let n = next() % 100;
+            let text = (0..n)
+                .map(|_| parts[next() % parts.len()])
+                .collect::<String>();
+            let most = next() % 200;
+            assert_eq!(clip(&text, most), reference(&text, most));
+        }
+        let text = "a".repeat(1 << 20);
+        assert_eq!(clip(&text, 60), reference(&text, 60));
+        let padded = format!("{}Revenue{}(USD thousand)", " ".repeat(400), " ".repeat(40));
+        assert_eq!(clip(&padded, 22), "Revenue (USD thousand)");
+    }
+}

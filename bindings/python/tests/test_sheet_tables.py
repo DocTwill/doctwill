@@ -1,0 +1,570 @@
+"""What a worksheet shows: the text of its cells, and which rows and columns form one table."""
+
+import datetime as dt
+import zipfile
+
+import doctwill
+import pytest
+
+writer = pytest.importorskip("xlsxwriter")
+
+
+def ranges(doc):
+    return [t["range"] for t in doc.tables]
+
+
+def cells(doc, n=0):
+    return {(c["row"], c["column"]): c["text"] for c in doc.tables[n]["cells"]}
+
+
+def book(path, rows, *, bold=(), hide_rows=(), hide_columns=(), then=None):
+    """Rows are keyed by their one-based number. ``None`` leaves a cell empty."""
+    with writer.Workbook(path) as wb:
+        s = wb.add_worksheet("Data")
+        heavy = wb.add_format({"bold": True})
+        date = wb.add_format({"num_format": "yyyy-mm-dd"})
+        for n, values in rows.items():
+            for c, value in enumerate(values):
+                if isinstance(value, dt.date):
+                    s.write_datetime(n - 1, c, value, date)
+                elif value is not None:
+                    s.write(n - 1, c, value, heavy if n in bold else None)
+        for n in hide_rows:
+            s.set_row(n - 1, None, None, {"hidden": True})
+        for name in hide_columns:
+            s.set_column(f"{name}:{name}", None, None, {"hidden": True})
+        if then:
+            then(wb, s)
+    return doctwill.load(path, include_table_cells=True)
+
+
+# ---------------------------------------------------------------- display
+
+
+@pytest.mark.parametrize(
+    ("value", "code", "shown"),
+    [
+        (0.1 + 0.2, "General", "0.3"),
+        (1234.5678, "#,##0.00", "1,234.57"),
+        (1.005, "0.00", "1.01"),
+        (2.5, "0", "3"),
+        (0.12345, "0.0%", "12.3%"),
+        (1234567, '#,##0,"k"', "1,235k"),
+        (-5, "General;-General", "-5"),
+        (-1234.5, "#,##0.00;[Red](#,##0.00)", "(1,234.50)"),
+        (-1234.5, "#,##0.00;[Red]#,##0.00", "-1,234.50"),
+        (0, '#,##0;-#,##0;"-"', "-"),
+        (1e20, "0", "100000000000000000000"),
+        (0.5, "0.00000000000%", "50.00000000000%"),
+        (1234.5, '#,##0.000000000000 "kg"', "1,234.500000000000 kg"),
+        (1234.0, "0,.00", "1.23"),
+        (0.4375, "h:mm", "10:30"),
+        (45000, 14, "2023-03-15"),
+        (45000.5, 22, "2023-03-15 12:00"),
+        (45000.999999, "yyyy-mm-dd hh:mm", "2023-03-16 00:00"),
+        (2958465.999988426, "yyyy-mm-dd hh:mm:ss", "9999-12-31 23:59:59"),
+        (2958465.75, "hh:mm:ss", "18:00:00"),
+        (-1, "yyyy-mm-dd", "-1"),
+        (12345.678, "0.00E+00", "1.23E+04"),
+        (9.995, "0.00E+00", "1.00E+01"),
+        (-1234.5, '\\$#,##0.00_);"($"#,##0.00\\)', "($1,234.50)"),
+        (-1234.5, '0.00;"-"0.00', "-1234.50"),
+        # A negative section with words or symbols of its own writes the sign itself.
+        (-100, '#,##0.00 "Dr";#,##0.00 "Cr"', "100.00 Cr"),
+        (-0.05, '"▲"0.0%;"▼"0.0%', "▼5.0%"),
+        (-7, '[<0]"neg "0;"pos "0', "neg 7"),
+        (-2.5, "[Red][<0]0.00;[Blue]0.00", "-2.50"),
+        (1.5, "# ?/?", "1 1/2"),
+        (7, "000", "007"),
+    ],
+)
+def test_displayed_number(tmp_path, value, code, shown):
+    path = tmp_path / "n.xlsx"
+    with writer.Workbook(path) as wb:
+        s = wb.add_worksheet()
+        s.write("A1", "Value")
+        s.write_number("B1", value, wb.add_format({"num_format": code}))
+    assert cells(doctwill.load(path, include_table_cells=True))[1, 2] == shown
+
+
+def test_dates_counted_from_1904(tmp_path):
+    path = tmp_path / "1904.xlsx"
+    with writer.Workbook(path, {"date_1904": True}) as wb:
+        s = wb.add_worksheet()
+        for n, (value, code) in enumerate([(0, "yyyy-mm-dd"), (0.5, "yyyy-mm-dd hh:mm"), (43538, 14)], 1):
+            s.write(n - 1, 0, f"Day {n}")
+            s.write_number(n - 1, 1, value, wb.add_format({"num_format": code}))
+    shown = cells(doctwill.load(path, include_table_cells=True))
+    assert [shown[n, 2] for n in (1, 2, 3)] == ["1904-01-01", "1904-01-01 12:00", "2023-03-15"]
+
+
+def test_values_hidden_by_their_format_stay_typed(tmp_path):
+    path = tmp_path / "hidden.xlsx"
+    with writer.Workbook(path) as wb:
+        s = wb.add_worksheet()
+        s.write_row("A1", ["Item", "Count", "Secret"])
+        s.write("A2", "Bolts")
+        s.write("B2", 0, wb.add_format({"num_format": "0;-0;;@"}))
+        s.write("C2", 4711, wb.add_format({"num_format": ";;;"}))
+        s.write("A3", True)
+        s.write_formula("B3", "=1/0", None, "#DIV/0!")
+        s.write("C3", "x", wb.add_format({"num_format": '0;-0;0;"<"@">"'}))
+    doc = doctwill.load(path, include_table_cells=True)
+    assert "4711" not in doc.content
+    shown = cells(doc)
+    assert (2, 2) not in shown and (2, 3) not in shown
+    assert shown[3, 1] == "TRUE"
+    assert shown[3, 2] == "#DIV/0!"
+    assert shown[3, 3] == "<x>"
+    # The stored values stay in the typed layer
+    with doctwill.read_workbook(path) as typed:
+        (table,) = typed.sheets[0].tables
+        assert next(row.values for row in table.iter_rows()) == ("Bolts", 0, 4711)
+
+
+def test_cells_tell_the_value_behind_their_text(tmp_path):
+    path = tmp_path / "values.xlsx"
+    with writer.Workbook(path) as wb:
+        s = wb.add_worksheet()
+        share, sum_, day, gone = (
+            wb.add_format({"num_format": code}) for code in ("0.0%", "#,##0.00", "d mmm", ";;;")
+        )
+        s.write_row("A1", ["Item", "Note", "Share", "Sum", "Start"])
+        for n in (2, 3, 4):
+            s.write_row(f"A{n}", [f"item-{n}", "inner"])
+            s.write(f"C{n}", n + 0.12345, share)
+            s.write(f"D{n}", n * 1000.126, sum_)
+            s.write(f"E{n}", 45320 + n, day)
+        s.write("D4", 4711, gone)
+        s.set_column("B:B", None, None, {"hidden": True})
+        # A table beside it that starts in another row, with a value behind a merged area
+        s.merge_range("G2:G3", "Team", None)
+        s.write("G3", 0.75, share)
+        s.write_row("H2", ["Rate", "Plain"])
+        s.write("H3", 0.5, share)
+        s.write_row("G4", ["North", 0.25, 7.5])
+        s.write("H4", 0.255, share)
+        s.write("I3", 8)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert ranges(doc) == ["A1:E4", "G2:I4"]
+    values = [{(c["row"], c["column"]): c["value"] for c in t["cells"] if "value" in c} for t in doc.tables]
+    assert values[0] == {
+        (2, 2): "2.12345",
+        (2, 3): "2000.252",
+        (2, 4): "2024-01-31",
+        (3, 2): "3.12345",
+        (3, 3): "3000.378",
+        (3, 4): "2024-02-01",
+        (4, 2): "4.12345",
+        (4, 4): "2024-02-02",
+    }
+    assert cells(doc)[2, 2] == "212.3%" and cells(doc)[2, 4] == "31 Jan"
+    assert values[1] == {(2, 2): "0.5", (3, 2): "0.255"}
+    # They are no part of what is read or searched, and are there only with the cells.
+    plain = doctwill.load(path)
+    assert plain.content == doc.content and plain.passages() == doc.passages()
+    assert not any(value in doc.content for part in values for value in part.values())
+    assert "4711" not in str(doc.to_dict())
+
+
+def test_cells_that_show_nothing_are_empty(tmp_path):
+    path = tmp_path / "blank.xlsx"
+    with writer.Workbook(path) as wb:
+        s = wb.add_worksheet()
+        s.write_row("A1", ["Item", "Sum", " ", "Team", "Score"])
+        for n in range(2, 5):
+            s.write_row(f"A{n}", [f"item-{n}", n * 3.5, "\xa0 ", f"team-{n}", n * 1.5])
+        for n in range(5, 9):
+            s.write_formula(f"A{n}", f'=IF(H{n}="","",H{n})', None, "-")
+            s.write(f"B{n}", "  ")
+        s.write_row("A9", ["Code", "Use"])
+        s.write_row("A10", ["x", 7.5])
+    # The result of a formula is an empty text when its cell has the type of a text
+    with zipfile.ZipFile(path) as old, zipfile.ZipFile(tmp_path / "t.xlsx", "w") as new:
+        for name in old.namelist():
+            data = old.read(name)
+            new.writestr(name, data.replace(b"<v>-</v>", b"<v></v>") if "sheet1" in name else data)
+    doc = doctwill.load(tmp_path / "t.xlsx", include_formulas=True)
+    assert ranges(doc) == ["A1:B4", "D1:E4", "A9:B10"]
+    assert doc.metadata["formulas"][0]["cached"] == ""
+    assert "uncached_formulas" not in doc.metadata
+
+
+# ---------------------------------------------------------------- one blank row
+
+HEADER = ["Field", "Type", "Meaning"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "bold"),
+    [
+        # Every entry after a blank row
+        ({1: HEADER, 2: ["id", "int", "key"], 4: ["name", "str", "label"], 6: ["age", "int", "years"]}, (1,)),
+        # A header, a blank row and the data
+        ({1: ["Month", "Sites", "Hours"], 3: ["May", 4, 5.5], 4: ["June", 5, 6.5]}, ()),
+        ({1: HEADER, 3: ["id", "int", "key"], 4: ["name", "str", "label"]}, ()),
+        # A title, a unit and three header rows
+        (
+            {
+                1: ["Energy report"],
+                2: ["in thousand tonnes"],
+                3: [None, "Coal", "Oil"],
+                4: [None, "Stock", "Use"],
+                5: ["Region", "May", "June"],
+                7: ["North", 10.5, 11.5],
+                8: ["South", 12.5, 13.5],
+            },
+            (),
+        ),
+        # Totals, with labels that have no header
+        ({1: [None, 2023, 2024], 2: ["Wages", 10, 11.5], 4: ["Total", 10, 11.5]}, ()),
+        # A group that starts with its name
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["Second group"], 5: ["b", 4000]}, ()),
+        # Columns with nothing to compare
+        ({1: ["Item", "Sum", "Note"], 2: ["a", 3000], 4: ["b", 4000, "late"]}, ()),
+    ],
+)
+def test_one_blank_row_inside_a_table(tmp_path, rows, bold):
+    doc = book(tmp_path / "t.xlsx", rows, bold=bold)
+    last = max(rows)
+    (table,) = doc.tables
+    assert table["range"] == f"A1:{'ABC'[table['columns'] - 1]}{last}"
+    # The blank row stays, so that row numbers still lead to the cell
+    assert table["rows"] == last
+    expected = {(r, c): str(v) for r, row in rows.items() for c, v in enumerate(row, 1) if v is not None}
+    assert cells(doc) == expected
+
+
+@pytest.mark.parametrize(
+    ("rows", "bold"),
+    [
+        # Two blank rows
+        ({1: HEADER, 2: ["id", "int", "key"], 5: ["name", "str", "label"]}, ()),
+        # The same header again
+        ({1: HEADER, 2: ["id", "int", "key"], 4: HEADER, 5: ["name", "str", "label"]}, ()),
+        # A header of its own over numbers
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["Team", "Score"], 5: ["b", 4000]}, ()),
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["Costs", 2023], 5: ["b", 4000]}, ()),
+        # A header of its own in bold type over text
+        (
+            {1: HEADER, 2: ["id", "int", "key"], 4: ["Code", "Unit", "Use"], 5: ["m", "metre", "length"]},
+            (1, 4),
+        ),
+        # A single header over numbers, after the filters of a pivot table
+        (
+            {
+                1: ["Year", 2023],
+                2: ["Area", "(All)"],
+                4: [None, "Total"],
+                5: ["North", 12.5],
+                6: ["South", 7.5],
+            },
+            (),
+        ),
+        # More columns
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["b", 4000, 5000]}, ()),
+        # Other kinds of value
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 3: ["b", 9.5], 4: ["c", 8.5], 5: ["d", 1], 7: [7000, "x"]}, ()),
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["b", dt.date(2024, 5, 1)]}, ()),
+        # A note after numbers
+        ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["Source", "Registry"]}, ()),
+        # Numbered weeks are a header of its own
+        (
+            {
+                1: ["Week", 1, 2, 3],
+                2: ["Ann", 7.5, 8, 6],
+                4: ["Week", 4, 5, 6],
+                5: ["Ann", 8.5, 8, 7],
+            },
+            (),
+        ),
+        # A short list of texts above a table with as many columns
+        (
+            {
+                1: ["Name", "Role", "Team", "Street", "City", "Phone"],
+                2: ["Ann", "Lead", "Red", "1 Main", "Aton", "555-01"],
+                3: ["Bob", "Aide", "Red", "2 Main", "Bton", "555-02"],
+                4: ["Cid", "Aide", "Blue", "3 Main", "Aton", "555-03"],
+                6: ["Item", "Unit", "Stock", "Sold", "Price", "Left"],
+                7: ["Bolt", "box", 40, 12, 3.5, 28],
+            },
+            (),
+        ),
+        # Two blank rows, also before totals
+        ({1: ["Item", "May", "June"], 2: ["a", 3000, 2000], 3: ["b", 10, 20], 6: ["Sum", 3010, 2020]}, ()),
+        # A title line over an unformatted header
+        ({1: ["Report", "Internal", "v2"], 3: ["Code", "Meaning"], 4: ["m", "metre"]}, ()),
+        # A single column
+        ({1: ["First line"], 3: ["Second line"]}, ()),
+    ],
+)
+def test_one_blank_row_between_tables(tmp_path, rows, bold):
+    doc = book(tmp_path / "t.xlsx", rows, bold=bold)
+    assert len(doc.tables) == 2, ranges(doc)
+    for row in rows.values():
+        for value in row:
+            assert value is None or str(value) in doc.content
+
+
+def test_numbers_that_count_up_over_the_columns_are_a_header(tmp_path):
+    rows = {
+        1: ["Plan", "April", "May", "Year 1", "2", "3"],
+        2: ["Costs", "in EUR", "in EUR", 1, 2, 3],
+        4: ["Staff"],
+        5: ["Wages", 10, 11, 120, 130, 140],
+        6: ["Travel", 3, 2, 25, 30, 35],
+    }
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:F6"]
+
+
+def test_a_header_can_continue_after_a_blank_row(tmp_path):
+    rows = {
+        1: [None, None, "Metals", "Solvents", "Oils"],
+        2: [None, None, "mg/l", "ug/l", "mg/kg"],
+        4: ["Site", "Round"],
+        5: ["North", "A", 1.5, 2.5, 3.5],
+        6: ["South", "B", 4.5, 5.5, 6.5],
+    }
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert ranges(doc) == ["A1:E6"]
+    # Both name the same column, so the second header starts a table
+    rows[4] = ["Site", "Round", "Lead"]
+    doc = book(tmp_path / "u.xlsx", rows)
+    assert len(doc.tables) == 2
+
+
+# ---------------------------------------------------------------- hidden rows and columns
+
+
+def test_filtered_rows_do_not_split_a_table(tmp_path):
+    rows = {1: ["Item", "Sum"]} | {n: [f"item-{n}", 7000 + n] for n in range(2, 12)}
+    doc = book(tmp_path / "t.xlsx", rows, hide_rows=(3, 4, 5, 8))
+    assert ranges(doc) == ["A1:B11"]
+    assert doc.tables[0]["rows"] == 7
+    assert [c for (_, c) in sorted(cells(doc).items()) if c.startswith("item")] == [
+        "item-2",
+        "item-6",
+        "item-7",
+        "item-9",
+        "item-10",
+        "item-11",
+    ]
+    assert not any(f"700{n}" in doc.content for n in (3, 4, 5, 8))
+    sources = [b["source"]["row"] for b in doc.blocks if b["source"].get("row")]
+    assert sources == [1, 2, 6, 7, 9, 10, 11]
+
+
+def test_empty_hidden_rows_still_separate(tmp_path):
+    rows = {1: ["Item", "Sum"], 2: ["a", 3000], 5: ["Team", "Score"], 6: ["b", 4000]}
+    doc = book(tmp_path / "t.xlsx", rows, hide_rows=(3, 4))
+    assert ranges(doc) == ["A1:B2", "A5:B6"]
+
+
+def test_hidden_columns_with_data_do_not_split_a_table(tmp_path):
+    rows = {n: [f"item-{n}", 8000 + n, 9000 + n, n * 2.5] for n in range(1, 6)}
+    doc = book(tmp_path / "t.xlsx", rows, hide_columns="BC")
+    (table,) = doc.tables
+    assert (table["range"], table["rows"], table["columns"]) == ("A1:D5", 5, 2)
+    assert "800" not in doc.content and "900" not in doc.content
+    assert cells(doc)[3, 2] == "7.5"
+    # An empty hidden column is the gap between two lists
+    for n, row in rows.items():
+        row[2:] = [None, f"other-{n}" if n < 4 else None]
+    doc = book(tmp_path / "u.xlsx", rows, hide_columns="BC")
+    assert ranges(doc) == ["A1:A5", "D1:D3"]
+
+
+def test_merges_count_only_what_shows(tmp_path):
+    def merge(wb, s):
+        s.merge_range("A1:E1", "Title")
+        s.merge_range("A2:A6", "Group")
+        s.merge_range("C7:E7", "behind a hidden origin")
+
+    rows = {n: [None, f"b{n}", f"c{n}", f"d{n}", f"e{n}"] for n in range(2, 7)} | {7: ["end"]}
+    doc = book(tmp_path / "t.xlsx", rows, hide_rows=(4,), hide_columns="C", then=merge)
+    (table,) = doc.tables
+    assert (table["range"], table["rows"], table["columns"]) == ("A1:E7", 6, 4)
+    assert table["merges"] == [
+        {"row": 1, "column": 1, "rowspan": 1, "colspan": 4},
+        {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+    ]
+    assert "c2" not in doc.content and "b4" not in doc.content and "behind" not in doc.content
+    assert cells(doc)[2, 3] == "d2"
+
+
+# ---------------------------------------------------------------- tables beside each other
+
+
+def test_tables_side_by_side_keep_their_own_rows(tmp_path):
+    rows = {n: [f"k{n}", n + 0.5, None, None, None] for n in range(1, 41)}
+    rows[3][3:] = ["Code", "Name"]
+    rows[4][3:] = ["x", "metre"]
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert ranges(doc) == ["A1:B40", "D3:E4"]
+    assert doc.tables[1]["headers"] == ["Code", "Name"]
+    assert "|  |  |" not in doc.content
+
+
+@pytest.mark.parametrize(
+    ("rows", "range"),
+    [
+        # Labels, two empty columns and the values that belong to them
+        (
+            {1: ["Group", None, None, "Cases"]} | {n: [f"g{n}", None, None, n * 7.5] for n in range(2, 8)},
+            "A1:D7",
+        ),
+        # A label, a value and a share, each after an empty column. Some rows have no value.
+        (
+            {
+                1: ["Payer", None, "Days", None, "Share"],
+                2: ["North", None, 310, None, 0.31],
+                3: ["South", None, 190, None, 0.19],
+                4: ["Groups"],
+                5: ["West", None, 500, None, 0.5],
+                6: [None, None, 1000, None, 1],
+            },
+            "A1:E6",
+        ),
+        # Years head the columns on both sides of the empty one
+        (
+            {
+                1: ["Region", 2019, 2020, None, 2019, 2020],
+                2: ["North", 10.5, 11.5, None, 3.5, 4.5],
+                3: ["South", 12.5, 13.5, None, 5.5, 6.5],
+            },
+            "A1:F3",
+        ),
+        # A note in a few rows, and a mark for what is missing
+        (
+            {1: ["Item", "Plan", None, "Actual", "Remark"]}
+            | {n: [f"i{n}", n + 0.5, None, n * 3.5, "late" if n == 3 else None] for n in range(2, 14)}
+            | {14: ["i14", 4.5, None, "n/a", None]},
+            "A1:E14",
+        ),
+        # A single column that fills the same rows, such as the settings of a filter
+        (
+            {
+                1: ["Type", None, "(All)"],
+                2: ["County", None, "(All)"],
+                3: ["Beds", None, "100-199"],
+                4: ["Owner", None, "(All)"],
+                5: ["Teaching", None, "(All)"],
+            },
+            "A1:C5",
+        ),
+        (
+            {
+                1: ["Region", None, "Homes by region", None, None, "Sheet 1"],
+                3: ["County", None, "Homes by county", None, None, "Sheet 2"],
+                4: ["Town", None, "Homes by town", None, None, "Sheet 3"],
+            },
+            "A1:F4",
+        ),
+        # The fields of a form
+        ({1: ["First name:", None, None, "Ada"], 2: ["Town:", None, None, "Oslo"]}, "A1:D2"),
+        # Dates can be values too, and so can numbers that are stored as text
+        ({1: ["Start", None, dt.date(2024, 5, 1)], 2: ["End", None, dt.date(2024, 9, 1)]}, "A1:C2"),
+        ({1: ["Month", None, "Sold"], 2: ["May", None, "1,205"], 3: ["June", None, "-"]}, "A1:C3"),
+    ],
+)
+def test_values_keep_their_labels_over_empty_columns(tmp_path, rows, range):
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert ranges(doc) == [range]
+    # The empty columns stay, so that a position still leads to the cell
+    expected = {(r, c) for r, row in rows.items() for c, v in enumerate(row, 1) if v is not None}
+    assert set(cells(doc)) == expected
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Both have labels
+        {n: [f"k{n}", n + 0.5, None, f"m{n}", n + 0.25] for n in range(1, 9)},
+        {n: [f"k{n}", n + 0.5, None, dt.date(2024, 1, n), n + 0.25] for n in range(1, 9)},
+        # A numbered list
+        {1: ["Team", "Points", None, "No", "Player"]}
+        | {n: [f"t{n}", n * 3.5, None, n - 1, f"p{n}"] for n in range(2, 9)},
+        # A list of years beside a list of names
+        {1: ["Name", None, "Year"]} | {n: [f"n{n}", None, 2000 + n] for n in range(2, 12)} | {12: ["n12"]},
+        # The same groups on both sides
+        {1: ["Area", "Site", None, "Area", "Site"]}
+        | {n: ["North", f"a{n}", None, "South", f"b{n}"] for n in range(2, 9)},
+        # A small summary beside a long table
+        {n: [f"k{n}", n + 0.5] for n in range(1, 40)}
+        | {n: [f"k{n}", n + 0.5, None, n * 1.25, n * 2.25] for n in range(3, 9)},
+        # Two lists of names
+        {n: [f"k{n}", None, f"m{n}" if n < 7 else None] for n in range(1, 9)},
+        # A remark beside a long list
+        {n: [f"k{n}", *([None, "see below"] if n == 2 else [])] for n in range(1, 6)},
+        # Numbers on both sides
+        {n: [n * 1.5, None, n * 2.5, n * 3.5] for n in range(1, 9)},
+        # Far away
+        {n: [f"k{n}", *[None] * 8, n + 0.5] for n in range(1, 9)},
+    ],
+)
+def test_tables_with_labels_of_their_own_stay_apart(tmp_path, rows):
+    assert len(book(tmp_path / "t.xlsx", rows).tables) == 2
+
+
+def test_a_value_past_two_tables_belongs_to_the_nearer_one(tmp_path):
+    rows = {n: [f"k{n}", n + 0.5, None, f"m{n}", n * 1.5, None, n * 2.5] for n in range(1, 9)}
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:B8", "D1:G8"]
+
+
+def test_wide_header_does_not_pad_narrow_rows(tmp_path):
+    rows = {1: [f"c{n}" for n in range(3000)]} | {n: ["x", "y"] for n in range(3, 1200, 2)}
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert len(doc.content) < 120_000
+
+
+# ---------------------------------------------------------------- what is hidden
+
+
+def replaced(data, part, change):
+    """The package `data` with `change` applied to the text of one part."""
+    import io
+    import zipfile
+
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            content = source.read(item)
+            target.writestr(item, change(content.decode()).encode() if item.filename == part else content)
+    return out.getvalue()
+
+
+def test_what_a_workbook_hides_is_counted_without_names_or_values(tmp_path):
+    def more(wb, s):
+        s.write("C1", 4711, wb.add_format({"num_format": ";;;"}))
+        s.write("C2", 0, wb.add_format({"num_format": "0;-0;;@"}))
+        s.write("C3", 7)
+        for name in ("Secret", "Hidden too"):
+            wb.add_worksheet(name).write("A1", "secret")
+        wb.worksheets()[1].hide()
+        wb.worksheets()[2].hide()
+
+    rows = {1: ["Item", "Count", None, "Note"], 2: ["a", 1, None, "x"], 3: ["b", 2], 4: ["c", 3, None, "z"]}
+    doc = book(tmp_path / "hidden.xlsx", rows, hide_rows=(3, 5), hide_columns="D", then=more)
+    # Row 5 is empty: nothing is hidden in it.
+    expected = {"sheets": 2, "rows": 1, "columns": 1, "cells": 2}
+    assert doc.metadata["hidden_content"] == expected
+    assert "secret" not in doc.content and "4711" not in doc.content and "Note" not in doc.content
+    assert not doc.warnings
+    (item,) = doctwill.ingest(tmp_path / "hidden.xlsx")
+    assert item.status == "ok"
+    # A workbook with macros is read the same way.
+    data = (tmp_path / "hidden.xlsx").read_bytes()
+    macros = replaced(
+        data,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+        ),
+    )
+    assert doctwill.load_bytes("hidden.xlsm", macros).metadata["hidden_content"] == expected
+    # Nothing hidden, no field.
+    assert "hidden_content" not in book(tmp_path / "plain.xlsx", rows).metadata

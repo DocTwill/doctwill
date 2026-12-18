@@ -109,3 +109,35 @@ def test_confirmed_headers_remain_with_rows_in_chunks(tmp_path):
         assert "Branch | City | Warehouse | Runs | Share | Price" in hit.text
         assert " | ".join(row) in hit.text
         assert all(s["page"] == 1 for s in hit.sources)
+
+
+@pytest.mark.parametrize("angle", [0, 90, -90])
+def test_a_heading_painted_last_precedes_the_first_wrapped_label(tmp_path, angle):
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "annual.pdf"
+    page = Canvas(str(path), pagesize=(612, 792) if angle else (792, 612), invariant=1)
+    if angle:
+        page.drawString(20, 774, "Record of statistical events")
+        page.translate(612 if angle > 0 else 0, 792 if angle < 0 else 0)
+        page.rotate(angle)
+    page.setFont("Helvetica", 8)
+    columns = [160, 196, 232, 268]
+    page.drawString(20, 457, "Local walk-ins")
+    for i in range(14):
+        y = 447 - 15 * i
+        page.drawString(23, y, f"District {i + 1}")
+        for j, x in enumerate(columns):
+            page.drawString(x, y, f"{12 + i * 2 + j * 3}.{i % 10}")
+    page.drawString(265, 223, "Continued")
+    page.drawString(535, 523, "Schedule")
+    page.drawString(20, 504, "Net receipts at regional offices by year")
+    for j, x in enumerate(columns):
+        page.drawString(x, 480, str(1990 + j))
+    page.drawString(586, 523.5, "VII")
+    page.save()
+    text = doctwill.load(path).content
+    assert text.index("Schedule") < text.index("VII") < text.index("Net receipts")
+    assert text.index("Net receipts") < text.index("1990 1991 1992 1993") < text.index("Local walk-ins")
+    assert text.index("Local walk-ins") < text.index("| District 1 | 12.0 | 15.0 | 18.0 | 21.0 |")
+    assert text.index("District 14") < text.index("Continued")

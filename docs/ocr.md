@@ -1,21 +1,172 @@
-# One OCR task, six provider routes
+# Reading pictures
 
-The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target PNG, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
+OCR is off by default. To read a scan locally, install Tesseract and select `ocr="tesseract"` or `ocr=True`.
+
+~~~python
+import doctwill
+
+preview = doctwill.Loader().load("scan.pdf")
+print(preview.warnings)
+doc = doctwill.Loader(ocr="tesseract").load("scan.pdf")
+print(doc.content, doc.warnings)
+~~~
+
+Hosted providers receive the images you request, including any neighboring pages. Install the [matching extra](#choose-one-provider), set your credentials and choose one of the following alternatives.
+
+~~~python
+import os
+
+import doctwill
+
+doctwill.Loader(ocr="gemini").load("scan.pdf")
+doctwill.Loader(ocr="openai:gpt-6.3-astra").load("scan.pdf")
+# For a compatible endpoint, use your own service settings.
+endpoint = doctwill.OCR(
+    "openai-compatible",
+    model=os.environ["VISION_MODEL"],
+    base_url=os.environ["VISION_BASE_URL"],
+    api_key=os.environ["VISION_API_KEY"],
+)
+doctwill.Loader(ocr=endpoint).load("scan.pdf")
+~~~
+
+Pass the same `ocr` setting to `Loader`, `load`, `load_bytes`, `convert`, `convert_all` or `ingest`. The settings object is `doctwill.OCR(provider="tesseract", *, model=None, language=None, scope="auto", config=None, **settings)`. You can also pass an [OCRAgent](#one-ocr-task-six-provider-routes) directly. Hosted settings include `base_url`, `api_key`, `project`, `location`, `timeout`, `max_tokens` and `reasoning_effort`. Passing an `OCRConfig` alone selects local Tesseract with that language.
+
+A custom reader implements `recognize(picture, neighbors)` and returns a string or a dictionary with `text`. Optional fields include `refused`, `cut`, `confidence`, `model`, `input_tokens` and `output_tokens`. Supply confidence on a **0 to 100** scale. The reader withholds answers below 55. The output reading reports confidence on a **0 to 1** scale. A recognizer can identify itself with `provider`, `model` and `picture_profile`. Set `markdown = False` for a plain transcript.
+
+`scope="auto"` selects PDF pages without usable text and pictures likely to contain text. Use `"pages"` for those pages alone, `"pictures"` for separate pictures or `"all"` to broaden both. Standalone picture files are eligible in every scope. Local checks can still withhold blank images. On the command line, use `--ocr` and `--ocr-scope`.
+
+An unknown provider or scope, a missing extra or required key, or a missing Tesseract executable can raise `OCRSettingError` at setup. Tesseract checks languages during recognition. Install the language data or point `TESSDATA_PREFIX` to the folder containing its `.traineddata` file. Inspect document warnings and `readings` for runtime failures, including a provider failure after earlier successful requests.
+
+| Provider | Default model | Key | Provider reference |
+|---|---|---|---|
+| `tesseract` | none (`language=`, default `eng`) | none | local program |
+| `openai` | `gpt-6.3-astra` | `OPENAI_API_KEY` | <https://developers.openai.com/api/docs/models> |
+| `openai-compatible` | none: `model=` and `base_url=` are required | `api_key=` | the endpoint's own list |
+| `anthropic` | `claude-opus-5-5` | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | <https://platform.claude.com/docs/en/models/overview> |
+| `vertex-anthropic` | `claude-opus-5-5` | Google ADC and `ANTHROPIC_VERTEX_PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` | <https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed> |
+| `gemini` | `gemini-4-hydrogen` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | <https://aistudio.google.com/docs/models> |
+| `vertex-gemini` | `gemini-3.8-flash` | Google ADC and `GOOGLE_CLOUD_PROJECT` | <https://docs.cloud.google.com/gemini/platform/models/capabilities/image-understanding> |
+
+Vertex Anthropic uses `CLOUD_ML_REGION` when `location` is omitted, with `global` as the fallback.
+
+With `workers=None`, `convert_all` and `ingest` use one worker for a supplied recognizer object or video callback and four otherwise. An explicit worker count takes precedence. [OCR read-ahead](loaders.md#reading-many-files) may incur charges even if you stop early.
+
+## Every picture-like object
+
+With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for individual outcomes. The reader never fetches linked pictures. Without OCR, picture-only inputs can still produce warnings or placeholders. An empty metafile or an EPS file without a supported preview can give a warning alone. Requesting pixels or OCR can instead raise an error.
+
+| Object | Read with OCR | Where its text goes |
+|---|---|---|
+| [Supported picture files](convert.md#what-goes-in), including the first frame of an animation | yes | the document |
+| TIFF with several pages | every page, up to `max_entries` | `page N` of the file |
+| Scanned PDF page (no usable text, garbled text or a page filled by a picture) | yes, rendered at the resolution its smallest text needs | the page |
+| Figures in a PDF page | yes, unless a cheap check finds no text | the page, after its text |
+| Pictures in DOCX and DOC | yes | at the place of the picture; in a table cell, before the table |
+| Pictures in RTF (`\pict`) | yes | after the paragraph that holds them; in a table cell, before the table |
+| Pictures in PPTX, PPT, PPS, ODP | pictures placed on slides | the slide |
+| Pictures in XLSX and XLSM | yes | the sheet and cell of their anchor |
+| Pictures in XLS | those that a sheet shows | the first sheet that shows them |
+| Pictures in ODT | yes, also those written into `office:binary-data` | after the paragraph that holds them |
+| Pictures in ODS | pictures of the shapes of a sheet | the sheet and the row of their anchor |
+| HTML | visible pictures written as `data:image/...;base64` addresses | at their place in the page, with available alternative text when an announced picture cannot be read |
+| HTML pictures shown from other addresses | never downloaded | counted (`metadata["ocr"]["linked"]`) and named in one warning |
+| E-mail: pictures inside the text and attached, also those sent as `application/octet-stream` | yes | where their part stands, after the text before it; attachment names stay as they were |
+| DXF and DWG: linked raster `IMAGE`, PDF, DWF and DGN underlays, `OLE2FRAME` | external files stay unopened | `skipped` reading at their layout and handle |
+| EMF, WMF and static SVG, including gzip-compressed EMZ, WMZ and SVGZ | paths, shapes and text rendered locally, plus supported bitmap records in metafiles | the document or the place of the picture |
+| Links from ODF to a picture outside of the file | never opened | `skipped` reading at their place |
+
+Pictures that are not read by rule: pictures on PPTX slide layouts and masters, floating RTF picture shapes (`\shp` with `pib`), the copy for old readers in `\nonshppict` (the same picture as `\shppict`) and XHTML read as XML.
+
+Drawings use the fonts installed on the machine. The reader targets 42 pixels per line of small text at 100–600 dpi. Without a usable text size it starts at 200 dpi. It can reduce the resolution to fit `max_pixels` and keep the longer side at or below 65,535 pixels. A drawing that fits the canvas can still exceed the rendering work allowance. A dual EMF+ file uses its standard EMF representation once. Missing fonts, unavailable glyphs and unsupported metafile records can leave a partial picture. The document reports these omissions in its warnings.
+
+An uncompressed SVG keeps its XML or plain text. With OCR enabled, the recognized text is added to that output, so the same words can appear twice. OCR and PNG export render paths, basic shapes, text, groups, transforms, gradients and bounded copies of elements in the same drawing. The renderer accepts simple inline presentation styles. It rejects stylesheets, scripts, embedded images, nested SVG, filters, masks, patterns, clips, markers, dashed strokes and recursive references. It never opens a file or network address named in a drawing. If the renderer rejects an SVG, OCR records a failed reading with the reason and sends no picture. An Office image that pairs an SVG with a PNG fallback yields just one reading.
+
+## Any picture as PNG
+
+`doctwill.to_png(source, *, dpi=None)` returns a list of PNG byte strings without running OCR. Pass a local path, `bytes` or an open binary file. The reader detects the format by content and writes the pixels without source metadata. A binary file is read from its current position and stays open. Each PDF or TIFF page gives one PNG in page order. An icon uses the image with the largest pixel area, breaking ties by color depth and then by file order. An animation gives its first frame. An animated PNG can fall back to its default still picture when the first frame is unreadable.
+
+~~~python
+from pathlib import Path
+
+import doctwill
+
+for number, png in enumerate(doctwill.to_png("scan.pdf"), start=1):
+    Path(f"page-{number}.png").write_bytes(png)
+~~~
+
+PDF pages use the OCR resolution described below. Pass a positive integer such as `dpi=200` to request a resolution. The pixel limit can reduce it. Picture files ignore the requested resolution. Use [document conversion](convert.md) for Office files.
+
+When a drawing has missing commands or unavailable fonts, `to_png()` raises `DocumentError` with the reason. OCR can still use a partial metafile and records the omission. PNG export refuses a damaged SVG even when [document conversion](convert.md#what-goes-in) recovers its text.
+
+The whole list must fit in memory. The default [loader limits](loaders.md#loader-options) allow 64 MiB of input (`max_input_bytes`), 4,096 PDF or TIFF pages (`max_entries`), 32 million pixels per page (`max_pixels`), 64 MiB per encoded PNG (`max_media_bytes`) and 128 MiB for all PNGs together (`max_output_bytes`). `max_media_bytes` also bounds picture input. A `LimitError` names the limit. For example, use `doctwill.Loader(max_output_bytes=256 << 20).to_png(source)` to allow 256 MiB in total. If a page cannot be rendered, the call raises an error without returning a partial list.
+
+If a JPEG ends before all rows can be read, `to_png()` raises `DocumentError`. A complete scan can still be read if only its end marker is missing. OCR can use recoverable pixels and warns when the JPEG ends early, including in Office files and PDFs.
+
+For PDFs, the error names the page when an image cannot be decoded or the page reaches its drawing limit. If DocTwill had to rebuild the cross-reference table, export also requires the content streams, images and forms used to draw the visible page. Unused resources and resources in layers that are off can be absent. OCR records missing drawing content in the document warnings.
+
+## One standard picture
+
+The OCR pipeline normalizes orientation and converts to 8-bit RGB with transparency on white. It treats colors as sRGB without applying an embedded color profile. Your own recognizer on the default profile always receives PNG bytes. A provider that accepts JPEG can receive JPEG when required by its byte limit. Multi-page TIFF can supply several pictures. The reader checks dimensions against `max_pixels` and enforces additional decoder limits. For the first JPEG XL picture, the decoder rejects more than 500 supporting frames or patch work above 64 image areas plus an allowance based on the channel count.
+
+The provider profile controls scaling and tiling. The reader can split a large picture into overlapping tiles and join the answers. For local Tesseract, it aims to enlarge small text to 21 pixels per line. For PDF rendering, it targets 42 pixels per line using text sizes of at least 4 points, with a target of 100–600 dpi. It also estimates scan resolution in the range 150–400 dpi, using the larger of the two targets when both are available. With neither signal the initial target is 200 dpi. The pixel budget can reduce the resolution.
+
+A repeated picture can reuse a previous reading within a document. A `repeat` entry points to the original with `same_as`. Local checks can reject solid colors, line drawings or images with too little detail. Small embedded images (width below 48 pixels, height below 20 or area below 4,096 pixels) can be skipped. `scope="all"` or `force_ocr=True` relaxes this size filter.
+
+In XLSX and XLSM, several cells or drawing anchors can refer to the same picture part. The reader unpacks the part once and records the location of each visible placement within the reading limits.
+
+These are the profiles built into the reader. Providers can impose additional restrictions.
+
+| Profile | Types | Largest side | Largest bytes | Useful size | Source |
+|---|---|---|---|---|---|
+| `tesseract` | PNG | 32,767 px | none | small text enlarged to 21 px a line; pages rendered at 42 | <https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html> |
+| `openai` | PNG, JPEG, WebP, GIF | 65,535 px; 30,000 patches of 32 px | 512 MB a request | 30,000 patches | <https://developers.openai.com/api/docs/guides/images-vision> |
+| `openai-compatible` | PNG, JPEG | 65,535 px | 20 MB | 2,048 px, 2,500 patches (high detail) | <https://developers.openai.com/api/docs/guides/images-vision> |
+| `anthropic`, `vertex-anthropic` | PNG, JPEG, GIF, WebP | 8,000 px; at least 200 px | 10 MB in base64 (7.5 MB raw) | 2,576 px, 4,784 patches of 28 px | <https://platform.claude.com/docs/en/build-with-claude/vision> |
+| `gemini` | PNG, JPEG, WebP, HEIC, HEIF | none stated | 20 MB a request (14 MB raw) | about 2.56 megapixels (1,120 tokens at 258 a 768 px tile) | <https://aistudio.google.com/docs/image-understanding>, <https://aistudio.google.com/docs/media-resolution> |
+| `vertex-gemini` | PNG, JPEG, WebP, HEIC, HEIF | none stated | 256 MB a part in base64 | about 2.56 megapixels | <https://docs.cloud.google.com/gemini/platform/models/capabilities/image-understanding> |
+| `default` (a caller's own recognizer) | PNG | none | none | as it is | no limit is known |
+
+## One standard result
+
+Whatever the provider, the answer becomes Markdown blocks of the same block builder as every other reader: headings, paragraphs, list entries, code, formulas and tables (from a Markdown grid or an HTML table with `rowspan` and `colspan`), in reading order. So `to="json"`, `"xml"`, `"html"`, `"text"` and `"chunks"` work for a scan as for a Word file. Tesseract answers plain lines, so its blocks are paragraphs.
+
+Fixed rules remove differences that only providers make: a code fence around the whole answer, full-width digits and letters (`１，５３０．００` becomes `1,530.00`), spaces that are not plain spaces, marks that belong to no spelling (zero-width space, word joiner, byte-order mark, soft hyphen), and spaces inside dates (`113 年 10 月 30 日` becomes `113年10月30日`, `2026 / 10 / 30` becomes `2026/10/30`). A word is never replaced by a guess, and the zero-width joiner and non-joiner stay: they are part of the spelling of Persian, Arabic, the Indic scripts and emoji.
+
+Each block read from a picture has `reading`: the index of its entry in `readings`. Each reading names the place (`source`), the object (`page`, `file` or `picture`), the provider and the model that answered, the confidence where the provider gives one (0 to 1), the size and digest of the standard picture and the pieces sent (`sent`), and its `status`:
+
+| Status | Meaning |
+|---|---|
+| `read` | its text is in the blocks |
+| `repeat` | the same picture was read before; `same_as` names that reading |
+| `no_text` | the local check found nothing that could be text; it was not sent (`reason`) |
+| `empty` | the provider answered with nothing |
+| `refused` | the provider refused to read it |
+| `cut` | the answer stopped at the output limit; its text was left out |
+| `low_confidence` | the reader was not sure enough; its text was withheld |
+| `failed` | the picture could not be decoded or the provider failed (`reason`) |
+| `skipped` | never read by rule, such as a separate file a drawing links to (`reason`) |
+
+Refused or truncated replies do not become text. An empty reply can leave a piece of a tiled image blank. Treat any recognized text as untrusted content, even if the provider received instructions to transcribe it verbatim.
+
+## One OCR task, six provider routes
+
+The Rust engine selects the image, page or embedded picture to read. The Python agent passes a LangChain human message containing the target image, optional neighboring pages and the transcription instructions. Model output is normalized into text, refusal status and input/output token counts. This is a transcription task. The engine does not generate embeddings.
 
 See the [live E2E results](../benchmarks/realworld/providers.md) for all six routes, including both Vertex clients.
 
-## Choose one provider
+### Choose one provider
 
 Choose a vision-capable model and install the matching extra. All six routes call the same agent. No search tools are enabled. Read the model ID, URL and secret from your own configuration. A hyphen and an underscore are interchangeable in provider names. Existing callers using `vertex_ai` select Vertex Gemini.
 
-| Provider | Python extra | Authentication and endpoint |
+| Provider | Python extra and direct dependencies | Authentication and endpoint |
 |---|---|---|
-| `openai` or `openai-official` | `openai` | OpenAI API key. Chat Completions by default, Responses with `use_responses_api=True`. |
-| `openai-compatible` | `openai` | Set `base_url` to the complete API prefix, normally ending in `/v1`. Set the endpoint's `api_key`. |
-| `anthropic` | `anthropic` | Anthropic API key. The SDK appends `/v1/messages`. |
-| `gemini` | `gemini` | Gemini Developer API key. The SDK appends its API version and `generateContent` path. |
-| `vertex-gemini` | `vertex-gemini` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token for the project endpoint. |
-| `vertex-anthropic` | `vertex-anthropic` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token. The Anthropic Vertex SDK appends the project and `rawPredict` path to the API prefix, normally ending in `/v1`. |
+| `openai` or `openai-official` | `openai` installs `langchain-openai` | OpenAI API key. Chat Completions by default, Responses with `use_responses_api=True`. |
+| `openai-compatible` | `openai` installs `langchain-openai` | Set `base_url` to the complete API prefix, normally ending in `/v1`. Set the endpoint's `api_key`. |
+| `anthropic` | `anthropic` installs `langchain-anthropic` | Anthropic API key. The SDK appends `/v1/messages`. |
+| `gemini` | `gemini` installs `langchain-google-genai` | Gemini Developer API key. The SDK appends its API version and `generateContent` path. |
+| `vertex-gemini` | `vertex-gemini` installs `langchain-google-genai` and `google-auth` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token for the project endpoint. |
+| `vertex-anthropic` | `vertex-anthropic` installs `langchain-anthropic` and `anthropic[vertex]` | Google project and location with Application Default Credentials or `credentials=`. An explicit `api_key` supplies a bearer token. The Anthropic Vertex SDK appends the project and `rawPredict` path to the API prefix, normally ending in `/v1`. |
 
 ~~~python
 import os
@@ -46,34 +197,46 @@ document = vertex.load("scan.pdf", ocr_images=True)
 
 Each route accepts per-agent `base_url` and `api_key`. Custom URLs require explicit credentials to prevent accidental reuse of an unrelated account. Keep credentials out of the URL. The Vertex routes use project-scoped credentials. A static access token is not refreshed. Supply Google credentials for long-lived clients. Keep the deployment and tenant distinct in cache namespaces. Avoid logging settings or client objects.
 
-### Model settings
+#### Model settings
 
 - For [OpenAI reasoning models](https://developers.openai.com/api/docs/guides/reasoning), pass `reasoning_effort` directly. Responses requests use `reasoning.effort`. Omit sampling controls for reasoning configurations that reject them. Compatible services can forward native parameters with `extra_body`. The legacy OpenAI constructor still forwards private sampling settings to custom endpoints.
-- For [Gemini](https://ai.google.dev/gemini-api/docs/thinking), the GenerateContent adapter uses a level for Gemini 3 and later and a budget for 2.5. Choose one setting. DocTwill offers optional 2.5 presets for `reasoning_effort`. The values for `none`, `minimal`, `low`, `medium`, and `high` are 0, 512, 1024, 4096, and 8192 tokens. These are DocTwill choices. Use `thinking_budget` for an exact limit. Gemini 2.5 Pro rejects zero. Gemini 3 Pro accepts low and high. The Vertex alias uses the same settings.
+- For [Gemini](https://aistudio.google.com/docs/thinking), the GenerateContent adapter uses a level for Gemini 3 and later and a budget for 2.5. Choose one setting. DocTwill offers optional 2.5 presets for `reasoning_effort`. The values for `none`, `minimal`, `low`, `medium`, and `high` are 0, 512, 1024, 4096, and 8192 tokens. These are DocTwill choices. Use `thinking_budget` for an exact limit. Gemini 2.5 Pro rejects zero. Gemini 3 Pro accepts low and high. The Vertex alias uses the same settings.
 - For [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort), `reasoning_effort` maps to `output_config.effort`. Use `thinking={"type": "adaptive"}` where supported. For models with manual budgets, a positive `thinking_budget` must be at least 1024 and smaller than `max_tokens`. Use a model available on your [Vertex Claude endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed).
 - `OCRConfig` supports `reasoning_effort`, `thinking_budget`, `temperature`, `top_p`, `top_k` and `max_tokens`. Explicit agent settings override config defaults. No thinking preset is applied implicitly. Model availability and accepted options still depend on the server. Unknown deployment names cannot be validated exhaustively.
 
 You can also pass a caller-owned vision runnable with `OCRAgent(chat_model, model_id="deployment-v3")`. Set `OCRConfig(structured=False)` for plain transcription. Structured mode asks for JSON with `text` and `status` and accepts plain-text replies from transports that return text directly. Reasoning blocks are ignored.
 
-## What gets sent
+### What gets sent
 
-By default the loader keeps legible PDF text. With OCR enabled, missing or garbled text or a dominant image with sparse text can route the page to a raster. Eligible embedded pictures on other pages may be sent separately. `force_ocr=True` requests every PDF page. `context_pages=1` includes up to one neighboring page on each side of a page request. The default is zero and the maximum is four. An OCR failure preserves available native text and marks the result incomplete. Standalone image OCR can produce an empty document when no usable answer is available.
+By default the loader keeps legible PDF text. With OCR enabled, missing or garbled text or a dominant image with sparse text can trigger a full-page reading. Separate figures can be sent from other pages. `force_ocr=True` requests all PDF pages within a page-enabled scope. `context_pages=1` includes up to one neighboring page on each side. Set this keyword on `Loader` directly (default zero, maximum four). A failed reading can leave native text in place or an empty result for an image-only source.
 
-## Accounting and cache lifetime
+The reader withholds pictures it identifies as hidden by a shape, group, layer or enclosing content. Where supported, [hidden content](ingestion.md#files-without-text) counts them under `metadata["hidden_content"]["pictures"]`. A visibly placed copy remains eligible for OCR.
+
+For separate PDF figures, DocTwill can trim an aligned picture to the visible page or a simple rectangular clip. It skips a placement when it can verify that a later opaque rectangle covers it completely. A recognizer can receive pixels that a complex clip or partial cover conceals. A figure without its own mask can also be sent when the page draws it at zero opacity or through a graphics-state soft mask. A malformed PDF layer can leave the figure's visibility uncertain. Remove sensitive content from a PDF before using hosted OCR.
+
+### How many calls one page costs
+
+The loader can scale a page or picture or divide it into up to 16 pieces. Each piece counts as one recognizer call in `metadata["ocr"]["calls"]`. The hosted agent can try again without structured output if the first answer was empty, cut short or could not be decoded. This gives at most two requests per piece and 32 per tiled picture before transport retries (`max_retries` or the SDK default). Set `OCRConfig(structured=False)` for a single attempt. Neighboring pages travel in the same request and add input tokens. Embedded pictures can add separate calls.
+
+A refusal, truncation or low confidence stops further pieces of that picture. A provider settings error after prior responses can stop later calls and leave the earlier results available. In-document repeats, cache hits and locally rejected images avoid new calls. `metadata["token_usage"]`, when present, sums usage reported by the recognizers, including answered attempts that yielded no usable text.
+
+### Accounting and cache lifetime
 
 - `cache_dir` on the loader enables atomic local JSON document and OCR caches. Leave it unset for no persistent loader cache. Set `cache_ttl` in seconds for expiry. Use a separate private directory per authorization scope. Cache files contain document text and can include images.
 - Cloud agents require an explicit `cache_namespace` before the loader writes persistent entries. Give each deployment, credential scope and answer-changing configuration its own non-secret namespace. A caller-provided `model_id` identifies an injected runnable. The model, prompt, schema, settings and image context participate in the cache identity.
 - OCR refusals and empty responses prevent a complete-document cache write. Answers from the document cache move historical token counts to `token_usage_cached`. Image cache hits report no new tokens.
 - The optional APIs have been exercised with the real client libraries pointed at local protocol fixtures. No remote accuracy, billing or provider availability is implied.
 
-## OCR preflight and incomplete documents
+### OCR preflight and incomplete documents
 
-For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to inspect `metadata["ocr_candidates"]`. With a provider configured, the compatibility loader's text-only read supplies the estimate as `metadata.extra["image_count"]`. The estimate includes predicted full-page renders and distinct embedded figures. It is approximate. Shared pictures, different rendering options, refusals and transport retries can change usage. Use actual provider receipts for billing.
+For a PDF, call `Loader(estimate_ocr=True).load(path)` without a provider to inspect `metadata["ocr_candidates"]`. With a provider configured and image extraction off, the compatibility loader’s text-only read can supply the estimate as `metadata.extra["image_count"]`. The estimate includes predicted full-page renders and distinct embedded figures. It is approximate. Shared pictures, different rendering options, refusals and transport retries can change usage. Use actual provider receipts for billing.
 
-A skipped or undecodable embedded image during OCR leaves a warning, a failure count and incomplete metadata. Preserve the text already read and its token usage. Route incomplete documents to review and keep them out of the completed-result cache. Explicit image extraction without OCR still enforces hard resource limits. Some Office screenshots have a bitmap inside an EMF container. Only the single bitmap form is decoded. Arbitrary EMF drawing commands are unsupported.
+A failed decode can produce a warning, a failed reading and incomplete metadata. If a damaged PDF page cannot be drawn for OCR, the reader keeps its available text and continues with the other pages. It can omit a damaged page from neighboring context. An unreadable workbook picture or drawing part can leave the cells and other readable pictures available. Caller-set limits still apply. A `no_text` result from the local check is counted separately. Preserve the text already read and its token usage. Route incomplete documents to review and keep them out of the completed-result cache. Explicit image extraction without OCR still enforces hard resource limits. The reader can extract a single bitmap from an EMF screenshot without rasterizing it a second time.
 
-The local Tesseract adapter uses word confidence weighted by character count. A nonempty transcript with mean confidence below 55 is withheld. This heuristic can reject useful text or accept errors. Review the original page when correct numbers, handwriting or mixed scripts matter.
+Tesseract’s word confidence is weighted by character count. A nonempty answer with mean confidence below 55 is withheld. Check important numbers, handwriting and mixed scripts against the source.
 
-### Local orientation retry
+The loader sets `OMP_THREAD_LIMIT=1` for each Tesseract process unless you supply a value in the environment.
 
-The local Tesseract provider uses the original language list first. A low-confidence multilingual result can trigger a retry with its primary CJK language. If that still fails, the loader tries automatic orientation and script detection with page segmentation mode 1. Install Tesseract's OSD data to enable that path. All passes share the request deadline and run locally. The final candidate must meet the same character-weighted confidence threshold of 55. A withheld result marks the document incomplete, and earlier successful readings are left alone.
+#### Local orientation retry
+
+The local provider first uses the requested language list. A low-confidence multilingual reading can be retried with its primary CJK language. If still necessary, the loader tries automatic orientation with page segmentation mode 1. Install Tesseract’s OSD data to enable that pass. The passes share the same timeout.

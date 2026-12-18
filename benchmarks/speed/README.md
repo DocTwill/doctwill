@@ -1,0 +1,181 @@
+# Speed on every file
+
+This folder times DocTwill and five other readers on **every file of the 6,605-file benchmark corpus**, not on a
+sample. Every failure stays in the count. The other readers are Apache Tika 3.3.1, Xberg 1.5.5, Docling 2.159.0,
+MarkItDown 0.1.10 and PyMuPDF4LLM 2.2 (PDF only). Each engine gets the settings its makers recommend. Losses are
+reported next to wins. Run the same commands again to repeat the measurement.
+
+The page that timed 100 files on 15 December 2026 is kept as a [record](../engines/README.md). It makes no claim.
+
+## What is measured
+
+- **One engine at a time, one file per call.** Each engine runs in its own warm Python process with no network.
+  macOS cuts the network with `sandbox-exec`; Linux runs the process in a new network namespace made by
+  bubblewrap. OCR is off. Each call has a deadline of 300 s. A call that passes it counts as a timeout at 300 s, and
+  the next file gets a fresh process. A process that crashes or holds more than 32 GiB is handled the same way.
+- **The timer starts when the engine gets the path and stops when the Markdown string is complete.** Start-up
+  (imports, models, the JVM) is timed separately. So are four warm-up files, PDF, DOCX, XLSX and PPTX, which no
+  corpus holds: the run writes five pages of text, a sheet with formulas and three slides as flat ODF documents and
+  has LibreOffice turn them into the four files (in `OUT/warmup`, with their SHA-256 in `plan.json`). A warm-up file
+  that is a corpus file is refused.
+- **Per file:** wall time, CPU time of all threads and of the processes that the call starts (Docling starts
+  LibreOffice), status (`ok`, `empty`, `error`, `timeout`, `crash`, `memory`), the SHA-256 of the text and the peak
+  memory of the call: the worker's own peak by the kernel's counter, plus the highest resident size of the processes
+  that the call starts, which run.py samples every 10 ms from outside, so that no sampler runs inside a timed call.
+  Those are the processes below the worker's own pid, which its ready line gives (`worker_pid`; `started_pid` is the
+  process that run.py started, bubblewrap on Linux). The limit of memory counts the whole tree from `started_pid`.
+  The two peaks need not fall at the same moment, so their sum is an upper limit. Until 17 December 2026 the
+  processes were counted below `started_pid`, so on Linux, where bubblewrap stands above the worker, the worker was
+  counted twice. Then a program that a call started counted, between its start and its own program, every page
+  that it still shared with the worker (the third review saw it in 110 of 2,000 calls that start `/bin/true`). Now a
+  process below the worker that still runs the worker's own program (a fork) counts only its private pages
+  (`Private_Clean` and `Private_Dirty` of `/proc/PID/smaps_rollup`); any other counts its resident size, as a
+  program of its own shares only libraries with the worker, and `smaps_rollup` walks every page (on the NVIDIA DGX Spark below, 3 ms at
+  0.2 GiB, 38 ms at 1 GiB, 155 ms at 4 GiB, too slow to read for every child every 10 ms). A child started by
+  `vfork` (Python's `subprocess` on Linux) shares the very map of the process that started it until it runs its own
+  program, so its `smaps_rollup` is the worker's: a process whose `/proc/PID/statm` equals that of the process that
+  started it counts nothing, in the peak and in the limit (17 December 2026; a worker of 400 MiB that starts
+  `/bin/true` in each of 2,000 calls is the test). Every memory number of a Linux run whose `plan.json` does not name
+  this rule (`memory_version` 3) is void, and report.py and the page show none of it. Memory on the graphics card is given
+  apart: Docling's peak through `torch.cuda`. On macOS that peak is the physical footprint, which the
+  kernel resets before each call, together with retired instructions and cycles. On Linux it is the resident set
+  high-water mark, reset through `/proc/self/clear_refs`. Instruction counts are not available on Linux, because
+  perf events are closed to users there.
+- **Per engine and pass:** start-up time, peak memory, restarts, and the load on the machine once a second before
+  and during the pass.
+- **Passes.** Each engine whose first pass took under an hour gets three passes; the others get one. The hour is
+  the longer of the pass's wall time without pauses and its time in calls from the journal, which a stop and a
+  continuation do not shorten. The engine
+  order changes between passes (forward, reversed, rotated). The file order is a seeded shuffle, the same for every
+  engine within a pass and different between passes. Each pass first reads every input once, so every engine
+  starts with the same warm file cache.
+- **A quiet machine.** The run refuses to start while other processes use more than `--busy` cores (default 1) or
+  while less than `--min-free-gib` (default 8) is free. It pauses before the next file while the machine is busy.
+  A file timed while other work ran is timed again at the end of its pass, up to `--retries` times. A file that is
+  still disturbed after that is marked in the report. Foreign load is the machine's busy CPU time minus the CPU time
+  of the controller and every process below it. Each process is counted separately, so a worker that exits takes
+  none of its time out of the sum. The load is sampled once a second, and a sample covers the second before it: a
+  call is judged by the samples from its start to the first one that ends after it, so the run writes each record
+  once that sample has come, and a burst that starts during a short call is seen.
+- **Stop and continue.** Press Ctrl-C or send SIGTERM, and the workers stop with the run. The same command
+  continues where it stopped. A lock refuses a second run on the same folder.
+
+## Engines and settings
+
+| Engine | Call | Settings and why |
+|---|---|---|
+| DocTwill | `Loader().load(path).content` | Native reader only. `ingest()` is timed as a separate line, `doctwill-ingest`, which gives every passage text. PDFs of four or more pages are read on up to four threads, the caller's among them and never more than the cores (`crates/parsers/src/pdf_ahead.rs`); every other file on one thread. |
+| Tika 3.3.1 | `AutoDetectParser`, `BodyContentHandler(-1)`, in one JVM through JPype | OCR off (`NO_OCR`, `skipOcr`). JVM defaults. The pinned jar runs on a complete Temurin 25.0.5.1 runtime, because the runtime that ships with jdk4py lacks `jdk.charsets` and cannot open Word files in Big5 and other extended character sets. Parsing runs on the calling thread; the JVM adds its own threads (garbage collector, compiler), as by default. |
+| Xberg 1.5.5 | `extract(uri)`, Markdown output | OCR off, cache off. Default thread budget, `min(cores, 8)`. |
+| Docling 2.159.0 | `DocumentConverter.convert(path)`, `export_to_markdown()` | Standard PDF pipeline, Heron layout model, accurate TableFormer, OCR off. Threads = cores. The default is 4, and Docling recommends the number of physical cores; neither test machine has SMT. Device: CPU or GPU, whichever `run.py device` found faster on 50 development PDFs. With `odfdo` for OpenDocument and LibreOffice on the PATH for DOC, PPT, PPS, XLS and RTF, both of which it needs and does not install. |
+| MarkItDown 0.1.10 | `MarkItDown(enable_plugins=False).convert_local(path)` | Local conversion, no plug-ins. The pinned `exiftool` beside it (`setup.sh`), with which it writes a picture's metadata. Threads as installed: MarkItDown starts its own pool of threads, which sets its affinity to all cores, so its wall time, processor time and threads are as installed. |
+| PyMuPDF4LLM 2.2 | `to_markdown(path, use_ocr=False)` | PDF only. Run as a program, as installed. Threads: library default, no setting. |
+
+A file counts as read (`ok`) only if its text still has a letter or digit once every reader's placeholders for a
+picture are removed: comments (Docling's `<!-- image -->`), image links and DocTwill's `[Image W × H]`. A picture's
+metadata alone, the fields that MarkItDown writes with exiftool, is `empty` too. The page of claims counts files that
+give text with the same function (`has_text` in `worker.py`).
+
+`folder` also times each engine's own interface for many files once, over the whole corpus folder:
+`Loader.batch(folder, workers=4)` for DocTwill, `DocumentConverter.convert_all` for Docling, `extract_batch` for Xberg
+and `tika-app -t -i -o` for Tika. MarkItDown and PyMuPDF4LLM have no such interface. Docling's `convert_all` stops
+the whole folder at the first file whose optional backend is missing or fails. So it is called once per file type,
+with one converter; a backend that fails then fails only the files of its own type, as it does when files are read
+one by one. Every worker has the programs that its formats need: `odfdo` and LibreOffice for Docling, `exiftool`
+for MarkItDown, the full Java runtime for Tika (`setup.sh`).
+
+## Comparing engines
+
+`report.py` compares two engines only over the files that **both** read. For each pair, each format and in total it
+gives the summed time, the median time per file, and the share of files on which each engine is quicker. Beside
+that it gives each engine's time over all the files it was given: an error or an empty answer at its own time, and a
+timeout, a lack of memory or a crash at the deadline, since the worker was killed or ended before it answered. Per engine it lists files read, empty, failed, timed out and unstable (a file whose
+passes ended differently, which is not read), so that they add up to the files given; CPU time, instructions (macOS),
+peak memory, start-up and foreign load; and the time of each pass over the files that every pass read, with the
+spread between passes. A pass that did not time every file of the plan stops the report (`--partial` reports it all
+the same, and the page of claims takes no time from such a report). Where an engine's text matches the recorded output of
+the frozen benchmark, the report says so per engine.
+
+Times from different machines are never mixed. Since 16 December 2026 measurements are made off the laptop, so
+the trial runs below were made on an NVIDIA DGX Spark ( 10 Cortex-X925 and 10 Cortex-A725 cores, 121 GiB, Linux
+6.17, aarch64). The harness also runs on macOS unchanged.
+
+## Trial on the NVIDIA DGX Spark, 16 December 2026
+
+The harness was proven on 66 development files, two per format, with one pass of every line. Docling's device
+check ran on 20 PDFs. The run folders of the trial and of Docling's folder run after the fix above are
+under `$DOCTWILL_DATA/runs/bench/`. Other workers used 12 to 19 cores of the machine throughout. The trial
+therefore ran with `--busy 99`, and its times prove the harness and size the full run. They are not a measurement and
+nothing is claimed from them.
+
+- **Same text as recorded.** Every competitor's text equals the frozen benchmark's recorded output on every file
+  both read: Tika 45 of 45, Xberg 45 of 45, MarkItDown 33 of 33, Docling 21 of 21, PyMuPDF4LLM 2 of 2. DocTwill's
+  timing worker gives the same text as `read.py` of the same commit on all 65 files it read.
+- **Docling's device.** CUDA read the 20 PDFs in 66.7 s, CPU in 1,977.8 s (18 and 17 read). The two gave the same
+  text on 14 files. The full run uses the device that `run.py device` finds faster.
+- **Folder interfaces.** Over the same 66 files: DocTwill 3.9 s, Xberg 2.9 s, Tika 5.5 s, Docling 125.3 s, each with
+  the same statuses as its per-file run.
+- **Fixed by the trial.** Docling's folder run stopped at the first OpenDocument file (see above). An earlier trial
+  on the Mac found that a worker's CPU time vanished from the foreign-load sum when it exited; each process is now
+  counted on its own.
+
+## How long the full run takes
+
+For each line, the trial's time over the recorded time of the same files (Mac, 15 December 2026) gives a ratio. That
+ratio times the recorded time of a full pass gives the projection. It sizes the run and is not a timing: times from
+two machines are never compared.
+
+| Line | One pass | Passes | Hours |
+|---|---:|---:|---:|
+| DocTwill `load()` | 0.29 h | 3 | 0.9 |
+| DocTwill `ingest()` | 0.65 h | 3 | 1.9 |
+| Tika | 0.38 h | 3 | 1.1 |
+| Xberg | 0.32 h | 3 | 1.0 |
+| MarkItDown | 1.86 h | 1 | 1.9 |
+| PyMuPDF4LLM (2,016 PDFs) | 3.96 h | 1 | 4.0 |
+| Docling, CUDA | 14.37 h | 1 | 14.4 |
+| Folder interfaces (Docling 13.0 h, the other three 0.8 h) | | 1 | 13.8 |
+| Docling's device check on 50 PDFs | | | 1.5 |
+| **Total** | | | **about 40 h** |
+
+That is at the trial's load, with 12 to 19 cores busy with other work. Docling takes about 29 of the 40 hours. Without its
+folder run, the total is about 27 h. With the default `--busy 1`, the run waits while other work runs. On a shared
+machine it starts only once the machine is quiet.
+
+## Commands
+
+From the worktree, on the machine that measures:
+
+```sh
+bash benchmarks/speed/setup.sh                       # environments in target/bench: pins, wheel, Tika runtime, Docling models
+P=target/bench/envs/controller/bin/python
+C=$DOCTWILL_DATA/benchmark-0.2.0.dev7/corpus
+O=$DOCTWILL_DATA/runs/bench/speed
+$P -I benchmarks/speed/run.py quiet                   # is the machine quiet enough?
+$P -I benchmarks/speed/run.py device $O --corpus $C --envs target/bench/envs --home target/bench/home
+$P -I benchmarks/speed/run.py files  $O --corpus $C --envs target/bench/envs --home target/bench/home \
+   --engines doctwill doctwill-ingest tika xberg markitdown pymupdf4llm docling
+$P -I benchmarks/speed/run.py folder $O --corpus $C --envs target/bench/envs --home target/bench/home
+$P -I benchmarks/speed/report.py $O
+```
+
+`files` defaults to the whole corpus (`--split all`). During development only `--split dev` is used.
+
+## A second folder of files
+
+`--corpus` may also name a folder of files that are not in the frozen corpus, such as `$DOCTWILL_DATA/fresh/`.
+That folder holds `files/` and `sources.jsonl`, one JSON line per file with at least `file`. A missing `format` comes
+from the name, and a missing `sha256` and size from the file. The warm-up files are made as for the corpus;
+`--warmup-corpus` may name another folder of them, never the timed one. `text` reads every file once with
+each engine and keeps the text, for files that have no recorded output (`OUT/text/<engine>/<file>.txt`). It uses
+the settings of `files` and records every status in `OUT/text/<engine>.csv`. Its times are no measurement. Times of
+a second folder come from `files` and `report.py` over it, as for the corpus.
+
+```sh
+F=$DOCTWILL_DATA/fresh
+$P -I benchmarks/speed/run.py text  $O-fresh-text --corpus $F --split dev --envs target/bench/envs --home target/bench/home \
+   --docling-device cuda --engines doctwill doctwill-ingest tika tika-macros xberg docling markitdown pymupdf4llm
+$P -I benchmarks/speed/run.py files $O-fresh --corpus $F --envs target/bench/envs --home target/bench/home \
+   --engines doctwill doctwill-ingest tika xberg markitdown pymupdf4llm docling --docling-device cuda
+$P -I benchmarks/speed/report.py $O-fresh
+```

@@ -21,7 +21,7 @@ fn citations_are_byte_offsets_and_chunks_are_unicode_safe() {
     }
 }
 #[test]
-fn csv_is_rectangular_and_does_not_lose_fields() {
+fn csv_tracks_the_widest_record_without_inventing_fields() {
     let doc = Loader::default()
         .load_bytes(
             "a.csv",
@@ -52,8 +52,10 @@ fn tsv_does_not_consume_quotes() {
 fn limits_are_errors_not_partial_documents() {
     let mut loader = Loader::default();
     loader.options.limits.max_cells = 5;
+    let doc = loader.load_bytes("x.csv", b"a,b\nc,d,e".to_vec()).unwrap();
+    assert_eq!(doc.tables[0].columns, 3);
     assert!(matches!(
-        loader.load_bytes("x.csv", b"a,b\nc,d,e".to_vec()),
+        loader.load_bytes("x.csv", b"a,b,\nc,d,e".to_vec()),
         Err(Error::Limit("max_cells", 5))
     ));
     loader.options.limits.max_output_bytes = 4;
@@ -76,7 +78,10 @@ fn jsonl_isolates_malformed_records() {
     assert_eq!(doc.metadata.fields["record_count"], 2);
     assert!(doc.warnings[0].contains("line 3"));
     assert!(doc.content.ends_with("1234567890123456789012345"));
-    assert_eq!(doc.blocks[1].source, Source::Lines { first: 4, last: 4 });
+    assert_eq!(doc.metadata.fields["incomplete"], true);
+    assert_eq!(doc.block_text(&doc.blocks[1]), Some("invalid"));
+    assert_eq!(doc.blocks[1].kind, Kind::Text);
+    assert_eq!(doc.blocks[2].source, Source::Lines { first: 4, last: 4 });
     loader.options.strict_jsonl = true;
     assert!(loader.load_bytes("data.jsonl", input.to_vec()).is_err());
 }
@@ -127,7 +132,7 @@ fn html_and_xml_content() {
         .load_bytes("x.xml", b"<doc><amount>30</amount></doc>".to_vec())
         .unwrap();
     assert_eq!(doc.metadata.fields["root_tag"], "doc");
-    assert!(doc.content.contains("**amount**: 30"));
+    assert_eq!(doc.content, "**/doc**  \namount: 30");
 }
 
 #[test]
@@ -198,7 +203,7 @@ fn persistent_cache_is_bound_to_content_and_settings() {
 fn quoted_export_headers_retain_values_and_reject_ambiguous_repairs() {
     let read = |s: &str| Loader::default().load_bytes("export.xml", s.as_bytes().to_vec());
     let doc=read(r#"<?xml version="1.0"?><rows><row><"地區>東區</"地區><price">12 &amp; "tax"</price"></row></rows>"#).unwrap();
-    assert!(doc.content.contains("**地區**: 東區"));
+    assert!(doc.content.contains("row/地區: 東區"));
     assert!(doc.content.contains("12 & \"tax\""));
     assert_eq!(doc.metadata.fields["xml_repaired_elements"], 2);
     assert!(!doc.warnings.is_empty());

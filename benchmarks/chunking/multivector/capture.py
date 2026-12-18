@@ -22,12 +22,12 @@ def read(path):
 
 def capture(doc, data_only=False):
     chunks = []
-    for record in doc.layered_records():
+    for record, (passage, _) in zip(doc.layered_records(), doc.records(), strict=True):
         p = record["packet"]
         if data_only and p["category"] != "data":
             continue
         ids = {v["id"] for k in ("evidence", "context_nodes") for v in p.get(k, ())}
-        assert record["layers"][0]["text"] == p.get("index_text", p["text"])
+        assert record["layers"][0]["text"] == passage
         assert all(v["source_ids"] and set(v["source_ids"]) <= ids for v in record["layers"])
         chunks.append(
             {

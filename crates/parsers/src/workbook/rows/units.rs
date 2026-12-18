@@ -1,0 +1,287 @@
+//! What a search compares with a question: the words of a passage, cut into units.
+//!
+//! Whoever finds a unit reads the stretch of the passage that it stands for. So the stretch is
+//! bounded as the words are, and a row that is longer is cut between its columns.
+use super::{
+    super::{
+        model::{Cell, Kind},
+        packet::{Maker, Open, Unit, offset},
+    },
+    Frame, REPEAT, Row, Under, clip, flat,
+};
+use doctwill_core::is_amount;
+use std::ops::Range;
+
+/// Bytes of a column name that stands with a word.
+const NAME: usize = 80;
+
+/// A line below what stands above it.
+fn below(above: &str, line: &str) -> String {
+    match (above, line) {
+        ("", text) | (text, "") => text.to_owned(),
+        _ => format!("{above}\n{line}"),
+    }
+}
+
+/// What stays together in a row that is cut: a column, or a part of a long text.
+struct Piece {
+    words: String,
+    /// What the words and the stretch take.
+    cost: [usize; 2],
+    span: Range<usize>,
+    column: usize,
+}
+
+impl<'a> Frame<'a> {
+    /// What a search should compare: titles, column names, labels and words. Plain amounts say
+    /// nothing about the subject of a passage, and many of them drown the words that do. Neither do
+    /// errors. Years, dates and numbers with a unit stay, as in the tables of other files.
+    fn words(&self, row: &Row<'a>, named: bool) -> String {
+        let mut words = String::new();
+        for &(i, cell) in &row.cells {
+            let named = named && i >= self.table.labels && !row.loose;
+            self.say(&mut words, i, cell, named, false);
+        }
+        words
+    }
+
+    /// Adds what one cell says, with the name of its column. With `amounts`, the name of a column
+    /// stands also where its value does not.
+    fn say(&self, words: &mut String, i: usize, cell: &Cell, named: bool, amounts: bool) {
+        let table = self.table;
+        let shown = table.sheet.shown(cell);
+        let amount = match cell.kind {
+            Kind::Error | Kind::Missing => true,
+            _ => is_amount(shown, i == 0),
+        };
+        let speaks = !amount || i == 0 || i < table.labels;
+        let name = if named {
+            table.name(i, NAME)
+        } else {
+            String::new()
+        };
+        if shown.is_empty() || !speaks && (!amounts || name.is_empty()) {
+            return;
+        }
+        if !words.is_empty() {
+            words.push_str(" | ");
+        }
+        words.push_str(&name);
+        if speaks {
+            words.push_str(if name.is_empty() { "" } else { ": " });
+            words.push_str(&flat(shown));
+        }
+    }
+
+    /// The text to search for, as a whole and in units. Each unit starts with the titles and the
+    /// column names. Where the names take more than a third of it, each word has its own instead.
+    /// `text` is the passage, `starts` says where its rows begin, and `first` whether it is the
+    /// first one with these columns.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn index(
+        &self,
+        maker: &Maker<'_>,
+        group: &[usize],
+        names: &str,
+        above: &str,
+        under: &[Under],
+        rows: &[Row<'a>],
+        starts: &[usize],
+        text: &str,
+        first: bool,
+    ) -> (String, Vec<Unit>) {
+        let short = !self.paired && maker.count(names) * 3 <= maker.unit;
+        let mut index = below(above, names);
+        let top = &text[..starts.first().map_or(text.len(), |start| start - 1)];
+        // The first unit with rows shows what stands above them. Long names are units of their own
+        // instead, once for all passages of the table.
+        let mut lead = maker.top(top);
+        let mut units = Vec::new();
+        if rows.is_empty() {
+            units = maker.units_of(text);
+        } else if let Some(at) = top.find('\n')
+            && first
+            && (!short || lead.is_none())
+        {
+            let place = at + 1..top.len();
+            units = maker.units(text, &self.head, &[(text[place.clone()].to_owned(), place)]);
+            lead = None;
+        }
+        let end = |open: Open, rows: &[Row<'a>]| {
+            let area = self.area(group, rows[0].row, rows[rows.len() - 1].row);
+            Some(Unit {
+                area: Some(area),
+                ..open.end()?
+            })
+        };
+        // The unit at hand and its first row.
+        let mut open: Option<(Open, usize)> = None;
+        for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
+            let plain = self.words(row, false);
+            if !plain.is_empty() {
+                index.push('\n');
+                index.push_str(&plain);
+            }
+            let words = if short { plain } else { self.words(row, true) };
+            let cost = [maker.line(&words), row.cost];
+            if let Some((open, from)) = open.take_if(|(open, _)| !maker.takes(open, cost)) {
+                units.extend(end(open, &rows[from..n]));
+            }
+            let lead = lead.take();
+            let (unit, _) = open.get_or_insert_with(|| {
+                let above = self.above(row.at, under);
+                let mut open = maker.open(&below(&above, if short { names } else { "" }));
+                // Where each value has its name beside it, the line of names says nothing new.
+                open.names = below(&above, if self.paired { "" } else { names });
+                if let Some(lead) = lead {
+                    open.show_top(lead);
+                }
+                (open, n)
+            });
+            if maker.takes(unit, cost) {
+                unit.add(&words, cost, start..start + row.text.len());
+            } else {
+                open = None;
+                let above = self.above(row.at, under);
+                units.extend(self.slices(maker, row, &above, start, lead));
+            }
+        }
+        if let Some((open, from)) = open {
+            units.extend(end(open, &rows[from..]));
+        }
+        (index, units)
+    }
+
+    /// The units of a row that is longer than one. Each repeats the label of the row and has the
+    /// names of its own columns. The row begins at `start` in its passage. With a `lead` the first
+    /// unit shows what stands above the row as well, which takes that much.
+    fn slices(
+        &self,
+        maker: &Maker<'_>,
+        row: &Row<'a>,
+        above: &str,
+        start: usize,
+        lead: Option<usize>,
+    ) -> Vec<Unit> {
+        let table = self.table;
+        let labels = row.cells.iter().take_while(|&&(i, _)| i < table.labels);
+        let labels = labels.map(|&(_, cell)| clip(table.sheet.shown(cell), REPEAT));
+        let label = labels.filter(|text| !text.is_empty()).collect::<Vec<_>>();
+        let label = label.join(" | ");
+        let whole = below(above, &label);
+        // The label before the titles, where a unit has no room for both.
+        let heads = [whole.clone(), label].into_iter();
+        let mut heads = heads.filter(|head| maker.line(head) * 2 <= maker.unit);
+        let head = heads.next().unwrap_or_default();
+        let room = [maker.unit - maker.line(&head), maker.stretch];
+        let top = lead.is_some();
+        let mut from = if top { 0 } else { start };
+        let lead = lead.unwrap_or(0);
+        let labels = if head.is_empty() { 0 } else { table.labels };
+        let mut pieces = self.pieces(maker, row, labels, [room[0], room[1] - lead]);
+        if let Some(first) = pieces.first_mut() {
+            first.cost[1] += lead;
+        }
+        // Both limits at once: what a piece takes of a unit by the one that it takes more of.
+        let weigh = |piece: &Piece| (piece.cost[0] * room[1]).max(piece.cost[1] * room[0]);
+        let full = room[0] * room[1];
+        let total: usize = pieces.iter().map(weigh).sum();
+        let widest = pieces.iter().map(weigh).max().unwrap_or(0).min(full / 2);
+        // As even as the columns allow, so that no unit is a leftover.
+        let count = total.div_ceil((full - widest).max(1));
+        let (mut units, mut first, mut used) = (Vec::new(), 0, 0);
+        for n in 0..=pieces.len() {
+            let next = pieces.get(n).map_or(full + 1, weigh);
+            if n > first && (used * count >= total || used + next > full) {
+                let own = &pieces[first..n];
+                let words = own.iter().map(|piece| &*piece.words);
+                let words: Vec<_> = words.filter(|words| !words.is_empty()).collect();
+                let columns = [own[0].column, own[own.len() - 1].column];
+                let end = start + own[own.len() - 1].span.end;
+                // Where a name does not stand beside its value, it stands above the stretch.
+                let mut names = if units.is_empty() { above } else { &whole }.to_owned();
+                if !self.paired && !row.loose {
+                    let line = (columns[0]..=columns[1]).map(|i| table.name(i, NAME));
+                    let line: Vec<_> = line.collect();
+                    if line.iter().any(|name| !name.is_empty()) {
+                        names = below(&names, &line.join(" | "));
+                    }
+                }
+                units.push(Unit {
+                    text: below(&head, &words.join(" | ")),
+                    span: from..end,
+                    cites: 0..1,
+                    names,
+                    top: top && units.is_empty(),
+                    area: Some(self.area(&columns, row.row, row.row)),
+                });
+                from = start + pieces.get(n).map_or(end, |piece| piece.span.start);
+                (first, used) = (n, 0);
+            }
+            used += next;
+        }
+        units
+    }
+
+    /// A row in pieces that fit into this room: its columns, and a long text between its sentences.
+    /// Each unit repeats the short texts of the first columns, as many as `labels`.
+    fn pieces(
+        &self,
+        maker: &Maker<'_>,
+        row: &Row<'a>,
+        labels: usize,
+        room: [usize; 2],
+    ) -> Vec<Piece> {
+        let table = self.table;
+        let mut pieces = Vec::new();
+        for (n, place) in row.places.iter().enumerate() {
+            let column = place.column;
+            // Up to the next column, without the space before it.
+            let end = match row.places.get(n + 1) {
+                Some(next) => row.text[..next.start].trim_end().len(),
+                None => row.text.len(),
+            };
+            let mut words = String::new();
+            if let Ok(at) = row.cells.binary_search_by_key(&column, |&(i, _)| i) {
+                let cell = row.cells[at].1;
+                if column >= labels || table.sheet.shown(cell).len() > REPEAT {
+                    self.say(&mut words, column, cell, !row.loose, true);
+                }
+            }
+            let span = place.start..end;
+            let cost = [maker.line(&words), maker.line(&row.text[span.clone()])];
+            if cost[0] <= room[0] && cost[1] <= room[1] {
+                pieces.push(Piece {
+                    words,
+                    cost,
+                    span,
+                    column,
+                });
+                continue;
+            }
+            let mut name = String::new();
+            if !row.loose && !table.names[column].is_empty() {
+                name = table.name(column, NAME) + ": ";
+            }
+            let most = room[0].min(room[1]).saturating_sub(maker.line(&name) + 1);
+            let value = &row.text[place.value.clone()];
+            let mut parts = maker.cut(value, most.max(1)).into_iter().peekable();
+            let mut from = span.start;
+            while let Some(part) = parts.next() {
+                let at = |part| place.value.start + offset(value, part);
+                let words = format!("{name}{part}");
+                let cost = [maker.line(&words); 2];
+                let next = parts.peek().map(|next| at(next));
+                let end = next.map_or(end, |_| at(part) + part.len());
+                pieces.push(Piece {
+                    words,
+                    cost,
+                    span: from..end,
+                    column,
+                });
+                from = next.unwrap_or(end);
+            }
+        }
+        pieces
+    }
+}

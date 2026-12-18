@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from pathlib import Path
 
-from ._native import Loader
+from ._convert import MIN_SIZE, _least
+from ._index import _TABLE as _TABLES
+from ._index import project
+from ._native import Loader, cad_lettering
+from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
 
@@ -18,9 +23,173 @@ def _encode(payload):
 
 def _fits(payload, limit, measure):
     text = _encode(payload)
-    if getattr(measure, "_byte_bound", False) and len(text.encode()) <= limit:
-        return True
+    if getattr(measure, "_byte_bound", False):
+        if len(text.encode()) <= limit:
+            return True
+        counter = getattr(measure, "_counter", None)
+        if counter is not None and counter.proves_fit(text, limit):
+            return True
     return measure(text) <= limit
+
+
+def _halves(text, pieces):
+    """The text cut in two between the two halves of its cited pieces, each half with the heading above it.
+
+    A passage is a heading and its pieces, one line apart; one that joins several passages also carries the
+    heading of each later part above that part. The second half repeats the heading that stands nearest above
+    it. None unless every piece is found in order on whole lines, with nothing after the last one.
+    """
+    mid = len(pieces) // 2
+    body = "\n".join(pieces)
+    if text.endswith(body):
+        prefix = text.removesuffix(body)
+        return [prefix + "\n".join(pieces[:mid]), prefix + "\n".join(pieces[mid:])]
+    spans, at = [], 0
+    for piece in pieces:
+        start = text.find(piece, at)
+        while start >= 0 and not (
+            (start == 0 or text[start - 1] == "\n")
+            and (start + len(piece) == len(text) or text[start + len(piece)] == "\n")
+        ):
+            start = text.find(piece, start + 1)
+        if start < 0:
+            return None
+        spans.append(start)
+        at = start + len(piece)
+    if text[at:].strip():
+        return None
+    cut = spans[mid - 1] + len(pieces[mid - 1])
+    head = text[cut : spans[mid]].strip("\n") or text[: spans[0]].rstrip("\n")
+    return [text[:cut], (head + "\n" if head else "") + text[spans[mid] :]]
+
+
+def _heading(packet):
+    """Where a packet's text starts after the heading line that names its place, which is no lettering."""
+    text = packet["text"]
+    path = packet.get("context") or []
+    first = text.split("\n", 1)[0]
+    return len(first) + 1 if path and (first == " › ".join(path) or first in path) else 0
+
+
+def _piece(text, body, at, cut):
+    """Where a piece of `body` that is cut over several passages stands in `text`, from the start of a line
+    at or after `at`: its place there, its start in `body` and its length. The piece starts where the last
+    piece found ended, or is that piece again. (-1, 0, 0) where neither stands there."""
+    for first in dict.fromkeys(cut):
+        probe = body[first : first + 64]
+        start = text.find(probe, at) if probe else -1
+        while start >= 0:
+            size = min(len(text) - start, len(body) - first)
+            if (start == 0 or text[start - 1] == "\n") and text.startswith(body[first : first + size], start):
+                return start, first, size
+            start = text.find(probe, start + 1)
+    return -1, 0, 0
+
+
+def _rows(packet):
+    """The places of the words in capitals of a table drawn in a drawing, below its heading: its rows are
+    lettering, cell by cell, and so is the piece of a long row that a passage holds."""
+    text = packet["text"]
+    start = _heading(packet)
+    if not start:
+        row = re.search(r"^\|", text, re.MULTILINE)
+        if row is None:
+            return []
+        start = row.start()
+    return [(start + a, start + b) for a, b in cad_lettering(text[start:], "TABLE")]
+
+
+def _lower(text, places):
+    """`text` with the words at `places` in lower case, character for character, so that each place in the
+    text stays where it was. A letter that would become two keeps its case."""
+    out, at = [], 0
+    for a, b in places:
+        word = text[a:b]
+        low = word.lower()
+        if len(low) != len(word):
+            low = "".join(c.lower() if len(c.lower()) == 1 else c for c in word)
+        out += (text[at:a], low)
+        at = b
+    out.append(text[at:])
+    return "".join(out)
+
+
+_MEMBER = ("id", "handle", "kind", "subtype", "layout", "layer", "parent", "block", "definition")
+# Bytes of one value of an object that each packet of the object repeats. A
+# longer value, such as the points of a long outline, stays in doc.cad.
+_REPEATED = 1024
+
+
+def _surely_longer(value, limit):
+    """Whether the JSON of a value, as _encode writes it, is longer than limit characters, by a lower bound of its
+    length that stops as soon as it passes the limit: each string counts its characters and quotes, each other value
+    the fewest characters it can take, each list and object its brackets and separators. False decides nothing: then
+    the value is measured. A long outline is thus not written out for each packet that cites it."""
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            total += len(item) + 2
+        elif isinstance(item, dict):
+            total += 1 + 2 * len(item)
+            for key, child in item.items():
+                total += len(key) + 2 if isinstance(key, str) else 3
+                stack.append(child)
+        elif isinstance(item, list | tuple):
+            total += 1 + max(len(item), 1)
+            stack.extend(item)
+        elif isinstance(item, float):
+            total += 3
+        elif isinstance(item, bool) or item is None:
+            total += 4
+        else:
+            total += 1
+        if total > limit:
+            return True
+    return False
+
+
+def _repeatable(value):
+    """Whether each packet can repeat a value: whether its JSON, as _encode writes it, is at most _REPEATED
+    characters long. A string that holds nothing JSON escapes is measured by its length; a list or object is first
+    bounded from below; anything else is written out and measured."""
+    if isinstance(value, str):
+        if len(value) + 2 > _REPEATED:
+            return False
+        if value.isascii() and value.isprintable() and '"' not in value and "\\" not in value:
+            return True
+    elif isinstance(value, list | tuple | dict) and _surely_longer(value, _REPEATED):
+        return False
+    return len(_encode(value)) <= _REPEATED
+
+
+def _short(fields, omitted, path=""):
+    """The fields whose values each packet can repeat; the paths of the others go to omitted."""
+    out = {}
+    for key, value in fields.items():
+        if _repeatable(value):
+            out[key] = value
+        elif isinstance(value, dict):
+            out[key] = _short(value, omitted, f"{path}{key}.")
+        else:
+            omitted.append(path + key)
+    return out
+
+
+def _without_cells(packet):
+    """The same without the cells of a table whose rows the text shows. They only use the room that is left."""
+    data = packet.get("data", {})
+    if "rows" not in data or "cells" not in data:
+        return None
+    return {**packet, "data": {key: value for key, value in data.items() if key != "cells"}}
+
+
+def _lead(nodes, chunk):
+    """The block that places a passage in the outline: its first block that is not the header or footer of a
+    Word document, which has no place there, or its first block when it holds nothing else."""
+    blocks = [nodes[key] for key in chunk.block_ids]
+    return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
 def _category(kind):
@@ -30,9 +199,29 @@ def _category(kind):
         return "drawing"
     if kind in {"grid", "row", "table", "record"}:
         return "data"
-    if kind in {"image", "image_description", "chart", "ocr"}:
+    if kind in {"image", "image_description", "chart", "ocr", "video", "audio", "media"}:
         return "media"
     return "prose"
+
+
+class _Native:
+    """The objects of a drawing's native model (`doc.cad["native"]["entities"]`) by handle, as `(type, fields)`,
+    each turned into Python when a packet first asks for it. A drawing past the object bound keeps no native model."""
+
+    def __init__(self, doc):
+        self._doc = doc
+        # As a dict filled in order would hold them: a later object with the same handle wins.
+        self._at = {format(h, "X"): i for i, h in enumerate(doc._cad_handles()) if h is not None}
+        self._read = {}
+
+    def __contains__(self, handle):
+        return handle in self._at
+
+    def __getitem__(self, handle):
+        found = self._read.get(handle)
+        if found is None:
+            found = self._read[handle] = next(iter(self._doc._cad_entity(self._at[handle]).items()))
+        return found
 
 
 class AgentDocument:
@@ -45,6 +234,8 @@ class AgentDocument:
         self.graph = graph
         self._nodes = {b.id: b for b in graph.blocks}
         self._ids = {b.id: f"g{i}" for i, b in enumerate(graph.blocks, 1)}
+        # The places of the words that the index form of each lettering block lowers, found once.
+        self._lettering_words = {}
         self._links = defaultdict(list)
         self._cells = {}
         for edge in graph.relations:
@@ -58,19 +249,28 @@ class AgentDocument:
             ):
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
-        self._tables = doc.tables
+        self._tables = doc._table_layout()
         self._meta = doc.metadata
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }
-        self._cad = doc.cad
-        self._entities = {}
-        if self._cad:
-            for wrapped in self._cad["native"]["entities"]:
-                name, fields = next(iter(wrapped.items()))
-                common = fields.get("common") if isinstance(fields, dict) else None
-                if common and common.get("handle") is not None:
-                    self._entities[format(common["handle"], "X")] = (name, fields)
+        # A drawing's occurrences; its native model is read object by object, as packets cite them.
+        self._occurrences = doc._cad_occurrences()
+        self._native = None
+
+    def _table_cells(self, index):
+        """A table cut into whole rows without spans already gives each value in its text."""
+        table = self._tables[index]
+        if "cells" not in table:
+            table["cells"] = self.document._table_cells(index)
+        return table["cells"]
+
+    @property
+    def _entities(self):
+        """Native entities by handle, indexed when a packet first needs one."""
+        if self._native is None:
+            self._native = _Native(self.document)
+        return self._native
 
     def to_dict(self, *, graph_aided=False):
         """The Rust envelope plus typed, explicitly linked layout nodes."""
@@ -118,9 +318,9 @@ class AgentDocument:
         return fields
 
     def _drawing(self, loc):
-        if not self._cad or "element" not in loc:
+        if self._occurrences is None or "element" not in loc:
             return None
-        occurrences = self._cad["occurrences"]
+        occurrences = self._occurrences
         item = occurrences[loc["element"] - 1]
         chain = []
         owner = item["parent"]
@@ -130,15 +330,20 @@ class AgentDocument:
                 {k: parent[k] for k in ("id", "handle", "block", "array", "attributes", "transform")}
             )
             owner = parent["parent"]
+        omitted = []
         out = {
             "units": self._meta.get("cad_units") or "unspecified",
-            "occurrence": item,
+            "occurrence": _short(item, omitted),
             "ancestors": list(reversed(chain)),
             "coordinates": "world fields are in layout space; transform maps definition to layout",
         }
         if "world" not in item and "transform" not in item and item["handle"] in self._entities:
             name, fields = self._entities[item["handle"]]
-            out["definition"] = {"type": name, "local": {k: v for k, v in fields.items() if k != "common"}}
+            local = {k: v for k, v in fields.items() if k != "common"}
+            out["definition"] = {"type": name, "local": _short(local, omitted, "definition.")}
+        if omitted:
+            # Each packet of a long object would repeat these; they are whole in doc.cad.
+            out["omitted"] = {"fields": omitted, "whole_in": f"doc.cad occurrences[{item['id'] - 1}]"}
         return out
 
     def _dependencies(self, b, addr=None):
@@ -242,7 +447,7 @@ class AgentDocument:
         }
 
     def _packet(self, chunk, number):
-        b = self._nodes[chunk.block_ids[0]]
+        b = _lead(self._nodes, chunk)
         path = []
         parent = b.parent
         while parent:
@@ -263,6 +468,11 @@ class AgentDocument:
             ],
             "limitations": [],
         }
+        # Save counts alongside the document identity before sizing
+        # the packet, never in index text, context or citations.
+        hidden = self._meta.get("hidden_content")
+        if hidden and (hidden.get("notes") or hidden.get("comments")):
+            item["document"]["hidden_content"] = dict(hidden)
         if self._meta.get("incomplete"):
             item["limitations"].append("partial document")
         if b.kind == "row":
@@ -286,10 +496,15 @@ class AgentDocument:
                 item["drawing"] = drawing
                 unique = dict.fromkeys(loc["element"] for loc in chunk.sources if "element" in loc)
                 current = drawing["occurrence"]["id"]
-                drawing["members"] = [self._cad["occurrences"][i - 1] for i in unique if i != current]
-                if drawing["occurrence"].get("parent") is None and drawing["occurrence"].get("kind") in (
-                    "MINSERT",
-                    "INSERT",
+                # The other objects of the packet by name; their values are in its text and in doc.cad.
+                drawing["members"] = [
+                    {k: o[k] for k in _MEMBER if k in o}
+                    for o in (self._occurrences[i - 1] for i in unique if i != current)
+                ]
+                if (
+                    drawing["occurrence"].get("parent") is None
+                    and drawing["occurrence"].get("kind") in ("MINSERT", "INSERT")
+                    and all(loc.get("insert") == current for loc in chunk.sources)
                 ):
                     drawing["scope"] = "single block placement"
 
@@ -303,26 +518,44 @@ class AgentDocument:
                 table = self._tables[table_index]
                 data = item["data"]
                 data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
-                coords = {
+                if chunk.rows:
+                    first, last = data["rows"] = list(chunk.rows)
+                    if table["merges"] or last - first + 1 == table["rows"]:
+                        cells = self._table_cells(table_index) or ()
+                        start = bisect_left(cells, first, key=lambda cell: cell["row"])
+                        data["cells"] = cells[start : bisect_right(cells, last, key=lambda cell: cell["row"])]
+                elif coords := {
                     (int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", chunk.text)
-                }
-                if coords:
+                }:
                     data["cells"] = [
-                        cell for cell in (table.get("cells") or ()) if (cell["row"], cell["column"]) in coords
+                        cell
+                        for cell in (self._table_cells(table_index) or ())
+                        if (cell["row"], cell["column"]) in coords
                     ]
-                elif table.get("cells") and b.text in chunk.text:
-                    data["cells"] = table["cells"]
+                elif b.text in chunk.text and (cells := self._table_cells(table_index)):
+                    data["cells"] = cells
                 if parent := data["parent_cell"]:
-                    owner = self._tables[parent["table_index"]]
+                    owner = self._table_cells(parent["table_index"])
                     data["parent_text"] = next(
                         (
                             c["text"]
-                            for c in owner.get("cells") or []
+                            for c in owner or ()
                             if c["row"] == parent["row"] and c["column"] == parent["column"]
                         ),
                         None,
                     )
+            elif chunk.rows:
+                # A table without native cells still names the rows that the passage shows.
+                item["data"]["rows"] = list(chunk.rows)
         if b.kind == "record":
+            parts = [self._nodes[key] for key in chunk.block_ids]
+            if len(parts) > 1 and "\n".join(p.text for p in parts) == chunk.text:
+                # Neighbouring records of one array or stream share the passage, each whole.
+                try:
+                    item["data"] = [json.loads(p.text) for p in parts]
+                except ValueError:
+                    item["limitations"].append("unparsed record")
+                return item
             if not chunk.text.endswith(b.text):
                 # The complete object can be huge and would assert fields outside this fragment.
                 item["limitations"].append("partial record")
@@ -337,17 +570,18 @@ class AgentDocument:
         if not force_split and _fits(item, max_size, measure):
             yield item
             return
+        if plain := _without_cells(item):
+            yield from self._fit(plain, max_size, text_budget, measure)
+            return
         # A dense PDF can have dozens of small independently cited blocks in
         # 256 tokens. Partition only when the original text can be reconstructed
         # exactly. Keep each block with its location and repeat the shared heading.
         if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
-            body = "\n".join(b.text for b in blocks)
-            if item["text"].endswith(body) and all(_category(b.kind) == item["category"] for b in blocks):
-                prefix = item["text"].removesuffix(body)
+            texts = _halves(item["text"], [b.text for b in blocks])
+            if texts and all(_category(b.kind) == item["category"] for b in blocks):
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
-                texts = [prefix + "\n".join(b.text for b in blocks[part]) for part in parts]
                 if all(measure(text) <= text_budget for text in texts):
                     for number, part in enumerate(parts, 1):
                         segment = {
@@ -442,13 +676,31 @@ class AgentDocument:
         max_text_size=None,
         graph_aided=False,
         index_titles=False,
+        pack_neighbors=False,
+        _kinds=None,
     ):
-        """Yield self-contained dictionaries. The budget includes the full compact JSON representation."""
+        """Yield evidence packets within a compact JSON budget.
+
+        measure defaults to character count. max_size defaults to 4096 and must
+        be at least 12. max_text_size defaults to one third of max_size and
+        must be at least 4. Select data, program, drawing, prose or media with
+        category. Set graph_aided for context nodes and pack_neighbors to join
+        compatible short passages.
+        """
         if category is not None and category not in {"data", "program", "drawing", "prose", "media"}:
             raise ValueError("Unknown agent category")
-        if max_size < 3 or (max_text_size is not None and max_text_size < 1):
-            raise ValueError("Invalid packet or text budget")
+        # The text gets at most a third of the packet, and four tokens hold any character.
+        if max_text_size is not None:
+            max_text_size = _least(
+                max_text_size,
+                "max_text_size",
+                "a third of max_size",
+                what="the most that a packet's text measures",
+            )
+        max_size = _least(max_size, "max_size", 4096, 3 * MIN_SIZE, what="the most that a packet measures")
         text_budget = min(max_size // 3, max_text_size if max_text_size is not None else max_size // 3)
+        # Where the next piece of each lettering block cut over several packets starts, and the last one.
+        cuts = {}
         for i, chunk in enumerate(
             self.graph.chunks(
                 max_size=text_budget,
@@ -456,10 +708,12 @@ class AgentDocument:
                 pack_rows=False,
                 graph_aided=graph_aided,
                 index_titles=index_titles,
+                pack_neighbors=pack_neighbors,
+                _kinds=_kinds,
             ),
             1,
         ):
-            if category and _category(self._nodes[chunk.block_ids[0]].kind) != category:
+            if category and _category(_lead(self._nodes, chunk).kind) != category:
                 continue
             item = self._packet(chunk, i)
             # A cell address is a citation, not a term describing the subject.
@@ -476,9 +730,89 @@ class AgentDocument:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
                     for ready in self._with_context(packet, chunk, max_size, text_budget, measure):
-                        yield ChunkPacket(ready, text_budget)
+                        yield self._lettered(ChunkPacket(ready, text_budget), chunk, max_size, measure, cuts)
                 else:
-                    yield ChunkPacket(packet, text_budget)
+                    yield self._lettered(ChunkPacket(packet, text_budget), chunk, max_size, measure, cuts)
+
+    def _lettered(self, packet, chunk, budget, measure, cuts):
+        """Where most words that a drawing writes are in capitals, the convention of drawings, the index text
+        writes them in lower case, as people search for them. Text and evidence keep them."""
+        if self._meta.get("cad_lettering") != "capitals":
+            return packet
+        text = packet["text"]
+        if packet.get("category") == "drawing":
+            places = self._placed(packet, chunk, cuts)
+        elif packet.get("kind") in _TABLES and all(
+            e.get("type") == "cad" for e in packet.get("evidence") or [{}]
+        ):
+            places = _rows(packet)
+        else:
+            return packet
+        if not places:
+            return packet
+        index = packet.get("index_text")
+        plain = project(packet, text)
+        # The text in its index form, place for place: a unit cut from the text takes the same stretch of it.
+        packet._lettering = _lower(text, places)
+        if index is None:
+            return packet
+        if index in (text, plain):
+            # The index text is the text or its projection, so it is made again from the text in index form.
+            packet["index_text"] = project(packet, text) if index == plain else packet._lettering
+        elif text in index:
+            packet["index_text"] = index.replace(text, packet._lettering, 1)
+        else:
+            return packet
+        if not _fits(packet, budget, measure):
+            packet["index_text"] = index
+        return packet
+
+    def _placed(self, packet, chunk, cuts):
+        """The places in a drawing packet's text of the words that the index form of its lettering writes in
+        lower case. A block stands in the text whole, or as the piece of it that follows the piece before."""
+        text = packet["text"]
+        keys = {self._ids[k]: k for k in chunk.block_ids}
+        at = _heading(packet)
+        places = []
+        for entry in packet["evidence"]:
+            key = keys.get(entry.get("id"))
+            words = self._words(key) if key is not None else None
+            if not words or not words[0]:
+                continue
+            body = self._nodes[key].text
+            start = text.find(body, at)
+            while start >= 0 and not _whole(text, start, start + len(body)):
+                start = text.find(body, start + 1)
+            first, size = 0, len(body)
+            if start < 0:
+                cut = cuts.get(key, (0, 0))
+                start, first, size = _piece(text, body, at, cut)
+                if start < 0:
+                    continue
+                if first == cut[0]:
+                    cuts[key] = (first + size, first)
+            starts, ends = words
+            i = bisect_right(ends, first)
+            while i < len(starts) and starts[i] < first + size:
+                places.append(
+                    (start + max(starts[i], first) - first, start + min(ends[i], first + size) - first)
+                )
+                i += 1
+            at = start + size
+        return places
+
+    def _words(self, key):
+        """The starts and ends of the words that the index form of a lettering block writes in lower case."""
+        words = self._lettering_words.get(key)
+        if words is None:
+            node = self._nodes[key]
+            found = (
+                cad_lettering(node.text, node.source.get("entity") or "")
+                if node.kind == "cad" and node.text
+                else []
+            )
+            words = self._lettering_words[key] = ([a for a, _ in found], [b for _, b in found])
+        return words
 
     def _with_context(self, packet, chunk, budget, text_budget, measure):
         """Include only grounded context that fits after preserving all primary evidence."""
@@ -531,9 +865,17 @@ class AgentDocument:
                 linked = labels[0] + " · " + index
                 if measure(linked) <= text_budget:
                     index = linked
-        extra = {"context_nodes": refs, "index_text": index}
-        if _fits({**packet, **extra}, budget, measure):
-            yield {**packet, **extra}
+        plain = project(packet, index)
+        # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
+        # budget, and the packet takes the original text before it gives up any context.
+        views = [plain, index] if plain != index and measure(plain) <= text_budget else [index]
+        for view in views:
+            extra = {"context_nodes": refs, "index_text": view}
+            if _fits({**packet, **extra}, budget, measure):
+                yield {**packet, **extra}
+                return
+        if plain := _without_cells(packet):
+            yield from self._with_context(plain, chunk, budget, text_budget, measure)
             return
         # Do not sacrifice a primary cell or its formula for optional breadcrumbs.
         if _fits({**packet, "context_nodes": refs}, budget, measure):
@@ -591,7 +933,12 @@ class AgentDocument:
 
 
 def read_agent(path, *, include_workflows=False, sheet_mode="tables", ocr=None):
-    """Read one source. OCR and static workbook workflow analysis require explicit opt-in."""
+    """Read a local file into an AgentDocument with a layout graph and evidence packets.
+
+    Choose sheet_mode="tables" for inferred grids or "physical" for original
+    XLSX and XLSM rows. Use include_workflows=True for static workbook analysis.
+    OCR is off by default. Keep an accurate file extension for layout selection.
+    """
     path = Path(path)
     ext = path.suffix.lower()
     if sheet_mode != "tables" and ext not in {".xlsx", ".xlsm"}:

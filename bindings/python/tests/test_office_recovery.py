@@ -96,8 +96,10 @@ def test_incomplete_dimension_and_visible_alias_preserve_source():
     assert "hidden sheet" not in doc.content and "hidden row" not in doc.content
     assert doc.metadata["sha256"] == hashlib.sha256(content).hexdigest()
     broken = patch(content, "xl/workbook.xml", lambda x: x.replace(b'state="show"', b'state="private"'))
-    with pytest.raises(doctwill.DocumentError):
-        doctwill.load_bytes("unknown.xlsx", broken)
+    doc = doctwill.load_bytes("unknown.xlsx", broken)
+    # Nothing says that the sheet shows, so it counts as hidden. The file is read all the same.
+    assert "320" not in doc.content and "R-120" not in doc.content
+    assert doc.metadata["incomplete"] and any("whether it shows" in warning for warning in doc.warnings)
     assert not doctwill.load_bytes("original.xlsx", source).metadata.get("worksheet_metadata_repaired")
 
 

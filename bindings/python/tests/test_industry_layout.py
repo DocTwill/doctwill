@@ -32,8 +32,11 @@ def test_financial_table_groups_and_sections(tmp_path):
         cs = g.chunks(budget, measure=measure)
         assert all(measure(c.text) <= budget and c.sources for c in cs)
         (part,) = [c for c in cs if "0.42%" in c.text]
-        assert all(t in part.text for t in ("USD", "2024 / Tax", "R4C5", "東區"))
-        assert "South" not in part.text
+        assert all(t in part.text for t in ("USD", "2024 / Tax", "東區"))
+        assert part.rows[0] <= 4 <= part.rows[1]
+        # The label of two rows stands beside the second one, too.
+        (row,) = [line for line in part.text.splitlines() if "0.42%" in line]
+        assert row.startswith("| 東區 |")
         assert any(r["type"] == "caption" for r in g.relations)
 
 
@@ -183,9 +186,16 @@ def test_dxf_instance_scope_and_visibility(tmp_path):
     assert doc.metadata["cad_units"] == "mm" and "Discarded" not in doc.content
     assert "ISO ⌀25\n±0.1" in doc.content
     cs = doctwill.read_layout(path).chunks(156)
-    (hit,) = [c for c in cs if "Rev-0" in c.text]
-    assert "Aluminium" in hit.text and "Copper" not in hit.text
-    assert len({s["insert"] for s in hit.sources}) == 1
+    # The values of one placement are one text under the block name, which no
+    # chunk parts; the other placement at the same spot keeps its own.
+    (hit,) = [c for c in cs if "Part = Rev-0" in c.text]
+    assert "Block BRACKET\nPart = Rev-0\nAlloy = Aluminium" in hit.text
+    (other,) = [c for c in cs if "Part = Rev-1" in c.text]
+    assert "Block BRACKET\nPart = Rev-1\nAlloy = Copper" in other.text
+    # A packet with evidence from both placements is not called a single one.
+    packets = list(doctwill.read_agent(path).chunks())
+    mixed = [p for p in packets if len({e.get("insert") for e in p["evidence"]} - {None}) > 1]
+    assert mixed and all("scope" not in (p.get("drawing") or {}) for p in mixed)
     with pytest.raises(doctwill.UnsupportedFormatError):
         doctwill.load_bytes("binary.dxf", b"AutoCAD Binary DXF\r\n\x1a\0")
 

@@ -1,0 +1,211 @@
+"""A placement tag alone does not suppress the text of a PDF."""
+
+import doctwill
+import pytest
+from test_pdf_characters import stream, to_unicode
+from test_pdf_mapping import page
+from test_pdf_words import page as write_page
+from test_pdf_words import text
+
+
+@pytest.mark.parametrize("tag", [b"/PlacedPDF BMC", b"/PlacedPDF /MC1 BDC", b"/PlacedPDF <<>> BDC"])
+def test_placement_cannot_hide_all_the_text_on_a_page(tmp_path, tag):
+    font = b"/Subtype/Type1/BaseFont/Helvetica/ToUnicode 7 0 R"
+    cmap = to_unicode(b"1 beginbfrange\n<41> <43> <039A>\nendbfrange")
+    shown = tag + b" /Span BMC [(AB) 12 (C)] TJ EMC EMC"
+    path = page(tmp_path / "placement.pdf", font, shown, {7: stream(cmap)})
+    doc = doctwill.load(path, estimate_ocr=True)
+    assert doc.content.strip() == "ΚΛΜ"
+    assert not doc.warnings
+    assert doc.metadata["page_routes"] == ["native"]
+    assert doc.metadata["ocr_candidates"] == 0
+
+
+def test_placement_does_not_duplicate_an_existing_reading(tmp_path):
+    font = b"/Subtype/Type1/BaseFont/Helvetica"
+    shown = b"(Survey results) Tj 0 -20 Td /PlacedPDF /MC0 BDC (Survey results) Tj EMC"
+    doc = doctwill.load(page(tmp_path / "overlay.pdf", font, shown))
+    assert doc.content.count("Survey results") == 1
+
+
+def paragraphs(doc):
+    content = doc.content.encode()
+    return [content[block["start"] : block["end"]].decode() for block in doc.blocks]
+
+
+def test_drawings_keep_their_positions_and_leave_the_paragraphs_alone(tmp_path):
+    before = text(42, 650, b"At the start of the season.")
+    middle = text(42, 400, b"Measurements were repeated in winter.")
+    after = text(42, 160, b"At the end of the season.")
+    lower = b"/PlacedPDF BMC\n" + text(54, 280, b"Sur") + b"EMC\n"
+    upper = (
+        b"/Figure <</MCID 2>> BDC /PlacedPDF /Mark BDC\n"
+        + text(170, 485, b"12")
+        + b"/Span BMC "
+        + text(96, 485, b"18")
+        + b"EMC\n"
+        + text(50, 550, b"Norte")
+        + b"EMC EMC\n"
+    )
+    path = tmp_path / "labels.pdf"
+    plain = paragraphs(doctwill.load(write_page(path, before + middle + after)))
+    doc = doctwill.load(write_page(path, lower + before + middle + after + upper), location_markers=True)
+    assert paragraphs(doc) == [plain[0], "Norte\n18\n12", plain[1], "Sur", plain[2]]
+    assert doc.content.count("<!-- page 1 -->") == 1
+    assert not doc.tables
+    first, second = doc.metadata["figure_text"]
+    assert [first["block_index"], second["block_index"]] == [1, 3]
+    assert [r["text"] for r in first["runs"]] == ["Norte", "18", "12"]
+    assert first["runs"][0]["bbox_pt"][:2] == pytest.approx([50, 233])
+    assert doc.metadata["block_boxes"]["3"] == second["runs"][0]["bbox_pt"]
+    assert all(b["source"]["page"] == 1 for b in doc.blocks)
+
+
+def test_different_codes_can_repeat_text_and_the_same_codes_can_differ(tmp_path):
+    # A second font maps XYZ to ABC and ABC to a different alphabet.
+    cmap = to_unicode(b"2 beginbfrange\n<58> <5A> <0041>\n<41> <43> <039A>\nendbfrange")
+    font = b"/Subtype/Type1/BaseFont/Helvetica/ToUnicode 7 0 R"
+    shown = (
+        b"/Plain 14 Tf (ABC) Tj /Ink 14 Tf "
+        b"/PlacedPDF BMC 0 -70 Td (XYZ) Tj EMC "
+        b"/PlacedPDF BMC 0 -70 Td [(A) 20 (BC)] TJ EMC"
+    )
+    doc = doctwill.load(page(tmp_path / "two-fonts.pdf", font, shown, {7: stream(cmap)}))
+    assert doc.content.count("ABC") == doc.content.count("ΚΛΜ") == 1
+    assert len(doc.metadata["figure_text"]) == 1
+
+
+def test_one_changed_digit_is_not_a_second_copy(tmp_path):
+    body = text(60, 640, b"Series 2021: 424")
+    placed = b"/PlacedPDF <<>> BDC\n" + text(60, 320, b"Series 2021: 425") + b"EMC\n"
+    path = write_page(tmp_path / "similar.pdf", body + placed)
+    assert paragraphs(doctwill.load(path)) == ["Series 2021: 424", "Series 2021: 425"]
+    with pytest.raises(doctwill.LimitError, match="max_blocks"):
+        doctwill.load(path, max_blocks=1)
+
+
+def test_placement_respects_layers_clips_and_render_mode_in_a_form(tmp_path):
+    entries = b"/Type/XObject/Subtype/Form/BBox[0 0 300 150]/Resources<</Font<</F1 5 0 R>>>>"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[9 0 R]/D<</OFF[9 0 R]>>>>>>",
+        6: stream(text(5, 40, b"Shown") + text(5, 100, b"Outside"), entries),
+        7: stream(text(5, 65, b"Disabled"), entries + b"/OC 9 0 R"),
+        9: b"<</Type/OCG/Name(Private)>>",
+    }
+    resources = b"/Properties<</Layer 9 0 R>>/XObject<</X 6 0 R/Y 7 0 R>>/ExtGState<</Zero<</ca 0>>>>"
+    content = (
+        text(60, 600, b"Ordinary text")
+        + b"/PlacedPDF BMC q 1 0 0 1 70 240 cm 0 0 300 80 re W n /X Do /Y Do Q\n"
+        + b"/OC /Layer BDC "
+        + text(75, 210, b"Hidden")
+        + b"EMC\n"
+        + b"q /Zero gs "
+        + text(80, 180, b"Clear")
+        + b"Q\n"
+        + b"BT /F1 12 Tf 40 100 Td 3 Tr (Invisible) Tj 7 Tr (OnlyClip) Tj ET EMC\n"
+    )
+    doc = doctwill.load(write_page(tmp_path / "form.pdf", content, objects, resources))
+    # An invisible text layer (3 Tr) is the text of a placed scan, as it is outside
+    # placements; text that only clips (7 Tr) is not.
+    assert paragraphs(doc) == ["Ordinary text", "Shown\nInvisible"]
+    run = doc.metadata["figure_text"][0]["runs"][0]
+    assert run["bbox_pt"][:2] == pytest.approx([75, 503])
+
+
+def test_the_invisible_text_layer_of_a_placed_scan_is_read(tmp_path):
+    lines = ["Dear members,", "the annual meeting takes place in March.", "Yours sincerely"]
+    layer = b"".join(text(65, 600 - 20 * i, line.encode()) for i, line in enumerate(lines))
+    layer = layer.replace(b"BT ", b"BT 3 Tr ")
+    assert layer.count(b"3 Tr") == 3
+    head = text(65, 750, b"Volume IV")
+    for before in (head, b""):  # with a running head outside the placement, and the scan alone
+        path = write_page(tmp_path / "scan.pdf", before + b"/PlacedPDF BMC\n" + layer + b"EMC\n")
+        doc = doctwill.load(path)
+        assert [line for line in lines if line not in doc.content] == []
+        assert not doc.warnings
+
+
+def test_whole_placed_page_with_a_running_head_keeps_its_reading_order(tmp_path):
+    body = text(65, 180, b"Last paragraph.") + text(65, 630, b"First paragraph.")
+    head = text(65, 750, b"Volume IV")
+    path = tmp_path / "whole.pdf"
+    expected = doctwill.load(write_page(path, head + body))
+    got = doctwill.load(write_page(path, head + b"/PlacedPDF BMC\n" + body + b"EMC\n"))
+    assert got.content == expected.content
+    assert "First paragraph." in got.content and "Last paragraph." in got.content
+    assert "figure_text" not in got.metadata
+
+
+def test_drawing_before_a_table_keeps_the_table_and_its_block_offsets(tmp_path):
+    labels = b"/PlacedPDF BMC\n" + text(45, 675, b"Estuary") + b"EMC\n"
+    grid = (
+        b"40 400 m 40 490 l S 170 400 m 170 490 l S 300 400 m 300 490 l S\n"
+        b"40 400 m 300 400 l S 40 445 m 300 445 l S 40 490 m 300 490 l S\n"
+        + text(54, 465, b"Depth")
+        + text(186, 465, b"Month")
+        + text(54, 420, b"15")
+        + text(186, 420, b"March")
+    )
+    path = write_page(tmp_path / "grid.pdf", grid + labels)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert paragraphs(doc)[0] == "Estuary"
+    (table,) = doc.tables
+    assert table["start_block"] == 1
+    assert table["end_block"] == len(doc.blocks)
+    assert [c["text"] for c in table["cells"]] == ["Depth", "Month", "15", "March"]
+    assert "March" in paragraphs(doc)[table["end_block"] - 1]
+    assert doc.metadata["figure_text"][0]["block_index"] == 0
+    # The table already uses all of this budget, even while its blocks
+    # are temporarily set aside to insert the graphic ahead of them.
+    with pytest.raises(doctwill.LimitError, match="max_blocks"):
+        doctwill.load(path, max_blocks=len(doc.blocks) - 1)
+
+
+def test_large_stream_keeps_only_the_visible_labels_in_a_nested_placement(tmp_path):
+    content = (
+        text(48, 650, b"Timeline")
+        + b"/PlacedPDF BMC q 50 320 180 170 re W n\n"
+        + b"0 0 m 1 1 l S\n" * 22_000
+        + b"/PlacedPDF BMC\n"
+        + text(62, 430, b"First event")
+        + b"EMC\n"
+        + text(62, 385, b"Second event")
+        + text(62, 270, b"Hidden draft")
+        + b"Q EMC\n"
+    )
+    doc = doctwill.load(write_page(tmp_path / "large.pdf", content))
+    assert paragraphs(doc) == ["Timeline", "First event\nSecond event"]
+    assert len(doc.metadata["figure_text"]) == 1
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_frame_drawn_in_segments_can_clip_a_placed_label(tmp_path, outside):
+    frame = b"q 30 200 m 220 200 l 225 200 230 205 230 210 c 230 460 l 30 460 l h W n\n"
+    mark = b"/PlacedPDF BMC\n"
+    content = (
+        text(50, 600, b"Stations")
+        + (frame + mark if outside else mark + frame)
+        + text(44, 330, b"Main station")
+        + text(44, 75, b"Below the frame")
+        + b"Q EMC\n"
+    )
+    doc = doctwill.load(write_page(tmp_path / "path.pdf", content))
+    assert paragraphs(doc) == ["Stations", "Main station"]
+
+
+def test_reusing_a_form_through_two_clips_and_a_hidden_layer(tmp_path):
+    form = b"/Type/XObject/Subtype/Form/BBox[0 0 200 180]/Resources<</Font<</F1 5 0 R>>>>"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[9 0 R]/D<</OFF[9 0 R]>>>>>>",
+        6: stream(text(5, 40, b"South") + text(5, 120, b"North") + text(5, 75, b"Middle"), form),
+        7: stream(b"/PlacedPDF BMC\n" + text(5, 130, b"Private") + b"EMC", form + b"/OC 9 0 R"),
+        9: b"<</Type/OCG/Name(Private)>>",
+    }
+    resources = b"/Properties<</Layer 9 0 R>>/XObject<</Map 6 0 R/Hidden 7 0 R>>"
+    content = (
+        text(42, 550, b"Route")
+        + b"q 1 0 0 1 60 240 cm /Hidden Do /PlacedPDF BMC /OC /Layer BDC /Map Do EMC\n"
+        b"q 0 0 200 60 re W n /Map Do Q q 0 100 200 70 re W n /Map Do Q EMC Q\n"
+    )
+    doc = doctwill.load(write_page(tmp_path / "bands.pdf", content, objects, resources))
+    assert paragraphs(doc) == ["Route", "North\nSouth"]

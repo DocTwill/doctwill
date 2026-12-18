@@ -11,6 +11,7 @@ from pathlib import Path
 
 from doctwill.core.base import UnsupportedFormatError
 
+from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
 from .layers import EmbeddingLayer, embedding_layers
 
@@ -27,11 +28,15 @@ class Block:
 
 @dataclass
 class LayoutChunk:
+    """A passage with its source blocks, locations, parent and zero-based index."""
+
     text: str
     block_ids: list[str]
     sources: list[dict]
     parent: str | None
     index: int
+    # The first and last row of its table, counted from one.
+    rows: tuple[int, int] | None = field(default=None, kw_only=True)
 
     @property
     def layers(self) -> list[EmbeddingLayer]:
@@ -54,6 +59,7 @@ class GraphChunk(LayoutChunk):
 
     @property
     def section_path(self) -> tuple[str, ...]:
+        """Return distinct heading, sheet and grid IDs from the inferred context."""
         return tuple(
             dict.fromkeys(
                 n["id"]
@@ -65,12 +71,21 @@ class GraphChunk(LayoutChunk):
 
 @dataclass
 class DocumentGraph:
+    """Ordered blocks, source locations, relations and warnings for a single file."""
+
     filename: str
     digest: str
     blocks: list[Block] = field(default_factory=list)
     relations: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     version: int = 1
+    # No fields: the native document, which cuts its own tables, and the ID of each of its blocks here.
+    _native = None
+    _ids = None
+
+    def __getstate__(self):
+        """The native document stays in its process. Without it, tables are cut like their text."""
+        return {k: v for k, v in vars(self).items() if k != "_native"}
 
     def add(self, kind, text, source, parent=None, **attrs):
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
@@ -81,6 +96,7 @@ class DocumentGraph:
         self.relations.append({"source": source, "type": kind, "target": target, **attributes})
 
     def to_dict(self):
+        """Return a dictionary of the graph and its document identity."""
         return asdict(self)
 
     def context(
@@ -178,12 +194,17 @@ class DocumentGraph:
         pack_rows: bool = True,
         graph_aided: bool = False,
         index_titles: bool = False,
+        pack_neighbors: bool = False,
+        _kinds: frozenset[str] | None = None,
     ) -> list[LayoutChunk]:
         """Pack related siblings. Size includes the heading path and repeated table header.
 
         Supply a tokenizer's length function to bound tokens instead of characters.
         On long sheets pack adjacent rows with a shared header. Set pack_rows=False
-        for individually indexed rows. IDs are local to a graph and content hash.
+        for individually indexed rows. Set pack_neighbors=True to also join neighbouring
+        sections, pages, code lines and parts of one table within a page area while they
+        fit; rows, records, formulas, procedures, controls and drawings stay alone.
+        IDs are local to a graph and content hash.
         Set graph_aided=True for separate index_text and context_nodes. Text and primary sources are unchanged.
         Use index_titles=True to prefix index_text with titles only where the whole body fits.
         """
@@ -205,8 +226,20 @@ class DocumentGraph:
             if lookup[k].text and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
+        from .structure import inherited_names
+
+        inherited = inherited_names(self, lookup)
+        # Headings the drawing reader made for a sheet or a group of its objects.
+        sections = {
+            b.parent
+            for b in self.blocks
+            if b.kind == "cad" and b.parent and lookup[b.parent].kind == "heading"
+        }
         chunks = []
         lines, members = [], []
+        budget = LineBudget(measure, max_size)
+        # The rows of a Markdown table that lines hold, counted from one: its header is row 1.
+        table_rows = []
         previous = None
 
         def flush():
@@ -219,10 +252,13 @@ class DocumentGraph:
                         [m.source for m in sources],
                         members[0].parent,
                         len(chunks),
+                        rows=(table_rows[0], table_rows[-1]) if table_rows else None,
                     )
                 )
             lines.clear()
+            budget.clear()
             members.clear()
+            table_rows.clear()
 
         from itertools import groupby
 
@@ -234,6 +270,8 @@ class DocumentGraph:
                     yield from group
                     continue
                 flush()
+                if _kinds and "row" not in _kinds:
+                    continue
                 if "merged_html" in lookup[grid_id].attributes:
                     # The grid already emitted the original visible cells.
                     continue
@@ -241,7 +279,53 @@ class DocumentGraph:
                     chunk.index = len(chunks)
                     chunks.append(chunk)
 
+        from . import _records
+        from ._units import UNIT
+
+        # JSON records gather here. With pack_neighbors, neighbours of one array or stream share a passage
+        # while its text and its index text fit one search unit, so that the passage is found whole and
+        # given whole. Records are counted in tokens line by line: a caller's measure may count the bytes
+        # of a short text instead, an upper bound that would keep every small record alone. The counts of
+        # the lines belong to this document: ingest() hands down its own measure of lines, and without one
+        # a new one serves this call.
+        records = []
+        by_line = getattr(measure, "lines", None)
+
+        def flush_records():
+            nonlocal by_line
+            if pack_neighbors and by_line is None:
+                from .ingestion import _Tokens
+
+                by_line = _Tokens()
+            room, counted = (min(max_size, UNIT), by_line) if pack_neighbors else (max_size, measure)
+            for text, refs, view in _records.passages(records, room, room, counted, pack_neighbors):
+                parts = [text] if measure(text) <= max_size else list(_split(text, "", max_size, measure))
+                for part in parts:
+                    chunk = LayoutChunk(
+                        part, [r.id for r in refs], [r.source for r in refs], refs[0].parent, len(chunks)
+                    )
+                    if view is not None and part == text:
+                        chunk.index_text = view
+                    chunks.append(chunk)
+            records.clear()
+
         for b in ordered():
+            if _kinds and b.kind not in _kinds:
+                continue
+            # Ingestion includes the whole binding on the procedure itself. Keep
+            # the separate control node for callers traversing the layout graph.
+            if _kinds and "procedure" in _kinds:
+                if b.kind == "control" and b.attributes.get("described"):
+                    continue
+                if b.kind == "procedure" and b.attributes.get("empty"):
+                    continue
+            found = _records.record(b)
+            if records and not (found and _records.siblings(records[-1][0], b)):
+                flush_records()
+            if found:
+                flush()
+                records.append((b, found))
+                continue
             if b.kind == "grid" and "merged_html" in b.attributes:
                 flush()
                 table = b.attributes["merged_html"]
@@ -251,7 +335,9 @@ class DocumentGraph:
                 for part in parts:
                     chunks.append(LayoutChunk(part, [b.id], [b.source], b.id, len(chunks)))
                 continue
-            if not b.text or b.id in attached or b.kind in {"notes", "header", "footer"}:
+            # A graph holds speaker notes only when asked to; they follow their slide's own text. A header or
+            # footer is read once, where its section begins or ends, and goes into the passage there.
+            if not b.text or b.id in attached:
                 continue
             if (
                 b.kind in {"heading", "sheet", "grid"}
@@ -259,22 +345,39 @@ class DocumentGraph:
                 and measure(b.text + "\n ") <= max_size // 2
             ):
                 continue
+            # The drawing reader puts objects under the heading of their sheet or record group;
+            # its own summary lines there stay apart from the objects.
+            section = b.parent in sections and b.kind in {"cad", "text"}
             key = (
-                b.parent,
-                b.source.get("page", b.source.get("page_hint")),
-                b.source.get("slide"),
-                b.source.get("sheet"),
-                b.source.get("layout"),
-                b.source.get("layer"),
-                b.source.get("insert"),
-                b.kind if b.kind in {"table", "chart", "image", "cad"} else None,
+                (b.parent, b.kind)
+                if section
+                else (
+                    b.parent,
+                    b.source.get("page", b.source.get("page_hint")),
+                    b.source.get("slide"),
+                    b.source.get("sheet"),
+                    b.source.get("layout"),
+                    b.source.get("layer"),
+                    b.source.get("insert"),
+                    b.kind if b.kind in {"table", "chart", "image", "cad", "notes"} else None,
+                )
             )
+            # A callable macro gets a passage of its own. Small internal helpers
+            # may share one within their module, keeping each block's line range.
+            helper = b.kind == "procedure" and b.attributes.get("helper")
+            if helper:
+                key = ("procedure", b.source["module"])
             isolate = (
-                b.kind in {"table", "control", "procedure", "record", "code", "formula"}
+                (b.kind in {"table", "control", "procedure", "record", "code", "formula"} and not helper)
+                or b.kind in {"video", "audio", "media"}
                 or b.id in captions
-                or (b.kind == "cad" and not b.source.get("insert"))
+                or (b.kind == "cad" and not b.source.get("insert") and not section)
             )
-            if key != previous or isolate:
+            if (
+                key != previous
+                or isolate
+                or (helper and lines and by_line and by_line("\n".join([*lines, b.text])) > UNIT)
+            ):
                 flush()
             previous = key
             path = []
@@ -291,7 +394,20 @@ class DocumentGraph:
             heading = " › ".join(reversed(path))
             if heading and measure(heading + "\n") > max_size // 2:
                 heading = next((v for v in path if v and measure(v + "\n") <= max_size // 2), "")
-            if b.kind == "cad":
+            if b.kind == "table" and self._native is not None:
+                parts = self._cut_table(b, heading, lookup, max_size, measure)
+                shown = parts[0].block_ids[1:] if parts else []
+                while chunks and chunks[-1].block_ids == shown:
+                    chunks.pop()
+                caption = captions.get(b.id)
+                if caption and caption.id not in shown:
+                    whole = _split(caption.text, "", max_size, measure)
+                    parts[:0] = [LayoutChunk(t, [caption.id], [caption.source], b.parent, 0) for t in whole]
+                for part in parts:
+                    part.index = len(chunks)
+                    chunks.append(part)
+                continue
+            if b.kind == "cad" and not section:
                 heading = " › ".join(
                     dict.fromkeys(
                         str(x)
@@ -304,6 +420,9 @@ class DocumentGraph:
                         if x
                     )
                 )
+            if b.kind == "notes":
+                # Speaker notes follow the text of their slide, under a label that says what they are.
+                heading = "Notes"
             if b.id in captions:
                 caption = captions[b.id].text
                 heading = "\n".join(filter(None, (heading, caption)))
@@ -320,7 +439,9 @@ class DocumentGraph:
                     except ValueError:
                         fragments = None
                 else:
-                    fragments = chunk_html(rows, heading, max_size, measure)
+                    names = inherited.get(b.id)
+                    labels = names if isinstance(names, dict) else None
+                    fragments = chunk_html(rows, heading, max_size, measure, labels)
                 if fragments:
                     refs = [b] + ([captions[b.id]] if b.id in captions else [])
                     for fragment in fragments:
@@ -334,21 +455,27 @@ class DocumentGraph:
                             )
                         )
                     continue
-            # Split Markdown tables by complete rows and repeat their header.
-            if b.kind == "table" and len(rows) > 2 and re.fullmatch(r"[ |:\-]+", rows[1]):
-                heading = "\n".join(filter(None, [heading, *rows[:2]]))
+            # Split Markdown tables by complete rows and repeat their header. A part of a table over pages that
+            # has no header of its own repeats the names of the part that it continues: Markdown puts a row above
+            # every rule line, and in such a part that row is its first row.
+            first_row = None
+            names = inherited.get(b.id) if b.kind == "table" else None
+            names = names if isinstance(names, str) else None
+            if b.kind == "table" and len(rows) > (1 if names else 2) and re.fullmatch(r"[ |:\-]+", rows[1]):
+                heading = "\n".join(filter(None, [heading, names or rows[0], rows[1]]))
                 # A prose row can occupy nearly the entire budget. Repeating
                 # that row as a header leaves only a handful of tokens per chunk.
-                if measure(heading + "\n" + rows[2][:1]) <= max_size // 2:
-                    units = rows[2:]
+                if measure(heading + "\n" + rows[-1][:1]) <= max_size // 2:
+                    units = [rows[0], *rows[2:]] if names else rows[2:]
+                    first_row = 1 if names else 2
                 else:
                     # The header itself is oversized. Retain every character.
                     heading = captions[b.id].text if b.id in captions else ""
                     units = [text]
             else:
                 units = [text]
-            for unit in units:
-                if lines and measure("\n".join(lines + [unit])) > max_size:
+            for number, unit in enumerate(units, first_row or 0):
+                if lines and not budget.fits(lines, unit):
                     flush()
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
@@ -357,44 +484,103 @@ class DocumentGraph:
                     for part in _split(unit, prefix, max_size, measure):
                         lines.append(part)
                         members.append(b)
+                        if first_row:
+                            table_rows.append(number)
                         flush()
                     continue
                 if not lines and prefix:
                     lines.append(heading)
                 lines.append(unit)
+                if first_row:
+                    table_rows.append(number)
                 if not members or members[-1] is not b:
                     members.append(b)
             if isolate:
                 flush()
+        flush_records()
         flush()
+        if pack_neighbors:
+            from ._join import join
+
+            chunks = join(self, chunks, max_size, measure)
+        if _kinds and "procedure" in _kinds:
+            from ._workflows import macro_index
+
+            macro_index(chunks, lookup, measure, max_size)
         if graph_aided or index_titles:
             from .structure import enrich
 
             return enrich(self, chunks, max_size, measure, index_titles=index_titles)
         return chunks
 
+    def _cut_table(self, b, lead, lookup, max_size, measure):
+        """Whole rows below the title, the column names and the labels that they need. The first chunk also
+        cites what it shows from above the table, such as a caption or a title in a table of its own."""
+        count = None if getattr(measure, "_byte_bound", False) else measure
+        parts = self._native._table_passages(
+            b.source["table_index"], max_size, lead, count, getattr(measure, "_counter", None)
+        )
+        chunks = []
+        for text, above, rows, places in parts:
+            refs = [lookup[self._ids[i]] for i in above if i in self._ids]
+            source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
+            ids, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
+            chunks.append(LayoutChunk(text, ids, sources, b.parent, 0, rows=rows))
+        return chunks
+
 
 def _split(text, prefix, budget, measure):
-    """Cut only between Unicode characters, preferring a word boundary."""
+    """Cut only between Unicode characters, preferring a word boundary.
+
+    A measure that tells where its tokens end (`measure.token_ends`) places each cut from them, and one exact
+    measurement usually confirms it. Any other measure is searched by halving."""
+    ends = getattr(measure, "token_ends", None)
+    stops = ends(text) if ends else None
+    room = budget - measure(prefix) if stops and prefix else budget
+    done = 0
     while text:
-        low, high = 0, min(len(text), max(64, budget * 10))
-        while low < high:
-            mid = (low + high + 1) // 2
-            if measure(prefix + text[:mid]) <= budget:
-                low = mid
-            else:
-                high = mid - 1
+        low = _by_tokens(text, prefix, budget, measure, stops, done, room) if stops else 0
         if not low:
-            if prefix:
-                prefix = ""
-                continue
-            raise ValueError("One character exceeds max_size")
-        if low < len(text):
-            at = max(text.rfind(c, low // 2, low) for c in (" ", "\n", "。"))
-            if at >= 0 and measure(prefix + text[: at + 1]) <= budget:
-                low = at + 1
+            high = min(len(text), max(64, budget * 10))
+            while low < high:
+                mid = (low + high + 1) // 2
+                if measure(prefix + text[:mid]) <= budget:
+                    low = mid
+                else:
+                    high = mid - 1
+            if not low:
+                if prefix:
+                    prefix, room = "", budget
+                    continue
+                raise ValueError("One character exceeds max_size")
+            if low < len(text):
+                at = max(text.rfind(c, low // 2, low) for c in (" ", "\n", "。"))
+                if at >= 0 and measure(prefix + text[: at + 1]) <= budget:
+                    low = at + 1
         yield prefix + text[:low]
         text = text[low:]
+        done += low
+
+
+def _by_tokens(text, prefix, budget, measure, stops, done, room):
+    """Where to cut text, read from where the tokens of the whole text end, at a word boundary when one
+    stands in the second half. Each try that is over steps back as many tokens. 0 when a few tries fail."""
+    from bisect import bisect_right
+
+    first = bisect_right(stops, done)
+    at = first + room - 1
+    for _ in range(4):
+        if at < first:
+            return 0
+        end = len(text) if at >= len(stops) - 1 else min(len(text), stops[at] - done)
+        if end < len(text):
+            space = max(text.rfind(c, end // 2, end) for c in (" ", "\n", "。"))
+            end = space + 1 if space >= 0 else end
+        over = measure(prefix + text[:end]) - budget
+        if over <= 0:
+            return end
+        at = min(at, len(stops) - 1) - over
+    return 0
 
 
 def _digest(path):
@@ -408,7 +594,13 @@ def _digest(path):
 def read_layout(
     path, *, ocr=None, include_notes=False, render_word=False, include_workflows=False, sheet_mode="tables"
 ) -> DocumentGraph:
-    """Read ordered blocks, preserving source positions. Static workbook workflows are opt-in."""
+    """Build a DocumentGraph from a local path. Use an accurate extension.
+
+    For XLSX and XLSM, select inferred tables (default) or physical rows with
+    sheet_mode. include_workflows opts into static workflow analysis. For PPTX
+    use include_notes=True for speaker notes. For DOCX use render_word=True to
+    request page matching through LibreOffice. OCR is off by default.
+    """
     path = Path(path)
     fmt = path.suffix.lower()
 
@@ -460,7 +652,7 @@ def _field_runs(blocks):
     return matches
 
 
-def _native_graph(graph, path, ocr, native=None):
+def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
@@ -472,11 +664,23 @@ def _native_graph(graph, path, ocr, native=None):
     meta = doc.metadata
     stack = []
     previous = None
-    tables = doc.tables
+    graph._native, graph._ids = doc, {}
+    tables = doc._table_layout()
     table_ids = []
     blocks = doc._compat_blocks()
     fields = _field_runs(blocks)
+    # Prose read from a picture keeps its earlier kind, and with it its category.
+    read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
+    # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
+    # the text of the masters, which stands after every slide.
+    spoken = list(reversed(notes))
     for index, kind, level, source, text in blocks:
+        while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
+            number, note = spoken.pop()
+            graph.add("notes", note, {"type": "notes", "slide": number})
+            previous = graph.blocks[-1]
+        if kind == "text" and index in read:
+            kind = "ocr"
         attrs = {"numeric_field": True} if index in fields else {}
         if source["type"] == "cad" and kind != "table":
             kind = "cad"
@@ -505,6 +709,7 @@ def _native_graph(graph, path, ocr, native=None):
             attrs["range"] = tables[n]["range"]
             attrs["parent_cell"] = tables[n].get("parent_cell")
         bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
+        graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
         if kind == "table":
@@ -515,6 +720,8 @@ def _native_graph(graph, path, ocr, native=None):
                 graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
             table_ids.append(bid)
         previous = graph.blocks[-1]
+    for number, note in reversed(spoken):
+        graph.add("notes", note, {"type": "notes", "slide": number})
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
 
@@ -585,6 +792,8 @@ def _pages(graph, path, ocr, native=None):
         doc = UnifiedDocumentLoader(ocr_provider=ocr).load(
             path, extract_images=True, ocr_images=ocr is not None
         )
+    if not pdf and doc.metadata.extra.get("incomplete"):
+        graph.warnings.extend(doc.metadata.extra["warnings"])
     result = {"content": doc.json_content}
     stack = []
     last = None
@@ -605,7 +814,9 @@ def _pages(graph, path, ocr, native=None):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             kind = "heading"
-        parent = stack[-1][1] if stack and kind not in {"header", "footer"} else None
+        # A Word header or footer stands in the flow of its section, under the heading in force
+        # there; it is never a heading itself.
+        parent = stack[-1][1] if stack else None
         if pdf and kind == "normal" and len(stack) > 1 and loc.get("bbox_pt"):
             # A full-width paragraph below two columns closes the column heading.
             left, _, right, _ = loc["bbox_pt"]
@@ -628,7 +839,7 @@ def _pages(graph, path, ocr, native=None):
         connect(
             graph,
             getattr(doc.metadata, "table_continuations", ()),
-            getattr(doc.metadata, "aligned_table_margins", ()),
+            getattr(doc.metadata, "table_parts", ()),
         )
 
 
@@ -660,24 +871,50 @@ def _word_pages(graph, path):
                 b.source["pagination"] = "libreoffice"
 
 
-def _slides(graph, path, ocr, include_notes):
-    from pptx import Presentation
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
+def _slides(graph, path, ocr, include_notes, native=None):
+    from ._deck import Presentation
+    from ._native import Loader
+    from ._slide_blocks import by_slide, group_labels, label
+    from .workbook.package import flagged, truth
 
-    def _pptx_hidden(shape):
-        node = shape._element.find("./*/{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")
-        return node is not None and node.get("hidden") in ("1", "true")
+    if native is None:
+        loader = Loader(include_table_cells=True)
+        native = (
+            loader.load(path)
+            if isinstance(path, Path)
+            else loader.load_bytes(graph.filename, path.getvalue())
+        )
+    if native.metadata.get("package_recovered"):
+        from ._native import _DeckArchive, _recover_package
 
+        graph.warnings.extend(native.warnings)
+        if not isinstance(path, _DeckArchive):
+            import io
+
+            if isinstance(path, Path):
+                with path.open("rb") as stream:
+                    data = stream.read((64 << 20) + 1)
+            else:
+                data = path.getvalue()
+            if hashlib.sha256(data).hexdigest() == graph.digest:
+                result = _recover_package(data, "slides.pptx", 256 << 20)
+                if result is None:
+                    raise ValueError("The damaged presentation could not be read again")
+                path = io.BytesIO(result[0])
+            elif isinstance(path, Path):
+                raise ValueError("Presentation changed during extraction")
+    readings = by_slide(native)
     deck = Presentation(str(path) if isinstance(path, Path) else path)
     pending = []
 
     def visit(shapes, parent, groups=(), transform=(1, 1, 0, 0)):
         sx, sy, tx, ty = transform
-        for shape in sorted(shapes, key=lambda s: (s.top or 0, s.left or 0)):
-            if _pptx_hidden(shape):
+        for shape in shapes:
+            if flagged(shape.hidden):
                 continue
-            x, y = tx + (shape.left or 0) * sx, ty + (shape.top or 0) * sy
-            w, h = (shape.width or 0) * sx, (shape.height or 0) * sy
+            left, top, width, height = shape.bounds()
+            x, y = tx + left * sx, ty + top * sy
+            w, h = width * sx, height * sy
             loc = {
                 "slide": number,
                 "shape": shape.shape_id,
@@ -686,85 +923,73 @@ def _slides(graph, path, ocr, include_notes):
             }
             if shape.rotation:
                 graph.warnings.append(f"Unrotated bounds: slide {number}, shape {shape.shape_id}")
-            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            if shape.is_group:
                 group = graph.add("group", "", loc, parent)
                 ids[shape.shape_id] = group
-                xf = shape._element.grpSpPr.xfrm
                 child = transform
-                if xf is not None and xf.chExt is not None and xf.chOff is not None:
-                    a, b = w / (xf.chExt.cx or 1), h / (xf.chExt.cy or 1)
-                    child = a, b, x - a * xf.chOff.x, y - b * xf.chOff.y
+                if (frame := shape.child_frame) is not None:
+                    off_x, off_y, ext_x, ext_y = frame
+                    a, b = w / (ext_x or 1), h / (ext_y or 1)
+                    child = a, b, x - a * off_x, y - b * off_y
                 visit(shape.shapes, group, groups + (shape.shape_id,), child)
                 continue
-            kind, text = "text", ""
-            attrs = {}
-            if shape.has_table:
-                kind = "table"
-                text = "\n".join(" | ".join(cell.text for cell in row.cells) for row in shape.table.rows)
-                if any(cell.is_merge_origin for cell in shape.table.iter_cells()):
-                    attrs["cells"] = [
-                        (i, j, cell.span_height, cell.span_width, cell.text)
-                        for i, row in enumerate(shape.table.rows, 1)
-                        for j, cell in enumerate(row.cells, 1)
-                        if not cell.is_spanned and (cell.text or cell.is_merge_origin)
-                    ]
-            elif shape.has_chart:
-                chart = shape.chart
-                title = chart.chart_title.text_frame.text if chart.has_title else ""
-                parts = [title]
-                try:
-                    plots = list(chart.plots)
-                    for plot in plots:
-                        try:
-                            labels = [c.label for c in plot.categories]
-                        except (AttributeError, ValueError):
-                            labels = []
-                        for series in plot.series:
-                            parts.append(str(series.name or ""))
-                            parts.extend(
-                                f"{labels[i] if i < len(labels) else i + 1}: {v}"
-                                for i, v in enumerate(series.values)
-                            )
-                except (ValueError, NotImplementedError):
-                    # A valid chart can have no python-pptx plot implementation
-                    # (e.g. ofPieChart). Its embedded cache still contains labels
-                    # and values. Match points by index, never positional zip.
-                    parts = [title]
-                    parts.extend(_cached_chart_series(chart._chartSpace))
-                    graph.warnings.append(f"Read chart cache on slide {number}")
-                kind, text = "chart", "\n".join(filter(None, parts))
-            elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                kind = "image"
-                if ocr is not None:
-                    text = ocr.process_image(shape.image.blob).text
-            elif shape.has_text_frame:
-                text = shape.text.strip()
-                if shape.shape_id in titles:
-                    kind = "heading"
-            elif shape.shape_type == MSO_SHAPE_TYPE.LINE:
-                ends = [shape._element.xpath(f".//a:{name}Cxn") for name in ("st", "end")]
-                if all(ends):
-                    pending.append(tuple(int(end[0].get("id")) for end in ends))
-                continue
-            if text or kind == "image":
-                ids[shape.shape_id] = graph.add(
-                    kind, text, loc, None if kind == "heading" else parent, **attrs
-                )
-                if kind == "heading" and not groups:
-                    parent = ids[shape.shape_id]
+            # cNvPr ids are slide-local. Repeated ids make the place ambiguous.
+            if parent and shape.has_text_frame:
+                group_text[shape.shape_id] = label(shape.text)
+            picture = shape.is_picture
+            if picture and shape.description:
+                description = label(shape.description)
+                if parent:
+                    group_text[shape.shape_id] = description
+                pictures[description] = pictures.get(description, 0) + 1
+            positions[shape.shape_id] = (loc, parent) if shape.shape_id not in positions else None
+            if picture:
+                text = ocr.process_image(shape.image.blob).text if ocr is not None else ""
+                ids[shape.shape_id] = graph.add("image", text, loc, parent)
+            elif shape.is_line and (ends := shape.ends) is not None:
+                pending.append(ends)
+
+    def write(blocks, positions=None):
+        heading = None
+        labels = group_labels(blocks) if positions and group_text else {}
+        for block in blocks:
+            source = block.source
+            parent = heading
+            if positions is not None and (place := positions.get(block.shape)):
+                loc, group = place
+                source = {**source, **loc}
+                # Group membership is a physical citation. Keep the logical
+                # heading of paragraphs and repeated labels. A complete,
+                # distinct group label still heads its own part of the drawing.
+                if group and (
+                    block.kind in ("chart", "table")
+                    or block.shape in labels
+                    and group_text.get(block.shape) == labels[block.shape]
+                    and pictures.get(labels[block.shape], 0) < 2
+                ):
+                    parent = group
+            if block.kind == "heading":
+                parent = None
+            bid = graph.add(block.kind, block.text, source, parent, **block.attributes)
+            if "shape" in source:
+                ids[source["shape"]] = bid
+            if block.kind == "heading":
+                heading = bid
 
     for number, slide in enumerate(deck.slides, 1):
         ids = {}
         pending.clear()
-        if slide._element.get("show") in ("0", "false"):
+        shows = truth(slide._element.get("show", "1"))
+        if not shows:
+            if shows is None:
+                graph.warnings.append(f"Left out slide {number}: it does not say clearly whether it shows.")
             continue
-        titles = {
-            s.shape_id
-            for s in slide.shapes
-            if s.has_text_frame
-            and (s == slide.shapes.title or "title" in s.name.lower() and "subtitle" not in s.name.lower())
-        }
+        blocks = readings.pop(number, ())
+        positions = {}
+        group_text = {}
+        pictures = {}
         visit(slide.shapes, None)
+        write(blocks, positions)
         for a, b in pending:
             if a in ids and b in ids:
                 graph.link(ids[a], "connected_to", ids[b])
@@ -774,8 +999,13 @@ def _slides(graph, path, ocr, include_notes):
                 if slide.has_notes_slide and slide.notes_slide.notes_text_frame
                 else None
             )
-            if note:
-                graph.add("notes", note, {"slide": number})
+            if note and note.strip():
+                # A line break within a paragraph of the notes is a line of the passage.
+                graph.add("notes", note.replace("\v", "\n"), {"type": "notes", "slide": number})
+    # Fixed text from a layout or master belongs to the document. A slide
+    # without a readable shape tree still has its native slide citation.
+    for blocks in readings.values():
+        write(blocks)
 
 
 def _merged_worksheets(path, native=None):
@@ -795,12 +1025,10 @@ def _merged_worksheets(path, native=None):
 
 
 def _sheets(graph, path, include_workflows, sheet_mode, native=None):
-    from openpyxl.formula import Tokenizer
-    from openpyxl.formula.tokenizer import TokenizerError
-
     from doctwill import DocumentError, Loader
     from doctwill.contextual import _physical_tables, _tables
     from doctwill.workbook import read_workbook
+    from doctwill.workbook._formula import references as formula_references
     from doctwill.workbook.package import range_position
 
     def load_inventory():
@@ -816,6 +1044,13 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
     definitions = []
     visibility = {}
     with read_workbook(path, filename=graph.filename, include_formulas=True) as book:
+        graph.warnings.extend(book.warnings)
+        # The native reader counts the cells that do not show what they hold. Only where there are any,
+        # or where it left out what it could not read, it has to name them. When it cannot, nothing is
+        # read: the typed cells would tell them.
+        counted = {} if native is None else native.metadata.get("hidden_content", {})
+        ask = native is None or {"cells", "formulas"} & counted.keys() or native.metadata.get("incomplete")
+        unseen = book._unseen() if ask else {}
         for sheet in book.sheets:
             if sheet.state != "visible":
                 continue
@@ -854,7 +1089,8 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                 if hidden.intersection(table.header_rows):
                     graph.warnings.append(f"Skipped hidden header: {sheet.name}!{table.range}")
             read_grids = _physical_tables if sheet_mode == "physical" else _tables
-            for grid, entries in read_grids(sheet, graph.digest):
+            gone, secret = map(frozenset, unseen.get(sheet.name, ((), ())))
+            for grid, entries in read_grids(sheet, graph.digest, gone):
                 origin = grid.source["range"].split(":")[0]
                 if origin in candidates:
                     ref, text = candidates[origin]
@@ -868,7 +1104,7 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                 for row, addresses in entries:
                     formulas, references = {}, {}
                     for addr in addresses:
-                        if addr not in sheet.formulas:
+                        if addr not in sheet.formulas or addr in secret:
                             continue
                         formula = sheet.formulas[addr]
                         # A shared formula follower stores only a group number. The
@@ -890,14 +1126,11 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                             formula = expanded.get((sheet.name, addr))
                         formulas[addr] = formula
                         if formula:
-                            try:
-                                references[addr] = [
-                                    t.value
-                                    for t in Tokenizer(formula).items
-                                    if t.type == "OPERAND" and t.subtype == "RANGE"
-                                ]
-                            except (TokenizerError, IndexError):
+                            operands = formula_references(formula)
+                            if operands is None:
                                 graph.warnings.append(f"Unparsed formula: {sheet.name}!{addr}")
+                            else:
+                                references[addr] = operands
                     row.attributes.update(formulas=formulas, references=references)
                     dynamic = [
                         cell
@@ -908,7 +1141,7 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                         row.attributes["dynamic_references"] = dynamic
                     graph.blocks.append(row)
             for picture in sheet.images:
-                if picture.from_cell and hidden_cell(picture.from_cell):
+                if picture.hidden or picture.from_cell and hidden_cell(picture.from_cell):
                     continue
                 graph.add(
                     "image",
@@ -918,7 +1151,7 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
                     is_fallback=picture.is_fallback,
                 )
             for chart in sheet.charts:
-                if chart.from_cell and hidden_cell(chart.from_cell):
+                if chart.hidden or chart.from_cell and hidden_cell(chart.from_cell):
                     continue
                 graph.add(
                     "chart",
@@ -957,15 +1190,19 @@ def _sheets(graph, path, include_workflows, sheet_mode, native=None):
 
 
 def _cached_chart_series(root):
+    # ElementTree does not take namespace wildcards in iter(); match local names.
+    def under(node, name):
+        return (n for n in node.iter() if isinstance(n.tag, str) and n.tag.rpartition("}")[2] == name)
+
     def points(node):
         if node is None:
             return {}
-        return {p.get("idx"): p.findtext("{*}v", default="") for p in node.iter("{*}pt")}
+        return {p.get("idx"): p.findtext("{*}v", default="") for p in under(node, "pt")}
 
-    for series in root.iter("{*}ser"):
+    for series in under(root, "ser"):
         name = series.find("{*}tx")
         if name is not None:
-            yield next((node.text for node in name.iter("{*}v") if node.text), "")
+            yield next((node.text for node in under(name, "v") if node.text), "")
         labels = points(series.find("{*}cat")) or points(series.find("{*}xVal"))
         values = points(series.find("{*}val")) or points(series.find("{*}yVal"))
         for key, value in values.items():

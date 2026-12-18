@@ -1,0 +1,749 @@
+//! Bound the program that a page asks the PDF reader to execute.
+//!
+//! ISO 32000-1, 7.7.3.3 and 8.10: a page concatenates its content streams,
+//! and each Do paints a form again, including all its children. Neither the
+//! length of the file nor a recursion limit bounds that work. Count a form
+//! once in its own resource scope, charge it on every use, and replace only
+//! pages that cannot be read safely. Even the library's first text read can
+//! inspect *other* pages, so this precedes all extraction.
+use super::pdf_update::Update;
+use doctwill_core::{Result, invalid, quietly};
+use doctwill_pdf::{
+    PdfDocument,
+    content::{Operator, parse_content_stream_images_only},
+    decoders::{FlateDecoder, StreamDecoder},
+    object::{Object, ObjectRef},
+};
+use std::collections::HashMap;
+
+#[cfg(test)]
+#[path = "pdf_budget_tests.rs"]
+mod tests;
+
+#[path = "pdf_reduce.rs"]
+mod reduce;
+
+// Allow a page 256 MiB of work plus 4 KiB per input byte, up to
+// 1.5 GiB, counting every invocation of a form and every stream copy.
+// Limit decoding itself before deciding which instructions can be kept.
+// The library walks at most 100 forms on a path.
+const CONTENT: usize = 192 << 20;
+const DEPTH: usize = 100;
+const CEILING: usize = 1536 << 20;
+
+fn budget(bytes: usize) -> usize {
+    (256usize << 20)
+        .saturating_add(bytes.saturating_mul(4096))
+        .min(CEILING)
+}
+
+// The decoder returns a copy of the bytes in its page cache. Reserve up
+// to 128 MiB for the two copies before checking the exact size.
+const TEMPORARY: usize = 64 << 20;
+
+type Checked<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    bytes: usize,
+    forms: usize,
+    text: usize,
+    depth: usize,
+}
+
+impl Cost {
+    // 80 MiB of plotted lines used 649 MiB. A small form used about
+    // 500 bytes and 96k instructions per placement. Independent text
+    // objects cost ~6 KiB each. Reserve 16 KiB each for whole-page
+    // layout, which becomes more costly as independently placed labels
+    // multiply. A page of glyphs on a few baselines still fits.
+    fn work(self) -> usize {
+        self.bytes
+            .saturating_mul(8)
+            .saturating_add(self.forms.saturating_mul(1024))
+            .saturating_add(self.text.saturating_mul(16 << 10))
+    }
+
+    fn stream(data: &[u8]) -> Self {
+        Self {
+            bytes: data.len(),
+            text: memchr::memmem::find_iter(data, b"BT").count(),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, other: Self) -> Checked<()> {
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.forms = self.forms.saturating_add(other.forms);
+        self.text = self.text.saturating_add(other.text);
+        self.depth = self.depth.max(other.depth);
+        if self.work() > CEILING || self.depth > DEPTH {
+            return Err("too much work drawing PDF forms");
+        }
+        Ok(())
+    }
+}
+
+type Names = HashMap<String, Object>;
+
+/// Resources on a form replace those of its caller. If missing, Do uses
+/// the caller's dictionary, which can give the same name another meaning.
+fn names(pdf: &PdfDocument, owner: &Object) -> Option<Names> {
+    let resources = pdf
+        .resolve_object(owner.as_dict()?.get("Resources")?)
+        .ok()?;
+    let list = pdf
+        .resolve_object(resources.as_dict()?.get("XObject")?)
+        .ok()?;
+    match list {
+        Object::Dictionary(map) => Some(map),
+        _ => None,
+    }
+}
+
+const LARGE: &str = "decoded PDF content exceeds the drawing budget";
+const BROKEN: &str = "could not decode the PDF drawing instructions";
+
+/// ISO 32000-1 7.4.4. Track lengths only. A new code is the previous
+/// string followed by one byte. Both code-width conventions occur.
+fn lzw(data: &[u8], early: usize, left: usize) -> Checked<()> {
+    let mut lengths = [1usize; 4096];
+    let (mut at, mut size, mut next, mut previous) = (0, 9, 258, 0);
+    let mut total = 0usize;
+    while at + size <= data.len() * 8 {
+        let mut word = 0usize;
+        for i in 0..size {
+            let bit = at + i;
+            word = word * 2 + usize::from(data[bit / 8] >> (7 - bit % 8) & 1);
+        }
+        at += size;
+        match word {
+            256 => {
+                (size, next, previous) = (9, 258, 0);
+                continue;
+            }
+            257 => break,
+            _ if word > next || word == next && previous == 0 => return Err(BROKEN),
+            _ => {}
+        }
+        if previous != 0 && next < 4096 {
+            lengths[next] = previous + 1;
+            next += 1;
+            if size < 12 && next + early == 1 << size {
+                size += 1;
+            }
+        }
+        previous = lengths[word];
+        total += previous;
+        if total > left {
+            return Err(LARGE);
+        }
+    }
+    Ok(())
+}
+
+/// Read a stream before any path or glyph is allocated. The ordinary PDF
+/// decoder can allocate hundreds of MiB for a single Flate stream.
+fn decode(
+    update: &Update,
+    stream: &Object,
+    id: Option<ObjectRef>,
+    left: usize,
+) -> Checked<Vec<u8>> {
+    let Object::Stream { dict, data } = stream else {
+        return Ok(Vec::new());
+    };
+    let mut body = update.decrypted(id, data).ok_or(BROKEN)?;
+    let filters = match dict.get("Filter") {
+        Some(Object::Array(list)) => list.as_slice(),
+        Some(filter) => std::slice::from_ref(filter),
+        None => &[],
+    };
+    if filters.len() > 8 {
+        return Err("too many filters on a PDF content stream");
+    }
+    for name in filters.iter().filter_map(Object::as_name) {
+        let bytes = if name.eq_ignore_ascii_case("FlateDecode") || name == "Fl" {
+            FlateDecoder::with_limit(left as u64 + 1)
+                .decode(&body)
+                .map_err(|e| {
+                    if e.to_string().contains("safety limit") {
+                        LARGE
+                    } else {
+                        BROKEN
+                    }
+                })?
+        } else {
+            match name.to_ascii_lowercase().as_str() {
+                "ascii85decode" | "a85" | "asciihexdecode" | "ahx" => (),
+                "runlengthdecode" | "rl" => reduce::runs(&body, left)?,
+                "lzwdecode" | "lzw" => {
+                    for early in [0, 1] {
+                        if lzw(&body, early, left) == Err(LARGE) {
+                            return Err(LARGE);
+                        }
+                    }
+                }
+                _ => return Err(BROKEN),
+            }
+            doctwill_pdf::decoders::decode_stream_with_params(&body, &[name.to_owned()], None)
+                .map_err(|_| BROKEN)?
+        };
+        body = bytes.into();
+    }
+    if body.len() > left {
+        return Err(LARGE);
+    }
+    // A predictor changes the byte values, including operator names. The
+    // filter output has been bounded above, so use the reader's own result.
+    if dict.contains_key("DecodeParms") {
+        let bytes = match id {
+            Some(id) => update.stream(id),
+            None => stream.decode_stream_data().ok(),
+        }
+        .ok_or(BROKEN)?;
+        return (bytes.len() <= left).then_some(bytes).ok_or(LARGE);
+    }
+    Ok(body.into_owned())
+}
+
+/// DCTDecode is a pass-through filter. Unwrap any ASCII or other outer
+/// encoding with the same bounds as a content stream, without decoding
+/// the picture or applying a predictor to its compressed bytes.
+pub(super) fn short_jpeg(update: &Update, id: ObjectRef, object: &Object) -> bool {
+    let Object::Stream { dict, data } = object else {
+        return false;
+    };
+    let filters = match dict.get("Filter") {
+        Some(Object::Array(list)) => list.as_slice(),
+        Some(name) => std::slice::from_ref(name),
+        None => &[],
+    };
+    let Some((last, outer)) = filters.split_last() else {
+        return false;
+    };
+    if !matches!(last.as_name(), Some("DCTDecode" | "DCT")) || data.len() > TEMPORARY {
+        return false;
+    }
+    if outer.is_empty() {
+        return update
+            .decrypted(Some(id), data)
+            .is_some_and(|b| doctwill_pdf::decoders::jpeg_ends_early(&b));
+    }
+    let wrapped = Object::Stream {
+        dict: Names::from([("Filter".into(), Object::Array(outer.to_vec()))]),
+        data: data.clone(),
+    };
+    decode(update, &wrapped, Some(id), TEMPORARY)
+        .is_ok_and(|b| doctwill_pdf::decoders::jpeg_ends_early(&b))
+}
+
+/// Upper bound without inflation. A DEFLATE match outputs at most 258
+/// bytes for at least two bits. Unusual filters take the bounded path.
+fn upper(object: &Object) -> Option<usize> {
+    let Object::Stream { dict, data } = object else {
+        return None;
+    };
+    if dict.contains_key("DecodeParms") {
+        return None;
+    }
+    match dict.get("Filter") {
+        None => Some(data.len()),
+        Some(Object::Name(name)) if name == "FlateDecode" || name == "Fl" => {
+            data.len().checked_mul(1032)
+        }
+        _ => None,
+    }
+}
+
+fn content(update: &Update, page: &Object, index: usize) -> Checked<Vec<u8>> {
+    let pdf = update.pdf;
+    let Some(entry) = page.as_dict().and_then(|d| d.get("Contents")) else {
+        return Ok(Vec::new());
+    };
+    let object = pdf.resolve_object(entry).map_err(|_| BROKEN)?;
+    let cached = || {
+        let data = pdf.get_page_content_data(index).map_err(|_| BROKEN)?;
+        (data.len() <= CONTENT).then_some(data).ok_or(LARGE)
+    };
+    if let Object::Array(parts) = object {
+        let small = parts.iter().try_fold(parts.len(), |used, part| {
+            let stream = pdf.resolve_object(part).ok()?;
+            used.checked_add(upper(&stream)?)
+                .filter(|&n| n <= TEMPORARY)
+        });
+        if small.is_some() {
+            return cached();
+        }
+        let mut joined = Vec::new();
+        let mut decoded = HashMap::<ObjectRef, std::ops::Range<usize>>::new();
+        for part in &parts {
+            if matches!(part, Object::Null) {
+                continue;
+            }
+            let left = CONTENT.checked_sub(joined.len() + 1).ok_or(LARGE)?;
+            let id = part.as_reference();
+            if let Some(range) = id.and_then(|id| decoded.get(&id)).cloned() {
+                if range.len() > left {
+                    return Err(LARGE);
+                }
+                joined.extend_from_within(range);
+            } else {
+                let stream = pdf.resolve_object(part).map_err(|_| BROKEN)?;
+                let start = joined.len();
+                joined.extend(decode(update, &stream, id, left)?);
+                if let Some(id) = id {
+                    decoded.insert(id, start..joined.len());
+                }
+            }
+            joined.push(b'\n');
+        }
+        return Ok(joined);
+    }
+    if upper(&object).is_some_and(|n| n <= TEMPORARY) {
+        return cached();
+    }
+    decode(update, &object, entry.as_reference(), CONTENT)
+}
+
+struct Page<'a> {
+    update: &'a Update<'a>,
+    /// A missing cost means this form is on the current path.
+    costs: HashMap<(ObjectRef, Option<ObjectRef>), Option<Cost>>,
+    left: usize,
+    actual: bool,
+    exact: bool,
+}
+
+// ISO 32000-1, 8.8: Do takes one name immediately before it. A plain
+// operand is cheap to find even in a long run of drawing commands. For
+// comments, strings, escaped names or other ambiguous syntax, defer to
+// the same parser that follows forms for the image handles.
+fn simple(data: &[u8], mut draw: impl FnMut(&str) -> Checked<()>) -> Checked<bool> {
+    let space = |c: u8| c == 0 || c.is_ascii_whitespace();
+    let mut from = 0;
+    for at in memchr::memmem::find_iter(data, b"Do") {
+        let before = &data[from..at];
+        from = at + 2;
+        if data.get(from).is_some_and(|b| b.is_ascii_alphanumeric())
+            || before.last().is_some_and(|b| b.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        let Some(last) = before.iter().rposition(|&b| !space(b)) else {
+            return Ok(false);
+        };
+        let token = &before[..=last];
+        let Some(start) = token.iter().rposition(|&b| space(b) || b == b'/') else {
+            return Ok(false);
+        };
+        let raw = &token[start + 1..];
+        if token[start] != b'/'
+            || raw
+                .iter()
+                .any(|b| !b.is_ascii_graphic() || b"()<>[]{}%#".contains(b))
+        {
+            return Ok(false);
+        }
+        draw(std::str::from_utf8(raw).map_err(|_| BROKEN)?)?;
+    }
+    Ok(true)
+}
+
+impl Page<'_> {
+    fn cost(
+        &mut self,
+        data: &[u8],
+        owner: &Object,
+        scope: Option<ObjectRef>,
+        inherited: &Names,
+        depth: usize,
+    ) -> Checked<Cost> {
+        let mut cost = Cost::stream(data);
+        self.actual |= memchr::memmem::find(data, b"ActualText").is_some();
+        if memchr::memmem::find(data, b"Do").is_none() {
+            return Ok(cost);
+        }
+        let local = names(self.update.pdf, owner);
+        let names = if owner.as_dict().is_some_and(|d| d.contains_key("Resources")) {
+            let Some(names) = local.as_ref() else {
+                return Ok(cost);
+            };
+            names
+        } else {
+            inherited
+        };
+        if names.is_empty() {
+            return Ok(cost);
+        }
+        // A name in a comment or string can only raise this estimate.
+        // Confirm the operators before rejecting such a page.
+        let plain = !self.exact
+            && simple(data, |name| {
+                if let Some(id) = names.get(name).and_then(Object::as_reference) {
+                    cost.add(self.form(id, scope, names, depth)?)?;
+                }
+                Ok(())
+            })?;
+        if plain {
+            return Ok(cost);
+        }
+        cost = Cost::stream(data);
+        let ops = parse_content_stream_images_only(data).map_err(|_| BROKEN)?;
+        for op in ops {
+            if let Operator::Do { name } = op
+                && let Some(id) = names.get(&name).and_then(Object::as_reference)
+            {
+                let child = self.form(id, scope, names, depth)?;
+                cost.add(child)?;
+            }
+        }
+        Ok(cost)
+    }
+
+    fn form(
+        &mut self,
+        id: ObjectRef,
+        scope: Option<ObjectRef>,
+        inherited: &Names,
+        depth: usize,
+    ) -> Checked<Cost> {
+        let key = (id, scope);
+        if let Some(cost) = self
+            .costs
+            .get(&key)
+            .or_else(|| self.costs.get(&(id, Some(id))))
+        {
+            return cost.ok_or("a PDF form draws itself");
+        }
+        let Ok(object) = self.update.pdf.load_object(id) else {
+            // A missing XObject cannot be drawn. Keep the rest of the page.
+            return Ok(Cost::default());
+        };
+        let Some(dict) = object
+            .as_dict()
+            .filter(|d| d.get("Subtype").and_then(Object::as_name) == Some("Form"))
+        else {
+            self.costs.insert(key, Some(Cost::default()));
+            return Ok(Cost::default());
+        };
+        if depth >= DEPTH {
+            return Err("PDF forms nested too deeply");
+        }
+        let scope = if dict.contains_key("Resources") {
+            Some(id)
+        } else {
+            scope
+        };
+        self.costs.insert((id, scope), None);
+        let data = decode(self.update, &object, Some(id), self.left.min(CONTENT))?;
+        self.left -= data.len();
+        let mut cost = self.cost(&data, &object, scope, inherited, depth + 1)?;
+        cost.forms += 1;
+        // Repeated labels are charged as form placements. The library
+        // caches matching text in a form, unlike separate page text.
+        cost.text = 0;
+        cost.depth += 1;
+        self.costs.insert((id, scope), Some(cost));
+        Ok(cost)
+    }
+}
+
+/// Only a proven excess changes a page. An undecodable stream is still
+/// for the reader to recover, including by OCR.
+enum Action {
+    Read(bool),
+    Paths(Vec<u8>),
+    Forms(Object),
+    Unwrapped(Object),
+    Text(String),
+    Skip(&'static str),
+}
+
+fn measure(update: &Update, page: &Object, data: &[u8], exact: bool) -> Checked<(Cost, bool)> {
+    let mut walk = Page {
+        update,
+        costs: HashMap::new(),
+        left: CONTENT.saturating_sub(data.len()),
+        actual: false,
+        exact,
+    };
+    let cost = walk.cost(data, page, None, &Names::new(), 0)?;
+    Ok((cost, walk.actual))
+}
+
+fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
+    let pdf = update.pdf;
+    let page = pdf.get_page(index).map_err(|_| BROKEN)?;
+    let data = content(update, &page, index)?;
+    let allowed = budget(pdf.source_bytes.len());
+    let base = Cost::stream(&data);
+    if base.work() > allowed {
+        // Do not draw forms while trying to recover text. Recheck any
+        // remaining calls against the same budget.
+        if let Some(small) = reduce::paths(&data)
+            && let Ok((cost, _)) = measure(update, &page, &small, false)
+            && cost.work() <= allowed
+        {
+            return Ok(Action::Paths(small));
+        }
+        if base.text > 0
+            && memchr::memmem::find(&data, b"Do").is_none()
+            && let Some(text) = reduce::dense(pdf, index, &data, room)
+        {
+            return Ok(Action::Text(text));
+        }
+        return Ok(Action::Skip(LARGE));
+    }
+    if let Ok((cost, actual)) = measure(update, &page, &data, false)
+        && cost.work() <= allowed
+    {
+        if cost.depth > 10
+            && let Some(resources) = reduce::chain(update, &page, &data)
+        {
+            return Ok(Action::Unwrapped(resources));
+        }
+        return Ok(Action::Read(actual));
+    }
+    let reason = match measure(update, &page, &data, true) {
+        Ok((cost, actual)) if cost.work() <= allowed => return Ok(Action::Read(actual)),
+        Ok(_) => "too much work drawing PDF forms",
+        Err(BROKEN) => return Err(BROKEN),
+        Err(reason) => reason,
+    };
+    // Forms do not change their caller's graphics state. Give the
+    // page private resources so neighbouring pages keep all their forms.
+    let Some(source) = page.as_dict().and_then(|d| d.get("Resources")) else {
+        return Ok(Action::Skip(reason));
+    };
+    let Object::Dictionary(mut resources) = pdf.resolve_object(source).map_err(|_| BROKEN)? else {
+        return Ok(Action::Skip(reason));
+    };
+    let mut items = names(pdf, &page).unwrap_or_default();
+    let mut labels = false;
+    let mut left = CONTENT;
+    items.retain(|_, item| {
+        let Some(id) = item.as_reference() else {
+            return false;
+        };
+        let Ok(object) = pdf.load_object(id) else {
+            return false;
+        };
+        match object
+            .as_dict()
+            .and_then(|d| d.get("Subtype"))
+            .and_then(Object::as_name)
+        {
+            Some("Image") => true,
+            Some("Form") => {
+                let Ok(body) = decode(update, &object, Some(id), left) else {
+                    return false;
+                };
+                left -= body.len();
+                let text = memchr::memmem::find(&body, b"BT").is_some()
+                    && memchr::memmem::find(&body, b"Do").is_none();
+                labels |= text;
+                text
+            }
+            _ => false,
+        }
+    });
+    for keep_labels in [true, false] {
+        if !keep_labels {
+            items.retain(|_, item| {
+                item.as_reference()
+                    .is_some_and(|id| !pdf.is_form_xobject(id))
+            });
+            labels = false;
+        }
+        if base.text == 0 && !labels {
+            break;
+        }
+        resources.insert("XObject".into(), Object::Dictionary(items.clone()));
+        let replacement = Object::Dictionary(resources.clone());
+        let mut owner = Names::new();
+        owner.insert("Resources".into(), replacement.clone());
+        if measure(update, &Object::Dictionary(owner), &data, false)
+            .is_ok_and(|(cost, _)| cost.work() <= allowed)
+        {
+            return Ok(Action::Forms(replacement));
+        }
+    }
+    Ok(Action::Skip(reason))
+}
+
+pub(super) struct CheckedPages {
+    pub pdf: PdfDocument,
+    pub skipped: Vec<(usize, &'static str)>,
+    pub actual: bool,
+    pub partial: Vec<(usize, &'static str)>,
+    pub plain: HashMap<usize, String>,
+}
+
+pub(super) type Reduced<'a> = (
+    &'a [(usize, &'static str)],
+    &'a HashMap<usize, String>,
+    bool,
+);
+
+/// Rebuild the page tree only for a file whose page references cannot be
+/// matched. The library can find pages by scanning even in a damaged tree.
+/// Preserve inherited resources and dimensions from that same reading.
+fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef>> {
+    let pdf = update.pdf;
+    let parent = super::pdf_upright::page_tree(pdf)?;
+    let mut ids = Vec::with_capacity(pages);
+    for index in 0..pages {
+        let mut entry = pdf
+            .get_page(index)
+            .ok()
+            .and_then(|p| p.as_dict().cloned())
+            .unwrap_or_default();
+        entry.insert("Type".into(), Object::Name("Page".into()));
+        entry.insert("Parent".into(), Object::Reference(parent));
+        entry
+            .entry("MediaBox".into())
+            .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
+        ids.push(update.add(&Object::Dictionary(entry)));
+    }
+    let kids = ids.iter().copied().map(Object::Reference).collect();
+    let tree = Names::from([
+        ("Type".into(), Object::Name("Pages".into())),
+        ("Count".into(), Object::Integer(pages as i64)),
+        ("Kids".into(), Object::Array(kids)),
+    ]);
+    update.replace(parent, &Object::Dictionary(tree));
+    Some(ids)
+}
+
+/// Replace page dictionaries, never shared streams, and check that the
+/// reopened document actually uses the new definitions.
+pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Result<CheckedPages> {
+    let mut actual = false;
+    let mut skipped = Vec::new();
+    let mut partial = Vec::new();
+    let mut plain = HashMap::new();
+    let Some(mut update) = Update::new(&pdf) else {
+        // The library may have authenticated even if an update cannot
+        // derive a writing key from a nonstandard encryption dictionary.
+        return Ok(CheckedPages {
+            pdf,
+            skipped,
+            partial,
+            plain,
+            actual: true,
+        });
+    };
+    let mut edits = Vec::new();
+    let mut room = max_output;
+    for i in 0..pages {
+        doctwill_core::cancel::check()?;
+        let action = quietly(|| check(&update, i, room)).unwrap_or(Err(BROKEN));
+        let edit = match action {
+            Ok(Action::Read(found)) => {
+                actual |= found;
+                continue;
+            }
+            Err(BROKEN) => {
+                actual = true;
+                if pdf.get_page(i).is_ok() {
+                    continue;
+                }
+                Action::Skip("missing PDF page dictionary")
+            }
+            Err(why) => Action::Skip(why),
+            Ok(Action::Text(text)) => {
+                room = room.saturating_sub(text.len());
+                plain.insert(i, text);
+                Action::Skip("dense PDF text read without page layout")
+            }
+            Ok(edit) => edit,
+        };
+        edits.push((i, edit));
+    }
+    if edits.is_empty() {
+        return Ok(CheckedPages {
+            pdf,
+            skipped,
+            actual,
+            partial,
+            plain,
+        });
+    }
+    let failed = || invalid("could not isolate an unreadable PDF page");
+    let ids = super::pdf_upright::page_ids(&pdf, pages)
+        .or_else(|| rebuild(&mut update, pages))
+        .ok_or_else(failed)?;
+    for (index, edit) in edits {
+        let id = ids[index];
+        let mut page = pdf
+            .get_page(index)
+            .ok()
+            .and_then(|p| p.as_dict().cloned())
+            .unwrap_or_default();
+        if pdf
+            .load_object(id)
+            .ok()
+            .is_none_or(|obj| obj.as_dict().is_none())
+        {
+            page.insert("Type".into(), Object::Name("Page".into()));
+            if let Some(parent) = super::pdf_upright::page_tree(&pdf) {
+                page.insert("Parent".into(), Object::Reference(parent));
+            }
+            page.entry("MediaBox".into())
+                .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
+        }
+        match edit {
+            Action::Skip(why) => {
+                page.remove("Contents");
+                page.remove("Annots");
+                page.insert("Resources".into(), Object::Dictionary(Names::new()));
+                skipped.push((index, why));
+            }
+            Action::Forms(resources) => {
+                page.insert("Resources".into(), resources);
+                partial.push((index, "over-budget forms omitted"));
+            }
+            Action::Unwrapped(resources) => {
+                page.insert("Resources".into(), resources);
+                actual = true;
+            }
+            Action::Paths(data) => {
+                let stream = Object::Stream {
+                    dict: Names::new(),
+                    data: data.into(),
+                };
+                page.insert("Contents".into(), Object::Reference(update.add(&stream)));
+                partial.push((index, "painted paths omitted to keep the text"));
+            }
+            _ => unreachable!(),
+        }
+        update.replace(id, &Object::Dictionary(page));
+    }
+    let copy = update.open(pages).ok_or_else(failed)?;
+    for &(index, _) in &skipped {
+        let page = copy.get_page(index).map_err(invalid)?;
+        if page
+            .as_dict()
+            .is_none_or(|d| d.contains_key("Contents") || d.contains_key("Annots"))
+        {
+            return Err(failed());
+        }
+    }
+    if !partial.is_empty() {
+        let checked = Update::new(&copy).ok_or_else(failed)?;
+        for &(index, _) in &partial {
+            if !matches!(check(&checked, index, 0), Ok(Action::Read(_))) {
+                return Err(failed());
+            }
+        }
+        actual = true;
+    }
+    Ok(CheckedPages {
+        pdf: copy,
+        skipped,
+        actual,
+        partial,
+        plain,
+    })
+}

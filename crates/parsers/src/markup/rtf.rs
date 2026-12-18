@@ -1,0 +1,1596 @@
+//! RTF as paragraphs, headings, lists, notes, links and tables.
+mod destinations;
+mod table;
+mod text;
+use super::{Plan, elements::signs, html::hashes};
+use crate::services::Session;
+use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid};
+use std::{collections::HashSet, rc::Rc};
+use table::{Edge, MAX_COLUMNS, Shape, Table};
+use text::{Font, Look, Run, Script, charset, decode, prose, sign, target, words, words_of};
+
+/// Groups inside of each other. Word writes about twenty.
+const MAX_DEPTH: usize = 10_000;
+/// Tables inside of each other, the same limit as for other markup.
+const MAX_TABLES: usize = 24;
+
+/// Beyond the state stack, count braces and keep the last real group's formatting. A hidden
+/// run or a nonprinting destination can still begin here. Only its own closing brace (or the
+/// matching switch in that same group) can end it, never a switch in a child.
+#[derive(Default)]
+struct Flattened {
+    used: bool,
+    depth: usize,
+    skip: Option<usize>,
+    hidden: Option<usize>,
+    deleted: Option<usize>,
+}
+
+impl Flattened {
+    fn open(&mut self) {
+        self.used = true;
+        self.depth += 1;
+    }
+
+    fn close(&mut self) {
+        for start in [&mut self.skip, &mut self.hidden, &mut self.deleted] {
+            if *start == Some(self.depth) {
+                *start = None;
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn control(&mut self, word: &str, on: bool, starred: bool) {
+        let switch = |start: &mut Option<usize>, on| {
+            if on {
+                start.get_or_insert(self.depth);
+            } else if *start == Some(self.depth) {
+                *start = None;
+            }
+        };
+        match word {
+            _ if starred || destinations::known(word) => {
+                self.skip.get_or_insert(self.depth);
+            }
+            "v" => switch(&mut self.hidden, on),
+            "deleted" => switch(&mut self.deleted, on),
+            "plain" => {
+                switch(&mut self.hidden, false);
+                switch(&mut self.deleted, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn concealed(&self) -> bool {
+        self.hidden.is_some() || self.deleted.is_some()
+    }
+}
+
+/// The words in a damaged style sheet: those of the entry that its first paragraph mark ends and
+/// all after it.
+#[derive(Default)]
+struct Misplaced {
+    open: bool,
+    words: usize,
+    /// The last character counted was a blank, or none was.
+    blank: bool,
+}
+
+impl Misplaced {
+    fn count(&mut self, text: &str) {
+        for c in text.chars() {
+            let blank = c.is_whitespace() || c == ';';
+            if !blank && self.blank {
+                self.words += 1;
+            }
+            self.blank = blank;
+        }
+    }
+}
+
+/// Where the text of a group belongs.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Place {
+    #[default]
+    Body,
+    Skip,
+    /// The ANSI fallback of an upr pair. Only its ud sibling is read.
+    Alternate,
+    /// A nonprinting destination. Count a group only if it contains text.
+    Omitted,
+    Concealed,
+    Author,
+    MathProperty,
+    Symbol(usize),
+    /// A drawing, of which only the text boxes are read.
+    Shape,
+    Fonts,
+    Styles,
+    Info,
+    Title,
+    /// The printed bullet or number of a list entry.
+    Label,
+    /// The instruction of a field, and the settings of a form field.
+    Instruction,
+    Form,
+    /// The data of a picture, read only with OCR.
+    Picture,
+    /// A property of a shape, of which only the name and the value of one
+    /// that hides the shape are kept.
+    Property,
+    Name,
+    Value,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Paragraph {
+    style: i32,
+    outline: Option<i32>,
+    /// The level of a list entry, and the indent of its left edge.
+    level: usize,
+    indent: i32,
+    table: bool,
+    nest: usize,
+}
+
+/// What ends together with a group.
+#[derive(Clone, Copy, Default)]
+enum End {
+    #[default]
+    Nothing,
+    Omitted,
+    Concealed,
+    Field,
+    Math,
+    Flow(Part),
+    Text(&'static str),
+    Picture,
+    Property,
+}
+
+/// Text apart from the one around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// With the number of the mark in the text, or zero.
+    Note(usize),
+    Comment,
+    Margin,
+    Frame,
+    /// The table syntax survived, but the shape text destination did not.
+    RecoveredTable,
+}
+
+#[derive(Clone, Copy)]
+struct State {
+    place: Place,
+    /// The place of the two versions of a text, of which only one is read.
+    both: Place,
+    look: Look,
+    font: i32,
+    /// Characters that stand for a Unicode character in old readers.
+    skip: usize,
+    paragraph: Paragraph,
+    /// The row settings of a table inside of a cell.
+    nested: bool,
+    // The parent shape already has a modern representation, even if hidden.
+    has_shape: bool,
+    single_byte: bool,
+    end: End,
+}
+
+/// Delimiter, matrix row and equation boundaries. Each can contain
+/// further math objects. Property text never prints as another operand.
+struct Math {
+    child: &'static str,
+    marks: [Option<char>; 3],
+    started: bool,
+}
+
+#[derive(Default)]
+struct Field {
+    instruction: String,
+    place: Place,
+    shown: bool,
+    /// The state of a check box or the chosen entry of a list.
+    chosen: Option<i32>,
+    default: i32,
+    entries: Vec<String>,
+    /// Where its results lead, once the first of them was met.
+    link: Option<Option<usize>>,
+}
+
+enum Block {
+    Table(Plan),
+    /// With OCR, a picture to read after the paragraph that holds it.
+    Picture(Vec<u8>),
+    Text {
+        text: String,
+        level: Option<u8>,
+        /// The depth of an entry in a list.
+        entry: Option<usize>,
+    },
+}
+
+/// A sequence of paragraphs: the body, a note, a header or a text box.
+#[derive(Default)]
+struct Flow {
+    runs: Vec<Run>,
+    label: String,
+    tables: Vec<Table>,
+    blocks: Vec<Block>,
+    /// Text boxes anchored in the paragraph being read.
+    frames: Vec<Block>,
+    /// The indents and levels of the list entries that hold the next one.
+    nest: Vec<(i32, usize)>,
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    limits: Limits,
+    /// Table cells the document may still hold.
+    left: usize,
+    /// Bytes of text the document may still hold. A link can repeat a long
+    /// target for a few bytes of the file.
+    room: usize,
+    state: State,
+    stack: Vec<State>,
+    flat: Flattened,
+    starred: bool,
+    /// Bytes not yet decoded, because a character can take two.
+    raw: Vec<u8>,
+    /// Bytes left to skip after a Unicode character.
+    shadow: usize,
+    /// The first half of a character outside of the basic plane.
+    high: Option<u32>,
+    page: u16,
+    font: i32,
+    fonts: std::collections::HashMap<i32, Font>,
+    /// The entry of the font or style table being read.
+    entry: (i32, String, Option<i32>),
+    styles: std::collections::HashMap<i32, i32>,
+    fields: Vec<Field>,
+    links: Vec<String>,
+    flows: Vec<Flow>,
+    /// Settings of the next cell, and the shape of rows at each depth.
+    edge: Edge,
+    shapes: Vec<Rc<Shape>>,
+    /// A note mark stands before the next note.
+    marked: bool,
+    marks: usize,
+    notes: Vec<Block>,
+    // RTF 1.9.1 p. 193: the author and body are sibling destinations.
+    author: String,
+    comments: Vec<Block>,
+    omitted: usize,
+    omitted_text: bool,
+    misplaced: Misplaced,
+    hidden: usize,
+    hiding: bool,
+    recovered: bool,
+    math: Vec<Math>,
+    margins: Vec<Block>,
+    title: String,
+    problem: Option<String>,
+    /// With OCR, the picture being read: its bytes so far, and half a byte.
+    picture: Option<(Vec<u8>, Option<u8>)>,
+    /// The name and value of the shape property being read.
+    property: (String, String),
+    reading: bool,
+    /// The document holds a picture.
+    pictures: bool,
+}
+
+/// Read an RTF file. Text the format hides or has deleted stays out; notes,
+/// headers and footers follow the body.
+pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Result<()> {
+    let start = bytes
+        .iter()
+        .position(|c| *c == b'{')
+        .filter(|at| *at <= 64 && bytes[*at..].starts_with(b"{\\rtf"))
+        .ok_or_else(|| invalid("not an RTF file"))?;
+    let mut reader = Reader {
+        bytes,
+        at: start,
+        limits: out.limits,
+        left: out.limits.max_cells,
+        room: out.limits.max_output_bytes,
+        state: State {
+            place: Place::Body,
+            both: Place::Body,
+            look: Look::default(),
+            font: -1,
+            skip: 1,
+            paragraph: Paragraph::default(),
+            nested: false,
+            has_shape: false,
+            single_byte: false,
+            end: End::Nothing,
+        },
+        stack: vec![],
+        flat: Flattened::default(),
+        starred: false,
+        raw: vec![],
+        shadow: 0,
+        high: None,
+        page: 1252,
+        font: -1,
+        fonts: Default::default(),
+        entry: (0, String::new(), None),
+        styles: Default::default(),
+        fields: vec![],
+        links: vec![],
+        flows: vec![Flow::default()],
+        edge: Edge::default(),
+        shapes: vec![Rc::default(); MAX_TABLES + 1],
+        marked: false,
+        marks: 0,
+        notes: vec![],
+        author: String::new(),
+        comments: vec![],
+        omitted: 0,
+        omitted_text: false,
+        misplaced: Misplaced::default(),
+        hidden: 0,
+        hiding: false,
+        recovered: false,
+        math: Vec::new(),
+        margins: vec![],
+        title: String::new(),
+        problem: None,
+        picture: None,
+        property: (String::new(), String::new()),
+        reading: session.ocr(),
+        pictures: false,
+    };
+    if !reader.read()? {
+        out.warn("The RTF text ends inside of a group and may be incomplete".into());
+    }
+    if reader.flat.used {
+        out.warn("Deeply nested RTF groups were flattened.".into());
+    }
+    if let Some(problem) = reader.problem.take() {
+        out.warn(problem);
+    }
+    crate::visibility::left_out(out, "text", reader.hidden);
+    if reader.recovered {
+        out.warn("Recovered an RTF table inside a drawing with a missing text box marker.".into());
+    }
+    if reader.omitted > 0 {
+        out.warn(format!(
+            "Text in {} unsupported RTF destination(s) was omitted.",
+            reader.omitted
+        ));
+    }
+    if reader.misplaced.words > 0 {
+        out.warn(format!(
+            "Left out {} words that stand in a damaged style sheet.",
+            reader.misplaced.words
+        ));
+    }
+    let title = reader
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !title.is_empty() {
+        out.field("title", title);
+    }
+    let body = reader.flows.pop().map(|flow| flow.blocks);
+    // Headers and footers of several sections often repeat.
+    let mut seen = HashSet::new();
+    reader.margins.retain(|block| match block {
+        Block::Text { text, .. } => seen.insert(text.clone()),
+        Block::Table(_) | Block::Picture(_) => true,
+    });
+    for part in [
+        body.unwrap_or_default(),
+        reader.notes,
+        reader.comments,
+        reader.margins,
+    ] {
+        write(out, session, part)?;
+    }
+    // With OCR its pictures were read, and their readings say what they gave.
+    if reader.pictures && !reader.reading && crate::without_text::silent(&out.doc.content) {
+        crate::without_text::pictures(out, "the document");
+    }
+    Ok(())
+}
+
+fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
+    // The depth of the list entry above.
+    let mut above: Option<usize> = None;
+    for block in blocks {
+        let (text, level, entry) = match block {
+            Block::Table(plan) => {
+                plan.emit(out, None)?;
+                above = None;
+                continue;
+            }
+            Block::Picture(bytes) => {
+                let source = Source::Element {
+                    element: out.doc.blocks.len() + 1,
+                };
+                crate::media::embedded(out, session, source, &bytes)?;
+                above = None;
+                continue;
+            }
+            Block::Text { text, level, entry } => (text, level, entry),
+        };
+        if !out.doc.content.is_empty() {
+            out.append(if above.is_some() && entry.is_some() {
+                "\n"
+            } else {
+                "\n\n"
+            })?;
+        }
+        // An entry deeper than one level below the one above would read as code.
+        let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
+        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
+        above = depth;
+        let start = out.start_block()?;
+        out.append(&text)?;
+        let kind = if level.is_some() {
+            Kind::Heading
+        } else {
+            Kind::Text
+        };
+        let source = Source::Element {
+            element: out.doc.blocks.len() + 1,
+        };
+        out.finish_block(start, kind, source, level)?;
+    }
+    Ok(())
+}
+
+impl Reader<'_> {
+    /// Read all groups. False if the file ends before the last one does.
+    fn read(&mut self) -> Result<bool> {
+        while let Some(&byte) = self.bytes.get(self.at) {
+            self.at += 1;
+            match byte {
+                b'{' => self.open(),
+                b'}' => {
+                    self.close()?;
+                    if self.stack.is_empty() {
+                        break;
+                    }
+                }
+                b'\\' => self.control()?,
+                b'\r' | b'\n' | 0 => {}
+                _ => self.byte(byte),
+            }
+        }
+        let complete = self.stack.is_empty();
+        while !self.stack.is_empty() {
+            self.close()?;
+        }
+        self.flush();
+        self.paragraph(0)?;
+        Ok(complete)
+    }
+
+    fn open(&mut self) {
+        self.flush();
+        self.shadow = 0;
+        if self.stack.len() >= MAX_DEPTH {
+            self.flat.open();
+            return;
+        }
+        self.stack.push(self.state);
+        self.state.end = End::Nothing;
+    }
+
+    fn close(&mut self) -> Result<()> {
+        self.flush();
+        self.shadow = 0;
+        self.starred = false;
+        if self.flat.depth > 0 {
+            self.flat.close();
+            return Ok(());
+        }
+        let mut hides = false;
+        match self.state.end {
+            End::Nothing => {}
+            End::Omitted | End::Concealed => {
+                if std::mem::take(&mut self.omitted_text) {
+                    if matches!(self.state.end, End::Concealed) {
+                        self.hidden += 1;
+                    } else {
+                        self.omitted += 1;
+                    }
+                }
+            }
+            End::Property => {
+                // A shape with this property is neither displayed nor printed.
+                let (name, value) = std::mem::take(&mut self.property);
+                hides = name.trim() == "fHidden"
+                    && value.trim().parse::<i64>().is_ok_and(|value| value != 0);
+            }
+            End::Math => {
+                if let Some(math) = self.math.pop()
+                    && math.started
+                    && let Some(c) = math.marks[2]
+                {
+                    self.put(c.encode_utf8(&mut [0; 4]));
+                }
+            }
+            End::Text(text) => self.put(text),
+            End::Field => self.field(),
+            End::Flow(part) => self.leave(part)?,
+            End::Picture => {
+                if let Some((bytes, _)) = self.picture.take().filter(|(b, _)| !b.is_empty()) {
+                    self.flow().frames.push(Block::Picture(bytes));
+                }
+            }
+        }
+        if self.state.place == Place::Fonts || self.state.place == Place::Styles {
+            // An entry can end with its group instead of a semicolon.
+            if !self.entry.1.trim().is_empty() {
+                self.define();
+            }
+        }
+        if let Some(state) = self.stack.pop() {
+            self.state = state;
+        }
+        // Nothing that follows in a hidden shape shows: its text box neither.
+        if hides {
+            self.omit(true);
+        }
+        Ok(())
+    }
+
+    fn control(&mut self) -> Result<()> {
+        let rest = &self.bytes[self.at..];
+        let Some(&first) = rest.first() else {
+            return Ok(());
+        };
+        if !first.is_ascii_alphabetic() {
+            self.at += 1;
+            match first {
+                b'\'' => {
+                    let digit = |i: usize| rest.get(i).and_then(|c| char::from(*c).to_digit(16));
+                    if let (Some(a), Some(b)) = (digit(1), digit(2)) {
+                        self.at += 2;
+                        self.byte((a * 16 + b) as u8);
+                    }
+                }
+                b'\\' | b'{' | b'}' => self.byte(first),
+                b'~' => self.sign(" "),
+                b'_' => self.sign("-"),
+                b'\r' | b'\n' if self.state.place == Place::Body => {
+                    self.flush();
+                    self.paragraph(self.depth())?;
+                }
+                b'*' => {
+                    // Only the first word of a group names a destination to
+                    // skip; some writers put the sign before any word.
+                    let before = self.bytes[..self.at - 2]
+                        .iter()
+                        .rev()
+                        .find(|c| !matches!(c, b'\r' | b'\n'));
+                    self.starred = before == Some(&b'{');
+                }
+                // An optional hyphen is no part of its word.
+                _ => {}
+            }
+            return Ok(());
+        }
+        let length = rest
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .take(32)
+            .count();
+        let word = std::str::from_utf8(&rest[..length]).map_err(invalid)?;
+        let minus = usize::from(rest.get(length) == Some(&b'-'));
+        let digits = rest[length + minus..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .take(10)
+            .count();
+        let mut end = length;
+        let mut number = None;
+        if digits > 0 {
+            end += minus + digits;
+            let text = std::str::from_utf8(&rest[length..end]).map_err(invalid)?;
+            number = text.parse::<i64>().ok();
+        }
+        if rest.get(end) == Some(&b' ') {
+            end += 1;
+        }
+        self.at += end;
+        let number = number.map(|n| n.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
+        let start = self.at - end - 1;
+        let first = self.bytes[..start]
+            .iter()
+            .rev()
+            .find(|&&b| !matches!(b, b'\r' | b'\n'))
+            == Some(&b'{');
+        self.word(word, number, first)
+    }
+
+    /// One byte of text.
+    fn byte(&mut self, byte: u8) {
+        if self.flat.skip.is_some() || self.state.place == Place::Picture && self.flat.concealed() {
+            return;
+        }
+        if self.shadow > 0 {
+            self.shadow -= 1;
+            return;
+        }
+        if matches!(self.state.place, Place::Omitted | Place::Concealed) {
+            self.omitted_text |= !byte.is_ascii_whitespace();
+            return;
+        }
+        if self.state.place == Place::Picture {
+            // Two hexadecimal digits a byte, up to the media limit.
+            let room = self.limits.max_media_bytes;
+            if let (Some((bytes, half)), Some(digit)) =
+                (self.picture.as_mut(), (byte as char).to_digit(16))
+            {
+                match half.take() {
+                    Some(high) if bytes.len() < room => bytes.push(high << 4 | digit as u8),
+                    Some(_) => {}
+                    None => *half = Some(digit as u8),
+                }
+            }
+            return;
+        }
+        if !matches!(
+            self.state.place,
+            Place::Skip | Place::Alternate | Place::Shape | Place::Info | Place::Property
+        ) {
+            self.raw.push(byte);
+        }
+    }
+
+    /// A character with a name of its own.
+    fn sign(&mut self, text: &str) {
+        if self.shadow > 0 {
+            self.shadow -= 1;
+            return;
+        }
+        self.flush();
+        self.put(text);
+    }
+
+    /// Decode the bytes since the last control word.
+    fn flush(&mut self) {
+        if self.raw.is_empty() {
+            return;
+        }
+        let raw = std::mem::take(&mut self.raw);
+        self.high = None;
+        let font = match self.state.place {
+            Place::Fonts => self.fonts.get(&self.entry.0),
+            _ => self.fonts.get(&self.state.font),
+        };
+        if matches!(self.state.place, Place::Body | Place::Label)
+            && let Some(signs) = font.and_then(Font::signs)
+        {
+            let text: String = raw.iter().map(|byte| sign(signs, *byte)).collect();
+            return self.put(&text);
+        }
+        if raw.is_ascii() {
+            let text = String::from_utf8(raw).unwrap_or_default();
+            return self.put(&text);
+        }
+        let page = font.and_then(|font| font.page).unwrap_or(self.page);
+        let (mut text, problem) = decode(page, &raw);
+        // The associated-font controls loch and hich explicitly mark
+        // single-byte text. If a double-byte font cannot decode the
+        // bytes, retain the file's ANSI text and report the contradiction.
+        if problem.is_some()
+            && self.state.single_byte
+            && matches!(page, 932 | 936 | 949 | 950 | 1361)
+            && let (fallback, None) = decode(self.page, &raw)
+        {
+            text = fallback;
+        }
+        // The bullets of a list often use a sign that no code page holds.
+        if let Some(problem) = problem.filter(|_| self.state.place == Place::Body) {
+            self.problem.get_or_insert(problem);
+        }
+        self.put(&text);
+    }
+
+    fn flow(&mut self) -> &mut Flow {
+        self.flows.last_mut().expect("the body is always open")
+    }
+
+    /// Text in its place.
+    fn put(&mut self, text: &str) {
+        if self.flat.skip.is_some() {
+            return;
+        }
+        let look = self.state.look;
+        match self.state.place {
+            Place::Omitted | Place::Concealed => self.omitted_text |= !text.trim().is_empty(),
+            _ if self.flat.concealed()
+                || self.state.place == Place::Body && (look.hidden || look.deleted) =>
+            {
+                if !self.hiding && !text.trim().is_empty() {
+                    self.hidden += 1;
+                    self.hiding = true;
+                }
+            }
+            Place::MathProperty => {}
+            Place::Symbol(slot) => {
+                if let Some(math) = self.math.last_mut() {
+                    math.marks[slot] = text.chars().next().filter(|c| !c.is_control());
+                }
+            }
+            Place::Author => self.author.push_str(text),
+            Place::Body => {
+                self.hiding = false;
+                if self.flows.len() == 1 && !text.trim().is_empty() {
+                    // An orphan author must not attach to a later comment.
+                    self.author.clear();
+                }
+                if let Some(field) = self.fields.last_mut() {
+                    field.shown = true;
+                }
+                let flow = self.flow();
+                match flow.runs.last_mut() {
+                    Some(run) if run.look == look => run.text.push_str(text),
+                    _ => flow.runs.push(Run {
+                        text: text.to_owned(),
+                        look,
+                    }),
+                }
+            }
+            Place::Label => self.flow().label.push_str(text),
+            Place::Title => self.title.push_str(text),
+            Place::Instruction => {
+                if let Some(field) = self.fields.last_mut() {
+                    field.instruction.push_str(text);
+                }
+            }
+            Place::Form => {
+                if let Some(field) = self.fields.last_mut() {
+                    field.entries.push(text.to_owned());
+                }
+            }
+            Place::Fonts | Place::Styles => {
+                if self.state.place == Place::Styles && self.misplaced.open {
+                    self.misplaced.count(text);
+                }
+                let mut parts = text.split(';');
+                self.entry.1.push_str(parts.next().unwrap_or_default());
+                for part in parts {
+                    self.define();
+                    self.entry.1.push_str(part);
+                }
+            }
+            // Writers put the properties of a shape before its text box.
+            Place::Name | Place::Value => {
+                let kept = match self.state.place {
+                    Place::Name => &mut self.property.0,
+                    _ => &mut self.property.1,
+                };
+                if kept.len() + text.len() > 32 {
+                    // Longer than a name or value that hides a shape: it
+                    // matches none.
+                    kept.clear();
+                    kept.push('\0');
+                } else {
+                    kept.push_str(text);
+                }
+            }
+            Place::Skip
+            | Place::Alternate
+            | Place::Shape
+            | Place::Info
+            | Place::Picture
+            | Place::Property => {}
+        }
+    }
+
+    /// End an entry of the font or style table.
+    fn define(&mut self) {
+        let (id, name, outline) = std::mem::take(&mut self.entry);
+        if self.state.place == Place::Fonts {
+            self.fonts.entry(id).or_default().name = name.trim().to_owned();
+            return;
+        }
+        let name = name.trim().to_ascii_lowercase();
+        let level = name
+            .strip_prefix("heading ")
+            .and_then(|n| n.split([' ', ',']).next()?.parse::<i32>().ok());
+        if let Some(level) = level.map(|n| n - 1).or(outline) {
+            self.styles.insert(id, level);
+        }
+    }
+
+    /// Depth of the paragraph in tables.
+    fn depth(&self) -> usize {
+        let paragraph = &self.state.paragraph;
+        paragraph
+            .nest
+            .max(usize::from(paragraph.table))
+            .min(MAX_TABLES)
+    }
+
+    fn word(&mut self, word: &str, number: Option<i32>, first: bool) -> Result<()> {
+        let starred = std::mem::take(&mut self.starred);
+        // The sign for old readers can be a word.
+        let text = match word {
+            "tab" => "\t",
+            "emdash" => "—",
+            "endash" => "–",
+            "bullet" => "•",
+            "lquote" => "‘",
+            "rquote" => "’",
+            "ldblquote" => "“",
+            "rdblquote" => "”",
+            "emspace" | "enspace" | "qmspace" => " ",
+            "line" | "lbr" => "\n",
+            _ => "",
+        };
+        if !text.is_empty() {
+            self.sign(text);
+            return Ok(());
+        }
+        self.flush();
+        if word != "u" {
+            self.shadow = 0;
+            self.high = None;
+        }
+        let value = number.unwrap_or(0);
+        // The lexer must still consume binary payloads (which can contain braces), Unicode
+        // escapes and their fallbacks. Never open a field, flow or other state without a place
+        // on the stack to close it.
+        if self.flat.depth > 0 && !matches!(word, "bin" | "u") {
+            self.flat.control(word, number != Some(0), starred);
+            if matches!(word, "par" | "sect" | "page")
+                && self.state.place == Place::Body
+                && self.flat.skip.is_none()
+                && !self.flat.concealed()
+            {
+                self.paragraph(self.depth())?;
+            }
+            return Ok(());
+        }
+        match word {
+            // Binary data and skipped characters count in every place.
+            "bin" => {
+                let skip = usize::try_from(value).unwrap_or(0);
+                let end = self.at.saturating_add(skip).min(self.bytes.len());
+                if self.state.place == Place::Picture
+                    && self.flat.skip.is_none()
+                    && !self.flat.concealed()
+                {
+                    let room = self.limits.max_media_bytes;
+                    if let Some((bytes, _)) = self.picture.as_mut() {
+                        let take = (end - self.at).min(room.saturating_sub(bytes.len()));
+                        bytes.extend_from_slice(&self.bytes[self.at..self.at + take]);
+                    }
+                }
+                self.at = end;
+                return Ok(());
+            }
+            "u" => {
+                self.unicode(value);
+                return Ok(());
+            }
+            "uc" => {
+                self.state.skip = value.clamp(0, 16) as usize;
+                return Ok(());
+            }
+            _ => {}
+        }
+        // A nested group cannot reopen a skipped destination. In
+        // particular a stray ud or fldrslt must not reveal its text.
+        if self.state.place == Place::Skip {
+            self.pictures |= word == "pict";
+            return Ok(());
+        }
+        if self.state.place == Place::Alternate {
+            self.state.place = if word == "ud" {
+                self.state.both
+            } else {
+                Place::Skip
+            };
+            return Ok(());
+        }
+        if matches!(self.state.place, Place::Omitted | Place::Concealed) {
+            if matches!(
+                word,
+                "pict" | "objdata" | "nonshppict" | "shppict" | "sp" | "shprslt"
+            ) {
+                self.state.place = Place::Skip;
+            }
+            return Ok(());
+        }
+        // RTF 1.9.1 pp. 9–10, 167: a shape property is a group
+        // beginning with sp and containing sn and sv. A stray formatting
+        // control in prose must not discard the rest of the enclosing group.
+        if word == "sp" && !first && !starred {
+            return Ok(());
+        }
+        // Table Definitions (pp. 93–94) and shptxt (p. 167): the only
+        // place for a table in a shape is its text box. If its opening
+        // control was damaged, keep only rows and cells proven by the
+        // table parser, never arbitrary property text or picture data.
+        if word == "trowd" && self.state.place == Place::Shape {
+            if self.state.look.hidden || self.state.look.deleted {
+                self.omit(true);
+                return Ok(());
+            }
+            self.enter(Part::RecoveredTable);
+        }
+        if self.destination(word) {
+            return Ok(());
+        }
+        if starred {
+            if self.state.place == Place::Body && !destinations::known(word) {
+                self.omit(self.state.look.deleted || self.state.look.hidden);
+            } else {
+                self.state.place = Place::Skip;
+            }
+            return Ok(());
+        }
+        let on = number != Some(0);
+        let place = self.state.place;
+        match (place, word) {
+            (_, "ansicpg") if value > 0 => self.page = value.min(65535) as u16,
+            (_, "pc") => self.page = 437,
+            (_, "pca") => self.page = 850,
+            (_, "mac") => self.page = 10000,
+            (_, "deff") => {
+                self.font = value;
+                self.state.font = value;
+            }
+            (Place::Fonts, "f") => self.entry.0 = value,
+            (Place::Fonts, "fcharset") => {
+                self.fonts.entry(self.entry.0).or_default().page = charset(value);
+            }
+            (Place::Fonts, "cpg") if value > 0 => {
+                self.fonts.entry(self.entry.0).or_default().page = Some(value.min(65535) as u16);
+            }
+            (Place::Styles, "s") => self.entry.0 = value,
+            // A style sheet holds the formatting and the name of each style (RTF 1.9.1, Style
+            // Sheet), never a paragraph mark: from one on, its text is the body of a damaged file,
+            // left out with the entry that the mark ends.
+            (Place::Styles, "par") => {
+                if !self.misplaced.open {
+                    self.misplaced.open = true;
+                    self.misplaced.blank = true;
+                    let entry = std::mem::take(&mut self.entry.1);
+                    self.misplaced.count(&entry);
+                }
+                self.misplaced.blank = true;
+            }
+            (Place::Styles, "outlinelevel") => self.entry.2 = number,
+            (Place::Form, "ffres") => {
+                if let Some(field) = self.fields.last_mut() {
+                    field.chosen = number.filter(|n| *n != 25);
+                }
+            }
+            (Place::Form, "ffdefres") => {
+                if let Some(field) = self.fields.last_mut() {
+                    field.default = value;
+                }
+            }
+            (_, "loch" | "hich") => self.state.single_byte = true,
+            (_, "dbch") => self.state.single_byte = false,
+            (_, "f") => self.state.font = value,
+            (_, "b") => self.state.look.bold = on,
+            (_, "i") => self.state.look.italic = on,
+            (_, "strike" | "striked") => self.state.look.strike = on,
+            (_, "v") => self.state.look.hidden = on,
+            (_, "deleted") => self.state.look.deleted = on,
+            (_, "super") => self.state.look.script = if on { Script::Raised } else { Script::Base },
+            (_, "sub") => self.state.look.script = if on { Script::Lowered } else { Script::Base },
+            (_, "nosupersub") => self.state.look.script = Script::Base,
+            (_, "plain") => {
+                // The link of a field result is no character format.
+                self.state.look = Look {
+                    link: self.state.look.link,
+                    ..Look::default()
+                };
+                self.state.font = self.font;
+                self.state.single_byte = false;
+            }
+            (Place::Body, _) => self.body(word, number)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Words about paragraphs and tables, which only text of the body has.
+    fn body(&mut self, word: &str, number: Option<i32>) -> Result<()> {
+        let value = number.unwrap_or(0);
+        let paragraph = &mut self.state.paragraph;
+        match word {
+            "pard" => *paragraph = Paragraph::default(),
+            "s" => paragraph.style = value,
+            "outlinelevel" => paragraph.outline = number,
+            "ilvl" => paragraph.level = value.clamp(0, 8) as usize,
+            "li" => paragraph.indent = value,
+            "intbl" => paragraph.table = true,
+            "itap" => paragraph.nest = value.clamp(0, MAX_TABLES as i32) as usize,
+            "par" | "sect" | "page" => {
+                if self.flows.len() == 1 {
+                    self.author.clear();
+                }
+                self.paragraph(self.depth())?;
+            }
+            "cell" => self.cell(1)?,
+            "nestcell" => self.cell(self.depth().max(2))?,
+            "row" => self.row(1)?,
+            "nestrow" => self.row(self.depth().max(2))?,
+            "chftn" => self.marked = self.flows.len() == 1,
+            "trowd" => {
+                *self.shape() = Rc::default();
+                self.edge = Edge::default();
+            }
+            // A row that was read shares its settings, so this can copy them.
+            "trhdr" if !self.shape().header => Rc::make_mut(self.shape()).header = true,
+            "clmrg" => self.edge.left = true,
+            "clvmrg" => self.edge.above = true,
+            "cellx" => {
+                let edge = Edge {
+                    right: value,
+                    ..self.edge
+                };
+                let shape = self.shape();
+                // Without `\trowd`, edges after a row are those of the next.
+                if Rc::strong_count(shape) > 1 {
+                    *shape = Rc::new(Shape {
+                        header: shape.header,
+                        ..Shape::default()
+                    });
+                }
+                let shape = Rc::make_mut(shape);
+                if shape.edges.len() < MAX_COLUMNS {
+                    shape.edges.push(edge);
+                }
+                self.edge = Edge::default();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn omit(&mut self, hidden: bool) {
+        (self.state.place, self.state.end) = if hidden {
+            (Place::Concealed, End::Concealed)
+        } else {
+            (Place::Omitted, End::Omitted)
+        };
+        self.omitted_text = false;
+    }
+
+    /// Words that send the text of their group to a place of its own.
+    fn destination(&mut self, word: &str) -> bool {
+        let place = self.state.place;
+        let body = place == Place::Body;
+        // Without OCR pictures are not read, but a document of pictures says so.
+        self.pictures |= word == "pict";
+        if body && let Some(math) = self.math.last_mut().filter(|m| m.child == word) {
+            let separator = math.marks[usize::from(math.started)];
+            math.started = true;
+            if let Some(c) = separator {
+                self.put(c.encode_utf8(&mut [0; 4]));
+            }
+        }
+        let next = match word {
+            // With OCR, a picture in the text is read. Its copy for old
+            // readers, in `nonshppict`, is left out below, and so is a
+            // picture in hidden (`\v`) or deleted text.
+            "shppict" if self.reading => return true,
+            "pict"
+                if self.reading
+                    && matches!(place, Place::Body | Place::Shape)
+                    && !self.state.look.hidden
+                    && !self.state.look.deleted =>
+            {
+                self.state.end = End::Picture;
+                self.picture = Some((Vec::new(), None));
+                Place::Picture
+            }
+            "sp" if place == Place::Shape => {
+                self.state.end = End::Property;
+                Place::Property
+            }
+            "sn" if place == Place::Property => Place::Name,
+            "sv" if place == Place::Property => Place::Value,
+            // The annotation anchor can be hidden and can stand inside
+            // a word. Read the separate story only once, at the end like
+            // a Word comment. The reference and range ids print nothing.
+            "atnid" if body && self.flows.len() == 1 => {
+                self.author.clear();
+                Place::Skip
+            }
+            "atnauthor" if body && self.flows.len() == 1 && !self.state.look.deleted => {
+                self.author.clear();
+                Place::Author
+            }
+            "annotation" if body => {
+                if self.flows.len() == 1 && !self.state.look.deleted {
+                    let hidden = self.state.look.hidden;
+                    self.enter(Part::Comment);
+                    // Word hides the anchor with v, then resets the
+                    // comment's formatting with plain.
+                    self.state.look.hidden = hidden;
+                } else {
+                    if self.flows.len() == 1 {
+                        self.author.clear();
+                    }
+                    self.omit(self.state.look.deleted || self.state.look.hidden);
+                }
+                return true;
+            }
+            "atnid" | "atnauthor" | "atnref" | "atntime" | "atndate" | "atnparent" | "atnicn"
+            | "atrfstart" | "atrfend" | "bkmkstart" | "bkmkend" => Place::Skip,
+            // The object payload stays opaque. The cached result is
+            // ordinary RTF. A background contains a shape, whose text
+            // and pictures take the usual visibility checks.
+            "object" | "result" | "background" if body => place,
+            "objclass" | "objname" | "objalias" | "objsect" | "objtime" | "tcn" | "shppict" => {
+                Place::Skip
+            }
+            "shp" if body || place == Place::Shape => {
+                self.state.has_shape = false;
+                place
+            }
+            "shprslt" if body && !self.state.has_shape => {
+                // A legacy result is a fallback only when there was no
+                // modern shape, never a second copy of a hidden one.
+                if self.state.look.hidden || self.state.look.deleted {
+                    self.omit(true);
+                } else {
+                    self.enter(Part::Frame);
+                }
+                return true;
+            }
+            "fonttbl" => Place::Fonts,
+            "stylesheet" => Place::Styles,
+            "info" => Place::Info,
+            "title" if place == Place::Info => Place::Title,
+            "colortbl" | "filetbl" | "revtbl" | "pict" | "nonshppict" | "nonesttables"
+            | "shprslt" | "sp" | "objdata" | "pn" | "xe" | "tc" | "ftnsep" | "ftnsepc"
+            | "aftnsep" | "aftnsepc" | "ftncn" | "aftncn" | "listtable" | "listoverridetable"
+            | "list" | "listlevel" | "leveltext" | "levelnumbers" | "listname" | "listoverride"
+            | "lfolevel" => Place::Skip,
+            "listtext" | "pntext" if body => {
+                self.flow().label.clear();
+                Place::Label
+            }
+            // A group of shapes contains another set of shape
+            // instructions, each with its own visibility properties.
+            "shpinst" | "shpgrp" | "do" if body || place == Place::Shape => {
+                if word == "shpinst"
+                    && let Some(shape) = self.stack.last_mut()
+                {
+                    shape.has_shape = true;
+                }
+                Place::Shape
+            }
+            "shptxt" | "dptxbxtext" => {
+                if place == Place::Shape {
+                    if self.state.look.hidden || self.state.look.deleted {
+                        self.omit(self.state.look.deleted || self.state.look.hidden);
+                    } else {
+                        self.enter(Part::Frame);
+                    }
+                }
+                return true;
+            }
+            "header" | "headerl" | "headerr" | "headerf" | "footer" | "footerl" | "footerr"
+            | "footerf" => {
+                if body {
+                    self.enter(Part::Margin);
+                } else {
+                    self.state.place = Place::Skip;
+                }
+                return true;
+            }
+            "footnote" => {
+                let look = self.state.look;
+                if body && !look.hidden && !look.deleted {
+                    let mark = if std::mem::take(&mut self.marked) {
+                        self.marks += 1;
+                        let text = format!("[^{}]", self.marks);
+                        self.flow().runs.push(Run {
+                            text,
+                            look: Look::default(),
+                        });
+                        self.marks
+                    } else {
+                        0
+                    };
+                    self.enter(Part::Note(mark));
+                } else if body {
+                    self.omit(self.state.look.deleted || self.state.look.hidden);
+                } else {
+                    self.state.place = Place::Skip;
+                }
+                return true;
+            }
+            "field" => {
+                self.state.end = End::Field;
+                self.fields.push(Field {
+                    place,
+                    ..Field::default()
+                });
+                return true;
+            }
+            "fldinst" if !self.fields.is_empty() => Place::Instruction,
+            "formfield" if place == Place::Instruction => Place::Form,
+            "ffname" | "ffhelptext" | "ffstattext" | "ffdeftext" | "ffformat" | "ffentrymcr"
+            | "ffexitmcr" | "datafield" => Place::Skip,
+            "ffl" if place == Place::Form => Place::Form,
+            "fldrslt" => {
+                let Some(field) = self.fields.last_mut() else {
+                    return true;
+                };
+                if field.place == Place::Body {
+                    let links = &mut self.links;
+                    let link = *field.link.get_or_insert_with(|| {
+                        links.push(target(&field.instruction)?);
+                        Some(links.len() - 1)
+                    });
+                    self.state.look.link = link.or(self.state.look.link);
+                }
+                field.place
+            }
+            // Text twice, for old readers and in Unicode.
+            "upr" => {
+                self.state.both = place;
+                Place::Alternate
+            }
+            "nesttableprops" => {
+                self.state.nested = true;
+                place
+            }
+            // Mathematics, pp. 115–118: mr holds ordinary RTF runs
+            // within moMath. The property values and fallback image are
+            // not a second equation. pntext and listtext are read above.
+            // Delimiter defaults and separators are specified on
+            // pp. 121, 123 and 128. Preserve blank explicit delimiters.
+            "md" | "mmr" | "mm" | "meqArr" | "moMathPara" if body => {
+                let (child, marks) = match word {
+                    "md" => ("me", [Some('('), Some('|'), Some(')')]),
+                    "mm" => ("mmr", [None, Some(' '), None]),
+                    "mmr" => ("me", [Some('['), Some(' '), Some(']')]),
+                    "meqArr" => ("me", [None, Some('\n'), None]),
+                    _ => ("moMath", [None, Some('\n'), None]),
+                };
+                self.math.push(Math {
+                    child,
+                    marks,
+                    started: false,
+                });
+                self.state.end = End::Math;
+                place
+            }
+            "mdPr" if body => Place::MathProperty,
+            "mbegChr" | "msepChr" | "mendChr" if place == Place::MathProperty => {
+                let slot = match word {
+                    "mbegChr" => 0,
+                    "msepChr" => 1,
+                    _ => 2,
+                };
+                if let Some(math) = self.math.last_mut() {
+                    math.marks[slot] = None;
+                }
+                Place::Symbol(slot)
+            }
+            "mmath" | "moMath" | "mr" | "me" if body => place,
+            "mmathPict" | "mmathPr" | "moMathParaPr" | "mrPr" | "mctrlPr" => Place::Skip,
+            name if name.starts_with('m') && name.ends_with("Pr") && destinations::known(name) => {
+                Place::Skip
+            }
+            "msup" | "msub" | "mden" if body => {
+                let (start, end) = match word {
+                    "msup" => signs("sup"),
+                    "msub" => signs("sub"),
+                    _ => ("/(", ")"),
+                };
+                self.put(start);
+                self.state.end = End::Text(end);
+                return true;
+            }
+            _ => return false,
+        };
+        self.state.place = next;
+        true
+    }
+
+    /// The settings of rows at the depth of the paragraph.
+    fn shape(&mut self) -> &mut Rc<Shape> {
+        let depth = if self.state.nested {
+            self.depth().max(2)
+        } else {
+            1
+        };
+        &mut self.shapes[depth.min(MAX_TABLES)]
+    }
+
+    fn unicode(&mut self, value: i32) {
+        self.shadow = self.state.skip;
+        let mut code = if value < 0 { value + 0x10000 } else { value } as u32;
+        if let Some(high) = self.high.take()
+            && (0xdc00..0xe000).contains(&code)
+        {
+            code = 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00);
+        } else if (0xd800..0xdc00).contains(&code) {
+            self.high = Some(code);
+            return;
+        }
+        let mut c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
+        if (0xf020..=0xf0ff).contains(&code)
+            && let Some(signs) = self.fonts.get(&self.state.font).and_then(Font::signs)
+        {
+            c = sign(signs, (code & 0xff) as u8);
+        }
+        if c != '\u{ad}' {
+            self.put(c.encode_utf8(&mut [0; 4]));
+        }
+    }
+
+    /// Start text apart from the one around it.
+    fn enter(&mut self, part: Part) {
+        self.state.place = Place::Body;
+        self.state.look = Look::default();
+        self.state.paragraph = Paragraph::default();
+        self.state.nested = false;
+        self.state.end = End::Flow(part);
+        self.flows.push(Flow::default());
+    }
+
+    fn leave(&mut self, part: Part) -> Result<()> {
+        self.paragraph(0)?;
+        let mut blocks = self.flows.pop().unwrap_or_default().blocks;
+        match part {
+            Part::Comment => {
+                let author = std::mem::take(&mut self.author);
+                if !blocks.is_empty() {
+                    if self.comments.len().saturating_add(blocks.len()) > self.limits.max_blocks {
+                        return Err(Error::Limit("max_blocks", self.limits.max_blocks));
+                    }
+                    let marker = crate::office::comment_marker(&author);
+                    self.room = self.room.checked_sub(marker.len()).ok_or(Error::Limit(
+                        "max_output_bytes",
+                        self.limits.max_output_bytes,
+                    ))?;
+                    if let Some(Block::Text { text, level, entry }) = blocks.first_mut() {
+                        *level = None;
+                        *entry = None;
+                        text.insert_str(0, &format!("{marker} "));
+                    } else {
+                        blocks.insert(
+                            0,
+                            Block::Text {
+                                text: marker,
+                                level: None,
+                                entry: None,
+                            },
+                        );
+                    }
+                    self.comments.append(&mut blocks);
+                }
+            }
+            Part::Margin => self.margins.append(&mut blocks),
+            Part::Frame => self.flow().frames.append(&mut blocks),
+            Part::RecoveredTable => {
+                blocks.retain(|block| matches!(block, Block::Table(_)));
+                self.recovered |= !blocks.is_empty();
+                self.flow().frames.append(&mut blocks);
+            }
+            Part::Note(mark) => {
+                if let (1.., Some(Block::Text { text, .. })) = (mark, blocks.first_mut()) {
+                    *text = format!("[^{mark}]: {text}");
+                }
+                self.notes.append(&mut blocks);
+            }
+        }
+        Ok(())
+    }
+
+    /// Show what a field without a result stands for.
+    fn field(&mut self) {
+        let Some(field) = self.fields.pop() else {
+            return;
+        };
+        let mut words = words(&field.instruction).into_iter();
+        let text = match words.next().as_deref() {
+            Some("FORMCHECKBOX") => match field.chosen.unwrap_or(field.default) {
+                0 => "[ ] ".to_owned(),
+                _ => "[x] ".to_owned(),
+            },
+            Some("FORMDROPDOWN") if !field.shown => {
+                let chosen = usize::try_from(field.chosen.unwrap_or(field.default));
+                let entry = chosen.ok().and_then(|at| field.entries.get(at));
+                entry.cloned().unwrap_or_default()
+            }
+            Some("SYMBOL") if !field.shown => {
+                let code = words.next().and_then(|code| code.parse::<u32>().ok());
+                let font = words
+                    .skip_while(|word| !word.eq_ignore_ascii_case("\\f"))
+                    .nth(1);
+                let font = font.map(|name| Font {
+                    page: None,
+                    name: name.trim().to_owned(),
+                });
+                match (code, font.as_ref().and_then(Font::signs)) {
+                    (Some(code @ 0..=255), Some(signs)) => sign(signs, code as u8).to_string(),
+                    (Some(code), None) => {
+                        char::from_u32(code).map(String::from).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                }
+            }
+            _ => return,
+        };
+        self.state.place = field.place;
+        self.put(&text);
+    }
+
+    /// End a cell of the table at a depth.
+    fn cell(&mut self, depth: usize) -> Result<()> {
+        self.paragraph(depth)?;
+        let flow = self.flow();
+        while flow.tables.len() < depth {
+            flow.tables.push(Table::default());
+        }
+        flow.tables[depth - 1].end_cell();
+        Ok(())
+    }
+
+    /// End a row of the table at a depth, with the settings read last.
+    fn row(&mut self, depth: usize) -> Result<()> {
+        self.paragraph(depth)?;
+        let shape = self.shapes[depth.min(MAX_TABLES)].clone();
+        let flow = self.flow();
+        while flow.tables.len() < depth {
+            flow.tables.push(Table::default());
+        }
+        flow.tables[depth - 1].end_row(&shape);
+        Ok(())
+    }
+
+    /// Finish the tables deeper than a depth. A table inside of another one
+    /// goes to the cell that holds it.
+    fn close_tables(&mut self, depth: usize) -> Result<()> {
+        loop {
+            let Self {
+                flows,
+                shapes,
+                left,
+                limits,
+                ..
+            } = self;
+            let flow = flows.last_mut().expect("the body is always open");
+            if flow.tables.len() <= depth {
+                return Ok(());
+            }
+            let level = flow.tables.len();
+            let mut table = flow.tables.pop().expect("a table is open");
+            let mut texts = vec![];
+            let mut plans = vec![];
+            if let Some(cell) = table.loose() {
+                texts.extend(cell.text.split('\n').map(str::to_owned));
+                plans.extend(cell.nested);
+            } else {
+                table.end_row(&shapes[level.min(MAX_TABLES)]);
+                plans.extend(table.plan(left, *limits)?);
+            }
+            match flow.tables.last_mut() {
+                Some(parent) => {
+                    parent.cell.nested.extend(plans);
+                    for text in texts.into_iter().filter(|t| !t.is_empty()) {
+                        if !parent.cell.text.is_empty() {
+                            parent.cell.text.push('\n');
+                        }
+                        parent.cell.text.push_str(&text);
+                    }
+                }
+                None => {
+                    flow.blocks.extend(plans.into_iter().map(Block::Table));
+                    flow.blocks
+                        .extend(texts.into_iter().filter(|t| !t.is_empty()).map(|text| {
+                            Block::Text {
+                                text,
+                                level: None,
+                                entry: None,
+                            }
+                        }));
+                }
+            }
+        }
+    }
+
+    /// End a paragraph at a depth in tables.
+    fn paragraph(&mut self, depth: usize) -> Result<()> {
+        self.close_tables(depth)?;
+        let paragraph = self.state.paragraph;
+        let heading = paragraph
+            .outline
+            .or_else(|| self.styles.get(&paragraph.style).copied())
+            .filter(|level| (0..9).contains(level) && depth == 0);
+        let flow = self.flows.last_mut().expect("the body is always open");
+        let runs = std::mem::take(&mut flow.runs);
+        let label = std::mem::take(&mut flow.label);
+        let label = label.trim();
+        let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
+        let text = if depth > 0 || heading.is_some() {
+            Some(words_of(&runs))
+        } else {
+            prose(&runs, &self.links, self.room)
+        };
+        let room = text.as_ref().and_then(|t| self.room.checked_sub(t.len()));
+        let (Some(mut text), Some(room)) = (text, room) else {
+            return Err(full);
+        };
+        self.room = room;
+        let frames = std::mem::take(&mut flow.frames);
+        let listed = !text.is_empty() && !label.is_empty() && heading.is_none();
+        if !text.is_empty() {
+            if label.chars().any(char::is_alphanumeric) {
+                text = format!("{label} {text}");
+            } else if listed {
+                text = format!("- {text}");
+            }
+        }
+        if depth > 0 {
+            while flow.tables.len() < depth {
+                flow.tables.push(Table::default());
+            }
+            let cell = &mut flow.tables[depth - 1].cell;
+            let mut lines = vec![text];
+            let mut pictures = Vec::new();
+            for block in frames {
+                match block {
+                    Block::Text { text, .. } => lines.push(text),
+                    Block::Table(plan) => cell.nested.push(plan),
+                    // A picture in a cell is read before its table.
+                    picture @ Block::Picture(_) => pictures.push(picture),
+                }
+            }
+            flow.blocks.extend(pictures);
+            for text in lines.into_iter().filter(|text| !text.is_empty()) {
+                if !cell.text.is_empty() {
+                    cell.text.push('\n');
+                }
+                cell.text.push_str(&text);
+            }
+            return Ok(());
+        }
+        if !text.is_empty() {
+            if flow.blocks.len() >= self.limits.max_blocks {
+                return Err(Error::Limit("max_blocks", self.limits.max_blocks));
+            }
+            let level = heading.map(|level| level.min(5) as u8 + 1);
+            let text = match level {
+                Some(level) => format!("{} {}", "#".repeat(level.into()), text.replace('\n', " ")),
+                // A paragraph is no heading, whatever sign it starts with.
+                None if hashes(&text) > 0 => format!("\\{text}"),
+                None => text,
+            };
+            // Entries of several lists nest by their indent: levels count
+            // inside of one list only.
+            let key = (paragraph.indent, paragraph.level);
+            let entry = listed.then(|| {
+                while flow.nest.last().is_some_and(|above| *above > key) {
+                    flow.nest.pop();
+                }
+                if flow.nest.last() != Some(&key) {
+                    flow.nest.push(key);
+                }
+                flow.nest.len() - 1
+            });
+            if !listed {
+                flow.nest.clear();
+            }
+            flow.blocks.push(Block::Text { text, level, entry });
+        }
+        flow.blocks.extend(frames);
+        Ok(())
+    }
+}

@@ -1,3 +1,4 @@
+use super::read_part;
 use doctwill::{Error, Note, RawRow, Worksheet};
 use pyo3::IntoPyObjectExt;
 use pyo3::{prelude::*, types::PyBytes};
@@ -46,10 +47,12 @@ impl SheetReader {
     ) -> PyResult<(Vec<doctwill::typed::ScanRow>, Vec<Note>, bool)> {
         let (rows, notes, done) = self.batch(py)?;
         let codes = py.detach(|| {
-            rows.into_iter()
-                .map(|row| doctwill::typed::classify(row, shared, &temporal))
-                .collect()
-        });
+            read_part("worksheet types", || {
+                rows.into_iter()
+                    .map(|row| doctwill::typed::classify(row, shared, &temporal))
+                    .collect()
+            })
+        })?;
         Ok((codes, notes, done))
     }
     fn values(
@@ -61,10 +64,12 @@ impl SheetReader {
         use doctwill::typed::Scalar;
         let (rows, notes, done) = self.batch(py)?;
         let results = py.detach(|| {
-            rows.into_iter()
-                .map(|r| doctwill::typed::values(r, shared, &temporal))
-                .collect::<Vec<_>>()
-        });
+            read_part("worksheet values", || {
+                rows.into_iter()
+                    .map(|r| doctwill::typed::values(r, shared, &temporal))
+                    .collect::<Vec<_>>()
+            })
+        })?;
         let mut output = Vec::with_capacity(results.len());
         for (n, hidden, columns, fields, refs, special) in results {
             let mut row = Vec::with_capacity(fields.len());
@@ -83,34 +88,47 @@ impl SheetReader {
     }
     fn batch(&mut self, py: Python<'_>) -> PyResult<(Vec<RawRow>, Vec<Note>, bool)> {
         py.detach(|| {
-            let mut rows = Vec::new();
-            let mut count = 0;
-            let mut eof = false;
-            while rows.len() < 256 && count < 4096 {
-                match self.0.next_row() {
-                    Ok(Some((0, _, _))) => break,
-                    Ok(Some(row)) => {
-                        count += row.2.len();
-                        rows.push(row);
-                    }
-                    Ok(None) => {
-                        eof = true;
-                        break;
-                    }
-                    Err(err) => {
-                        if let Some(e) = self.0.reader().error.take() {
-                            return Err(e);
+            read_part("worksheet rows", || {
+                let mut rows = Vec::new();
+                let mut count = 0;
+                let mut eof = false;
+                while rows.len() < 256 && count < 4096 {
+                    match self.0.next_row() {
+                        Ok(Some((0, _, _))) => break,
+                        Ok(Some(row)) => {
+                            count += row.2.len();
+                            rows.push(row);
                         }
-                        if let Error::Limit(name, value) = err {
-                            return Err(super::LimitError::new_err((name, value)));
+                        Ok(None) => {
+                            eof = true;
+                            break;
                         }
-                        return Err(super::exception(err));
+                        Err(err) => {
+                            if let Some(e) = self.0.reader().error.take() {
+                                return Err(e);
+                            }
+                            if let Error::Limit(name, value) = err {
+                                return Err(super::LimitError::new_err((name, value)));
+                            }
+                            return Err(super::exception(err));
+                        }
                     }
                 }
-            }
-            Ok((rows, std::mem::take(&mut self.0.notes), eof))
-        })
+                Ok((rows, std::mem::take(&mut self.0.notes), eof))
+            })
+        })?
     }
+}
+
+/// The cells of the visible sheets that do not show their value, and those that do not tell their
+/// formula. For readers of the stored values, which have to leave them out.
+#[pyfunction]
+pub(crate) fn unseen(
+    py: Python<'_>,
+    data: &[u8],
+) -> PyResult<std::collections::BTreeMap<String, [Vec<String>; 2]>> {
+    py.detach(|| doctwill::reading("workbook visibility", || doctwill::unseen(data)))
+        .map_err(super::exception)
 }
 
 use doctwill::biff;
@@ -144,6 +162,11 @@ impl BiffSheet {
     fn hidden_rows(&self) -> Vec<u32> {
         self.0.hidden_rows.iter().copied().collect()
     }
+    /// The cells that do not show their value.
+    #[getter]
+    fn unseen(&self) -> Vec<String> {
+        self.0.unseen.clone()
+    }
 
     fn batch(&self, py: Python<'_>, offset: usize) -> PyResult<Py<PyAny>> {
         let sheet = &self.0;
@@ -168,7 +191,11 @@ pub(crate) fn read_biff(
     value: usize,
     merges: usize,
 ) -> PyResult<Option<BiffBook>> {
-    let result = py.detach(|| biff::read(data, sheets, cells, value, merges));
+    let result = py.detach(|| {
+        doctwill::reading("xls workbook", || {
+            biff::read(data, sheets, cells, value, merges)
+        })
+    });
     match result {
         Ok(book) => Ok(book.map(|v| {
             (
@@ -205,10 +232,12 @@ impl DelimitedReader {
         ))
     }
     fn feed(&mut self, py: Python<'_>, data: &str, eof: bool, scan: bool) -> PyResult<Py<PyAny>> {
-        let rows = py.detach(|| self.0.push(data, eof)).map_err(|e| match e {
-            Error::Limit(name, value) => super::LimitError::new_err((name, value)),
-            other => super::exception(other),
-        })?;
+        let rows = py
+            .detach(|| doctwill::reading("delimited rows", || self.0.push(data, eof)))
+            .map_err(|e| match e {
+                Error::Limit(name, value) => super::LimitError::new_err((name, value)),
+                other => super::exception(other),
+            })?;
         if scan {
             let codes = py.detach(|| {
                 rows.into_iter()

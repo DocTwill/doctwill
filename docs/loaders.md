@@ -1,22 +1,69 @@
 # Document and data loaders
 
-The dev7 audit compared DocTwill with doc2mark 0.10.0 at `498a95c5`. The two Python entry points serve different needs. `load` produces a document for reading and retrieval. `read_workbook` discovers tables and provides typed rows for data import. Benchmark both when an application uses both.
+Use `load(path, **options)` for the document model, visible text, warnings and source locations. `load_bytes(name, data, **options)` reads bytes with a filename hint. Reuse a `Loader(**options)` for several inputs. For typed spreadsheet rows and hidden cells with visibility flags, use `read_workbook`. Close the workbook when finished.
 
-## Source audit
+## Loader options
 
-| doc2mark implementation | DocTwill implementation |
-|---|---|
-| `core/loader.py` dispatch, directory walking, file batches, thread pool | The Rust loader in `src/lib.rs` and `src/batch.rs` owns conversion, concurrent batches, archive handling and recursive discovery. `UnifiedDocumentLoader.load_directory` now uses the batch engine. The compatibility layer handles Python glob syntax, progress callbacks, output naming and file writes. |
-| `formats/text.py` for text, CSV, TSV, JSON and JSON Lines | Rust dispatch, delimited tables and streaming iterators in `crates/parsers/src/{lib,data}.rs`. |
-| `pipelines/pymupdf_advanced_pipeline.py` with PyMuPDF and PDF layout helpers | Rust positioned spans, ruled grids, layout recovery and routing in `crates/parsers/src/pdf*.rs` and `ruled.rs`. |
-| `pipelines/office_advanced_pipeline.py` with python-docx, python-pptx and openpyxl | Rust document reads through office_oxide, calamine and quick-xml. The separate opt-in presentation graph still uses python-pptx for shape relationships. |
-| `formats/legacy.py` via LibreOffice | Rust for the ordinary DOC, XLS, PPT, PPS and RTF document paths. The typed XLS route is described below. |
-| `formats/markup.py`, `formats/email.py` and `formats/image.py` | Rust markup, mail and image readers with optional OCR. Optional OCR transports own their credentials. |
-| `workbook/delimited.py` and `workbook/reader.py` CSV and TSV | A Rust streaming state machine handles quoting, multiline fields, sparse positions, limits and initial type inference. Python chooses the source codec and dialect, handles stream ownership, and casts the final values under the inferred column types. |
-| `workbook/sheetxml.py` and XLSX cell interpretation | The Rust XML stream now classifies common cell kinds and decodes ordinary values before they cross the binding. Shared strings stay in the bounded workbook pool. The Python adapter resolves style-specific dates, formulas, errors, links, drawings and higher-level table inference. |
-| `workbook/reader.py::_from_xls` converts every old workbook to XLSX | The dev7 reader in `crates/parsers/src/biff.rs` inspects compound files and accepts supported BIFF8 tables directly. It retains sheet order, date epoch, number formats, explicit merges, hidden rows and columns and the alignment behind a centered header. |
+All Python `Loader` arguments are keyword-only. Use the same keywords on `load` and `load_bytes`. In Rust, configure `loader.options`, its `limits`, and `loader.services`. The CLI exposes a subset through `doctwill --help`.
+
+| Python keyword | Default | Effect |
+| --- | --- | --- |
+| `encoding` | `None` | Override the encoding of text input. Use UTF-8 for streaming. |
+| `delimiter` | `None` | Detect the CSV separator or supply an ASCII character other than NUL, CR, LF or double quote. TSV always uses a tab. |
+| `strict_jsonl` | `False` | Set to `True` to fail on an invalid JSON Lines record. By default the document reader keeps the line as text, warns and marks the document incomplete. |
+| `table_style` | `"minimal_html"` | Choose `"minimal_html"`, `"styled_html"` or `"markdown_grid"` for rendered tables. |
+| `include_table_cells` | `False` | Keep sparse [table cell records](tables.md) and merge anchors. |
+| `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
+| `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
+| `extract_images` | `False` | Export supported images as base64 PNG data. For standalone pictures or whole PDF pages, [`to_png()`](ocr.md#any-picture-as-png) returns PNG bytes. |
+| `image_references` | `False` | Request PDF image locations without exporting their pixels. |
+| `estimate_ocr` | `False` | Estimate PDF OCR inputs without OCR or image extraction. |
+| `ocr`, `force_ocr` | `None`, `False` | Choose an [OCR provider](ocr.md). With a recognizer, forcing OCR broadens selection within its scope. |
+| `video` | `None` | Opt into [readings of embedded recordings](video.md) with a provider, `Video` settings or a callback. |
+| `max_video_seconds`, `max_video_calls` | `None` (600 seconds), `32` | Per-document recording duration and call budgets. |
+| `languages`, `timeout` | `"eng"`, `60` | Local Tesseract languages and timeout in seconds. |
+| `context_pages` | `0` | Include up to four neighboring PDF pages on each side with a page OCR request. |
+| `cache_dir`, `cache_ttl` | `None`, `None` | Enable local caching by setting a directory. Set expiry in seconds. The default has no expiry. |
+
+To split saved Markdown with location markers, call `doctwill.split_table_text(text, max_size=4096, measure=len, split_text=split_prose)` with your own function `split_prose` that returns a list of strings for passages outside tables.
+
+| Limit | Default | Applies to |
+| --- | ---: | --- |
+| `max_input_bytes` | 64 MiB | One input file |
+| `max_output_bytes` | 128 MiB | Document text |
+| `max_archive_bytes` | 512 MiB | Expanded archive data. Ordinary large workbooks unpack to several hundred MiB. The worst case of one file doubled from 256 MiB; set it lower for untrusted uploads |
+| `max_entries` | 4,096 | Archive members in a batch, media placements and OCR readings, with a separate package default below. The files of a folder or a list do not count |
+| `max_blocks` | 1,000,000 | Document blocks |
+| `max_cells` | 10,000,000 | Table and worksheet cell budgets |
+| `max_media_bytes` | 64 MiB | Media and image data |
+| `max_pixels` | 32,000,000 | Decoded picture or rendered PDF page, subject to format-specific limits |
+
+Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit applies to the operation named above. Overall process memory and time can exceed these individual budgets. A PDF whose object streams unpack to very much data can use memory without a bound before these limits apply (a 24 MB file passed 8 GB), and a process that runs out of memory stops without raising an error, so read untrusted PDFs in a process of their own with a memory cap. The typed reader has independent `WorkbookLimits` for sheets, rows, columns, cells, merges, annotations, value bytes, total bytes, media bytes and time. Pass them to `read_workbook(limits=...)`. A `WorkbookLimitError` names the exceeded limit and its allowed value.
+
+## Streaming rows and records
+
+`Loader.rows(path)` yields lists of strings, including the first row. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`.
+
+~~~python
+from contextlib import closing
+from doctwill import Loader
+
+loader = Loader()
+with closing(loader.rows("parts.csv")) as rows:
+    for row in rows:
+        print(row)
+with closing(loader.records("events.jsonl")) as records:
+    for number, value in records:
+        print(number, value)
+~~~
+
+The CLI writes one JSON value per line with `doctwill parts.csv -f rows` or `doctwill events.jsonl -f records`. Each record has `line` and `value` fields.
+
+For a CSV file with an unclosed quote, `rows()` can return the remaining lines in one quoted field. Use [document conversion](convert.md#what-goes-in) to inspect recovery warnings and the unfinished record as text.
 
 ## Selecting the XLS reader
+
+The `xls_engine` option belongs to the typed `read_workbook` API. The document converter reads XLS in Rust. Install LibreOffice separately if you use the typed compatibility route.
 
 ~~~python
 from doctwill import read_workbook
@@ -28,14 +75,96 @@ with read_workbook("historical.xls", xls_engine="auto") as book:
                 print(sheet.name, row.number, row.values)
 ~~~
 
-- `auto` selects the direct BIFF8 reader for supported tables. Older or unrecognized containers and workbooks with formulas, embedded objects, drawings, notes or hyperlinks use the existing LibreOffice compatibility path. The rich route requires LibreOffice. Limits, encryption and corrupt data detected inside a claimed BIFF8 workbook raise errors.
+- `auto` selects the direct BIFF8 reader for supported tables. Older or unrecognized containers and workbooks with formulas, embedded objects, drawings, notes or hyperlinks use the existing LibreOffice compatibility path. The rich route requires LibreOffice. A reader limit, unsupported encryption or corrupt data inside a claimed BIFF8 workbook raises an error.
 - `native` prevents conversion. An unsupported legacy workbook raises `UnsupportedFormatError`. This option is appropriate for workers without LibreOffice or callers that forbid subprocesses.
 - `libreoffice` explicitly requests the former conversion path. Use this to replay imports dependent on converted display hints, inferred merges or rounded numbers.
 
 The switch applies to BIFF input, including an XLS workbook named with an XLSX suffix. Native BIFF8 reads hold the decoded workbook in memory and serve bounded batches from it. The reader enforces a cell budget on the expanded grid. A very sparse range can reach that limit even with fewer populated cells. The CSV and XLSX row paths remain incremental.
 
+The native XLS reader can open supported workbooks protected with Excel’s built-in default password. For XLSX and XLSM, see the encrypted workbook limits below. If a workbook requires a password from you, supply an unlocked copy.
+
 The native path preserves the number represented in the source. Converting through LibreOffice can round that number or localize format strings. A centered label spanning blank cells supplies header context without creating a new merged range or filling blank data cells. Check these differences before replacing stored typed results. Use the same loader version and options for replay.
 
-## Verification
+## Limits for Office and OpenDocument packages
 
-See [the real-world benchmark](../benchmarks/realworld/README.md) for timing commands. The automatic XLS path is checked against independent BIFF cells and merge declarations. The compatibility path is checked separately against doc2mark fingerprints. Changes in elapsed time never waive data validation.
+The default ceiling for ZIP parts inside one Office or OpenDocument file is
+100,000, matching the Office reader. Each slide can use several parts.
+The 64 MiB input and 512 MiB expanded package limits still apply.
+Archive members in a batch, media placements and OCR readings use the
+separate `max_entries` default of 4,096.
+
+An explicit Python `max_entries` or CLI `--max-entries` sets the limit for
+both package parts and readings, even when set to 4,096. In Rust use
+`limits.set_max_entries(n)` for the same effect. To limit only internal
+parts, set `limits.max_package_entries = Some(n)`. Assigning a non-default
+`limits.max_entries` directly still applies to packages unless you set a
+separate package limit.
+
+The document and typed workbook readers can open Standard AES-128 XLSX and XLSM files that use Excel’s built-in default password. Supply an unlocked copy for Agile encryption or other passwords. In document conversion, the decrypted ZIP and its expanded parts share `max_archive_bytes`. In `read_workbook()`, the encrypted file must fit both 64 MiB and `WorkbookLimits.max_total_bytes`. The decrypted ZIP counts toward `max_total_bytes` along with the expanded parts.
+
+The [workbook guide](tables.md) explains the difference between stored and displayed values.
+
+The reader can recover verifiable parts of a DOCX, PPTX, XLSX, XLSM, ODT, ODP or ODS package after some ZIP damage, subject to the same limits and visibility rules. When it rebuilds a package in memory, it sets `doc.metadata["package_recovered"]` and keeps the digest of the original bytes.
+
+If a package member is cut, recovery can keep complete paragraphs, table rows or drawing shapes before the break. Worksheets can keep complete cells from an unfinished row. Even without a rebuild, check `doc.metadata.get("incomplete")` and `doc.warnings` for a damaged part. For a typed workbook, use `Workbook.incomplete` and `Workbook.warnings`.
+
+## Reading many files
+
+```python
+from contextlib import closing
+from doctwill import Loader
+
+with closing(Loader().batch("inbox", workers=8, max_batch_bytes=256 << 20)) as batch:
+    for item in batch:
+        if item.error:
+            print(item.path, item.error)
+        else:
+            print(item.path, len(item.document.content))
+```
+
+Use `Loader.batch_files(paths, ...)` for a list in its original order. `batch` walks a
+directory in sorted depth-first order, or an archive in member order. The CLI
+equivalent is `doctwill inbox -f batch --workers 8 --max-batch-bytes 268435456`.
+A folder or a list can hold any number of files: `max_entries` counts the
+members of an archive only, as its listing comes from the data itself. The walk
+does not follow links. A folder mounted inside itself gives one error item and
+is not entered again.
+The compatibility methods take `max_workers` and `max_batch_bytes`. In Rust pass
+a worker count or `BatchOptions { workers: 8, max_batch_bytes: 256 << 20 }`.
+Workers range from 1 through 64. The Python `Loader` methods and the CLI default to one worker. Each Python `BatchItem` has a path, duration in seconds and either a document or an error string.
+
+A worker can begin another file while earlier results are still pending. The
+default read-ahead budget is 256 MiB, half the default expanded archive limit.
+It counts open inputs by size, the archive buffer and waiting results including
+text, encoded media, tables, blocks and metadata. One input can run alone when
+it exceeds the budget. The usual per-file limits still apply.
+
+This is an admission budget. Output size is known only at completion, so the
+files already running can overshoot it. No further input starts while over
+budget. Allow additional memory for the parsers, allocator and results you
+keep. Reduce workers to reduce simultaneous parser memory. Close the iterator
+when you stop early, especially if you keep a reference after `break`. Closing
+waits for workers to stop. A call into an external library or a custom OCR
+callback may have to finish first.
+
+Finish or close batches before `os.fork()` because a child can inherit locks
+from other libraries and cannot use the parent's batch. Create a new reader
+in the child. Advancing an inherited batch raises `RuntimeError`.
+
+When OCR is on, read-ahead can cost money. At most `2 * workers` files can
+be outstanding, including running and finished files. If you take one result
+and close, at most `2 * workers + 1` files can have started. One file can
+contain many pictures or pages and incur several requests. Use individual
+calls for exact control over which files go to a paid provider.
+
+If a Python OCR provider raises `KeyboardInterrupt`, `SystemExit`, `GeneratorExit`
+or another exception outside `Exception`, the read stops and raises the original
+exception. Run the consumer on the main Python thread to handle Ctrl-C.
+Workers check with that thread while it waits for a result and continue
+reading ahead while the caller processes the result. Calls already underway
+can finish and may still be billed. Close the iterator when stopping early.
+
+For `ingest` and `convert_all`, an iterable is advanced on the producer
+thread. Pass a list of paths if your source is a thread-bound database
+cursor. The input bytes and results of files already read stay subject to
+the batch budget. Caller-supplied streams are read one at a time.

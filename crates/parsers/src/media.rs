@@ -1,149 +1,294 @@
-use crate::services::Session;
-use doctwill_core::{Builder, Error, Kind, Result, Source, invalid};
-use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader};
-use std::io::Cursor;
+use crate::services::{Scope, Session, reading::Place};
+use crate::{
+    picture,
+    pictures::{self, Page, png},
+};
+use doctwill_core::{Builder, Error, Format, Kind, Result, Source};
+use image::{DynamicImage, metadata::Orientation};
+use std::ops::Range;
+
+pub(super) const EARLY_JPEG: &str = "JPEG data ends early. Some rows may be missing.";
 
 pub(crate) fn check_pixels(out: &Builder, w: u32, h: u32) -> Result<()> {
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > out.limits.max_pixels {
-        return Err(Error::Limit("max_pixels", out.limits.max_pixels as usize));
-    }
-    Ok(())
-}
-fn avif(bytes: &[u8]) -> Result<DynamicImage> {
-    use avif_decode::Image::*;
-    macro_rules! convert {
-        ($im:ident,$variant:ident,$buf:ident,$f:expr) => {
-            DynamicImage::$variant(
-                image::$buf::from_raw(
-                    $im.width() as u32,
-                    $im.height() as u32,
-                    $im.pixels().flat_map($f).collect(),
-                )
-                .ok_or_else(|| invalid("invalid AVIF dimensions"))?,
-            )
-        };
-    }
-    let im = avif_decode::Decoder::from_avif(bytes)
-        .map_err(invalid)?
-        .to_image()
-        .map_err(invalid)?;
-    Ok(match im {
-        Rgb8(v) => convert!(v, ImageRgb8, RgbImage, |p| [p.r, p.g, p.b]),
-        Rgba8(v) => convert!(v, ImageRgba8, RgbaImage, |p| [p.r, p.g, p.b, p.a]),
-        Gray8(v) => convert!(v, ImageLuma8, GrayImage, |p| [p.value()]),
-        Rgb16(v) => convert!(v, ImageRgb8, RgbImage, |p| [
-            (p.r >> 8) as u8,
-            (p.g >> 8) as u8,
-            (p.b >> 8) as u8
-        ]),
-        Rgba16(v) => convert!(v, ImageRgba8, RgbaImage, |p| [
-            (p.r >> 8) as u8,
-            (p.g >> 8) as u8,
-            (p.b >> 8) as u8,
-            (p.a >> 8) as u8
-        ]),
-        Gray16(v) => convert!(v, ImageLuma8, GrayImage, |p| [(p.value() >> 8) as u8]),
-    })
+    picture::check(&out.limits, w, h)
 }
 
-// Some Office screenshots are a single uncompressed bitmap wrapped in
-// an enhanced metafile. Accept only HEADER / STRETCHDIBITS / EOF. Taking
-// a partial bitmap out of a vector drawing would lose labels or overlays.
-fn bitmap_in_emf(bytes: &[u8]) -> Option<&[u8]> {
-    fn le(b: &[u8], pos: usize) -> Option<usize> {
-        Some(u32::from_le_bytes(b.get(pos..pos + 4)?.try_into().ok()?) as usize)
-    }
-    if bytes.get(40..44)? != b" EMF" || le(bytes, 0)? != 1 || le(bytes, 52)? != 3 {
-        return None;
-    }
-    let header = le(bytes, 4)?;
-    if header < 88 || le(bytes, 48)? != bytes.len() {
-        return None;
-    }
-    let body = bytes.get(header..)?;
-    let size = le(body, 4)?;
-    let record = body.get(..size)?;
-    let end = body.get(size..)?;
-    if le(record, 0)? != 81
-        || le(end, 0)? != 14
-        || le(end, 4)? != end.len()
-        || le(record, 32)? != 0
-        || le(record, 36)? != 0
-        || le(record, 48)? != 80
-        || le(record, 52)? != 40
-        || le(record, 56)? != 120
-        || le(record, 64)? != 0
-        || le(record, 68)? != 0x00cc0020
-    {
-        return None;
-    }
-    let dib = record.get(80..)?;
-    let bpp = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
-    if le(dib, 0)? != 40
-        || le(dib, 16)? != 0
-        || !matches!(bpp, 24 | 32)
-        || le(record, 60)? != dib.len().checked_sub(40)?
-        || le(record, 40)? < le(dib, 4)?
-        || le(record, 44)? != le(dib, 8)?
-    {
-        return None;
-    }
-    Some(dib)
-}
-
-fn decode(bytes: &[u8], out: &Builder) -> Result<DynamicImage> {
-    if let Some(dib) = bitmap_in_emf(bytes) {
-        use image::{ImageDecoder, codecs::bmp::BmpDecoder};
-        let decoder = BmpDecoder::new_without_file_header(Cursor::new(dib)).map_err(invalid)?;
-        let (w, h) = decoder.dimensions();
-        check_pixels(out, w, h)?;
-        return DynamicImage::from_decoder(decoder).map_err(invalid);
-    }
-    if bytes.get(4..8) == Some(b"ftyp") {
-        if matches!(bytes.get(8..12), Some(b"avif" | b"avis")) {
-            return avif(bytes);
+/// A drawing may have no usable preview. An inventory can still report the
+/// identified file, but a request for its pixels must get the decoding error.
+pub fn standalone(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Result<()> {
+    match process(out, session, Source::Document, bytes, true) {
+        Err(Error::Unsupported(reason))
+            if !session.media()
+                && matches!(
+                    pictures::identify(bytes),
+                    Some(Format::Wmf | Format::Emf | Format::Eps)
+                ) =>
+        {
+            session.incomplete = true;
+            out.warn(format!("No text was read because {reason}."));
+            Ok(())
         }
-        let config = heic_rs::DecodeOptions {
-            max_pixels: Some(out.limits.max_pixels),
-            ..Default::default()
-        };
-        let im = heic_rs::decode(bytes, &config).map_err(invalid)?;
-        return image::RgbImage::from_raw(im.width, im.height, im.data)
-            .map(DynamicImage::ImageRgb8)
-            .ok_or_else(|| invalid("invalid HEIC dimensions"));
+        result => result,
     }
-    let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format();
-    let (width, height) = reader()?.into_dimensions().map_err(invalid)?;
-    check_pixels(out, width, height)?;
-    reader()?.decode().map_err(invalid)
 }
 
-pub fn process(
+fn process(
     out: &mut Builder,
     session: &mut Session,
     source: Source,
     bytes: &[u8],
     standalone: bool,
 ) -> Result<()> {
-    let im = decode(bytes, out)?;
-    let (w, h) = im.dimensions();
-    check_pixels(out, w, h)?;
-    if standalone {
-        out.field("width", w);
-        out.field("height", h);
+    if !standalone && session.services.scope == Scope::Pages && !session.options.extract_images {
+        return Ok(());
     }
-    let mut png = Cursor::new(Vec::new());
-    im.write_to(&mut png, ImageFormat::Png).map_err(invalid)?;
-    let read = standalone
-        || session.options.force_ocr
-        || (w >= 48 && h >= 20 && u64::from(w) * u64::from(h) >= 4096);
-    if let Some(text) = session.image(out, png.get_ref(), (w, h), source.clone(), &[], read)? {
-        out.block(&text, Kind::Ocr, source, None)?;
-    } else if !session.ocr() && (standalone || session.options.extract_images) {
-        let note = format!("[Image {w} × {h}]");
-        out.block(&note, Kind::Image, source, None)?;
+    let key = (!standalone
+        && session.ocr()
+        && !session.options.extract_images
+        && bytes.len() <= out.limits.max_media_bytes)
+        .then(|| doctwill_core::sha256(bytes));
+    if key
+        .as_ref()
+        .is_some_and(|k| session.repeated(out, k, &source))
+    {
+        return Ok(());
+    }
+    let index = out.doc.readings.len();
+    let pages = pictures::decode(bytes, &out.limits)?;
+    let (n, more) = (pages.len(), pages.more);
+    let multiple = session.ocr() && (n > 1 || more);
+    if multiple && standalone {
+        out.field("page_count", n);
+    }
+    for (i, result) in pages.take(if multiple { n } else { 1 }).enumerate() {
+        let page = i + 1;
+        let mut place = Place::picture(if multiple && standalone {
+            Source::Page { page }
+        } else {
+            source.clone()
+        });
+        if standalone {
+            place.object = "file";
+        }
+        if multiple {
+            place.frame = Some(page);
+        }
+        match result {
+            Ok(mut picture) => {
+                if session.ocr() && i == 0 && doctwill_pdf::decoders::jpeg_ends_early(bytes) {
+                    picture.warnings.push(EARLY_JPEG.into());
+                }
+                if i == 0 && standalone {
+                    out.field("width", picture.stored.0);
+                    out.field("height", picture.stored.1);
+                }
+                present(out, session, picture, place)?;
+            }
+            Err(err) if multiple => {
+                session.skipped_image(out, &place.source, format!("page {page}: {err}"))
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if !multiple
+        && let Some(key) = key
+        && let Some(reading) = out.doc.readings.get(index)
+        && !reading.sha256.is_empty()
+    {
+        session
+            .originals
+            .insert(key, reading.same_as.unwrap_or(index));
+    }
+    if more && session.ocr() {
+        out.warn(format!(
+            "Pages after {n} were not read: a picture file is read up to max_entries pages."
+        ));
+        session.incomplete = true;
     }
     Ok(())
+}
+
+/// PDF streams already decoded by the page reader need no intermediate file.
+pub(crate) fn pixels(
+    out: &mut Builder,
+    session: &mut Session,
+    source: Source,
+    image: DynamicImage,
+) -> Result<()> {
+    if let Err(error) = check_pixels(out, image.width(), image.height()) {
+        session.skipped_image(out, &source, error);
+        return Ok(());
+    }
+    present(
+        out,
+        session,
+        Page::new(image, Orientation::NoTransforms),
+        Place::picture(source),
+    )
+}
+
+fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Place) -> Result<()> {
+    let standalone = place.object == "file";
+    let (w, h) = page.stored;
+    for warning in page.warnings {
+        session.incomplete = true;
+        out.warn(format!("{:?}: {warning}", place.source));
+    }
+    // Extraction preserves stored orientation, precision and transparency.
+    // Only OCR flattens the page. A standard 8-bit RGB PNG can serve both.
+    if session.options.extract_images {
+        let same =
+            page.turn == Orientation::NoTransforms && page.image.color() == image::ColorType::Rgb8;
+        let bytes = if same {
+            let rgb = page
+                .image
+                .as_rgb8()
+                .ok_or_else(|| doctwill_core::invalid("invalid RGB buffer"))?;
+            if rgb.as_raw().len() == w as usize * h as usize * 3 {
+                png::fit(rgb, None, out.limits.max_media_bytes)?
+            } else {
+                let mut pixels = rgb.clone().into_raw();
+                pixels.truncate(w as usize * h as usize * 3);
+                let rgb = image::RgbImage::from_raw(w, h, pixels)
+                    .ok_or_else(|| doctwill_core::invalid("short RGB buffer"))?;
+                png::fit(&rgb, None, out.limits.max_media_bytes)?
+            }
+        } else {
+            use image::ImageEncoder;
+            let mut data = Vec::new();
+            let expected = page.image.color().bytes_per_pixel() as usize * w as usize * h as usize;
+            let raw = page
+                .image
+                .as_bytes()
+                .get(..expected)
+                .ok_or_else(|| doctwill_core::invalid("short picture"))?;
+            image::codecs::png::PngEncoder::new(&mut data)
+                .write_image(raw, w, h, page.image.color().into())
+                .map_err(doctwill_core::invalid)?;
+            data
+        };
+        session.keep(out, &bytes, (w, h), place.source.clone())?;
+        if same {
+            place.png = Some(bytes);
+        }
+    } else if !session.ocr() {
+        // Standalone files still count as one picture without an export.
+        session.keep(out, &[], (w, h), place.source.clone())?;
+    }
+    if !session.ocr() {
+        if standalone || session.options.extract_images {
+            // Keep the existing dimensions of a file in the text without OCR.
+            let (w, h) = page.stored;
+            out.block(
+                &format!("[Image {w} × {h}]"),
+                Kind::Image,
+                place.source,
+                None,
+            )?;
+            if standalone {
+                out.warn("The file is a picture. OCR may be required to read text in it.".into());
+            }
+        }
+        return Ok(());
+    }
+    let scope = session.services.scope;
+    if !standalone && scope == Scope::Pages {
+        return Ok(());
+    }
+    let image = picture::standard(page.image, page.turn);
+    let (w, h) = image.dimensions();
+    if !standalone
+        && place.frame.is_none()
+        && !session.options.force_ocr
+        && scope != Scope::All
+        && (w < 48 || h < 20 || u64::from(w) * u64::from(h) < 4096)
+    {
+        place.skip =
+            Some("it is narrower than 48 pixels, lower than 20 or smaller than 4,096 in all");
+    }
+    session.read(out, &image, place)?;
+    Ok(())
+}
+
+/// With OCR, the pictures that a drawing shows. A raster picture or an
+/// underlay is a file of its own that the drawing links to, and an OLE frame
+/// holds an object of another program: none of them is read. Each is named
+/// by its layout and handle; the files it links to are never opened.
+pub(crate) fn linked(out: &mut Builder, session: &mut Session) {
+    // An object can show in several blocks, such as its text and its record:
+    // each occurrence is one picture.
+    let mut named = std::collections::HashSet::new();
+    let found: Vec<(Source, String)> = out
+        .doc
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            let Source::Cad {
+                entity, element, ..
+            } = &block.source
+            else {
+                return None;
+            };
+            let shown = out
+                .doc
+                .content
+                .get(block.start..block.end)
+                .unwrap_or_default();
+            let what = shown.split_once(' ').map_or("", |(_, rest)| rest).trim();
+            let reason = match entity.as_str() {
+                "IMAGE" => format!("it is the separate picture file {what}, which is not opened"),
+                "PDFUNDERLAY" | "DWFUNDERLAY" | "DGNUNDERLAY" => {
+                    format!("it is the separate file {what}, which is not opened")
+                }
+                "OLE2FRAME" => "it is an object of another program, which is not read".into(),
+                _ => return None,
+            };
+            named
+                .insert(*element)
+                .then(|| (block.source.clone(), reason))
+        })
+        .collect();
+    for (source, reason) in found {
+        session.not_read(out, &source, reason);
+    }
+}
+
+/// With OCR, what reads the pictures that a package holds by name: the
+/// session and a way to take a part out of the package.
+pub(crate) struct Pictures<'s, 'v, 'p> {
+    pub session: &'s mut Session<'v>,
+    pub parts: &'p mut dyn FnMut(&str) -> std::result::Result<Vec<u8>, String>,
+}
+
+impl Pictures<'_, '_, '_> {
+    /// Read the picture in the part `name` at its place. A part that is not
+    /// in the package, or past the size limit, is named as not read.
+    pub fn part(&mut self, out: &mut Builder, name: &str, source: Source) -> Result<()> {
+        match (self.parts)(name) {
+            Ok(bytes) => embedded(out, self.session, source, &bytes),
+            Err(reason) => {
+                self.session.skipped_image(out, &source, reason);
+                Ok(())
+            }
+        }
+    }
+
+    /// Read a picture written into the document as Base64.
+    pub fn inline(&mut self, out: &mut Builder, base64: &str, source: Source) -> Result<()> {
+        use base64::Engine;
+        let text: String = base64
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        match base64::engine::general_purpose::STANDARD.decode(text) {
+            Ok(bytes) => embedded(out, self.session, source, &bytes),
+            Err(_) => {
+                self.session
+                    .skipped_image(out, &source, "the picture data is not Base64");
+                Ok(())
+            }
+        }
+    }
 }
 
 pub fn embedded(
@@ -152,12 +297,73 @@ pub fn embedded(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
-    match process(out, session, source, bytes, false) {
+    match process(out, session, source.clone(), bytes, false) {
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+            Err(Error::Io(error))
+        }
         Err(e @ Error::Limit(..)) if !session.ocr() => Err(e),
+        Err(error) if session.ocr() => {
+            session.skipped_image(out, &source, why(&error));
+            Ok(())
+        }
         Err(error) => {
-            session.skipped_image(out, error);
+            session.skipped_image(out, &source, error);
             Ok(())
         }
         Ok(()) => Ok(()),
+    }
+}
+
+/// What one picture part gave: its places in `readings` and in `images`.
+pub(crate) struct Known {
+    readings: Range<usize>,
+    images: Range<usize>,
+}
+
+impl Known {
+    /// Read a part for the first time and keep what it gives.
+    pub(crate) fn first(
+        out: &mut Builder,
+        read: impl FnOnce(&mut Builder) -> Result<()>,
+    ) -> Result<Self> {
+        let (readings, images) = (out.doc.readings.len(), out.doc.images.len());
+        read(out)?;
+        Ok(Self {
+            readings: readings..out.doc.readings.len(),
+            images: images..out.doc.images.len(),
+        })
+    }
+    /// The same part at one more place, without its bytes.
+    pub(crate) fn again(
+        &self,
+        out: &mut Builder,
+        session: &mut Session,
+        source: &Source,
+    ) -> Result<()> {
+        for first in self.images.clone() {
+            let (w, h) = (out.doc.images[first].width, out.doc.images[first].height);
+            session.keep_again(out, first, source.clone())?;
+            if !session.ocr() {
+                let text = format!("[Image {w} × {h}]");
+                out.block(&text, Kind::Image, source.clone(), None)?;
+            }
+        }
+        if self.readings.is_empty() && out.doc.readings.len() >= out.limits.max_entries {
+            // Past that limit a picture is only counted.
+            session.skipped_image(out, source, "past max_entries");
+        }
+        for first in self.readings.clone() {
+            session.again(out, first, source);
+        }
+        Ok(())
+    }
+}
+
+/// Why a picture could not be read, in words for its place.
+fn why(error: &Error) -> String {
+    match error {
+        Error::Invalid(reason) | Error::Unsupported(reason) => reason.clone(),
+        Error::Limit(name, limit) => format!("it is larger than {name} ({limit}) allows"),
+        other => other.to_string(),
     }
 }

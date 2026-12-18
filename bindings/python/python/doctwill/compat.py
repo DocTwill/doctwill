@@ -19,6 +19,8 @@ from .utils.output_paths import is_inside, plan_output_names
 
 @dataclass
 class ProcessedDocument:
+    """Compatibility result with rendered content, metadata and the original native document."""
+
     content: str
     metadata: DocumentMetadata
     images: list | None = None
@@ -29,13 +31,16 @@ class ProcessedDocument:
 
     @property
     def markdown(self):
+        """Return content in the requested output format."""
         return self.content
 
     @property
     def text(self):
+        """Strip heading prefixes and bold markers from content. Other markup can remain."""
         return re.sub(r"(?m)^#{1,6}\s+", "", self.content).replace("**", "")
 
     def to_dict(self):
+        """Export compatibility fields without the native document."""
         data = vars(self.metadata).copy()
         data["format"] = data["format"].value
         return {
@@ -63,7 +68,7 @@ def as_document(doc, *, values=None):
     if "ocr" in values:
         stats = values["ocr"]
         extra["ocr_issues"] = {
-            "failed": stats["failed"] + stats["empty"],
+            "failed": stats["failed"] + stats["empty"] + stats.get("cut", 0),
             "provider_refused": stats["refused"],
         }
         extra["ocr_images"] = {"failed": stats["failed"], "unread_pages": values.get("unread_pages", [])}
@@ -81,7 +86,11 @@ def as_document(doc, *, values=None):
         "caption": "text:caption",
         "table": "table",
     }
+    # Prose read from a picture keeps its earlier type here.
+    read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in values else ()
     for i, kind, level, loc, text in doc._compat_blocks():
+        if kind == "text" and i in read:
+            kind = "ocr"
         page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)
         if "element" in loc:
             loc["body_block"] = loc["element"]
@@ -94,16 +103,18 @@ def as_document(doc, *, values=None):
             tables.append(
                 {"content": text, "format": "html" if text.startswith("<") else "markdown", "page": page}
             )
-        items.append(
-            {
-                "content": text,
-                "type": ty,
-                "source": loc,
-                "page": page,
-                "level": level,
-                "bbox": boxes.get(str(i)),
-            }
-        )
+        item = {
+            "content": text,
+            "type": ty,
+            "source": loc,
+            "page": page,
+            "level": level,
+            "bbox": boxes.get(str(i)),
+        }
+        # The header or footer of a Word document: never a heading, never in a heading path.
+        if loc.get("type") in ("header", "footer"):
+            item["region"] = loc["type"]
+        items.append(item)
     meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
     for key, value in values.items():
         if key not in DocumentMetadata.__dataclass_fields__:
@@ -113,7 +124,11 @@ def as_document(doc, *, values=None):
 
 
 class UnifiedDocumentLoader:
-    """Map application loader options to the native engine. OCR always requires an explicit request."""
+    """Load files as ProcessedDocument objects with location markers.
+
+    The default OCR provider is OpenAI. Only ocr_images=True requests recognition.
+    Use ocr_provider=None to disable provider setup and PDF OCR preflight.
+    """
 
     def __init__(
         self,
@@ -207,11 +222,13 @@ class UnifiedDocumentLoader:
         return [fmt.value for fmt in DocumentFormat]
 
     def validate_ocr(self):
+        """Check local provider or executable settings without sending a request."""
         if self.ocr == "tesseract":
             return shutil.which("tesseract") is not None
         return self.ocr is not None and getattr(self.ocr, "validate_api_key", lambda: True)()
 
     def get_ocr_configuration(self):
+        """Return the configured provider, model and enabled flag."""
         return {
             "enabled": self.ocr is not None,
             "model": getattr(self.ocr, "model", None),
@@ -228,6 +245,7 @@ class UnifiedDocumentLoader:
         encoding="utf-8",
         delimiter=None,
     ):
+        """Read one file with the selected compatibility output. Text encoding defaults to UTF-8."""
         fmt = OutputFormat(output_format.lower()) if isinstance(output_format, str) else output_format
         doc = self._engine(extract_images, ocr_images, delimiter, encoding).load(file_path)
         return self._convert(doc, fmt)
@@ -254,6 +272,7 @@ class UnifiedDocumentLoader:
         encoding="utf-8",
         delimiter=None,
         max_workers=None,
+        max_batch_bytes=None,
     ):
         """Read a directory in deterministic order and log failed members.
 
@@ -267,12 +286,10 @@ class UnifiedDocumentLoader:
         workers = max(1, max_workers or 1)
         engine = self._engine(extract_images, ocr_images, delimiter, encoding)
         if recursive and pattern == "*":
-            batch = engine.batch(root, workers=workers)
+            batch = engine.batch(root, workers=workers, max_batch_bytes=max_batch_bytes)
         else:
             candidates = root.rglob(pattern) if recursive else root.glob(pattern)
-            allowed = set(
-                self.supported_formats + ["log", "text", "dxfb", "htm", "xhtml", "markdown", "ndjson"]
-            )
+            allowed = set(self.supported_formats)
             paths = [
                 p
                 for p in sorted(candidates)
@@ -281,7 +298,7 @@ class UnifiedDocumentLoader:
                 and p.suffix.lower()[1:] in allowed
                 and not (self.cache_dir and is_inside(p, Path(self.cache_dir)))
             ]
-            batch = engine.batch_files(paths, workers=workers)
+            batch = engine.batch_files(paths, workers=workers, max_batch_bytes=max_batch_bytes)
         results = []
         try:
             for item in batch:
@@ -301,13 +318,15 @@ class UnifiedDocumentLoader:
             if source is not None and path.exists() and path.samefile(source):
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-                temp = Path(tmp.name)
-                try:
+            temp = None
+            try:
+                # Windows needs the handle closed before either replace or unlink.
+                with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                    temp = Path(tmp.name)
                     tmp.write(data)
-                    tmp.close()
-                    os.replace(temp, path)
-                finally:
+                os.replace(temp, path)
+            finally:
+                if temp is not None:
                     temp.unlink(missing_ok=True)
             outputs.append(str(path))
 
@@ -337,8 +356,10 @@ class UnifiedDocumentLoader:
         max_workers=None,
         progress_callback=None,
         *,
+        max_batch_bytes=None,
         _root=None,
     ):
+        """Return outcomes keyed by path. Save Markdown or JSON when output_dir and save_files are set."""
         files = [Path(p) for p in file_paths]
         fmt = OutputFormat(output_format.lower()) if isinstance(output_format, str) else output_format
         engine = self._engine(extract_images, ocr_images, delimiter, encoding)
@@ -352,7 +373,8 @@ class UnifiedDocumentLoader:
                 (".json" if fmt == OutputFormat.JSON else ".md",),
             )
         results = {}
-        for i, item in enumerate(engine.batch_files(files, workers=max(1, max_workers or 1)), 1):
+        batch = engine.batch_files(files, workers=max(1, max_workers or 1), max_batch_bytes=max_batch_bytes)
+        for i, item in enumerate(batch, 1):
             path = Path(item.path)
             try:
                 if item.error:
@@ -373,6 +395,8 @@ class UnifiedDocumentLoader:
                     "metadata": counts,
                     "output_files": outputs,
                 }
+                if item.document._is_picture() and result.metadata.extra["warnings"]:
+                    results[item.path]["warnings"] = result.metadata.extra["warnings"]
             except (OSError, ValueError) as error:
                 results[item.path] = {"status": "failed", "format": path.suffix.lower(), "error": str(error)}
             if progress_callback:
@@ -382,13 +406,14 @@ class UnifiedDocumentLoader:
     def batch_process(
         self, input_dir, output_dir=None, output_format=OutputFormat.MARKDOWN, recursive=True, **options
     ):
+        """Process files under input_dir. Output defaults to the input directory."""
         root = Path(input_dir)
         if not root.is_dir():
             raise FileNotFoundError(f"Directory not found: {root}")
         dest = Path(output_dir) if output_dir else root
         nested = options.get("save_files", True) and is_inside(dest, root) and not is_inside(root, dest)
         paths = root.rglob("*") if recursive else root.glob("*")
-        allowed = set(self.supported_formats + ["log", "text", "dxfb", "htm", "xhtml", "markdown", "ndjson"])
+        allowed = set(self.supported_formats)
         files = [
             p
             for p in sorted(paths)

@@ -1,0 +1,47 @@
+# Modified by DocTwill from pdf_oxide 0.3.78 for read-only document extraction.
+[package]
+name = "doctwill-pdf"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "PDF reading, page geometry and rendering for DocTwill"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+categories = ["text-processing", "parser-implementations"]
+include = ["/src/**", "/tests/*.rs", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE", "/TRADEMARKS.md", "/README.md"]
+
+[dependencies]
+aes = "0.9"
+brotli = "9"
+byteorder = "1.5"
+bytes = "1.12"
+cbc = "0.2"
+encoding_rs = "0.8"
+fast_image_resize = "6"
+fax = "0.3"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+fontdb = "0.24"
+getrandom = "0.4"
+harfrust = "0.13"
+jbig2-decoder = "0.3.4"
+hayro-jpeg2000 = { version = "0.4", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+jpeg-decoder = "0.3"
+log = "0.4"
+md-5 = "0.11"
+memchr = "2"
+nom = "8.0"
+phf = { version = "0.14", features = ["macros"] }
+regex.workspace = true
+serde.workspace = true
+sha2 = "0.11"
+smallvec = "1.16"
+stringprep = "0.1"
+thiserror = "2.0"
+tiny-skia = "0.12"
+ttf-parser = "0.25"
+unicode-bidi = { version = "0.3", default-features = false }
+unicode-normalization = "0.1"
+unicode-script = "0.5.9"
+weezl = "0.2"

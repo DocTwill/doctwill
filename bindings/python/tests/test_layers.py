@@ -7,13 +7,25 @@ from pathlib import Path
 import doctwill
 import pytest
 from doctwill._native import count_tokens
+from doctwill._units import UNIT
 
 
 def test_unchanged_single_vector_path_and_serializable_groups(tmp_path):
     f = tmp_path / "法務.md"
     f.write_text("# 零件\n\n## 成本\n\n交期 30 日\n\n## 採購\n\n依 [成本](#成本) 核准")
-    (d,) = doctwill.ingest(f)
-    assert list(inspect.signature(doctwill.ingest).parameters) == ["source", "chunk_size", "ocr"]
+    # Small sections join into one passage while they fit. At 20 tokens these two cannot, so the reference
+    # leads to another passage.
+    (d,) = doctwill.ingest(f, chunk_size=20)
+    assert list(inspect.signature(doctwill.ingest).parameters) == [
+        "source",
+        "chunk_size",
+        "ocr",
+        "video",
+        "max_video_seconds",
+        "max_video_calls",
+        "workers",
+        "max_batch_bytes",
+    ]
     for (text, p), record in zip(d.records(), d.layered_records(), strict=True):
         assert record["packet"] is p and p.layers == record["layers"]
         assert record["document_sha256"] == d.sha256 and record["chunk_id"] == p["id"]
@@ -53,20 +65,24 @@ def test_long_body_has_local_views_with_the_same_parent(tmp_path):
     assert record["layers"] == next(doctwill.ingest(f)).chunks[0].layers
     assert any(r["kind"] == "detail" and "最後一筆" in r["text"] for r in record["layers"])
     assert len({r["id"] for r in record["layers"]}) == len(record["layers"])
-    assert all(count_tokens(r["text"]) <= 256 for r in record["layers"][1:])
+    assert all(count_tokens(r["text"]) <= UNIT for r in record["layers"] if r["kind"] == "detail")
+    assert all(count_tokens(r["text"]) <= 256 for r in record["layers"] if r["kind"] in ("scope", "relation"))
     (smaller,) = doctwill.ingest(f, chunk_size=40)
     assert all(count_tokens(r["text"]) <= 40 for p in smaller.chunks for r in p.layers)
 
 
 def test_header_follows_only_its_own_table(tmp_path):
+    import re
+
     f = tmp_path / "sales.csv"
-    f.write_text("SKU,Total\nNorth,12\nSouth,7\n")
+    f.write_text("SKU,Total\n" + "".join(f"North-{i},{i * 7}\n" for i in range(600)))
     (doc,) = doctwill.ingest(f)
-    rows = [v["text"] for c in doc.chunks for v in c.layers if v["kind"] == "detail"]
-    assert len(rows) == 2
-    assert all("SKU" in s and "Total" in s for s in rows)
-    assert "North" in rows[0] and "South" not in rows[0]
-    assert "South" in rows[1] and "North" not in rows[1]
+    units = [v for c in doc.chunks for v in c.layers if v["kind"] == "detail"]
+    assert len(units) > 2
+    assert all(v["text"].count("SKU") == 1 and "Total" in v["text"] for v in units)
+    # Each row stands in exactly one unit.
+    for i in (0, 299, 599):
+        assert len([v for v in units if re.search(rf"\bNorth-{i}\b", v["text"])]) == 1
 
 
 def test_formula_context_filtered_before_projection(tmp_path):
@@ -85,14 +101,14 @@ def test_formula_context_filtered_before_projection(tmp_path):
             left.write_formula(f"B{i}", f"=Prices!B{i}", None, num)
             right.write_row(f"A{i}", [key, num])
     (doc,) = doctwill.ingest(f)
-    packet = next(
-        p
-        for p in doc.chunks
-        if p["kind"] == "row" and p["evidence"][0]["sheet"] == "Stock" and "X-AA" in p["text"]
-    )
+    # The rows of a sheet share a passage. Each formula keeps its own, with its own input.
+    (rows,) = [p for p in doc.chunks if p["kind"] == "row" and p["evidence"][0]["sheet"] == "Stock"]
+    assert "X-AA" in rows["text"] and "X-BB" in rows["text"]
+    (packet,) = [p for p in doc.chunks if p["kind"] == "formula" and p["evidence"][0]["cell"] == "B2"]
     text = "\n".join(v["text"] for v in packet.layers if v["kind"] == "relation")
     assert "Prices!B2" in text and "73" in text
-    assert "99" not in text and "X-HIDDEN" not in text and "Prices!B3" not in text
+    assert "99" not in text and "Prices!B3" not in text
+    assert not any("X-HIDDEN" in str(p) for p in doc.chunks)
 
 
 def test_matched_inputs_keep_unique_parent_and_real_reference_ids():

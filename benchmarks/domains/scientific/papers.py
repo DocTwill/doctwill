@@ -11,7 +11,6 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import doctwill
 from lxml import etree
 
 HERE = Path(__file__).resolve().parent
@@ -105,6 +104,8 @@ def inputs(pdfs, jats):
 
 
 def run(job):
+    import doctwill  # The scoring functions above also run in environments without a reader
+
     (f, w, pdf, xml), dense = job
     digest = f["sha256"]
     if hashlib.sha256(pdf.read_bytes()).hexdigest() != digest:

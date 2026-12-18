@@ -17,7 +17,25 @@ INDUSTRIES = {
     "Patents": ("Claim", "Figure", "Layer", "Thickness", "Spacing"),
     "Utilities": ("Pipeline", "Station", "Valve", "Pressure", "Capacity"),
 }
-IMAGES = ("png", "jpeg", "bmp", "webp", "tiff", "gif", "heic", "avif")
+ORIGINAL_IMAGE_WRITERS = {
+    "png": "PNG",
+    "jpeg": "JPEG",
+    "bmp": "BMP",
+    "webp": "WEBP",
+    "tiff": "TIFF",
+    "gif": "GIF",
+    "heic": "HEIF",
+    "avif": "AVIF",
+}
+IMAGE_WRITERS = ORIGINAL_IMAGE_WRITERS | {
+    "dib": "DIB",
+    "ico": "ICO",
+    "pnm": "PPM",
+    "tga": "TGA",
+    "pcx": "PCX",
+    "jp2": "JPEG2000",
+}
+IMAGES = (*IMAGE_WRITERS, "psd", "pict", "eps", "jxl", "jxr", "emf", "wmf", "svg")
 
 
 def supported_formats():
@@ -27,9 +45,10 @@ def supported_formats():
     return {s.lower() for s in re.findall(r"^\s*(\w+),", enum, re.MULTILINE)}
 
 
-def verify_family(files):
+def verify_family(files, expected=None):
     actual = {f.suffix[1:] for f in files}
-    expected = supported_formats()
+    if expected is None:
+        expected = supported_formats()
     if actual != expected or len(files) != len(actual):
         raise ValueError(f"Missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
 
@@ -45,8 +64,13 @@ def generate(args):
     from reportlab.pdfgen.canvas import Canvas
 
     pillow_heif.register_heif_opener()
+    Image.init()
     root = args.root
     root.mkdir(exist_ok=True, parents=True)
+    writers = {ext: writer for ext, writer in IMAGE_WRITERS.items() if writer in Image.SAVE}
+    missing = (supported_formats() & set(IMAGES)) - writers.keys()
+    if missing:
+        print("No fixture writer available for: " + ", ".join(sorted(missing)), flush=True)
     for i, (name, tags) in enumerate(INDUSTRIES.items()):
         data = {k: str(23071 + i * 9001 + j * 887) for j, k in enumerate(tags)}
         lines = [k + " " + v for k, v in data.items()]
@@ -106,8 +130,11 @@ def generate(args):
         font = ImageFont.truetype(args.font, 54)
         for j, text in enumerate(lines):
             draw.text((44, 40 + j * 108), text, fill="black", font=font)
-        for ext in IMAGES:
-            im.save(f(ext), format="HEIF" if ext == "heic" else ext.upper())
+        for ext, writer in writers.items():
+            if ext == "ico":
+                im.resize((256, 256)).save(f(ext), format=writer, sizes=[(256, 256)])
+            else:
+                im.save(f(ext), format=writer)
     for src, target in (
         ("docx", "doc"),
         ("docx", "odt"),

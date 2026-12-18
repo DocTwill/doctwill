@@ -1,4 +1,10 @@
-"""Replay a source-side bank through six frozen, digest-checked text exports."""
+"""Replay a source-side bank through six frozen, digest-checked text exports.
+
+The readers are those of the ledger (comparison/full.py's full-files.csv): every file of the bank in the split has a
+row of each of them. --split dev takes the development files only (the first hex character of the SHA-256 in 0123),
+as a ledger of full.py --split dev holds them. OUT gets identity.json beside the rows (benchmarks/identity.py): the
+texts, the split, the files and the bank that they were made from.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +12,7 @@ import argparse
 import csv
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import statistics
@@ -14,20 +21,33 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+if not __package__:  # run as a script, also under python -I, which puts no script folder on the path
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from .evidence import Match
+    from .evidence import Match, with_plain, with_shown
     from .probes import FORMATS, ROOT
 except ImportError:
-    from evidence import Match
+    from evidence import Match, with_plain, with_shown
     from probes import FORMATS, ROOT
 
 ENGINES = ("doctwill", "docling", "markitdown", "xberg", "tika", "pymupdf4llm")
+DEV = frozenset("0123")  # the development files, by the first hex character of the SHA-256
+
+
+def identity():
+    """benchmarks/identity.py, by its path."""
+    spec = importlib.util.spec_from_file_location("bench_identity", ROOT / "benchmarks/identity.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def score(job):
     root, probe, observations = job
     name = probe["file"]
-    facets = probe["facets"]
+    facets = with_plain(probe["facets"])
     output = []
     for measurement in observations:
         engine = measurement["engine"]
@@ -122,18 +142,30 @@ def write(handle, items):
     writer.writerows(items)
 
 
-def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=None):
+def shown_forms(path):
+    """{file: forms of its header_row_value facts} of claims/shown.py's shown.jsonl.gz, or {} without one."""
+    if path is None:
+        return {}
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return {r["file"]: r["forms"] for r in map(json.loads, f)}
+
+
+def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=None, split="all", shown=None):
+    """`shown`: claims/shown.py's shown.jsonl.gz; with it every workbook file's table rows are matched once more,
+    each cell as shown or as stored (facet header_row_shown)."""
+    forms = shown_forms(shown)
     observed = defaultdict(dict)
     with measurements.open() as f:
         for row in csv.DictReader(f):
-            if row["format"] not in FORMATS:
+            if row["format"] not in FORMATS or (split == "dev" and row["file"][0] not in DEV):
                 continue
             by_engine = observed[row["file"]]
             if row["engine"] in by_engine:
                 raise ValueError(row["file"])
             by_engine[row["engine"]] = row
+    readers = {e for found in observed.values() for e in found}
     with gzip.open(bank, "rt") as f:
-        probes = list(map(json.loads, f))
+        probes = [p for p in map(json.loads, f) if split == "all" or p["file"][0] in DEV]
     if len(probes) != len(observed) or {p["file"] for p in probes} != set(observed):
         raise ValueError("source and timing inventories differ")
     candidate = {}
@@ -149,10 +181,11 @@ def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=Non
                     name in candidate
                     or name not in observed
                     or row["engine"] in ENGINES
+                    or row["engine"] in readers
                     or Path(row["engine"]).name != row["engine"]
                 ):
                     raise ValueError(name)
-                if any(row[k] != observed[name][ENGINES[0]][k] for k in ("format", "group")):
+                if any(row[k] != observed[name][min(readers)][k] for k in ("format", "group")):
                     raise ValueError(name)
                 candidate[name] = {**row, "export": overlay}
         if not candidate or len({r["engine"] for r in candidate.values()}) != 1:
@@ -162,10 +195,12 @@ def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=Non
     manifest = []
     for p in probes:
         src = observed[p["file"]]
-        if set(src) != set(ENGINES) or any(
+        if set(src) != readers or any(
             p["group"] != r["group"] or p["format"] != r["format"] for r in src.values()
         ):
             raise ValueError(p["file"])
+        if forms:
+            p = {**p, "facets": with_shown(p["facets"], forms.get(p["file"]))}
         facets = p["facets"]
         manifest.append(
             {
@@ -179,7 +214,9 @@ def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=Non
                 "fact_sha256": hashlib.sha256(json.dumps(facets, sort_keys=True).encode()).hexdigest(),
             }
         )
-        work.append((root, p, [src[k] for k in ENGINES] + ([candidate[p["file"]]] if candidate else [])))
+        work.append(
+            (root, p, [src[k] for k in sorted(readers)] + ([candidate[p["file"]]] if candidate else []))
+        )
     dest.mkdir(parents=True, exist_ok=True)
     groups = defaultdict(list)
     records = []
@@ -201,6 +238,20 @@ def generate(root, bank, measurements, dest, jobs, overlay=None, overlay_csv=Non
     with (dest / "facets.csv").open("w", newline="") as f:
         write(f, [summary(k, rows) for k, rows in sorted(groups.items())])
     print(len(probes), "files,", len(records), "file/engine/facet cases,", len(groups), "strata")
+    ident = identity()
+    manifest_path = Path(root) / "corpus/manifest.jsonl"
+    ident.write(
+        dest,
+        "facets/run.py",
+        "part" if candidate else split,
+        [
+            p["file"] for p in probes if with_plain(p["facets"])
+        ],  # a file without a facet has nothing to score: no row
+        corpus=ident.sha256(manifest_path) if manifest_path.exists() else None,
+        texts=ident.texts(Path(root) / "output"),
+        references={"bank": bank, **({"shown forms": shown} if shown else {})},
+        rows="files.csv.gz",
+    )
 
 
 if __name__ == "__main__":
@@ -214,5 +265,19 @@ if __name__ == "__main__":
     cli.add_argument("--jobs", type=int, default=5)
     cli.add_argument("--overlay", type=Path)
     cli.add_argument("--overlay-csv", type=Path)
+    cli.add_argument("--split", choices=("dev", "all"), default="all")
+    cli.add_argument(
+        "--shown", type=Path, help="claims/shown.py's shown.jsonl.gz: cells as shown or as stored"
+    )
     args = cli.parse_args()
-    generate(args.root, args.bank, args.measurements, args.out, args.jobs, args.overlay, args.overlay_csv)
+    generate(
+        args.root,
+        args.bank,
+        args.measurements,
+        args.out,
+        args.jobs,
+        args.overlay,
+        args.overlay_csv,
+        args.split,
+        args.shown,
+    )

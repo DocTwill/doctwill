@@ -1,0 +1,25 @@
+[package]
+name = "doctwill-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "read"
+path = "read.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+doctwill = { path = "../../.." }
+libfuzzer-sys = "0.4"
+regex = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# As released: no check for overflow, no debug assertion. Line numbers for the reports.
+[profile.release]
+debug = "line-tables-only"
+
+# Not a member of the workspace above: it is built by fuzz.sh only.
+[workspace]

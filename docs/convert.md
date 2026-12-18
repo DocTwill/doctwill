@@ -1,0 +1,213 @@
+# Convert any document
+
+Use your own workbook or create `plant.xlsm` with the [example generator](../examples/make_examples.py). Replace `inbox` with a folder of local files.
+
+~~~python
+import doctwill
+
+doctwill.convert("plant.xlsm")                 # Markdown, a str
+doctwill.convert("plant.xlsm", to="json")      # also "xml", "html", "text"
+doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens
+doctwill.convert("plant.xlsm", to="chunks", size=1024, layers=["content", "scope"])
+
+for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of files
+    print(item.path, item.status, item.output)
+~~~
+
+These examples describe the repository version. Follow the source build instructions to run them from this checkout. The converter needs no Python extras. Install Tesseract and language data for local OCR, or the appropriate Python extra for hosted OCR. [Build from source](../README.md#build-from-source) · [OCR providers](ocr.md#choose-one-provider)
+
+## What goes in
+
+`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
+
+A recognized signature usually determines the reader. A Markdown file named `report.pdf` is read as Markdown and `convert()` emits a `doctwill.DocumentWarning`. Text formats without a signature can use a recognized text extension. For example, CSV data named `notes.txt` reads as plain text. With no recognized text extension, DocTwill samples the contents. When text has no declared encoding, DocTwill uses UTF-8 if valid and reports any inferred encoding or replacement of damaged bytes. `load`, `ingest` and the command line use the same format detection and decoding for documents. Streaming chooses by extension. [Streaming rows and records](loaders.md#streaming-rows-and-records)
+
+The reader can retain damaged JSON as source lines. In JSON Lines, malformed records remain as text and valid records keep their parsed values. An unclosed CSV quote can leave the affected record and the rest of the file as text. Warnings for these errors and invalid UTF-8 can identify a line and column. A warning for runs of NUL characters counts the gaps. Check the warnings before using a partial result. [Loader options](loaders.md#loader-options)
+
+For some truncated or malformed XML, the reader can resume at an intact tag or keep only the text between tags. When an uncompressed SVG needs partial recovery, the reader keeps readable text outside hidden groups and definitions, reports the damage, and sets `incomplete` and `incomplete_svg` in the metadata, even if a cut in the first tag leaves no text. Check the warning for a line and column. If field names are missing, verify the values against the original before assigning them to fields. [XML and other markup](industry.md#contracts-filings-research-and-engineering-manuals)
+
+For a damaged DOCX, PPTX, XLSX, XLSM or OpenDocument package, the reader can keep parts with verifiable boundaries, including complete cells in a cut worksheet. In converted JSON, check `metadata.get("incomplete")` and `warnings`. The additional [package recovery flag](loaders.md#limits-for-office-and-opendocument-packages) can be absent when the ZIP directory is intact but a worksheet ends early.
+
+| Input | Format names |
+| --- | --- |
+| Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, ODT, ODP, ODS, RTF |
+| Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
+| CAD drawings | DXF (text or binary), DWG |
+| Picture files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
+| Pictures with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
+
+Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` share a format name. The reader renders supported drawing commands with local fonts and reports skipped records or unavailable fonts. An uncompressed SVG document keeps its existing XML or plain text. OCR and PNG export render a [limited set of SVG elements](ocr.md#every-picture-like-object). An empty metafile or EPS file without a supported preview can return identifying metadata and a warning. A request for its pixels, including OCR or image export, can raise `UnsupportedFormatError`. Archives contain separate documents and have their own batch limits. [Reading pictures](ocr.md#every-picture-like-object) · [Batch limits](loaders.md#reading-many-files)
+
+## What comes out
+
+| `to` | Result | What it holds |
+| --- | --- | --- |
+| `"markdown"` or `"md"` | `str` | The Markdown that `doctwill.load(path).content` gives. It is the rendering of record; the others are made from it. |
+| `"text"` or `"txt"` | `str` | Plain text with tabs between table cells. Paragraphs and code can span lines. |
+| `"html"` or `"htm"` | `str` | One page with headings, paragraphs, lists, spanned tables, code and figure placeholders. A Content Security Policy blocks scripts and external resources while allowing the page's inline styles. Web, mail and same-page fragment links remain clickable. |
+| `"xml"` | `str` | UTF-8 in the vocabulary below, with a schema in [convert.xsd](convert.xsd). |
+| `"json"` | `str` | The document model of `Document.to_dict()` with its `schema_version`: content, blocks with their sources, tables, metadata, warnings. |
+| `"chunks"` or `"chunk"` | `list[dict]` | Passages of at most `size` tokens, below. |
+
+XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
+
+## Chunks
+
+Each chunk is a plain dictionary that `json.dumps` takes.
+
+| Key | What it is |
+| --- | --- |
+| `text` | The passage. **Give this to the model** and cite it. |
+| `embed` | A list of dictionaries. Encode each `text` and keep its `layer` with the vector. Default units also supply `span`, `source_ids`, `excerpt`, `lead`, `excerpt_span` and `excerpt_source_ids`. Explicit `layers` return just `layer` and `text`. |
+| `id` | The first 12 hex digits of the file's SHA-256 and the passage's number in it, such as `3fa4b2c1d0e9.c4`. |
+| `kind` | `data`, `program`, `drawing`, `prose` or `media`. |
+| `source` | Where it stands: `file`, then `page`, `sheet`, `slide` or `layout`, then `cells`, `lines`, `items` or `rows`, for the program of a workbook `macros` with `lines` of the module, and for drawings `layer` and `handles`. The overview of a workbook names its `sheets`. `rows` is the first and the last row that the passage shows, such as `"9-15"`: of the file for CSV, of the sheet on a sheet, and of the table elsewhere, where row 1 names the columns. Picture and recording readings cite indices in the JSON `readings` array. Timed statements can also include `start_seconds`, `end_seconds`, `statement`, `model_generated`, `provider` and `model`. |
+| `cite` | The same place in words for people: "plant.xlsm, Costs, B12:D12", "plant.xlsm, macro Purchasing.CreateOrder, lines 1-9", "parts.csv, rows 9-15", "report.docx, item 2, rows 2-9", and "read from a picture" for text that OCR read. |
+| `packet` | A plain dictionary with the unchanged `doctwill.chunk.v1` packet that `ingest()` gives for the same passage, including evidence, context and limitations. |
+
+`size` counts ordinary o200k tokens, as `chunk_size` does for `ingest()`. The default is 4,096 and the minimum is 4, enough for any one character. A row, section or slide can end a passage early. `size` and `layers` apply to chunks. `convert(..., to="chunks")` and `ingest()` give the same passages.
+
+Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
+
+Only chunk output accepts a custom `size` or `layers`. Pass a single layer name or a nonempty iterable to select from these views.
+
+- `content`: the index text of the whole passage, the same text that `records()` of `ingest()` yields: without the marks that only draw it, such as table pipes, and for JSON records their path and their `key: value` lines. One entry a passage.
+- `scope`: the heading path, sheet and row identity, field names or drawing scope.
+- `detail`: short local passages, a table row with its heading, or a compact projection of worksheet values.
+- `relation`: explicit references and the destinations they cite, with values already resolved.
+
+A `detail` unit holds up to 384 tokens. The `scope` and `relation` views are bounded by the smaller of 256 tokens and the passage budget. If a view is unavailable, `embed` omits it. An unknown name raises a `ValueError` that lists the valid names. [Multiple vector inputs per chunk](ingestion.md#multiple-vector-inputs-per-chunk)
+
+## Warnings and errors
+
+`convert` reports reader notes as `doctwill.DocumentWarning`. Its subclass `doctwill.IncompleteWarning` flags issues such as an unreadable page or an image that needs OCR. JSON metadata can include counts of hidden content the reader withheld, including hidden text in supported DOC files. If a DOC warning says hidden text could not be fully removed, review the output before sharing it. JSON and XML include the original reader warnings. To raise on incomplete conversions, set the filter before calling `convert`.
+
+~~~python
+import warnings
+
+import doctwill
+
+warnings.simplefilter("error", doctwill.IncompleteWarning)
+text = doctwill.convert("report.pdf", to="text")
+~~~
+
+For one document, handle `FileNotFoundError` or `IsADirectoryError` for an invalid path, `TypeError` for a text stream or unsupported source type, and `ValueError` for a bad output or layer. Download web resources yourself before conversion. A bad OCR setting can raise `doctwill.OCRSettingError`, a subclass of `ValueError`. Reader errors include `doctwill.UnsupportedFormatError`, `doctwill.DocumentError` and `doctwill.LimitError`.
+
+DocTwill can read PDFs that only restrict printing or copying. It can open supported XLS files and Standard AES-128 XLSX or XLSM files that use Excel’s built-in default password. XLSX and XLSM files are subject to the [package limits](loaders.md#limits-for-office-and-opendocument-packages). For Agile encryption or files that require a password from you, supply an unlocked copy.
+
+## Text in pictures
+
+OCR is off unless asked. For a standalone picture without OCR, `convert` suggests `ocr="tesseract"` and `convert_all` reports `needs_ocr`. `ocr` means what it means for `doctwill.Loader`, and is handed to it unchanged: `True` or `"tesseract"` (`"tesseract:eng+chi_tra"` for other languages) for local Tesseract, a hosted provider as `"name"` or `"name:model"` (`openai`, `openai-compatible`, `gemini`, `anthropic`, `vertex-gemini`, `vertex-anthropic`), `doctwill.OCR(...)` for every setting of one, an `OCRAgent`, or an object with a `recognize()` method. A setting that cannot work, such as an unknown provider, a missing extra or a missing key, raises `doctwill.OCRSettingError` before any file is read, also in `convert_all`. An API key in the environment never starts a provider by itself. A hosted provider receives the images it reads. [OCR](ocr.md) says more.
+
+All outputs include recognized text. Structured outputs also identify the source picture. The JSON lists picture readings under `readings` (where it stands, the provider and model, the status, the confidence, what was sent and why it was not read), and each block of its text has `reading`, the index of its entry. The XML writes the same entries as `<reading>` elements and gives each element of picture text a `reading` attribute. The HTML marks those elements with `data-reading` and lists the readings at the end of the page. A chunk names them in `source.readings`. Text read from pictures has the kinds of any other text: headings, paragraphs, tables and code.
+
+## Embedded recordings
+
+`video` enables [video and audio readings](video.md) separately from OCR. It defaults to off. Select a provider, a `Video` configuration or a callback. A hosted provider receives recording data. The per-document defaults are 600 seconds and 32 calls. Model-generated statements have timed sources. Invalid configuration can raise `doctwill.VideoSettingError`.
+
+## Many files
+
+Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
+
+By default four workers read ahead, or one when you pass your own recognizer or recording callback. An explicit worker count takes precedence. `max_batch_bytes` defaults to 256 MiB and controls admission of new inputs while earlier ones are being read or waiting for delivery. A single file runs on the caller. [Batch memory and closing](loaders.md#reading-many-files)
+
+| `status` | Meaning |
+| --- | --- |
+| `ok` | Read completely. |
+| `partial` | Read, with a limitation or something left out. See `warnings`. |
+| `needs_ocr` | Picture content without a usable transcription. Check `warnings`. |
+| `empty` | Nothing to read. |
+| `unsupported` | Unsupported format. `output` is `None`. |
+| `limit` | Beyond a reading limit. `output` is `None`. |
+| `failed` | Could not be read; `warnings` says why. `output` is `None`. |
+
+## Command line
+
+~~~sh
+doctwill plant.xlsm --to xml
+doctwill report.pdf -t text > report.txt
+~~~
+
+`--to` (`-t`) accepts `markdown` (`md`), `text` (`txt`), `html`, `xml` and `json`. `--format` (`-f`) accepts `markdown` (the default), `json`, `agent`, `rows`, `records` and `batch`. The switches are mutually exclusive. `--to json` automatically includes formulas, table cells and workflows. `--format json` lets you request those separately. Rows, records and batches write JSON Lines. The command exits with 0 on success, 1 for failed batch members or 2 for a command or container error. [Loader options](loaders.md#loader-options)
+
+## Rust
+
+~~~rust
+fn main() -> doctwill::Result<()> {
+    let mut loader = doctwill::Loader::default();
+    loader.options.include_formulas = true;
+    let doc = loader.load("plant.xlsm")?;
+    let limit = loader.options.limits.max_output_bytes;
+    let xml = doctwill::render(&doc, doctwill::Output::Xml, limit)?;
+    println!("{xml}");
+    Ok(())
+}
+~~~
+
+`Output` parses from the same names. In Rust the caller chooses the loader options, such as `include_formulas`.
+
+## The XML
+
+This abridged example uses a separate [test workbook](../bindings/python/tests/test_convert.py) named `plant.xlsm` with a Costs sheet. It shows a header, a formula with its stored value and a merged cell. The size and digest identify one generated file.
+
+~~~xml
+<?xml version="1.0" encoding="UTF-8"?>
+<document schema_version="1" file="plant.xlsm" format="xlsm" bytes="6024" sha256="8442839c64800f8e248ce1ed2f3246d2819fa3f1643f1883ff7a526ac07af05e">
+  <sheet name="Costs">
+    <section level="1">
+      <heading level="1">Costs</heading>
+      <table columns="4" range="A1:D4">
+        <row number="1" header="true">
+          <cell column="1" address="A1">Item</cell>
+          <cell column="2" address="B1">Unit cost</cell>
+          <cell column="3" address="C1">Quantity</cell>
+          <cell column="4" address="D1">Total</cell>
+        </row>
+        <row number="2">
+          <cell column="1" address="A2">Pump</cell>
+          <cell column="2" address="B2">1200</cell>
+          <cell column="3" address="C2">2</cell>
+          <cell column="4" address="D2" formula="=B2*C2">2400</cell>
+        </row>
+        <!-- Other rows omitted. -->
+      </table>
+      <table columns="4" range="A6:D7">
+        <!-- Header omitted. -->
+        <row number="7">
+          <cell column="1" address="A7" colspan="4">Prices exclude freight.</cell>
+        </row>
+      </table>
+    </section>
+  </sheet>
+</document>
+~~~
+
+| Element | Attributes | Holds |
+| --- | --- | --- |
+| `document` | `schema_version`, `file`, `format`, `bytes`, `sha256` | `warning` elements, `reading` elements, then places and content in reading order |
+| `warning` | | One reader warning |
+| `reading` | `index`, `object`, `status`, `provider`, `model`, `confidence`, `width`, `height`, `sha256`, `frame`, `same_as` | One OCR or recording reading, with its `source`, a `sent` element for each piece sent and a `reason` where available |
+| `source` | `type` and the applicable JSON source keys, such as `page`, `slide`, `sheet`, `layout` or `handle` | Where the picture or recording stands |
+| `sent` | `media_type`, `width`, `height`, `bytes` | One piece sent to the recognizer |
+| `page`, `slide` | `number` | The content of one page or slide |
+| `sheet`, `layout` | `name` | The content of one worksheet or drawing layout |
+| `section` | `level` | A heading and everything up to the next heading of the same or a higher level |
+| `heading` | `level` | Heading text |
+| `p` | `kind`: `caption` or `quote` | A paragraph |
+| `object` | `entity`, `layer`, `handle`, `block` | Text of one drawing entity |
+| `list` | `ordered` | `item` elements |
+| `item` | `number` | Entry text, then nested lists |
+| `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
+| `row` | `number` (sheet or file row), `header` | `cell` elements |
+| `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
+| `pre` | `language`, `line` | Code or a data record, verbatim |
+| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text |
+| `strong`, `em`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
+
+`heading`, `p`, `object`, `list`, `table`, `pre` and `figure` can have a `reading` attribute. It gives the zero-based index of the OCR or recording reading behind the text.
+
+The places are those of the JSON: a block whose `source` names a page, slide, sheet or layout stands in that element, and content without one stands directly in `document`. A cell has an `address` where its table lies on a sheet column for column; a table that skips hidden columns gives `column` alone. Characters that XML 1.0 forbids are written as U+FFFD.
+
+## Related interfaces
+
+Use `Loader` for document options and streaming rows, `ingest` for evidence packets, and `read_agent` for the structured inventory. [Loaders](loaders.md) · [Ingestion](ingestion.md) · [Agent output](agent-output.md) · [Migration](migration.md#changes-since-011)

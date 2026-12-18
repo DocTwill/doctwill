@@ -1,0 +1,466 @@
+"""The words of a printed line stay together, whatever order the producer painted them in.
+
+Producers paint note marks after their text, lines from right to left, the cells of a table column
+by column and two columns of prose line by line across the page. A reading in paint order may set
+the words of one line apart only where the page divides them, and a mark belongs to the word it
+touches. Each case has a near miss where the reading in paint order is right and stays.
+"""
+
+import re
+import unicodedata
+
+import doctwill
+from test_pdf_characters import stream, write
+
+H = 792
+# Every letter half as wide as the size of the font, so that the places of the words are known.
+WIDTHS = b"/FirstChar 32/LastChar 255/Widths[%s]/Encoding/WinAnsiEncoding" % b" ".join([b"500"] * 224)
+FONTS = {
+    5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica%s>>" % WIDTHS,
+    6: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold%s>>" % WIDTHS,
+}
+
+
+def width(words, size=9):
+    return 0.5 * size * len(words)
+
+
+def page(path, content):
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(content),
+            **FONTS,
+        },
+    )
+
+
+def t(x, top, words, size=9, font=b"F1"):
+    return b"BT /%s %.1f Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n" % (
+        font,
+        size,
+        x,
+        H - top,
+        words.encode("cp1252"),
+    )
+
+
+def grid(x0, top, widths, rows, height):
+    """A table with a rule around every cell."""
+    xs = [x0]
+    for w in widths:
+        xs.append(xs[-1] + w)
+    out = b"0.5 w\n"
+    for r in range(len(rows) + 1):
+        y = H - (top + r * height)
+        out += b"%.2f %.2f m %.2f %.2f l S\n" % (xs[0], y, xs[-1], y)
+    for x in xs:
+        out += b"%.2f %.2f m %.2f %.2f l S\n" % (x, H - top, x, H - (top + len(rows) * height))
+    for r, row in enumerate(rows):
+        for x, value in zip(xs, row):
+            out += t(x + 4, top + r * height + 13, value)
+    return out
+
+
+def key(text):
+    """Letters and digits, as a reader of the text sees the words one after the other, without the
+    tags of tables written in HTML."""
+    text = unicodedata.normalize("NFKC", re.sub(r"<[^>]*>", " ", text)).casefold()
+    return "".join(c for c in text if c.isalnum())
+
+
+def read(path, content):
+    doc = doctwill.load(page(path, content))
+    return doc.content, doc.metadata.get("reflowed_pages")
+
+
+ROWS = [
+    ("Long-term contracts in progress", "$582", "$872"),
+    ("Commercial aircraft programs", "67,702", "68,106"),
+    ("Capitalized precontract costs", "794", "648"),
+    ("Commercial spare parts and other", "9,073", "9,197"),
+    ("Total", "$78,151", "$78,823"),
+]
+
+
+def inventory(last, ruled, marked=True):
+    """A table of inventories whose third row carries the raised note mark (1), and the note below it.
+    Some producers add the marks at the end of the page."""
+    content = t(36, 60, "Note 7 - Inventories", 10, b"F2")
+    if ruled:
+        rows = [("Region", "2022", "2021"), ("North", "12", "14"), ("South", "30", "28")]
+        content += grid(36, 80, [200, 120, 120], rows, 18)
+    content += t(36, 170, "Inventories at December 31 consisted of the following:")
+    content += t(400, 190, "2022", font=b"F2") + t(520, 190, "2021", font=b"F2")
+    marks = b""
+    for i, (label, a, b) in enumerate(ROWS):
+        top = 205 + 14 * i
+        content += t(36, top, label) + t(440 - 5 * len(a), top, a) + t(560 - 5 * len(b), top, b)
+        if label.startswith("Capitalized") and marked:
+            mark = t(36 + width(label) + 1, top - 3, "(1)", 5.8)
+            content, marks = (content, marks + mark) if last else (content + mark, marks)
+    note = t(36, 290, "(1)", 5.8) if marked else b""
+    body = t(
+        46,
+        293,
+        "Capitalized precontract costs at December 31, 2022 include amounts related to tanker programs.",
+    )
+    body += t(36, 320, "Commercial aircraft programs inventory includes deferred production costs.")
+    return content + (body + marks + note if last else note + body)
+
+
+def test_a_note_mark_stays_at_its_word_wherever_it_is_painted(tmp_path):
+    for last in (False, True):
+        for ruled in (False, True):
+            text, _ = read(tmp_path / f"marks-{last}-{ruled}.pdf", inventory(last, ruled))
+            assert key("Capitalized precontract costs (1) 794 648") in key(text), (last, ruled, text)
+            assert key("(1) Capitalized precontract costs at December 31") in key(text), (last, ruled, text)
+
+
+def test_a_table_without_marks_keeps_its_reading_in_paint_order(tmp_path):
+    # Near miss: nothing breaks a line, and the page keeps its reading in paint order, with the
+    # inventory as a table. A page with a ruled table is listed as well.
+    for ruled in (False, True):
+        text, reflowed = read(tmp_path / f"plain-{ruled}.pdf", inventory(False, ruled, marked=False))
+        assert "| Commercial aircraft programs | 67,702 | 68,106 |" in text, (ruled, text)
+        assert reflowed == [1], (ruled, text)
+
+
+ITEMS = [
+    "Annual report of the board",
+    "Statement of the auditors",
+    "Accounts of the year",
+    "Notes to the accounts",
+]
+
+
+def listed(last, indent):
+    """The inventory, then a numbered list whose numbers some producers paint after their items."""
+    items = [t(36 + indent, 350 + 16 * i, item) for i, item in enumerate(ITEMS)]
+    numbers = [t(36, 350 + 16 * i, f"{i + 1}.") for i in range(len(ITEMS))]
+    content = inventory(False, False, marked=False) + t(36, 334, "The board put before the meeting:")
+    if last:
+        return content + b"".join(items) + b"".join(numbers)
+    return content + b"".join(n + i for n, i in zip(numbers, items))
+
+
+def test_a_list_number_painted_after_its_item_stays_before_it(tmp_path):
+    # Near miss: the numbers painted with their items. The items stand right behind their numbers,
+    # or at an indent of their own. The numbers painted late do not cost the page the table that
+    # its reading in paint order finds.
+    for last in (False, True):
+        for indent in (16, 24):
+            text, reflowed = read(tmp_path / f"list-{last}-{indent}.pdf", listed(last, indent))
+            for n, item in enumerate(ITEMS, 1):
+                assert key(f"{n}. {item}") in key(text), (last, indent, text)
+            assert "| Commercial aircraft programs | 67,702 | 68,106 |" in text, (last, indent, text)
+            assert reflowed == [1], (last, indent, text)
+
+
+def drawn(ops):
+    """Words of (bold, size, x, baseline, text), painted in this order on a page 842 points high."""
+    return b"".join(t(x, 842 - y, word, size, b"F2" if bold else b"F1") for bold, size, x, y, word in ops)
+
+
+# A line with a raised note mark in it, and a raised mark of a line further down that the page lacks.
+# Below them a caption and a small table.
+WORDS_OF_LINE = (
+    "straße dannye façade año mean survey rate données period mañana report données 2019 dose lodz dose"
+)
+
+
+def marked_line():
+    ops, x = [], 50.0
+    for word in WORDS_OF_LINE.split():
+        ops.append((False, 9, x, 782, word))
+        x += width(word) + 2.5
+        if word == "survey":
+            ops.append((False, 5.4, x - 2, 785.15, "4"))
+            x += width("4", 5.4) + 1
+    return ops
+
+
+LINE = marked_line()
+BELOW = [(False, 5.4, 164.007, 761.75, "9")]
+CAPTION = [
+    (True, 9, 50.0, 192.9, "Fig."),
+    (True, 9, 72.228, 192.9, "25."),
+    (False, 9, 91.304, 192.9, "1,234"),
+    (True, 9, 122.905, 192.9, "(12)"),
+    (False, 9, 146.79, 192.9, "rate"),
+    (True, 9, 170.841, 192.9, "straße"),
+    (True, 9, 206.722, 192.9, "über"),
+    (False, 9, 233.248, 192.9, "søster"),
+    (True, 9, 268.123, 192.9, "median"),
+    (True, 9, 308.746, 192.9, "rate"),
+    (True, 9, 332.797, 192.9, "result"),
+    (True, 9, 365.624, 192.9, "straße"),
+    (True, 9, 401.505, 192.9, "share"),
+    (True, 9, 433.019, 192.9, "sample"),
+    (True, 9, 472.591, 192.9, "budget"),
+    (True, 9, 511.865, 192.9, "lodz"),
+    (True, 8, 53.0, 174.18, "income"),
+    (True, 8, 176.75, 174.18, "survey"),
+    (True, 8, 206.211, 174.18, "données"),
+    (True, 8, 300.5, 174.18, "method"),
+    (True, 8, 333.938, 174.18, "survey"),
+    (True, 8, 424.25, 174.18, "budget"),
+    (True, 8, 455.156, 174.18, "über"),
+    (False, 8, 53.0, 158.98, "façade"),
+    (False, 8, 176.75, 158.98, "2019"),
+    (False, 8, 300.5, 158.98, "7.25%"),
+]
+
+
+def test_a_line_painted_from_right_to_left_stays_whole_with_its_mark(tmp_path):
+    text, _ = read(tmp_path / "backwards.pdf", drawn(LINE[::-1] + BELOW + CAPTION))
+    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+
+
+def test_a_line_painted_from_left_to_right_stays_whole_with_its_mark(tmp_path):
+    text, _ = read(tmp_path / "forwards.pdf", drawn(LINE + BELOW + CAPTION))
+    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+
+
+# A header row painted column by column together with a row far below it, beside a small table
+# painted the same way.
+HEADER = [
+    (True, 8, 53.0, 643.94, "region"),
+    (False, 8, 53.0, 552.74, "analysis"),
+    (True, 8, 112.625, 643.94, "dose"),
+    (False, 8, 112.625, 552.74, "45%"),
+    (True, 8, 172.25, 643.94, "straße"),
+    (False, 8, 172.25, 552.74, "1,234"),
+    (True, 8, 231.875, 643.94, "share"),
+]
+BESIDE = [
+    (True, 8, 53.0, 497.12, "résumé"),
+    (False, 8, 53.0, 481.92, "quarter"),
+    (False, 8, 53.0, 466.72, "mañana"),
+    (True, 8, 100.7, 497.12, "median"),
+    (False, 8, 100.7, 481.92, "2019"),
+    (False, 8, 100.7, 466.72, "(12)"),
+    (True, 8, 148.4, 497.12, "trial"),
+    (False, 8, 148.4, 481.92, "(12)"),
+    (False, 8, 148.4, 466.72, "0.05"),
+    (False, 8, 196.1, 466.72, "0.05"),
+    (False, 8, 243.8, 466.72, "0.05"),
+    (False, 8, 389.0, 509.4, "7.25%"),
+    (False, 8, 468.5, 509.4, "0.05"),
+    (False, 9, 372.916, 408.2, "budget"),
+    (False, 9, 407.686, 408.2, "survey"),
+    (False, 9, 440.829, 408.2, "county"),
+    (True, 9, 474.408, 408.2, "budget"),
+]
+
+
+def by_rows(ops):
+    return sorted(ops, key=lambda op: (-op[3], op[2]))
+
+
+def test_a_header_painted_column_by_column_keeps_its_order(tmp_path):
+    text, _ = read(tmp_path / "columns.pdf", drawn(HEADER + BESIDE))
+    assert key("region dose straße share") in key(text), text
+
+
+def test_a_header_painted_row_by_row_keeps_its_order(tmp_path):
+    text, _ = read(tmp_path / "rows.pdf", drawn(by_rows(HEADER) + by_rows(BESIDE)))
+    assert key("region dose straße share") in key(text), text
+
+
+WORDS = [
+    "the",
+    "committee",
+    "reviewed",
+    "the",
+    "annual",
+    "budget",
+    "and",
+    "asked",
+    "for",
+    "a",
+    "second",
+    "reading",
+    "of",
+    "the",
+    "proposal",
+    "before",
+    "the",
+    "final",
+    "vote",
+    "members",
+    "noted",
+    "that",
+    "costs",
+    "rose",
+    "in",
+    "every",
+    "region",
+    "while",
+    "income",
+    "fell",
+    "in",
+    "two",
+    "of",
+    "them",
+    "staff",
+    "will",
+    "report",
+    "on",
+    "the",
+    "causes",
+    "at",
+    "the",
+    "next",
+    "meeting",
+    "together",
+    "with",
+    "a",
+    "plan",
+    "to",
+    "reduce",
+    "spending",
+]
+
+
+def column(seed, lines=12, room=230):
+    out, i = [], seed
+    for _ in range(lines):
+        line, used = [], 0.0
+        while True:
+            word = WORDS[i % len(WORDS)]
+            step = width(word + " ")
+            if used + step > room and line:
+                break
+            line.append(word)
+            used += step
+            i += 1
+        out.append(" ".join(line))
+    return out
+
+
+def two_columns(across, room=230):
+    """Two columns of prose on the same baselines, painted line by line across the page or column by
+    column."""
+    left, right = column(0, room=room), column(17, room=room)
+    ops = {0: [], 1: []}
+    for c, lines in enumerate((left, right)):
+        for i, line in enumerate(lines):
+            ops[c].append(t(60 + 260 * c, 80 + 11.5 * i, line))
+    order = [op for pair in zip(ops[0], ops[1]) for op in pair] if across else ops[0] + ops[1]
+    return b"".join(order), left, right
+
+
+def test_two_columns_painted_across_the_page_are_read_one_after_the_other(tmp_path):
+    content, left, right = two_columns(across=True)
+    text, _ = read(tmp_path / "across.pdf", content)
+    assert "|" not in text, text
+    assert key(" ".join(left)) + key(" ".join(right)) in key(text), text
+
+
+def test_two_narrow_columns_painted_across_the_page_are_read_one_after_the_other(tmp_path):
+    # Near miss of the codes below: lines of two or three words show the right edge of their column.
+    content, left, right = two_columns(across=True, room=75)
+    assert all(" " in line for line in left + right)
+    text, _ = read(tmp_path / "narrow.pdf", content)
+    assert "|" not in text, text
+    assert key(" ".join(left)) + key(" ".join(right)) in key(text), text
+
+
+def codes(rows, cols, code, across=True):
+    """A table without rules whose fields are painted one by one: row by row, or column by column."""
+    cells = [(r, c) for r in range(rows) for c in range(cols)]
+    if not across:
+        cells.sort(key=lambda rc: (rc[1], rc[0]))
+    return b"".join(t(40 + 130 * c, 80 + 16 * r, code(r, c), 10) for r, c in cells)
+
+
+def fields(text):
+    table = [line for line in text.splitlines() if line.startswith("|") and "---" not in line]
+    return [[c.strip() for c in line.strip("|").split("|")] for line in table]
+
+
+def test_a_table_of_short_codes_painted_row_by_row_stays_a_table(tmp_path):
+    # Fields of one word each fill their column as far as the widest of them, so that no field fits
+    # behind another: that is no paragraph whose lines run on, even where the words start in small
+    # letters.
+    def code(r, c):
+        return f"w{10 * r + c}"
+
+    text, _ = read(tmp_path / "codes.pdf", codes(6, 4, code))
+    assert fields(text) == [[code(r, c) for c in range(4)] for r in range(6)], text
+
+
+def test_two_columns_painted_one_after_the_other_are_read_so(tmp_path):
+    content, left, right = two_columns(across=False)
+    text, _ = read(tmp_path / "down.pdf", content)
+    assert "|" not in text, text
+    assert key(" ".join(left)) + key(" ".join(right)) in key(text), text
+
+
+def cited(dash):
+    """A sentence with a raised range of notes, under a ruled table, and an exponent."""
+    content = grid(72, 80, [200, 120, 120], [("Region", "2022", "2021"), ("North", "12", "14")], 18)
+    start = "The effect was first reported in 2019"
+    end = 72 + width(start)
+    content += t(72, 160, start) + t(end + 0.5, 156.5, f"1{dash}3", 6)
+    content += t(end + width("1-3", 6) + 3, 160, "and confirmed later.")
+    start = "The error stayed below 10"
+    end = 72 + width(start)
+    content += (
+        t(72, 175, start) + t(end + 0.5, 171.5, "-3", 6) + t(end + width("-3", 6) + 3, 175, "in all runs.")
+    )
+    return content
+
+
+def test_a_raised_range_keeps_its_dash(tmp_path):
+    text, _ = read(tmp_path / "range.pdf", cited("\u2013"))
+    assert "2019\u00b9\u2013\u00b3" in text, text
+
+
+def test_a_raised_minus_stays_a_minus(tmp_path):
+    # Near miss: a hyphen in a raised number is a minus, as in 10 to the minus third.
+    text, _ = read(tmp_path / "minus.pdf", cited("-"))
+    assert "10\u207b\u00b3" in text, text
+
+
+JUSTIFIED = [
+    "or apparent active trading in such security or raising or",
+    "depressing the price of such security for the purpose of",
+    "inducing the purchase or sale of such security by others",
+    "the government theory of prosecution in this case is plain",
+]
+
+
+def test_words_of_a_justified_line_with_wide_spaces_stay_a_line(tmp_path):
+    # Ten words to a line, spread over the column with spaces of more than an em: equal in each line,
+    # as justification sets them, and wider than the space that joins two pieces of a line.
+    content = b""
+    for n, line in enumerate(JUSTIFIED):
+        words = line.split()
+        space = (420 - width("".join(words), 12)) / (len(words) - 1)
+        x = 72.0
+        for w in words:
+            content += t(x, 100 + 20 * n, w, 12)
+            x += width(w, 12) + space
+    text = doctwill.load(page(tmp_path / "justified.pdf", content)).content
+    assert "|" not in text
+    assert " ".join(JUSTIFIED) in re.sub(r"\s+", " ", text)
+
+
+def test_numbers_of_a_table_that_stand_evenly_stay_in_their_columns(tmp_path):
+    # Near miss: in each row of this table the numbers stand an equal space apart, but they keep to
+    # the columns of the rows around them, right-aligned.
+    rows = [("North", "12", "13", "14"), ("South", "112", "113", "114"), ("East", "1112", "1113", "1114")]
+    content = b""
+    for n, (label, *values) in enumerate(rows):
+        content += t(72, 100 + 16 * n, label, 12)
+        for c, v in enumerate(values):
+            content += t(260 + 70 * c - width(v, 12), 100 + 16 * n, v, 12)
+    text = doctwill.load(page(tmp_path / "evenly.pdf", content)).content
+    table = [line for line in text.splitlines() if line.startswith("|") and "---" not in line]
+    assert [[c.strip() for c in line.strip("|").split("|")] for line in table] == [list(r) for r in rows]

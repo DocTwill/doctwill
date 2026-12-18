@@ -1,0 +1,257 @@
+"""Text along the side of a PDF page is read like any other text."""
+
+import hashlib
+import time
+from pathlib import Path
+
+import doctwill
+import pytest
+from test_pdf_characters import stream, write
+
+FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
+FONTS = b"/Resources<</Font<</F 5 0 R>>%s>>"
+DISTRICTS = ["Boston", "New York", "Cleveland", "Atlanta", "Chicago", "St. Louis", "Dallas"]
+# Neighbouring rows share most of their values.
+ROWS = [(name, "2.80", "3.10", f"{4 + i}.15") for i, name in enumerate(DISTRICTS)]
+BODY = [
+    "Growth will slow steadily from 3 percent in 2018 to 2 percent in 2020.",
+    "The projection rests on accommodative financial conditions.",
+    "Investment rises in the first half of the year.",
+]
+
+
+def turned(text, x, y, way):
+    """Show text that runs up or down the page."""
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    return b"0 %d %d 0 %d %d Tm (%s) Tj" % (b, c, x, y, text.encode())
+
+
+def table(way):
+    """A landscape table on a tall page. Its first line lies along the left or right edge."""
+    cells = [("Table 4. Nowcasts by district", 0, 0)]
+    cells += [(text, i + 2, j) for i, row in enumerate(ROWS) for j, text in enumerate(row)]
+    lines = []
+    for text, line, column in cells:
+        if way == "up":
+            lines.append(turned(text, 90 + 14 * line, 60 + 130 * column, way))
+        else:
+            lines.append(turned(text, 520 - 14 * line, 730 - 130 * column, way))
+    return b"BT /F 10 Tf\n%s\nET" % b"\n".join(lines)
+
+
+def body(lines=BODY):
+    lines = [b"1 0 0 1 72 %d Tm (%s) Tj" % (700 - 14 * i, t.encode()) for i, t in enumerate(lines)]
+    return b"BT /F 10 Tf\n%s\nET" % b"\n".join(lines)
+
+
+def document(path, content, *, page=b"", names=b"", extra=None, **options):
+    head = b"/Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<<%s%s%s>>" % (head, FONTS % names, page),
+        4: stream(content),
+        5: FONT,
+    }
+    return write(path, objects | (extra or {}), **options)
+
+
+def form(content, box, entries=FONTS % b""):
+    return stream(content, b"/Type/XObject/Subtype/Form/BBox[%s]%s" % (box, entries))
+
+
+def words(doc):
+    """The text of a document without the signs of a table."""
+    return " ".join(doc.content.replace("|", " ").split())
+
+
+@pytest.mark.parametrize(
+    "way,rotate,options",
+    [
+        ("up", 0, {}),
+        ("up", 90, {}),
+        ("down", 0, {}),
+        ("down", 270, {}),
+        ("up", 90, {"xref": "stream"}),
+        ("up", 90, {"xref": "none"}),
+    ],
+)
+def test_turned_tables_keep_equal_cells(tmp_path: Path, way, rotate, options):
+    page = b"/Rotate %d" % rotate
+    path = document(tmp_path / "table.pdf", table(way), page=page, **options)
+    doc = doctwill.load(path)
+    text = " ".join(" ".join(row) for row in ROWS)
+    assert words(doc) == f"Table 4. Nowcasts by district {text}"
+    if rotate:
+        lines = [line for line in doc.content.splitlines() if line]
+        assert lines[1:] == [" ".join(row) for row in ROWS]
+    assert doc.metadata["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("way,left", [("up", 80), ("down", 520)])
+def test_boxes_refer_to_the_page_as_shown(tmp_path: Path, way, left):
+    title = "Table 4. Nowcasts by district"
+    for rotate in (0, 90 if way == "up" else 270):
+        path = document(tmp_path / f"{rotate}.pdf", table(way), page=b"/Rotate %d" % rotate)
+        doc = doctwill.load(path)
+        blocks = [doc.content.encode()[b["start"] : b["end"]].decode() for b in doc.blocks]
+        index = next(i for i, text in enumerate(blocks) if title in text)
+        x1, y1, x2, y2 = doc.metadata["block_boxes"][str(index)]
+        if rotate:  # The title is the first line of the page shown.
+            assert (x1, y1) == pytest.approx((60, 80) if way == "up" else (62, 82), abs=3)
+            assert x2 - x1 > 100 and y2 - y1 < 15
+        else:
+            assert x1 == pytest.approx(left, abs=3)
+            assert x2 - x1 < 15 and y2 - y1 > 100
+
+
+STAMP = "Exhibit 12 sealed"
+
+
+@pytest.mark.parametrize(
+    "content,entries,matrix",
+    [
+        (turned(STAMP, 11, 2, "up"), FONTS % b"", b"1 0 0 1 30 300"),
+        (turned(STAMP, 3, 98, "down"), FONTS % b"", b"1 0 0 1 30 300"),
+        (turned(STAMP, 11, 2, "up"), b"", b"1 0 0 1 30 300"),
+        (b"1 0 0 1 2 3 Tm (%s) Tj" % STAMP.encode(), FONTS % b"", b"0 1 -1 0 44 300"),
+    ],
+    ids=["up", "down", "fonts of the page", "turned by the page"],
+)
+def test_stamps_along_the_side_are_kept(tmp_path: Path, content, entries, matrix):
+    level = matrix.startswith(b"1")
+    stamp = form(b"BT /F 10 Tf %s ET" % content, b"0 0 14 100" if level else b"0 0 100 14", entries)
+    page = body() + b" q %s cm /S Do Q" % matrix
+    names = b"/XObject<</S 6 0 R>>"
+    path = document(tmp_path / "stamp.pdf", page, names=names, extra={6: stamp})
+    doc = doctwill.load(path)
+    assert words(doc) == " ".join([*BODY, STAMP])
+    x1, y1, x2, y2 = doc.metadata["block_boxes"][str(len(doc.blocks) - 1)]
+    assert 30 <= x1 < x2 <= 44
+    assert 392 <= y1 < y2 <= 492
+
+
+def test_upright_stamps_on_turned_pages_are_kept(tmp_path: Path):
+    stamp = form(b"BT /F 10 Tf 2 3 Td (%s) Tj ET" % STAMP.encode(), b"0 0 100 14")
+    page = table("up") + b" q 1 0 0 1 250 760 cm /S Do Q"
+    names = b"/XObject<</S 6 0 R>>"
+    for rotate in (0, 90):
+        turn = b"/Rotate %d" % rotate
+        path = document(tmp_path / "both.pdf", page, page=turn, names=names, extra={6: stamp})
+        doc = doctwill.load(path)
+        assert words(doc).endswith(f"10.15 {STAMP}")
+        assert words(doc).count("2.80") == len(ROWS)
+        x1, y1, x2, y2 = doc.metadata["block_boxes"][str(len(doc.blocks) - 1)]
+        # The page shown is turned, so the stamp runs along its right edge.
+        place = (760, 250, 774, 350) if rotate else (250, 18, 350, 32)
+        assert place[0] <= x1 < x2 <= place[2]
+        assert place[1] <= y1 < y2 <= place[3]
+
+
+def test_text_the_page_already_shows_is_not_repeated(tmp_path: Path):
+    label = b"BT /F 10 Tf %s ET" % turned("Percent change", 100, 300, "up")
+    chart = form(label, b"0 0 400 400")
+    number = form(b"BT /F 10 Tf %s ET" % turned("Page 3 of 9", 11, 2, "up"), b"0 0 14 100")
+    page = body() + label + b" q 1 0 0 1 20 20 cm /S Do Q q 1 0 0 1 580 300 cm /N Do Q"
+    names = b"/XObject<</S 6 0 R/N 7 0 R>>"
+    path = document(tmp_path / "chart.pdf", page, names=names, extra={6: chart, 7: number})
+    doc = doctwill.load(path)
+    assert words(doc).startswith(" ".join(BODY))
+    assert 1 <= words(doc).count("Percent change") <= 2
+    assert "Page 3 of 9" not in doc.content
+
+
+def stamped(path, text, *, x=90, line="", lines=BODY):
+    """A page with a line above its text and a stamp that runs up the page, with its feet at x."""
+    content = body(lines) + (b" BT /F 10 Tf 72 740 Td (%s) Tj ET" % line.encode("latin-1") if line else b"")
+    content += b" q 1 0 0 1 %d 300 cm /S Do Q" % (x - 11)
+    stamp = form(b"BT /F 10 Tf %s ET" % turned(text, 11, 2, "up"), b"0 0 12 160")
+    doc = doctwill.load(document(path, content, names=b"/XObject<</S 6 0 R>>", extra={6: stamp}))
+    content = doc.content.encode()
+    return [content[block["start"] : block["end"]].decode() for block in doc.blocks]
+
+
+@pytest.mark.parametrize(
+    "said,stamp",
+    [
+        ("This copy is a draft; it was not approved by the board in 2024.", "NOT APPROVED DRAFT 2024"),
+        ("The last draft was sent to all members.", "DRAFT"),
+        ("Der Rat hat den Entwurf vom 12. Mai noch nicht gesehen.", "Entwurf 12. Mai"),
+        ("La copia del informe queda en el archivo.", "COPIA"),
+        ("A draft is confidential until the board has seen it.", "CONFIDENTIAL | DRAFT"),
+    ],
+)
+def test_stamps_in_words_of_the_page_are_kept(tmp_path: Path, said, stamp):
+    lines = [BODY[0], said, *BODY[1:]]
+    assert stamped(tmp_path / "words.pdf", stamp, lines=lines)[-1] == stamp
+    # The page has the same line already, in other letters.
+    shown = stamped(tmp_path / "line.pdf", stamp, lines=lines, line=stamp.title())
+    assert stamp.title() in "\n".join(shown) and stamp not in shown[1:]
+
+
+def test_a_label_that_stands_in_pieces_is_not_repeated(tmp_path: Path):
+    # The library keeps the text of a large form. Each run begins at another height, so that the
+    # words of the label are apart in the text.
+    label = [
+        turned("Percent ", 100, 300, "up"),
+        turned("of all ", 100, 341, "up"),
+        turned("loans", 100, 371, "up"),
+    ]
+    chart = form(b"BT /F 10 Tf %s ET" % b" ".join(label), b"0 0 612 792")
+    lines = [b"1 0 0 1 200 %d Tm (Row %d) Tj" % (310 + 12 * i, i) for i in range(8)]
+    page = body() + b" BT /F 10 Tf %s ET /S Do" % b" ".join(lines)
+    path = document(tmp_path / "pieces.pdf", page, names=b"/XObject<</S 6 0 R>>", extra={6: chart})
+    text = words(doctwill.load(path))
+    assert "Percent of all loans" not in text
+    assert [text.count(word) for word in ("Percent", "of all", "loans")] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("number", ["3/4", "2024", "12 of 31", "00123", "1"])
+def test_numbers_along_the_side_are_kept(tmp_path: Path, number):
+    assert stamped(tmp_path / "number.pdf", number)[-1] == number
+
+
+def test_page_numbers_along_the_side_are_left_out(tmp_path: Path):
+    """At the edge of the sheet, where a turned page has its first or last line."""
+    for x in (36, 598):
+        for number in ("1", "Page 1", "Page 3 of 9", "3/9"):
+            assert number not in stamped(tmp_path / "page.pdf", number, x=x)
+        # It is neither the number of this page nor a count of pages.
+        assert stamped(tmp_path / "year.pdf", "2024", x=x)[-1] == "2024"
+
+
+def test_nested_forms_do_not_stop_the_reader(tmp_path: Path):
+    extra = {
+        i: form(b"/S Do /S Do /T Do", b"0 0 612 792", FONTS % (b"/XObject<</S %d 0 R/T 6 0 R>>" % (i + 1)))
+        for i in range(6, 40)
+    }
+    extra[40] = form(b"BT /F 10 Tf %s ET" % turned(STAMP, 11, 2, "up"), b"0 0 14 100")
+    page = body() + b" /S Do" * 50
+    names = b"/XObject<</S 6 0 R>>"
+    doc = doctwill.load(document(tmp_path / "nested.pdf", page, names=names, extra=extra))
+    assert words(doc) == " ".join(BODY)
+
+
+def test_thousands_of_lines_along_the_side_take_linear_time(tmp_path: Path):
+    sides = b" ".join(turned(f"S{i} note", 20 + 3 * i, 20, "up") for i in range(6000))
+    level = b" ".join(b"(Level %d alpha beta gamma delta epsilon zeta) '" % i for i in range(3000))
+    page = b"/Type/Page/Parent 2 0 R/MediaBox[0 0 18100 13000]/Contents 4 0 R"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<<%s%s>>" % (page, FONTS % b"/XObject<</S 6 0 R>>"),
+        5: FONT,
+        6: form(b"BT /F 2 Tf %s ET" % sides, b"0 0 18100 13000"),
+    }
+    seconds = []
+    for draw in (b"", b" /S Do"):
+        objects[4] = stream(b"BT /F 3 Tf 4 TL 20 12900 Td %s ET%s" % (level, draw))
+        path = write(tmp_path / "sides.pdf", dict(sorted(objects.items())))
+        start = time.process_time()
+        doc = doctwill.load(path)
+        seconds.append(time.process_time() - start)
+        assert "Level 2999 alpha" in doc.content and ("S5999 note" in doc.content) == bool(draw)
+    # The lines cost about as much as the page. When each of them read the
+    # words of the page again, they took twenty times as long.
+    without, drawn = seconds
+    assert drawn < 6 * without + 1, seconds

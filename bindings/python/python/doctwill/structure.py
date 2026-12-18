@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import Counter
 from dataclasses import replace
@@ -254,6 +255,100 @@ def _compose(text, nodes, budget, measure):
     return " › ".join(labels) + "\n" + text if labels else text
 
 
+def _column_names(node, lookup, back, known, inherited=frozenset()):
+    """The line of column names of a Markdown table: the line above its rule line, in this part or in the part
+    that it continues. A part in `inherited` has no names of its own, as its reader found: Markdown puts a row
+    above every rule line, so that line is its first row, and its names are those of the part that it continues.
+    `known` holds the answer of each part already read, for every part of the same table: a table over many pages
+    reads each of its parts once."""
+    chain, seen, found = [], set(), ""
+    while node is not None and node.id not in seen:
+        if node.id in known:
+            found = known[node.id]
+            break
+        seen.add(node.id)
+        chain.append(node.id)
+        if node.id not in inherited:
+            found = rule_names(node.text or "")
+            if found:
+                break
+        node = lookup.get(back.get(node.id))
+    for key in chain:
+        known[key] = found
+    return found
+
+
+def rule_names(text):
+    """The line above the first rule line of a Markdown table in `text`, or ""."""
+    return next(
+        (
+            above
+            for above, line in itertools.pairwise(text.split("\n"))
+            if above.startswith("|") and "|" in line and "-" in line and not line.strip(" |:-")
+        ),
+        "",
+    )
+
+
+def inherited_names(graph, lookup):
+    """For each part of a table whose reader found no header of its own, the column names of the part that it
+    continues, where those name as many columns as the part's own first row holds and that row is not the same
+    names written again. Markdown and HTML both show the first row of every part as its header, so in such a part
+    that row is data. A Markdown part gets the line of names, an HTML part the names of each of its columns."""
+    from ._merged import _first_row
+
+    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    if not inherited:
+        return {}
+    back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
+    known, heads, found = {}, {}, {}
+    for key in inherited:
+        node, earlier = lookup.get(key), lookup.get(back.get(key))
+        if node is None or earlier is None:
+            continue
+        lines = (node.text or "").split("\n")
+        if len(lines) > 2 and lines[0].startswith("<table"):
+            named = _header_of(earlier, lookup, back, heads, inherited)
+            if named:
+                labels, theirs, width = named
+                ours, own_width = _first_row(lines[1])
+                if own_width == width and ours != theirs:
+                    found[key] = labels
+        elif own := rule_names(node.text or ""):
+            names = _column_names(earlier, lookup, back, known, inherited)
+            theirs, ours = _cells(names), _cells(own)
+            if names and len(theirs) == len(ours) and theirs != ours:
+                found[key] = names
+    return found
+
+
+def _header_of(node, lookup, back, heads, inherited):
+    """The header of a merged table, as `header()` reads it, from the part that heads the table: the first part
+    back from `node` that is not itself without a header. `heads` holds the answer of each part already read, for
+    every part of the same table: a table over many pages reads each of its parts once."""
+    from ._merged import header
+
+    chain, seen, found = [], set(), None
+    while node is not None and node.id not in seen:
+        if node.id in heads:
+            found = heads[node.id]
+            break
+        seen.add(node.id)
+        chain.append(node.id)
+        if node.id not in inherited:
+            found = header((node.text or "").split("\n"))
+            break
+        node = lookup.get(back.get(node.id))
+    for key in chain:
+        heads[key] = found
+    return found
+
+
+def _cells(row):
+    """The cells of one Markdown row, without the spaces around them."""
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
+
+
 def _link_index(graph, lookup):
     """Only explicit edges carry cross-section context. Never expand a whole sheet."""
     cells = {}
@@ -262,6 +357,10 @@ def _link_index(graph, lookup):
 
         cells = visible_cells(graph, lookup)
     links = {}
+    # The part of a table that each later part continues, back to the part that names its columns.
+    back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
+    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    known = {}
     for edge in graph.relations:
         key = edge["source"]
         if key not in lookup or edge["target"] not in lookup:
@@ -278,7 +377,11 @@ def _link_index(graph, lookup):
         elif signal == "caption":
             ref["title"] = node.text
         elif signal == "continues":
-            ref["title"] = edge.get("header") or edge.get("caption") or f"Table on page {node.source['page']}"
+            names = [edge[k] for k in ("caption", "header") if edge.get(k)]
+            ref["title"] = " · ".join(names) or f"Table on page {node.source['page']}"
+            # The line that names the columns, so that the rows of the later part can repeat it.
+            if columns := _column_names(node, lookup, back, known, inherited):
+                ref["names"] = columns
         elif signal == "xref":
             # Linked headings are not ancestors of the referring passage.
             ref.update(
@@ -310,6 +413,19 @@ def _link_index(graph, lookup):
     return links
 
 
+def _ancestors(lookup, ids):
+    """The texts of every heading above the given blocks."""
+    out = set()
+    for key in ids:
+        parent, seen = lookup[key].parent, set()
+        while parent in lookup and parent not in seen:
+            seen.add(parent)
+            if lookup[parent].text:
+                out.add(lookup[parent].text)
+            parent = lookup[parent].parent
+    return out
+
+
 def _scope_label(source):
     if source.get("sheet"):
         return "!".join(str(source[k]) for k in ("sheet", "range") if source.get(k))
@@ -321,6 +437,73 @@ def _scope_label(source):
     return ""
 
 
+def _shape(text):
+    """The words of a text around its numbers: a running header or footer has one shape on every page."""
+    return tuple(re.split(r"\d+", _clean(text)))
+
+
+def _furniture(graph):
+    """Shapes of text that the pages carry, not the text: running headers and footers, whatever the reader
+    called them. Such a text stands on three or more pages, the same on each or with only a page number that
+    counts with the pages. Its pages follow one another, or every second one as left and right pages do, and
+    on nearly all of them it frames the page: first, with the page's text below it, or last, with the text
+    above it. Headings that repeat in a text do not: "Ingredients" under each recipe stands inside its page,
+    "Outlook" in each of four regions of four pages comes every fourth page, and a heading is set with the
+    text that follows it, so it seldom ends a page. A number that grows by one on every page may count parts
+    that each fill a page, "Exercise 1" to "Exercise 5": such a text frames its pages as a header only if it
+    also carries a number that stays the same, such as the total of pages, a volume or a year."""
+    pages = {}
+    for b in graph.blocks:
+        if b.text and b.source.get("page") is not None:
+            pages.setdefault(b.source["page"], []).append(b)
+    seen = {}
+    for page, blocks in pages.items():
+        lettered = [i for i, b in enumerate(blocks) if any(c.isalpha() for c in b.text)]
+        for i, b in enumerate(blocks):
+            if len(b.text) > 200:
+                continue
+            above = bool(lettered) and lettered[0] < i
+            below = bool(lettered) and lettered[-1] > i
+            place = "head" if below and not above else "foot" if above and not below else ""
+            numbers = [int(n) for n in re.findall(r"\d+", _clean(b.text))]
+            seen.setdefault(_shape(b.text), {}).setdefault(page, (numbers, place))
+    out = set()
+    for shape, found in seen.items():
+        if len(found) < 3:
+            continue
+        rows = sorted(found.items())
+        steps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
+        if 2 * sum(step <= 2 for step in steps) < len(steps):
+            continue
+        numbers = [n for _, (n, _) in rows]
+        varying = [i for i in range(len(numbers[0])) if len({n[i] for n in numbers}) > 1]
+        if len(varying) > 1 or (varying and len({n[varying[0]] - page for page, (n, _) in rows}) > 1):
+            continue
+        counted = varying and set(steps) == {1} and len(numbers[0]) == 1
+        framing = {"foot"} if counted else {"head", "foot"}
+        if 4 * sum(place in framing for _, (_, place) in rows) >= 3 * len(rows):
+            out.add(shape)
+    return out
+
+
+def _without_furniture(text, ancestors, furniture):
+    """The text with page furniture left out of its heading paths. A running header that a reader took for
+    a heading would else stand in the index text of every passage below it. Furniture read as body text
+    stays where it stands, once per page: its page number names the page. A passage with no word of its
+    own, such as a page that holds only its header and its number, keeps its header: there is nothing for
+    it to drown, and a number alone names nothing."""
+    lines, changed = text.split("\n"), False
+    for i, line in enumerate(lines):
+        parts = line.split(" › ")
+        if not all(p in ancestors for p in parts):
+            continue
+        kept = " › ".join(p for p in parts if _shape(p) not in furniture)
+        if kept != line:
+            lines[i], changed = kept or None, True
+    kept = "\n".join(line for line in lines if line is not None)
+    return kept if changed and any(c.isalpha() for c in kept) else text
+
+
 def enrich(graph, chunks, budget, measure, *, index_titles=False):
     """Join context using only graph evidence. Preserve the primary chunk and its citations."""
     from .layout import GraphChunk
@@ -328,6 +511,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
     tree = project(graph)
     lookup = {b.id: b for b in tree.blocks}
     links = _link_index(graph, lookup)
+    furniture = _furniture(graph)
+    original = {b.id: b for b in graph.blocks}
     result = []
     for c in chunks:
         nodes = title_path(lookup, lookup[c.block_ids[0]])
@@ -394,15 +579,10 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                     "title": _scope_label(c.sources[0]) or graph.filename,
                 }
             )
-        result.append(
-            GraphChunk(
-                c.text,
-                c.block_ids,
-                c.sources,
-                c.parent,
-                c.index,
-                _compose(c.text, nodes, budget, measure) if index_titles else c.text,
-                refs,
-            )
-        )
+        view = getattr(c, "index_text", None)
+        if view is None:
+            view = _compose(c.text, nodes, budget, measure) if index_titles else c.text
+            if furniture:
+                view = _without_furniture(view, _ancestors(original, c.block_ids), furniture)
+        result.append(GraphChunk(c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows))
     return result

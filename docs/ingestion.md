@@ -1,6 +1,22 @@
 # Ingestion for a vector index
 
-Install with `python -m pip install "doctwill[utilities]>=0.1.1"`. The utilities extra includes Office layout readers and an encoding detector. The base wheel can return native evidence with a `partial` warning if one of these readers is unavailable.
+`doctwill.convert(path, to="chunks")` gives each passage as a plain dictionary. Embed each `embed[i]["text"]` and keep its `layer`. Show `text` to the model and cite it with `cite`. These examples use the repository version and need no Python extras. [Build from source](../README.md#build-from-source)
+
+~~~python
+import doctwill
+
+for item in doctwill.convert_all("incoming", to="chunks"):
+    if item.status != "ok":
+        print(item.path, item.status, item.warnings)
+    for chunk in item.output or []:
+        for entry in chunk["embed"]:
+            print(chunk["id"], entry["layer"], entry["text"][:60])  # give this to the encoder
+        print(chunk["cite"], chunk["text"][:60])  # give this to the model
+~~~
+
+`convert` and `ingest` use the same passage and [search unit](#search-units) rules. Set `size` on `convert` or `chunk_size` on `ingest`. The default `embed` entries carry the same texts and spans as `packet.units`. The dictionary in `chunk["packet"]` contains the evidence fields. See [conversion](convert.md) for output options and warnings.
+
+## Advanced: evidence packets with `ingest`
 
 ~~~python
 from doctwill import ingest
@@ -12,16 +28,97 @@ for doc in ingest("incoming"):
         print(doc.sha256, packet["id"], passage[:80])
 ~~~
 
-Use the passage for embedding. Persist the packet, member path, status and warnings with the hit. Preserve the outer source identifier, access controls and a version of your indexing policy separately. A packet ID is local to its document and chunking policy. Two files can have the same bytes under different paths and permissions.
+For one vector per packet, embed the passage from `records()`. For more specific hits, use [search units](#search-units). Persist the packet, member path, status and warnings with the hit. Preserve the outer source identifier, access controls and a version of your indexing policy separately. A packet ID is local to its document and chunking policy. Two files can have the same bytes under different paths and permissions.
 
-The input can be a file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. The native loader uses bounded, ordered discovery. It does not extract archive members to disk or recurse into archive members. The iterator holds one document's layout and packets in memory at a time. For a streaming export of very large tables use the lower-level row reader.
+The input can be a path, bytes, a binary file, a directory, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of individual inputs. A single document is read on the caller. Collections yield in input order. By default they use four native readers, or one when you supply a recognizer object or video callback. Archive members stay in memory and nested archives are never expanded. Use the lower-level row reader for streaming exports of very large tables.
+
+`workers` accepts 1 through 64. Use one for an OCR callback that requires serial access. `max_batch_bytes` defaults to 256 MiB for active inputs and queued results including workbook packets. Python builds layouts and evidence in delivery order. See [batch memory and closing](loaders.md#reading-many-files) for what can exceed this budget and how to stop early.
+
+## Text to embed and text to cite
+
+`records()` yields pairs of index text and evidence packet. The first string corresponds to the `content` layer. Use `packet["text"]` for quotations and numeric lookups. Index text can omit table rules, empty cells, emphasis marks and plain amounts. It can also add a title, heading or field label to make a passage easier to find.
+
+~~~python
+from doctwill import index_text
+
+table = "| Part | Load | Price |\n| --- | ---: | ---: |\n| A-12/3 | **-5 kN** | 1,200.50 |"
+assert index_text(table) == "Part  Load  Price\nA-12/3  -5 kN"
+command = "cat a.log | sort | uniq -c"
+assert index_text(command) == command
+~~~
+
+- Plain amounts in table cells can be omitted from search text, including their signs, currencies and percentages. Years, dates, codes, measurements and whole numbers at the start of a row normally remain. An order or part number in another position can look like an amount.
+- For a keyword search over numbers and codes, use `packet["text"]`.
+- Quote and verify answers against the passage and its source.
+- Code and program expressions keep their original syntax. When a packet does not identify its kind, the index avoids treating arbitrary text as table markup.
+- Link labels and picture descriptions remain searchable. A bare destination stays when it is the only label. Fenced code retains its original links.
+- A repeated line at a page edge can be a running header or footer. The index can drop it from the heading path while the passage preserves it. This requires a pattern on at least three pages. Section numbers and repeating text within a page can still be headings.
+- JSON uses paths and indented `key: value` lines for search. JSON Lines records omit the path. Whole records also have parsed data. A fragment that does not represent a complete record can lack it.
+- The packet can carry `index_text` when there is room. Use `records()` for the index view even when that field is absent.
+- Each entry of `Document.passages()` has both texts too. There the index text also starts with the heading path if that fits within the same limit. Call `index_text()` for prose and tables from any other source.
+- The index can add the document title when it is supported by the opening text, absent from the passage and short enough to fit. A heading can supply the title when metadata cannot. Look for `packet["document"]["title"]`.
+- When `metadata["cad_lettering"]` is `capitals`, the index lowercases uppercase words from the drawing, including annotations and table text. Codes containing digits, single letters, mixed-case words and generated headings keep their spelling. Evidence text retains the original case.
+- A change of index text changes the vectors. Embed an existing index again instead of mixing both.
+- Compare passage and index text on representative searches before choosing a view.
+
+## Search units
+
+A packet can have several search units. Each unit supplies up to `doctwill.layers.UNIT` (384) ordinary o200k tokens of index text, an excerpt for the model and citations into the packet.
+
+~~~python
+from doctwill import ingest
+
+for doc in ingest("incoming"):
+    for packet in doc.chunks:
+        for unit in packet.units:
+            # Store the packet ID, span and excerpt with the vector for unit["text"].
+            start, end = unit["span"]
+            print(packet["id"], unit["id"], start, end, unit["source_ids"], unit["text"][:60])
+            # A hit gives the model unit["excerpt"]: the names above its stretch, then the stretch, which holds
+            # the unit's span and the lines around it. Cite the excerpt by unit["excerpt_source_ids"].
+            given_start, given_end = unit["excerpt_span"]
+            assert unit["excerpt"][unit["lead"] :] == packet["text"][given_start:given_end]
+~~~
+
+When several hits on one packet overlap, merge the excerpts before passing them to the model. This example expects hits from one document. Group hits by document first when searching across documents, since packet IDs such as `c1` are local to a document.
+
+~~~python
+def handed(hits):
+    """Join overlapping excerpts of one document, preserving the first hit order per packet."""
+    found = {}
+    for packet, unit in hits:
+        found.setdefault(packet["id"], (packet, []))[1].append(unit)
+    texts = []
+    for packet, units in found.values():
+        joined = []
+        for unit in sorted(units, key=lambda u: u["excerpt_span"]):
+            start, end = unit["excerpt_span"]
+            if joined and start <= joined[-1][1]:
+                joined[-1][1] = max(joined[-1][1], end)
+                joined[-1][3] += unit["excerpt_source_ids"]
+            else:
+                joined.append([start, end, unit["excerpt"][: unit["lead"]], list(unit["excerpt_source_ids"])])
+        order = [e["id"] for e in packet.get("evidence", ())]
+        for a, b, names, cited in joined:
+            texts.append((names + packet["text"][a:b], [key for key in order if key in cited]))
+    return texts
+~~~
+
+- Embed `unit["text"]`. Its `span` gives the matching portion of `packet["text"]` as zero-based character offsets, end excluded. `source_ids` cites the supporting blocks.
+- For a model, use `excerpt`. It can include surrounding lines from the packet, up to about one unit of context. `lead` counts the characters added at the front, such as a heading or column names. The rest is the slice given by `excerpt_span`. Cite `excerpt_source_ids` because the wider slice can touch additional blocks.
+- If the reader can place every cited block in the passage, `evidence` includes spans. Otherwise a unit can cite all the packet’s blocks. The added names do not have their own offsets in the original file.
+- When two excerpts of one packet overlap or touch, join their slices by `excerpt_span`. The example accepts hits from a single document. For several documents, group by source identity, digest and packet ID first.
+- A unit stays on one slide, and the speaker notes of a slide are a unit apart. On other inputs, it can span pages. Breaks favor complete blocks, rows or lines. Longer lines can split. Repeated context uses up to 192 tokens, favoring column names over headings and headings over the document title.
+- For a short passage the unit is usually its `content` layer. Longer passages use `detail` layers. `layered_records()` supplies those layers without the excerpt fields. Persist `packet.units` as well if you need the exact excerpts later.
 
 ## One policy per index
 
-- `chunk_size` defaults to **4,096**. It limits the text returned by `records()` in ordinary o200k tokens counted locally. Keep the default unless your embedding model or service requires a smaller limit. Leave room for any prefixes added by your application. Other tokenizers can disagree.
-- `ocr` defaults to `None`. Set it only for a configured OCR path, such as local Tesseract. The rest of the ingestion pipeline calls no model. It does not create embeddings, run retrieval or execute workbook programs.
+- The default `chunk_size` is 4,096 ordinary o200k tokens counted locally. Use an integer of at least 4. A smaller value raises `ValueError`. Leave room for any prefixes your application adds. Other tokenizers can disagree.
+- `ocr` and `video` default to `None`. Enable [OCR](ocr.md) or [recording analysis](video.md) independently. Hosted providers receive selected media. Ingestion itself creates no embeddings, performs no search and executes no workbook code.
 
-The maximum passage size is a ceiling. A short row, section, slide or placed drawing may end a packet early. The compact JSON packet includes citations, values, dependencies and optional context. Its separate limit is `max(4096, 8 * chunk_size)` ordinary o200k tokens including the embedded text. At the default, this means up to 32,768 tokens including metadata. Send only the index passage to an embedding service. The generation model's window, its prompt and the number of hits determine how many full packets a reader can use.
+Short neighboring passages can join across pages, slides or sections while they fit. Timed statements stay separate. Consecutive JSON records can share a passage. A large value can split across passages. Preserve the paths and source ranges when storing the pieces.
+
+The evidence packet uses a separate budget of `max(4096, 8 * chunk_size)` ordinary o200k tokens for text and metadata. With the default passage size, that is 32,768 tokens. This budget excludes the separate embedding layers and assembled excerpts. Check the available room in your model before sending full packets.
 
 ## Multiple vector inputs per chunk
 
@@ -41,36 +138,175 @@ Each `doctwill.layers.v1` record holds **one** unchanged `doctwill.chunk.v1` pac
 
 | Kind | Index text | When available |
 |---|---|---|
-| `content` | Original single-vector passage | Every nonempty chunk |
+| `content` | Index text of the whole passage, as yielded by `records()` | Every nonempty chunk |
 | `scope` | Source heading path, sheet and row identity, field names or drawing scope | Grounded labels that fit |
-| `detail` | Short local passages, a table row with its heading, or a compact projection of spreadsheet values | Long or structured passages |
+| `detail` | The [search units](#search-units) of the passage, each with its `span` and its own `source_ids` | Passages longer than one unit or showing several slides |
 | `relation` | Explicit references and their cited destinations, including already-resolved values | Relationships surviving the packet's scope and budget checks |
 
-The primary text retains the configured limit. Each auxiliary view is bounded by the smaller of 256 ordinary o200k tokens and the ingestion limit. Blank and whitespace-equivalent duplicate views within a packet are skipped. A standalone fragment can have only one view. The optional projections do not consume the compact JSON packet's evidence budget. `source_ids` identify supporting blocks within the same document. These are block-level references, not character offsets.
+The primary text retains the configured limit. A `detail` layer holds at most `doctwill.layers.UNIT` tokens. A `scope` or `relation` view is bounded by the smaller of 256 ordinary o200k tokens and the ingestion limit. Blank and whitespace-equivalent duplicate views within a packet are skipped. A standalone fragment can have only one view. The optional projections do not consume the compact JSON packet's evidence budget. `source_ids` identify supporting blocks within the same document. A `content` or `detail` layer also has a `span`: the character offsets [start, end) of the stretch of `packet["text"]` that it stands for.
 
-For existing code, read `packet.layers` from an ingestion or agent packet, `chunk.layers` from a Python layout chunk, or call `doctwill.embedding_layers(packet)` on a persisted dictionary or a native span/passage dictionary. A persisted packet cannot restore a nondefault auxiliary budget. Use `layered_records()` to persist the exact projections. The ordinary `records()` iterable and the JSON of each evidence packet remain unchanged.
+For existing code, read `packet.layers` from an ingestion or agent packet, `chunk.layers` from a Python layout chunk, or call `doctwill.embedding_layers(packet)` on a persisted dictionary or a native span/passage dictionary. A persisted packet cannot restore a nondefault auxiliary budget. Use `layered_records()` to persist the exact projections. Both iterables carry the same evidence packets.
 
-For a first vector index try `content` and `detail`. Retain one result per parent before taking top k. More layers can change rankings and storage requirements. The [Voyage study](../benchmarks/chunking/multivector/README.md) reports gains and regressions. Your application supplies embeddings, ranking and the retrieval store. No vector model, model service or additional tuning parameter is required by DocTwill.
+For a first vector index embed `packet.units`: the `detail` layers of a passage that has units, or else its `content` layer. Retain one result per parent before taking top k. More layers can change rankings and storage requirements. The [Voyage study](../benchmarks/chunking/multivector/README.md) reports gains and regressions. Your application supplies embeddings, ranking and the retrieval store. No vector model, model service or additional tuning parameter is required by DocTwill.
+
+## Worksheets
+
+`ingest()` packs the rows of an XLSX or XLSM table into passages of up to `chunk_size` tokens.
+
+~~~text
+Orders!A4:E5 › Orders of the northern plant
+Article | Supplier | Price | Discount | Ordered
+Valve type 0 | Maker 0 | 1,000.00 | 12.5% | 2023-03-15
+Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
+~~~
+
+- The first line identifies the sheet, the range and available titles. Column headings follow when present. Tables combined in one packet can share a sheet name.
+- A cell of `packet["data"]["cells"]` has a `cell` address and a stored `value`. It can have a display string in `shown` and a column name in `field`. An unnamed column has no `field`.
+- A row packet can carry the `expression` and `range` of a copied formula in `program.formulas`. Look for `value_source="cached"` on cells with stored results.
+- A merged label stands on every row that it covers, and `packet["data"]["merged"]` lists the merged areas, such as `A3:A6`. The group above a column is part of the column's name. In a table with headers and more than 24 columns each value carries its column name, as in `Price: 1,000.00`, and empty cells are left out. A row or a text that is longer than a passage goes on in the next one.
+- A single label can be repeated above later rows when formatting, indentation or a merged heading supports that interpretation.
+- Small tables on one sheet can share a passage. Each keeps its cells, names and citation.
+- `index_text` holds titles, column names, row labels and words, without the cells that hold nothing but an amount. Many amounts drown the words that a question has in common with a passage. They stay in `text`. Years, dates and numbers with a unit stay in both, as in the tables of other files.
+- Worksheet search units can split a long run of rows even when few words remain after amounts are removed. Use `packet.units` to get each unit’s sheet and column context and the span it covers.
+- Worksheet units can cover up to 752 tokens of displayed rows. Wide rows can split between columns. A long value can split into several pieces. Retain the row identity and column names with each hit.
+- Very long headings can form their own units in the first passage. Later units can use only the column names relevant to their values. Otherwise identical units can include cell ranges to distinguish them.
+- Worksheet [text boxes and captions](tables.md#text-boxes-and-controls-of-a-worksheet) can share a passage. These passages can include picture descriptions. An object that starts a macro can be grouped with that macro. A source without a known cell can cite the sheet.
+- A sheet without a value or a text box gives a passage with its name.
+
+For XLSX and XLSM, review `partial` results for missing cached values, unavailable workflow information or unreadable parts. A workbook can still have warnings when its status is `ok`.
+
+### Formulas of a worksheet
+
+**A cached result can be out of date.** DocTwill reads what the workbook stored. It never recalculates formulas or runs macros. In XLSX and XLSM files, look for packets with category `program` and kind `formula`.
+
+~~~python
+from doctwill import ingest
+
+for document in ingest("plant.xlsm"):
+    for packet in document.chunks:
+        if packet["kind"] == "formula":
+            print(packet["text"], packet["evidence"], packet["limitations"])
+            for formula in packet.get("program", {}).get("formulas", []):
+                print(formula["sheet"], formula["cell"], formula.get("cached"))
+~~~
+
+On this order sheet the same calculation fills three rows. The passage describes it once and shows the first and last expressions.
+
+~~~text
+Order › Formulas
+Total (D2:D4: Nut, Bolt, Café) = Quantity (column B) × Unit price (column C)
+D2: =B2*C2 → 4.00, from B2 = 2, C2 = 2
+D4: =B4*C4 → 8.00
+~~~
+
+- Shared formulas shift relative references for each cell. A missing template produces a warning. An array or spill has one formula with its result range.
+- In `program.formulas`, `sheet` and `cell` identify the first formula. Here `range` is `D2:D4`, `expression` is `=B2*C2`, `cached` is `"4"` and `shown` is `"4.00"`. The `words` field uses labels from the worksheet.
+- The `inputs` describe the first cell's dependencies. A visible defined name can resolve to a sheet and range. A long value can have a `preview`. A hidden name or sheet can leave a `reference` marked `hidden` without the source value.
+- Check `program.partial` and `limitations` for missing inputs or shortened explanations. If a formula spans several packets, look in the first part for structured details. Match the parts by `evidence`. Above 100,000 formula groups or the `max_output_bytes` budget for descriptions, ingestion reports how many groups it omitted.
+
+### What a workbook is made of, its notes and its rules for input
+
+| Category | Kind | What to look for |
+| --- | --- | --- |
+| `prose` | `workbook` | An optional opening overview of visible sheets, named cells, dependencies, controls and macro triggers. |
+| `prose` | `note` | Notes or comments with visible cell addresses in `evidence`. Names in the comment text remain. The separate author list is omitted. |
+| `prose` | `rule` | Data validation, enabled messages and whether Excel blocks an invalid entry. Evidence cites a cell or range. Hidden dependencies can limit the description. |
+| `program` | `procedure` | Macro descriptions with `module`, `procedure` and source `lines` in the evidence. A resolved button can appear here with its procedure. |
+| `program` | `control` | A control whose target could not be resolved. Evidence gives the `sheet`, `control` label and `cell` when known. |
+
+For procedures and controls, inspect `program.nodes` for source locations, summaries, references and call targets. A node can have an `unresolved` count even when the document status is `ok`. Find referenced cell values in the row packets. The [agent API](agent-output.md#a-single-chunk) can also return resolved controls separately.
 
 ## Route by outcome
 
 | Status | Meaning | Suggested handling |
 |---|---|---|
-| `ok` | Searchable content was returned without reported limitations | Index the passage and store its evidence |
-| `partial` | Cited content is available with a warning or an incomplete relationship | Preserve the warning and inspect the affected packets before relying on them |
+| `ok` | Searchable content is available. Review any notices. | Index the passage and store its evidence |
+| `partial` | A warning or incomplete relationship affects the result. It may have no packets. | Preserve the warning and inspect any affected packets before relying on them |
 | `needs_ocr` | No usable transcription is available | Queue for approved OCR if needed |
 | `empty` | No searchable primary content | Keep the receipt, skip embedding |
 | `unsupported` | No supported reader was identified | Route to a different loader |
 | `limit` or `failed` | An extraction limit or read error stopped this input | Inspect the warning and keep the original |
 
+When `ingest()` recovers verifiable parts of a damaged [Office or OpenDocument package](loaders.md#limits-for-office-and-opendocument-packages), the status is `partial`. The warning identifies the damaged ZIP directory or the affected part. A cut worksheet can retain complete cells from its last readable row.
+
+For damaged XML, check the document status and warnings even when no passages were returned. Recovered text can give `partial`, a file with no visible text can give `empty`, and an unrecoverable parse error gives `failed`. A damaged SVG that is flagged `incomplete_svg` gives `partial` even when no text survives. In a cut DOCX document, PPTX slide or OpenDocument body, the reader can keep complete paragraphs, rows or shapes when it can verify their structure and visibility.
+
 Use `packet["category"]` to distinguish data, prose, program, drawing and media. A formula with an unavailable cached result cannot supply a computed answer. Inspect `limitations`, `context_omitted` and `context_nodes` before making claims. A reported reference follows a supported rule. Ambiguous links, unknown business joins, visual-only information and some proprietary CAD semantics may be missing even from an `ok` document.
 
 For exact, application-declared cross-table keys use the [graph API](graph-chunking.md). For raw workbook sheets, CAD assembly trees or the unchunked native representation use the [structured output](agent-output.md). See the [paired benchmark](../benchmarks/extraction/README.md) before changing an index-wide policy.
 
-### Reading table evidence in 0.1.1
+### Files without text
+
+When text is missing, inspect the warnings, status and any `hidden_content` counts. A document can be blank, show only pictures or contain only withheld material.
+
+- Pages and slides that only show pictures or drawn shapes are listed by number with `OCR may be required.` OCR stays off until you ask for it.
+- An image-only HTML or RTF file can give `No text in the document: only pictures. OCR may be required.` and a `needs_ocr` result. An email with a picture-only body can still yield subject and address text with a `partial` result.
+- An RTF file whose damaged style sheet holds the text of the document leaves that text out and warns with the number of words.
+- A PDF page that draws nothing can have the route `blank` in `page_routes`. Ordinary page OCR skips it. Forcing OCR or selecting every page can include it.
+- Hidden slides are omitted, and speaker notes are left out of the text. The passages of `ingest()` and `convert(..., to="chunks")` of a PPTX, PPT or PPS deck give the notes of each shown slide after its own text, below a line `Notes`, as a search unit of their own. Their evidence has the type `notes` and the slide number. ODP passages leave notes out. Their counts are described below.
+- For DOCX, headers and footers that apply to a section are read once at its start or end. The source gives the section number. Repeated content and standalone page numbers can be omitted. Continuous sections have no reliable printed page boundary. For binary DOC, the reader uses headers and footers only when the body has no text.
+- For PDF, running heads, running feet and page numbers are kept out of the text and listed in `metadata["page_furniture"]`, one entry per line with its `page`, its `place` (`header` or `footer`) and its `text`. A line counts as one when the file tags it as a header, a footer or a page number. Otherwise it must stand in the top or bottom 12 % of the page, apart from the text, and be a page number alone, end with the number of its page, or say again what one of the two pages before says in the same place, the same but for a page number that counts on. The first copy of such a repeated line stays in the text, so that the document still says it once. A smaller size, a number at the start of a line and a caption do not count: a letterhead, the bank details of an invoice, a note, an item of a list, a numbered heading and a caption stay in the text. A heading that counts on in the same place from page to page, as `Question 6` and `Question 7`, reads as a page number and is listed there. A page that the file turns, as a slide drawn on its side, is read as a viewer shows it. Pages read by OCR, and pages that a viewer shows with their text along the side, keep such lines in their text, and so does a document that has no other text.
+- For PDF, a word that the end of a line divides with a hyphen is joined: `decompo-` and `sition` give `decomposition`. The hyphen stays when the file writes the word, or another form of it, with the hyphen inside a line, when the next word joins two words that share their end, as `and` in `long- and short-term`, and when both parts stand alone as words in the file while the whole never does. A capital letter after the hyphen, a web or mail address and the cells of a table keep it too.
+- A phrase that a PDF links line by line is one Markdown link. Where two link areas cover a line, the one that covers more of it gives the address.
+- Word tables that are nested more than 32 levels deep are read as paragraphs of the cell around them, so their text is kept.
+- Word text follows the accepted-revisions view where supported. Deleted and hidden text is left out. A paragraph whose mark is deleted, or hidden with nothing else that shows, runs into the next paragraph, so a list item that Word does not show takes no line and no number.
+- Word footnotes and endnotes use Markdown labels such as `[^1]`. Formats, starts, restarts and custom marks can change the label. A repeated mark receives a suffix such as `[^1-2]`. Page boundaries depend on breaks recorded in the document.
+
+`metadata["properties"]` holds the title, subject, author, keywords, description, category and dates that a PDF, Office, OpenDocument or DWG file states about itself. A scan or a template can have a title and no other text. The values are copied as stored and are not part of the content. Check them before you use them as facts, because many programs write a default title.
+
+`metadata["block_shapes"]` is available for PPTX when the reader can identify at least one shape. Entry `i` gives the PowerPoint drawing ID of `doc.blocks[i]`, or `null` if the shape is unknown. Look up the ID on the slide named by the block’s source. IDs can repeat on other slides. Several paragraphs in a text box, rows of a table or labels in a SmartArt frame can share an ID. A passage can also include the shape’s `bbox_pt` and its enclosing groups. Text shared by the whole deck has no slide rectangle.
+
+`metadata["attachments"]` lists the names of the files embedded in a PDF, such as the data of an electronic invoice. Their content is not read.
+
+`metadata["embedded_packages_omitted"]` is `true` when a DOCX, ODT, ODP or ODS file holds other packages, such as a workbook or an OpenDocument chart. Their content is not read.
+
+`metadata["hidden_content"]` counts what an Office or OpenDocument file or a web page hides and the text therefore leaves out, such as `{"sheets": 1, "rows": 12, "columns": 2, "cells": 3}`. It holds counts only and is absent when nothing is hidden. In Office and OpenDocument files the count itself adds no warning. An HTML or XHTML page, an HTML mail body or an HTML value in XML can report `Left out 3 hidden parts of the page that nothing on it shows.` In `convert()` this is a `DocumentWarning`. For a file with visible text and only that note, `convert_all()` gives `ok` on text outputs and `ingest()` can give `partial`. Hidden content counts include:
+
+- `sheets`: hidden worksheets, also those that only a program can show again (XLSX, XLSM, XLS, ODS).
+- `rows` and `columns`: hidden or filtered rows and hidden columns of a shown worksheet, or of a table in an OpenDocument text, that hold a value. A column without a width counts as hidden in a workbook of Excel, and in XLSX and XLSM also a row without a height. A hidden row or column that is empty hides nothing and is not counted.
+- `cells`: values that their number format hides, such as `;;;` or a format whose section for zero is empty, values that a merged cell covers (XLSX, XLSM, XLS, ODS), and what the cells of a protected sheet hide in whole (ODS).
+- `formulas`: formulas that a protected sheet keeps out of the formula bar. Their results are read. They are counted where formulas are asked for, as `ingest()` does (XLSX, XLSM).
+- `slides` counts hidden slides in PPTX, PPT, PPS and ODP files.
+- `notes` counts slides with nonblank speaker notes in these formats, including hidden slides. The count appears in `load().metadata["hidden_content"]`, in the metadata of `convert(..., to="json")`, in the document fields of converted and ingested chunks, and in `IngestedDocument.hidden_content` even when there are no chunks. Speaker notes stay out of the text, and the count stays where the passages of a deck give them. In XLSX and XLSM files, `load()` counts the cells of shown sheets that hold a note or a comment under `notes`, also in hidden rows and columns, and its text leaves them out. The passages of `ingest()` and the chunks of `convert()` hold the notes of shown cells, so they count only those of hidden rows and columns. A hidden sheet counts as a whole under `sheets`.
+- `comments` counts the comments of slides in PPTX and ODP files, replies included, also on hidden slides. They stay out of the text and the index, and their count appears in the same places. A comment without words is not counted, and a comments part that several slides name counts once. The comments of PPT slides are not read and not counted.
+- `shapes` counts hidden slide shapes in PPTX and ODP, and hidden text boxes, shapes with text and controls in XLS, XLSX and XLSM. A hidden group counts once. A hidden picture can contribute to `pictures`.
+- `pictures` counts hidden pictures when their placements are inspected. An object anchored to cells that move and resize with it can disappear if all the rows or all the columns it covers are hidden. A shape in a group uses the outer group’s anchor. Counts depend on format and whether OCR or picture export requested the drawings.
+- `tables`: tables of a text that their style hides (ODT), and tables of a web page that hide themselves.
+- `text` counts withheld text, including hidden or deleted RTF runs, hidden Word text and hidden OpenDocument paragraphs, spans, fields and sections. A hidden paragraph or section counts once.
+- On a web page each element that hides itself and that nothing on the page shows counts once, as what it is: `tables`, `rows` (a row or a row group), `cells`, `pictures` (a picture, or an element that holds pictures and no words) or `text` (any other element with words). An element without words or pictures is not counted. The rule and its reason are in [Retrieval from workbooks, drawings and structured documents](industry.md).
+
+For DOC, the reader checks paragraph and character styles and properties stored on pieces of text. It counts withheld runs under `hidden_content["text"]`, including in table cells, headers, notes and text boxes. It warns that hidden text may remain if damaged formatting stops the check, a visible copy uses the same underlying text, or the reader cannot write its filtered copy of the document.
+
+Excel can hide objects with `showObjects="none"` or the binary `HideObj` record. In placeholder mode, pictures and embedded charts are withheld. The binary XLS reader also withholds drawing text in that mode. Chart sheets remain separate.
+
+The visible workbook view omits hidden sheets, rows, columns and values hidden by a cell's own format. DocTwill does not evaluate conditional formatting, so a value hidden only by a conditional rule remains visible. A visible formula can still name a hidden cell, and its cached result can depend on one. A visible shape or chart can show a copy of a value. `read_workbook()` deliberately retains hidden data with visibility flags. Review it before disclosure.
+
+A hidden sheet, slide, row, column or section generally contributes a single count covering its children. Notes on hidden slides also count under `notes`. A picture in hidden text can count under both `pictures` and `text`. RTF combines deleted and hidden runs in its text count.
+
+### Worksheets that are damaged in places
+
+A damaged cell or merge in XLSX or XLSM can be skipped with a warning while other cells are read. Inspect `metadata["incomplete"]`, the warnings and the ingestion status. Incorrect sheet dimensions can be recovered from the cell addresses.
+
+A worksheet or shared-string table can end early even when the ZIP directory is intact. The reader keeps complete data it can verify and warns with the affected sheet and part. Check the document’s `partial` status even if individual packets have no `partial document` limitation. The [typed workbook](loaders.md#limits-for-office-and-opendocument-packages) reports the damage in `Workbook.incomplete` and `Workbook.warnings`.
+
+Invalid visibility flags are treated conservatively. For example, an unrecognized worksheet state can cause the sheet to be withheld. Warnings identify uncertain sheets, slide content or rows and columns when possible.
+
+A damaged XLS record can leave a cell, row, column or sheet unread. A short cell value warns once per affected visible sheet. A broken drawing link can cost a shape’s text while the rest of the sheet survives. Files from before Excel 5 lack the cell-to-format mapping used by this reader, so a sheet with a potentially hiding format can lose all its cells.
+
+If the reader cannot determine which rows or columns are hidden, it suppresses affected data and warns. A fixed-size object on an XLSX or XLSM sheet may still be visible. Typed layout and row readers can reject a sheet whose visibility cannot be established.
+
+### Parts that would take too much memory
+
+For XML parts loaded into a tree, the reader permits the larger of 4 MiB and 100 times the stored size. Trees are capped at 4,000,000 nodes. The [package and input limits](loaders.md#limits-for-office-and-opendocument-packages) also apply.
+
+- A part that only adds to the text is left out with a warning that names the bound, such as `xl/charts/chart1.xml skipped: exceeded xml_part_bytes (6246600)`. This covers charts and their text boxes, automatic numbers and list styles, the shape order of a slide, common styles, pictures in cells, text boxes and controls of worksheets, names, and document properties. The rest of the document is read.
+- A required XML tree, such as the body of an OpenDocument file or the workbook index, can cause a `LimitError` for `xml_part_bytes` or `xml_nodes`.
+- A slide or a Word body beyond the bounds goes to the shared Office reader as the file stores it. That reader refuses a part of more than 64 MiB that deflates more than 1,000 times, and the refusal still applies.
+
+### Reading table evidence
 
 The PDF loader checks whether repeated aligned text positions support the original drawing order when the current layout has separated table rows. A recovered sequence is useful for reading, but it does not guarantee cell coordinates or a reconstructed grid. For numerical answers, keep the source page with the passage.
 
-A workbook can have a blank column between its row labels and calculations. The native reader records a connection only with evidence on at least three rows and at least half the band. It checks local formula references or a shared fixed pivot reference. A separate label or hidden separator blocks the connection. The layout graph can add a `row_label` edge to a uniquely identified row, with the original sheet and address. This does not run VBA, refresh a pivot or change hidden-sheet policy. The default call and token budget are unchanged.
+A blank column can separate row labels from calculations. When grouping worksheet regions, the reader considers aligned rows and formula references. Use explicit addresses for calculations that depend on a particular cell.
 
-The [retrieval study](../benchmarks/chunking/rag/README.md) compares embedding views independently. Keep the original parent text and citations for display and scoring. In the known-document experiment, adding detail to content raised recall, while using every view with a single maximum score reduced it on average.
+The [retrieval study](../benchmarks/chunking/rag/README.md) compares embedding views. Preserve the parent text and citations for display.

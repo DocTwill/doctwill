@@ -1,0 +1,534 @@
+//! Assign the fields of painted rows to columns.
+//!
+//! A column is bounded by corridors which the ordinary rows leave empty. The
+//! result is only used when nearly every row agrees with the same corridors,
+//! so an unsound grid degrades to plain lines instead of misplaced values.
+use super::compose::Body;
+use super::paint::{Cell, Group, Piece, Row, cell_text};
+use doctwill_core::Merge;
+
+// How far the last row may stand from the place where a field which covers
+// several rows expects it.
+const NEAR: f32 = 0.55;
+
+/// The area of some rows.
+pub(super) struct Band {
+    pub top: f32,
+    pub low: f32,
+    pub x0: f32,
+    pub x1: f32,
+    pub em: f32,
+}
+
+impl Band {
+    pub fn of(rows: &[Row]) -> Self {
+        let cells = || rows.iter().flat_map(|r| &r.cells);
+        let top = cells().map(Cell::top).fold(f32::MIN, f32::max);
+        // A field which covers several rows does not belong to the height.
+        let own = |c: &&Cell| rows.len() > 1 || c.top() > top - 0.4 * c.em();
+        Self {
+            top,
+            low: cells().filter(own).map(Cell::low).fold(f32::MAX, f32::min),
+            x0: cells().map(|c| c.x0).fold(f32::MAX, f32::min),
+            x1: cells().map(|c| c.x1).fold(f32::MIN, f32::max),
+            em: cells().map(Cell::em).fold(0., f32::max),
+        }
+    }
+    pub fn middle(&self) -> f32 {
+        (self.top + self.low) * 0.5
+    }
+    pub fn level(&self, other: &Self) -> bool {
+        let em = self.em.max(other.em);
+        (self.top - other.top).abs() < 0.4 * em || (self.middle() - other.middle()).abs() < 0.9 * em
+    }
+    pub fn right_of(&self, other: &Self) -> bool {
+        self.x0 >= other.x1 - 0.3 * other.em
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Column {
+    pub x0: f32,
+    pub x1: f32,
+}
+
+fn enumerator(text: &str) -> bool {
+    let t = text.trim_matches(|c: char| "()[].:•▪●○■◦‣–—-*".contains(c));
+    text.chars().count() <= 7
+        && (t.is_empty()
+            || t.bytes().all(|b| b.is_ascii_digit())
+            || t.chars().count() == 1 && t.chars().all(char::is_alphabetic)
+            || t.len() <= 5 && t.bytes().all(|b| b"ivxIVX".contains(&b)))
+}
+
+// Corridors are measured on rows which fill most of the grid. A spanning
+// header or a section label says nothing about the columns below it.
+fn columns(rows: &[Row]) -> Option<Vec<Column>> {
+    let most = rows.iter().map(|r| r.cells.len()).max()?;
+    let full: Vec<&Row> = rows
+        .iter()
+        .filter(|r| r.cells.len() >= 2 && r.cells.len() * 5 >= most * 3)
+        .collect();
+    if full.len() < 3 && !(full.len() == 2 && most >= 3) {
+        return None;
+    }
+    let em = full.iter().map(|r| r.em()).sum::<f32>() / full.len() as f32;
+    let spare = if full.len() >= 6 { full.len() / 8 } else { 0 }.max(usize::from(full.len() >= 6));
+    let mut edges: Vec<(f32, i32)> = Vec::new();
+    for c in full.iter().flat_map(|r| &r.cells) {
+        edges.push((c.x0, 1));
+        edges.push((c.x1, -1));
+    }
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut out: Vec<Column> = Vec::new();
+    let mut open: Option<f32> = None;
+    let mut cover = 0;
+    for (x, step) in edges {
+        let before = cover > spare as i32;
+        cover += step;
+        let after = cover > spare as i32;
+        if !before && after {
+            match out.last_mut() {
+                // Too narrow to separate anything.
+                Some(last) if x - last.x1 < 0.25 * em => open = Some(last.x0),
+                _ => open = Some(x),
+            }
+            if out.last().is_some_and(|c| Some(c.x0) == open) {
+                out.pop();
+            }
+        } else if before
+            && !after
+            && let Some(x0) = open.take()
+        {
+            out.push(Column { x0, x1: x });
+        }
+    }
+    (out.len() >= 2 && out.len() <= 96).then_some(out)
+}
+
+fn overlap(c: &Cell, k: &Column) -> f32 {
+    c.x1.min(k.x1) - c.x0.max(k.x0)
+}
+
+fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
+    let hit = |k: &Column| {
+        let w = (c.x1 - c.x0).min(k.x1 - k.x0).max(0.1);
+        overlap(c, k) > 0.3 * w
+    };
+    if let Some(first) = cols.iter().position(hit) {
+        let last = cols.iter().rposition(hit).unwrap_or(first);
+        return (first, last);
+    }
+    let away = |k: &Column| (k.x0 - c.x1).max(c.x0 - k.x1);
+    let near = (0..cols.len())
+        .min_by(|&a, &b| away(&cols[a]).total_cmp(&away(&cols[b])))
+        .unwrap_or(0);
+    (near, near)
+}
+
+/// What the rows of a band are.
+pub(super) enum Grid {
+    /// A table.
+    Table(Body),
+    /// Rows of several fields that keep to no columns which the other rows
+    /// share. Nothing on the page divides such fields but the space between
+    /// them, which can be the wide space of a justified line: each row is a
+    /// line of its own.
+    Lines,
+}
+
+/// A table, lines, or nothing. `text` writes a field.
+pub(super) fn grid(rows: &[Row], text: impl Fn(&Cell) -> String) -> Option<Grid> {
+    if listing(rows) {
+        return None;
+    }
+    if let Some((fields, merges)) = columns(rows).and_then(|cols| assign(rows, cols, &text)) {
+        return Some(Grid::Table(Body::Table(fields, merges)));
+    }
+    let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
+    (wide >= 3 && wide * 2 >= rows.len()).then_some(Grid::Lines)
+}
+
+fn assign(
+    rows: &[Row],
+    mut cols: Vec<Column>,
+    text: impl Fn(&Cell) -> String,
+) -> Option<(Vec<Vec<String>>, Vec<Merge>)> {
+    // A sparse column hides in a corridor. Two fields which overlap each
+    // other, but no column, establish one.
+    let mut loose: Vec<Column> = rows
+        .iter()
+        .filter(|r| r.cells.len() >= 2)
+        .flat_map(|r| &r.cells)
+        .filter(|c| cols.iter().all(|k| overlap(c, k) <= 0.))
+        .map(|c| Column { x0: c.x0, x1: c.x1 })
+        .collect();
+    loose.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    for pair in loose.chunk_by(|a, b| b.x0 < a.x1) {
+        let x1 = pair.iter().map(|c| c.x1).fold(f32::MIN, f32::max);
+        let k = Column { x0: pair[0].x0, x1 };
+        if pair.len() >= 2 && cols.iter().all(|c| k.x1 < c.x0 || k.x0 > c.x1) {
+            cols.push(k);
+        }
+    }
+    cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+    let mut tall = Vec::new();
+    let (mut clashes, mut spans) = (0, 0);
+    for (n, r) in rows.iter().enumerate() {
+        let mut line = vec![String::new(); cols.len()];
+        let mut last = None;
+        let mut clash = false;
+        for c in &r.cells {
+            let (at, to) = place(c, &cols);
+            spans += usize::from(to > at && r.cells.len() > 1);
+            clash |= last.is_some_and(|l| at <= l);
+            last = Some(to.max(last.unwrap_or(0)));
+            let field = &mut line[at];
+            if !field.is_empty() {
+                field.push(' ');
+            }
+            field.push_str(&text(c));
+            let lower = |c: &Cell| r.top() - c.top() > 0.4 * c.em();
+            // A value can also stand beside the last line of its own label.
+            let beside = |y: f32| (y - c.top()).abs() < 0.25 * c.em();
+            let mut own = r.cells.iter().filter(|o| !lower(o)).flat_map(|o| &o.lines);
+            if at == to && lower(c) && !own.any(|l| beside(l.y)) {
+                let foot = c.top() + c.low() - r.top();
+                tall.push((n, at, foot, NEAR * c.em()));
+            }
+        }
+        clashes += usize::from(clash);
+        fields.push(line);
+    }
+    if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
+        return None;
+    }
+    // A field at the middle of several rows covers them, if its column is
+    // empty down to the row which is as far below it as the first is above.
+    let merges = tall.into_iter().filter_map(|(row, column, foot, near)| {
+        let empty = fields[row + 1..]
+            .iter()
+            .take_while(|f| f[column].is_empty())
+            .count();
+        let below = rows[row + 1..][..empty]
+            .iter()
+            .position(|r| (r.low() - foot).abs() <= near)?;
+        Some(Merge {
+            row: row + 1,
+            column: column + 1,
+            rowspan: below + 2,
+            colspan: 1,
+        })
+    });
+    let merges = merges.collect();
+    Some((fields, merges))
+}
+
+// Numbered or bulleted items, and labels beside paragraphs, are prose.
+fn listing(rows: &[Row]) -> bool {
+    let multi: Vec<&Row> = rows.iter().filter(|r| r.cells.len() >= 2).collect();
+    let two = multi.iter().filter(|r| r.cells.len() == 2).count();
+    if two * 10 < multi.len() * 8 {
+        return false;
+    }
+    let marks = multi
+        .iter()
+        .filter(|r| enumerator(&cell_text(&r.cells[0])))
+        .count();
+    let long = multi
+        .iter()
+        .filter(|r| r.cells.iter().any(|c| c.length() > 240))
+        .count();
+    marks * 10 >= multi.len() * 8 || long * 2 >= multi.len()
+}
+
+// Dotted leaders tie a page number to its title.
+fn leader(r: &Row) -> bool {
+    r.cells
+        .iter()
+        .flat_map(|c| &c.lines)
+        .flat_map(|l| &l.bits)
+        .any(|b| {
+            ["....", ". . .", "……", "____"]
+                .iter()
+                .any(|d| b.text.contains(d))
+        })
+}
+
+/// The first run of rows with several fields. A few lines in between, such
+/// as the label of a section, belong to it, but a caption begins another
+/// table.
+pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
+    let solid = |r: &Row| r.cells.len() >= 2 && !leader(r);
+    // A running header or footer stands apart from the rows. The usual gap
+    // is taken from the next rows only, so that work stays linear.
+    let gap = |j: usize| Band::of(&rows[j - 1..j]).low - rows[j].top();
+    let mut sorted: Vec<f32> = (1..rows.len().min(401))
+        .map(gap)
+        .filter(|g| *g > 0.)
+        .collect();
+    sorted.sort_by(f32::total_cmp);
+    let usual = sorted.get(sorted.len() / 2).copied().unwrap_or(0.);
+    let narrow = sorted.get(sorted.len() / 4).copied().unwrap_or(0.);
+    let apart = |j: usize| gap(j) > (4. * rows[j - 1].em()).max(2. * usual);
+    // A caption stands apart from the table above it. A sentence can begin
+    // with "Table 1 shows", and an entry in a list of tables stands as close
+    // to the others as they stand to each other.
+    let caption = |j: usize| {
+        let text = cell_text(&rows[j].cells[0]);
+        let rest = |m: regex::Match| text[m.end()..].trim_start().starts_with(char::is_lowercase);
+        gap(j) > 1.5 * narrow
+            && super::continuation::LABEL
+                .find(&text)
+                .is_some_and(|m| !rest(m))
+    };
+    let mut from = 0;
+    while let Some(n) = rows[from..].iter().position(solid) {
+        let start = from + n;
+        let (mut end, mut count) = (start, 1);
+        for (j, row) in rows.iter().enumerate().skip(start + 1) {
+            let solid = solid(row);
+            if j - end > 4 || !solid && (row.cells[0].length() > 90 || caption(j)) || apart(j) {
+                break;
+            }
+            if solid {
+                end = j;
+                count += 1;
+            }
+        }
+        if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
+            return Some((start, end + 1));
+        }
+        from = end + 1;
+    }
+    None
+}
+
+/// Whether the first or the last of some rows stands apart from the others,
+/// as a running header or footer does: by more than two lines, and clearly
+/// more than the narrower gaps between the others. Only the nearest rows
+/// count, so that work stays linear.
+pub(super) fn apart(rows: &[Row], first: bool) -> bool {
+    let rows = if first {
+        &rows[..rows.len().min(400)]
+    } else {
+        &rows[rows.len().saturating_sub(400)..]
+    };
+    let n = rows.len();
+    if n < 3 {
+        return false;
+    }
+    let gap = |j: usize| Band::of(&rows[j - 1..j]).low - rows[j].top();
+    let (edge, others, em) = if first {
+        (gap(1), 2..n, rows[0].em().max(rows[1].em()))
+    } else {
+        (gap(n - 1), 1..n - 1, rows[n - 1].em().max(rows[n - 2].em()))
+    };
+    let mut usual: Vec<f32> = others.map(gap).filter(|g| *g > 0.).collect();
+    usual.sort_by(f32::total_cmp);
+    usual
+        .get(usual.len() / 4)
+        .is_some_and(|q| edge > 2. * em && edge > 1.4 * q)
+}
+
+/// Whether each field of a row lies within a column of other rows.
+pub(super) fn shares(row: &Row, others: &[Row]) -> bool {
+    let em = row.em();
+    columns(others).is_some_and(|cols| {
+        row.cells.iter().all(|c| {
+            cols.iter()
+                .any(|k| c.x0 >= k.x0 - 0.5 * em && c.x1 <= k.x1 + 0.5 * em)
+        })
+    })
+}
+
+/// The last row which a field at the middle of several rows covers is as far
+/// below it as the first one is above. Its column is empty up to there. The
+/// page can end before that row.
+pub(super) fn covers<'a: 'b, 'b>(
+    first: &Band,
+    field: &Band,
+    below: impl Iterator<Item = &'b Row<'a>>,
+) -> bool {
+    let em = first.em.max(field.em);
+    let foot = 2. * field.middle() - first.top;
+    if first.top - field.top < 0.4 * em {
+        return false;
+    }
+    let (mut last, mut pitch) = (first.top, 0f32);
+    for l in below
+        .take(200)
+        .flat_map(|r| &r.cells)
+        .flat_map(|c| &c.lines)
+    {
+        if l.y > first.top - 0.4 * em {
+            break;
+        }
+        if l.y < foot - NEAR * em {
+            return pitch > 0. && last - l.y > 1.4 * pitch;
+        }
+        if l.x0 < field.x1 && field.x0 < l.x1 {
+            return false;
+        }
+        if l.y < foot + NEAR * em {
+            return true;
+        }
+        if l.y < last {
+            pitch = pitch.max(last - l.y);
+            last = l.y;
+        }
+    }
+    pitch > 0. && last - foot < 1.4 * pitch
+}
+
+/// A label can wrap before the rest of its row is painted. The other fields
+/// then start beside an earlier line of the label, or beside its centre.
+pub(super) fn settle<'a>(rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    let mut rows = rows.into_iter();
+    while let Some(mut r) = rows.next() {
+        if r.cells.len() > 1 {
+            let em = r.cells[0].em();
+            let top = r.cells[1..].iter().map(Cell::top).fold(f32::MIN, f32::max);
+            let low = r.cells[1..].iter().map(Cell::low).fold(f32::MAX, f32::min);
+            // A centred label has as many lines above its fields as below.
+            let below = |c: &Cell| c.lines.iter().filter(|l| l.y < low - 0.3 * em).count();
+            let mut spare = below(&r.cells[0]);
+            while let Some(prev) = out.last() {
+                let first = &r.cells[0];
+                let c = &prev.cells[0];
+                let drop = c.low() - first.top();
+                if prev.cells.len() > 1
+                    || !(0.45 * em..2.6 * em).contains(&drop)
+                    || (c.em() - em).abs() > 0.1 * em
+                    || c.x1.min(first.x1) < c.x0.max(first.x0)
+                    || c.x1 > r.cells[1].x0 - 0.3 * em
+                {
+                    break;
+                }
+                if c.low() > top + 0.3 * em {
+                    if spare == 0 {
+                        break;
+                    }
+                    spare -= 1;
+                }
+                spare += below(c);
+                let mut lines = out.pop().unwrap().cells.remove(0).lines;
+                lines.append(&mut r.cells[0].lines);
+                r.cells[0] = Cell::of(lines);
+            }
+        } else if let Some(prev) = out.last_mut()
+            && prev.cells.len() > 1
+        {
+            let (row, field) = (Band::of(std::slice::from_ref(prev)), Band::of(&[r.clone()]));
+            if field.right_of(&row) && covers(&row, &field, rows.as_slice().iter()) {
+                prev.cells.append(&mut r.cells);
+                continue;
+            }
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// A grid can have rules around its header and its body only. One ruled row
+/// then holds many painted rows. The lines of a wrapped field are different:
+/// they are painted one after another, and end where the next word does not
+/// fit.
+pub(crate) fn records(fields: &[Vec<Piece>], rules: &[f32]) -> Option<Vec<Vec<String>>> {
+    if fields.len() > 200 {
+        return None;
+    }
+    let mut all: Vec<(usize, &Piece)> = Vec::new();
+    for (column, lines) in fields.iter().enumerate() {
+        all.extend(lines.iter().map(|l| (column, l)));
+    }
+    all.sort_by(|a, b| b.1.y.total_cmp(&a.1.y).then(a.0.cmp(&b.0)));
+    let level =
+        |a: &(usize, &Piece), b: &(usize, &Piece)| a.1.y - b.1.y < 0.35 * a.1.em.max(b.1.em);
+    let lines: Vec<&[(usize, &Piece)]> = all.chunk_by(level).collect();
+    if lines.iter().filter(|l| l[0].0 != l[l.len() - 1].0).count() < 3 {
+        return None;
+    }
+    let first = |l: &[(usize, &Piece)]| l.iter().map(|p| p.1.painted().0).min();
+    let last = |l: &[(usize, &Piece)]| l.iter().map(|p| p.1.painted().1).max();
+    // The next word of a field would have fitted on the line before it.
+    let ended = |a: &[(usize, &Piece)], b: &[(usize, &Piece)]| {
+        let mut narrow = vec![f32::MAX; fields.len()];
+        for (i, p) in a {
+            narrow[*i] = narrow[*i].min(p.x1 - p.x0);
+        }
+        b.iter().any(|(i, q)| {
+            let word = q.bits[0].text.split_whitespace().next().unwrap_or("");
+            let width = narrow[*i] + 0.5 * q.em * word.chars().count() as f32;
+            rules[i + 1] - rules[*i] - width > 1.5 * q.em
+        })
+    };
+    let (mut apart, mut ends) = (0, 0);
+    for w in lines.windows(2) {
+        apart += usize::from(last(w[0]) < first(w[1]));
+        ends += usize::from(ended(w[0], w[1]));
+    }
+    let pairs = lines.len() - 1;
+    if apart * 10 < pairs * 9 || ends * 3 < pairs * 2 {
+        return None;
+    }
+    let rows = lines.iter().map(|l| Row {
+        cells: l
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|c| Cell::of(c.iter().map(|(_, p)| (*p).clone()).collect()))
+            .collect(),
+    });
+    let place = |c: &Cell| {
+        let x = (c.x0 + c.x1) * 0.5;
+        let at = rules.partition_point(|r| *r <= x);
+        at.saturating_sub(1).min(fields.len() - 1)
+    };
+    let rows = settle(rows.collect());
+    Some(
+        rows.iter()
+            .map(|r| {
+                let mut out = vec![String::new(); fields.len()];
+                for c in &r.cells {
+                    let field = &mut out[place(c)];
+                    if !field.is_empty() {
+                        field.push(' ');
+                    }
+                    field.push_str(&cell_text(c));
+                }
+                out
+            })
+            .collect(),
+    )
+}
+
+/// Some producers paint a table one column at a time. Its fields then form
+/// stacks of short lines beside each other.
+pub(super) fn stacked(groups: &[Group]) -> bool {
+    let stack = |g: &Group| {
+        let single = g.rows.iter().filter(|r| r.cells.len() == 1).count();
+        let size: usize = g.rows.iter().map(|r| r.cells[0].length()).sum();
+        g.rows.len() >= 3 && single * 5 >= g.rows.len() * 4 && size < 24 * g.rows.len()
+    };
+    groups.windows(2).any(|w| {
+        let (a, b) = (&w[0], &w[1]);
+        if !stack(a) || !stack(b) || !(b.x0 > a.x1 || b.x1 < a.x0) || a.axis != b.axis {
+            return false;
+        }
+        let (mut i, mut j, mut shared) = (0, 0, 0);
+        while i < a.rows.len() && j < b.rows.len() {
+            let d = a.rows[i].top() - b.rows[j].top();
+            if d.abs() < 0.25 * a.rows[i].em() {
+                shared += 1;
+                i += 1;
+                j += 1;
+            } else if d > 0. {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        shared >= 3 && shared * 10 >= a.rows.len().min(b.rows.len()) * 6
+    })
+}

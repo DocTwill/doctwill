@@ -1,0 +1,242 @@
+//! Encoding evidence for TeX Type 3 fonts with numbered CharProcs.
+//! Slots from the TeX OT1 and Cork vectors (TeX Live 7t.enc and ec.enc).
+use crate::{document::PdfDocument, object::Object};
+use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
+
+// Read the original array. Layout tolerates missing numbers and rounds
+// widths to f32, either of which could manufacture an exact match here.
+fn advances(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    slots: &[bool; 256],
+) -> Option<[f64; 256]> {
+    let first = u8::try_from(dict.get("FirstChar")?.as_integer()?).ok()?;
+    let last = u8::try_from(dict.get("LastChar")?.as_integer()?).ok()?;
+    let array = dict.get("Widths")?;
+    let resolved = array.as_reference().and_then(|id| doc.load_object(id).ok());
+    let widths = resolved.as_ref().unwrap_or(array).as_array()?;
+    if widths.len() != usize::from(last.checked_sub(first)?) + 1 {
+        return None;
+    }
+    let mut result = [0.0; 256];
+    for (slot, value) in (first..=last).zip(widths) {
+        let w = value
+            .as_real()
+            .or_else(|| value.as_integer().map(|n| n as f64))?;
+        if !w.is_finite() || w < 0.0 {
+            return None;
+        }
+        if slots[usize::from(slot)] {
+            result[usize::from(slot)] = w;
+        }
+    }
+    Some(result)
+}
+
+const HIGH: &str = concat!(
+    "ĂĄĆČĎĚĘĞĹĽŁŃŇŊŐŔŘŚŠŞŤŢŰŮŸŹŽŻĲİđ§",
+    "ăąćčďěęğĺľłńňŋőŕřśšşťţűůÿźžżĳ¡¿£",
+    "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖŒØÙÚÛÜÝÞẞ",
+    "àáâãäåæçèéêëìíîïðñòóôõöœøùúûüýþß",
+);
+
+fn accent_base(c: char) -> Option<usize> {
+    // In EC the overhanging caron and the two dots on narrow i can
+    // enlarge the advance. They provide no evidence in either direction.
+    if matches!(c, 'ď' | 'ľ' | 'ï') {
+        return None;
+    }
+    let base = c.nfd().next()?;
+    base.is_ascii_alphabetic().then_some(base as usize)
+}
+
+// A width coincidence is common even in unrelated scripts. Require
+// more than one width, a base with different marks, and evidence against
+// the other eight-bit alphabets in this font, including in small subsets.
+fn identifies_latin(w: &[f64; 256]) -> bool {
+    let mut first_width = None;
+    let mut distinct = false;
+    let mut bases = [false; 128];
+    let mut repeated = false;
+    let mut excludes_lgr = false;
+    let mut excludes_t5 = false;
+    let mut excludes_t2 = false;
+    for (slot, c) in (128..).zip(HIGH.chars()) {
+        let Some(base) = accent_base(c) else { continue };
+        if w[slot] == 0.0 || w[base] == 0.0 {
+            continue;
+        }
+        if w[slot] != w[base] {
+            return false;
+        }
+        distinct |= *first_width.get_or_insert(w[base]) != w[base];
+        repeated |= bases[base];
+        bases[base] = true;
+
+        // In LGR these are forms of iota, epsilon, omicron or
+        // upsilon. Lowercase e accents alone also match Greek epsilon.
+        let differs = |b: u8| w[usize::from(b)] > 0.0 && w[usize::from(b)] != w[base];
+        excludes_lgr |= match slot {
+            0xc8..=0xcb => differs(b'i'),
+            0xe0..=0xe3 => differs(b'e'),
+            0xe4..=0xe5 | 0xec..=0xee => differs(b'o'),
+            0xf4..=0xf6 => differs(b'u'),
+            _ => false,
+        };
+        // The corresponding T5 slots build accents on i, o and u.
+        excludes_t5 |= match slot {
+            0xc0 => differs(b'I'),
+            0xe0 => differs(b'i'),
+            0xc1..=0xcb => differs(b'O'),
+            0xe1..=0xeb => differs(b'o'),
+            0xd2..=0xd6 => differs(b'U'),
+            0xf2..=0xf6 => differs(b'u'),
+            _ => false,
+        };
+        // All three T2 vectors put the Cyrillic И through П here.
+        // In particular the И/Й pair alone can repeat a single width.
+        excludes_t2 |= match slot {
+            0xc8..=0xcb => differs(b'N'),
+            0xe8..=0xeb => differs(b'n'),
+            0xcc..=0xcf => differs(b'M'),
+            0xec..=0xee => differs(b'm'),
+            _ => false,
+        };
+    }
+    distinct && repeated && excludes_lgr && excludes_t5 && excludes_t2
+}
+
+fn extend_cork(w: &[f64; 256], text: &mut HashMap<u8, String>) {
+    if !identifies_latin(w) {
+        return;
+    }
+    // QX and TeXnANSI share many accented positions but have ø and Æ
+    // where Cork has fi and fl, and dotless i/j where Cork has quotes.
+    let i = w[usize::from(b'i')];
+    let cork = (w[28] > 0.0 && w[28] == w[29])
+        || (w[30] > 0.0 && w[30] == w[31])
+        || (w[16] > 0.0 && w[16] == w[17] && i > 0.0 && w[16] != i);
+    for (code, c) in (128u8..=255).zip(HIGH.chars()) {
+        // LaTeX uses slot D0 for both capital eth and D with stroke.
+        if w[usize::from(code)] == 0.0 || code == 0xd0 {
+            continue;
+        }
+        if cork || (code >= 192 && accent_base(c).is_some_and(|b| w[b] > 0.0)) {
+            let value = if code == 223 {
+                "SS".to_owned()
+            } else {
+                c.to_string()
+            };
+            text.insert(code, value);
+        }
+    }
+    if !cork {
+        return;
+    }
+    // Slot 23 is a nonprinting compound-word mark, and 24 is a
+    // fragment used for per mille. Neither is a standalone letter.
+    const LOW: &str = "`´ˆ˜¨˝˚ˇ˘¯˙¸˛‚‹›“”„«»–—";
+    for (code, c) in (0u8..).zip(LOW.chars()) {
+        if w[usize::from(code)] > 0.0 {
+            text.insert(code, c.to_string());
+        }
+    }
+    for (code, s) in (25u8..).zip(["ı", "ȷ", "ff", "fi", "fl", "ffi", "ffl"]) {
+        if w[usize::from(code)] > 0.0 {
+            text.insert(code, s.to_owned());
+        }
+    }
+    // The other printable slots are already in the common TeX table.
+    for &code in b"\"$<>\\^_{|}~\x7f" {
+        if w[usize::from(code)] > 0.0 {
+            let c = if code == 127 { '-' } else { char::from(code) };
+            text.insert(code, c.to_string());
+        }
+    }
+}
+
+pub(super) fn extend(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    slots: &[bool; 256],
+    text: &mut HashMap<u8, String>,
+) {
+    let Some(w) = advances(doc, dict, slots) else {
+        return;
+    };
+    if slots[128..].contains(&true) {
+        extend_cork(&w, text);
+    } else if identifies_ot1(&w) {
+        // OT1 27..31 are letters. A subset containing them also needs
+        // the proven ligatures, which the shared-slot fallback omits.
+        for (start, values) in [
+            (11u8, &["ff", "fi", "fl", "ffi", "ffl", "ı"][..]),
+            (25, &["ß", "æ", "œ", "ø", "Æ", "Œ", "Ø"][..]),
+            (34, &["”"][..]),
+            (92, &["“"][..]),
+            (123, &["–", "—"][..]),
+        ] {
+            for (code, &value) in (start..).zip(values) {
+                if w[usize::from(code)] > 0.0 {
+                    text.insert(code, value.to_owned());
+                }
+            }
+        }
+        // Slot 36 can be either dollar or sterling in OT1.
+    }
+}
+
+// TeX stores advances as multiples of 2^-20 em. A bitmap writer can
+// round again, to a whole pixel or a decimal fraction. Each advance in
+// a sum contributes at most half a unit of each rounding.
+fn rounding(widths: &[f64], em: f64) -> f64 {
+    let places = widths
+        .iter()
+        .filter(|w| w.fract() != 0.0)
+        .map(|w| w.to_string().split_once('.').map_or(0, |(_, d)| d.len()))
+        .max()
+        .unwrap_or(0);
+    (10_f64.powi(-(places as i32)) + em / f64::from(1 << 20)) / 2.0
+}
+
+fn identifies_ot1(w: &[f64; 256]) -> bool {
+    // In proportional Computer Modern and Concrete the two-letter
+    // ligatures extend f, and a second leading f adds the advance
+    // ff - f. Cork has cedilla, ogonek and quotes at these positions.
+    let [f, i, l, o] = b"filo".map(|b| w[usize::from(b)]);
+    let [ff, fi, fl, ffi, ffl] = [w[11], w[12], w[13], w[14], w[15]];
+    if f == 0.0
+        || i == 0.0
+        || o == 0.0
+        || fi <= f.max(i).max(l)
+        || fl < fi
+        || ff <= fl
+        || (ffi == 0.0 && ffl == 0.0)
+    {
+        return false;
+    }
+    // Uprights have equal fi/fl and ffi/ffl. In the italic design
+    // fi is narrower, and ffi starts from the mean advance of fi and fl.
+    if (l > 0.0 && (i < l || (i == l) != (fi == fl)))
+        || (ffi > 0.0 && ffl > 0.0 && (ffi > ffl || (ffi == ffl) != (fi == fl)))
+    {
+        return false;
+    }
+    let em = 2.0 * o;
+    let error = rounding(&[f, ff, fi, fl, ffi, ffl, o, w[124]], em);
+    let extra = ff - f;
+    if ff > 2.0 * f + 3.0 * error
+        || (ffi > 0.0 && (ffi <= ff || (ffi - (fi + fl) / 2.0 - extra).abs() > 4.0 * error))
+        || (ffl > 0.0 && (ffl <= ff || (ffl - fl - extra).abs() > 4.0 * error))
+    {
+        return false;
+    }
+    // Check all available companions. In these designs o occupies
+    // one en. Typewriter and TeXnANSI may put a brace and bar at 123/124.
+    (w[123] == 0.0 || w[123] == o)
+        && (w[124] == 0.0 || (w[124] - em).abs() <= 3.0 * error)
+        && (w[34] == 0.0 || w[92] == 0.0 || w[34] == w[92])
+        && (w[16] == 0.0 || w[16] == i)
+        && (w[28] == 0.0 || w[28] == o)
+}

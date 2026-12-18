@@ -1,0 +1,879 @@
+"""Numbers, notes and markup of Word text and the order of slide shapes, on packages built here."""
+
+import io
+import zipfile
+
+import doctwill
+import pytest
+
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+PACKAGE = "http://schemas.openxmlformats.org/package/2006"
+WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+SLIDES = "http://schemas.openxmlformats.org/presentationml/2006/main"
+DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def package(main, kind, parts, links):
+    """Zip `parts`; `links` maps a part to its (id, relationship, target) rows."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(
+            "[Content_Types].xml",
+            f'<Types xmlns="{PACKAGE}/content-types">'
+            f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            f'<Override PartName="/{main}" ContentType="application/vnd.openxmlformats-officedocument.{kind}.main+xml"/>'
+            "</Types>",
+        )
+        for part, rows in {"": [("main", "officeDocument", main)], **links}.items():
+            folder, _, name = part.rpartition("/")
+            rows = "".join(
+                f'<Relationship Id="{i}" Type="{OFFICE}/{relation}" Target="{target}"'
+                + (' TargetMode="External"/>' if relation == "hyperlink" else "/>")
+                for i, relation, target in rows
+            )
+            z.writestr(
+                f"{folder}/_rels/{name}.rels".lstrip("/"),
+                f'<Relationships xmlns="{PACKAGE}/relationships">{rows}</Relationships>',
+            )
+        for part, text in parts.items():
+            z.writestr(part, text)
+    return out.getvalue()
+
+
+def word(body, links=(), **parts):
+    """A DOCX file. `parts` holds the content of numbering, styles, footnotes, endnotes or comments."""
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    files = {f"word/{name}.xml": f"<w:{name} {space}>{text}</w:{name}>" for name, text in parts.items()}
+    files["word/document.xml"] = f"<w:document {space}><w:body>{body}</w:body></w:document>"
+    rows = [(name, name, name + ".xml") for name in parts]
+    rows += [(i, "hyperlink", target) for i, target in links]
+    return package("word/document.xml", "wordprocessingml.document", files, {"word/document.xml": rows})
+
+
+def run(text, look=""):
+    return f'<w:r><w:rPr>{look}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def paragraph(content, properties=""):
+    if not content.startswith("<"):
+        content = run(content)
+    return f"<w:p><w:pPr>{properties}</w:pPr>{content}</w:p>"
+
+
+def listed(text, level=0, number=1, more=""):
+    place = f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{number}"/></w:numPr>'
+    return paragraph(text, place + more)
+
+
+def level(depth, text, kind="decimal", start=1, more=""):
+    return (
+        f'<w:lvl w:ilvl="{depth}"><w:start w:val="{start}"/><w:numFmt w:val="{kind}"/>{more}'
+        f'<w:lvlText w:val="{text}"/></w:lvl>'
+    )
+
+
+def numbering(*levels, lists=("",)):
+    """One template and the lists that use it, each with its overrides."""
+    return f'<w:abstractNum w:abstractNumId="7">{"".join(levels)}</w:abstractNum>' + "".join(
+        f'<w:num w:numId="{i}"><w:abstractNumId w:val="7"/>{overrides}</w:num>'
+        for i, overrides in enumerate(lists, 1)
+    )
+
+
+def table(*rows):
+    cells = ("".join(f"<w:tc>{cell}</w:tc>" for cell in row) for row in rows)
+    return "<w:tbl>" + "".join(f"<w:tr>{row}</w:tr>" for row in cells) + "</w:tbl>"
+
+
+def read(data, name="a.docx", **options):
+    return doctwill.load_bytes(name, data, **options)
+
+
+def block_text(doc, block):
+    return doc.content.encode()[block["start"] : block["end"]].decode()
+
+
+def ruby(base, reading):
+    return f"<w:ruby><w:rubyPr/><w:rt>{reading}</w:rt><w:rubyBase>{base}</w:rubyBase></w:ruby>"
+
+
+def test_ruby_keeps_the_word_and_reading_in_its_run():
+    guide = ruby(run("海") + run("岸"), run("ㄏㄞˇ") + run("ㄢˋ"))
+    hidden = run("draft", "<w:vanish/>")
+    change = ruby(f"<w:del>{run('old')}</w:del><w:ins>{run('New &amp; Co')}</w:ins>", hidden)
+    body = paragraph(f"<w:r><w:t>沿</w:t>{guide}<w:t>行</w:t></w:r>")
+    body += paragraph(f"<w:r>{change}</w:r><w:r><w:rPr><w:vanish/></w:rPr>{guide}</w:r>")
+    body += paragraph(f'<w:hyperlink r:id="word"><w:r>{guide}</w:r></w:hyperlink>')
+    doc = read(word(body, [("word", "https://example.org/word")]))
+    assert doc.content.splitlines()[::2] == [
+        "沿海岸(ㄏㄞˇㄢˋ)行",
+        "New & Co",
+        "[海岸(ㄏㄞˇㄢˋ)](https://example.org/word)",
+    ]
+    assert not doc.warnings
+
+
+def test_ruby_in_a_note_and_a_table_uses_the_same_rule():
+    marked = paragraph(f"<w:r>{ruby(run('京'), run('きょう'))}</w:r>")
+    note = f'<w:footnote w:id="2">{marked}</w:footnote>'
+    data = word(paragraph(reference("footnote", 2)) + table([marked]), footnotes=note)
+    doc = read(data, include_table_cells=True)
+    assert doc.content.count("京(きょう)") == 2
+    assert doc.tables[0]["cells"][0]["text"] == "京(きょう)"
+
+
+@pytest.mark.parametrize(
+    "wrapper", ["{}", "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", "<w:customXml>{}</w:customXml>"]
+)
+def test_tables_inside_a_paragraph_keep_their_position_and_parent_cell(wrapper):
+    inner = table([paragraph("Copper"), paragraph("17")])
+    part = paragraph(run("Before") + wrapper.format(inner) + run("After"))
+    doc = read(word(part), include_table_cells=True)
+    assert doc.content.index("Before") < doc.content.index("Copper") < doc.content.index("After")
+    assert doc.tables[0]["cells"][1]["text"] == "17"
+    doc = read(word(table([paragraph("Other"), part])), include_table_cells=True)
+    assert doc.content.count("Copper") == 1
+    assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 2}
+    box = f"<w:r><w:pict><w:txbxContent>{part}</w:txbxContent></w:pict></w:r>"
+    doc = read(word(paragraph(box)))
+    assert doc.content.count("Copper") == 1
+    assert doc.content.index("Before") < doc.content.index("Copper") < doc.content.index("After")
+
+
+def test_tables_in_deleted_text_stay_out_and_reopening_a_paragraph_is_bounded():
+    inner = table([paragraph("Old")])
+    doc = read(word(paragraph(f"<w:del>{inner}</w:del>" + run("Retained"))))
+    assert doc.content == "Retained" and not doc.tables
+    data = word(paragraph(inner * 8))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        size = sum(item.file_size for item in z.infolist())
+    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
+        read(data, max_archive_bytes=size + 8)
+
+
+def test_word_uses_just_one_textual_compatibility_branch():
+    def either(requires, preferred, fallback):
+        return (
+            '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:f="urn:future">'
+            f'<mc:Choice Requires="{requires}">{preferred}</mc:Choice>'
+            f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+        )
+
+    body = paragraph(either("w", run("Here"), run("duplicate")))
+    body += either("w f", paragraph("unknown"), paragraph("There"))
+    body += table([paragraph("<w:r>" + either("f", "<w:t>skip</w:t>", "<w:t>Cell</w:t>") + "</w:r>")])
+    doc = read(word(body))
+    assert doc.content.startswith("Here\n\nThere") and "Cell" in doc.content
+    assert all(w not in doc.content for w in ("duplicate", "unknown", "skip"))
+
+
+OUTLINE = (level(0, "%1."), level(1, "%1.%2"), level(2, "(%3)", "lowerLetter"))
+RESTART = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'
+
+
+def test_numbers_follow_the_template_of_the_list():
+    items = [
+        ("Scope", 0),
+        ("Purpose", 1),
+        ("Limits", 1),
+        ("first", 2),
+        ("second", 2),
+        ("Terms", 0),
+        ("Words", 1),
+    ]
+    body = "".join(listed(*item) for item in items)
+    body += paragraph("Between") + listed("Goes on", 0, 2) + listed("Begins again", 0, 3)
+    doc = read(word(body, numbering=numbering(*OUTLINE, lists=("", "", RESTART))))
+    lines = [line.strip().removeprefix("- ") for line in doc.content.splitlines() if line]
+    assert lines == [
+        "1. Scope",
+        "1.1 Purpose",
+        "1.2 Limits",
+        "(a) first",
+        "(b) second",
+        "2. Terms",
+        "2.1 Words",
+        "Between",
+        "3. Goes on",
+        "1. Begins again",
+    ]
+
+
+def test_styles_number_their_headings():
+    link = '<w:pStyle w:val="{}"/>'
+    levels = [
+        level(0, "第%1條", "taiwaneseCountingThousand", more=link.format("Article")),
+        level(1, "%1.%2", more="<w:isLgl/>" + link.format("Clause")),
+        level(2, "%3", "upperRoman", 4, '<w:lvlRestart w:val="0"/><w:suff w:val="nothing"/>'),
+    ]
+    outline = '<w:outlineLvl w:val="{}"/>'
+    styles = (
+        f'<w:style w:type="paragraph" w:styleId="Article"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr>'
+        f'{outline.format(0)}</w:pPr></w:style><w:style w:type="paragraph" w:styleId="Clause">'
+        f'<w:basedOn w:val="Article"/><w:pPr>{outline.format(1)}</w:pPr></w:style>'
+    )
+    parts = [
+        ("Article", "Delivery"),
+        ("Clause", "Place"),
+        ("Clause", "Time"),
+        ("Article", "Payment"),
+        ("Clause", "Due"),
+    ]
+    body = "".join(paragraph(text, link.format(style)) for style, text in parts)
+    body += listed("、never restarts", 2) + paragraph(
+        "Plain", link.format("Article") + '<w:numPr><w:numId w:val="0"/></w:numPr>'
+    )
+    body += listed("Last", 0) + listed("、goes on", 2)
+    doc = read(word(body, numbering=numbering(*levels), styles=styles))
+    for text in (
+        "第一條 Delivery",
+        "1.1 Place",
+        "1.2 Time",
+        "第二條 Payment",
+        "2.1 Due",
+        "IV、never restarts",
+        "第三條 Last",
+        "V、goes on",
+    ):
+        assert text in doc.content, text
+    assert "\n\n# Plain" in doc.content
+    headings = [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"]
+    assert headings[:2] == ["# 第一條 Delivery", "## 1.1 Place"]
+
+
+def text_box(*paragraphs):
+    inside = "".join(paragraph(text) for text in paragraphs)
+    return f"<w:r><w:pict><w:txbxContent>{inside}</w:txbxContent></w:pict></w:r>"
+
+
+def test_a_text_box_in_a_list_item_follows_the_item():
+    levels = [level(0, "%1."), level(1, "%2)", "lowerLetter")]
+    box = text_box("Lieferung bis Freitag", "Abholung am Lager")
+    style = (
+        '<w:style w:type="paragraph" w:styleId="Punkte"><w:pPr><w:numPr><w:ilvl w:val="1"/>'
+        '<w:numId w:val="1"/></w:numPr></w:pPr></w:style>'
+    )
+    body = (
+        listed("Erste Aufgabe")
+        + listed(run("Zweite Aufgabe") + box)
+        + paragraph(run("Unterpunkt") + text_box("Kasten im Unterpunkt"), '<w:pStyle w:val="Punkte"/>')
+        + listed("Dritte Aufgabe")
+        + f"<w:tbl><w:tr><w:tc>{listed(run('In der Zelle') + text_box('Zellkasten'))}</w:tc></w:tr></w:tbl>"
+    )
+    text = read(word(body, numbering=numbering(*levels), styles=style)).content
+    order = [
+        "1. Erste Aufgabe",
+        "2. Zweite Aufgabe",
+        "Lieferung bis Freitag",
+        "Abholung am Lager",
+        "a) Unterpunkt",
+        "Kasten im Unterpunkt",
+        "3. Dritte Aufgabe",
+        "In der Zelle",
+        "Zellkasten",
+    ]
+    for part in order:
+        assert text.count(part) == 1, part
+    assert [text.index(part) for part in order] == sorted(text.index(part) for part in order)
+
+
+def test_text_boxes_outside_lists_and_of_section_ends_stay_where_they_were():
+    levels = [level(0, "%1.")]
+    plain = paragraph(run("Gewöhnlicher Absatz") + text_box("Randnotiz"))
+    numbers = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    # The list item that ends a section keeps its drawing in place, and no list is
+    # one too: a paragraph whose own list 0 ends the list of its style.
+    ending = paragraph(run("Letzter Punkt") + text_box("Abschnittskasten"), numbers + "<w:sectPr/>")
+    ended = paragraph(
+        run("Ohne Liste") + text_box("Freier Kasten"), '<w:numPr><w:numId w:val="0"/></w:numPr>'
+    )
+    # A hidden run keeps its text box hidden.
+    hidden = text_box("Versteckter Kasten").replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1)
+    quiet = listed(run("Sichtbarer Punkt") + hidden)
+    text = read(word(plain + ended + quiet + ending, numbering=numbering(*levels))).content
+    assert text.index("Gewöhnlicher Absatz") < text.index("Randnotiz")
+    assert text.count("Randnotiz") == 1 and text.count("Freier Kasten") == 1
+    assert "1. Sichtbarer Punkt" in text and "Versteckter Kasten" not in text
+    assert "2. Letzter Punkt" in text
+    # Damaged markup is read as before.
+    broken = word(listed(run("Kaputt") + text_box("Kasten")) + "<w:p><w:r>")
+    try:
+        read(broken)
+    except doctwill.DocumentError:
+        pass
+
+
+def test_a_label_without_suffix_keeps_the_space_of_its_own_text():
+    nothing = '<w:suff w:val="nothing"/>'
+    levels = [
+        level(0, "Teil %1:", more=nothing),
+        level(1, " %1.%2 ", more=nothing),
+        level(2, "(%3)", more=nothing),
+    ]
+    body = listed("Allgemeines", 0) + listed("Gleichzeitig laufende Arbeiten", 1) + listed("erstens", 2)
+    doc = read(word(body, numbering=numbering(*levels)))
+    assert "1.1 Gleichzeitig laufende Arbeiten" in doc.content
+    # Without a space of its own the label stays joined, as Word shows it.
+    assert "Teil 1:Allgemeines" in doc.content
+    assert "(1)erstens" in doc.content
+
+
+def test_text_that_does_not_show_has_no_number():
+    gone = '<w:rPr><w:del w:id="1" w:author="a"/></w:rPr>'
+    unseen = "<w:rPr><w:vanish/></w:rPr>"
+    body = listed("One") + listed(run("deleted").replace("w:t", "w:delText"), more=gone)
+    body += listed(run("hidden", "<w:vanish/>"), more=unseen) + listed(run("Two"), more=unseen)
+    row = f'<w:tr><w:trPr><w:del w:id="2" w:author="a"/></w:trPr><w:tc>{listed("row")}</w:tc></w:tr>'
+    body += f"<w:tbl>{row}</w:tbl>" + paragraph("Between") + listed("Three")
+    doc = read(word(body, numbering=numbering(level(0, "%1)"))))
+    for text in ("1) One", "2) Two", "3) Three"):
+        assert text in doc.content
+    assert "hidden" not in doc.content and "deleted" not in doc.content
+
+
+def test_items_that_word_does_not_show_take_no_line_and_no_number():
+    gone = '<w:rPr><w:del w:id="1" w:author="a"/></w:rPr>'
+    unseen = "<w:rPr><w:vanish/></w:rPr>"
+    deleted = run("deleted clause").replace("w:t", "w:delText")
+    hidden = run("hidden item", "<w:vanish/>")
+
+    def lines(body):
+        content = read(word(body, numbering=numbering(level(0, "%1.")))).content
+        return [line.strip() for line in content.splitlines() if line.strip()]
+
+    # A redline deletes an item, its text and its mark, or hides one.
+    assert lines(listed("one") + listed(deleted, more=gone) + listed("two") + listed("three")) == [
+        "1. one",
+        "2. two",
+        "3. three",
+    ]
+    assert lines(listed("one") + listed(hidden, more=unseen) + listed("two")) == ["1. one", "2. two"]
+    # Without its mark a paragraph runs into the next one, as Word shows it.
+    assert lines(listed("one", more=gone) + listed("two") + listed("three")) == ["1. onetwo", "2. three"]
+    assert lines(paragraph("first ", gone) + paragraph("second")) == ["first second"]
+    # Marks that only stand between paragraphs go along, and a hidden mark
+    # before text that shows keeps its paragraph.
+    mark = '<w:bookmarkStart w:id="0" w:name="a"/><w:bookmarkEnd w:id="0"/>'
+    assert lines(listed("one", more=gone) + mark + listed("two") + listed("run in", more=unseen)) == [
+        "1. onetwo",
+        "2. run in",
+    ]
+    # Nothing follows to take the rest in: an item without text leaves nothing.
+    content = lines(listed("one") + listed(deleted, more=gone) + table([paragraph("cell")]) + listed("two"))
+    assert content[0] == "1. one" and content[-1] == "2. two" and "2." not in content
+
+
+def test_cells_show_numbers_but_keep_typed_values():
+    levels = [level(0, "%1."), level(1, "•", "bullet")]
+    body = table(
+        [listed(""), paragraph("Pump") + listed("-42")],
+        [listed(""), listed("loose", 1) + listed("17", 0)],
+    )
+    doc = read(word(body, numbering=numbering(*levels)), include_table_cells=True)
+    values = {(c["row"], c["column"]): c["text"] for c in doc.tables[0]["cells"]}
+    assert values == {(1, 1): "1.", (1, 2): "Pump\n-42", (2, 1): "3.", (2, 2): "loose\n17"}
+    assert "| 1. | Pump<br>2. -42 |" in doc.content
+    assert "| 3. | - loose<br>4. 17 |" in doc.content
+
+
+def test_damaged_numbering_leaves_the_text():
+    body = listed("Alpha") + listed("Beta")
+    for text in ("<w:abstractNum>", "", '<w:num w:numId="1"><w:abstractNumId w:val="9"/></w:num>'):
+        doc = read(word(body, numbering=text))
+        assert "Alpha" in doc.content and "Beta" in doc.content
+
+
+def test_numbers_count_against_the_archive_limit():
+    data = word(listed("a") * 500, numbering=numbering(level(0, "%1 " + "x" * 200)))
+    size = sum(info.file_size for info in zipfile.ZipFile(io.BytesIO(data)).infolist())
+    assert "500 xxx" in read(data).content
+    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
+        read(data, max_archive_bytes=size + 50_000)
+
+
+def test_paragraph_properties_without_end_take_linear_time():
+    unseen = listed("", more="<w:rPr><w:vanish/></w:rPr>")
+    many = unseen[unseen.index("<w:pPr>") : unseen.index("<w:r>")] * 40_000
+    doc = read(word(f"<w:p>{many}{run('end')}</w:p>" + listed("a"), numbering=numbering(level(0, "%1."))))
+    assert "end" in doc.content
+
+
+def test_notes_take_the_number_the_reader_sees():
+    note = '<w:r><w:{}Reference w:id="{}"/></w:r>'.format
+    body = paragraph(run("Intake") + note("footnote", 5) + run(" and output") + note("endnote", 2))
+    body += table([paragraph(run("Limit") + note("footnote", 3)), paragraph("80")])
+    body += paragraph(run("Again") + note("footnote", 5) + '<w:r><w:commentReference w:id="2"/></w:r>')
+    text = '<w:{0} w:id="{1}"{2}>{3}</w:{0}>'.format
+    doc = read(
+        word(
+            body,
+            footnotes=text("footnote", 3, "", paragraph("per day"))
+            + text("footnote", 5, "", paragraph("net")),
+            endnotes=text("endnote", 2, "", paragraph("source")),
+            comments=text("comment", 2, ' w:author="Reviewer"', paragraph("check this")),
+        ),
+        include_table_cells=True,
+    )
+    assert "Intake[^1] and output[^i]" in doc.content and "Again[^1]" in doc.content
+    assert "| Limit[^2] | 80 |" in doc.content
+    for line in ("[^1]: net", "[^2]: per day", "[^i]: source"):
+        assert line in doc.content.splitlines()
+    assert doc.content.count("[^i]:") == 1 and "Reviewer" in doc.content and "check this" in doc.content
+    assert doc.tables[0]["cells"][0]["text"] == "Limit"
+
+
+def notes_of(body, settings="", footnotes=(), endnotes=()):
+    """The lines of a document with the given notes, as (id, text) pairs."""
+    note = '<w:{0} w:id="{1}"><w:p><w:r><w:{0}Ref/></w:r>{2}</w:p></w:{0}>'.format
+    parts = {
+        "footnotes": "".join(note("footnote", i, run(" " + text)) for i, text in footnotes),
+        "endnotes": "".join(note("endnote", i, run(" " + text)) for i, text in endnotes),
+    }
+    content = read(word(body, settings=settings, **parts)).content
+    return [line.strip() for line in content.splitlines() if line.strip()]
+
+
+def reference(kind, number, custom=""):
+    follows = ' w:customMarkFollows="1"' if custom else ""
+    mark = f"<w:t>{custom}</w:t>" if custom else ""
+    return f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Reference{follows} w:id="{number}"/>{mark}</w:r>'
+
+
+def test_notes_show_the_marks_that_the_document_sets():
+    settings = (
+        '<w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr>'
+        '<w:endnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="5"/></w:endnotePr>'
+    )
+    body = paragraph(
+        run("Claim A")
+        + reference("endnote", 1)
+        + run(" and claim B")
+        + reference("endnote", 2)
+        + run(". See")
+        + reference("footnote", 1)
+        + run(".")
+    )
+    lines = notes_of(body, settings, footnotes=[(1, "A footnote.")], endnotes=[(1, "One."), (2, "Two.")])
+    assert lines[0] == "Claim A[^5] and claim B[^6]. See[^i]."
+    assert {"[^i]: A footnote.", "[^5]: One.", "[^6]: Two."} <= set(lines)
+
+    # A custom mark takes the place of the number and takes no number.
+    body = paragraph(run("Text") + reference("footnote", 1, "*") + run(" next") + reference("footnote", 2))
+    lines = notes_of(body, footnotes=[(1, "custom star note"), (2, "numbered note")])
+    assert lines[0] == "Text[^*] next[^1]"
+    assert "[^1]: numbered note" in lines and any(line.startswith("[^*]:") for line in lines)
+
+
+def test_notes_that_restart_keep_marks_of_their_own():
+    first = run("First") + reference("footnote", 1)
+    second = run("Second") + reference("footnote", 2) + run(" third") + reference("footnote", 3)
+    notes = [(1, "one"), (2, "two"), (3, "three")]
+    # Numbers restart in each section: the second section begins after the
+    # paragraph that ends the first.
+    restart = '<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>'
+    body = paragraph(first, "<w:sectPr/>") + paragraph(second) + "<w:sectPr/>"
+    lines = notes_of(body, restart, footnotes=notes)
+    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
+    assert {"[^1]: one", "[^1-2]: two", "[^2]: three"} <= set(lines)
+    # Numbers restart on each page that the file marks.
+    restart = '<w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr>'
+    page = "<w:r><w:lastRenderedPageBreak/></w:r>"
+    lines = notes_of(paragraph(first) + paragraph(page + second), restart, footnotes=notes)
+    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (run("[June 2013] a_b * c ~ 5 #1 + 2"), "[June 2013] a_b * c ~ 5 #1 + 2"),
+        (run("2 * 3 * 4 and **kwargs"), "2 * 3 * 4 and **kwargs"),
+        (run("*not slanted* [x](y)"), r"\*not slanted\* \[x\](y)"),
+        (run("&gt; 5 &lt;b&gt; 7 &lt; 8"), r"\> 5 \<b> 7 < 8"),
+        (run("* * *"), r"\* * *"),
+        (run("7") + run("th", '<w:vertAlign w:val="superscript"/>') + run(" day"), "7th day"),
+        (run("m") + run("2", '<w:vertAlign w:val="superscript"/>'), "m<sup>2</sup>"),
+        (run("7") + run("1", '<w:vertAlign w:val="superscript"/>'), "7<sup>1</sup>"),
+        (run("Free", "<w:b/>") + run("zer, cold"), "Freezer, cold"),
+        (run("Free ", "<w:b/>") + run("zer"), "**Free** zer"),
+        (run("1.", "<w:b/>") + run("25 kg"), "1.25 kg"),
+        (run("品名", "<w:b/>") + run("價格"), "**品名**價格"),
+        (run("Total", "<w:b/>") + run(":", "") + run(" 5", "<w:b/>"), "**Total: 5**"),
+    ],
+)
+def test_markup_is_written_where_it_changes_the_text(content, expected):
+    assert read(word(paragraph(content))).content == expected
+
+
+def test_links_name_addresses_outside_the_document():
+    links = [
+        ("mail", "mailto:desk@example.org"),
+        ("web", "https://example.org/a(1)"),
+        ("run", "javascript:alert(1)"),
+    ]
+    link = '<w:hyperlink r:id="{}">{}</w:hyperlink>'.format
+    body = paragraph(link("mail", run("desk@example.org")) + run(", ") + link("web", run("the [old] page")))
+    body += paragraph(
+        link("run", run("press"))
+        + run(" ")
+        + '<w:hyperlink w:anchor="_Toc1">'
+        + run("Part 2")
+        + "</w:hyperlink>"
+    )
+    body += paragraph(link("web", run("https://example.org/a(1)")) + run("."))
+    lines = read(word(body, links)).content.split("\n\n")
+    assert lines == [
+        r"desk@example.org, [the \[old\] page](https://example.org/a%281%29)",
+        "press Part 2",
+        "https://example.org/a(1).",
+    ]
+
+
+def test_a_link_inside_a_link_keeps_its_text():
+    links = [("old", "https://example.org/old"), ("new", "https://example.org/new")]
+    link = '<w:hyperlink r:id="{}">{}</w:hyperlink>'.format
+    nested = link("old", link("new", run("Chapter 25")) + run(", table 3"))
+    body = listed(run("See ") + nested) + paragraph(link("old", run("Archive")))
+    lines = read(word(body, links, numbering=numbering(level(0, "%1.")))).content.split("\n\n")
+    assert lines == [
+        "1. See [Chapter 25](https://example.org/new), table 3",
+        "[Archive](https://example.org/old)",
+    ]
+    # A number stands in front of a link that opens the paragraph.
+    body = listed(nested)
+    doc = read(word(body, links, numbering=numbering(level(0, "%1."))))
+    assert doc.content == "1. [Chapter 25](https://example.org/new), table 3"
+
+
+def test_a_link_inside_a_link_of_a_note_or_comment_keeps_its_text():
+    link = '<w:hyperlink w:anchor="{}">{}</w:hyperlink>'.format
+    nested = paragraph(link("study", link("case", run("2019 Case Study")) + run(", Beyond Clinical Care")))
+    text = '<w:{0} w:id="{1}"{2}>{3}</w:{0}>'.format
+    reference = '<w:r><w:{}Reference w:id="{}"/></w:r>'.format
+    body = paragraph(
+        run("Intake") + reference("endnote", 2) + reference("footnote", 3) + reference("comment", 4)
+    )
+    doc = read(
+        word(
+            body,
+            endnotes=text("endnote", 2, "", nested),
+            footnotes=text("footnote", 3, "", nested),
+            comments=text("comment", 4, ' w:author="Reviewer"', nested),
+        )
+    )
+    assert doc.content.count("2019 Case Study") == 3
+    assert doc.content.count("Beyond Clinical Care") == 3
+
+
+def test_long_runs_of_markup_take_linear_time():
+    plain = "&gt; " * 100_000 + "*" * 200_000
+    letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))
+    doc = read(word(paragraph(plain) + paragraph(letters)))
+    assert doc.content.count(">") == 100_000
+
+
+def test_headings_carry_no_weight_of_their_own():
+    style = '<w:style w:type="paragraph" w:styleId="Big"><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>'
+    big = '<w:pStyle w:val="Big"/>'
+    body = paragraph(run("Key", "<w:b/>") + "<w:r><w:br/></w:r>" + run("dates", "<w:b/>"), big)
+    body += paragraph(run("Only ") + run("this", "<w:b/>"), big)
+    assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
+
+
+def shape(text, place=None, kind="", hidden=False, paragraphs=None):
+    """A text box. `place` is its left, top, width and height."""
+    frame = ""
+    if place:
+        x, y, width, height = (v * 1000 for v in place)
+        frame = f'<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></a:xfrm>'
+    kind = f'<p:ph type="{kind}"/>' if kind else ""
+    lines = paragraphs or "".join(f"<a:p><a:r><a:t>{t}</a:t></a:r></a:p>" for t in text.split("\n"))
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="box" hidden="{int(hidden)}"/><p:cNvSpPr/>'
+        f"<p:nvPr>{kind}</p:nvPr></p:nvSpPr><p:spPr>{frame}</p:spPr>"
+        f"<p:txBody><a:bodyPr/>{lines}</p:txBody></p:sp>"
+    )
+
+
+def group(*shapes, hidden=False):
+    return (
+        f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name="group" hidden="{int(hidden)}"/><p:cNvGrpSpPr/>'
+        f"<p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{''.join(shapes)}</p:grpSp>"
+    )
+
+
+def picture(description):
+    return (
+        f'<p:pic><p:nvPicPr><p:cNvPr id="4" name="Picture 3" descr="{description}"/><p:cNvPicPr/><p:nvPr/>'
+        '</p:nvPicPr><p:blipFill><a:blip r:embed="i"/></p:blipFill><p:spPr/></p:pic>'
+    )
+
+
+def deck(*slides, master=""):
+    space = f'xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"'
+    tree = (
+        f"<p:{{0}} {space}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id='1' name=''/><p:cNvGrpSpPr/><p:nvPr/>"
+        "</p:nvGrpSpPr><p:grpSpPr/>{1}</p:spTree></p:cSld></p:{0}>"
+    ).format
+    rows = [(f"s{i}", "slide", f"slides/slide{i}.xml") for i in range(1, len(slides) + 1)]
+    ids = "".join(f'<p:sldId id="{255 + i}" r:id="s{i}"/>' for i in range(1, len(slides) + 1))
+    parts = {
+        "ppt/presentation.xml": f"<p:presentation {space}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"
+    }
+    links = {"ppt/presentation.xml": rows}
+    for i, shapes in enumerate(slides, 1):
+        parts[f"ppt/slides/slide{i}.xml"] = tree("sld", shapes)
+        links[f"ppt/slides/slide{i}.xml"] = [
+            ("l", "slideLayout", "../slideLayouts/slideLayout1.xml"),
+            ("i", "image", "../media/image1.png"),
+        ]
+    parts["ppt/media/image1.png"] = b"\x89PNG\r\n\x1a\n"
+    parts["ppt/slideLayouts/slideLayout1.xml"] = tree("sldLayout", "")
+    links["ppt/slideLayouts/slideLayout1.xml"] = [("m", "slideMaster", "../slideMasters/slideMaster1.xml")]
+    parts["ppt/slideMasters/slideMaster1.xml"] = tree("sldMaster", master)
+    return package("ppt/presentation.xml", "presentationml.presentation", parts, links)
+
+
+def slide_lines(*shapes, **options):
+    return [line for line in read(deck("".join(shapes)), "a.pptx", **options).content.splitlines() if line]
+
+
+def test_shapes_keep_the_order_of_the_slide():
+    # Sorting by position would give Left, Right, 10, 20.
+    left = [shape("Left", (0, 10, 40, 10)), shape("10", (0, 30, 40, 10))]
+    right = [shape("Right", (60, 12, 40, 10)), shape("20", (60, 32, 40, 10))]
+    assert slide_lines(*left, *right) == ["Left", "10", "Right", "20"]
+    assert slide_lines(group(*right), group(*left)) == ["Right", "20", "Left", "10"]
+    # A placeholder without a position of its own stays where it is.
+    assert slide_lines(shape("Body", kind="body"), shape("Note", (0, 0, 40, 10))) == ["Body", "Note"]
+
+
+def test_a_drawing_listed_from_the_bottom_reads_from_the_top():
+    words = ["Total", "12 %", "Pumps", "30 %", "Valves"]
+    column = [shape(text, (0, 20 * i, 40, 15)) for i, text in enumerate(words)]
+    assert slide_lines(*reversed(column)) == words
+    # One step up is no drawing: the order of the file stays.
+    assert slide_lines(*column[3:], *column[:3]) == words[3:] + words[:3]
+
+
+def test_every_title_and_no_hidden_shape_is_text():
+    lines = slide_lines(
+        shape("", kind="title"),
+        shape("Plan", kind="title"),
+        shape("Draft", hidden=True),
+        group(shape("Old"), hidden=True),
+        shape("Second", kind="ctrTitle"),
+    )
+    assert lines == ["## Plan", "Second"]
+
+
+def test_blank_entries_of_a_slide_are_not_counted():
+    entry = '<a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr>{}</a:p>'.format
+    text = "<a:r><a:t>{}</a:t></a:r>".format
+    lines = entry(text("Open")) + entry("") + entry(text("Close"))
+    assert slide_lines(shape("", paragraphs=lines)) == ["1. Open", "2. Close"]
+
+
+def test_text_of_the_master_is_not_a_slide():
+    fixed = shape("Internal use", (0, 0, 10, 10))
+    doc = read(deck(shape("One"), shape("Two"), master=fixed), "a.pptx", location_markers=True)
+    assert doc.metadata["slide_count"] == 2 and not doc.warnings
+    (block,) = [b for b in doc.blocks if block_text(doc, b) == "Internal use"]
+    assert block["source"] == {"type": "document"}
+    assert doc.content.count("slide") == 2
+
+
+def test_pictures_say_what_an_author_wrote():
+    described = [
+        "Pump hall, 2019",
+        "Pump hall, 2019",
+        "A pump&#10;&#10;Description automatically generated",
+        "一張含有 文字 的圖片&#10;&#10;自動產生的描述",
+        "C:\\Users\\me\\pump.png",
+        "C: the third pump",
+    ]
+    lines = slide_lines(shape("Pumps"), *map(picture, described))
+    assert lines == ["Pumps", "*Pump hall, 2019*", "*C: the third pump*"]
+
+
+def test_merged_cells_keep_their_lines_apart(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "a.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.merge_range("A1:B1", "Unit\nprice")
+        sheet.write_row("A2", ["Pump", 5])
+    doc = doctwill.load(path)
+    assert "Unit<br> price" in doc.content
+    # Text saved by earlier versions has no space after the break.
+    for saved in (doc.content, doc.content.replace("<br> ", "<br>")):
+        chunks = doctwill.split_table_text(saved, max_size=400, measure=len, split_text=lambda s: [s])
+        assert chunks[-1].startswith("R1C1:R1C2=Unit price\n")
+    assert any(p["text"].startswith("| Unit price |\n") for p in doc.passages(400))
+
+
+def test_tables_nested_too_deeply_keep_their_numbers():
+    body = paragraph("core") + listed("Bolt") + listed("Nut")
+    for _ in range(40):
+        body = table([body + paragraph("")])
+    doc = read(word(listed("Parts") + body + listed("After"), numbering=numbering(level(0, "%1."))))
+    places = [doc.content.index(text) for text in ("1. Parts", "core", "2. Bolt", "3. Nut", "4. After")]
+    assert places == sorted(places)
+    (warning,) = doc.warnings
+    assert "nested more than 32 levels deep" in warning
+
+
+def replaced(data, part, change):
+    """The package `data` with `change` applied to the text of one part."""
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            content = source.read(item)
+            target.writestr(item, change(content.decode()).encode() if item.filename == part else content)
+    return out.getvalue()
+
+
+def test_what_a_document_hides_is_counted_without_values():
+    hidden = "<w:vanish/>"
+    deleted = (
+        '<w:del w:id="1" w:author="a" w:date="2024-01-01T00:00:00Z">'
+        f"<w:r><w:rPr>{hidden}</w:rPr><w:delText>gone</w:delText></w:r></w:del>"
+    )
+    body = (
+        # One stretch of hidden text in two runs
+        paragraph(run("seen ") + run("secret", hidden) + run(" secret", hidden) + run(" also"))
+        # A paragraph that does not show runs into the next one, which has a stretch of its own.
+        + paragraph(run("secret", hidden), f"<w:rPr>{hidden}</w:rPr>")
+        + paragraph(run("after") + run("secret", hidden))
+        # Deleted text is not hidden.
+        + paragraph(deleted + run("kept"))
+    )
+    doc = read(word(body))
+    assert doc.metadata["hidden_content"] == {"text": 3}
+    assert "secret" not in doc.content and not doc.warnings
+    assert "hidden_content" not in read(word(paragraph("plain") + paragraph(deleted + run("kept")))).metadata
+
+
+def test_hidden_defaults_count_runs_without_exposing_their_words():
+    on = "<w:vanish/>"
+    off = '<w:vanish w:val="0"/>'
+    styles = f"<w:docDefaults><w:rPrDefault><w:rPr>{on}</w:rPr></w:rPrDefault></w:docDefaults>"
+    styles += f'<w:style w:type="character" w:styleId="Visible"><w:rPr>{off}</w:rPr></w:style>'
+    styles += f'<w:style w:type="paragraph" w:styleId="Open"><w:rPr>{off}</w:rPr></w:style>'
+    body = paragraph(run("Shown ", off) + run("secret") + run(" hidden") + run("end", off))
+    body += paragraph(run("also", '<w:rStyle w:val="Visible"/>') + run("secret") + run(" next", on))
+    body += paragraph("open", '<w:pStyle w:val="Open"/>')
+    body += table([paragraph(run("hidden") + run("cell", off))])
+    doc = read(word(body, styles=styles))
+    assert doc.metadata["hidden_content"] == {"text": 3}
+    assert all(word in doc.content for word in ("Shown", "end", "also", "open", "cell"))
+    assert "secret" not in doc.content and "hidden" not in doc.content
+    plain = read(word(paragraph(run("shown", off)), styles=styles))
+    assert "hidden_content" not in plain.metadata
+
+
+def test_hidden_text_of_notes_and_comments_is_counted_as_in_the_body():
+    hidden, off = "<w:vanish/>", '<w:vanish w:val="0"/>'
+    body = paragraph(run("Claim") + reference("footnote", 1) + reference("endnote", 1))
+
+    def note(kind, content, more=""):
+        return f'<w:{kind} w:id="1"{more}><w:p>{content}</w:p></w:{kind}>'
+
+    def parts(look):
+        return {
+            "footnotes": note("footnote", run("Seen note ") + run("secret one", look) + run(" secret", look)),
+            "endnotes": note("endnote", run("secret two", look) + run(" seen end")),
+            "comments": note("comment", run("Seen remark") + run(" secret three", look), ' w:author="R"'),
+        }
+
+    doc = read(word(body, **parts(hidden)))
+    assert all(words in doc.content for words in ("Seen note", "seen end", "Seen remark"))
+    assert "secret" not in doc.content and not doc.warnings
+    # One stretch in each part, as in the body.
+    assert doc.metadata["hidden_content"] == {"text": 3}
+    # Near miss: text whose hiding is switched off shows and is not counted.
+    doc = read(word(body, **parts(off)))
+    assert doc.content.count("secret") == 4 and "hidden_content" not in doc.metadata
+
+
+def test_what_a_deck_hides_is_counted_without_values():
+    shown = (
+        shape("Shown")
+        + shape("Draft", hidden=True)
+        + group(shape("Old"), shape("Older", hidden=True), hidden=True)
+    )
+    data = deck(shown, shape("On a hidden slide") + shape("Draft", hidden=True), shape("Last"))
+    data = replaced(data, "ppt/slides/slide2.xml", lambda x: x.replace("<p:sld ", '<p:sld show="0" ', 1))
+    doc = read(data, "a.pptx")
+    # The group counts once, and what a hidden slide holds is not counted.
+    assert doc.metadata["hidden_content"] == {"slides": 1, "shapes": 2}
+    assert "Draft" not in doc.content and "Old" not in doc.content and "hidden slide" not in doc.content
+    assert "hidden_content" not in read(deck(shape("Shown")), "a.pptx").metadata
+
+
+UNREADABLE = {
+    "too large": lambda xml: xml.replace("</p:sld>", f"<!--{'A' * (5 << 20)}--></p:sld>").encode(),
+    "cut off": lambda xml: xml[: xml.index("</p:spTree>")].encode(),
+    "two trees": lambda xml: xml.replace("<p:spTree>", "<p:spTree></p:spTree><p:spTree>").encode(),
+    "utf-16": lambda xml: ('<?xml version="1.0" encoding="UTF-16"?>' + xml).encode("utf-16"),
+    "latin-1": lambda xml: ('<?xml version="1.0" encoding="ISO-8859-1"?>' + xml).encode("latin-1"),
+}
+
+
+@pytest.mark.parametrize("damage", sorted(UNREADABLE))
+@pytest.mark.parametrize(
+    "flag", ['hidden="1"', "hidden = 'true'", 'hidden="perhaps"', 'hidden="0"', 'hidden="false"']
+)
+def test_a_slide_that_cannot_be_followed_tells_nothing_if_it_hides_something(damage, flag):
+    data = deck(shape("First"), shape("Café") + shape("Doubt", hidden=True), shape("Last"))
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            content = source.read(item)
+            if item.filename == "ppt/slides/slide2.xml":
+                content = UNREADABLE[damage](content.decode().replace('hidden="1"', flag))
+            target.writestr(item, content)
+    doc = read(out.getvalue(), "a.pptx")
+    assert "First" in doc.content and "Last" in doc.content
+    warned = any("slide2.xml: it hides something" in warning for warning in doc.warnings)
+    if "0" in flag or "false" in flag:
+        # Nothing on it is hidden: what can be read of it is told, as ever.
+        assert "Café" in doc.content and "Doubt" in doc.content and not warned
+        assert "hidden_content" not in doc.metadata
+    elif damage in ("utf-16", "latin-1"):
+        # Declared encodings get the same shape-level visibility checks as UTF-8.
+        assert "Café" in doc.content and "Doubt" not in doc.content and not warned
+        assert doc.metadata["hidden_content"] == {"shapes": 1}
+    else:
+        assert "Café" not in doc.content and "Doubt" not in doc.content and warned
+        assert doc.metadata["hidden_content"] == {"slides": 1} and doc.metadata["incomplete"]
+
+
+@pytest.mark.parametrize(
+    "value, shows",
+    [("1", True), ("true", True), ("on", True), (" TRUE ", True), ("0", False), ("false", False)]
+    + [("off", False), ("FALSE", False), ("-1", None), ("no", None), ("", None)],
+)
+def test_a_slide_that_does_not_say_whether_it_shows_is_hidden(tmp_path, value, shows):
+    data = deck(shape("First"), shape("Second", hidden=True) + shape("Doubt"), shape("Last"))
+    flag = f'<p:sld show="{value}" '
+    data = replaced(data, "ppt/slides/slide2.xml", lambda x: x.replace("<p:sld ", flag, 1))
+    file = tmp_path / "a.pptx"
+    file.write_bytes(data)
+    doc = doctwill.load(file)
+    # What a hidden slide holds is not counted.
+    assert doc.metadata["hidden_content"] == ({"shapes": 1} if shows else {"slides": 1})
+    (read,) = doctwill.ingest(file)
+    graph = doctwill.read_layout(file)
+    for text in (doc.content, repr([dict(chunk) for chunk in read.chunks]), repr(graph.to_dict())):
+        assert "First" in text and "Last" in text and "Second" not in text
+        assert ("Doubt" in text) is bool(shows)
+    # Only what nobody can tell is worth a word.
+    for warnings in (doc.warnings, graph.warnings):
+        assert any("whether it shows" in warning for warning in warnings) is (shows is None)
+    assert read.status == ("partial" if shows is None else "ok")

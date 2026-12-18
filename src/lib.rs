@@ -1,17 +1,35 @@
 //! Local document loading with a single Rust implementation for every binding.
 mod batch;
-pub use batch::{Batch, BatchItem, InputFile, InputFiles};
-pub use doctwill_chunking::{Chunk, Passage, chunks, passages};
+pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
+#[doc(hidden)]
+pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
+pub use doctwill_chunking::{
+    Chunk, Passage, Piece, Room, Style, chunks, index_rows, index_text, passages, table_pieces,
+};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
-    Result, Source, Table, TableCell, TableStyle,
+    ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
-pub use doctwill_parsers::{Answer, Recognizer, Records, Rows, Services, Tesseract, biff};
-use std::{fs::File, io::Read, path::Path};
+#[doc(hidden)]
+pub use doctwill_core::{quietly, reading};
+#[doc(hidden)]
+pub use doctwill_parsers::route::input as route_input;
+pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
+pub use doctwill_parsers::{Answer, Recognizer, Records, Route, Rows, Services, Tesseract, biff};
+pub use doctwill_renderers::{Output, render};
+use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
+// What OCR reads and the standard form of its pictures.
+#[doc(hidden)]
+pub use doctwill_parsers::video_client;
+pub use doctwill_parsers::{Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
+
+/// Reusable local document reader. The default reads visible text without OCR or a disk cache.
 #[derive(Default, Clone)]
 pub struct Loader {
+    /// Rendering choices, workbook inventories and resource limits.
     pub options: Options,
+    /// Optional OCR, persistent caching and text encoding.
     pub services: Services,
 }
 
@@ -38,16 +56,51 @@ fn read_bytes(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl Loader {
+    /// Render a local picture or PDF as one PNG per page, without calling OCR.
+    /// The file name is used only for diagnostics. DPI applies only to PDFs.
+    pub fn to_png(&self, path: impl AsRef<Path>, dpi: Option<u32>) -> Result<Vec<Vec<u8>>> {
+        let path = path.as_ref();
+        let limit = self.options.limits.max_input_bytes;
+        let data = read_bytes(open_file(path, limit)?, limit)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        doctwill_parsers::to_png(&name, data.into(), dpi, &self.options.limits)
+    }
+
+    /// Render buffered data with the same limits as [Self::to_png].
+    pub fn to_png_bytes<'a>(
+        &self,
+        data: impl Into<Cow<'a, [u8]>>,
+        dpi: Option<u32>,
+    ) -> Result<Vec<Vec<u8>>> {
+        doctwill_parsers::to_png("", data.into(), dpi, &self.options.limits)
+    }
+
+    /// Read one regular file. Inspect the returned document’s warnings for partial results.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<Document> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
         let file = open_file(path, limit)?;
-        Format::detect(path)?;
+        // The content decides the reader, so an unknown or missing extension is read too.
         self.load_bytes(path, read_bytes(file, limit)?)
     }
 
+    /// Read buffered input. A signature takes precedence over the name. A known text
+    /// extension selects the reader for text without a signature.
     pub fn load_bytes(&self, name: impl AsRef<Path>, data: Vec<u8>) -> Result<Document> {
         self.services.load(name.as_ref(), data, self.options)
+    }
+
+    /// The passages of an XLSX or XLSM workbook for an index, with the evidence of each.
+    /// A passage has at most `size` units of `measure`, which counts no more units than bytes.
+    pub fn workbook(
+        &self,
+        name: impl AsRef<Path>,
+        data: Vec<u8>,
+        size: usize,
+        measure: &dyn Fn(&str) -> usize,
+    ) -> Result<workbook::Workbook> {
+        self.services
+            .workbook(name.as_ref(), data, self.options, size, measure)
     }
 
     /// Streaming CSV and TSV, without constructing a Document or Markdown string.
@@ -83,25 +136,31 @@ impl Loader {
         Ok(())
     }
     /// Load a caller-supplied list of individual files, preserving input order.
-    pub fn batch_files(&self, paths: Vec<std::path::PathBuf>, workers: usize) -> Result<Batch> {
-        if paths.len() > self.options.limits.max_entries {
-            return Err(Error::Limit("max_entries", self.options.limits.max_entries));
-        }
-        Batch::start(self.clone(), batch::Inputs::List(paths), workers)
+    /// The list is the caller's own, so `max_entries` does not bound its length.
+    pub fn batch_files(
+        &self,
+        paths: Vec<std::path::PathBuf>,
+        options: impl Into<BatchOptions>,
+    ) -> Result<Batch> {
+        Batch::start(self.clone(), batch::Inputs::List(paths), options.into())
     }
 
     /// A file, a directory tree or one archive. Members of archives are never unpacked to disk.
-    pub fn batch(&self, path: impl AsRef<Path>, workers: usize) -> Result<Batch> {
+    pub fn batch(&self, path: impl AsRef<Path>, options: impl Into<BatchOptions>) -> Result<Batch> {
         Batch::start(
             self.clone(),
             batch::Inputs::Root(path.as_ref().to_owned()),
-            workers,
+            options.into(),
         )
     }
 }
 
+/// Read one local file with the default [Loader].
 pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     Loader::default().load(path)
 }
+pub use doctwill_parsers::lettering;
 pub use doctwill_parsers::typed;
+pub use doctwill_parsers::unseen;
+pub use doctwill_parsers::workbook;
 pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};

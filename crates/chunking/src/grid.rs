@@ -1,87 +1,151 @@
-//! Read DocTwill's own escaped row markup one row at a time, never arbitrary input HTML.
-use doctwill_core::{Error, Result};
+//! Reads the rows that DocTwill writes for a table, in each of its styles, never other markup.
+use doctwill_core::{Merge, Table};
+use std::borrow::Cow;
 
-#[derive(Default)]
-pub(super) struct Rows {
-    ends: Vec<usize>,
-    labels: Vec<String>,
-    group: Option<(usize, String)>,
+/// A cell, with its text escaped as in a Markdown row and on one line.
+#[derive(Clone, Debug)]
+pub(super) struct Cell<'a> {
+    /// Columns and rows are counted from zero. The last ones that it covers:
+    pub right: usize,
+    pub bottom: usize,
+    pub column: usize,
+    pub row: usize,
+    pub text: Cow<'a, str>,
 }
 
-impl Rows {
-    pub fn render(&mut self, raw: &str, number: usize, budget: usize) -> Result<Option<String>> {
-        let Some((_, rest)) = raw.split_once("<tr>") else {
-            return Ok(None);
-        };
-        let Some((row, _)) = rest.split_once("</tr>") else {
-            return Ok(None);
-        };
-        let fragment = format!("<tr>{}</tr>", row.replace("<br>", " "));
-        let doc = roxmltree::Document::parse(&fragment)
-            .map_err(|_| Error::Invalid("invalid rendered grid".into()))?;
-        let mut column = 0;
-        let mut line = String::new();
-        if let Some((end, ref label)) = self.group
-            && number <= end
-            && !label.is_empty()
-        {
-            line.push_str(label);
-        }
-        for cell in doc.root_element().children().filter(|n| n.is_element()) {
-            while self.ends.get(column).is_some_and(|end| *end >= number) {
-                column += 1;
-            }
-            let span = |key| {
-                cell.attribute(key)
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(1)
-            };
-            let (w, h) = (span("colspan"), span("rowspan"));
-            if w == 0 || h == 0 || w > 16384 || h > 1_048_576 {
-                return Err(Error::Invalid("invalid grid range".into()));
-            }
-            let end = column + w;
-            if self.ends.len() < end {
-                self.ends.resize(end, 0);
-                self.labels.resize(end, String::new())
-            }
-            self.ends[column..end].fill(number + h - 1);
-            let value = cell.text().unwrap_or_default();
-            let head = cell.tag_name().name() == "th";
-            if head && !value.is_empty() && value.len() <= 128 {
-                for label in &mut self.labels[column..end] {
-                    if label.len() + value.len() <= 128 {
-                        if !label.is_empty() {
-                            label.push_str(" / ")
-                        }
-                        label.push_str(value);
-                    }
-                }
-            }
-            if !head && column == 0 && h > 1 && value.chars().count() <= budget / 4 {
-                self.group = Some((number + h - 1, value.into()));
-            }
-            if !value.is_empty() || w > 1 || h > 1 {
-                if !line.is_empty() {
-                    line.push_str(" | ")
-                }
-                if !head
-                    && w == 1
-                    && !self.labels[column].is_empty()
-                    && self.labels[column].chars().count() <= budget / 4
-                {
-                    line.push_str(&self.labels[column]);
-                    line.push(' ');
-                }
-                line.push_str(&format!("R{number}C{}", column + 1));
-                if w > 1 || h > 1 {
-                    line.push_str(&format!(":R{}C{end}", number + h - 1))
-                }
-                line.push('=');
-                line.push_str(value);
-            }
-            column = end;
-        }
-        Ok(Some(line))
+impl Cell<'_> {
+    pub fn filled(&self) -> bool {
+        !self.text.trim().is_empty()
     }
+}
+
+/// Reads one row after another.
+pub(super) struct Rows<'a> {
+    merges: &'a [Merge],
+    columns: usize,
+    row: usize,
+    /// The cells from above that reach down into the next row.
+    tall: Vec<Cell<'a>>,
+}
+
+impl<'a> Rows<'a> {
+    pub fn new(table: &'a Table) -> Self {
+        Self {
+            merges: &table.merges,
+            columns: table.columns,
+            row: 0,
+            tall: Vec::new(),
+        }
+    }
+
+    /// The cells of the next row from left to right, with those that reach down into it.
+    pub fn read(&mut self, block: &'a str) -> Vec<Cell<'a>> {
+        let row = self.row;
+        self.row += 1;
+        let line = block.lines().find(|line| line.starts_with(['|', '<']));
+        let line = match line {
+            // The first line of a merged table can be its tag or the list of its ranges.
+            Some(line) if line.starts_with("<table") || line.starts_with("<!--") => {
+                block.lines().nth(1).unwrap_or("")
+            }
+            line => line.unwrap_or(""),
+        };
+        let html = line.starts_with('<');
+        let mut fields = fields(line).into_iter();
+        let mut above = std::mem::take(&mut self.tall).into_iter().peekable();
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut column = 0;
+        while column < self.columns {
+            if let Some(cell) = above.next_if(|cell| cell.column <= column) {
+                // Markdown has a mark in each place that the cell covers.
+                let covered = cell.right + 1 - column;
+                column = cell.right + 1;
+                if !html {
+                    fields.by_ref().take(covered).for_each(drop);
+                }
+                cells.push(cell);
+                continue;
+            }
+            let Some(text) = fields.next() else {
+                break;
+            };
+            let here = (row + 1, column + 1);
+            let passed = |merge: &Merge| (merge.row, merge.column) < here;
+            while self.merges.first().is_some_and(passed) {
+                self.merges = &self.merges[1..];
+            }
+            let merge = self.merges.first();
+            let merge = merge.filter(|merge| (merge.row, merge.column) == here);
+            let (mut right, mut bottom, mut text) = (column, row, text);
+            if let Some(merge) = merge {
+                right = (column + merge.colspan.max(1) - 1).min(self.columns - 1);
+                bottom = row + merge.rowspan.max(1) - 1;
+                if !html {
+                    text = text.strip_suffix(" ⊕").unwrap_or(text);
+                    fields.by_ref().take(right - column).for_each(drop);
+                }
+            }
+            let mut text = if html { markdown(text) } else { text.into() };
+            if text.contains("<br>") {
+                text = text.replace("<br> ", " ").replace("<br>", " ").into();
+            }
+            cells.push(Cell {
+                right,
+                bottom,
+                column,
+                row,
+                text,
+            });
+            column = right + 1;
+        }
+        cells.extend(above);
+        self.tall = (cells.iter().filter(|cell| cell.bottom > row).cloned()).collect();
+        cells
+    }
+}
+
+/// The texts between the marks of a row.
+fn fields(line: &str) -> Vec<&str> {
+    let mut fields = Vec::new();
+    if let Some(line) = line.strip_prefix("<tr>") {
+        // Cell text is escaped, so `<` begins a tag, or the mark of a line break.
+        let mut rest = line;
+        while let Some(open) = rest.strip_prefix("<t")
+            && let Some((_, text)) = open.split_once('>')
+            && let Some((text, after)) = text.split_once("</t")
+        {
+            fields.push(text);
+            rest = after.split_once('>').map_or("", |(_, rest)| rest);
+        }
+        return fields;
+    }
+    let mut from = 1;
+    let mut escaped = false;
+    for (i, b) in line.bytes().enumerate().skip(1) {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'|' => {
+                fields.push(line[from..i].trim_matches(' '));
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// The text of an HTML cell as a Markdown row holds it. Control characters, which a PDF can have
+/// in any cell, become spaces.
+fn markdown(text: &str) -> Cow<'_, str> {
+    let control = |c: char| c.is_control() && c != '\t';
+    if !text.contains(|c| matches!(c, '\\' | '|' | '&' | '<') || control(c)) {
+        return text.into();
+    }
+    let text = text
+        .replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace("&gt;", ">")
+        .replace(control, " ");
+    text.into()
 }

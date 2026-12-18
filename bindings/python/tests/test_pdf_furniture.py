@@ -1,0 +1,331 @@
+"""Running heads, running feet and page numbers of generated PDFs leave the text and stay as data."""
+
+from __future__ import annotations
+
+import doctwill
+import pytest
+
+
+def canvas(path, size=(612, 792)):
+    return pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=size, invariant=1)
+
+
+def text(page, number, top=700, size=10, lead=12, count=40):
+    """Lines of minutes, in the place where a page has its text."""
+    page.setFont("Helvetica", size)
+    lines = [
+        f"Item {number}.{i} of the minutes, where the board records what it decided." for i in range(count)
+    ]
+    for i, line in enumerate(lines):
+        page.drawString(72, top - lead * i, line)
+    return lines
+
+
+def furniture(doc):
+    return [(f["page"], f["place"], f["text"]) for f in doc.metadata.get("page_furniture", [])]
+
+
+def test_running_heads_and_page_numbers_leave_the_text(tmp_path):
+    path = tmp_path / "minutes.pdf"
+    page = canvas(path)
+    lines = []
+    for n in (1, 2, 3):
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 750, "Harbour Board Minutes")
+        page.setFont("Helvetica", 10)
+        page.drawString(270, 40, f"Page {n} of 3")
+        lines += text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    # The first copy of the running head stays, so that the document says it once.
+    assert doc.content.count("Harbour Board") == 1
+    assert doc.content.index("Harbour Board") < doc.content.index("Item 1.0 of")
+    assert "of 3" not in doc.content
+    assert all(line in doc.content for line in lines)
+    expected = [(n, "header", "Harbour Board Minutes") for n in (2, 3)]
+    expected += [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
+    assert sorted(furniture(doc)) == sorted(expected)
+    # Nothing stands between the last line of a page and the first of the next.
+    paragraphs = [p.strip() for p in doc.content.split("\n\n") if p.strip()]
+    last = next(i for i, p in enumerate(paragraphs) if "Item 1.39 of" in p)
+    first = next(i for i, p in enumerate(paragraphs) if "Item 2.0 of" in p)
+    assert first - last in (0, 1)
+
+
+def test_a_document_of_running_lines_alone_keeps_them(tmp_path):
+    # Pages that hold nothing but their page number, as a print of an empty
+    # form or web page does: the lines interrupt no body.
+    path = tmp_path / "printed.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        page.setFont("Helvetica", 8)
+        page.drawString(270, 40, f"Page {n} of 3")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [f"Page {n} of 3" in doc.content for n in (1, 2, 3)] == [True] * 3
+    assert furniture(doc) == []
+
+
+def test_a_larger_heading_in_the_same_place_stays(tmp_path):
+    # The same words with another number in the same place on every page, but larger than the text.
+    path = tmp_path / "chapters.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        page.setFont("Helvetica-Bold", 18)
+        page.drawString(72, 740, f"Chapter {n}")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(f"Chapter {n}" in doc.content for n in (1, 2, 3))
+    assert furniture(doc) == []
+
+
+def test_running_feet_also_leave_a_page_of_small_print(tmp_path):
+    # The last page holds references in a size below that of the running foot; the pages before, the text.
+    path = tmp_path / "paper.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        if n < 3:
+            text(page, n, count=50)
+        else:
+            text(page, n, top=720, size=7.5, lead=9, count=40)
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 30, f"Journal of Tests | 5:123 | DOI: 10.1000/test.{n}")
+        page.setFont("Helvetica", 10)
+        page.drawString(530, 30, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Journal of Tests" not in doc.content
+    feet = sorted((p, place) for p, place, line in furniture(doc) if line.startswith("Journal of Tests"))
+    assert feet == [(1, "footer"), (2, "footer"), (3, "footer")]
+
+
+def test_a_line_in_the_same_place_on_pages_close_by(tmp_path):
+    path = tmp_path / "board.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        page.setFont("Helvetica", 10)
+        page.drawString(72, 750, "Harbour Board of the City")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Board of the City") == 1
+    assert furniture(doc) == [(n, "header", "Harbour Board of the City") for n in (2, 3)]
+
+
+def test_a_line_on_one_page_stays(tmp_path):
+    path = tmp_path / "notice.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        if n == 2:
+            page.setFont("Helvetica", 10)
+            page.drawString(72, 750, "Notice to the members of the board")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Notice to the members of the board" in doc.content
+    assert furniture(doc) == []
+
+
+@pytest.mark.parametrize(("number", "leaves"), [("1", True), ("17", False)])
+def test_a_page_number_beside_a_running_head(tmp_path, number, leaves):
+    # Said once, a number at the end of a line shows a running head when it
+    # is the number of its page; else it can close a total or a note.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Oblique", 10)
+    page.drawString(72, 750, "Journal of Coastal Studies")
+    page.drawString(526, 750, number)
+    lines = text(page, 1)
+    page.save()
+    doc = doctwill.load(path)
+    assert ("Coastal" in doc.content) is not leaves
+    assert all(line in doc.content for line in lines)
+    kept = " ".join(f[2] for f in furniture(doc))
+    assert ("Journal of Coastal Studies" in kept and number in kept) is leaves
+
+
+def test_titles_and_notes_stay(tmp_path):
+    path = tmp_path / "review.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 18)
+    page.drawString(72, 740, "Annual Review of the Harbour")
+    lines = text(page, 1)
+    page.setFont("Helvetica", 8)
+    page.drawString(72, 60, "1 The figures for March are provisional.")
+    page.save()
+    doc = doctwill.load(path)
+    assert "Annual Review of the Harbour" in doc.content
+    assert "The figures for March are provisional." in doc.content
+    assert all(line in doc.content for line in lines)
+    assert furniture(doc) == []
+
+
+def test_text_close_to_the_margin_stays(tmp_path):
+    path = tmp_path / "close.pdf"
+    page = canvas(path)
+    # A smaller line at the top, but at the distance of the lines of the text.
+    page.setFont("Helvetica", 8)
+    page.drawString(72, 712, "Harbour Board Minutes")
+    lines = text(page, 1)
+    page.save()
+    doc = doctwill.load(path)
+    assert "Harbour Board Minutes" in doc.content
+    assert all(line in doc.content for line in lines)
+    assert furniture(doc) == []
+
+
+def slides(path, turn):
+    """Slides drawn on their side on tall pages, as a deck printed to PDF has them."""
+    # reportlab takes the size that a turned page shows, wide, and keeps the page itself tall.
+    page = canvas(path, size=(792, 612) if turn else (612, 792))
+    lines = []
+    for n in (1, 2, 3):
+        if turn:
+            # The page turns them, so that a viewer shows them level.
+            page.setPageRotation(90)
+        page.saveState()
+        page.rotate(90)
+        page.translate(0, -612)
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 590, "Harbour Board Briefing")
+        page.drawString(600, 20, f"Page {n} of 3")
+        lines += text(page, n, top=520, lead=14, count=30)
+        page.restoreState()
+        page.showPage()
+    page.save()
+    return lines
+
+
+def test_slides_that_the_page_turns_lose_their_running_lines(tmp_path):
+    path = tmp_path / "briefing.pdf"
+    lines = slides(path, turn=True)
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Board Briefing") == 1
+    assert "of 3" not in doc.content
+    assert all(line in doc.content for line in lines)
+    expected = [(n, "header", "Harbour Board Briefing") for n in (2, 3)]
+    expected += [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
+    assert sorted(furniture(doc)) == sorted(expected)
+
+
+def test_slides_shown_on_their_side_keep_their_running_head(tmp_path):
+    # A viewer shows these pages with the text along the side, where a line
+    # at the top of a slide is no line at the top of the page. A number along
+    # the side of a page is its page number, as before.
+    path = tmp_path / "sideways.pdf"
+    lines = slides(path, turn=False)
+    doc = doctwill.load(path)
+    assert "Harbour Board Briefing" in doc.content
+    assert all(line in doc.content for line in lines)
+    assert all(text != "Harbour Board Briefing" for _, _, text in furniture(doc))
+
+
+def test_an_invoice_keeps_its_bank_details(tmp_path):
+    # One page, with its bank details and legal note set small and apart at
+    # the foot: no page number, nothing repeated, so they are its content.
+    path = tmp_path / "invoice.pdf"
+    page = canvas(path, size=(595, 842))
+    page.setFont("Helvetica", 7)
+    page.drawString(56, 800, "Harbour Supplies Ltd · 4 Quay Street · Leith EH6 6LX · VAT GB 123 4567 89")
+    lines = text(page, 1, top=720, count=30)
+    foot = [
+        "Bank: Example Bank plc, IBAN GB29 NWBK 6016 1331 9268 19, BIC NWBKGB2L",
+        "Payment due within 30 days. Company registered in England No. 01234567.",
+    ]
+    page.setFont("Helvetica", 7)
+    page.drawString(56, 50, foot[0])
+    page.drawString(56, 41, foot[1])
+    page.save()
+    doc = doctwill.load(path)
+    assert "VAT GB 123 4567 89" in doc.content
+    assert all(line in doc.content for line in foot + lines)
+    assert furniture(doc) == []
+
+
+def test_a_letter_keeps_its_letterhead(tmp_path):
+    # The letterhead and the line of directors stand on the first page only;
+    # the company line and the page number at the foot of each page leave.
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    for n in (1, 2):
+        if n == 1:
+            page.setFont("Helvetica", 8)
+            page.drawString(72, 760, "Harbour Supplies Ltd, 4 Quay Street, Leith EH6 6LX")
+            page.setFont("Helvetica", 7)
+            page.drawString(72, 750, "Directors: A. Smith, B. Jones, C. Brown")
+        text(page, n, top=690)
+        page.setFont("Helvetica", 7)
+        page.drawString(72, 52, "Harbour Supplies Ltd is registered in Scotland.")
+        page.drawString(270, 40, f"Page {n} of 2")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Leith EH6 6LX" in doc.content
+    assert "Directors: A. Smith, B. Jones, C. Brown" in doc.content
+    assert doc.content.count("registered in Scotland") == 1
+    assert "of 2" not in doc.content
+    kept = sorted(furniture(doc))
+    assert kept == sorted(
+        [(2, "footer", "Harbour Supplies Ltd is registered in Scotland.")]
+        + [(n, "footer", f"Page {n} of 2") for n in (1, 2)]
+    )
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # A note whose number stands apart, on the page whose number it is.
+        {1: (60, [(56, "1"), (70, "See the annex for the full data of the survey.")])},
+        # The last item of a numbered list.
+        {3: (60, [(56, "4"), (75, "Keep a copy of document 4 with the application.")])},
+        # A total that closes a table, not in bold.
+        {2: (60, [(56, "Total of all districts"), (500, "5678")])},
+        # A numbered heading at the top of a page, not in bold.
+        {2: (800, [(56, "3"), (75, "Results of the second year")])},
+        # Captions whose number counts on in the same place.
+        {n: (60, [(56, f"Table {n + 1}. Population by district and year")]) for n in (2, 3)},
+        # A source whose year changes, in the same place on every page.
+        {n: (60, [(56, f"Source: Statistics Office, survey of {2020 + n}.")]) for n in (1, 2, 3)},
+    ],
+)
+def test_lines_of_content_in_the_margins_stay(tmp_path, lines):
+    # Three pages with a page number at the foot, and lines of content set
+    # apart in their margins.
+    path = tmp_path / "survey.pdf"
+    page = canvas(path, size=(595, 842))
+    for n in (1, 2, 3):
+        text(page, n, top=730, count=40)
+        page.setFont("Helvetica", 9)
+        y, parts = lines.get(n, (0, []))
+        for x, words in parts:
+            page.drawString(x, y, words)
+        page.setFont("Helvetica", 10)
+        page.drawString(270, 30, f"Page {n} of 3")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    for _, parts in lines.values():
+        assert all(words in doc.content for _, words in parts)
+    assert furniture(doc) == [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
+
+
+def test_a_note_repeated_under_each_page_is_said_once(tmp_path):
+    path = tmp_path / "tables.pdf"
+    page = canvas(path)
+    note = "Note: Figures may not add up to the totals because of rounding."
+    for n in (1, 2, 3):
+        text(page, n)
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 50, note)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(note) == 1
+    assert furniture(doc) == [(n, "footer", note) for n in (2, 3)]

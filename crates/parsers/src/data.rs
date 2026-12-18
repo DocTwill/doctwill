@@ -1,6 +1,7 @@
+use crate::salvage;
 use csv::{ReaderBuilder, StringRecord};
 use doctwill_core::{Builder, Error, Format, Kind, Options, Result, Source, invalid};
-use doctwill_renderers::table_row;
+use doctwill_renderers::{Header, table_row};
 use std::io::{BufRead, BufReader, Read};
 
 fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
@@ -40,12 +41,19 @@ fn detect(sample: &[u8]) -> u8 {
 /// Forward-only reader. The sniffing sample stays in the buffered reader.
 pub struct Rows<R: Read> {
     input: csv::Reader<BufReader<R>>,
+    // The iterator returns owned fields, so the next row can reuse
+    // the decoder's byte and field-position buffers.
+    record: Option<StringRecord>,
     pub delimiter: u8,
     cells: usize,
     max_cells: usize,
+    stopped: bool,
 }
 impl<R: Read> Rows<R> {
     pub fn new(source: R, format: Format, options: Options) -> Result<Self> {
+        doctwill_core::reading("delimited rows", || Self::open(source, format, options))
+    }
+    fn open(source: R, format: Format, options: Options) -> Result<Self> {
         if !matches!(format, Format::Csv | Format::Tsv) {
             return Err(Error::Unsupported(
                 "row streaming requires CSV or TSV".into(),
@@ -65,12 +73,27 @@ impl<R: Read> Rows<R> {
         };
         Ok(Self {
             input: reader(input, delimiter, tsv),
+            record: None,
             delimiter,
             cells: 0,
             max_cells: options.limits.max_cells,
+            stopped: false,
         })
     }
     pub fn read(&mut self, record: &mut StringRecord) -> Result<bool> {
+        if self.stopped {
+            return Ok(false);
+        }
+        // Do not re-enter a partially advanced decoder after an unwind.
+        self.stopped = true;
+        doctwill_core::reading("delimited row", || {
+            let result = self.read_row(record);
+            self.stopped = false;
+            result
+        })
+    }
+    fn read_row(&mut self, record: &mut StringRecord) -> Result<bool> {
+        doctwill_core::cancel::check()?;
         let more = self.input.read_record(record).map_err(invalid)?;
         self.cells = self.cells.saturating_add(record.len());
         if self.cells > self.max_cells {
@@ -82,80 +105,175 @@ impl<R: Read> Rows<R> {
 impl<R: Read> Iterator for Rows<R> {
     type Item = Result<Vec<String>>;
     fn next(&mut self) -> Option<Self::Item> {
-        let mut record = StringRecord::new();
-        match self.read(&mut record) {
+        let mut record = self.record.take().unwrap_or_default();
+        let result = self.read(&mut record);
+        let row = match result {
             Ok(true) => Some(Ok(record.iter().map(str::to_owned).collect())),
             Ok(false) => None,
             Err(e) => Some(Err(e)),
+        };
+        self.record = Some(record);
+        row
+    }
+}
+
+/// Find the Markdown width before emitting the first line. Use the
+/// streaming reader's own tokenizer with fixed buffers, so even a single
+/// over-wide record fails at the field limit without allocating its tail.
+fn dimensions(
+    bytes: &mut &[u8],
+    delimiter: u8,
+    tab: bool,
+    limits: doctwill_core::Limits,
+) -> Result<(usize, usize, bool, bool)> {
+    use csv_core::ReadRecordResult;
+    let mut reader = csv_core::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .quoting(!tab)
+        .build();
+    let mut buffer = [0; 8192];
+    let mut ends = [0; 256];
+    let (mut count, mut width, mut row, mut ragged) = (0, 0, 0, false);
+    let mut left = limits.max_cells;
+    loop {
+        doctwill_core::cancel::check()?;
+        let n = ends.len().min(left.saturating_add(1));
+        let (state, used, _, fields) = reader.read_record(bytes, &mut buffer, &mut ends[..n]);
+        *bytes = &bytes[used..];
+        left = left
+            .checked_sub(fields)
+            .ok_or(Error::Limit("max_cells", limits.max_cells))?;
+        row += fields;
+        if count == limits.max_blocks && (fields > 0 || state == ReadRecordResult::OutputFull) {
+            return Err(Error::Limit("max_blocks", limits.max_blocks));
+        }
+        match state {
+            ReadRecordResult::End => return Ok((count, width, ragged, false)),
+            ReadRecordResult::InputEmpty if !tab => {
+                // csv-core accepts EOF even inside a quoted field. Only in
+                // that state would a further newline be part of the value.
+                let (_, _, copied, fields) = reader.read_record(b"\n", &mut buffer, &mut ends);
+                if fields > left || (copied != 0 && left == 0) {
+                    return Err(Error::Limit("max_cells", limits.max_cells));
+                }
+                if copied != 0 {
+                    return Ok((count, width, ragged, true));
+                }
+                if fields != 0 {
+                    if count == limits.max_blocks {
+                        return Err(Error::Limit("max_blocks", limits.max_blocks));
+                    }
+                    row += fields;
+                    ragged |= count > 0 && width != row;
+                    width = width.max(row);
+                    count += 1;
+                }
+                return Ok((count, width, ragged, false));
+            }
+            ReadRecordResult::Record => {
+                ragged |= count > 0 && width != row;
+                width = width.max(row);
+                count += 1;
+                row = 0;
+            }
+            _ => {}
         }
     }
 }
 
-pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options) -> Result<()> {
+pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool) -> Result<()> {
     let format = out.doc.metadata.format;
-    let mut rows = Rows::new(bytes, format, options)?;
+    // The whole document is already guarded. Streaming readers instead
+    // enter the guard on each independent read.
+    let mut rows = Rows::open(bytes, format, options)?;
     let delimiter = rows.delimiter;
     out.field("delimiter", (delimiter as char).to_string());
-    // First pass finds the true width, even when a late row is wider than the header.
-    // Only one row is live. The second pass writes straight into the Markdown buffer.
+    let mut rest = bytes;
+    let (count, width, ragged, unclosed) =
+        dimensions(&mut rest, delimiter, format == Format::Tsv, options.limits)?;
     let mut record = StringRecord::new();
-    let mut width = 0;
-    let mut count = 0usize;
-    while rows.read(&mut record)? {
-        width = width.max(record.len());
-        count += 1;
-        if count > out.limits.max_blocks {
-            return Err(Error::Limit("max_blocks", out.limits.max_blocks));
-        }
-    }
-    if count.saturating_mul(width) > out.limits.max_cells {
-        return Err(Error::Limit("max_cells", out.limits.max_cells));
-    }
-    let mut rows = Rows::new(
-        bytes,
-        format,
-        Options {
-            delimiter: Some(delimiter),
-            ..options
-        },
-    )?;
-    let mut headers = vec![];
-    let mut cells = options.include_table_cells.then(Vec::new);
     let mut row = 0;
-    while rows.read(&mut record)? {
-        row += 1;
-        if row == 1 {
-            headers = record.iter().map(str::to_owned).collect();
+    let mut header = Header::default();
+    let mut cells = options.include_table_cells.then(Vec::new);
+    let mut tail = None;
+    while row < count {
+        match rows.read_row(&mut record) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error @ Error::Invalid(_)) if infer => {
+                tail = Some(record.position().ok_or(error)?.byte() as usize);
+                break;
+            }
+            Err(error) => return Err(error),
         }
+        row += 1;
+        // GFM §4.10 discards later cells beyond the header width.
+        // Only its two lines need padding. Preserve the original first
+        // record length for structured output.
+        if row == 1 && record.len() < width {
+            out.field("first_row_fields", record.len());
+        }
+        header.row(record.iter());
         if let Some(cells) = &mut cells {
             for (c, value) in record.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
                 cells.push(doctwill_core::TableCell::single(row, c + 1, value));
             }
         }
-        table_row(out, record.iter(), width, row == 1, Source::Row { row })?;
+        table_row(
+            out,
+            record.iter(),
+            if row == 1 { width } else { record.len() },
+            row == 1,
+            Source::Row { row },
+        )?;
     }
-    if count > 0 {
+    if row > 0 {
+        let (headers, header_rows) = header.read(&[], 0);
         out.doc.tables.push(doctwill_core::Table {
             source: Source::Document,
             parent_cell: None,
             start_block: 0,
-            end_block: count,
-            rows: count,
+            end_block: row,
+            rows: row,
             columns: width,
             headers,
+            header_rows,
             merges: vec![],
             cells,
             range: None,
         });
     }
-    out.field("row_count", count);
-    out.field("column_count", width);
+    if ragged {
+        out.field("ragged_rows", true);
+    }
+    out.field("row_count", row);
+    out.field("column_count", if row == 0 { 0 } else { width });
+    if let Some(start) = tail.or_else(|| unclosed.then(|| rows.input.position().byte() as usize)) {
+        salvage::csv(out, bytes, start, delimiter, infer)?;
+    }
     Ok(())
 }
 
-pub fn json(out: &mut Builder, text: &str, strict: bool) -> Result<()> {
+pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> Result<()> {
     if out.doc.metadata.format == Format::Json {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(invalid)?;
+        let value: serde_json::Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(error) if error.to_string().starts_with("recursion limit exceeded") => {
+                // IgnoredAny validates with an explicit stack. Keep the
+                // original JSON in a single record instead of building,
+                // indenting and dropping a deeply recursive Value.
+                if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(text) {
+                    return salvage::json(out, text, raw, error);
+                }
+                out.warn("Deeply nested JSON was read as one record without reformatting.".into());
+                let start = out.start_block()?;
+                out.append("```json\n")?;
+                out.append(text.trim())?;
+                out.append("\n```")?;
+                return out.finish_block(start, Kind::Record, Source::Document, None);
+            }
+            Err(error) => return salvage::json(out, text, raw, error),
+        };
         out.field(
             "item_count",
             match &value {
@@ -206,17 +324,21 @@ pub fn json(out: &mut Builder, text: &str, strict: bool) -> Result<()> {
         )?;
     } else {
         let mut count = 0;
+        let mut fault = None;
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             // Validate without constructing a tree or changing numeric precision.
             if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(line) {
-                let message = format!("JSONL line {}: {error}", i + 1);
                 if strict {
-                    return Err(invalid(message));
+                    return Err(invalid(format!("JSONL line {}: {error}", i + 1)));
                 }
-                out.warn(message);
+                fault.get_or_insert((i + 1, error.column().max(1)));
+                if !out.doc.content.is_empty() {
+                    out.append("\n\n")?;
+                }
+                salvage::line(out, line, i + 1)?;
                 continue;
             }
             let first = i + 1;
@@ -229,6 +351,12 @@ pub fn json(out: &mut Builder, text: &str, strict: bool) -> Result<()> {
             count += 1;
         }
         out.field("record_count", count as u64);
+        if let Some((line, column)) = fault {
+            out.field("incomplete", true);
+            out.warn(format!(
+                "Invalid JSONL at line {line} column {column}. Read damaged lines as text. Records may be incomplete."
+            ));
+        }
     }
     Ok(())
 }
@@ -236,15 +364,19 @@ pub fn json(out: &mut Builder, text: &str, strict: bool) -> Result<()> {
 /// Forward-only JSON Lines reader. A bad record carries its physical line number.
 /// The caller can continue after an individual parse error.
 pub struct Records<R: Read> {
-    lines: std::io::Lines<BufReader<R>>,
+    input: BufReader<R>,
+    buffer: String,
     line: usize,
+    stopped: bool,
 }
 
 impl<R: Read> Records<R> {
     pub fn new(reader: R) -> Self {
         Self {
-            lines: BufReader::new(reader).lines(),
+            input: BufReader::new(reader),
+            buffer: String::new(),
             line: 0,
+            stopped: false,
         }
     }
 }
@@ -252,17 +384,41 @@ impl<R: Read> Records<R> {
 impl<R: Read> Iterator for Records<R> {
     type Item = Result<(usize, serde_json::Value)>;
     fn next(&mut self) -> Option<Self::Item> {
+        if self.stopped {
+            return None;
+        }
+        self.stopped = true;
+        doctwill_core::reading("JSONL record", || {
+            let result = self.next_record();
+            // A normal syntax error leaves the following line readable.
+            self.stopped = false;
+            result.transpose()
+        })
+        .transpose()
+    }
+}
+
+impl<R: Read> Records<R> {
+    fn next_record(&mut self) -> Option<Result<(usize, serde_json::Value)>> {
         loop {
-            let raw = self.lines.next()?;
+            self.buffer.clear();
+            let raw = self.input.read_line(&mut self.buffer);
+            if matches!(raw, Ok(0)) {
+                return None;
+            }
             self.line += 1;
-            let line = match raw {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e.into())),
-            };
+            if let Err(error) = raw {
+                return Some(Err(error.into()));
+            }
+            // Match BufRead::lines, which removes LF or CRLF only.
+            let line = self
+                .buffer
+                .strip_suffix('\n')
+                .map_or(self.buffer.as_str(), |s| s.strip_suffix('\r').unwrap_or(s));
             let text = if self.line == 1 {
                 line.trim_start_matches('\u{feff}')
             } else {
-                &line
+                line
             };
             if text.trim().is_empty() {
                 continue;
@@ -272,6 +428,76 @@ impl<R: Read> Iterator for Records<R> {
                     .map(|value| (self.line, value))
                     .map_err(|e| invalid(format!("JSONL line {}: {e}", self.line))),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_core::Limits;
+
+    #[test]
+    fn streaming_results_own_their_values_across_buffer_reuse() {
+        let mut rows =
+            Rows::new(&b"left\tright\nnext\n"[..], Format::Tsv, Options::default()).unwrap();
+        let first = rows.next().unwrap().unwrap();
+        assert_eq!(rows.next().unwrap().unwrap(), ["next"]);
+        assert_eq!(first, ["left", "right"]);
+        let mut lines = Records::new("\u{feff}\"first\"\r\n\r\n12\n\"last\"".as_bytes());
+        let first = lines.next().unwrap().unwrap();
+        assert_eq!(lines.next().unwrap().unwrap(), (3, serde_json::json!(12)));
+        assert_eq!(
+            lines.next().unwrap().unwrap(),
+            (4, serde_json::json!("last"))
+        );
+        assert!(lines.next().is_none());
+        assert_eq!(first, (1, serde_json::json!("first")));
+    }
+
+    #[test]
+    fn a_panicking_stream_reports_its_own_part() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("private record");
+            }
+        }
+        let rows = Rows::new(Broken, Format::Csv, Options::default());
+        assert!(
+            matches!(rows, Err(Error::Invalid(reason)) if reason == "internal error while reading delimited rows")
+        );
+        let mut rows = Rows::new(Broken, Format::Tsv, Options::default()).unwrap();
+        assert!(
+            matches!(rows.next(), Some(Err(Error::Invalid(reason))) if reason == "internal error while reading delimited row")
+        );
+        let mut records = Records::new(Broken);
+        assert!(
+            matches!(records.next(), Some(Err(Error::Invalid(reason))) if reason == "internal error while reading JSONL record")
+        );
+        assert!(rows.next().is_none());
+        assert!(records.next().is_none());
+        let mut lines = Records::new(&b"broken\n42\n"[..]);
+        assert!(lines.next().unwrap().is_err());
+        assert_eq!(lines.next().unwrap().unwrap().0, 2);
+    }
+
+    #[test]
+    fn field_and_record_limits_stop_before_the_tail() {
+        for (data, blocks, cells, kind) in [
+            ("a,b\n".repeat(100_000), 3, usize::MAX, "max_blocks"),
+            ("a,".repeat(100_000), usize::MAX, 5, "max_cells"),
+        ] {
+            let mut input = data.as_bytes();
+            let limits = Limits {
+                max_blocks: blocks,
+                max_cells: cells,
+                ..Default::default()
+            };
+            assert!(
+                matches!(dimensions(&mut input,b',',false,limits),Err(Error::Limit(k,_)) if k==kind)
+            );
+            assert!(data.len() - input.len() <= 16);
         }
     }
 }

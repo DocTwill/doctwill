@@ -1,8 +1,10 @@
 //! Direct BIFF8 input for the typed workbook reader. Calamine decodes
 //! the cell records. The companion pass keeps the XF and visibility
 //! information that is absent from a calamine Range.
-use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions};
+use super::{unseen::Unseen, xls_records::style};
+use calamine::{Data, DataRef, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions};
 use doctwill_core::{Error, Result, invalid};
+use ooxml_numfmt::{DateSystem, FormatOptions};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
@@ -22,6 +24,8 @@ pub struct Sheet {
     pub centered: BTreeSet<(u32, u32)>,
     pub merges: Vec<String>,
     pub rows: Vec<(u32, Vec<Cell>)>,
+    /// The cells that do not show their value.
+    pub unseen: Vec<String>,
 }
 
 fn word(bytes: &[u8], pos: usize) -> Result<u16> {
@@ -31,7 +35,7 @@ fn word(bytes: &[u8], pos: usize) -> Result<u16> {
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
-fn record<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<(u16, &'a [u8])> {
+pub(super) fn record<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<(u16, &'a [u8])> {
     let tag = word(bytes, *pos)?;
     let size = word(bytes, *pos + 2)? as usize;
     *pos += 4;
@@ -71,6 +75,8 @@ fn format_code(bytes: &[u8]) -> Result<Option<String>> {
 #[derive(Default)]
 struct Metadata {
     hidden_rows: BTreeSet<u32>,
+    /// Where rows without a record of their own are hidden, the rows that have one.
+    own: Option<BTreeSet<u32>>,
     hidden_columns: Vec<(u32, u32)>,
     formats: HashMap<(u32, u32), u16>,
     centered: BTreeSet<(u32, u32)>,
@@ -98,10 +104,18 @@ impl Metadata {
                 0x0006 | 0x001c | 0x005d | 0x00ec | 0x01b8 | 0x0809 | 0x0221 | 0x04bc => {
                     return Ok(None);
                 }
-                0x0208 if word(body, 12)? & 0x20 != 0 => {
-                    result.hidden_rows.insert(word(body, 0)? as u32 + 1);
+                0x0225 if word(body, 0)? & 2 != 0 => result.own = Some(BTreeSet::new()),
+                0x0208 => {
+                    let row = word(body, 0)? as u32 + 1;
+                    if word(body, 12)? & 0x20 != 0 {
+                        result.hidden_rows.insert(row);
+                    }
+                    if let Some(own) = &mut result.own {
+                        own.insert(row);
+                    }
                 }
-                0x007d if word(body, 8)? & 1 != 0 => {
+                // A column without a width does not show either.
+                0x007d if word(body, 8)? & 1 != 0 || word(body, 4)? == 0 => {
                     let (first, last) = (word(body, 0)? as u32, word(body, 2)? as u32);
                     if first > last || last > 256 {
                         return Err(invalid("invalid BIFF column range"));
@@ -154,7 +168,7 @@ impl Metadata {
                     for j in 0..n {
                         let id = word(body, 4 + j * 6)? as usize;
                         let Some(&(fmt, center)) = xf.get(id) else {
-                            return Ok(None);
+                            return Err(invalid("a cell has no style"));
                         };
                         if center {
                             result.centered.insert((row + 1, col + j as u32 + 1));
@@ -212,11 +226,16 @@ pub fn read(
     let mut xf = Vec::new();
     let mut formats = HashMap::new();
     let mut offsets = Vec::new();
+    let mut clear = None;
     loop {
         let (tag, b) = record(&raw, &mut pos)?;
         match tag {
             0x000a => break,
-            0x002f => return Err(invalid("password-protected workbook")),
+            0x002f => {
+                let copy = super::xls_filepass::open(bytes, &mut raw, "Workbook")
+                    .ok_or_else(|| invalid("password-protected workbook"))?;
+                clear = Some(copy);
+            }
             0x0085 => {
                 if offsets.len() >= max_sheets {
                     return Err(Error::Limit("max_sheets", max_sheets));
@@ -225,10 +244,7 @@ pub fn read(
             }
             0x00e0 => xf.push((word(b, 2)?, word(b, 6)? & 7 == 6)),
             0x041e => {
-                let Some(fmt) = format_code(b)? else {
-                    return Ok(None);
-                };
-                formats.insert(word(b, 0)?, fmt);
+                formats.insert(word(b, 0)?, format_code(b)?);
             }
             _ => {}
         }
@@ -245,6 +261,7 @@ pub fn read(
         details.push(meta);
     }
     drop(raw);
+    let bytes = clear.as_deref().unwrap_or(bytes);
     let mut options = XlsOptions::default();
     options.max_cells = max_cells;
     let mut reader = Xls::new_with_options(Cursor::new(bytes), options).map_err(|e| match e {
@@ -255,37 +272,61 @@ pub fn read(
     if names.len() != details.len() {
         return Err(invalid("inconsistent BIFF sheet directory"));
     }
+    let options = FormatOptions {
+        date_system: match reader.has_1904_epoch() {
+            true => DateSystem::Date1904,
+            false => DateSystem::Date1900,
+        },
+        ..Default::default()
+    };
+    let mut styles = HashMap::new();
     let mut sheets = Vec::new();
     let mut merges = 0;
-    for (sheet, meta) in names.into_iter().zip(details) {
+    for (sheet, mut meta) in names.into_iter().zip(details) {
         if sheet.typ != SheetType::WorkSheet {
             return Ok(None);
         }
         let area = reader.worksheet_range(&sheet.name).map_err(invalid)?;
         let (first, left) = area.start().unwrap_or_default();
+        let mut spans = reader
+            .merge_cells_by_sheet_name(&sheet.name)
+            .map_err(invalid)?;
+        spans.sort_by_key(|span| span.start);
+        let mut unseen = Unseen::new(spans.clone(), Vec::new());
         let mut rows = Vec::new();
         for (i, row) in area.rows().enumerate() {
             let mut cells = Vec::new();
             let r = first + i as u32;
             for (j, data) in row.iter().enumerate() {
                 let c = left + j as u32;
-                let (ty, text) = match data {
+                let (ty, text, value) = match data {
                     Data::Empty => continue,
-                    Data::Int(n) => ("n", n.to_string()),
-                    Data::Float(n) if n.is_finite() => ("n", number(*n)),
-                    Data::DateTime(n) => ("n", number(n.as_f64())),
-                    Data::Bool(b) => ("b", u8::from(*b).to_string()),
-                    Data::Error(e) => ("e", e.to_string()),
-                    Data::String(s) => ("literal", s.clone()),
+                    Data::Int(n) => ("n", n.to_string(), DataRef::Int(*n)),
+                    Data::Float(n) if n.is_finite() => ("n", number(*n), DataRef::Float(*n)),
+                    Data::DateTime(n) => ("n", number(n.as_f64()), DataRef::DateTime(*n)),
+                    Data::Bool(b) => ("b", u8::from(*b).to_string(), DataRef::Bool(*b)),
+                    Data::Error(e) => ("e", e.to_string(), DataRef::Error(e.clone())),
+                    Data::String(s) => ("literal", s.clone(), DataRef::SharedString(s)),
                     _ => return Ok(None),
                 };
                 if text.len() > max_value {
                     return Err(Error::Limit("max_value_bytes", max_value));
                 }
                 let fmt = meta.formats.get(&(r, c)).copied().unwrap_or_default();
+                let shown = styles.entry(fmt).or_insert_with(|| style(fmt, &formats));
+                match shown {
+                    Some(shown) => {
+                        unseen.text((r, c), Some(&value), 0, Some(shown), &options);
+                    }
+                    // The file does not say how the cell shows, and it could show nothing.
+                    None => _ = unseen.cells.insert((r, c)),
+                }
                 cells.push((c + 1, ty, fmt, text));
             }
             if !cells.is_empty() {
+                if meta.own.as_ref().is_some_and(|own| !own.contains(&(r + 1))) {
+                    meta.hidden_rows.insert(r + 1);
+                }
                 rows.push((r + 1, cells));
             }
         }
@@ -294,10 +335,6 @@ pub fn read(
             SheetVisible::Hidden => "hidden",
             SheetVisible::VeryHidden => "veryHidden",
         };
-        let mut spans = reader
-            .merge_cells_by_sheet_name(&sheet.name)
-            .map_err(invalid)?;
-        spans.sort_by_key(|span| span.start);
         merges += spans.len();
         if merges > max_merges {
             return Err(Error::Limit("max_merges", max_merges));
@@ -320,11 +357,13 @@ pub fn read(
             hidden_rows: meta.hidden_rows,
             hidden_columns: meta.hidden_columns,
             centered: meta.centered,
+            unseen: std::mem::take(&mut unseen.silent()[0]),
         });
     }
+    let formats = formats.into_iter();
     Ok(Some(Book {
         date1904: reader.has_1904_epoch(),
-        formats,
+        formats: formats.filter_map(|(id, code)| Some((id, code?))).collect(),
         sheets,
     }))
 }

@@ -1,4 +1,8 @@
-"""Evaluate the saved rankings and linked fields. This step alone reads answers."""
+"""Evaluate the saved rankings and linked fields. This step alone reads answers.
+
+A ranking over new texts (rank.py --ledger) carries source.json: its split, files, texts and the DocTwill build. Then
+OUT gets identity.json (benchmarks/identity.py) beside files.csv, for the page.
+"""
 
 import argparse
 import csv
@@ -104,6 +108,11 @@ def evaluate(q, target, passages, ranks, index, layer):
 
 def run(bundle, rankings, out):
     bank, coverage, layers = load_bank(bundle)
+    made = None
+    if (rankings / "source.json").exists():
+        made = json.loads((rankings / "source.json").read_text())
+        chosen = set(made["files"])
+        bank = {f: q for f, q in bank.items() if f in chosen}
     out.mkdir(parents=True, exist_ok=True)
     write(out / "inventory.csv", coverage)
     totals = defaultdict(Counter)
@@ -238,6 +247,24 @@ def run(bundle, rankings, out):
     if examples:
         write(out / "examples.csv", [examples[k] for k in sorted(examples)])
     (out / "encoder.json").write_bytes((rankings / "encoder.json").read_bytes())
+    if made is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        import identity
+
+        identity.write(
+            out,
+            "cad/score.py",
+            made["split"],
+            made["files"],
+            corpus=made["corpus"],
+            texts=made["texts"],
+            doctwill=made["doctwill"],
+            versions={"doctwill": made["capture"].get("version")},
+            references={
+                "drawing questions": bundle / "bank/qa.sqlite"
+            },  # "bank" is the facet bank of facets/run.py
+            rows="files.csv",
+        )
 
 
 if __name__ == "__main__":

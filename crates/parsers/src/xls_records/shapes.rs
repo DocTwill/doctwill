@@ -1,0 +1,376 @@
+//! Worksheet drawing text. BIFF interleaves Obj and TxO with the OfficeArt stream. The two
+//! empty client records identify where to attach them (MS-XLS 2.4.170, 2.5.194–195).
+use super::{Biff, CONTINUE, Drawing, Object, Records, Shown, long, record, whole, word};
+use crate::sheet_shapes::{Shape, alternative, paragraph};
+use std::collections::{HashMap, HashSet};
+
+pub(super) const TXO: u16 = 0x01b6;
+pub(super) const TEXTBOX: &[u8] = &[0, 0, 0x0d, 0xf0, 0, 0, 0, 0];
+
+/// Reads only successive Continue records. A broken text cannot consume the next Obj or drawing.
+fn more<'a>(stream: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+    if word(stream, *at)? != CONTINUE {
+        return None;
+    }
+    let mut end = *at;
+    let (_, data) = record(stream, &mut end)?;
+    if word(stream, end) == Some(0x005d) && data.ends_with(&[0, 0, 0x11, 0xf0, 0, 0, 0, 0]) {
+        // Excel can resume the OfficeArt stream in a Continue after the last formatting run.
+        return None;
+    }
+    *at = end;
+    Some(data)
+}
+
+/// TxO (MS-XLS 2.4.329). The first set of continuations supplies exactly cchText UTF-16 units,
+/// with a fresh compression flag in each. The second set holds only formatting, even if it
+/// looks like text. Never reserve or iterate over bytes that the file only claims to have.
+fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
+    let count = usize::from(word(data, 10)?);
+    let runs = usize::from(word(data, 12)?);
+    let formula = usize::from(word(data, 16)?);
+    if data.len() != 18 + formula || !formula.is_multiple_of(2) {
+        return None;
+    }
+    if count == 0 {
+        return (runs == 0).then(String::new);
+    }
+    if runs < 16 || !runs.is_multiple_of(8) {
+        return None;
+    }
+    let mut units = Vec::new();
+    while units.len() < count {
+        let (&flag, bytes) = more(stream, at)?.split_first()?;
+        match flag {
+            0 => units.extend(bytes.iter().copied().map(u16::from)),
+            1 if bytes.len().is_multiple_of(2) => {
+                units.extend(
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_le_bytes),
+                );
+            }
+            _ => return None,
+        }
+    }
+    if units.len() != count {
+        return None;
+    }
+    let mut left = runs;
+    while left > 0 {
+        left = left.checked_sub(more(stream, at)?.len())?;
+    }
+    String::from_utf16(&units).ok()
+}
+
+/// One OfficeArt stream and its client records. Each worksheet and each chart has its own
+/// coordinate system and its own object id namespace.
+#[derive(Default)]
+pub(super) struct Art {
+    drawing: Drawing,
+    chart: bool,
+    pub current: Object,
+    drawn: Object,
+    /// Where the last drawing record ended. Only an adjacent record can continue it.
+    next: usize,
+    previous: u16,
+    linked: bool,
+    objects: Vec<Object>,
+    /// FtCmo ids must be unique within this substream. True for a note.
+    ids: HashMap<u16, bool>,
+    duplicates: HashSet<u16>,
+    notes: Vec<(u16, (u16, u16))>,
+}
+
+impl Art {
+    pub fn new(chart: bool) -> Self {
+        Self {
+            chart,
+            ..Self::default()
+        }
+    }
+
+    fn keep(&mut self) {
+        let object = std::mem::take(&mut self.current);
+        if !object.pictures.is_empty() || !object.texts.is_empty() || object.caption.present() {
+            self.objects.push(object);
+        }
+    }
+
+    /// A drawing with its own text but no following Obj is not the drawing of the next Obj.
+    fn unclaimed(&mut self) {
+        if self.drawn.caption.present() {
+            self.drawn.caption.broken = true;
+            self.objects.push(std::mem::take(&mut self.drawn));
+        }
+    }
+
+    pub fn record(
+        &mut self,
+        tag: u16,
+        data: &[u8],
+        stream: &[u8],
+        start: usize,
+        at: &mut usize,
+        biff: Biff,
+    ) {
+        let previous = if start == self.next { self.previous } else { 0 };
+        match tag {
+            // Excel resumes the drawing in either MSODRAWING or CONTINUE between
+            // objects. The marker before TxO continues the shape before Obj.
+            0x00ec | CONTINUE if tag == 0x00ec || matches!(previous, 0x005d | TXO) => {
+                self.unclaimed();
+                let data = whole(stream, at, data);
+                self.linked = previous == 0x005d && data.as_ref() == TEXTBOX;
+                self.drawn = self.drawing.read(&data, self.chart);
+            }
+            0x005d => {
+                self.keep();
+                self.current = std::mem::take(&mut self.drawn);
+                if biff != Biff::Unicode {
+                    return;
+                }
+                let caption = &mut self.current.caption;
+                caption.identify(data);
+                caption.broken |= !matches!(previous, 0x00ec | CONTINUE);
+                if let Some(id) = caption.id
+                    && self.ids.insert(id, caption.note).is_some()
+                {
+                    self.duplicates.insert(id);
+                }
+            }
+            TXO if biff == Biff::Unicode => {
+                let linked = self.linked && matches!(previous, 0x00ec | CONTINUE);
+                self.current.caption.read(data, stream, at, linked);
+            }
+            0x001c if biff == Biff::Unicode => {
+                if let (Some(id), Some(cell)) = (word(data, 6), word(data, 0).zip(word(data, 2))) {
+                    self.notes.push((id, cell));
+                }
+            }
+            _ => {}
+        }
+        self.previous = tag;
+        self.next = *at;
+    }
+
+    /// Chart text boxes have no sheet coordinates of their own. Use the enclosing chart's
+    /// anchor and visibility. Do not associate its local object numbers with notes on the sheet.
+    pub fn include(&mut self, mut chart: Self) {
+        chart.keep();
+        chart.unclaimed();
+        let parent = &self.current;
+        for mut child in chart.objects {
+            if !child.caption.present() {
+                continue;
+            }
+            child.caption.broken |= !parent.caption.chart
+                || parent.caption.broken
+                || parent.corner.is_none()
+                || child
+                    .caption
+                    .id
+                    .is_some_and(|id| chart.duplicates.contains(&id));
+            child.caption.id = parent.caption.id;
+            child.whole = parent.whole;
+            child.corner = parent.corner;
+            child.place = parent.place;
+            // A chart has shape ids of its own. Keep them distinct from those of the
+            // worksheet and of the next embedded chart.
+            child.hider = parent
+                .hider
+                .or(child.hider.map(|id| self.drawing.shapes + id));
+            child.pictures.clear();
+            self.objects.push(child);
+        }
+        self.drawing.shapes += chart.drawing.shapes;
+    }
+
+    pub fn finish(mut self, sheet: &mut Shown) {
+        self.keep();
+        self.unclaimed();
+        for (id, cell) in self.notes {
+            if self.ids.get(&id) == Some(&false) || self.duplicates.contains(&id) {
+                sheet.disputed.insert(cell);
+                self.duplicates.insert(id);
+            }
+        }
+        for object in &mut self.objects {
+            object.caption.broken |= object
+                .caption
+                .id
+                .is_some_and(|id| self.duplicates.contains(&id))
+                || (!self.chart && object.corner.is_none());
+        }
+        sheet.objects = self.objects;
+    }
+}
+
+/// A shape's own text, separate from the series labels of a chart and the note on a cell.
+#[derive(Default)]
+pub(super) struct Caption {
+    id: Option<u16>,
+    pub broken: bool,
+    pub expects_text: bool,
+    note: bool,
+    chart: bool,
+    secret: bool,
+    description: Option<String>,
+    word_art: Option<String>,
+    geometry: bool,
+    description_expected: bool,
+    text: Option<String>,
+}
+
+impl Caption {
+    /// The common object header (FtCmo). A note uses the same text records as a text box,
+    /// but it is already told with its cell. Its drawing is normally hidden.
+    fn identify(&mut self, data: &[u8]) {
+        self.id = word(data, 6);
+        let kind = word(data, 4);
+        self.note = kind == Some(0x19);
+        self.chart = kind == Some(5);
+        self.broken |= !matches!(kind, Some(0..=9 | 11..=20 | 25 | 30));
+        self.broken |= data.len() < 22 || word(data, 0) != Some(0x15) || word(data, 2) != Some(18);
+    }
+
+    fn read(&mut self, data: &[u8], stream: &[u8], at: &mut usize, linked: bool) {
+        self.secret = word(data, 0).is_some_and(|flags| flags & 0x8000 != 0);
+        self.broken |= !linked || !self.expects_text || self.text.is_some();
+        self.expects_text = false;
+        let text = textbox(data, stream, at);
+        self.broken |= text.is_none();
+        self.text = Some(text.unwrap_or_default());
+    }
+
+    fn present(&self) -> bool {
+        !self.note
+            && (self.expects_text
+                || self.text.is_some()
+                || self.description_expected
+                || self.geometry)
+    }
+
+    fn lines(&self) -> Option<Vec<String>> {
+        if self.broken || self.expects_text {
+            return None;
+        }
+        let mut lines = Vec::new();
+        if self.geometry {
+            lines.extend(paragraph(self.word_art.as_deref()?));
+        }
+        if let Some(text) = self.text.as_deref().and_then(paragraph)
+            && !lines.contains(&text)
+        {
+            lines.push(text);
+        }
+        if let Some(description) = self
+            .description
+            .as_deref()
+            .and_then(|s| alternative(s, &lines))
+        {
+            lines.insert(0, description);
+        }
+        Some(lines)
+    }
+}
+
+/// MS-ODRAW 2.3.4.4 and 2.3.22.2. A complex string includes its terminating UTF-16 zero.
+fn terminated(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_suffix(&[0, 0])?;
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    if !tail.is_empty() {
+        return None;
+    }
+    let units = pairs.iter().copied().map(u16::from_le_bytes);
+    String::from_utf16(&units.collect::<Vec<_>>())
+        .ok()
+        .filter(|s| !s.contains('\0'))
+}
+
+impl Object {
+    /// An OfficeArt property table stores all six-byte entries first, then the complex values
+    /// in the same order. An overrun can hide a visibility flag or change a description's owner.
+    pub(super) fn properties(&mut self, number: usize, count: usize, data: &[u8]) -> Option<()> {
+        let (entries, mut extra) = data.split_at_checked(count * 6)?;
+        for entry in entries.as_chunks::<6>().0 {
+            let key = word(entry, 0)?;
+            let value = long(entry, 2)?;
+            if key & 0x8000 != 0 {
+                self.caption.description_expected |= key & 0x3fff == 0x0381;
+                let (bytes, rest) = extra.split_at_checked(value as usize)?;
+                extra = rest;
+                let slot = match key & 0x3fff {
+                    0x0381 => &mut self.caption.description,
+                    0x00c0 => &mut self.caption.word_art,
+                    _ => continue,
+                };
+                if slot.replace(terminated(bytes)?).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            match key & 0x3fff {
+                0x0104 | 0x0186 if key & 0x4000 != 0 && value > 0 => self.pictures.push(value),
+                0x03bf if value & 0x0002_0002 == 0x0002_0002 => {
+                    self.hider.get_or_insert(number);
+                }
+                0x00ff if value & 0x4000_4000 == 0x4000_4000 => self.caption.geometry = true,
+                _ => {}
+            }
+        }
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Captions {
+    pub visible: Vec<Shape>,
+    pub hidden: usize,
+    pub lost: usize,
+}
+
+impl Records {
+    pub(crate) fn captions(&self, index: usize) -> Captions {
+        let mut found = Captions::default();
+        let Some(sheet) = self.sheets.get(index) else {
+            return found;
+        };
+        let mut hidden = HashSet::new();
+        for object in &sheet.objects {
+            let caption = &object.caption;
+            if !caption.present() {
+                continue;
+            }
+            let Some(lines) = caption.lines() else {
+                found.lost += 1;
+                continue;
+            };
+            if lines.is_empty() {
+                continue;
+            }
+            let hider = if self.undrawn {
+                Some(object.whole)
+            } else {
+                sheet.hider(object)
+            };
+            if let Some(hider) = hider {
+                hidden.insert(hider);
+            } else if caption.secret {
+                found.hidden += 1;
+            } else {
+                found.visible.push(Shape {
+                    at: object.corner,
+                    lines,
+                    ..Shape::default()
+                });
+            }
+        }
+        found.hidden += hidden.len();
+        found.visible.sort_by_key(|shape| shape.at);
+        found
+    }
+}

@@ -7,6 +7,14 @@ from enum import Enum
 
 @dataclass(frozen=True)
 class OCRConfig:
+    """Settings for OCRAgent and UnifiedDocumentLoader.
+
+    Structured replies are on by default. max_concurrency defaults to four and
+    context_pages to zero (maximum four on either side). For a native Loader,
+    pass context_pages directly. Passing only OCRConfig as ocr selects local
+    Tesseract and uses its language setting.
+    """
+
     structured: bool = True
     context_pages: int = 0
     max_concurrency: int = 4
@@ -68,6 +76,8 @@ class BaseOCR(ABC):
 
 
 class OCRProvider(str, Enum):
+    """Provider names accepted by the compatibility OCR adapters."""
+
     TESSERACT = "tesseract"
     OPENAI = "openai"
     OPENAI_COMPATIBLE = "openai_compatible"

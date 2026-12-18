@@ -1,0 +1,290 @@
+//! What a cell holds, told by the characters that it shows.
+use std::borrow::Cow;
+
+/// The kind of a value in a table, as a reader sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Words, and codes such as `A-12`, `007` or `1.2.1`.
+    Text,
+    /// Four digits from 1900 to 2100.
+    Year,
+    /// A date or a time of day.
+    Date,
+    Number,
+    /// Nothing at all, or a dash or dots in the place of a value.
+    Nothing,
+}
+
+impl Shown {
+    pub fn of(text: &str) -> Self {
+        let text = text.trim();
+        let mark = |c| dash(c) || space(c) || matches!(c, '.' | '…' | '*');
+        if text.chars().map(plain).all(mark) {
+            return Self::Nothing;
+        }
+        // No date, amount or number is this long.
+        if text.len() > 64 {
+            return Self::Text;
+        }
+        let text = &*latin(text);
+        match () {
+            _ if !text.contains(|c: char| c.is_ascii_digit()) => Self::Text,
+            _ if text.len() == 4 && text.parse().is_ok_and(|n| (1900..=2100).contains(&n)) => {
+                Self::Year
+            }
+            _ if date(text) => Self::Date,
+            _ if number(text) => Self::Number,
+            _ => Self::Text,
+        }
+    }
+}
+
+/// Whether a cell holds nothing but an amount, or a dash in its place. Amounts tell the rows of a
+/// table apart, not its subject, and there are many of them, so a text for an encoder is better
+/// without. Years, dates and codes such as `007` are no amounts, and neither is a whole number in
+/// the `first` cell of a row: it is often the key. Other numbers of orders or parts look like
+/// amounts. A search for words in the whole text finds them.
+pub fn is_amount(cell: &str, first: bool) -> bool {
+    match Shown::of(cell) {
+        Shown::Number => !first || !digits(&latin(cell.trim())),
+        kind => kind == Shown::Nothing,
+    }
+}
+
+/// Whether a cell holds digits and nothing else. No year: those are names.
+pub fn is_number(cell: &str) -> bool {
+    digits(&latin(cell)) && Shown::of(cell) != Shown::Year
+}
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The zeros of the scripts in use that have digits of their own. One to nine follow each.
+const ZEROS: [char; 17] = [
+    '٠', '۰', '०', '০', '੦', '૦', '୦', '௦', '౦', '೦', '൦', '๐', '໐', '༠', '၀', '០', '᠐',
+];
+
+/// The digit or mark of ASCII that stands for the same: full-width forms, and what other scripts
+/// write in numbers.
+fn plain(c: char) -> char {
+    let ascii = |code: u32| char::from_u32(code).unwrap_or(c);
+    match c {
+        '\0'..='\u{7f}' => c,
+        '\u{ff01}'..='\u{ff5e}' => ascii(c as u32 - 0xfee0),
+        '٫' => '.',
+        '٬' => ',',
+        '٪' => '%',
+        _ => (ZEROS.iter().map(|&zero| zero as u32))
+            .find(|zero| (*zero..zero + 10).contains(&(c as u32)))
+            .map_or(c, |zero| ascii(c as u32 - zero + '0' as u32)),
+    }
+}
+
+fn latin(text: &str) -> Cow<'_, str> {
+    match text.is_ascii() {
+        true => Cow::Borrowed(text),
+        false => text.chars().map(plain).collect(),
+    }
+}
+
+fn dash(c: char) -> bool {
+    matches!(c, '-' | '\u{2010}'..='\u{2015}' | '−')
+}
+
+/// A space, also one that a program puts between groups of digits. No line break.
+fn space(c: char) -> bool {
+    c.is_whitespace() && !c.is_control()
+}
+
+/// What Unicode calls a currency symbol.
+fn currency(c: char) -> bool {
+    matches!(
+        c,
+        '$' | '¢'..='¥' | '֏' | '؋' | '৲' | '৳' | '৻' | '૱' | '௹' | '฿' | '៛'
+            | '\u{20a0}'..='\u{20cf}' | '﷼' | '﹩' | '￠' | '￡' | '￥' | '￦'
+    )
+}
+
+/// `2024-01-31`, `31/1/24`, `31.1.2024 12:30` or `7:05 PM`.
+fn date(text: &str) -> bool {
+    let half = |c| matches!(c, 'A' | 'P' | 'M' | 'a' | 'p' | 'm');
+    let text = text.trim_end_matches(half).trim_end();
+    let known = |b: u8| b.is_ascii_digit() || b"/-.: ".contains(&b);
+    if !text.bytes().all(known) {
+        return false;
+    }
+    let parts = text.split(|c: char| !c.is_ascii_digit()).map(str::len);
+    let parts: Vec<_> = parts.collect();
+    let clock = text.contains(':') && parts.iter().all(|&n| (1..=2).contains(&n));
+    clock || matches!(parts[..], [1..=2, 1..=2, 2 | 4, ..] | [4, 1..=2, 1..=2, ..])
+}
+
+/// `1,234.5`, `(12)`, `NT$ 1 200`, `-3 %`, `1.2E+05`, or `▲ 5.0` as Excel can write a negative number
+/// in Japan. A leading zero shows a code, and so do groups of digits that are none of a number, as
+/// in `1.2.1` or `555 12 34`.
+fn number(text: &str) -> bool {
+    let around = |c: char| dash(c) || space(c) || currency(c) || "()+▲▼△▽↑↓%‰".contains(c);
+    let mut text = text.trim_matches(around);
+    if let Some((unit, amount)) = text.split_once('$')
+        && unit.len() <= 3
+        && unit.bytes().all(|b| b.is_ascii_uppercase())
+    {
+        text = amount.trim_start_matches(around);
+    }
+    let (text, exponent) = text.split_once(['E', 'e']).unwrap_or((text, "0"));
+    if !digits(exponent.trim_start_matches(['+', '-'])) {
+        return false;
+    }
+    let (whole, decimals) = match text.rfind(['.', ',']) {
+        // A mark that comes again stands between groups.
+        Some(at) if !text[..at].contains(&text[at..=at]) => (&text[..at], &text[at + 1..]),
+        _ => (text, "0"),
+    };
+    let code = |whole: &str| whole.len() > 1 && whole.starts_with('0');
+    if !digits(decimals) || text.is_empty() {
+        return false;
+    }
+    if whole.is_empty() || digits(whole) {
+        return !code(whole);
+    }
+    let group = |c| space(c) || matches!(c, '.' | ',' | '\'' | '’');
+    let Some(mark) = whole.chars().find(|&c| group(c)) else {
+        return false;
+    };
+    // In India the groups in the middle have two digits.
+    let mut groups = whole.split(mark);
+    let first = groups
+        .next()
+        .is_some_and(|g| digits(g) && g.len() <= 3 && !code(g));
+    let last = groups
+        .next_back()
+        .is_some_and(|g| digits(g) && g.len() == 3);
+    first && last && groups.all(|g| digits(g) && matches!(g.len(), 2 | 3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Shown::{self, *},
+        is_amount,
+    };
+
+    #[test]
+    fn the_characters_of_a_cell_tell_its_kind() {
+        for (kind, cells) in [
+            (
+                Number,
+                &[
+                    "0",
+                    "7",
+                    "1,2",
+                    "3120",
+                    "306194861",
+                    "0.5",
+                    ".05",
+                    "-5.2",
+                    "(1,234.50)",
+                    "1.234,5",
+                    "12,34,567",
+                    "1 200",
+                    "1\u{202f}234\u{a0}€",
+                    "1'234.5",
+                    "NT$ 1,200",
+                    "US$1 300",
+                    "-3 %",
+                    "12.5‰",
+                    "1.2E+05",
+                    "2.0e-11",
+                    "1.234.567",
+                    "▼5.0%",
+                    "△ 1,200",
+                    "−5.0",
+                    "₹ 12,34,567",
+                    "1 234,50 ₽",
+                    "฿500",
+                    "1\u{2009}234\u{2009}567",
+                    "１２",
+                    "（１，２３４．５０）",
+                    "－５",
+                    "٣٬٤٥٦٫٧",
+                    "۱۲٪",
+                    "१२,३४,५६७",
+                    "๑๒๓",
+                ][..],
+            ),
+            (Year, &["1900", "2024", " 2100 ", "２０２４", "٢٠٢٤"]),
+            (
+                Date,
+                &[
+                    "2024-01-31",
+                    "31/1/24",
+                    "31.1.2024 12:30",
+                    "7:05 PM",
+                    "23:59:01",
+                    "2024/1/5",
+                    "２０２４／１／５",
+                ],
+            ),
+            (
+                Nothing,
+                &["", " ", "-", "—", "...", "…", "**", "－", "−", "―"],
+            ),
+            (
+                Text,
+                &[
+                    "Net",
+                    "007",
+                    "02 9123 4567",
+                    "555 12 34",
+                    "1.2.1",
+                    "A-12",
+                    "510-841-8484",
+                    "5 kg",
+                    "Q1",
+                    "1 2",
+                    "12,",
+                    "1,23,",
+                    "E5",
+                    "5E",
+                    "1 234,",
+                    "n/a",
+                    "1-5%",
+                    "1.2.1.1",
+                    "0123.5",
+                    "45CR",
+                    "100.00 Cr",
+                    "EUR 12.50",
+                    "5%%a",
+                    "1\n200",
+                    "००७",
+                    "三",
+                    "½",
+                    "▼",
+                    "minus 5",
+                ],
+            ),
+        ] {
+            for cell in cells {
+                assert_eq!(Shown::of(cell), kind, "{cell:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_number_can_be_the_key_of_its_row() {
+        assert!(is_amount("306194861", false) && !is_amount("306194861", true));
+        assert!(is_amount("1,200", true) && is_amount("-5", true) && is_amount("0.5", true));
+        assert!(!is_amount("2024", false) && !is_amount("007", false) && !is_amount("Net", true));
+        assert!(is_amount("-", false) && is_amount("…", true));
+        assert!(is_amount("१२३४", false) && !is_amount("१२३४", true) && is_amount("－", true));
+    }
+
+    #[test]
+    fn long_cells_are_text() {
+        assert_eq!(Shown::of(&"9".repeat(65)), Text);
+        assert_eq!(Shown::of(&"1,".repeat(1 << 20)), Text);
+        assert_eq!(Shown::of(&"１".repeat(1 << 20)), Text);
+        assert_eq!(Shown::of(&"-".repeat(1 << 20)), Nothing);
+    }
+}

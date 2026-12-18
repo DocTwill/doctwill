@@ -1,102 +1,520 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
-use doctwill_core::{Result, invalid};
+use crate::spreadsheet::{area, position};
+use calamine::Dimensions;
+use doctwill_core::{Builder, Result, invalid};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
+use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read},
 };
 use zip::ZipArchive;
+
+/// Levels between a drawing object and its sheet or slide. Groups are rarely nested at all. The
+/// bound keeps hostile nesting linear.
+pub(crate) const NESTING: usize = 64;
+/// What follows the cells is kept up to this size for all sheets together. The longest of the
+/// development files has 0.8 MB, and 0.9 MB in all its sheets.
+const REST: usize = 16 << 20;
+
+/// What a workbook shows of the objects above its cells. Excel switches with Ctrl+6.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Objects {
+    #[default]
+    All,
+    /// A gray box stands in the place of each picture and each chart.
+    Boxes,
+    None,
+}
+impl Objects {
+    /// What the workbook says, and whether it says that clearly. Any other word does not say that
+    /// the objects show.
+    fn of(book: Node<'_, '_>) -> (Self, bool) {
+        let mut properties = book.children();
+        let properties = properties.find(|n| n.tag_name().name() == "workbookPr");
+        match properties.and_then(|n| n.attribute("showObjects")) {
+            None | Some("all") => (Objects::All, true),
+            Some("placeholders") => (Objects::Boxes, true),
+            Some(word) => (Objects::None, word == "none"),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Hidden {
     pub part: String,
+    pub objects: Objects,
     pub code_name: Option<String>,
     pub rich: Vec<(usize, u32, u32)>,
-    rows: HashSet<u32>,
-    columns: HashSet<u32>,
+    pub rows: HashSet<u32>,
+    pub columns: HashSet<u32>,
+    /// ISO 29500-1 §18.3.1.40: an array has one formula at the upper
+    /// left and one ref for its entire result, including empty positions.
+    pub arrays: HashMap<(u32, u32), (u32, u32)>,
+    pub data_tables: usize,
+    /// The sheet hides a row or a column, and the file does not say which. So none of its cells is
+    /// told: a cell that shows cannot be told from one that does not.
+    pub unclear: bool,
+    /// A row or a column counts as hidden, because its flag does not say whether it shows.
+    pub guessed: bool,
+    /// The reader of the cells would take a value of this sheet for another one without a word.
+    pub odd: bool,
+    /// So it is with a format. It can be one that shows nothing.
+    pub vague: bool,
     dimension: Option<std::ops::Range<usize>>,
+    /// Rows that stay in view while the sheet scrolls.
+    pub frozen: u32,
+    /// The part after the cells: filters, validation, controls and links to other parts.
+    pub rest: String,
+    /// What follows the cells is too long to keep.
+    pub cut: bool,
+    /// The member ended with an unfinished worksheet, or the tail
+    /// after the cells could not be parsed to the end of the root.
+    pub unfinished: bool,
+    pub uses_strings: bool,
 }
 impl Hidden {
-    pub fn row_hidden(&self, row: u32) -> bool {
-        self.rows.contains(&row)
+    /// Hidden rows and hidden columns, each in ascending order.
+    pub fn sorted(&self) -> [Vec<u32>; 2] {
+        [&self.rows, &self.columns].map(|lines| {
+            let mut lines: Vec<_> = lines.iter().copied().collect();
+            lines.sort_unstable();
+            lines
+        })
     }
     pub fn contains(&self, row: u32, col: u32) -> bool {
-        self.rows.contains(&row) || self.columns.contains(&col)
+        self.unclear || self.rows.contains(&row) || self.columns.contains(&col)
+    }
+    /// The merged areas of the sheet, and the number of those whose place cannot be read. Excel
+    /// opens a sheet without such an area. Nothing when the part after the cells was too long to
+    /// keep.
+    pub fn merges(&self) -> Result<Option<(Vec<Dimensions>, usize)>> {
+        let (mut merges, mut lost) = (Vec::new(), 0);
+        if self.cut {
+            return Ok(None);
+        }
+        if self.rest.contains("mergeCell") {
+            let mut xml = Reader::from_str(&self.rest);
+            // The text begins behind the end of the cells and goes on to the end of the part.
+            xml.config_mut().allow_unmatched_ends = true;
+            loop {
+                match xml.read_event().map_err(invalid)? {
+                    Event::Start(tag) | Event::Empty(tag)
+                        if tag.local_name().as_ref() == "mergeCell" =>
+                    {
+                        let place = tag.try_get_attribute("ref").map_err(invalid)?;
+                        match place.and_then(|place| area(&place.value)) {
+                            Some(area) => merges.push(area),
+                            None => lost += 1,
+                        }
+                    }
+                    Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
+                    Event::Eof => break,
+                    _ => (),
+                }
+            }
+        }
+        Ok(Some((merges, lost)))
+    }
+    /// Whether the sheet is protected, so that its cells can keep their formulas to themselves.
+    pub fn protected(&self) -> bool {
+        // Where the part after the cells is too long to keep, nothing says that it is not.
+        let on = |value: &str| matches!(value, "1" | "true");
+        self.cut
+            || self.unfinished
+            || attribute(&self.rest, "sheetProtection", "sheet").is_some_and(on)
+    }
+    /// What hides text boxes, other shapes and controls.
+    pub fn folds(&self) -> Folds {
+        self.stretches(self.objects == Objects::None)
+    }
+    /// What hides pictures and charts.
+    pub fn folds_of_pictures(&self) -> Folds {
+        self.stretches(self.objects != Objects::All)
+    }
+    /// The hidden rows and the hidden columns as stretches.
+    fn stretches(&self, all: bool) -> Folds {
+        let lines = self.sorted().map(|lines| {
+            let mut stretches: Vec<[u32; 2]> = Vec::new();
+            for line in lines {
+                match stretches.last_mut() {
+                    Some(stretch) if stretch[1] + 1 == line => stretch[1] = line,
+                    _ => stretches.push([line, line]),
+                }
+            }
+            stretches
+        });
+        Folds {
+            all,
+            lines,
+            unclear: self.unclear,
+        }
     }
 }
 
-fn number(tag: &BytesStart<'_>, key: &str) -> Result<Option<u32>> {
-    tag.try_get_attribute(key)
-        .map_err(invalid)?
-        .map(|a| a.value.parse().map_err(invalid))
-        .transpose()
+/// What a sheet hides, to be asked about each object above its cells.
+pub(crate) struct Folds {
+    /// The workbook shows no object of this kind.
+    all: bool,
+    lines: [Vec<[u32; 2]>; 2],
+    unclear: bool,
+}
+impl Folds {
+    /// Whether nothing is to be seen of an object. One that moves and sizes with its cells comes
+    /// with their rows and columns.
+    pub fn hide(&self, cells: Option<([u32; 2], [u32; 2])>) -> bool {
+        self.all || cells.is_some_and(|(rows, columns)| self.cover(rows, columns))
+    }
+    /// Whether every row, or every column, of a stretch of cells is hidden, or
+    /// may be: a sheet that does not say what it hides tells no cell.
+    fn cover(&self, rows: [u32; 2], columns: [u32; 2]) -> bool {
+        let mut pairs = self.lines.iter().zip([rows, columns]);
+        self.unclear
+            || pairs.any(|(stretches, [first, last])| {
+                let next = stretches.partition_point(|stretch| stretch[1] < first);
+                let hidden = stretches.get(next);
+                first <= last && hidden.is_some_and(|&[from, to]| from <= first && last <= to)
+            })
+    }
+}
+impl super::bands::Hiding for Hidden {
+    fn row(&self, row: u32) -> bool {
+        self.unclear || self.rows.contains(&row)
+    }
+    fn column(&self, column: u32) -> bool {
+        self.unclear || self.columns.contains(&column)
+    }
 }
 
-fn scan(input: impl Read) -> Result<Hidden> {
-    let mut xml = Reader::from_reader(BufReader::new(input));
+/// What an attribute says, if it is a truth value as the file formats write them.
+pub(crate) fn truth(value: &str) -> Option<bool> {
+    let is = |words: [&str; 3]| {
+        let mut words = words.iter();
+        words.any(|word| value.trim().eq_ignore_ascii_case(word))
+    };
+    match is(["1", "true", "on"]) {
+        false if is(["0", "false", "off"]) => Some(false),
+        true => Some(true),
+        false => None,
+    }
+}
+
+/// Whether the value of an attribute `hidden` hides. One that is no truth value does, for nothing
+/// says that the thing shows.
+pub(crate) fn flagged(value: &str) -> bool {
+    truth(value) != Some(false)
+}
+
+/// Whether a sheet in this state is hidden. A state that no workbook has counts as hidden too.
+pub(crate) fn away(state: Option<&str>) -> bool {
+    // Some programs write `show`.
+    !matches!(state, None | Some("visible" | "show"))
+}
+
+/// Whether a drawing object is hidden itself, and with it what it holds. One with a style that is
+/// too long to read counts as hidden.
+fn hides_itself(shape: Node<'_, '_>) -> bool {
+    const STYLE: usize = 4096;
+    // The properties come first. Comments before them are not passed over without end.
+    fn first<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+        node.children().take(16).find(|n| n.is_element())
+    }
+    let own = first(shape).filter(|n| n.tag_name().name().starts_with("nv"));
+    let own = own.and_then(first).and_then(|n| n.attribute("hidden"));
+    // VML says it in a style, such as `position:absolute;visibility:hidden`.
+    let style = shape.attribute("style").unwrap_or("");
+    own.is_some_and(flagged)
+        || style.len() > STYLE
+        || style.split(';').any(|rule| {
+            rule.split_once(':').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("visibility")
+                    && value.trim().eq_ignore_ascii_case("hidden")
+            })
+        })
+}
+
+/// Whether the author hid a drawing object, or a group around it. One that is nested too deep to
+/// look at all groups around it counts as hidden.
+pub(crate) fn hides(node: Node<'_, '_>) -> bool {
+    let mut around = node.ancestors();
+    around.by_ref().take(NESTING).any(hides_itself) || around.next().is_some()
+}
+
+/// What hides a drawing object, so that a hidden group counts once whatever it holds: the outermost
+/// object that is hidden itself. `anchor` is the place on the sheet that holds the object. It
+/// answers where its cells are `folded` away, and for an object that is nested too deep to tell.
+pub(crate) fn hider<'a, 'i>(
+    node: Node<'a, 'i>,
+    anchor: Node<'a, 'i>,
+    folded: bool,
+) -> Option<Node<'a, 'i>> {
+    if !folded && !hides(node) {
+        return None;
+    }
+    let around = node.ancestors().take_while(|n| *n != anchor && !folded);
+    let outer = around.take(NESTING).filter(|n| hides_itself(*n)).last();
+    Some(outer.unwrap_or(anchor))
+}
+
+/// The value of an attribute of the first tag with this name.
+pub(crate) fn attribute<'a>(xml: &'a str, tag: &str, key: &str) -> Option<&'a str> {
+    let mut from = 0;
+    loop {
+        let at = from + xml[from..].find(tag)?;
+        from = at + tag.len();
+        let opens = xml[..at].ends_with('<') || xml[..at].ends_with(':');
+        if opens && xml[from..].starts_with([' ', '/', '>', '\n', '\r', '\t']) {
+            let inside = &xml[from..from + xml[from..].find('>')?];
+            return inside.match_indices(key).find_map(|(at, _)| {
+                let value = inside[at + key.len()..].trim_start().strip_prefix('=')?;
+                let value = value.trim_start();
+                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                let own = inside[..at].ends_with(|c: char| c.is_ascii_whitespace());
+                own.then(|| value[1..].split(quote).next()).flatten()
+            });
+        }
+    }
+}
+
+/// A name without its prefix. Names are too short for a search that has to be set up.
+fn local(name: &str) -> &str {
+    let prefix = name.bytes().position(|b| b == b':');
+    prefix.map_or(name, |prefix| &name[prefix + 1..])
+}
+
+/// The attributes of a tag as they stand in the file, up to one that is malformed. Those of the XML
+/// reader compare each one with all before it, which takes longer than the rest of a scan.
+struct Raw<'a>(&'a str);
+
+impl<'a> Iterator for Raw<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let bytes = self.0.as_bytes();
+        // Most cell attributes have one ASCII letter, with no spaces
+        // around the equals sign. Keep the general spelling below.
+        if let [b' ', b'a'..=b'z', b'=', b'"', rest @ ..] = bytes {
+            let close = 4 + rest.iter().position(|&b| b == b'"')?;
+            let pair = (&self.0[1..2], &self.0[4..close]);
+            self.0 = &self.0[close + 1..];
+            return Some(pair);
+        }
+        let start = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
+        let equals = start + bytes[start..].iter().position(|&b| b == b'=')?;
+        let space = bytes[equals + 1..].iter();
+        let open = equals + 1 + space.take_while(|b| b.is_ascii_whitespace()).count();
+        let quote = *bytes.get(open).filter(|b| matches!(b, b'"' | b'\''))?;
+        let close = open + 1 + bytes[open + 1..].iter().position(|&b| b == quote)?;
+        let found = (
+            self.0[start..equals].trim_ascii_end(),
+            &self.0[open + 1..close],
+        );
+        self.0 = &self.0[close + 1..];
+        Some(found)
+    }
+}
+
+/// What the tag of a row or a column says.
+#[derive(Default)]
+pub(crate) struct Line<'a> {
+    /// The number of the row, or of the first column, and that of the last column.
+    first: Option<&'a str>,
+    last: Option<&'a str>,
+    /// It does not show: the file marks it as hidden, or gives it no height or no width, which is
+    /// the same to Excel.
+    pub closed: bool,
+    /// The mark is no truth value.
+    guessed: bool,
+}
+
+impl<'a> Line<'a> {
+    pub fn of(tag: &'a BytesStart<'_>) -> Result<Self> {
+        let mut line = Self::default();
+        let mut raw = Raw(tag.attributes_raw());
+        for (key, value) in &mut raw {
+            match key {
+                "r" | "min" => line.first = Some(value),
+                "max" => line.last = Some(value),
+                "hidden" => {
+                    line.closed |= flagged(value);
+                    line.guessed |= truth(value).is_none();
+                }
+                // Few sizes begin like a zero.
+                "ht" | "width" if value.trim_start().starts_with(['0', '.', '-', '+']) => {
+                    line.closed |= value.parse() == Ok(0.0);
+                }
+                _ => (),
+            }
+        }
+        match raw.0.trim_ascii().is_empty() {
+            true => Ok(line),
+            // It could have been the mark.
+            false => Err(invalid("a malformed attribute of a row or column")),
+        }
+    }
+}
+
+/// The attributes of a cell that its reader looks at.
+#[derive(Default)]
+struct Marks<'a> {
+    place: Option<&'a str>,
+    kind: Option<&'a str>,
+    style: Option<&'a str>,
+    rich: Option<&'a str>,
+}
+
+impl<'a> Marks<'a> {
+    fn of(tag: &'a BytesStart<'_>, malformed: &mut bool) -> Self {
+        let mut marks = Self::default();
+        let mut attrs = Raw(tag.attributes_raw());
+        for (key, value) in &mut attrs {
+            match key {
+                "r" => marks.place = Some(value),
+                "t" => marks.kind = Some(value),
+                "s" => marks.style = Some(value),
+                "vm" => marks.rich = Some(value),
+                _ => (),
+            }
+        }
+        *malformed |= !attrs.0.trim_ascii().is_empty();
+        marks
+    }
+}
+
+/// A number without a sign, as the places of texts and formats are written.
+pub(crate) fn digits(text: &str) -> bool {
+    !text.is_empty() && text.len() < 19 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The value of the cell that is read now. The reader of the cells takes some for others without a
+/// word. The place of a shared text that is no number becomes that of the first text, which can
+/// stand on a hidden sheet. Of a value in pieces it takes the first one, and what comes behind a
+/// value takes it away.
+#[derive(Default)]
+struct Value {
+    /// The place of a shared text.
+    shared: bool,
+    /// A text of its own, which can have several pieces.
+    text: bool,
+    /// The text stands in an element `is`, and `v` only repeats it.
+    inline: bool,
+    open: bool,
+    done: bool,
+}
+
+impl Value {
+    fn of(kind: Option<&str>) -> Self {
+        Self {
+            shared: kind == Some("s"),
+            text: !matches!(kind, None | Some("n" | "s" | "b")),
+            inline: matches!(kind, Some("inlineStr" | "is")),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the reader goes wrong at this element.
+    fn element(&mut self, name: &str, empty: bool) -> bool {
+        if self.open {
+            return !self.inline;
+        }
+        let behind = self.done;
+        match name {
+            "v" => self.open = !empty,
+            "is" => self.done = true,
+            "f" => (),
+            _ => return false,
+        }
+        behind
+    }
+
+    /// Whether the reader goes wrong at what stands inside of the value.
+    fn inside(&mut self, event: &Event<'_>) -> bool {
+        match event {
+            _ if self.inline => false,
+            Event::Text(text) => {
+                self.done = true;
+                self.shared && !digits(text.trim_ascii())
+            }
+            Event::CData(_) => true,
+            _ => !self.text,
+        }
+    }
+}
+
+pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
+    let mut input = BufReader::new(input);
+    if crate::office::encoding::needs_conversion(input.fill_buf()?) {
+        return Err(invalid("worksheet requires XML decoding"));
+    }
+    let mut xml = Reader::from_reader(input);
     let mut buf = Vec::new();
     let mut hidden = Hidden::default();
     let mut row = 0u32;
+    let mut inside = false;
+    let mut value = Value::default();
+    let mut sheet_data = false;
     loop {
+        buf.clear();
         let start = xml.buffer_position() as usize;
-        match xml.read_event_into(&mut buf).map_err(invalid)? {
-            // A row-only or column-only dimension is not a usable bounding
-            // rectangle. The optional hint can be dropped because the reader
-            // streams the actual cell coordinates independently.
-            Event::Empty(tag) if tag.local_name().as_ref() == "dimension" => {
-                if let Some(attr) = tag.try_get_attribute("ref").map_err(invalid)?
-                    && let Some((a, b)) = attr.value.split_once(':')
-                    && !a.is_empty()
-                    && !b.is_empty()
-                    && (a.bytes().chain(b.bytes()).all(|v| v.is_ascii_digit())
-                        || a.bytes().chain(b.bytes()).all(|v| v.is_ascii_alphabetic()))
-                {
-                    hidden.dimension = Some(start..xml.buffer_position() as usize);
-                }
+        let (tag, empty) = match xml.read_event_into(&mut buf).map_err(invalid)? {
+            Event::Start(tag) => (tag, false),
+            // A sheet without a cell.
+            Event::Empty(tag) if local(tag.name().as_ref()) == "sheetData" => {
+                sheet_data = true;
+                break;
             }
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "sheetPr" => {
-                hidden.code_name = tag
-                    .try_get_attribute("codeName")
-                    .map_err(invalid)?
-                    .map(|a| a.value.into_owned());
+            Event::Empty(tag) => (tag, true),
+            Event::End(_) if value.open => {
+                value.open = false;
+                continue;
             }
-            Event::Start(tag) | Event::Empty(tag)
-                if matches!(tag.local_name().as_ref(), "row" | "col") =>
-            {
-                let is_row = tag.local_name().as_ref() == "row";
-                if is_row {
-                    row = number(&tag, "r")?.unwrap_or(row.saturating_add(1));
-                }
-                if tag
-                    .try_get_attribute("hidden")
-                    .map_err(invalid)?
-                    .is_some_and(|a| matches!(a.value.as_ref(), "1" | "true"))
-                {
-                    if is_row {
-                        if !(1..=1_048_576).contains(&row) {
-                            return Err(invalid("invalid hidden row"));
+            Event::End(tag) if local(tag.name().as_ref()) == "sheetData" => {
+                sheet_data = true;
+                break;
+            }
+            Event::Eof => break,
+            event => {
+                hidden.odd |= value.open && value.inside(&event);
+                continue;
+            }
+        };
+        let name = tag.name();
+        match local(name.as_ref()) {
+            "f" => {
+                hidden.odd |= value.element("f", empty);
+                if let Some(kind) = tag.try_get_attribute("t").map_err(invalid)? {
+                    match kind.value.as_ref() {
+                        "array" => {
+                            let reference = tag.try_get_attribute("ref").map_err(invalid)?;
+                            if let Some(area) = reference.and_then(|a| area(&a.value)) {
+                                hidden.arrays.insert(area.start, area.end);
+                            }
                         }
-                        hidden.rows.insert(row - 1);
-                    } else if let (Some(min), Some(max)) =
-                        (number(&tag, "min")?, number(&tag, "max")?)
-                    {
-                        if min < 1 || max > 16384 || max < min {
-                            return Err(invalid("invalid column interval"));
-                        }
-                        hidden.columns.extend(min - 1..max);
+                        "dataTable" => hidden.data_tables += 1,
+                        _ => (),
                     }
                 }
             }
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "c" => {
-                if let Some(id) = number(&tag, "vm")?
-                    && let Some(reference) = tag.try_get_attribute("r").map_err(invalid)?
+            "c" => {
+                let marks = Marks::of(&tag, &mut hidden.unfinished);
+                hidden.uses_strings |= marks.kind == Some("s");
+                value = Value::of(marks.kind);
+                hidden.vague |= !empty && marks.style.is_some_and(|style| !digits(style));
+                // A hidden row hides its cells, also one that says it stands in another row.
+                if inside
+                    && let Some((own, _)) = marks.place.and_then(position)
+                    && own + 1 != row
+                {
+                    hidden.rows.insert(own);
+                }
+                if let Some(id) = marks.rich.and_then(|id| id.parse().ok())
+                    && let Some(reference) = marks.place
                 {
                     let col = reference
-                        .value
                         .bytes()
                         .take_while(u8::is_ascii_alphabetic)
                         .take(4)
@@ -104,36 +522,181 @@ fn scan(input: impl Read) -> Result<Hidden> {
                             acc * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
                         });
                     if col > 0 && row > 0 {
-                        hidden.rich.push((id as usize, row - 1, col - 1));
+                        hidden.rich.push((id, row - 1, col - 1));
                     }
                 }
             }
-            Event::Eof => break,
-            _ => (),
+            name @ ("row" | "col") => {
+                let line = Line::of(&tag)?;
+                // Where a number is none, the copy without damage loses the whole tag of the row.
+                let number = |text: Option<&str>| {
+                    let text = text.filter(|text| digits(text));
+                    text.and_then(|text| text.parse().ok())
+                };
+                let first = number(line.first);
+                let is_row = name == "row";
+                if is_row {
+                    row = first.unwrap_or(row.saturating_add(1));
+                }
+                inside = is_row && line.closed;
+                hidden.guessed |= line.guessed;
+                if inside {
+                    let known = line.first.is_none() || first.is_some();
+                    match known && (1..=1_048_576).contains(&row) {
+                        true => _ = hidden.rows.insert(row - 1),
+                        false => hidden.unclear = true,
+                    }
+                } else if line.closed {
+                    match (first, number(line.last)) {
+                        (Some(min), Some(max)) if 1 <= min && min <= max && max <= 16384 => {
+                            hidden.columns.extend(min - 1..max);
+                        }
+                        _ => hidden.unclear = true,
+                    }
+                }
+            }
+            // The bounds of a sheet are a hint. Each cell says itself where it stands, so bounds
+            // that cannot be read, such as `A:C` or none at all, cost nothing.
+            "dimension" => {
+                let place = tag.try_get_attribute("ref").map_err(invalid)?;
+                if place.is_none_or(|place| !plain(&place.value)) {
+                    hidden.dimension = Some(start..xml.buffer_position() as usize);
+                }
+            }
+            "sheetPr" => {
+                hidden.code_name = tag
+                    .try_get_attribute("codeName")
+                    .map_err(invalid)?
+                    .map(|a| a.value.into_owned());
+            }
+            "pane"
+                if tag
+                    .try_get_attribute("state")
+                    .map_err(invalid)?
+                    .is_some_and(|a| a.value.starts_with("frozen")) =>
+            {
+                hidden.frozen = tag
+                    .try_get_attribute("ySplit")
+                    .map_err(invalid)?
+                    .and_then(|a| a.value.parse::<f64>().ok())
+                    .map_or(0, |rows| rows.clamp(0.0, 1_048_576.0) as u32);
+            }
+            name => hidden.odd |= value.element(name, empty),
         }
-        buf.clear();
+    }
+    hidden.odd |= hidden.vague;
+    // Nothing after the cells hides a row or a column.
+    let (mut rest, more) = (Vec::new(), REST as u64 + 1);
+    xml.into_inner().take(more).read_to_end(&mut rest)?;
+    hidden.rest = String::from_utf8(rest)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    if sheet_data && hidden.rest.len() <= REST {
+        hidden.unfinished |= !worksheet_end(&hidden.rest);
     }
     Ok(hidden)
 }
 
-pub(super) struct WorksheetIndex {
-    pub sheets: HashMap<String, Hidden>,
-    pub repaired: Option<Vec<u8>>,
+// The value reader stops at sheetData. Notes, rules and merged areas
+// follow it. A literal closing tag in a comment does not close the root.
+fn worksheet_end(rest: &str) -> bool {
+    let mut xml = Reader::from_str(rest);
+    xml.config_mut().allow_unmatched_ends = true;
+    let mut depth = 0usize;
+    let mut closed = false;
+    loop {
+        match xml.read_event() {
+            Ok(Event::Comment(_) | Event::PI(_)) => (),
+            Ok(Event::Text(text)) if text.trim_ascii().is_empty() => (),
+            Ok(Event::Eof) => return closed,
+            Err(_) => return false,
+            _ if closed => return false,
+            Ok(Event::End(tag)) if depth == 0 => {
+                if tag.local_name().as_ref() != "worksheet" {
+                    return false;
+                }
+                closed = true;
+            }
+            Ok(Event::End(_)) => depth -= 1,
+            Ok(ref event @ (Event::Start(ref tag) | Event::Empty(ref tag))) => {
+                if tag.name().as_ref().contains(['<', '&'])
+                    || tag
+                        .attributes()
+                        .with_checks(false)
+                        .any(|a| a.is_err() || a.is_ok_and(|a| a.value.contains('<')))
+                {
+                    return false;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            _ => (),
+        }
+    }
 }
 
+/// Whether the reader of the cells knows this area. It takes no `$` and no spaces.
+pub(crate) fn plain(place: &str) -> bool {
+    let known = |b: u8| b.is_ascii_alphanumeric() || b == b':';
+    place.bytes().all(known) && area(place).is_some()
+}
+
+pub(super) struct WorksheetIndex {
+    pub sheets: HashMap<String, Hidden>,
+    pub shared_part: Option<String>,
+    /// Visible sheets whose complete stream did not match the directory.
+    pub damaged: Vec<String>,
+    pub repaired: Option<Vec<u8>>,
+    /// The sheets that the workbook hides.
+    pub hidden: usize,
+    /// A sheet counts as hidden, because the workbook does not say whether it shows.
+    pub guessed: bool,
+    /// So it is with the objects above the cells of all sheets.
+    pub unsure: bool,
+}
+
+/// Count content that the file hides and the reader leaves out, in the
+/// metadata field `hidden_content`, by kind: sheets, rows, columns, cells,
+/// formulas, slides, shapes, tables or text. It holds counts only, never a
+/// name or a value of what is hidden, and it is absent when nothing is.
+pub(crate) fn left_out(out: &mut Builder, kind: &str, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let fields = &mut out.doc.metadata.fields;
+    let field = fields
+        .entry("hidden_content".to_owned())
+        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if let serde_json::Value::Object(counts) = field {
+        let before = counts.get(kind).and_then(serde_json::Value::as_u64);
+        let sum = before.unwrap_or(0).saturating_add(count as u64);
+        counts.insert(kind.to_owned(), sum.into());
+    }
+}
+
+/// The index of a workbook. One whose index is beyond the bounds of a tree is
+/// refused: without it, hidden sheets cannot be told apart.
 pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
-    let mut workbook = String::new();
-    let mut rels = String::new();
-    archive
-        .by_name("xl/workbook.xml")
-        .map_err(invalid)?
-        .read_to_string(&mut workbook)?;
-    archive
-        .by_name("xl/_rels/workbook.xml.rels")
-        .map_err(invalid)?
-        .read_to_string(&mut rels)?;
-    let relations = roxmltree::Document::parse(&rels).map_err(invalid)?;
+    index(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?)
+}
+
+pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetIndex> {
+    let workbook = crate::tree::text(&mut archive, "xl/workbook.xml")?;
+    let rels = crate::tree::text(&mut archive, "xl/_rels/workbook.xml.rels")?;
+    if [&workbook, &rels]
+        .iter()
+        .any(|xml| crate::office::encoding::needs_conversion(xml.as_bytes()))
+    {
+        return Err(invalid("workbook requires XML decoding"));
+    }
+    let relations = crate::tree::parse(&rels)?;
+    let shared_part = relations.root_element().children().find_map(|rel| {
+        if rel.attribute("Type")?.ends_with("/sharedStrings")
+            && matches!(rel.attribute("TargetMode"), None | Some("Internal"))
+        {
+            crate::sheet_media::relative("xl/workbook.xml", rel.attribute("Target")?)
+        } else {
+            None
+        }
+    });
     let targets: HashMap<_, _> = relations
         .descendants()
         .filter_map(|rel| {
@@ -144,26 +707,35 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
         })
         .collect();
     let mut result = HashMap::new();
-    let doc = roxmltree::Document::parse(&workbook).map_err(invalid)?;
+    let doc = crate::tree::parse(&workbook)?;
+    let (objects, sure) = Objects::of(doc.root_element());
     let mut state_edits = Vec::new();
     let mut dimensions = HashMap::new();
+    let mut damaged = Vec::new();
+    let (mut hidden, mut kept, mut guessed) = (0, 0, false);
     for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
-        if matches!(sheet.attribute("state"), Some("hidden" | "veryHidden")) {
-            continue;
-        }
-        if let Some(state) = sheet.attribute_node("state")
-            && state.value() == "show"
+        let state = sheet.attribute_node("state");
+        let away = away(state.map(|state| state.value()));
+        if let Some(state) = state
+            && !matches!(state.value(), "visible" | "hidden" | "veryHidden")
         {
-            state_edits.push(state.range_value());
+            guessed |= away;
+            let known = if away { "hidden" } else { "visible" };
+            state_edits.push((state.range_value(), known));
+        }
+        if away {
+            hidden += 1;
+            continue;
         }
         let name = sheet
             .attribute("name")
             .ok_or_else(|| invalid("sheet without name"))?;
-        let id = sheet
-            .attributes()
-            .find(|a| a.name() == "id")
-            .ok_or_else(|| invalid("sheet without relationship"))?
-            .value();
+        let Some(id) = crate::office::names::relationship(sheet, "id").filter(|id| !id.is_empty())
+        else {
+            // Keep its original index. Only the private copy used by
+            // the cell reader drops this unlinked declaration.
+            continue;
+        };
         let Some(path) = targets.get(id) else {
             continue;
         };
@@ -171,83 +743,147 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
             Some(full) => full.to_owned(),
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
-        let mut info = scan(archive.by_name(&part).map_err(invalid)?)?;
+        // ZIP checks the CRC on the read after the last byte. A Take of
+        // exactly the declared length reports EOF without that final read,
+        // letting a corrupt but syntactically valid number reach the reader.
+        let file = archive.by_name(&part).map_err(invalid)?;
+        let declared = file.size();
+        let mut stream = file.take(declared.saturating_add(1));
+        let mut info = match scan(&mut stream).and_then(|info| {
+            if stream.limit() > 1 {
+                // The tail after the cells may exceed the retained prefix.
+                std::io::copy(&mut stream, &mut std::io::sink())?;
+            }
+            if stream.limit() != 1 {
+                return Err(invalid("mismatched worksheet length"));
+            }
+            Ok(info)
+        }) {
+            Ok(info) => info,
+            Err(doctwill_core::Error::Io(_)) => {
+                damaged.push(name.to_owned());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if info.rest.len() > REST - kept {
+            (info.rest, info.cut) = (String::new(), true);
+        }
+        kept += info.rest.len();
         if let Some(span) = info.dimension.take() {
             dimensions.insert(part.clone(), span);
         }
         info.part = part;
+        info.objects = objects;
         result.insert(name.to_owned(), info);
+    }
+    if !damaged.is_empty() && result.is_empty() {
+        return Err(invalid(
+            "no visible worksheet passed its ZIP checksum and length checks",
+        ));
     }
     let repaired = if state_edits.is_empty() && dimensions.is_empty() {
         None
     } else {
         let mut xml = String::new();
         let mut pos = 0;
-        for span in state_edits {
+        for (span, state) in state_edits {
             xml.push_str(&workbook[pos..span.start]);
-            xml.push_str("visible");
+            xml.push_str(state);
             pos = span.end;
         }
         xml.push_str(&workbook[pos..]);
-        Some(rewrite(archive, &xml, dimensions)?)
+        let bounds = |part: &str, mut xml: String| {
+            let span = dimensions[part].clone();
+            let tag = xml.get(span.clone()).unwrap_or_default();
+            let name = tag.trim_start_matches('<');
+            let name = &name[..name.find([' ', '\t', '\r', '\n', '/', '>']).unwrap_or(0)];
+            if !name.ends_with("dimension") {
+                return Err(invalid("invalid worksheet dimension offset"));
+            }
+            let end = if tag.ends_with("/>") { "/>" } else { ">" };
+            let plain = format!("<{name} ref=\"A1\"{end}");
+            xml.replace_range(span, &plain);
+            Ok(xml)
+        };
+        let parts = dimensions.keys().cloned().collect();
+        Some(rewrite(archive, Some(&xml), &parts, bounds)?)
     };
     Ok(WorksheetIndex {
         sheets: result,
+        shared_part,
+        damaged,
         repaired,
+        hidden,
+        guessed,
+        unsure: !sure,
     })
 }
 
 /// Make a private value-reader view on a missing relationship. The original
 /// workbook remains the source for names, sheet indices, signatures and hashes.
-pub(super) fn without_unlinked_hidden(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+pub(super) fn without_unlinked(bytes: &[u8], missing: &mut Vec<String>) -> Result<Option<Vec<u8>>> {
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
-    let mut main = String::new();
-    let mut rels = String::new();
-    zip.by_name("xl/workbook.xml")
-        .map_err(invalid)?
-        .read_to_string(&mut main)?;
-    zip.by_name("xl/_rels/workbook.xml.rels")
-        .map_err(invalid)?
-        .read_to_string(&mut rels)?;
-    let registry = roxmltree::Document::parse(&rels).map_err(invalid)?;
+    let main = crate::tree::text(&mut zip, "xl/workbook.xml")?;
+    let rels = crate::tree::text(&mut zip, "xl/_rels/workbook.xml.rels")?;
+    let registry = crate::tree::parse(&rels)?;
     let known: HashSet<_> = registry
         .descendants()
         .filter_map(|n| n.attribute("Id"))
         .collect();
-    let wb = roxmltree::Document::parse(&main).map_err(invalid)?;
+    let wb = crate::tree::parse(&main)?;
     let mut cleaned = String::new();
     let mut pos = 0;
+    let mut kept = false;
+    let mut dropped_visible = false;
     for node in wb.descendants().filter(|n| {
         n.tag_name().name() == "sheet"
             && n.parent_element()
                 .is_some_and(|p| p.tag_name().name() == "sheets")
     }) {
-        let linked = node
-            .attributes()
-            .any(|a| a.name() == "id" && known.contains(a.value()));
+        let linked = crate::office::names::relationship(node, "id")
+            .is_some_and(|id| !id.is_empty() && known.contains(id));
+        let visible = !away(node.attribute("state"));
         if linked {
+            kept |= visible;
             continue;
         }
-        if !matches!(node.attribute("state"), Some("hidden" | "veryHidden")) {
-            return Ok(None);
+        dropped_visible |= visible;
+        if visible && let Some(name) = node.attribute("name") {
+            missing.push(name.to_owned());
         }
         let span = node.range();
         cleaned.push_str(&main[pos..span.start]);
         pos = span.end;
     }
-    if pos == 0 {
+    if pos == 0 || (dropped_visible && !kept) {
         return Ok(None);
     }
     cleaned.push_str(&main[pos..]);
-    rewrite(zip, &cleaned, HashMap::new()).map(Some)
+    let as_it_is = |_: &str, part: String| Ok(part);
+    rewrite(zip, Some(&cleaned), &HashSet::new(), as_it_is).map(Some)
 }
 
-// Only the value reader consumes this in-memory repair. All source identities,
-// links, hidden rows, workflow inventory and other parts use the original bytes.
-fn rewrite(
+/// A copy of a package for the reader of the cells only, kept in memory. `main` is the new text of
+/// the workbook part, and `edit` gives that of each of the `parts`. All source identities and links
+/// come from the original.
+pub(super) fn rewrite(
+    zip: ZipArchive<Cursor<&[u8]>>,
+    main: Option<&str>,
+    parts: &HashSet<String>,
+    edit: impl FnMut(&str, String) -> Result<String>,
+) -> Result<Vec<u8>> {
+    replace(zip, main.map(|body| ("xl/workbook.xml", body)), parts, edit)
+}
+
+/// A replacement has already been checked by its own parser. Its
+/// original may end halfway through a UTF-8 character. Never decode
+/// that discarded suffix a second time.
+pub(super) fn replace(
     mut zip: ZipArchive<Cursor<&[u8]>>,
-    cleaned: &str,
-    dimensions: HashMap<String, std::ops::Range<usize>>,
+    replacement: Option<(&str, &str)>,
+    parts: &HashSet<String>,
+    mut edit: impl FnMut(&str, String) -> Result<String>,
 ) -> Result<Vec<u8>> {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -255,30 +891,303 @@ fn rewrite(
     for i in 0..zip.len() {
         let file = zip.by_index(i).map_err(invalid)?;
         let name = file.name().map_err(invalid)?;
-        if name == "xl/workbook.xml" {
+        if let Some((target, body)) = replacement.filter(|(target, _)| name == *target) {
             writer
-                .start_file("xl/workbook.xml", SimpleFileOptions::default())
+                .start_file(target, SimpleFileOptions::default())
                 .map_err(invalid)?;
-            writer.write_all(cleaned.as_bytes())?;
-        } else if let Some(span) = dimensions.get(name.as_ref()) {
-            writer
-                .start_file(name.as_ref(), SimpleFileOptions::default())
-                .map_err(invalid)?;
+            writer.write_all(body.as_bytes())?;
+        } else if parts.contains(name.as_ref()) {
+            let name = name.into_owned();
             let size = file.size();
             let mut raw = Vec::new();
             file.take(size.saturating_add(1)).read_to_end(&mut raw)?;
-            if raw.len() as u64 != size
-                || raw
-                    .get(span.clone())
-                    .is_none_or(|tag| !tag.starts_with(b"<") || !tag.ends_with(b"/>"))
-            {
-                return Err(invalid("invalid worksheet dimension offset"));
+            if raw.len() as u64 != size {
+                return Err(invalid(format!("mismatched length of {name}")));
             }
-            writer.write_all(&raw[..span.start])?;
-            writer.write_all(&raw[span.end..])?;
+            let mut part = String::from_utf8(raw).map_err(invalid)?;
+            // Places in a part count from behind its byte order mark.
+            if part.starts_with('\u{feff}') {
+                part.remove(0);
+            }
+            let part = edit(&name, part)?;
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(invalid)?;
+            writer.write_all(part.as_bytes())?;
         } else {
             writer.raw_copy_file(file).map_err(invalid)?;
         }
     }
     Ok(writer.finish().map_err(invalid)?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attribute_of_the_first_tag_with_a_name() {
+        let xml = "<sheetProtectionX sheet=\"0\"/><x:sheetProtection\n hash='a=\"b' sheet = '1' \
+                   subsheet=\"2\"/><autoFilter ref=\"A1:B2\"/><table/>";
+        assert_eq!(attribute(xml, "sheetProtection", "sheet"), Some("1"));
+        assert_eq!(attribute(xml, "sheetProtection", "hash"), Some("a=\"b"));
+        assert_eq!(attribute(xml, "autoFilter", "ref"), Some("A1:B2"));
+        assert_eq!(attribute(xml, "autoFilter", "sheet"), None);
+        assert_eq!(attribute(xml, "table", "ref"), None);
+        assert_eq!(attribute("<autoFilter ref=", "autoFilter", "ref"), None);
+        assert_eq!(attribute("<autoFilter ref=>", "autoFilter", "ref"), None);
+    }
+
+    #[test]
+    fn lines_without_a_size_do_not_show() {
+        let sheet = scan(
+            &br#"<worksheet><cols><col min="1" max="1" width="9.1"/><col min="2" max="3" width="0"/>
+            <col min="5" max="5" hidden="true"/></cols><sheetData><row r="1" ht="15"/>
+            <row r="2" ht="0.0"/><row r="3" hidden="0"/><row hidden="1"/><row r="6" ht="none"/>
+            </sheetData></worksheet>"#[..],
+        )
+        .unwrap();
+        assert_eq!(sheet.sorted(), [vec![1, 3], vec![1, 2, 4]]);
+        assert!(!sheet.protected());
+    }
+
+    #[test]
+    fn a_sheet_can_hide_something_and_not_say_what() {
+        let part =
+            |inner: &str| scan(format!("<worksheet>{inner}</worksheet>").as_bytes()).unwrap();
+        for inner in [
+            r#"<cols><col min="x" max="3" hidden="1"/></cols>"#,
+            r#"<cols><col min="1" max="3 " width="0"/></cols>"#,
+            r#"<cols><col hidden="true"/></cols>"#,
+            r#"<cols><col min="3" max="2" hidden="1"/></cols>"#,
+            r#"<cols><col min="0" max="2" hidden="1"/></cols>"#,
+            r#"<cols><col min="1" max="16385" hidden="1"/></cols>"#,
+            r#"<sheetData><row r="0" hidden="1"/></sheetData>"#,
+            r#"<sheetData><row r="+5" hidden="1"/></sheetData>"#,
+            r#"<sheetData><row r="A5" ht="0"/></sheetData>"#,
+            r#"<sheetData><row r="1048577" ht="0"/></sheetData>"#,
+            r#"<sheetData><row r="2"/><row r="three" hidden="true"><c r="A3"/></row></sheetData>"#,
+        ] {
+            let sheet = part(inner);
+            assert!(sheet.unclear && sheet.contains(7, 7), "{inner}");
+        }
+        for inner in [
+            r#"<cols><col min="x" max="3" width="9"/><col min="1" max="16384" hidden="1"/></cols>"#,
+            r#"<sheetData><row r="three" hidden="0"/><row hidden="1"/></sheetData>"#,
+        ] {
+            assert!(!part(inner).unclear, "{inner}");
+        }
+    }
+
+    #[test]
+    fn a_flag_that_is_no_truth_value_hides() {
+        for value in ["1", "true", "TRUE", " on ", "-1", "x", "", "2"] {
+            assert!(flagged(value), "{value:?}");
+        }
+        for value in ["0", "false", "False", " off "] {
+            assert!(!flagged(value), "{value:?}");
+        }
+        let sheet = scan(
+            &br#"<worksheet><cols><col min="1" max="1" hidden="-1"/><col min="3" max="3" hidden="0"/>
+            </cols><sheetData><row r="1" hidden=""/><row r="2" hidden="false"/></sheetData>
+            </worksheet>"#[..],
+        )
+        .unwrap();
+        assert_eq!(sheet.sorted(), [vec![0], vec![0]]);
+        assert!(sheet.guessed && !sheet.unclear);
+        let sheet = scan(&br#"<sheetData><row r="1" hidden="1"/></sheetData>"#[..]).unwrap();
+        assert!(!sheet.guessed);
+        assert!(!away(None) && !away(Some("visible")) && !away(Some("show")));
+        assert!(away(Some("hidden")) && away(Some("veryHidden")) && away(Some("-1")));
+    }
+
+    #[test]
+    fn values_that_the_reader_would_take_for_others_are_seen() {
+        let seen = |cell: &str| {
+            let xml = format!("<sheetData><row>{cell}<c><v>1</v></c></row></sheetData>");
+            let sheet = scan(xml.as_bytes()).unwrap();
+            (sheet.odd, sheet.vague)
+        };
+        for cell in [
+            r#"<c t="s"><v>x</v></c>"#,
+            r#"<c t='s'><v>-1</v></c>"#,
+            r#"<c r="A1" t = "s" ><v>+1</v></c>"#,
+            r#"<c t="s"><v>1.0</v></c>"#,
+            r#"<c t="s"><v> </v></c>"#,
+            r#"<c t="s"><v>99999999999999999999999</v></c>"#,
+            r#"<c t="s"><v><![CDATA[1]]></v></c>"#,
+            r#"<c t="str"><v><![CDATA[one]]></v></c>"#,
+            r#"<c><v>1<!-- -->5</v></c>"#,
+            r#"<c><v>1&#46;5</v></c>"#,
+            r#"<c t="b"><v><x/>1</v></c>"#,
+            r#"<c><v>5</v><f>A1</f></c>"#,
+            r#"<c><v>5</v><v/></c>"#,
+            r#"<c t="inlineStr"><is><t>y</t></is><v>y</v></c>"#,
+        ] {
+            assert_eq!(seen(cell), (true, false), "{cell}");
+        }
+        for cell in [r#"<c s="x"><v>1</v></c>"#, r#"<c s=""><v>1</v></c>"#] {
+            assert_eq!(seen(cell), (true, true), "{cell}");
+        }
+        for cell in [
+            r#"<c r="A1" s="4" t="s"><v>12</v></c>"#,
+            r#"<c t="s"><v> 3 </v></c>"#,
+            r#"<c t="s"><f>"a"&amp;1</f><v>3</v></c>"#,
+            r#"<c s="x"/>"#,
+            r#"<c t="s"/>"#,
+            r#"<c t="s"><v/></c>"#,
+            r#"<c s="4"><f t="shared" si="0"/><v>-1.5E-3</v></c>"#,
+            r#"<c t="str"><f>A1</f><v>a &amp; b<!-- c --></v></c>"#,
+            r#"<c t="inlineStr"><v>y<!-- --></v><is><r><t>y &lt;</t></r></is></c>"#,
+            r#"<c t="e"><v>#REF!</v></c>"#,
+        ] {
+            assert_eq!(seen(cell), (false, false), "{cell}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_row_hides_each_cell_in_it() {
+        let sheet = scan(
+            &br#"<worksheet><sheetData><row r="2" hidden="1"><c r="A5"/><c r="B2"/><c r="?"/></row>
+            <row r="3"><c r="A9"/></row><row r="4" hidden="1"/><row r="6"><c r="A7"/></row>
+            </sheetData></worksheet>"#[..],
+        )
+        .unwrap();
+        assert_eq!(sheet.sorted(), [vec![1, 3, 4], vec![]]);
+    }
+
+    #[test]
+    fn merged_areas_stand_behind_the_cells() {
+        let merges = |rest: &str| {
+            let xml = format!("<x:worksheet><x:sheetData></x:sheetData>{rest}</x:worksheet>");
+            let (areas, lost) = scan(xml.as_bytes()).unwrap().merges().unwrap().unwrap();
+            let areas: Vec<_> = areas.iter().map(|a| (a.start, a.end)).collect();
+            (areas, lost)
+        };
+        assert_eq!(
+            merges(
+                r#"<x:autoFilter ref="A1:B9"/><x:mergeCells count="9"><x:mergeCell ref="A1:B2"/>
+                <x:mergeCell ref="$D$9:C3"></x:mergeCell><x:mergeCell ref="A0:ZZZZZ9"/>
+                <x:mergeCell/></x:mergeCells><x:mergeCell ref="F1:G1"/>"#
+            ),
+            (vec![((0, 0), (1, 1)), ((2, 2), (8, 3))], 2)
+        );
+        assert_eq!(merges(r#"<x:autoFilter ref="A1:B9"/>"#), (vec![], 0));
+        // A sheet without a cell closes them at once.
+        let empty = r#"<worksheet><sheetData/><sheetProtection sheet="1"/></worksheet>"#;
+        let empty = scan(empty.as_bytes()).unwrap();
+        assert!(empty.rest.starts_with("<sheetProtection") && empty.protected());
+        let cut = Hidden {
+            cut: true,
+            ..Default::default()
+        };
+        assert!(cut.merges().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_stretch_is_covered_when_all_its_rows_or_all_its_columns_are_hidden() {
+        let hidden = Hidden {
+            rows: [4, 5, 9, 10, 11].into(),
+            columns: [3].into(),
+            ..Default::default()
+        };
+        let folds = hidden.folds();
+        for rows in [[4, 5], [5, 5], [9, 11]] {
+            assert!(folds.cover(rows, [0, 0]), "{rows:?}");
+        }
+        for rows in [[3, 4], [5, 6], [4, 11], [12, 12], [5, 4], [0, 20]] {
+            assert!(!folds.cover(rows, [0, 0]), "{rows:?}");
+            assert!(folds.cover(rows, [3, 3]), "{rows:?}");
+        }
+        assert!(!Hidden::default().folds().cover([0, 0], [0, 0]));
+        let unclear = Hidden {
+            unclear: true,
+            ..Default::default()
+        };
+        assert!(unclear.folds().cover([0, 0], [0, 0]));
+    }
+
+    #[test]
+    fn a_workbook_can_hide_all_objects_or_only_pictures_and_charts() {
+        for (xml, shapes, pictures, sure) in [
+            ("<workbook/>", false, false, true),
+            ("<workbook><workbookPr/></workbook>", false, false, true),
+            (
+                r#"<workbook><workbookPr showObjects="all"/></workbook>"#,
+                false,
+                false,
+                true,
+            ),
+            (
+                r#"<workbook><workbookPr showObjects="placeholders"/></workbook>"#,
+                false,
+                true,
+                true,
+            ),
+            (
+                r#"<workbook><workbookPr showObjects="none"/></workbook>"#,
+                true,
+                true,
+                true,
+            ),
+            (
+                r#"<workbook><workbookPr showObjects="All"/></workbook>"#,
+                true,
+                true,
+                false,
+            ),
+            // What a view of a single person says does not count.
+            (
+                r#"<workbook><customWorkbookViews><customWorkbookView showObjects="none"/></customWorkbookViews></workbook>"#,
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let (objects, clear) = Objects::of(doc.root_element());
+            let hidden = Hidden {
+                objects,
+                ..Default::default()
+            };
+            assert_eq!(clear, sure, "{xml}");
+            for cells in [None, Some(([0, 1], [0, 1]))] {
+                assert_eq!(hidden.folds().hide(cells), shapes, "{xml}");
+                assert_eq!(hidden.folds_of_pictures().hide(cells), pictures, "{xml}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shape_is_hidden_by_its_properties_its_style_or_its_group() {
+        let hidden = |xml: &str| {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let shape = doc.descendants().find(|n| n.has_tag_name("here"));
+            hides(shape.unwrap())
+        };
+        for xml in [
+            r#"<pic><nvPicPr><cNvPr id="2" hidden="1"/></nvPicPr><here/></pic>"#,
+            r#"<pic><nvPicPr><cNvPr id="2" hidden="-1"/></nvPicPr><here/></pic>"#,
+            r#"<grpSp><nvGrpSpPr><cNvPr hidden="true"/></nvGrpSpPr><sp><nvSpPr><cNvPr id="3"/></nvSpPr><here/></sp></grpSp>"#,
+            r#"<shape style="position:absolute; Visibility : HIDDEN;width:9pt"><here/></shape>"#,
+        ] {
+            assert!(hidden(xml), "{xml}");
+        }
+        for xml in [
+            r#"<pic><nvPicPr><cNvPr id="2" hidden="0"/></nvPicPr><here/></pic>"#,
+            r#"<anchor><sp><nvSpPr><cNvPr hidden="1"/></nvSpPr></sp><sp><nvSpPr><cNvPr/></nvSpPr><here/></sp></anchor>"#,
+            r#"<shape style="visibility:visible;;overflow:hidden;visibility"><here/></shape>"#,
+            "<here/>",
+        ] {
+            assert!(!hidden(xml), "{xml}");
+        }
+        // What cannot be looked through counts as hidden.
+        let nested = |depth| "<grpSp>".repeat(depth) + "<here/>" + &"</grpSp>".repeat(depth);
+        assert!(!hidden(&nested(60)) && hidden(&nested(70)));
+        let long = format!(
+            r#"<shape style="width:9pt;{}"><here/></shape>"#,
+            "a:b;".repeat(2000)
+        );
+        assert!(hidden(&long));
+    }
 }

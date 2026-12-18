@@ -1,0 +1,221 @@
+"""Rows of a worksheet share passages, and each value keeps its sheet, title, column name and address."""
+
+import json
+
+import doctwill
+import pytest
+from doctwill._native import count_tokens
+
+writer = pytest.importorskip("xlsxwriter")
+
+
+def rows(doc):
+    return [p for p in doc.chunks if p["kind"] == "row"]
+
+
+def orders(path, count=300):
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet("Orders")
+        money = book.add_format({"num_format": "#,##0.00"})
+        share = book.add_format({"num_format": "0.0%"})
+        day = book.add_format({"num_format": "yyyy-mm-dd"})
+        bold = book.add_format({"bold": True})
+        sheet.write("A1", "Orders of the northern plant", bold)
+        sheet.write_row("A3", ["Article", "Supplier", "Price", "Discount", "Ordered"], bold)
+        for i in range(count):
+            sheet.write(i + 3, 0, f"Valve type {i}")
+            sheet.write(i + 3, 1, f"Maker {i % 7}")
+            sheet.write(i + 3, 2, 1000 + i / 4, money)
+            sheet.write(i + 3, 3, 0.125, share)
+            sheet.write(i + 3, 4, 45000 + i, day)
+
+
+def test_rows_share_passages_and_stay_bound(tmp_path):
+    f = tmp_path / "orders.xlsx"
+    orders(f)
+    (doc,) = doctwill.ingest(f)
+    found = rows(doc)
+    assert doc.status == "ok" and 1 < len(found) < 8
+    for packet in found:
+        first, names = packet["text"].splitlines()[:2]
+        # Sheet, place and title, then the column names, in every passage.
+        assert first.startswith("Orders!A") and first.endswith("› Orders of the northern plant")
+        assert names == "Article | Supplier | Price | Discount | Ordered"
+    lines = [line for p in found for line in p["text"].splitlines() if line.startswith("Valve")]
+    assert len(lines) == 300 and lines[9] == "Valve type 9 | Maker 2 | 1,002.25 | 12.5% | 2023-03-24"
+    cells = {c["cell"]: c for p in found for c in p["data"]["cells"]}
+    # The packet has the stored value, and the shown one where that differs.
+    assert cells["C13"] == {"cell": "C13", "value": "1002.25", "shown": "1,002.25", "field": "Price"}
+    assert cells["D13"]["value"] == "0.125" and cells["D13"]["shown"] == "12.5%"
+    assert (
+        cells["A303"]["value"] == "Valve type 299" and cells["A1"]["value"] == "Orders of the northern plant"
+    )
+    places = [p["evidence"][0]["range"] for p in found]
+    assert places[0].startswith("A4:E") and places[-1].endswith("E303")
+
+
+def test_units_cover_a_passage_and_repeat_its_names(tmp_path):
+    f = tmp_path / "orders.xlsx"
+    orders(f)
+    (doc,) = doctwill.ingest(f)
+    packet = rows(doc)[0]
+    units = packet.units
+    assert len(units) > 2
+    known = {e["id"] for e in packet["evidence"]}
+    end = 0
+    for unit in units:
+        start, stop = unit["span"]
+        assert start <= end + 1 < stop and set(unit["source_ids"]) <= known
+        end = stop
+        assert count_tokens(unit["text"]) <= 384
+        assert unit["text"].startswith("Orders") and "Article | Supplier | Price" in unit["text"]
+        # Words and dates are what to search for. The amounts are in the passage.
+        for line in unit["text"].splitlines()[2:]:
+            name, maker, day = line.split(" | ")
+            (row,) = [
+                r for r in packet["text"][start:stop].splitlines() if r.startswith(f"{name} | {maker} | ")
+            ]
+            assert row.endswith(f" | 12.5% | {day}")
+    assert end == len(packet["text"])
+    # A hit on a later unit gives the sheet and the column names that its index text repeats, then its rows.
+    first = units[0]["excerpt_span"]
+    assert units[0]["lead"] == 0 and first[0] == 0 and units[0]["excerpt"] == packet["text"][: first[1]]
+    for unit in units[1:]:
+        names = "\n".join(unit["text"].split("\n")[:2])
+        start, stop = unit["excerpt_span"]
+        assert start <= unit["span"][0] <= unit["span"][1] <= stop
+        assert unit["excerpt"] == f"{names}\n{packet['text'][start:stop]}" and unit["lead"] == len(names) + 1
+    (record,) = [r for r in doc.layered_records() if r["chunk_id"] == packet["id"]]
+    assert [x["text"] for x in record["layers"] if x["kind"] == "detail"] == [u["text"] for u in units]
+
+
+@pytest.mark.parametrize("size", [64, 384, 4096])
+def test_limits_hold_for_wide_rows_and_long_texts(tmp_path, size):
+    f = tmp_path / "wide.xlsx"
+    remark = "The pump was opened and cleaned. " * 400
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Survey")
+        sheet.write_row(
+            0, 0, ["Station", *(f"Reading {i} of the spring survey" for i in range(120)), "Remark"]
+        )
+        for r in range(1, 6):
+            sheet.write_row(
+                r, 0, [f"S-{r}", *(r * 1000 + i for i in range(120)), remark if r == 3 else "none"]
+            )
+    (doc,) = doctwill.ingest(f, chunk_size=size)
+    for text, packet in doc.records():
+        assert 0 < count_tokens(text) <= size and count_tokens(packet["text"]) <= size
+        encoded = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
+        assert count_tokens(encoded) <= max(4096, 8 * size)
+        assert packet["kind"] != "row" or all(count_tokens(u["text"]) <= min(384, size) for u in packet.units)
+    whole = "".join("".join(p["text"].split()) for p in rows(doc))
+    assert whole.count("Thepumpwasopenedandcleaned.") == 400
+    cells = [c for p in rows(doc) for c in p["data"]["cells"]]
+    assert {c["cell"] for c in cells} >= {"A1", "B2", "DQ6", "DR4"}
+    if size == 4096:
+        # Nobody can count a hundred columns, so each value has its name.
+        assert "Station: S-2 | Reading 0 of the spring survey: 2000 | Reading 1" in whole_text(doc)
+
+
+def test_index_text_has_names_and_dates_and_no_amounts(tmp_path):
+    f = tmp_path / "ledger.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Grundbuch")
+        day = book.add_format({"num_format": "dd.mm.yyyy"})
+        mass = book.add_format({"num_format": '0.0 "kg"'})
+        names = ["Posten", "Konto", "Jahr", "Tag", "Masse", "Betrag", "Menge", "Fehler"]
+        sheet.write_row("A1", names, book.add_format({"bold": True}))
+        for r in range(1, 9):
+            sheet.write_row(r, 0, [f"Ventil {r}", 400100 + r, 2010 + r])
+            sheet.write(r, 3, 45000 + r, day)
+            sheet.write(r, 4, r + 0.5, mass)
+            sheet.write_row(r, 5, [r * 1234.5, 10**r])
+            sheet.write_formula(r, 7, "=1/0", None, "#DIV/0!")
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    line = next(line for line in packet["index_text"].splitlines() if line.startswith("Ventil 4"))
+    assert line == "Ventil 4 | 2014 | 19.03.2023 | 4.5 kg"
+    # The number of an account looks like an amount. A search by keywords finds it in the text.
+    for number in ("400104", "4938"):
+        assert number in packet["text"] and number not in packet["index_text"]
+
+
+def whole_text(doc):
+    return "\n".join(p["text"] for p in doc.chunks)
+
+
+def test_tables_of_a_sheet_stay_apart(tmp_path):
+    f = tmp_path / "two.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Plan")
+        for column, (name, unit) in {0: ("Crew", "Hours"), 5: ("Crane", "Tons")}.items():
+            sheet.write_row(1, column, [name, "Place", unit])
+            for r in range(2, 8):
+                sheet.write_row(r, column, [f"{name} {r}", "dock", r * 10 + column])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    lines = packet["text"].splitlines()
+    assert "Crew | Place | Hours" in lines and "Crane | Place | Tons" in lines
+    assert "Crew 3 | dock | 30" in lines and "Crane 3 | dock | 35" in lines
+    fields = {c["cell"]: c.get("field") for c in packet["data"]["cells"]}
+    assert fields["C4"] == "Hours" and fields["H4"] == "Tons"
+    assert [e["range"] for e in packet["evidence"]] == ["A3:C8", "F3:H8"]
+
+
+def test_stacked_header_and_merged_labels(tmp_path):
+    f = tmp_path / "merged.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Sales")
+        bold = book.add_format({"bold": True})
+        sheet.write("A1", "Region", bold)
+        sheet.write("B1", "Shop", bold)
+        sheet.merge_range("C1:D1", "Net sales", bold)
+        sheet.write_row("C2", ["Spring", "Autumn"], bold)
+        sheet.merge_range("A3:A6", "North")
+        for r in range(2, 6):
+            sheet.write_row(r, 1, [f"Shop {r}", r * 100 + 7, r * 200 + 9])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    # A merged label speaks for each of its rows, and the group above a column is part of its name.
+    assert "North | Shop 5 | 507 | 1009" in packet["text"].splitlines()
+    fields = {c["cell"]: c.get("field") for c in packet["data"]["cells"]}
+    assert fields["D6"] == "Net sales Autumn"
+    assert packet["data"]["merged"] == ["C1:D1", "A3:A6"]
+
+
+def test_hidden_content_stays_out(tmp_path):
+    f = tmp_path / "hidden.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Open")
+        sheet.write_row("A1", ["Part", "Secret margin", "Stock"])
+        for r in range(1, 9):
+            sheet.write_row(r, 0, [f"P-{r}", f"margin-{r}", r])
+        sheet.set_column("B:B", None, None, {"hidden": True})
+        sheet.set_row(4, None, None, {"hidden": True})
+        closed = book.add_worksheet("Closed")
+        closed.hide()
+        closed.write("A1", "never-shown")
+    (doc,) = doctwill.ingest(f)
+    said = "".join(str(dict(p)) + str(p.units) for p in doc.chunks)
+    assert "P-5" in said
+    for word in ("margin", "P-4", "never-shown", "Closed"):
+        assert word not in said
+
+
+def test_status_says_what_is_missing(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.active.title = "Totals"
+    book.active.append(["Item", "Cost"])
+    for r in range(2, 6):
+        book.active.append([f"Item {r}", r])
+    book.active["B7"] = "=SUM(B2:B5)"
+    book.create_sheet("Later")
+    f = tmp_path / "never-calculated.xlsx"
+    book.save(f)
+    (doc,) = doctwill.ingest(f)
+    assert doc.status == "partial"
+    assert "1 formula has no stored result, the first in Totals!B7." in doc.warnings[0]
+    # A sheet without a value is still a sheet of this workbook.
+    (empty,) = [p for p in doc.chunks if p["kind"] == "sheet"]
+    assert empty["text"] == "Later" and empty["evidence"][0]["sheet"] == "Later"

@@ -2,7 +2,7 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::{clean_key, pdf_evidence, pdf_numbers};
-use pdf_oxide::layout::TextSpan;
+use doctwill_pdf::layout::TextSpan;
 use std::collections::HashMap;
 
 struct Cell {
@@ -253,12 +253,36 @@ pub(super) fn recover(
         return None;
     }
     let mut rows = lines(spans, current)?;
-    let table = if let Some(table) = bands(&rows, current) {
+    let mut table = if let Some(table) = bands(&rows, current) {
         table
     } else {
         rows = wrapped(rows);
         bands(&rows, current)?
     };
+    // A producer can paint the caption and column labels last. Move that
+    // group only on a single table with at least three aligned columns.
+    // Keep any wrapped first label with its values and leave other axes alone.
+    let first = table.iter().position(|&t| t)?;
+    let last = table.iter().rposition(|&t| t)?;
+    let top = &rows[first];
+    let above = |r: &Line| r.axis == top.axis && r.y > top.y;
+    let start = rows.iter().position(|r| r.axis == top.axis)?;
+    let tail = rows.iter().rposition(|r| !above(r))? + 1;
+    if last < tail
+        && !table[first..last].contains(&false)
+        && let Some(labels) = rows[tail..].iter().find(|r| r.matches(top))
+        && rows[start..first]
+            .iter()
+            .all(|r| above(r) && r.y < labels.y)
+    {
+        let n = rows.len() - tail;
+        rows[tail..].sort_by(|a, b| b.y.total_cmp(&a.y));
+        for line in rows[tail..].chunk_by_mut(|a, b| a.y - b.y < 0.35 * a.em) {
+            line.sort_by(|a, b| a.cells[0].start.total_cmp(&b.cells[0].start));
+        }
+        rows[start..].rotate_right(n);
+        table[start..].rotate_right(n);
+    }
     let headings: HashMap<_, _> = current
         .lines()
         .filter(|l| l.starts_with('#'))

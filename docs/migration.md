@@ -1,32 +1,57 @@
-# Migration from doc2mark
+# Migrating to DocTwill
 
-DocTwill is a standalone library. Keep existing consumers pinned until the required formats pass local comparisons. The distribution does not depend on doc2mark. The two libraries can run side by side.
+## Changes since 0.1.1
 
-## Execution boundaries
+**Rebuild indexes from the original files.** This version changes passage boundaries, IDs, offsets and citations. Keep the old output for replay. All 54 top-level Python names in the 0.1.1 source tag remain available.
 
-| Area | Implementation |
-| --- | --- |
-| Loading, archives, parallelism, parsing, page routing, table rendering, caches | Rust. The same engine backs the CLI and Python. PyO3 releases the GIL during native conversion. |
-| Typed workbook reads | Rust reads supported BIFF8 tables, parses delimited records, and scans and decodes common worksheet cells. Python manages package relationships, specialized values, layout inference, drawing metadata and replayable table views. The rich reader uses openpyxl helpers and chardet. |
-| Contextual retrieval | Native `passages` handles character budgets. Python layout utilities accept application tokenizers and retain citation, group and neighbor semantics. PPTX shape layout uses python-pptx. |
-| External services | A single Python OCR agent uses the caller's LangChain transport. Tesseract is a local executable. |
-| Compatibility utilities | Adapted Python helpers provide familiar return types, MIME aliases, formatting, output naming and integration hooks. |
+- **Search.** `ingest()` packs worksheet rows and joins short passages. Embed each `packet.units` entry. For one vector per passage, pass `layers=["content"]` to `convert(..., to="chunks")`. Use `span` for the match and `excerpt_span` and `excerpt_source_ids` for the wider excerpt. Keep `packet["text"]` for amounts omitted from index text. [Search units](ingestion.md#search-units)
+- **Output.** Recheck headings, automatic list numbers, comments, Word headers and footers, and table headers and ranges. PDF boxes in `block_boxes`, `table_parts` and `figure_text` use the top left of the visible crop. Text inside a graphic that the page marks as `PlacedPDF` comes as a block of its own at the graphic's place, one line per label, and `figure_text` lists every such block. A page whose text all comes from placements keeps its ordinary paragraphs. Text that the graphic's clip or layer hides is not printed, while an invisible text layer that the clip shows is kept. Check `hidden_content` for withheld values, shapes and speaker notes. The passages of a PPTX, PPT or PPS deck give each shown slide's speaker notes after its text, labelled `Notes`, as a unit of their own: leave out units whose evidence has the type `notes` where notes must not be indexed. Damaged workbook cells can leave partial results. [Tables](tables.md) · [Damaged worksheets](ingestion.md#worksheets-that-are-damaged-in-places)
+- **PDF page margins.** Page numbers, running heads and running feet no longer stand in the text of each page. Unless the file tags it, the first copy of a repeated line stays. The lines left out are in `metadata["page_furniture"]`, with their page and place. If you search for text that only a page margin shows, read that list too.
+- **Warnings.** File signatures can override extensions. Review format, encoding, damage and partial-read warnings. [`convert()`](convert.md) emits `DocumentWarning` or its subclass `IncompleteWarning`. `convert_all()` returns per-file statuses and warnings.
+- **Limits.** `chunk_size` still defaults to 4,096 tokens, minimum 4. Agent packets require `max_size >= 12` and `max_text_size >= 4`. [Office packages](loaders.md#limits-for-office-and-opendocument-packages) allow 100,000 parts by default. Set `max_entries=4096` for the old ceiling.
+- **Batches and media.** `ingest()` and `convert_all()` default to four workers, one with a supplied recognizer or video callback. OCR and recording analysis are opt-in. Custom OCR replies default to Markdown. Set `markdown = False` for plain text. Look for `block.reading` in place of the old `ocr` kind. Repeated pictures use the first reading's text and cite it through `same_as`. [OCR](ocr.md) · [Recording analysis](video.md)
 
-The native parser uses pdf_oxide, office_oxide, calamine, quick-xml and other Rust crates. AVIF decoding also uses libaom. The local OCR executable and optional LibreOffice helper are separate installations.
+## Examples to check before switching
 
-## Consumer entry points
+The table summarizes the small generated files used for the upgrade checks. Counts depend on the input and chunk settings. The [installation tests](../bindings/python/tests/test_one_install.py) and [OCR interruption tests](../bindings/python/tests/test_ocr_interrupt.py) cover related cases.
 
-Use `import doctwill` in new code. Applications that previously imported doc2mark can change just the package prefix for these entry points.
+| Input | Earlier result | This version |
+| --- | --- | --- |
+| Markdown named `misnamed.pdf` or undeclared Windows-1252 text | Read failed | Ingestion returns `partial` with a format or encoding warning |
+| Plain text with an unknown suffix | Document error | Text recovered |
+| TXT containing only `OK` | Heading `## OK` | Text block |
+| Visible HTML paragraph and a hidden division | Hidden text could be included | Only the paragraph, with an omission count |
+| CSV with a wider second row | Same table text in the tested file | Adds `first_row_fields` and `ragged_rows` |
+| CSV data row `Valve,18` below `name,quantity` | Amount in search text | `IngestedDocument.records()` keeps `Valve` in the search text. The evidence still includes `18`. |
+| Workbook with 4,100 extra package parts | Rejected | Within the default part limit |
+| Worksheet with one hidden row | No count on the ingestion result | `hidden_content` includes `{"rows": 1}` |
+| Three-page scan without OCR | Three warnings | One warning for the page range |
+| Custom OCR returning a Markdown heading and table | One OCR block | A heading and two table blocks linked to `Document.readings` |
+| Provider interrupt on page two of a three-page scan | Page three was also sent | The interrupt stops the read. Already started requests can finish. |
+| Slide containing only a recording, or PNM image | `empty` or `unsupported`, respectively | `needs_ocr` |
+| PPTX, PPT or PPS slide with speaker notes | Notes left out of the passages and counted | The passage gives them after the slide's text, labelled `Notes`, as a unit of their own. They are still counted. |
+| Two Markdown sections and a deck with charts and grouped shapes | 2 and 5 packets at the default size | 1 and 3 packets |
+| Three-row Costs worksheet with a chart and copied formulas | 6 packets at the default size | 3 packets covering the rows, chart and formulas |
+| Two JSON or JSON Lines records | Two packets | One packet. Search text includes fields such as `sku: Pump`. |
 
-| Entry point | Contract |
-| --- | --- |
-| `UnifiedDocumentLoader`, `OutputFormat` | `load(file_path=..., output_format=..., extract_images=..., ocr_images=...)`, per-document `metadata.extra`, `json_content`, images, sections, tables, directory and file-list batches |
-| `core.check_mime_support` | Boolean and compatibility format enum. For compatibility, OpenDocument MIME values map to the corresponding Office family. Native file metadata retains ODT, ODP and ODS. |
-| `read_workbook`, `WorkbookLimits`, `WorkbookError`, `WorkbookLimitError`, `workbook.CellError`, `render_for_model` | Typed, replayable workbook views for XLSX, XLSM, XLS, CSV and TSV. The [XLS compatibility path](loaders.md) requires LibreOffice. Supported BIFF8 files read natively by default. Native `Loader.load` also reads XLS directly. |
-| `read_layout`, `iter_spreadsheet_chunks`, `iter_contextual_records` | Citation-bearing chunks, structured layout and bounded neighbor requests. The workbook layout excludes hidden content. The typed reader intentionally retains hidden content with flags. |
-| `build_context_requests`, `split_table_text`, `render_fields`, `iter_native_sections` | Windowed requests, token-aware table splitting, labeled fields and physical source sections |
-| `utils.number_format.format_cell_value`, `utils.libreoffice.convert_office_to`, `core.table.markdown_cell`, `core.table.html_cell` | Display rendering, explicit local conversion and escaping |
-| `ocr.ChatModelOCR`, `ocr.OCRConfig`, `ocr.openai.OpenAIOCR`, `ocr.vertex_ai.VertexAIOCR` | Compatibility constructors for one transcription agent. Settings pass through to the selected transport. |
+## Installing and updating clients
+
+The `utilities` extra is empty, so install openpyxl, chardet or python-pptx separately if your application imports them. The wheel itself reads typed tables and slide layouts. `UnifiedDocumentLoader.load_directory()` and `batch_process()` recognize more picture extensions, so the same folder can yield more files. Older clients should remove `TypeSafeJudge`, the `typesafe` extra, `judge=` and externally supplied heading selections. Even `judge=None` raises `TypeError` on `Loader`. These removals predate this version. An older reader also returned a single block for an array of two JSON objects. Since 0.1.1 the objects have separate source blocks with the same Markdown rendering.
+
+- **Reading.** `load` returns a native document. `Document.render()` renders data already read. `convert` returns a string or a list of `Chunk` dictionaries. `convert_all` yields ordered `Converted` results. The CLI exposes single-document rendering with `--to`. Allow new `DocumentFormat` members and metadata fields, including Office `properties`.
+- **Indexing.** `ingest` also accepts bytes, binary streams and iterables. `IngestedDocument` adds `hidden_content`, `metadata` and `readings`. `Document.passages()` can include `index_text`. Use `index_text()` to prepare standalone text. Table `header_rows` are one-based. `LayoutChunk` and `GraphChunk` can carry `rows`. Neighbor packing is on for ingestion and off by default for `DocumentGraph.chunks()` and `AgentDocument.chunks()`.
+- **Batches.** Native `Loader` batches still default to one reader. `max_batch_bytes` defaults to 256 MiB. Close a retained iterator when stopping early. OCR callbacks can interrupt a batch. If Tesseract is missing, `ocr=True` raises `OCRSettingError` at loader creation. Use `ocr=False` to disable it. Picture-only files now warn when OCR is off. For recordings, check `metadata["media"]` and handle `VideoSettingError` when setting up a reader. The default budgets are 32 calls and 600 seconds per document.
+- **Replay.** `UnifiedDocumentLoader` returns `ProcessedDocument` with location markers. Marker comments sit outside the block offsets, measured in UTF-8 bytes. A Word page break can be a layout hint. Keep the reader version and options alongside saved offsets.
+
+## Workbook passages
+
+`ingest()` groups copied formulas and describes their calculations in words. Check `packet["program"]["formulas"]` for expressions, ranges and visible inputs, and `packet["limitations"]` for omitted details. A formula result comes from the cached value. Macro packets cite cells by sheet and address, and the row packets hold their values. [Worksheet formulas](ingestion.md#formulas-of-a-worksheet)
+
+Allow three [workbook passage kinds](ingestion.md#what-a-workbook-is-made-of-its-notes-and-its-rules-for-input) in the `prose` category. A `workbook` overview comes first when available. A `note` describes a cell comment and a `rule` describes data validation.
+
+## Typed spreadsheet imports
+
+`read_workbook` can include hidden values. Inspect visibility flags before sharing results. Supported BIFF8 tables read directly. [Older or complex XLS imports](loaders.md#selecting-the-xls-reader) can invoke LibreOffice.
 
 ~~~python
 from doctwill import read_workbook, render_for_model
@@ -39,24 +64,10 @@ with read_workbook("ledger.xlsx", include_formulas=True) as book:
     print(render_for_model(book, max_chars=8000))
 ~~~
 
-## Replaying saved text
+## Rust callers
 
-Python's `UnifiedDocumentLoader` requests `location_markers=True` from Rust. This places HTML comments such as `<!-- page 3 -->` and `<!-- slide 2 -->` before the first nonempty block and uses `# Sheet: Name` for worksheets. A boundary without content emits nothing. Word breaks are logical hints where available. Printed page numbers require a rendered document. Marker comments sit outside block offsets, measured in UTF-8 bytes. The native `Loader` defaults to clean Markdown and separate source fields.
+Update exhaustive matches for new `Format` and `Source` variants. `PdfDocument::page_layout()` returns the body spans of a page, the spans of its diagonal lines and the text of each placed graphic apart. `extract_spans()` still returns them together in reading order. When constructing structs directly, account for new fields on `Limits`, `Services`, `Answer`, blocks, documents, tables and cells. Prefer `..Default::default()` where available. `Loader::batch` and `batch_files` accept a worker count or `BatchOptions`. OCR implementations can override `Recognizer::profile`, `reader` and `markdown`. Recognizers receive PNG or JPEG bytes. Use `..Answer::default()` for optional fields including `cut` and `model`.
 
-Keep the converter version and rendering options with extracted text, cached results and index records. Reuse saved text for historical replay. To migrate stored documents, build a separate index from immutable originals and compare important searches, citations and table lookups before switching readers. Reusing previous character offsets against newly rendered text can misattribute a citation.
+## Compatibility
 
-The PDF engine disables pdf_oxide's cross-document font cache once per process. Independent files can have different metrics with otherwise similar font identities. Per-document caching stays enabled. For unusually wide tables, `split_table_text` packs multiple labeled fields under a common row key and splits long values within the supplied budget. Row numbers identify positions within that table.
-
-## Differences to review
-
-- Native Markdown preserves values and source positions using its own layout and formatting conventions. PDF table inference, reading order, legacy Office conversion and OCR routing can differ on individual files.
-- `Loader.load` formats worksheet values for reading and skips hidden cells. For stored precision, multi-row headers, comments, links, charts and merge-fill provenance, use `read_workbook`.
-- Native media extraction normalizes supported pictures to PNG. Vector artwork, animation frames, uncommon drawing formats and page geometry are not guaranteed to round-trip. Word page hints are separate from verified page matches.
-- The compatibility surface targets the audited consumer calls. It does not recreate every private doc2mark API. Cloud OCR is opt-in. Provider pricing, access control and persistence belong to the caller.
-
-The Python utilities adapted from doc2mark 0.10.0 retain the original [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). This notice applies to those portions. DocTwill's own code is available under MIT OR Apache-2.0.
-
-
-## Changes in 0.1.1
-
-Version 0.1.1 removes the TypeSafe extra and the optional classification callback from Python and Rust and drops externally supplied heading selections. Remove any classifier argument from loader construction. Use `graph_aided=True` for deterministic context. The parser bases page routing and repetitive header decisions on source evidence. Existing OCR provider options remain independent.
+The compatibility helpers adapted from doc2mark retain their [MIT notice](../bindings/python/python/doctwill/DOC2MARK-LICENSE.txt). See [loaders](loaders.md), [agent output](agent-output.md) and [graph-aided chunks](graph-chunking.md) for the supported interfaces.

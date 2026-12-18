@@ -3,24 +3,42 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from ._native import DocumentError, LimitError, Loader, UnsupportedFormatError, count_tokens
-from .agent import AgentDocument
+from ._convert import Source, _least, _parsed, _workers
+from ._index import passage
+from ._native import (
+    DocumentError,
+    LimitError,
+    Loader,
+    UnsupportedFormatError,
+    _DeckArchive,
+    _TokenCounter,
+    count_tokens,
+    route,
+    token_ends,
+)
+from ._title import lead, title
+from ._units import place
+from ._workflows import add_workflows
+from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
-from .layout import DocumentGraph, _native_graph, _pages, _sheets, _slides
+from .layout import DocumentGraph, _native_graph, _pages, _slides
 
 Status = Literal["ok", "partial", "needs_ocr", "empty", "unsupported", "failed", "limit"]
 
 
 @dataclass
 class IngestedDocument:
-    """One outcome per source. A caller controls persistence, retrieval and access."""
+    """One input’s status, packets, warnings and hidden counts. Video processing can add metadata and readings."""
 
     path: str
     status: Status
@@ -28,6 +46,10 @@ class IngestedDocument:
     sha256: str | None = None
     chunks: list[ChunkPacket] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Counts only. Keep them even for documents with no indexable passages.
+    hidden_content: dict[str, int] = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)
+    readings: list[dict] = field(default_factory=list)
 
     def layered_records(self) -> Iterator[LayeredRecord]:
         """Yield one JSON-ready group of embedding inputs and its unchanged evidence packet."""
@@ -36,131 +58,112 @@ class IngestedDocument:
     def records(self) -> Iterator[tuple[str, ChunkPacket]]:
         """Yield the index projection and the corresponding complete evidence packet."""
         for packet in self.chunks:
-            yield packet.get("index_text", packet["text"]), packet
+            yield passage(packet), packet
 
 
-_IMAGES = {"png", "jpeg", "bmp", "gif", "webp", "tiff", "heic", "avif"}
-_TEXT = {
-    "txt",
-    "text",
-    "log",
-    "md",
-    "markdown",
-    "csv",
-    "tsv",
-    "json",
-    "jsonl",
-    "ndjson",
-    "html",
-    "htm",
-    "xhtml",
-    "xml",
-    "eml",
-}
-_COMPOUND = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ordinary = count_tokens
 
 
-def _format(data, ext):
-    # Only strong signatures override an existing extension. Never extract an
-    # archive member to a user-supplied path or use a filename as executable input.
-    head = data[:1024]
-    for signature, fmt in (
-        (b"%PDF-", "pdf"),
-        (b"{\\rtf", "rtf"),
-        (b"AutoCAD Binary DXF", "dxf"),
-        (b"\x89PNG\r\n\x1a\n", "png"),
-        (b"\xff\xd8\xff", "jpeg"),
-        (b"II*\0", "tiff"),
-        (b"MM\0*", "tiff"),
-        (b"GIF87a", "gif"),
-        (b"GIF89a", "gif"),
-    ):
-        if head.startswith(signature):
-            return fmt
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "webp"
-    if head[4:8] == b"ftyp":
-        if head[8:12] in (b"avif", b"avis"):
-            return "avif"
-        if head[8:12] in (b"heic", b"heix"):
-            return "heic"
-    if re.match(rb"AC(?:10[0-9]{2}|[12]\.\d\d)\0", head):
-        return "dwg"
-    if head.startswith(_COMPOUND) and ext not in ("xls", "doc", "ppt", "pps"):
-        found = {
-            fmt
-            for fmt, stream in (("xls", "Workbook"), ("doc", "WordDocument"), ("ppt", "PowerPoint Document"))
-            if (stream + "\0").encode("utf-16le") in data
-        }
-        if len(found) == 1:
-            return next(iter(found))
-    if head.startswith(b"PK\x03\x04"):
-        # Bound central-directory inspection before opening a possible Office package.
-        end = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557))
-        if (
-            end < 0
-            or int.from_bytes(data[end + 10 : end + 12], "little") > 4096
-            or int.from_bytes(data[end + 12 : end + 16], "little") > 4 << 20
-        ):
-            return ext
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                names = set(z.namelist())
-                if "word/document.xml" in names:
-                    return "docx"
-                if "ppt/presentation.xml" in names:
-                    return "pptx"
-                if "xl/workbook.xml" in names:
-                    return "xlsm" if ext == "xlsm" or "xl/vbaProject.bin" in names else "xlsx"
-                if "mimetype" in names and z.getinfo("mimetype").file_size <= 128:
-                    with z.open("mimetype") as stream:
-                        mime = stream.read(129)
-                    return {
-                        b"application/vnd.oasis.opendocument.text": "odt",
-                        b"application/vnd.oasis.opendocument.presentation": "odp",
-                        b"application/vnd.oasis.opendocument.spreadsheet": "ods",
-                    }.get(mime, ext)
-        except (OSError, zipfile.BadZipFile, RuntimeError):
-            return ext
-    if not ext and data and b"\0" not in head:
-        try:
-            data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            return ext
-        if head.lstrip().startswith(b"<?xml"):
-            return "xml"
-        if head.lstrip().lower().startswith((b"<!doctype html", b"<html")):
-            return "html"
-        if head.lstrip().startswith((b"{", b"[")):
-            return "json"
-        if all(v >= 32 or v in (9, 10, 13) for v in head):
-            return "txt"
-    return ext
+# A list cut short ("and 3 more") names too few slides to tell.
+_NOTES_ONLY = re.compile(
+    r"No text in slides? (\d+(?:-\d+)?(?:, \d+(?:-\d+)?)*): only speaker notes, which are not included\."
+)
 
 
-def _graph(doc, data, name, ocr):
+def _spoken(warning, noted):
+    """True for the reader's warning about slides that show only speaker notes, when the passages give the notes
+    of every slide that it names."""
+    found = _NOTES_ONLY.fullmatch(warning)
+    if found is None:
+        return False
+    for span in found[1].split(", "):
+        first, _, last = span.partition("-")
+        if not all(n in noted for n in range(int(first), int(last or first) + 1)):
+            return False
+    return True
+
+
+def _graph(doc, data, name, ocr, notes=()):
     meta = doc.metadata
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
-    if fmt in ("xlsx", "xlsm"):
-        _sheets(graph, io.BytesIO(data), True, "tables", native=doc)
-        if not any(b.kind == "row" for b in graph.blocks) and doc.tables:
-            graph = DocumentGraph(name.name, meta["sha256"])
-            _sheets(graph, io.BytesIO(data), True, "physical", native=doc)
-    elif fmt == "pptx" and ocr is None:
-        _slides(graph, io.BytesIO(data), None, False)
+    if fmt == "pptx" and ocr is None:
+        deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
+        # The passages give the speaker notes of each shown slide: what the speaker says there is part of what
+        # the deck tells, as the notes of worksheet cells are in the passages of a workbook.
+        _slides(graph, deck, None, True, native=doc)
     elif fmt in ("docx", "pdf"):
         _pages(graph, name, ocr, doc)
     else:
-        _native_graph(graph, name, ocr, doc)
+        # The native reader of a PPT deck gives the speaker notes of each shown slide beside its document.
+        _native_graph(graph, name, ocr, doc, notes)
     return graph
 
 
-def _packets(doc, graph, size):
+class _Tokens:
+    """Tokens of text counted line by line, plus one per line break: never fewer than the exact count, and
+    each distinct line is counted once. A text that extends the one measured last by a line break and more
+    lines adds only the tokens of those lines, so measuring a passage as it grows line by line stays cheap.
+
+    One measure belongs to one document: it keeps that document's lines while its passages are cut, and goes
+    with them, so no text of a document stays in memory after the read. At most 65,536 lines are kept, a bound
+    on memory; a line that fell out is counted again."""
+
+    def __init__(self):
+        self.count = _TokenCounter() if count_tokens is _ordinary else count_tokens
+        self.line = lru_cache(maxsize=1 << 16)(self.count)
+        self.last = ("", 0)
+
+    def __call__(self, text):
+        if "\n" not in text:
+            return self.count(text)
+        known, value = self.last
+        if text == known:
+            return value
+        at = len(known)
+        if known and text[at : at + 1] == "\n" and text.startswith(known):
+            rest = text[at + 1 :]
+        else:
+            rest, value = text, -1
+        lines = rest.split("\n")
+        value += sum(self.line(line) for line in lines if line) + len(lines)
+        self.last = (text, value)
+        return value
+
+
+def _timed(doc, graph, meta):
+    """Each timed statement stays an independent citation, even when rendered across chunks."""
+    rows = {item["reading"]: item for item in meta.get("media", ()) if item.get("statements")}
+    if not rows:
+        return
+    positions = {key: iter(item["statements"]) for key, item in rows.items()}
+    readings = doc.readings
+    for block in graph.blocks:
+        key = block.source.get("reading")
+        if key not in rows:
+            continue
+        statement = next(positions[key])
+        block.kind = readings[key]["object"]
+        block.parent = None
+        block.source.update(
+            shape=rows[key]["shape"],
+            model_generated=True,
+            provider=readings[key]["provider"],
+            model=readings[key]["model"],
+            statement=statement["kind"],
+            start_seconds=statement["start_seconds"],
+            end_seconds=statement["end_seconds"],
+        )
+
+
+def _packets(doc, graph, size, kinds=None):
     # Coordinate maps, CAD vertex lists and fully cited formulas can be much
     # larger than their index passage. Keep the serialized evidence bounded
     # independently so metadata cannot force the text to use the whole budget.
+    if "video" in (meta := doc.metadata):
+        _timed(doc, graph, meta)
     source = AgentDocument(doc, graph)
+    tokens = _Tokens()
 
     def cost(s):
         # UTF-8 byte count is an upper bound on byte-pair tokens. Avoid encoding
@@ -168,90 +171,227 @@ def _packets(doc, graph, size):
         size_bytes = len(s) if s.isascii() else len(s.encode())
         if size_bytes <= size // 4:
             return size_bytes
-        return count_tokens(s)
+        return tokens(s)
 
     cost._byte_bound = True
-    return [
+    cost._line_tokens = tokens.line
+    cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
+    cost.token_ends = token_ends
+    # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
+    cost.lines = tokens
+    # The title takes the first line of an index text, so each passage leaves room for it.
+    name = title(doc, graph)
+    room = tokens(name) + 1 if name else 0
+    if room > size // 4:
+        name, room = "", 0
+    budget = max(4096, size * 8)
+    packets = [
         p
         for p in source.chunks(
-            max_size=max(4096, size * 8), max_text_size=size, measure=cost, graph_aided=True
+            max_size=budget,
+            max_text_size=size - room,
+            measure=cost,
+            graph_aided=True,
+            pack_neighbors=True,
+            _kinds=kinds,
         )
         if p["text"].strip()
     ]
+    # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
+    texts = {source._ids[b.id]: b.text for b in graph.blocks if b.text}
+    for packet in packets:
+        _finish(packet, name, texts, cost, size, budget)
+    return packets
 
 
-def _one(name, data, size, ocr):
+def _finish(packet, name, texts, measure, size, budget):
+    """Add the title and the places of the cited blocks. Where the packet would exceed its budget, give up
+    what is worth least first: the places, then the title in the index text, then the title itself."""
+    before = packet.get("index_text")
+    placed = place(packet, texts)
+    index = lead(packet, name, measure, size) if name else None
+    if name:
+        packet["document"]["title"] = name
+    if index:
+        packet["index_text"] = index
+    if not (placed or name) or _fits(packet, budget, measure):
+        return
+    if placed:
+        for entry in packet["evidence"]:
+            entry.pop("span", None)
+        if _fits(packet, budget, measure):
+            return
+    if index:
+        if before is None:
+            del packet["index_text"]
+        else:
+            packet["index_text"] = before
+        if _fits(packet, budget, measure):
+            return
+    if name:
+        del packet["document"]["title"]
+
+
+def _renamed(value, key=None):
+    """The identifiers of the layout graph, apart from those that the native reader gives."""
+    if isinstance(value, dict):
+        return {k: _renamed(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_renamed(v, key) for v in value]
+    # A procedure names itself by its id and those that it calls by a list of targets.
+    if key in ("id", "targets") and isinstance(value, str) and value.startswith("g"):
+        return "p" + value[1:]
+    return value
+
+
+def _linked(doc, name, size, count):
+    """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
+    flows = doc.metadata["workflows"]
+    if not (flows["procedures"] or flows["controls"]):
+        return []
+    graph = DocumentGraph(name.name, doc.metadata["sha256"])
+    sheets = {name: graph.add("sheet", name, {"sheet": name}) for name in doc.metadata["sheet_names"]}
+    add_workflows(graph, flows)
+    for block in graph.blocks:
+        if block.kind != "procedure":
+            continue
+        # The cells that a macro works on, each place once. Their values stand in the passages of rows.
+        places = (
+            (
+                ref["access"] if ref["access"] in ("read", "write") else "reference",
+                ref["sheet"],
+                ref["address"],
+            )
+            for ref in block.attributes["references"]
+        )
+        for kind, sheet, cells in dict.fromkeys(places):
+            if sheet in sheets:
+                graph.link(
+                    block.id,
+                    kind,
+                    sheets[sheet],
+                    cell=None,
+                    reference=f"{sheet}!{cells}",
+                    sheet=sheet,
+                    range=cells,
+                )
+    packets = _packets(doc, graph, size, frozenset({"procedure", "control"}))
+    # The graph budgets compact JSON. Standard serializers add spaces.
+    # Keep the full procedure and citations before optional linked context.
+    budget = max(4096, size * 8)
+    for packet in packets:
+        linked = packet.get("context_nodes", [])
+        if linked and count_tokens(json.dumps(packet, ensure_ascii=False)) > budget:
+            packet["limitations"].append("Some linked context is omitted to fit the packet.")
+            packet["context_omitted"] = packet.get("context_omitted", 0) + len(linked)
+            packet["context_nodes"] = []
+    return [
+        ChunkPacket({**_renamed(packet), "id": f"c{i}"}, size) for i, packet in enumerate(packets, count + 1)
+    ]
+
+
+def _named(exc):
+    """The class of an exception, with its module unless it is built in: zlib.error, OverflowError."""
+    kind = type(exc)
+    return kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+
+
+def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
+    """Passages of a workbook. The native reader writes those of the sheets and says what is missing."""
+    meta = doc.metadata
+    chunks = [ChunkPacket(packet, size, units) for packet, units in packets]
+    try:
+        chunks += _linked(doc, reader_name, size, len(chunks))
+    except Exception as exc:  # noqa: BLE001 - a damaged part costs its own passages, not the file
+        lost.append("Macros are missing from the passages: " + _named(exc))
+    path = Path(name).name
+    for chunk in chunks:
+        chunk["document"]["name"] = path
+    return IngestedDocument(
+        name,
+        "partial" if lost or "video" in meta and meta.get("incomplete") else "ok" if chunks else "empty",
+        meta["format"],
+        meta["sha256"],
+        chunks,
+        list(dict.fromkeys([*notices, *lost, *doc.warnings])),
+        hidden_content=meta.get("hidden_content", {}),
+        metadata=meta if "video" in meta else {},
+        readings=doc.readings if "video" in meta else [],
+    )
+
+
+def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_calls=32):
     path = Path(name)
-    ext = path.suffix[1:].lower()
-    fmt = _format(data, ext)
-    if not fmt:
-        return IngestedDocument(name, "unsupported", warnings=["Unrecognized file type"])
-    corrected = fmt != ext and (ext, fmt) not in {
-        ("jpg", "jpeg"),
-        ("dxfb", "dxf"),
-        ("tif", "tiff"),
-        ("heif", "heic"),
-    }
-    reader_name = path if not corrected else path.with_suffix("." + fmt)
-    notices = [f"Using {fmt} from the content signature"] if corrected else []
+    # The content decides the format, the name only helps: the same routing as load().
+    fmt, notice = route(path.name, data)
+    keep = notice is None and path.suffix
+    reader_name = path if keep else Path(path.parent, f"{path.stem or 'document'}.{fmt}")
+    notices = [notice] if notice else []
     options = {
         "include_table_cells": True,
         "include_formulas": True,
-        "include_workflows": fmt in ("xlsx", "xlsm"),
         "image_references": fmt == "pdf",
         "ocr": ocr,
+        "video": video,
+        "max_video_seconds": max_video_seconds,
+        "max_video_calls": max_video_calls,
     }
-    # The native reader handles UTF-8 and BOMs directly. Do not silently substitute
-    # invalid Unicode or send failed inputs to a remote detector.
-    if fmt in _TEXT and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            data.decode("utf8")
-        except UnicodeDecodeError:
-            try:
-                import chardet
-            except ImportError:
-                pass
-            else:
-                guess = chardet.detect(data[:131072])
-                if guess.get("encoding") and (guess.get("confidence") or 0) >= 0.8:
-                    options["encoding"] = guess["encoding"]
-                    notices.append("Inferred text encoding " + guess["encoding"])
-    doc = Loader(**options).load_bytes(reader_name.name, data)
+    # The native reader finds the text encoding the way load() does and says what it inferred.
+    if fmt in ("xlsx", "xlsm"):
+        loader = Loader(
+            include_formulas=True,
+            include_workflows=True,
+            ocr=ocr,
+            video=video,
+            max_video_seconds=max_video_seconds,
+            max_video_calls=max_video_calls,
+        )
+        doc, packets, lost = loader._workbook(reader_name.name, data, size)
+        return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
+    if fmt in ("ppt", "pps"):
+        doc, notes = Loader(**options)._deck(reader_name.name, data)
+    else:
+        doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
+    return _ingested(name, reader_name, doc, data, None, size, ocr, notices, notes)
+
+
+def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
+    if book is not None:
+        return _workbook(name, reader_name, data, size, notices, doc, *book)
+    path = Path(name)
     meta = doc.metadata
     result = IngestedDocument(
-        name, "ok", meta["format"], meta["sha256"], warnings=notices + list(doc.warnings)
+        name,
+        "ok",
+        meta["format"],
+        meta["sha256"],
+        warnings=notices + list(doc.warnings),
+        hidden_content=meta.get("hidden_content", {}),
     )
-    if meta["format"] in _IMAGES and not any(b["kind"] == "ocr" for b in doc.blocks):
+    if "video" in meta:
+        result.metadata, result.readings = meta, doc.readings
+    if doc._is_picture() and not any(b.get("reading") is not None for b in doc.blocks):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
         return result
     try:
-        graph = _graph(doc, data, reader_name, ocr)
+        graph = _graph(doc, data, reader_name, ocr, notes)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size)
         result.warnings.extend(graph.warnings)
-    except (
-        ValueError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        OSError,
-        ImportError,
-        NotImplementedError,
-        zipfile.BadZipFile,
-    ) as exc:
+        if noted := {b.source["slide"] for b in graph.blocks if b.kind == "notes"}:
+            # A slide that shows only its speaker notes has text in the passages. hidden_content still counts the
+            # notes, which the text of the document leaves out.
+            result.warnings = [w for w in result.warnings if not _spoken(w, noted)]
+    except Exception as exc:  # noqa: BLE001 - any failure of the layout step keeps the native evidence
         # Retry the already parsed native blocks without another OCR call.
         result.status = "partial"
-        result.warnings.append("Layout unavailable, using native evidence: " + type(exc).__name__)
+        result.warnings.append("Layout unavailable, using native evidence: " + _named(exc))
         graph = DocumentGraph(path.name, meta["sha256"])
         _native_graph(graph, reader_name, None, doc)
         result.chunks = _packets(doc, graph, size)
-    if not result.chunks:
-        result.status = (
-            "needs_ocr"
-            if meta["format"] == "pdf" and any("text layer" in w or "OCR" in w for w in result.warnings)
-            else "empty"
-        )
+    if not result.chunks and not meta.get("incomplete_svg"):
+        result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
         meta.get("incomplete")
         or meta.get("unread_pages")
@@ -268,34 +408,67 @@ def _one(name, data, size, ocr):
     return result
 
 
-def ingest(source: str | Path, *, chunk_size: int = 4096, ocr=None) -> Iterator[IngestedDocument]:
-    """Yield a file outcome for one path, a directory, ZIP or TAR archive.
+def ingest(
+    source: Source | Iterable[Source],
+    *,
+    chunk_size: int = 4096,
+    ocr=None,
+    video=None,
+    max_video_seconds: float | None = None,
+    max_video_calls: int = 32,
+    workers: int | None = None,
+    max_batch_bytes: int | None = None,
+) -> Iterator[IngestedDocument]:
+    """Yield one IngestedDocument per input, in order.
 
-    chunk_size bounds the passage in ordinary o200k tokens. Metadata is separate.
-    OCR is opt-in and attached to the same input for the whole run.
+    Supply a local path, bytes, binary stream, directory, ZIP, TAR, compressed
+    TAR or iterable of individual inputs. chunk_size bounds passage text in
+    ordinary o200k tokens (minimum 4, default 4096). Metadata is separate.
+    Use packet.units for search or records() for one index text per packet.
+
+    OCR and video readings are off by default. The optional recording limits
+    are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
+    normally four or one for a supplied recognizer object or video callback.
+    max_batch_bytes controls read-ahead (default 256 MiB). Check each
+    result’s status and warnings.
     """
-    if type(chunk_size) is not int or chunk_size < 1:
-        raise ValueError("chunk_size must be a positive integer")
-    stream = None
+    chunk_size = _least(chunk_size, "chunk_size")
+    workers = _workers(ocr, workers, video)
     try:
-        stream = Loader()._inputs(source)
-        for name, data, error in stream:
-            if error is not None:
-                yield IngestedDocument(name, "failed", warnings=[error])
-                continue
-            try:
-                result = _one(name, data, chunk_size, ocr)
-            except UnsupportedFormatError as exc:
-                result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
-            except LimitError as exc:
-                result = IngestedDocument(name, "limit", warnings=[str(exc)])
-            except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
-                result = IngestedDocument(name, "failed", warnings=[str(exc)])
-            yield result
+        stream = _parsed(
+            source,
+            Loader(
+                ocr=ocr, video=video, max_video_seconds=max_video_seconds, max_video_calls=max_video_calls
+            ),
+            workers,
+            max_batch_bytes,
+            chunk_size,
+            False,
+        )
+    except (DocumentError, OSError) as exc:
+        yield IngestedDocument(
+            str(source), "limit" if isinstance(exc, LimitError) else "failed", warnings=[str(exc)]
+        )
+        return
+    try:
+        with closing(stream):
+            for name, parsed, error in stream:
+                try:
+                    if error is not None:
+                        raise error
+                    reader, notice, doc, data, book, notes = parsed
+                    notices = [notice] if notice else []
+                    result = _ingested(name, Path(reader), doc, data, book, chunk_size, ocr, notices, notes)
+                except UnsupportedFormatError as exc:
+                    result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
+                except LimitError as exc:
+                    result = IngestedDocument(name, "limit", warnings=[str(exc)])
+                except (DocumentError, OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile) as exc:
+                    result = IngestedDocument(name, "failed", warnings=[str(exc)])
+                except Exception as exc:  # noqa: BLE001 - one file never ends the run
+                    result = IngestedDocument(name, "failed", warnings=[f"{_named(exc)}: {exc}"])
+                yield result
     except (DocumentError, OSError, ValueError) as exc:
         yield IngestedDocument(
             str(source), "limit" if isinstance(exc, LimitError) else "failed", warnings=[str(exc)]
         )
-    finally:
-        if stream is not None:
-            stream.close()

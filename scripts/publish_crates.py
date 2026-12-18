@@ -13,6 +13,7 @@ PACKAGES = (
     "doctwill-layout",
     "doctwill-renderers",
     "doctwill-chunking",
+    "doctwill-pdf",
     "doctwill-parsers",
     "doctwill",
     "doctwill-cli",

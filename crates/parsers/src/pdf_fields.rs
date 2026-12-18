@@ -1,6 +1,6 @@
 //! Local repairs for field boundaries lost during Markdown conversion.
 //! No inference from other pages or from the distribution of values.
-use pdf_oxide::layout::TextSpan;
+use doctwill_pdf::layout::TextSpan;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -241,7 +241,7 @@ pub fn repair(spans: &[TextSpan], visual: Option<&[&TextSpan]>, md: &mut String)
 // other text. Reassemble only an exact, unique pair within one baseline.
 // No columns, markup or other glyphs can be crossed by the edit.
 pub fn inline_numbers(
-    pdf: &pdf_oxide::PdfDocument,
+    pdf: &doctwill_pdf::PdfDocument,
     page: usize,
     items: &[&TextSpan],
     md: &mut String,
@@ -298,6 +298,7 @@ pub fn inline_numbers(
             }
             locations = chars
                 .iter()
+                .filter(|c| !doctwill_pdf::layout::is_slanted(c.rotation_degrees))
                 .filter(|c| {
                     (c.origin_y - a.bbox.y).abs() < a.font_size * 0.32
                         && c.origin_x >= a.bbox.x - 0.25
@@ -379,7 +380,7 @@ fn coalesce_date_links(md: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdf_oxide::geometry::Rect;
+    use doctwill_pdf::geometry::Rect;
 
     fn item(text: &str, x: f32, y: f32, width: f32) -> TextSpan {
         TextSpan {

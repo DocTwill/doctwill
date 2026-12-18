@@ -1,9 +1,12 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
+#[path = "reading.rs"]
+pub(crate) mod reading;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use doctwill_core::{Builder, Document, Error, Options, Picture, Result, Source, invalid};
+use doctwill_core::{
+    Builder, Document, Error, Options, Picture, Result, Source, callback, invalid,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -22,16 +25,36 @@ pub struct Answer {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub refused: bool,
+    /// From 0 to 100, where the recognizer gives one.
     pub confidence: Option<f64>,
+    /// The answer stopped at the provider's limit on output.
+    pub cut: bool,
+    /// The model that answered, as the provider names it.
+    pub model: Option<String>,
 }
 
 pub trait Recognizer: Send + Sync {
     /// Stable, non-secret model and settings identity. None disables persistent caching.
     fn identity(&self) -> Option<String>;
-    fn recognize(&self, png: &[u8], neighbors: &[Vec<u8>]) -> Result<Answer>;
+    /// `picture` is PNG, or JPEG where the provider's limit on bytes forces it.
+    fn recognize(&self, picture: &[u8], neighbors: &[Vec<u8>]) -> Result<Answer>;
+    /// The limits its pictures keep: a name in [`crate::picture::PROFILES`].
+    fn profile(&self) -> &str {
+        "default"
+    }
+    /// The provider and model, as each reading names them.
+    fn reader(&self) -> (String, String) {
+        ("custom".into(), self.identity().unwrap_or_default())
+    }
+    /// Whether answers are Markdown, or plain lines that only look like it.
+    fn markdown(&self) -> bool {
+        true
+    }
 }
 pub struct Tesseract {
+    /// Tesseract language codes joined with +. Defaults to eng.
     pub languages: String,
+    /// Time allowed for a local recognition request including retries. Default 60 seconds.
     pub timeout: Duration,
 }
 impl Default for Tesseract {
@@ -45,6 +68,15 @@ impl Default for Tesseract {
 impl Recognizer for Tesseract {
     fn identity(&self) -> Option<String> {
         Some(format!("tesseract:confidence-v3:{}", self.languages))
+    }
+    fn profile(&self) -> &str {
+        "tesseract"
+    }
+    fn reader(&self) -> (String, String) {
+        ("tesseract".into(), self.languages.clone())
+    }
+    fn markdown(&self) -> bool {
+        false
     }
     fn recognize(&self, png: &[u8], _: &[Vec<u8>]) -> Result<Answer> {
         let tmp = tempfile::tempdir()?;
@@ -102,6 +134,17 @@ impl Recognizer for Tesseract {
     }
 }
 const MIN_CONFIDENCE: f64 = 55.0;
+
+/// The language Tesseract could not load, from its own message.
+fn missing_language<'a>(message: &str, languages: &'a str) -> Option<&'a str> {
+    let failed = message
+        .lines()
+        .find(|l| l.contains("Failed loading language"))?;
+    languages
+        .split('+')
+        .find(|lang| failed.contains(&format!("'{lang}'")))
+        .or_else(|| languages.split('+').next())
+}
 impl Tesseract {
     fn pass(
         image: &Path,
@@ -111,17 +154,59 @@ impl Tesseract {
         orient: bool,
     ) -> Result<Answer> {
         let mut command = Command::new("tesseract");
+        // Pages and files are read side by side, each by its own Tesseract: threads inside each
+        // one would only fight over the same cores. One each, unless the caller sets the limit.
+        if std::env::var_os("OMP_THREAD_LIMIT").is_none() {
+            command.env("OMP_THREAD_LIMIT", "1");
+        }
         command.arg(image).arg(base).arg("-l").arg(languages);
         if orient {
             command.args(["--psm", "1"]);
         }
-        let mut child = command
+        // A file, not a pipe: a full pipe would stop Tesseract until the timeout.
+        let log = base.with_extension("log");
+        let mut child = match command
             .args(["-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        match child.wait_timeout(timeout)? {
+            .stderr(fs::File::create(&log)?)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::Option(
+                    "Tesseract is not installed: install it (apt install tesseract-ocr, \
+                     brew install tesseract) or put the tesseract program on the PATH."
+                        .into(),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let started = Instant::now();
+        let status = loop {
+            let left = timeout.saturating_sub(started.elapsed());
+            let status = child.wait_timeout(left.min(Duration::from_millis(100)))?;
+            if status.is_some()
+                || started.elapsed() >= timeout
+                || doctwill_core::cancel::check().is_err()
+            {
+                break status;
+            }
+        };
+        // A language that fails to load is named even when the others read.
+        if status.is_some() {
+            let message = fs::read(&log).unwrap_or_default();
+            let message = String::from_utf8_lossy(&message[..message.len().min(65_536)]);
+            if let Some(missing) = missing_language(&message, languages) {
+                return Err(Error::Option(format!(
+                    "Tesseract has no language data for {missing}: install it (for example \
+                     apt install tesseract-ocr-{}) or set TESSDATA_PREFIX to a folder that \
+                     holds {missing}.traineddata.",
+                    missing.replace('_', "-")
+                )));
+            }
+        }
+        match status {
             Some(status) if status.success() => Ok(Answer {
                 confidence: word_confidence(&fs::read_to_string(base.with_extension("tsv"))?),
                 text: fs::read_to_string(base.with_extension("txt"))?
@@ -141,28 +226,105 @@ impl Tesseract {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Services {
-    pub ocr: Option<Arc<dyn Recognizer>>,
-    pub cache_dir: Option<PathBuf>,
-    pub context_pages: usize,
-    pub cache_ttl: Option<Duration>,
-    pub encoding: Option<String>,
-}
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+/// Which pictures OCR reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// Pages without usable text, and pictures that may carry text.
+    #[default]
+    Auto,
+    /// Only pages without usable text.
+    Pages,
+    /// Only pictures, never a page as a whole.
+    Pictures,
+    /// Every page as a whole and every picture.
+    All,
 }
 
+impl std::str::FromStr for Scope {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "auto" => Ok(Scope::Auto),
+            "pages" => Ok(Scope::Pages),
+            "pictures" => Ok(Scope::Pictures),
+            "all" => Ok(Scope::All),
+            _ => Err(Error::Option(format!(
+                "scope must be auto, pages, pictures or all, not {s}"
+            ))),
+        }
+    }
+}
+
+/// Optional loader services. OCR, video readings and persistent caching default to off.
+#[derive(Clone, Default)]
+pub struct Services {
+    /// Recognizer for selected pages and pictures. It receives the image bytes.
+    pub ocr: Option<Arc<dyn Recognizer>>,
+    /// Optional reader for embedded recordings. Credentials alone do not enable it.
+    pub video: Option<Arc<dyn crate::VideoReader>>,
+    /// Maximum duration sent per document. Defaults to ten minutes.
+    pub max_video_seconds: Option<f64>,
+    /// Per-document ceiling on model requests and reader starts. Defaults to 32.
+    pub max_video_calls: Option<u64>,
+    /// Which pictures to read with OCR. Defaults to [Scope::Auto].
+    pub scope: Scope,
+    /// Private directory for document and OCR cache files. Entries can contain text and images.
+    pub cache_dir: Option<PathBuf>,
+    /// Neighboring PDF pages to render on each side of a page sent to OCR, from 0 to 4.
+    /// Defaults to zero. A recognizer can ignore this context.
+    pub context_pages: usize,
+    /// Maximum age of a cached result. No expiry by default.
+    pub cache_ttl: Option<Duration>,
+    /// Override the encoding of text input. Row and record streams require UTF-8.
+    pub encoding: Option<String>,
+}
+pub(crate) use doctwill_core::sha256 as digest;
+
 impl Services {
-    fn cache(&self, kind: &str, id: impl Serialize) -> Option<PathBuf> {
+    /// For a second reader that has already failed to open a workbook or deck.
+    #[doc(hidden)]
+    pub fn recover_package(
+        input: &[u8],
+        format: doctwill_core::Format,
+        limits: doctwill_core::Limits,
+    ) -> Result<Option<(Vec<u8>, String)>> {
+        doctwill_core::reading("package recovery", || {
+            Ok(crate::office::salvage::recover(input, format, limits)?
+                .map(|(bytes, message)| (bytes.into(), message)))
+        })
+    }
+
+    pub(crate) fn cache(&self, kind: &str, id: impl Serialize) -> Option<PathBuf> {
         let directory = self.cache_dir.as_ref()?;
         let ocr = match &self.ocr {
-            Some(provider) => Some(provider.identity()?),
+            Some(provider) => Some(callback(|| provider.identity())?),
             None => None,
         };
-        let key =
-            serde_json::to_vec(&(env!("CARGO_PKG_VERSION"), "v3", ocr, self.context_pages, id))
-                .ok()?;
+        let video = match &self.video {
+            // A cap changes admission but never the content of a paid
+            // answer. Earlier documents could contain readings of disabled
+            // tracks. Clip cache keys already use the exact submitted bytes.
+            Some(reader) => Some((
+                if kind == "documents" {
+                    "visible-media-v2"
+                } else {
+                    "visible-media-v1"
+                },
+                callback(|| reader.identity())?,
+                self.max_video_seconds,
+            )),
+            None => None,
+        };
+        let key = serde_json::to_vec(&(
+            env!("CARGO_PKG_VERSION"),
+            "v6",
+            kind,
+            ocr,
+            video,
+            self.context_pages,
+            id,
+        ))
+        .ok()?;
         let dir = if kind == "documents" {
             directory.clone()
         } else {
@@ -171,7 +333,7 @@ impl Services {
         Some(dir.join(format!("{}.json", digest(&key))))
     }
 
-    fn read<T: DeserializeOwned>(&self, path: &Option<PathBuf>) -> Option<T> {
+    pub(crate) fn read<T: DeserializeOwned>(&self, path: &Option<PathBuf>) -> Option<T> {
         let file = fs::File::open(path.as_ref()?).ok()?;
         if let Some(ttl) = self.cache_ttl
             && file.metadata().ok()?.modified().ok()?.elapsed().ok()? >= ttl
@@ -180,7 +342,7 @@ impl Services {
         }
         serde_json::from_reader(BufReader::new(file)).ok()
     }
-    fn write<T: Serialize>(path: Option<PathBuf>, data: &T) -> std::io::Result<()> {
+    pub(crate) fn write<T: Serialize>(path: Option<PathBuf>, data: &T) -> std::io::Result<()> {
         let Some(path) = path else { return Ok(()) };
         let parent = path.parent().expect("cache file in a directory");
         fs::create_dir_all(parent)?;
@@ -194,6 +356,18 @@ impl Services {
         Ok(())
     }
     pub fn load(&self, path: &Path, bytes: Vec<u8>, options: Options) -> Result<Document> {
+        self.load_with_package(path, bytes, options)
+            .map(|(doc, _)| doc)
+    }
+
+    /// Return the recovered package as well when a layout reader needs a second pass.
+    #[doc(hidden)]
+    pub fn load_with_package(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+    ) -> Result<(Document, Option<Vec<u8>>)> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -203,18 +377,69 @@ impl Services {
         if self.context_pages > 4 {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
-        let mut out = Builder::new(
-            path,
-            doctwill_core::Format::detect(path)?,
-            &bytes,
-            options.limits,
-        )?;
+        let (route, package) = crate::route::input(path, &bytes, options.limits)?;
+        // Guard the whole read, outside Office's retry of a damaged ZIP.
+        // A panic must unwind past that retry before becoming an error.
+        doctwill_core::reading(crate::route::label(route.format), || {
+            self.load_as(path, bytes, options, route, package, false)
+                .map(|(doc, package, _)| (doc, package))
+        })
+    }
+
+    /// Reads a PPT or PPS deck for an index: the document that `load` gives, and the speaker notes
+    /// of each shown slide by its one-based number. The notes never enter the document.
+    #[doc(hidden)]
+    pub fn deck(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+    ) -> Result<(Document, Vec<(usize, String)>)> {
+        use doctwill_core::Format;
+        if bytes.len() > options.limits.max_input_bytes {
+            return Err(Error::Limit(
+                "max_input_bytes",
+                options.limits.max_input_bytes,
+            ));
+        }
+        if self.context_pages > 4 {
+            return Err(Error::Option("context_pages cannot exceed 4".into()));
+        }
+        let (route, package) = crate::route::input(path, &bytes, options.limits)?;
+        if !matches!(route.format, Format::Ppt | Format::Pps) {
+            let format = route.format;
+            return Err(Error::Unsupported(format!("speaker notes of {format:?}")));
+        }
+        doctwill_core::reading(crate::route::label(route.format), || {
+            self.load_as(path, bytes, options, route, package, true)
+                .map(|(doc, _, notes)| (doc, notes))
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn load_as(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+        route: crate::Route,
+        package: Option<Vec<u8>>,
+        notes: bool,
+    ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
+        let mut out = Builder::new(path, route.format, &bytes, options.limits)?;
+        // The original container is the source of the digest and size.
+        let bytes = workbook_input(&mut out, bytes, package);
+        if let Some(notice) = route.notice {
+            out.warn(notice);
+        }
         out.table_style = options.table_style;
         out.include_table_cells = options.include_table_cells;
-        let key = if out.doc.metadata.format == doctwill_core::Format::Dwg
-            && super::legacy_cad::pre_r10(&bytes)
+        // The operator's external converter can change independently of DocTwill, and the cache
+        // keeps no speaker notes.
+        let key = if notes
+            || (out.doc.metadata.format == doctwill_core::Format::Dwg
+                && super::legacy_cad::pre_r10(&bytes))
         {
-            // The operator's external converter can change independently of DocTwill.
             None
         } else {
             self.cache("documents", (&out.doc.metadata, options, &self.encoding))
@@ -230,17 +455,99 @@ impl Services {
             if let Some(usage) = fields.remove("token_usage") {
                 fields.insert("token_usage_cached".into(), usage);
             }
+            if let Some(stats) = fields.get_mut("video") {
+                stats["seconds_cached"] = stats["seconds"].take();
+                stats["bytes_cached"] = stats["bytes"].take();
+                for k in ["calls", "requests", "seconds", "bytes"] {
+                    stats[k] = json!(0);
+                }
+            }
             fields.insert("cache_hit".into(), json!(true));
-            return Ok(doc);
+            return Ok((doc, None, Vec::new()));
         }
         let mut session = Session::new(self, options);
+        session.notes = notes.then(Vec::new);
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
         if !session.incomplete && Self::write(key, &out.doc).is_err() {
             out.warn("Document cache write failed".into());
         }
-        Ok(out.doc)
+        let notes = session.notes.take().unwrap_or_default();
+        Ok((out.doc, session.recovered.map(Into::into), notes))
     }
+
+    /// Reads an XLSX or XLSM file for an index. A passage has at most `size` units of `measure`,
+    /// which counts no more units than bytes.
+    pub fn workbook(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+        size: usize,
+        measure: &dyn Fn(&str) -> usize,
+    ) -> Result<crate::workbook::Workbook> {
+        self.workbook_with_package(path, bytes, options, size, measure)
+            .map(|(book, _)| book)
+    }
+
+    /// Keep the same package for callers that also read the worksheet layout.
+    #[doc(hidden)]
+    pub fn workbook_with_package(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+        size: usize,
+        measure: &dyn Fn(&str) -> usize,
+    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
+        doctwill_core::reading("workbook", || {
+            self.read_workbook(path, bytes, options, size, &|text| {
+                callback(|| measure(text))
+            })
+        })
+    }
+
+    fn read_workbook(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+        size: usize,
+        measure: &dyn Fn(&str) -> usize,
+    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
+        use doctwill_core::Format;
+        let format = Format::detect(path)?;
+        if !matches!(format, Format::Xlsx | Format::Xlsm) {
+            return Err(Error::Unsupported(format!("passages of {format:?}")));
+        }
+        let mut out = Builder::new(path, format, &bytes, options.limits)?;
+        let bytes = if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+            let (_, package) = crate::route::input(path, &bytes, options.limits)?;
+            workbook_input(&mut out, bytes, package)
+        } else {
+            bytes
+        };
+        let mut session = Session::new(self, options);
+        let limit = options.limits.max_output_bytes;
+        session.book = Some(crate::workbook::Book::new(limit));
+        super::parse(&mut out, bytes, &mut session)?;
+        let package: Vec<u8> = session
+            .recovered
+            .take()
+            .expect("the workbook reader keeps the package")
+            .into();
+        session.report(&mut out);
+        let book = session.book.take().expect("the reader keeps the book");
+        let book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
+        Ok((book, package))
+    }
+}
+
+/// Charge the verified inner ZIP against the same budget as its parts.
+fn workbook_input(out: &mut Builder, bytes: Vec<u8>, package: Option<Vec<u8>>) -> Vec<u8> {
+    let Some(package) = package else { return bytes };
+    out.limits.max_archive_bytes -= package.len().next_multiple_of(16);
+    package
 }
 
 #[derive(Default)]
@@ -253,25 +560,65 @@ struct Stats {
     failed: u64,
     empty: u64,
     needs_review: u64,
+    cut: u64,
+    no_text: u64,
+    repeats: u64,
+    /// Pictures past `max_entries` readings, not read.
+    over: u64,
+    /// Pictures that are files of their own, which a document only links to.
+    skipped: u64,
+    /// Pictures a page shows from an address, which are never downloaded.
+    linked: u64,
     images: usize,
     bytes: usize,
 }
 
 pub(crate) struct Session<'a> {
+    pub recovered: Option<bytes::Bytes>,
     pub services: &'a Services,
     pub options: Options,
     stats: Stats,
-    memo: HashMap<String, String>,
+    memo: HashMap<String, Answer>,
+    /// Pictures given to OCR, by the digest of their standard form.
+    seen: HashMap<String, usize>,
+    /// First reading of a single embedded image, keyed by the file bytes.
+    /// Only indices are retained, never decoded pixels.
+    pub(crate) originals: HashMap<String, usize>,
+    cache_failed: bool,
+    media_full: bool,
+    /// Whether the recognizer has answered a call in this read.
+    pub(crate) answered: bool,
+    pub(crate) video: crate::media_files::Playback,
+    /// A wrong setting met after answers were paid for: every later picture
+    /// fails with its sentence, and no further call is made.
+    stopped: Option<String>,
     pub incomplete: bool,
+    /// Charts of a DOCX or PPTX, until their drawings are reached.
+    pub charts: crate::charts::StandIns,
+    /// Takes the cells of a workbook that is read for passages instead of Markdown.
+    pub book: Option<crate::workbook::Book>,
+    /// Takes the speaker notes of each shown slide of a PPT deck that is read for passages.
+    pub notes: Option<Vec<(usize, String)>>,
 }
 impl<'a> Session<'a> {
-    fn new(services: &'a Services, options: Options) -> Self {
+    pub(crate) fn new(services: &'a Services, options: Options) -> Self {
         Self {
+            recovered: None,
             services,
             options,
             stats: Stats::default(),
             memo: HashMap::new(),
+            seen: HashMap::new(),
+            originals: HashMap::new(),
+            cache_failed: false,
+            media_full: false,
+            answered: false,
+            video: Default::default(),
+            stopped: None,
             incomplete: false,
+            charts: Default::default(),
+            book: None,
+            notes: None,
         }
     }
     pub fn ocr(&self) -> bool {
@@ -280,145 +627,257 @@ impl<'a> Session<'a> {
     pub fn media(&self) -> bool {
         self.ocr() || self.options.extract_images
     }
-    // An embedded figure is optional to the document. When a paid OCR
-    // call already ran, a hard failure here would discard its usage.
-    pub fn skipped_image(&mut self, out: &mut Builder, reason: impl std::fmt::Display) {
+    /// A picture that could not be decoded. With OCR it is a failed reading
+    /// at its place, which the report names, up to `max_entries` readings;
+    /// without, a warning as before. A picture is optional to its document,
+    /// so this never ends the read: that would discard the usage of OCR
+    /// calls already paid for.
+    pub fn skipped_image(
+        &mut self,
+        out: &mut Builder,
+        source: &Source,
+        reason: impl std::fmt::Display,
+    ) {
         self.incomplete = true;
-        if self.ocr() {
-            self.stats.failed += 1;
+        let Some(provider) = &self.services.ocr else {
+            out.warn(format!("Embedded image skipped: {reason}"));
+            return;
+        };
+        if out.doc.readings.len() >= out.limits.max_entries {
+            self.stats.over += 1;
+            return;
         }
-        out.warn(format!("Embedded image skipped: {reason}"));
+        let (who, model) = callback(|| provider.reader());
+        self.stats.failed += 1;
+        self.stats.images += 1;
+        out.doc.readings.push(doctwill_core::Reading {
+            source: source.clone(),
+            object: "picture".into(),
+            start_block: out.doc.blocks.len(),
+            end_block: out.doc.blocks.len(),
+            status: doctwill_core::ReadStatus::Failed,
+            provider: who,
+            model,
+            confidence: None,
+            width: 0,
+            height: 0,
+            sha256: String::new(),
+            sent: Vec::new(),
+            frame: None,
+            same_as: None,
+            reason: Some(reason.to_string()),
+        });
     }
 
-    pub fn image(
+    /// With OCR, a picture that is never read by rule, such as a separate
+    /// file that a drawing links to, named by its place.
+    pub fn not_read(&mut self, out: &mut Builder, source: &Source, reason: impl std::fmt::Display) {
+        let Some(provider) = &self.services.ocr else {
+            return;
+        };
+        if out.doc.readings.len() >= out.limits.max_entries {
+            self.stats.over += 1;
+            return;
+        }
+        let (who, model) = callback(|| provider.reader());
+        self.stats.skipped += 1;
+        out.doc.readings.push(doctwill_core::Reading {
+            source: source.clone(),
+            object: "picture".into(),
+            start_block: out.doc.blocks.len(),
+            end_block: out.doc.blocks.len(),
+            status: doctwill_core::ReadStatus::Skipped,
+            provider: who,
+            model,
+            confidence: None,
+            width: 0,
+            height: 0,
+            sha256: String::new(),
+            sent: Vec::new(),
+            frame: None,
+            same_as: None,
+            reason: Some(reason.to_string()),
+        });
+    }
+
+    /// With OCR, pictures a page shows from an address: counted, never fetched.
+    pub fn linked(&mut self, count: usize) {
+        if self.services.ocr.is_some() {
+            self.stats.linked += count as u64;
+        }
+    }
+
+    /// Count a decoded picture against the media budget, and keep its data
+    /// when the caller asked for picture data. OCR reads pictures apart.
+    pub fn keep(
         &mut self,
         out: &mut Builder,
         png: &[u8],
         dims: (u32, u32),
         source: Source,
-        neighbors: &[Vec<u8>],
-        recognize: bool,
-    ) -> Result<Option<String>> {
-        let bytes = self.stats.bytes.saturating_add(png.len());
-        if bytes > out.limits.max_media_bytes {
-            let error = Error::Limit("max_media_bytes", out.limits.max_media_bytes);
-            if self.ocr() && self.stats.images > 0 {
-                self.skipped_image(out, error);
-                return Ok(None);
-            }
-            return Err(error);
-        }
-        let s = &mut self.stats;
-        s.images += 1;
-        s.bytes = bytes;
-        let hash = digest(png);
-        if self.options.extract_images {
+    ) -> Result<()> {
+        if self.room(out, png.len())? && self.options.extract_images {
             out.doc.images.push(Picture {
                 source,
                 media_type: "image/png".into(),
                 data: STANDARD.encode(png),
-                sha256: hash.clone(),
+                sha256: digest(png),
                 width: dims.0,
                 height: dims.1,
             });
         }
-        let Some(provider) = self.services.ocr.as_ref().filter(|_| recognize) else {
-            return Ok(None);
-        };
-        let mut id = hash;
-        for page in neighbors {
-            id.push_str(&digest(page));
-        }
-        let key = self.services.cache("ocr", &id);
-        if let Some(text) = self
-            .memo
-            .get(&id)
-            .cloned()
-            .or_else(|| self.services.read::<String>(&key))
-            .filter(|t| !t.trim().is_empty())
-        {
-            s.hits += 1;
-            return Ok(Some(text));
-        }
-        s.calls += 1;
-        let answer = match provider.recognize(png, neighbors) {
-            Ok(a) => a,
-            Err(err) => {
-                self.incomplete = true;
-                s.failed += 1;
-                out.warn(format!("OCR failed: {err}"));
-                return Ok(None);
-            }
-        };
-        s.input = s.input.saturating_add(answer.input_tokens);
-        s.output = s.output.saturating_add(answer.output_tokens);
-        let text = answer.text.trim();
-        // A nonempty transcript can be noise on an illustrated scan. Do
-        // not index or persist it as a successful read. Keep native text
-        // when available and identify the page for another OCR pass.
-        if !text.is_empty()
-            && answer
-                .confidence
-                .is_some_and(|score| score < MIN_CONFIDENCE)
-        {
-            self.incomplete = true;
-            s.needs_review += 1;
-            s.failed += 1;
-            out.warn("Low-confidence OCR withheld. Review the image or choose another language or provider.".into());
-            return Ok(None);
-        }
-        let lower = text.to_ascii_lowercase();
-        let refused = answer.refused
-            || (text.len() < 260
-                && [
-                    "i cannot transcribe",
-                    "i'm sorry, i can't",
-                    "i can’t assist",
-                    "i can't assist",
-                    "i cannot assist",
-                    "i am unable to process",
-                    "as an ai language model",
-                ]
-                .iter()
-                .any(|x| lower.starts_with(x)));
-        let empty = text.is_empty()
-            || matches!(
-                lower.trim_end_matches('.'),
-                "no text" | "no readable text" | "no text detected" | "blank page"
-            );
-        if refused || empty {
-            self.incomplete = true;
-            if empty && !refused {
-                self.stats.empty += 1;
-            } else {
-                self.stats.refused += 1;
-            }
-            out.warn("OCR returned no usable transcription".into());
-            return Ok(None);
-        }
-        if Services::write(key, &text).is_err() {
-            out.warn("OCR cache write failed".into());
-        }
-        self.memo.insert(id, text.to_owned());
-        Ok(Some(text.to_owned()))
+        Ok(())
     }
+    /// A kept picture at one more place, without its file.
+    pub(crate) fn keep_again(
+        &mut self,
+        out: &mut Builder,
+        first: usize,
+        source: Source,
+    ) -> Result<()> {
+        let data = out.doc.images[first].data.trim_end_matches('=');
+        let size = data.len() * 3 / 4;
+        if self.room(out, size)? {
+            let kept = &out.doc.images[first];
+            let picture = Picture {
+                source,
+                media_type: kept.media_type.clone(),
+                data: kept.data.clone(),
+                sha256: kept.sha256.clone(),
+                width: kept.width,
+                height: kept.height,
+            };
+            out.doc.images.push(picture);
+        }
+        Ok(())
+    }
+    /// Counts the bytes of one more picture. False where OCR goes on
+    /// without keeping them.
+    fn room(&mut self, out: &mut Builder, size: usize) -> Result<bool> {
+        let bytes = self.stats.bytes.saturating_add(size);
+        if bytes > out.limits.max_media_bytes {
+            if self.ocr() {
+                // OCR still reads the picture; only its data is not kept.
+                if !self.media_full {
+                    self.media_full = true;
+                    out.warn(format!(
+                        "Picture data past max_media_bytes ({}) is not kept in images.",
+                        out.limits.max_media_bytes
+                    ));
+                }
+                return Ok(false);
+            }
+            return Err(Error::Limit("max_media_bytes", out.limits.max_media_bytes));
+        }
+        if self.services.ocr.is_none() {
+            self.stats.images += 1;
+        }
+        self.stats.bytes = bytes;
+        Ok(true)
+    }
+    pub(crate) fn tokens(&mut self, input: u64, output: u64) {
+        self.answered = true;
+        self.stats.input = self.stats.input.saturating_add(input);
+        self.stats.output = self.stats.output.saturating_add(output);
+    }
+
     fn report(&self, out: &mut Builder) {
         let s = &self.stats;
         if s.images > 0 {
             out.field("image_count", s.images);
         }
-        if self.ocr() {
+        if let Some(provider) = &self.services.ocr {
             if s.needs_review > 0 {
                 out.field("ocr_review_count", s.needs_review);
             }
-            out.field("ocr",json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,"empty":s.empty}));
-            if s.input.saturating_add(s.output) > 0 {
-                out.field("token_usage",json!({"input_tokens":s.input,"output_tokens":s.output,"total_tokens":s.input.saturating_add(s.output)}));
+            let (who, model) = callback(|| provider.reader());
+            out.field(
+                "ocr",
+                json!({"calls":s.calls,"cached":s.hits,"failed":s.failed,"refused":s.refused,
+                "empty":s.empty,"cut":s.cut,"no_text":s.no_text,"repeats":s.repeats,
+                "skipped":s.skipped,"linked":s.linked,"provider":who,"model":model}),
+            );
+            unread(out);
+            if s.linked > 0 {
+                out.warn(format!(
+                    "{} pictures are shown from addresses outside of the file; they are never downloaded, so they were not read.",
+                    s.linked
+                ));
             }
+            if s.over > 0 {
+                out.warn(format!(
+                    "{} more pictures were not read: a document reads at most {} (max_entries).",
+                    s.over, out.limits.max_entries
+                ));
+            }
+            if self.cache_failed {
+                out.warn("OCR cache write failed".into());
+            }
+        }
+        if let Some(provider) = &self.services.video {
+            self.video.report(out, provider.as_ref());
+        }
+        if s.input.saturating_add(s.output) > 0 {
+            out.field("token_usage",json!({"input_tokens":s.input,"output_tokens":s.output,"total_tokens":s.input.saturating_add(s.output)}));
         }
         if self.incomplete {
             out.field("incomplete", true);
         }
+    }
+}
+
+/// One warning for each way pictures went unread, naming their places.
+fn unread(out: &mut Builder) {
+    use doctwill_core::ReadStatus::*;
+    let kinds = [
+        (Refused, "OCR refused to read"),
+        (
+            Cut,
+            "OCR answers stopped at the output limit, so their text was left out, for",
+        ),
+        (Empty, "OCR found no text on"),
+        (LowConfidence, "Low-confidence OCR withheld for"),
+        (Failed, "OCR failed for"),
+        (Skipped, "OCR did not read"),
+    ];
+    for (status, words) in kinds {
+        let places: Vec<String> = out
+            .doc
+            .readings
+            .iter()
+            .filter(|r| r.status == status && !crate::media_files::is_media(r))
+            .map(|r| {
+                let place = match (r.frame, r.object.as_str()) {
+                    (Some(frame), _) => format!("page {frame}"),
+                    (None, "file") => "the picture".into(),
+                    _ => r.source.place(),
+                };
+                match &r.reason {
+                    Some(reason) if matches!(status, Failed | Skipped) => {
+                        format!("{place} ({reason})")
+                    }
+                    _ => place,
+                }
+            })
+            .collect();
+        if places.is_empty() {
+            continue;
+        }
+        let mut named = places
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if places.len() > 20 {
+            named.push_str(&format!(" and {} more", places.len() - 20));
+        }
+        let advice = if status == LowConfidence {
+            " Review the picture or choose another language or provider."
+        } else {
+            ""
+        };
+        out.warn(format!("{words} {named}.{advice}"));
     }
 }
 

@@ -1,14 +1,9 @@
 # Adapted from doc2mark 0.10.0. See DOC2MARK-LICENSE.txt.
-"""Render spreadsheet cell values the way a spreadsheet application displays them.
+"""Format stored spreadsheet values with common Excel display codes.
 
-openpyxl hands back raw cell values (ints, floats, datetimes, bools) together with each
-cell's ``number_format``. :func:`format_cell_value` turns the pair into the displayed text:
-``25%`` for 0.25 in ``0%``, ``$1,234.50`` for 1234.5 in ``"$"#,##0.00``, ``2026-03-31`` for a
-date in ``yyyy-mm-dd``, ``10`` (not ``10.0``) for an integral number in ``General``.
-
-Retrieval indexes the text a reader sees, so the displayed text is what matters. Formats the
-renderer does not understand (fractions, conditional sections) fall back to the ``General``
-rendering, which never drops a digit.
+The workbook reader pairs raw values with a number format. For example,
+format_cell_value(0.25, "0%") returns "25%". Unsupported numeric formats
+can fall back to General.
 """
 
 import datetime

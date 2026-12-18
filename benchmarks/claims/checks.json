@@ -1,0 +1,28 @@
+{
+ "seen_pdf_blind": {
+  "record": "CONDITIONS.md, The blind check of the PDF rule, the bank and the page",
+  "date": "17 December 2026",
+  "files": "24 development PDFs",
+  "places": 950,
+  "seen": {"rule": 723, "agree": 720},
+  "unseen": {"rule": 216, "agree": 166, "agree_when_a_piece_is_unseen": 186},
+  "cannot_tell": 11,
+  "differ_or_open": 61,
+  "hidden_second_copy": 35
+ },
+ "scan_words_without_glyph": {
+  "record": "CONDITIONS.md, The blind check of the PDF rule, the bank and the page, point 2",
+  "files": "the 463 development PDFs",
+  "tokens_taken_out": 63984,
+  "at_most_seen": 384,
+  "words": 5550438
+ },
+ "unseen_witnesses": {
+  "record": "CONDITIONS.md, The unseen set's witnesses",
+  "date": "17 December 2026",
+  "poppler": "the study's own Poppler, pdftotext 26.08.0 on macOS (arm64)",
+  "pdf": {"tried": 40, "same": 40, "other": 0},
+  "other_formats": {"docx": [40, 40], "pptx": [40, 40], "xlsx": [40, 40], "xlsm": [32, 32]},
+  "witnesses": {"docx": {"ok": 40}, "pdf": {"ok": 40}, "pptx": {"ok": 40}, "xlsm": {"empty": 1, "ok": 39}, "xlsx": {"ok": 40}}
+ }
+}

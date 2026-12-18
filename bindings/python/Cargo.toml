@@ -13,7 +13,13 @@ tiktoken-rs = "=0.12.1"
 doctwill.workspace = true
 pythonize = "0.27"
 serde.workspace = true
+zip.workspace = true
 pyo3 = { version = "0.27", features = ["abi3-py310"] }
+# An extension is loaded while the process runs. Then there can be too little
+# room for storage of threads that is set aside at its start.
+# v3 can leave the child of a fork blocked on a page-map mutex held
+# by a vanished reader. v2 has no such global page map.
+mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls", "v2"] }
 
 [lib]
 name = "_native"

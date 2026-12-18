@@ -1,0 +1,1198 @@
+//! The blocks of a document read back into places and items for the HTML, XML
+//! and text writers. The Markdown stays the one rendering of record: this only
+//! reads what it says, so every output shows the same words in the same order.
+use crate::inline::{self, Marks, Span};
+use doctwill_core::{Document, Format, Kind, Result, Source, Table};
+use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+/// The page, sheet, slide or drawing layout a block belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place<'a> {
+    Document,
+    Page(usize),
+    Sheet(&'a str),
+    Slide(usize),
+    Layout(&'a str),
+}
+
+impl<'a> Place<'a> {
+    fn of(source: &'a Source) -> Self {
+        match source {
+            Source::Page { page } => Self::Page(*page),
+            Source::Slide { slide } => Self::Slide(*slide),
+            Source::Sheet { sheet, .. } | Source::Cell { sheet, .. } => Self::Sheet(sheet),
+            Source::Cad { layout, .. } => Self::Layout(layout),
+            Source::Lines { .. }
+            | Source::Row { .. }
+            | Source::Element { .. }
+            | Source::Header { .. }
+            | Source::Footer { .. }
+            | Source::Document => Self::Document,
+        }
+    }
+}
+
+/// The drawing object a text or table was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Object<'a> {
+    pub entity: &'a str,
+    pub layer: &'a str,
+    pub handle: Option<&'a str>,
+    pub block: Option<&'a str>,
+}
+
+impl<'a> Object<'a> {
+    fn of(source: &'a Source) -> Option<Self> {
+        match source {
+            Source::Cad {
+                entity,
+                layer,
+                handle,
+                block,
+                ..
+            } => Some(Self {
+                entity,
+                layer,
+                handle: handle.as_deref(),
+                block: block.as_deref(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Plain,
+    Caption,
+    Ocr,
+    Quote,
+}
+
+impl Role {
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Caption => Some("caption"),
+            Self::Ocr => Some("ocr"),
+            Self::Quote => Some("quote"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Item<'a> {
+    Heading {
+        level: u8,
+        spans: Vec<Span<'a>>,
+    },
+    Paragraph {
+        role: Role,
+        spans: Vec<Span<'a>>,
+        object: Option<Object<'a>>,
+    },
+    List {
+        ordered: bool,
+        entries: Vec<Entry<'a>>,
+    },
+    Table(Grid<'a>),
+    Code {
+        language: &'a str,
+        text: &'a str,
+        place: Option<usize>,
+    },
+    Figure {
+        spans: Vec<Span<'a>>,
+        size: Option<(u32, u32)>,
+    },
+}
+
+#[derive(Debug)]
+pub struct Entry<'a> {
+    pub number: Option<u64>,
+    pub spans: Vec<Span<'a>>,
+    /// Lists nested in this entry.
+    pub lists: Vec<Item<'a>>,
+}
+
+#[derive(Debug)]
+pub struct Grid<'a> {
+    pub range: Option<&'a str>,
+    pub columns: usize,
+    pub object: Option<Object<'a>>,
+    pub rows: Vec<Row<'a>>,
+}
+
+#[derive(Debug)]
+pub struct Row<'a> {
+    /// The row of the sheet or of the delimited file, when the source names it.
+    pub number: Option<usize>,
+    pub header: bool,
+    pub cells: Vec<Cell<'a>>,
+}
+
+#[derive(Debug)]
+pub struct Cell<'a> {
+    /// One-based column of the table grid.
+    pub column: usize,
+    pub rowspan: usize,
+    pub colspan: usize,
+    /// The A1 address in the sheet, where the table maps onto it column by column.
+    pub address: Option<String>,
+    pub formula: Option<&'a str>,
+    pub spans: Vec<Span<'a>>,
+}
+
+/// The items of one place, in reading order.
+pub struct Part<'a> {
+    pub place: Place<'a>,
+    pub items: Vec<Item<'a>>,
+    /// From each item index on, the reading (an index in `Document.readings`)
+    /// whose picture gave the items their text, or none.
+    pub readings: Vec<(usize, Option<usize>)>,
+}
+
+impl Part<'_> {
+    /// The reading whose picture gave item `item` its text.
+    pub fn reading(&self, item: usize) -> Option<usize> {
+        let runs = self.readings.partition_point(|&(start, _)| start <= item);
+        runs.checked_sub(1).and_then(|run| self.readings[run].1)
+    }
+}
+
+/// Which formats wrote Markdown marks into their text.
+pub fn marks(format: Format) -> Marks {
+    use Format::*;
+    match format {
+        Txt | Csv | Tsv | Json | Jsonl | Xlsx | Xlsm | Xls | Ods | Dxf | Dwg => Marks::None,
+        _ => Marks::Markdown,
+    }
+}
+
+/// Read the document place by place and hand each place to `emit`.
+pub fn walk<'a>(doc: &'a Document, mut emit: impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+    let mut walker = Walker::new(doc);
+    let mut starts: Vec<(usize, usize)> = doc
+        .tables
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.start_block, i))
+        .collect();
+    starts.sort_unstable();
+    let mut next_table = 0;
+    let mut i = 0;
+    while i < doc.blocks.len() {
+        if next_table < starts.len() && starts[next_table].0 <= i {
+            // A table and any table that begins inside it, each in full.
+            let mut end = i;
+            while next_table < starts.len() && starts[next_table].0 <= end.max(i) {
+                let table = &doc.tables[starts[next_table].1];
+                walker.table(table, &mut emit)?;
+                end = end.max(table.end_block);
+                next_table += 1;
+            }
+            i = end.max(i + 1);
+            continue;
+        }
+        walker.block(i, &mut emit)?;
+        i += 1;
+    }
+    walker.finish(&mut emit)
+}
+
+struct Walker<'a> {
+    doc: &'a Document,
+    marks: Marks,
+    formulas: HashMap<(&'a str, &'a str), &'a str>,
+    place: Place<'a>,
+    items: Vec<Item<'a>>,
+    paragraph: Option<Run<'a>>,
+    lists: Vec<Level<'a>>,
+    /// Lines of a pipe table being read, and whether a table block wrote them.
+    pipes: Vec<(usize, usize, Option<usize>)>,
+    pipes_are_table: bool,
+    code: Option<(usize, usize)>,
+    /// The end of the last line read, to tell a continued paragraph from a new one.
+    last: usize,
+    /// The reading of the blocks being read, and where each reading starts in `items`.
+    reading: Option<usize>,
+    runs: Vec<(usize, Option<usize>)>,
+}
+
+struct Run<'a> {
+    start: usize,
+    end: usize,
+    object: Option<Object<'a>>,
+}
+
+struct Level<'a> {
+    indent: usize,
+    ordered: bool,
+    entries: Vec<Entry<'a>>,
+    /// The entry still growing: its number and text range.
+    open: Option<(Option<u64>, usize, usize)>,
+}
+
+impl<'a> Walker<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut formulas = HashMap::new();
+        if let Some(Value::Array(list)) = doc.metadata.fields.get("formulas") {
+            for item in list {
+                if let (Some(sheet), Some(cell), Some(formula)) = (
+                    item.get("sheet").and_then(Value::as_str),
+                    item.get("cell").and_then(Value::as_str),
+                    item.get("formula").and_then(Value::as_str),
+                ) {
+                    formulas.insert((sheet, cell), formula);
+                }
+            }
+        }
+        Self {
+            doc,
+            marks: marks(doc.metadata.format),
+            formulas,
+            place: Place::Document,
+            items: Vec::new(),
+            paragraph: None,
+            lists: Vec::new(),
+            pipes: Vec::new(),
+            pipes_are_table: false,
+            code: None,
+            last: usize::MAX,
+            reading: None,
+            runs: Vec::new(),
+        }
+    }
+
+    /// Text read from a picture, or no longer read from one, starts new items.
+    fn read_from(&mut self, reading: Option<usize>) {
+        if reading == self.reading {
+            return;
+        }
+        self.close();
+        self.reading = reading;
+        let at = self.items.len();
+        if self.runs.last().is_some_and(|&(start, _)| start == at) {
+            self.runs.pop();
+        }
+        self.runs.push((at, reading));
+    }
+
+    /// The items read so far, with their readings; the next ones go on with the current reading.
+    fn part(&mut self) -> Part<'a> {
+        let readings = std::mem::take(&mut self.runs);
+        if self.reading.is_some() {
+            self.runs.push((0, self.reading));
+        }
+        Part {
+            place: self.place,
+            items: std::mem::take(&mut self.items),
+            readings,
+        }
+    }
+
+    fn spans(&self, text: &'a str) -> Vec<Span<'a>> {
+        inline::spans(text, self.marks)
+    }
+
+    /// Start a new place when the source moves to another page, sheet or layout.
+    fn enter(
+        &mut self,
+        place: Place<'a>,
+        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
+    ) -> Result<()> {
+        if place != self.place {
+            self.close();
+            if !self.items.is_empty() {
+                emit(self.part())?;
+            }
+            self.place = place;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, emit: &mut impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+        self.close();
+        if !self.items.is_empty() {
+            emit(self.part())?;
+        }
+        Ok(())
+    }
+
+    /// End every open paragraph, list, pipe table and code block.
+    fn close(&mut self) {
+        self.close_paragraph();
+        self.close_lists();
+        self.close_pipes();
+        self.close_code();
+    }
+
+    fn close_paragraph(&mut self) {
+        if let Some(run) = self.paragraph.take() {
+            let doc = self.doc;
+            let text = &doc.content[run.start..run.end];
+            let spans = match run.object {
+                Some(_) => inline::spans(text, Marks::None),
+                None => self.spans(text),
+            };
+            self.items.push(Item::Paragraph {
+                role: Role::Plain,
+                spans,
+                object: run.object,
+            });
+        }
+    }
+
+    fn close_code(&mut self) {
+        if let Some((start, end)) = self.code.take() {
+            let doc = self.doc;
+            fenced(&doc.content[start..end], None, "", &mut self.items);
+        }
+    }
+
+    fn block(&mut self, index: usize, emit: &mut impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
+        let doc = self.doc;
+        let block = &doc.blocks[index];
+        let Some(text) = doc.block_text(block) else {
+            return Ok(());
+        };
+        self.enter(Place::of(&block.source), emit)?;
+        self.read_from(block.reading);
+        if block.kind != Kind::Code {
+            self.close_code();
+        }
+        match block.kind {
+            Kind::Heading => {
+                self.close();
+                let title = heading_text(text);
+                let level = block
+                    .level
+                    .unwrap_or_else(|| (text.len() - text.trim_start_matches('#').len()) as u8)
+                    .clamp(1, 6);
+                self.items.push(Item::Heading {
+                    level,
+                    spans: self.spans(title),
+                });
+            }
+            Kind::Text if Object::of(&block.source).is_some() => {
+                self.close();
+                self.items.push(Item::Paragraph {
+                    role: Role::Plain,
+                    spans: inline::spans(text.trim(), Marks::None),
+                    object: Object::of(&block.source),
+                });
+            }
+            Kind::Text => {
+                let object = None;
+                let mut at = block.start;
+                for line in text.split('\n') {
+                    let end = at + line.len();
+                    let trimmed = line.strip_suffix('\r').map_or(end, |l| at + l.len());
+                    self.line(at, trimmed, object);
+                    at = end + 1;
+                }
+            }
+            Kind::Table | Kind::TableHeader | Kind::TableRow => {
+                // Rows outside any recorded table: a PDF grid or rows on their own.
+                self.close_paragraph();
+                self.close_lists();
+                if !self.pipes_are_table || block.kind != Kind::TableRow {
+                    self.close_pipes();
+                }
+                self.pipes_are_table = true;
+                let number = row_number(&block.source);
+                let mut at = block.start;
+                for line in text.split('\n') {
+                    if line.trim_start().starts_with('|') {
+                        self.pipes.push((at, at + line.len(), number));
+                    }
+                    at += line.len() + 1;
+                }
+                if block.kind == Kind::Table {
+                    self.close_pipes();
+                }
+            }
+            Kind::Code => {
+                self.close_paragraph();
+                self.close_lists();
+                self.close_pipes();
+                self.code = Some(match self.code {
+                    Some((start, _)) => (start, block.end),
+                    None => (block.start, block.end),
+                });
+            }
+            Kind::Record => {
+                self.close();
+                let place = match block.source {
+                    Source::Lines { first, .. } => Some(first),
+                    Source::Element { element } => Some(element),
+                    _ => None,
+                };
+                fenced(text, place, "json", &mut self.items);
+            }
+            Kind::Image => {
+                self.close();
+                self.items.push(Item::Figure {
+                    spans: self.spans(text),
+                    size: picture_size(text),
+                });
+            }
+            Kind::Ocr | Kind::Caption => {
+                self.close();
+                let role = if block.kind == Kind::Ocr {
+                    Role::Ocr
+                } else {
+                    Role::Caption
+                };
+                let marks = if block.kind == Kind::Ocr {
+                    Marks::None
+                } else {
+                    self.marks
+                };
+                self.items.push(Item::Paragraph {
+                    role,
+                    spans: inline::spans(text.trim(), marks),
+                    object: None,
+                });
+            }
+        }
+        if block.kind != Kind::Text {
+            self.last = block.end;
+        }
+        Ok(())
+    }
+
+    /// One line of a text block: a list entry, a quote, a row of a pipe table,
+    /// or part of a paragraph. `start..end` is the line without its line break.
+    fn line(&mut self, start: usize, end: usize, object: Option<Object<'a>>) {
+        let doc = self.doc;
+        let content = &doc.content;
+        let joined = self.last != usize::MAX && content.get(self.last..start) == Some("\n");
+        self.last = end;
+        let text = &content[start..end];
+        let trimmed = text.trim_start();
+        let indent = text.len() - trimmed.len();
+        if trimmed.trim_end().is_empty() {
+            self.close_paragraph();
+            self.close_pipes();
+            return;
+        }
+        let markdown = self.marks == Marks::Markdown;
+        if object.is_none()
+            && trimmed.starts_with('|')
+            && trimmed.trim_end().ends_with('|')
+            && trimmed.trim_end().len() > 1
+        {
+            self.close_paragraph();
+            self.close_lists();
+            if !joined || self.pipes_are_table {
+                self.close_pipes();
+            }
+            self.pipes.push((start, end, None));
+            return;
+        }
+        self.close_pipes();
+        if object.is_none()
+            && let Some((ordered, number, offset)) = list_marker(trimmed, markdown)
+        {
+            self.close_paragraph();
+            self.entry(indent, ordered, number, start + indent + offset, end);
+            return;
+        }
+        if markdown && object.is_none() {
+            if let Some(rest) = trimmed.strip_prefix('>') {
+                self.close_paragraph();
+                self.close_lists();
+                let body = rest.trim();
+                self.items.push(Item::Paragraph {
+                    role: Role::Quote,
+                    spans: self.spans(body),
+                    object: None,
+                });
+                return;
+            }
+            if rule(trimmed) {
+                self.close_paragraph();
+                self.close_lists();
+                return;
+            }
+        }
+        // An indented line right below a list entry continues it.
+        if joined
+            && indent > 0
+            && object.is_none()
+            && let Some(level) = self.lists.last_mut()
+            && let Some(open) = &mut level.open
+        {
+            open.2 = end;
+            return;
+        }
+        self.close_lists();
+        match &mut self.paragraph {
+            Some(run) if joined && run.object.is_none() && object.is_none() => run.end = end,
+            _ => {
+                self.close_paragraph();
+                self.paragraph = Some(Run {
+                    start: start + indent,
+                    end,
+                    object,
+                });
+            }
+        }
+    }
+
+    fn entry(
+        &mut self,
+        indent: usize,
+        ordered: bool,
+        number: Option<u64>,
+        start: usize,
+        end: usize,
+    ) {
+        while self.lists.len() > 1 && self.lists.last().is_some_and(|l| indent < l.indent) {
+            self.pop_list();
+        }
+        let open = Some((number, start, end));
+        let (doc, marks) = (self.doc, self.marks);
+        match self.lists.last_mut() {
+            None => self.lists.push(Level {
+                indent,
+                ordered,
+                entries: Vec::new(),
+                open,
+            }),
+            // Deeper: a list inside the open entry.
+            Some(level) if indent >= level.indent + 2 => {
+                close_entry(level, doc, marks);
+                self.lists.push(Level {
+                    indent,
+                    ordered,
+                    entries: Vec::new(),
+                    open,
+                });
+            }
+            Some(level) if level.ordered == ordered => {
+                close_entry(level, doc, marks);
+                level.open = open;
+            }
+            // The other kind of list at this depth ends this one.
+            Some(_) => {
+                self.pop_list();
+                self.entry(indent, ordered, number, start, end);
+            }
+        }
+    }
+
+    fn pop_list(&mut self) {
+        let Some(mut level) = self.lists.pop() else {
+            return;
+        };
+        close_entry(&mut level, self.doc, self.marks);
+        let list = Item::List {
+            ordered: level.ordered,
+            entries: level.entries,
+        };
+        match self
+            .lists
+            .last_mut()
+            .and_then(|parent| parent.entries.last_mut())
+        {
+            Some(entry) => entry.lists.push(list),
+            None => self.items.push(list),
+        }
+    }
+
+    fn close_lists(&mut self) {
+        while !self.lists.is_empty() {
+            self.pop_list();
+        }
+    }
+
+    fn close_pipes(&mut self) {
+        if self.pipes.is_empty() {
+            self.pipes_are_table = false;
+            return;
+        }
+        let lines = std::mem::take(&mut self.pipes);
+        let table = std::mem::replace(&mut self.pipes_are_table, false);
+        let doc = self.doc;
+        let content = &doc.content;
+        let separator = lines
+            .get(1)
+            .is_some_and(|&(s, e, _)| is_separator(&content[s..e]));
+        if !table && !separator {
+            // Lines that merely begin and end with a bar are text.
+            for (start, end, _) in lines {
+                self.items.push(Item::Paragraph {
+                    role: Role::Plain,
+                    spans: self.spans(&content[start..end]),
+                    object: None,
+                });
+            }
+            return;
+        }
+        let mut rows = Vec::new();
+        let mut columns = 0;
+        for (i, &(start, end, number)) in lines.iter().enumerate() {
+            let line = &content[start..end];
+            if is_separator(line) {
+                if let Some(last) = rows.last_mut() {
+                    let last: &mut Row = last;
+                    last.header = true;
+                }
+                continue;
+            }
+            let fields = pipe_fields(line);
+            columns = columns.max(fields.len());
+            let cells = fields
+                .into_iter()
+                .enumerate()
+                .map(|(c, raw)| Cell {
+                    column: c + 1,
+                    rowspan: 1,
+                    colspan: 1,
+                    address: None,
+                    formula: None,
+                    spans: cell_spans(pipe_unescape(raw), self.marks),
+                })
+                .collect();
+            rows.push(Row {
+                number,
+                header: i == 0 && separator,
+                cells,
+            });
+        }
+        self.items.push(Item::Table(Grid {
+            range: None,
+            columns,
+            object: None,
+            rows,
+        }));
+    }
+
+    /// A table recorded in `Document.tables`, read from its row blocks.
+    fn table(
+        &mut self,
+        table: &'a Table,
+        emit: &mut impl FnMut(Part<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let doc = self.doc;
+        let end = table.end_block.min(doc.blocks.len());
+        let start = table.start_block.min(end);
+        let blocks = &doc.blocks[start..end];
+        let place = match &table.source {
+            Source::Document
+            | Source::Element { .. }
+            | Source::Lines { .. }
+            | Source::Row { .. } => blocks
+                .first()
+                .map_or(Place::Document, |b| Place::of(&b.source)),
+            source => Place::of(source),
+        };
+        self.enter(place, emit)?;
+        self.close();
+        self.read_from(blocks.first().and_then(|b| b.reading));
+        let sheet = match &table.source {
+            Source::Sheet { sheet, .. } | Source::Cell { sheet, .. } => Some(sheet.as_str()),
+            _ => None,
+        };
+        // Addresses only where the grid maps onto the sheet column for column.
+        let origin = table
+            .range
+            .as_deref()
+            .and_then(range)
+            .filter(|r| r.2 + 1 - r.0 == table.columns);
+        let merges: HashMap<(usize, usize), (usize, usize)> = table
+            .merges
+            .iter()
+            .map(|m| ((m.row, m.column), (m.rowspan, m.colspan)))
+            .collect();
+        let raw: HashMap<(usize, usize), &str> = table
+            .cells
+            .iter()
+            .flatten()
+            .map(|c| ((c.row, c.column), c.text.as_str()))
+            .collect();
+        let mut covered = vec![0usize; table.columns + 2];
+        let mut rows = Vec::new();
+        let mut r = 0;
+        for block in blocks {
+            if !matches!(block.kind, Kind::TableHeader | Kind::TableRow | Kind::Table) {
+                continue;
+            }
+            let Some(text) = doc.block_text(block) else {
+                continue;
+            };
+            let number = row_number(&block.source);
+            for written in row_texts(text) {
+                r += 1;
+                let mut cells = Vec::new();
+                let mut header = block.kind == Kind::TableHeader;
+                let mut column = 0;
+                match written {
+                    Written::Html(fields) => {
+                        for (th, rowspan, colspan, body) in fields {
+                            header |= th;
+                            column += 1;
+                            while column <= table.columns && covered[column] >= r {
+                                column += 1;
+                            }
+                            cells.push((column, rowspan, colspan, Cow::Owned(html_unescape(body))));
+                            column += colspan.max(1) - 1;
+                        }
+                    }
+                    Written::Pipes(mut fields) => {
+                        // The Markdown header can have padding to protect
+                        // wider CSV rows. XML and HTML use actual cells.
+                        if r == 1
+                            && let Some(n) = doc
+                                .metadata
+                                .fields
+                                .get("first_row_fields")
+                                .and_then(Value::as_u64)
+                        {
+                            fields.truncate(n as usize);
+                        }
+                        for (c, field) in fields.into_iter().enumerate() {
+                            let field = field.trim();
+                            // Positions a span covers, as the Markdown grid style writes them.
+                            if field == "↓" || field == "→" {
+                                continue;
+                            }
+                            let field = field.strip_suffix(" ⊕").unwrap_or(field);
+                            let (rowspan, colspan) =
+                                merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
+                            cells.push((c + 1, rowspan, colspan, pipe_unescape(field)));
+                        }
+                    }
+                }
+                let mut out = Vec::with_capacity(cells.len());
+                for (column, rowspan, colspan, text) in cells {
+                    let rowspan = rowspan.max(1);
+                    let colspan = colspan.max(1);
+                    let last = (column + colspan).min(table.columns + 1);
+                    for end in covered.iter_mut().take(last).skip(column) {
+                        *end = (*end).max(r + rowspan - 1);
+                    }
+                    let address = origin.map(|(left, top, _, _)| {
+                        let row = match number {
+                            Some(n) if sheet.is_some() => n,
+                            _ => top + r - 1,
+                        };
+                        format!("{}{row}", letters(left + column - 1))
+                    });
+                    let formula = match (sheet, &address) {
+                        (Some(sheet), Some(address)) => {
+                            self.formulas.get(&(sheet, address.as_str())).copied()
+                        }
+                        _ => None,
+                    };
+                    let spans = match raw.get(&(r, column)) {
+                        Some(text) => inline::spans(text, self.marks),
+                        None => cell_spans(text, self.marks),
+                    };
+                    out.push(Cell {
+                        column,
+                        rowspan,
+                        colspan,
+                        address,
+                        formula,
+                        spans,
+                    });
+                }
+                rows.push(Row {
+                    number,
+                    header,
+                    cells: out,
+                });
+            }
+        }
+        self.items.push(Item::Table(Grid {
+            range: table.range.as_deref(),
+            columns: table.columns,
+            object: Object::of(&table.source),
+            rows,
+        }));
+        self.last = blocks.last().map_or(self.last, |b| b.end);
+        Ok(())
+    }
+}
+
+fn close_entry<'a>(level: &mut Level<'a>, doc: &'a Document, marks: Marks) {
+    if let Some((number, start, end)) = level.open.take() {
+        level.entries.push(Entry {
+            number,
+            spans: inline::spans(&doc.content[start..end], marks),
+            lists: Vec::new(),
+        });
+    }
+}
+
+fn row_number(source: &Source) -> Option<usize> {
+    match source {
+        Source::Sheet { row, .. } => *row,
+        Source::Row { row } | Source::Cell { row, .. } => Some(*row),
+        _ => None,
+    }
+}
+
+/// The title of a heading block without its `#` marks.
+fn heading_text(text: &str) -> &str {
+    let text = text.trim();
+    let rest = text.trim_start_matches('#');
+    if rest.len() == text.len() || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return text;
+    }
+    let rest = rest.trim();
+    // An optional closing sequence of `#` after a space.
+    match rest.trim_end_matches('#') {
+        body if body.len() < rest.len() && (body.is_empty() || body.ends_with([' ', '\t'])) => {
+            body.trim_end()
+        }
+        _ => rest,
+    }
+}
+
+/// A list marker at the start of a line: ordered or not, its number, and where the text starts.
+fn list_marker(line: &str, markdown: bool) -> Option<(bool, Option<u64>, usize)> {
+    let bytes = line.as_bytes();
+    let gap = |at: usize| -> Option<usize> {
+        if !matches!(bytes.get(at), Some(b' ' | b'\t')) {
+            return None;
+        }
+        let rest = &line[at..];
+        let body = rest.trim_start();
+        (!body.trim_end().is_empty()).then_some(at + rest.len() - body.len())
+    };
+    if matches!(bytes.first(), Some(b'-' | b'*' | b'+')) {
+        if markdown && rule(line) {
+            return None;
+        }
+        return gap(1).map(|at| (false, None, at));
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
+        return gap(digits + 1).map(|at| (true, line[..digits].parse().ok(), at));
+    }
+    None
+}
+
+/// A thematic break: three or more of one of `-`, `*` or `_`, with spaces between.
+fn rule(line: &str) -> bool {
+    let line = line.trim();
+    let Some(mark) = line.chars().next().filter(|c| matches!(c, '-' | '*' | '_')) else {
+        return false;
+    };
+    line.chars().filter(|&c| c == mark).count() >= 3
+        && line.chars().all(|c| c == mark || c == ' ' || c == '\t')
+}
+
+fn is_separator(line: &str) -> bool {
+    let fields = pipe_fields(line);
+    !fields.is_empty()
+        && fields.iter().all(|f| {
+            let f = f.trim();
+            let body = f.trim_start_matches(':').trim_end_matches(':');
+            body.len() >= 3 && body.bytes().all(|b| b == b'-')
+        })
+}
+
+/// The fields of a pipe row, still escaped. A bar after a backslash is text.
+fn pipe_fields(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let bytes = line.as_bytes();
+    let mut fields = Vec::new();
+    let mut from = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'|' => {
+                fields.push(&line[from..i]);
+                i += 1;
+                from = i;
+            }
+            _ => i += 1,
+        }
+    }
+    let tail = &line[from.min(line.len())..];
+    if !tail.trim().is_empty() {
+        fields.push(tail);
+    }
+    fields.iter_mut().for_each(|f| *f = f.trim());
+    fields
+}
+
+/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`.
+/// Other backslashes are Markdown's own and stay for the inline reader.
+fn pipe_unescape(field: &str) -> Cow<'_, str> {
+    if !field.contains(['\\', '&', '<']) {
+        return Cow::Borrowed(field);
+    }
+    let mut out = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(at) = rest.find(['\\', '&', '<']) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let (text, len) = if tail.starts_with("\\\\") {
+            ("\\", 2)
+        } else if tail.starts_with("\\|") {
+            ("|", 2)
+        } else if tail.starts_with("&lt;") {
+            ("<", 4)
+        } else if tail.starts_with("&amp;") {
+            ("&", 5)
+        } else if tail.starts_with("<br>") {
+            ("\n", 4)
+        } else {
+            (&tail[..1], 1)
+        };
+        out.push_str(text);
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The spans of a cell, borrowing its text where unescaping left it unchanged.
+fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
+    match text {
+        Cow::Borrowed(text) => inline::spans(text, marks),
+        Cow::Owned(text) => inline::owned(inline::spans(&text, marks)),
+    }
+}
+
+/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;`, `&gt;` and `<br> `.
+fn html_unescape(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find(['&', '<']) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let (text, len) = if tail.starts_with("&amp;") {
+            ("&", 5)
+        } else if tail.starts_with("&lt;") {
+            ("<", 4)
+        } else if tail.starts_with("&gt;") {
+            (">", 4)
+        } else if tail.starts_with("&quot;") {
+            ("\"", 6)
+        } else if tail.starts_with("<br> ") {
+            ("\n", 5)
+        } else if tail.starts_with("<br>") {
+            ("\n", 4)
+        } else {
+            (&tail[..1], 1)
+        };
+        out.push_str(text);
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+enum Written<'t> {
+    /// Cells of an HTML row: header or not, row span, column span and escaped text.
+    Html(Vec<(bool, usize, usize, &'t str)>),
+    Pipes(Vec<&'t str>),
+}
+
+/// The rows a table block writes: one HTML row, or pipe rows without separators.
+fn row_texts(text: &str) -> Vec<Written<'_>> {
+    if let Some(at) = text.find("<tr>") {
+        return vec![Written::Html(html_cells(&text[at + 4..]))];
+    }
+    text.split('\n')
+        .map(str::trim)
+        .filter(|line| line.starts_with('|') && !is_separator(line))
+        .map(|line| Written::Pipes(pipe_fields(line)))
+        .collect()
+}
+
+fn html_cells(mut rest: &str) -> Vec<(bool, usize, usize, &str)> {
+    let mut cells = Vec::new();
+    while let Some(open) = rest.find("<t") {
+        let tag = &rest[open..];
+        let header = tag.starts_with("<th");
+        if !header && !tag.starts_with("<td") {
+            break;
+        }
+        let Some(close) = tag.find('>') else {
+            break;
+        };
+        let attributes = &tag[3..close];
+        let end = if header { "</th>" } else { "</td>" };
+        let Some(length) = tag[close + 1..].find(end) else {
+            break;
+        };
+        let body = &tag[close + 1..close + 1 + length];
+        cells.push((
+            header,
+            attribute(attributes, "rowspan"),
+            attribute(attributes, "colspan"),
+            body,
+        ));
+        rest = &tag[close + 1 + length + end.len()..];
+    }
+    cells
+}
+
+fn attribute(attributes: &str, name: &str) -> usize {
+    attributes
+        .find(&format!("{name}=\""))
+        .and_then(|at| {
+            let value = &attributes[at + name.len() + 2..];
+            value[..value.find('"')?].parse().ok()
+        })
+        .unwrap_or(1)
+}
+
+/// `B3:F20` as (left column, top row, right column, bottom row), one-based.
+fn range(range: &str) -> Option<(usize, usize, usize, usize)> {
+    let (from, to) = range.split_once(':').unwrap_or((range, range));
+    let (left, top) = reference(from)?;
+    let (right, bottom) = reference(to)?;
+    (left <= right && top <= bottom).then_some((left, top, right, bottom))
+}
+
+fn reference(text: &str) -> Option<(usize, usize)> {
+    let text = text.trim().trim_start_matches('$');
+    let split = text.find(|c: char| !c.is_ascii_alphabetic())?;
+    let (letters, digits) = text.split_at(split);
+    if letters.is_empty() || letters.len() > 3 {
+        return None;
+    }
+    let column = letters.bytes().fold(0usize, |n, b| {
+        n * 26 + usize::from(b.to_ascii_uppercase() - b'A' + 1)
+    });
+    let row = digits.trim_start_matches('$').parse().ok()?;
+    Some((column, row))
+}
+
+/// Column letters of a one-based column number: 1 is A, 27 is AA.
+pub fn letters(mut column: usize) -> String {
+    let mut out = Vec::new();
+    while column > 0 {
+        let rest = (column - 1) % 26;
+        out.push(b'A' + rest as u8);
+        column = (column - 1) / 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Code fenced in Markdown, or text that is code as a whole.
+fn fenced<'a>(text: &'a str, place: Option<usize>, plain: &'a str, items: &mut Vec<Item<'a>>) {
+    let mut language = plain;
+    let mut body: Option<usize> = None;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut at = 0;
+    let mut loose = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let bare = line.trim();
+        let mark = bare
+            .as_bytes()
+            .first()
+            .copied()
+            .filter(|&b| b == b'`' || b == b'~');
+        let run = mark.map_or(0, |m| bare.bytes().take_while(|&b| b == m).count());
+        match fence {
+            None if run >= 3 => {
+                if !text[loose..start].trim().is_empty() {
+                    items.push(Item::Code {
+                        language: plain,
+                        text: text[loose..start].trim_end_matches(['\n', '\r']),
+                        place,
+                    });
+                }
+                fence = Some((mark.unwrap_or(b'`'), run));
+                language = match bare[run..].trim() {
+                    "" => plain,
+                    named => named,
+                };
+                body = Some(at);
+            }
+            Some((m, n)) if mark == Some(m) && run >= n && bare[run..].trim().is_empty() => {
+                let from = body.take().unwrap_or(start);
+                items.push(Item::Code {
+                    language,
+                    text: text[from.min(start)..start].trim_end_matches(['\n', '\r']),
+                    place,
+                });
+                fence = None;
+                loose = at;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = body {
+        items.push(Item::Code {
+            language,
+            text: text[from.min(text.len())..].trim_end_matches(['\n', '\r']),
+            place,
+        });
+    } else if !text[loose..].trim().is_empty() {
+        items.push(Item::Code {
+            language: plain,
+            text: text[loose..].trim_end_matches(['\n', '\r']),
+            place,
+        });
+    }
+}
+
+/// `[Image 640 × 480]` and the like: the picture's size in pixels.
+fn picture_size(text: &str) -> Option<(u32, u32)> {
+    let at = text.find('×')?;
+    let width = text[..at].trim_end();
+    let width = &width[width
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |i| i + 1)..];
+    let height = text[at + '×'.len_utf8()..].trim_start();
+    let height = &height[..height
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(height.len())];
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers() {
+        assert_eq!(letters(1), "A");
+        assert_eq!(letters(26), "Z");
+        assert_eq!(letters(27), "AA");
+        assert_eq!(letters(16384), "XFD");
+        assert_eq!(range("B3:F20"), Some((2, 3, 6, 20)));
+        assert_eq!(range("$A$1"), Some((1, 1, 1, 1)));
+        assert_eq!(heading_text("## Costs ##"), "Costs");
+        assert_eq!(heading_text("# C#"), "C#");
+        assert_eq!(list_marker("- item", true), Some((false, None, 2)));
+        assert_eq!(list_marker("12) item", true), Some((true, Some(12), 4)));
+        assert_eq!(list_marker("---", true), None);
+        assert_eq!(list_marker("-5 degrees", true), None);
+        assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);
+        assert_eq!(
+            pipe_unescape(r"a \| b &lt;c&gt; &amp; d<br>e \*"),
+            "a | b <c&gt; & d\ne \\*"
+        );
+        assert!(is_separator("| --- | :---: |"));
+        assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));
+        let mut items = Vec::new();
+        fenced("```json\n{\"a\": 1}\n```", Some(3), "", &mut items);
+        assert!(matches!(
+            items[..],
+            [Item::Code {
+                language: "json",
+                text: "{\"a\": 1}",
+                place: Some(3)
+            }]
+        ));
+    }
+}

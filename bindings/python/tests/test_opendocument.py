@@ -1,0 +1,734 @@
+"""OpenDocument sheets, texts and slides: real tables, exact text, and nothing that is hidden."""
+
+import io
+import zipfile
+
+import doctwill
+import pytest
+
+PARTS = {"ods": "spreadsheet", "odt": "text", "odp": "presentation"}
+NAMES = {
+    "draw": "drawing",
+    "fo": "xsl-fo-compatible",
+    "svg": "svg-compatible",
+    **{k: k for k in ("office", "presentation", "style", "table", "text")},
+}
+SPACES = " ".join(f'xmlns:{k}="urn:oasis:names:tc:opendocument:xmlns:{v}:1.0"' for k, v in NAMES.items())
+SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+
+
+def load(fmt, body, styles="", common=None, **options):
+    root = "office:document-content"
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr(
+            "content.xml",
+            f"<{root} {SPACES}><office:automatic-styles>{styles}</office:automatic-styles>"
+            f"<office:body><office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
+        )
+        if common:
+            archive.writestr(
+                "styles.xml", f"<office:document-styles {SPACES}>{common}</office:document-styles>"
+            )
+    return doctwill.load_bytes(f"file.{fmt}", data.getvalue(), **options)
+
+
+def tag(name, content="", /, **attributes):
+    keys = "".join(f' table:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    return f"<table:{name}{keys}>{content}</table:{name}>"
+
+
+def p(text):
+    return f"<text:p>{text}</text:p>"
+
+
+def cell(text="", **attributes):
+    return tag("table-cell", p(text) if text else "", **attributes)
+
+
+def row(*cells, **attributes):
+    return tag("table-row", "".join(c if c.startswith("<table:") else cell(c) for c in cells), **attributes)
+
+
+def table(*rows, **attributes):
+    return tag("table", "".join(rows), **{"name": "Data", **attributes})
+
+
+COVERED = tag("covered-table-cell")
+
+
+def tables(doc):
+    return [[b["text"] for b in doc.blocks[t["start_block"] : t["end_block"]]] for t in doc.tables]
+
+
+# Text
+
+
+@pytest.mark.parametrize("fmt", ["ods", "odt"])
+def test_cell_text_keeps_its_words_apart(fmt):
+    cells = [
+        "a<text:s/>b",
+        'a <text:s text:c="2"/>b',
+        "a<text:tab/>b",
+        "a<text:line-break/>b",
+        "<text:span>a</text:span> <text:span>\n   b</text:span>",
+        '<text:a xmlns:xlink="x" xlink:href="https://example.org/">a link</text:a>',
+        'a<text:s text:c="4000000000"/>b',
+    ]
+    lists = (
+        "<text:list><text:list-item><text:p>one</text:p></text:list-item>"
+        "<text:list-item><text:p>two</text:p></text:list-item></text:list>"
+    )
+    doc = load(fmt, table(row(*cells, tag("table-cell", p("list") + lists))), include_table_cells=True)
+    (grid,) = doc.tables
+    assert [c["text"] for c in grid["cells"]] == [
+        "a b",
+        "a   b",
+        "a\tb",
+        "a\nb",
+        "a b",
+        "a link",
+        "a" + " " * 256 + "b",
+        "list\none\ntwo",
+    ]
+
+
+def test_text_document_in_order():
+    body = (
+        '<text:h text:outline-level="2"><text:number>1.</text:number>Goods<text:line-break/>in</text:h>'
+        + p("Before<text:tab/>it")
+        + table(row("k", "v"), row("a", "1"))
+        + '<text:section text:name="s">'
+        + p("After")
+        + "</text:section><text:list><text:list-item>"
+        + p("point")
+        + "</text:list-item></text:list>"
+    )
+    doc = load("odt", body)
+    assert doc.content == (
+        "## 1. Goods in\n\nBefore\tit\n\n| k | v |\n| --- | --- |\n| a | 1 |\n\nAfter\n\npoint"
+    )
+    assert [b["source"]["element"] for b in doc.blocks] == [1, 2, 3, 3, 4, 5]
+
+
+def test_what_stands_beside_a_paragraph_is_read_once():
+    note = (
+        "<text:note><text:note-citation>1</text:note-citation><text:note-body>{}</text:note-body></text:note>"
+    )
+    body = (
+        "<text:tracked-changes><text:changed-region><text:deletion>"
+        + p("deleted")
+        + "</text:deletion></text:changed-region></text:tracked-changes>"
+        + p("In 2019" + note.format(p("Source: audit")) + " costs rose")
+        + p(
+            "Frame<draw:frame><draw:text-box>"
+            + p("boxed")
+            + "</draw:text-box><svg:title>name</svg:title></draw:frame> here"
+        )
+        + p(
+            "Text<office:annotation><dc:creator>Kim</dc:creator><dc:date>2024-01-01</dc:date>"
+            + p("check")
+            + "</office:annotation> end"
+        )
+    )
+    assert load("odt", body).content == (
+        "In 2019 costs rose\n\nSource: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
+    )
+
+
+@pytest.mark.parametrize("fmt", ["odt", "odp", "ods"])
+def test_visible_drawings_keep_written_descriptions_and_their_place(fmt):
+    def frame(title, desc, extra=""):
+        return (
+            f"<draw:frame{extra}><draw:image/><svg:title>{title}</svg:title>"
+            f"<svg:desc>{desc}</svg:desc></draw:frame>"
+        )
+
+    pictures = (
+        frame("河口", "Flood stages &amp; gates")
+        + frame("image003", "photo.png")
+        + frame("C:\\Archive\\photo.jpg", "Chart. Description automatically generated")
+        + frame("private", "secret", ' draw:display="none"')
+    )
+    body = {
+        "odt": p("Here " + pictures + " today") + p("Next"),
+        "odp": "<draw:page/>" + f"<draw:page>{pictures}</draw:page>",
+        "ods": table(row("First"), row(tag("table-cell", pictures))),
+    }[fmt]
+    doc = load(fmt, body)
+    for text in ["河口", "Flood stages & gates"]:
+        assert doc.content.count(text) == 1
+        (block,) = [b for b in doc.blocks if text in doc.content.encode()[b["start"] : b["end"]].decode()]
+        if fmt == "odp":
+            assert block["source"] == {"type": "slide", "slide": 2}
+        if fmt == "ods":
+            assert block["source"] == {"type": "sheet", "sheet": "Data", "row": 2}
+    assert all(
+        s not in doc.content for s in ("image003", "photo", "Archive", "generated", "private", "secret")
+    )
+    if fmt == "odt":
+        assert doc.content == "Here today\n\n河口\n\nFlood stages & gates\n\nNext"
+
+
+def test_descriptions_in_a_table_and_title_fields_have_distinct_roles():
+    body = p("Field <text:title>Report</text:title>")
+    body += table(row(tag("table-cell", "<draw:g><svg:desc>River mouth</svg:desc></draw:g>")))
+    doc = load("odt", body, include_table_cells=True)
+    assert doc.content.startswith("Field Report")
+    assert doc.tables[0]["cells"][0]["text"] == "River mouth"
+    with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
+        load("odt", "<draw:frame><svg:desc>Longer than allowed</svg:desc></draw:frame>", max_output_bytes=5)
+
+
+@pytest.mark.parametrize("fmt", ["odt", "odp"])
+def test_deep_sections_keep_visible_siblings_and_hide_whole_subtrees(fmt):
+    def deep(body):
+        return "<text:section>" * 3000 + body + "</text:section>" * 3000
+
+    hidden = '<text:section text:display="none">' + deep(p("private")) + "</text:section>"
+    body = p("before") + deep(p("inside") + hidden + p("beside")) + deep(p("also")) + p("after")
+    if fmt == "odp":
+        body = f"<draw:page>{body}</draw:page>"
+    doc = load(fmt, body)
+    assert doc.content.split() == ["before", "inside", "beside", "also", "after"]
+    assert doc.metadata["hidden_content"] == {"text": 1}
+    assert len(doc.warnings) == 1 and "flattened" in doc.warnings[0]
+
+
+def test_hidden_text_stays_out():
+    styles = (
+        '<style:style style:name="T9" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="P9" style:family="paragraph" style:parent-style-name="Quiet"/>'
+    )
+    common = (
+        '<office:styles><style:style style:name="Quiet" style:family="paragraph">'
+        '<style:text-properties text:display="none"/></style:style></office:styles>'
+    )
+    body = (
+        p('seen<text:span text:style-name="T9"> secret</text:span>')
+        + '<text:p text:style-name="P9">secret</text:p>'
+        + p('secret<text:hidden-paragraph text:is-hidden="true"/>')
+        + p('also <text:hidden-text text:is-hidden="true">secret</text:hidden-text>seen')
+        + '<text:section text:display="none">'
+        + p("secret")
+        + table(row("secret"))
+        + '</text:section><text:section text:display="condition" text:is-hidden="true">'
+        + p("secret")
+        + '</text:section><text:section text:display="condition">'
+        + p("shown")
+        + "</text:section>"
+    )
+    assert load("odt", body, styles, common).content == "seen\n\nalso seen\n\nshown"
+
+
+# Tables in texts and slides
+
+
+def test_tables_have_merges_and_repeats():
+    grid = table(
+        tag("table-column", number_columns_repeated=4),
+        tag("table-header-rows", row("Item", cell("Costs", number_columns_spanned=2), COVERED, "Note")),
+        row(
+            cell("A", number_rows_spanned=3),
+            cell("1", number_columns_repeated=2),
+            cell("x<text:line-break/>y"),
+        ),
+        row(COVERED, "2", "3", "", number_rows_repeated=2),
+    )
+    doc = load("odt", grid, include_table_cells=True)
+    assert doc.content == (
+        "<table>\n"
+        '<tr><th>Item</th><th colspan="2">Costs</th><th>Note</th></tr>\n'
+        '<tr><td rowspan="3">A</td><td>1</td><td>1</td><td>x<br> y</td></tr>\n'
+        "<tr><td>2</td><td>3</td><td></td></tr>\n"
+        "<tr><td>2</td><td>3</td><td></td></tr>\n"
+        "</table>"
+    )
+    (found,) = doc.tables
+    assert (found["rows"], found["columns"]) == (4, 4)
+    assert found["merges"] == [
+        {"row": 1, "column": 2, "rowspan": 1, "colspan": 2},
+        {"row": 2, "column": 1, "rowspan": 3, "colspan": 1},
+    ]
+
+
+def test_declared_header_rows():
+    header = tag(
+        "table-header-rows",
+        row(cell("Year", number_rows_spanned=2), cell("Share", number_columns_spanned=2), COVERED)
+        + row(COVERED, "Men", "Women"),
+    )
+    lines = load("odt", table(header, row("2024", "1", "2"))).content.splitlines()
+    assert lines[2:4] == ["<tr><th>Men</th><th>Women</th></tr>", "<tr><td>2024</td><td>1</td><td>2</td></tr>"]
+
+
+def test_cells_under_a_merge_may_be_left_out():
+    complete = table(
+        row(cell("a", number_columns_spanned=2, number_rows_spanned=2), COVERED, "b"),
+        row(COVERED, COVERED, "c"),
+        row("d", "e", "f"),
+    )
+    short = table(
+        row(cell("a", number_columns_spanned=2, number_rows_spanned=2), "b"), row("c"), row("d", "e", "f")
+    )
+    doc = load("odt", short)
+    assert '<th rowspan="2" colspan="2">a</th><th>b</th>' in doc.content
+    assert doc.content == load("odt", complete).content
+
+
+def test_nested_table_follows_its_own():
+    inner = table(row("in", "ner"), is_sub_table="true")
+    doc = load("odt", table(row("k", "v"), row("a", tag("table-cell", p("text") + inner))) + p("After"))
+    assert doc.content == ("| k | v |\n| --- | --- |\n| a | text |\n\n| in | ner |\n| --- | --- |\n\nAfter")
+    assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 2, "column": 2}
+
+
+def test_hidden_rows_and_columns_of_a_text_table():
+    grid = table(
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        tag("table-column"),
+        row(cell("wide", number_columns_spanned=3), COVERED, COVERED),
+        row("a", "secret", "b"),
+        row("secret", "secret", "secret", visibility="collapse"),
+        row("c", "secret", "d"),
+    )
+    doc = load("odt", grid)
+    assert "secret" not in doc.content
+    assert doc.tables[0]["merges"] == [{"row": 1, "column": 1, "rowspan": 1, "colspan": 2}]
+    assert (doc.tables[0]["rows"], doc.tables[0]["columns"]) == (3, 2)
+
+
+def test_captions_have_a_counter():
+    counter = '<text:sequence text:name="Table">2</text:sequence>'
+    boxed = "<draw:frame><draw:text-box>" + p(f"Figure {counter}") + "</draw:text-box></draw:frame>"
+    expected = {
+        f"Table {counter}: Sales": ("Table 2: Sales", "caption"),
+        f"Rule 7 holds for table {counter} as well": ("Rule 7 holds for table 2 as well", "text"),
+        # The number of a formula
+        f"({counter})": ("(2)", "text"),
+        # The counter of a text box says nothing about the paragraph around it
+        f"See {boxed}item": ("See item", "text"),
+        "Table 3": ("Table 3", "text"),
+    }
+    for body, shown in expected.items():
+        doc = load("odt", p(body))
+        assert (doc.content.split("\n\n")[0], doc.blocks[0]["kind"]) == shown
+    doc = load("odt", p(f"See {boxed}item"))
+    assert (doc.content, doc.blocks[1]["kind"]) == ("See item\n\nFigure 2", "caption")
+
+
+def test_slide_tables_and_hidden_slides():
+    styles = (
+        '<style:style style:name="dp2" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:visibility="hidden"/></style:style>'
+    )
+    frame = "<draw:frame>{}<draw:image/></draw:frame>"
+    slide = '<draw:page draw:style-name="{}">{}<presentation:notes>{}</presentation:notes></draw:page>'
+    grid = frame.format(table(row(cell("head", number_columns_spanned=2), COVERED), row("a", "b")))
+    body = (
+        slide.format("dp1", p("One") + grid, p("notes"))
+        + slide.format("dp2", p("secret") + grid, "")
+        + slide.format("dp1", p("Three"), "")
+    )
+    doc = load("odp", body, styles, location_markers=True)
+    assert "secret" not in doc.content and "notes" not in doc.content
+    assert [b["source"] for b in doc.blocks] == [{"type": "slide", "slide": n} for n in (1, 1, 1, 3)]
+    assert len(doc.tables) == 1 and doc.metadata["slide_count"] == 3
+    assert "<!-- slide 3 -->\n\nThree" in doc.content
+
+
+# Worksheets
+
+
+def test_repeated_rows_and_cells_of_a_sheet():
+    grid = table(
+        tag("table-column", number_columns_repeated=16384),
+        row("k", cell("v", number_columns_repeated=2), cell(number_columns_repeated=16381)),
+        row("a", "1", "2", number_rows_repeated=2),
+        row(cell(number_columns_repeated=16384), number_rows_repeated=1048573),
+    )
+    doc = load("ods", grid)
+    assert doc.content == "# Data\n\n| k | v | v |\n| --- | --- | --- |\n| a | 1 | 2 |\n| a | 1 | 2 |"
+    assert doc.tables[0]["range"] == "A1:C3"
+    assert [b["source"]["row"] for b in doc.blocks[1:]] == [1, 2, 3]
+
+
+def test_sheets_rows_and_columns_that_do_not_show():
+    styles = (
+        '<style:style style:name="ta1" style:family="table"><style:table-properties table:display="true"/>'
+        '</style:style><style:style style:name="ta2" style:family="table">'
+        '<style:table-properties table:display="false"/></style:style>'
+    )
+    grid = table(
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        tag("table-column-group", tag("table-column"), display="false"),
+        tag("table-column"),
+        tag("table-header-rows", row("k", "secret", "secret", "v")),
+        row("a", "secret", "secret", "1"),
+        row("secret", number_rows_repeated=3, visibility="filter"),
+        tag("table-row-group", row("secret", "secret"), display="false"),
+        row("b", "secret", "secret", "2"),
+        style_name="ta1",
+    )
+    doc = load("ods", grid + table(row("secret"), name="Gone", style_name="ta2"), styles)
+    assert doc.content == "# Data\n\n| k | v |\n| --- | --- |\n| a | 1 |\n| b | 2 |"
+    assert doc.metadata["sheet_names"] == ["Data"]
+    assert [b["source"]["row"] for b in doc.blocks[1:]] == [1, 2, 7]
+    assert doc.tables[0]["range"] == "A1:D7"
+
+
+def test_stored_copies_of_linked_data_are_not_sheets():
+    link = "<table:dde-links><table:dde-link><office:dde-source/>{}</table:dde-link></table:dde-links>"
+    doc = load("ods", table(row("a")) + link.format(tag("table", row("copy"))))
+    assert "copy" not in doc.content and doc.metadata["sheet_names"] == ["Data"]
+
+
+def test_hidden_styles_do_not_depend_on_prefixes():
+    common = (
+        '<office:styles><style:style style:name="Off" style:family="{}" '
+        'xmlns:q="urn:oasis:names:tc:opendocument:xmlns:{}:1.0"><style:{}-properties q:display="{}"/>'
+        "</style:style></office:styles>"
+    )
+    hidden = table(row("secret"), name="Gone", style_name="Off")
+    doc = load("ods", table(row("a")) + hidden, common=common.format("table", "table", "table", "false"))
+    assert doc.content == "# Data\n\n| a |\n| --- |"
+    styles = '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Off"/>'
+    body = p("a") + '<text:p text:style-name="P1">secret</text:p>'
+    common = common.format("paragraph", "text", "text", "none")
+    assert load("odt", body, styles, common).content == "a"
+
+
+def test_merges_of_a_sheet():
+    grid = table(
+        row(cell("Report", number_columns_spanned=3), COVERED, COVERED),
+        row(cell("Area", number_rows_spanned=2), "Costs", "Units"),
+        row(tag("covered-table-cell", p("stale")), "1", "2"),
+    )
+    doc = load("ods", grid)
+    assert '<th colspan="3">Report</th>' in doc.content and "stale" not in doc.content
+    assert '<td rowspan="2">Area</td>' in doc.content
+    assert [len(t["merges"]) for t in doc.tables] == [2]
+    assert any("merge" in warning for warning in doc.warnings)
+
+
+def test_tables_of_a_sheet_end_at_blank_rows():
+    grid = table(
+        row("Name", "Units"),
+        row("a", cell("1", value_type="float")),
+        row(cell(), number_rows_repeated=2),
+        row("Code", "City"),
+        row("x", "Rome"),
+    )
+    doc = load("ods", grid.replace("table:value-type", "office:value-type"))
+    assert [t["range"] for t in doc.tables] == ["A1:B2", "A5:B6"]
+    assert [t["headers"] for t in doc.tables] == [["Name", "Units"], ["Code", "City"]]
+
+
+@pytest.mark.parametrize("bold", ["cell", "row", "column", "common", None])
+def test_bold_header_after_one_blank_row_starts_a_table(bold):
+    style = {"cell": "ce1", "row": "ce1", "column": "ce1", "common": "ce2"}.get(bold, "ce3")
+    weight = '<style:text-properties fo:font-weight="bold"/>'
+    styles = (
+        f'<style:style style:name="ce1" style:family="table-cell">{weight}</style:style>'
+        '<style:style style:name="ce2" style:family="table-cell" style:parent-style-name="Heading"/>'
+        '<style:style style:name="ce3" style:family="table-cell"/>'
+    )
+    common = (
+        f'<office:styles><style:style style:name="Heading" style:family="table-cell">{weight}'
+        "</style:style></office:styles>"
+    )
+
+    def head(*names):
+        where = {"default_cell_style_name": style} if bold == "row" else {}
+        own = {} if bold in ("row", "column") else {"style_name": style}
+        return row(*(cell(name, **own) for name in names), **where)
+
+    def line(*values):
+        return row(*(cell(value, style_name="ce3") for value in values))
+
+    column = {"default_cell_style_name": style} if bold == "column" else {}
+    grid = table(
+        tag("table-column", number_columns_repeated=2, **column),
+        head("Name", "City"),
+        line("a", "Rome"),
+        line("b", "Oslo"),
+        row(cell()),
+        head("Team", "Lead"),
+        line("c", "Ann"),
+    )
+    ranges = [t["range"] for t in load("ods", grid, styles, common).tables]
+    assert ranges == (["A1:B6"] if bold is None else ["A1:B3", "A5:B6"])
+
+
+def test_empty_columns_of_a_sheet():
+    # A column for space does not take the labels from their values
+    near = table(row("Month", "", "Rejected"), row("May", "", "5"), row("June", "", "7"))
+    doc = load("ods", near)
+    assert doc.content.splitlines()[2:] == [
+        "| Month |  | Rejected |",
+        "| --- | --- | --- |",
+        "| May |  | 5 |",
+        "| June |  | 7 |",
+    ]
+    # What lies far away does not make every row as wide as the sheet
+    far = table(*(row("a", "1", cell(number_columns_repeated=5000), "x") for _ in range(50)))
+    doc = load("ods", far)
+    assert [t["range"] for t in doc.tables] == ["A1:B50", "GJK1:GJK50"]
+
+
+def test_comments_and_drawings_of_a_sheet():
+    box = "<draw:frame><draw:text-box>" + p("Note: {}") + "</draw:text-box></draw:frame>"
+    framed = "<draw:frame><draw:text-box>" + table(row("in", "box")) + "</draw:text-box></draw:frame>"
+    note = "<office:annotation><dc:creator>Kim</dc:creator>" + p("comment") + "</office:annotation>"
+    grid = table(
+        tag("shapes", box.format("in thousands")),
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        row("k", "v"),
+        row(
+            tag("table-cell", note + p("a") + box.format("estimate") + framed),
+            tag("table-cell", box.format("secret")),
+        ),
+    )
+    doc = load("ods", grid)
+    assert doc.content == (
+        "# Data\n\n| k |\n| --- |\n| a |\n\nNote: in thousands\n\nNote: estimate\n\nin\tbox"
+    )
+    assert [b["source"]["row"] for b in doc.blocks[-3:]] == [None, 2, 2]
+
+
+def test_values_without_text():
+    def value(kind, key, data, text=""):
+        return f'<table:table-cell office:value-type="{kind}" office:{key}="{data}">{text}</table:table-cell>'
+
+    cells = [
+        value("float", "value", "0.41199999999999998"),
+        value("currency", "value", "12.5"),
+        value("percentage", "value", "0.125"),
+        value("boolean", "boolean-value", "true"),
+        value("date", "date-value", "2024-05-01"),
+        value("time", "time-value", "PT8H05M00S"),
+        value("string", "string-value", "words"),
+        # The format of this one shows nothing
+        value("float", "value", "7", "<text:p/>"),
+        value("float", "value", "1", p("1.00 kg")),
+    ]
+    last = load("ods", table(row(*["h"] * 9), row(*cells))).content.splitlines()[-1]
+    assert last == "| 0.412 | 12.5 | 12.5% | TRUE | 2024-05-01 | 08:05:00 | words |  | 1.00 kg |"
+
+
+def test_cells_tell_the_value_behind_their_text():
+    def value(kind, key, data, text, columns=1):
+        keys = f'office:value-type="{kind}" office:{key}="{data}" table:number-columns-repeated="{columns}"'
+        return f"<table:table-cell {keys}>{p(text)}</table:table-cell>"
+
+    given = [
+        (value("percentage", "value", "0.12345", "12.3%", columns=2), "0.12345"),
+        (value("currency", "value", "1234.5", "£1,234.50"), "1234.5"),
+        (value("float", "value", "0", "-"), "0"),
+        (value("date", "date-value", "2024-01-31T08:30:00", "31 Jan"), "2024-01-31 08:30:00"),
+        (value("date", "date-value", "2022-11-03T00:00:00", "03/11/2022"), "2022-11-03"),
+        (value("time", "time-value", "PT36H05M00S", "36:05"), "36:05:00"),
+        # The text is the value already, or the format puts words in its place.
+        (value("float", "value", "1234.5", " 1234.50"), None),
+        (value("date", "date-value", "2024-01-31", "2024-01-31"), None),
+        (value("float", "value", "42", "n/a"), None),
+        # No date, time or number at all
+        (value("date", "date-value", "31 January, " * 9, "31 Jan"), None),
+        (value("time", "time-value", "soon", "8:30"), None),
+        (value("float", "value", "NaN", "7 kg"), None),
+        (value("string", "string-value", "stored", "shown"), None),
+    ]
+    sheet = table(row(*["h"] * 14), row(*(cell for cell, _ in given)))
+    doc = load("ods", sheet, include_table_cells=True)
+    shown = [c.get("value") for c in doc.tables[0]["cells"] if c["row"] == 2]
+    assert shown == [given[0][1], *(expected for _, expected in given)]
+    assert load("ods", sheet).content == doc.content
+
+
+def test_long_values_of_repeated_cells_stay_within_the_output_limit():
+    hours = "9" * 10_000
+    keys = (
+        f'office:value-type="time" office:time-value="PT{hours}H00M00S" table:number-columns-repeated="9000"'
+    )
+    sheet = table(row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
+    with pytest.raises(doctwill.DocumentError, match="max_output_bytes"):
+        load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+
+
+def test_divided_cell_stays_in_its_cell():
+    inner = table(row("a", "b"), row("c", tag("table-cell", table(row("d", "e")))), is_sub_table="true")
+    doc = load("ods", table(row("k", "v"), row("x", tag("table-cell", inner))), include_table_cells=True)
+    assert doc.metadata["sheet_names"] == ["Data"]
+    (grid,) = doc.tables
+    assert grid["cells"][-1]["text"] == "a\tb\nc\td\te"
+
+
+# Damaged and hostile files
+
+
+@pytest.mark.parametrize("fmt", ["ods", "odt"])
+def test_overlapping_merges_keep_the_document(fmt):
+    grid = table(
+        row(cell("a", number_columns_spanned=3, number_rows_spanned=3), cell("b", number_rows_spanned=9)),
+        row(cell("c", number_columns_spanned=9, number_rows_spanned=9), "d"),
+        row(cell("e", number_columns_spanned=4)),
+    )
+    doc = load(fmt, grid)
+    assert '<th rowspan="3"' in doc.content and len(doc.tables) == 1
+
+
+@pytest.mark.parametrize("fmt", ["ods", "odt"])
+@pytest.mark.parametrize(
+    "grid",
+    [
+        table(row(cell("x", number_columns_repeated=100), number_rows_repeated=1000000)),
+        table(row(cell(number_columns_repeated=2**64 - 1), cell(number_columns_repeated=9), "x")),
+        table(row(cell("x" * 100000, number_columns_repeated=9000))),
+        table(*[row(cell("x", number_columns_spanned=16384))] * 2000),
+        tag("table", "<table:table-row><table:table-cell><table:table>" * 300 + p("x")).replace(
+            p("x"), p("x") + "</table:table></table:table-cell></table:table-row>" * 300
+        ),
+        table(
+            row("<table:table-cell>" + p("<text:span>" * 300 + "</text:span>" * 300) + "</table:table-cell>")
+        ),
+    ],
+)
+def test_huge_claims_fail_cleanly(fmt, grid):
+    with pytest.raises(doctwill.LimitError):
+        load(fmt, grid)
+
+
+def test_excess_sheet_repeats_leave_the_stored_values_and_next_rows():
+    rows = table(
+        row("first", cell("second", number_columns_repeated=10**12), "past columns"),
+        row("next", number_rows_repeated=2000000),
+        row("past rows"),
+        row("hidden", visibility="collapse"),
+    )
+    doc = load("ods", rows, include_table_cells=True)
+    assert len(doc.warnings) == 1 and "once" in doc.warnings[0]
+    for text in ("first", "second", "next", "past columns", "past rows"):
+        assert doc.content.count(text) == 1
+    assert "hidden" not in doc.content
+    assert "Row 2000002, column 1: past rows" in doc.content
+    assert "Row 1, column 1000000000002: past columns" in doc.content
+    assert doc.tables[0]["range"] == "A1:B2"
+    for claim in [
+        table(row("x", number_rows_repeated=2000000)),
+        table(row(cell("x", number_columns_repeated=10**12))),
+    ]:
+        with pytest.raises(doctwill.LimitError):
+            load("odt", claim)
+        partial = load("ods", claim)
+        assert partial.content.count("x") == 1 and len(partial.warnings) == 1
+
+
+def test_a_populated_repeat_beyond_the_default_block_budget_keeps_its_neighbors():
+    data = table(row("start"), row("filled", number_rows_repeated=1048500), row("end"))
+    doc = load("ods", data)
+    assert doc.content.count("filled") == 1 and "end" in doc.content
+    assert doc.tables[-1]["range"].startswith("A1048502")
+    assert len(doc.warnings) == 1
+    assert not load("ods", table(row("same", number_rows_repeated=4))).warnings
+
+
+def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
+    def packaged(extra, cells=""):
+        body = table(row("First", "Second"), row("Here", "There"), row(tag("table-cell", p("Last")) + cells))
+        xml = (
+            f"<office:document-content {SPACES}><office:body><office:spreadsheet>{body}{extra}"
+            "</office:spreadsheet></office:body></office:document-content>"
+        )
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("content.xml", xml)
+        return data.getvalue()
+
+    ranges = "&apos;Table A&apos;.B3:B4 " * 200_000
+    setting = f'<table:consolidation table:source-cell-range-addresses="{ranges}"/>'
+    doc = doctwill.load_bytes("range.ods", packaged(setting))
+    assert "There" in doc.content and "Last" in doc.content
+    assert "Table A" not in doc.content
+    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
+        doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=1 << 20)
+    with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
+        doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))
+    doc = doctwill.load_bytes("blank.ods", packaged("", "<table:table-cell/>" * 260_000))
+    assert "There" in doc.content and "Last" in doc.content
+
+
+def test_empty_repeats_keep_their_position_and_populated_repeats_are_bounded():
+    empty = row(cell(number_columns_repeated=8000), number_rows_repeated=700000)
+    doc = load("ods", table(empty, row("Anchor")), max_blocks=3, max_cells=2)
+    assert "Anchor" in doc.content
+    assert doc.tables[0]["range"].startswith("A700001")
+    with pytest.raises(doctwill.LimitError, match="max_blocks"):
+        load(
+            "ods", table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50)), max_blocks=10
+        )
+
+
+def test_empty_claims_cost_nothing():
+    blank = row(cell(number_columns_repeated=16384), number_rows_repeated=1048000)
+    merged = row(cell(number_columns_spanned=3), COVERED, COVERED, number_rows_repeated=500)
+    for fmt in ("ods", "odt"):
+        doc = load(fmt, table(row("a", cell(number_columns_repeated=16383)), blank, merged), max_cells=20000)
+        assert doc.content.endswith("| a |\n| --- |")
+
+
+# What is hidden
+
+
+def test_what_a_file_hides_is_counted_without_names_or_values():
+    styles = (
+        '<style:style style:name="ta2" style:family="table"><style:table-properties table:display="false"/>'
+        '</style:style><style:style style:name="T9" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="dp2" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:visibility="hidden"/></style:style>'
+    )
+    hidden = '<text:span text:style-name="T9">secret</text:span>'
+    sheet = table(
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        tag("table-column"),
+        row("k", cell(f"secret{hidden}"), "v"),
+        row(cell(f"a{hidden}"), "secret", "1"),
+        row(cell(f"secret{hidden}"), number_rows_repeated=2, visibility="filter"),
+        row("", "", "", visibility="collapse"),
+        row("b", "secret", "2"),
+    )
+    doc = load("ods", sheet + table(row("secret"), name="Gone", style_name="ta2"), styles)
+    # What a hidden row or column holds counts with it.
+    assert doc.metadata["hidden_content"] == {"sheets": 1, "rows": 2, "columns": 1, "text": 1}
+    text = (
+        p(f"seen{hidden} and{hidden}{hidden} more")
+        + '<text:section text:display="none">'
+        + p("secret")
+        + p("secret")
+        + "</text:section>"
+        + table(row("secret"), style_name="ta2")
+        + table(row(cell(f"cell{hidden}")))
+        + table(
+            tag("table-column"),
+            tag("table-column", visibility="collapse"),
+            row("a", "secret"),
+            row(cell(f"secret{hidden}"), "secret", visibility="collapse"),
+            row("b", ""),
+        )
+    )
+    doc = load("odt", text, styles)
+    # Two hidden spans side by side are one stretch.
+    assert doc.metadata["hidden_content"] == {"text": 4, "tables": 1, "rows": 1, "columns": 1}
+    frame = '<draw:frame draw:display="none"><draw:text-box>' + p("secret") + "</draw:text-box></draw:frame>"
+    slide = '<draw:page draw:style-name="{}">{}</draw:page>'
+    slides = slide.format("dp1", p("One") + frame) + slide.format("dp2", p("secret") + frame)
+    doc = load("odp", slides, styles)
+    assert doc.metadata["hidden_content"] == {"slides": 1, "shapes": 1}
+    for fmt, body in (("ods", table(row("a"))), ("odt", p("a")), ("odp", slide.format("dp1", p("a")))):
+        doc = load(fmt, body, styles)
+        assert "hidden_content" not in doc.metadata and "secret" not in doc.content and not doc.warnings

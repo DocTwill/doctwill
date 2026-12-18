@@ -1,0 +1,152 @@
+"""The words of a printed line stay together, and labelled lines stay apart.
+
+A reading may set the words of one line apart only where the page divides them:
+a change of the font, a second column or a table. Two lines that each begin with
+a label stay in rows of their own, so that no number stands beside the wrong text.
+"""
+
+import doctwill
+from test_pdf_characters import stream, write
+
+FONTS = {
+    5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+    6: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>",
+    # Glyphs that the file gives no text for: every "A" of this font.
+    7: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/ToUnicode 8 0 R>>",
+    8: stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Blank def /CMapType 2 def\n"
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <41> <FFFD> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    ),
+    # Every letter half as wide as the size of the font, and a little wider.
+    9: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 255/Widths[%s]/Encoding/WinAnsiEncoding>>"
+    % b" ".join([b"500"] * 224),
+    10: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/FirstChar 32/LastChar 255/Widths[%s]/Encoding/WinAnsiEncoding>>"
+    % b" ".join([b"556"] * 224),
+}
+
+
+def page(path, content, size):
+    resources = b"/Font<</F1 5 0 R/F2 6 0 R/F3 7 0 R/F4 9 0 R/F5 10 0 R>>"
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Contents 4 0 R/Resources<<%s>>>>"
+            % (*size, resources),
+            4: stream(content),
+            **FONTS,
+        },
+    )
+
+
+def text(x, y, words, font=b"F1", size=9):
+    return b"BT /%s %d Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n" % (font, size, x, y, words.encode("latin-1"))
+
+
+QUESTIONS = [
+    ("3", "Did the organization distribute its assets in accordance with its governing instrument?"),
+    ("4", "Is the organization required to notify the attorney general of its intent to dissolve?"),
+]
+PARTS = [
+    ("a", "Become a director or trustee of a successor or transferee organization?"),
+    ("b", "Become an employee of, or independent contractor for, a successor organization?"),
+    ("c", "Become a direct or indirect owner of a successor or transferee organization?"),
+]
+
+
+def form(path, ahead):
+    """A form whose line 2 has parts 2a to 2c. Some producers paint the "2" of
+    line 2a right below the label of line 2, before the question of line 2."""
+    at = lambda x, top, words, font=b"F1": text(x, 612 - top, words, font)
+    dots = lambda top, start: b"".join(at(x, top, ".") for x in range(int(start), 680, 12))
+    content = at(36, 40, "Schedule N (Form 990) 2026", b"F2") + at(715, 40, "Page 2")
+    top = 92
+    for label, question in QUESTIONS:
+        content += at(45.4, top, label, b"F2") + at(64.8, top, question)
+        content += dots(top, 64.8 + 4.6 * len(question)) + at(696.9, top, label, b"F2")
+        top += 12
+    top += 12
+    content += at(45.4, top, "2", b"F2")
+    if ahead:
+        content += at(45.4, top + 12, "2", b"F2")
+    content += at(
+        64.8, top, "Did or will any officer, director, trustee, or key employee of the organization:"
+    )
+    for i, (letter, question) in enumerate(PARTS):
+        top += 12
+        if i or not ahead:
+            content += at(45.4, top, "2", b"F2")
+        content += at(50.4, top, letter, b"F2") + at(64.8, top, question)
+        content += dots(top, 64.8 + 4.6 * len(question)) + at(696.9, top, "2" + letter, b"F2")
+    return page(path, content, (792, 612))
+
+
+def test_a_label_painted_ahead_of_its_line_stays_off_the_line_below(tmp_path):
+    # Bold labels are written with emphasis.
+    rows = doctwill.load(form(tmp_path / "ahead.pdf", ahead=True)).content.replace("*", "").splitlines()
+    assert not any("Did or will" in row and "Become a director" in row for row in rows)
+    assert not any("2 2a" in row for row in rows)
+    assert any("2a" in row.split() for row in rows)
+
+
+def test_labels_painted_with_their_lines_keep_the_rows_of_the_form(tmp_path):
+    # Each label begins the row of its own line, written as a line or in a table.
+    text = doctwill.load(form(tmp_path / "in-order.pdf", ahead=False)).content
+    rows = [" ".join(row.replace("*", "").replace("|", " ").split()) for row in text.splitlines()]
+    assert any(row.startswith("2 Did or will any officer") for row in rows)
+    assert any(row.startswith("2a Become a director") for row in rows)
+
+
+# How wide the letters of each font are for its size. The "A" of F3 is a
+# letter that gives no text, as one that the font lacks.
+WIDE = {b"F3": 0.6, b"F4": 0.5, b"F5": 0.556}
+BOLD, PLAIN, BLANK = b"F5", b"F4", b"F3"
+CAPTION = [(BOLD, 9, "Tabla"), (BOLD, 9, "3."), (BOLD, 9, "–"), (BOLD, 9, "Ångström")]
+BELOW = [(PLAIN, 9, "p<0.05"), (BOLD, 9, "12.5"), (PLAIN, 10, "naïve")]
+
+
+def runs(x, y, words):
+    """Words of (font, size, text) side by side, each with a space behind it."""
+    out = b""
+    for font, size, word in words:
+        out += b"BT /%s %d Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n" % (font, size, x, y, word.encode("cp1252"))
+        x += WIDE[font] * size * (len(word) + (font != BLANK))
+    return out
+
+
+def caption(path, column):
+    """A caption over two lines whose first line has glyphs without text in
+    three places, or the same caption with a column of words beside it."""
+    if column:
+        beside = [
+            (PLAIN, 9, words) for words in ("before the change", "after the change", "and the difference")
+        ]
+        content = runs(50, 595, CAPTION) + runs(160, 595, beside[:1])
+        content += runs(50, 583, BELOW) + runs(160, 583, beside[1:2]) + runs(160, 571, beside[2:])
+    else:
+        rest = [
+            (BLANK, 9, "AA"),
+            (BOLD, 9, "naïve"),
+            (BLANK, 10, "AAA"),
+            (BOLD, 9, "coração"),
+            (BLANK, 9, "A"),
+        ]
+        content = runs(50, 595, CAPTION + rest) + runs(50, 583, BELOW)
+    return page(path, content, (595, 842))
+
+
+def words(text):
+    return " ".join(text.replace("*", "").split())
+
+
+def test_glyphs_without_text_leave_a_caption_line_whole(tmp_path):
+    text = words(doctwill.load(caption(tmp_path / "blanks.pdf", column=False)).content)
+    assert "Tabla 3. – Ångström naïve coração p<0.05 12.5 naïve" in text
+
+
+def test_a_column_beside_a_caption_stays_out_of_it(tmp_path):
+    text = words(doctwill.load(caption(tmp_path / "column.pdf", column=True)).content)
+    assert "Tabla 3. – Ångström p<0.05 12.5 naïve" in text
+    assert "before the change after the change and the difference" in text

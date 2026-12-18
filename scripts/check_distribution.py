@@ -49,7 +49,9 @@ if __name__ == "__main__":
     parser.add_argument("--folder", type=Path)
     parser.add_argument("--installed", action="store_true")
     args = parser.parse_args()
+    # Maturin writes Cargo's -dev.N as .devN in filenames and Python metadata.
+    version = args.version.replace("-dev.", ".dev")
     if args.folder:
-        inspect(args.folder, args.version)
+        inspect(args.folder, version)
     if args.installed:
-        smoke(args.version)
+        smoke(version)

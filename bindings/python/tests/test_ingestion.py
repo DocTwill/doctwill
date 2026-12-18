@@ -15,9 +15,21 @@ from doctwill._native import count_tokens
 
 def test_one_policy_for_zip_and_directory(tmp_path):
     signature = inspect.signature(doctwill.ingest)
-    assert list(signature.parameters) == ["source", "chunk_size", "ocr"]
+    assert list(signature.parameters) == [
+        "source",
+        "chunk_size",
+        "ocr",
+        "video",
+        "max_video_seconds",
+        "max_video_calls",
+        "workers",
+        "max_batch_bytes",
+    ]
     assert signature.parameters["chunk_size"].default == 4096
     assert signature.parameters["ocr"].default is None
+    assert signature.parameters["video"].default is None
+    assert signature.parameters["max_video_seconds"].default is None
+    assert signature.parameters["max_video_calls"].default == 32
     folder = tmp_path / "folder"
     archive = tmp_path / "all.zip"
     files = {
@@ -98,7 +110,11 @@ def test_record_fragments_do_not_repeat_unrelated_fields(tmp_path):
 def test_signature_beats_wrong_suffix_and_ocr_is_optional(tmp_path):
     image = pytest.importorskip("PIL.Image")
     f = tmp_path / "scan.txt"
-    image.new("RGB", (12, 18), "green").save(f, format="PNG")
+    picture = image.new("RGB", (12, 18), "green")
+    for x in range(3, 9):
+        for y in range(5, 13):
+            picture.putpixel((x, y), (0, 0, 0))
+    picture.save(f, format="PNG")
     (item,) = doctwill.ingest(f)
     assert item.status == "needs_ocr" and item.format == "png" and not item.chunks
 

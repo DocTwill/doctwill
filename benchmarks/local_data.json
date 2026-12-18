@@ -1,0 +1,64 @@
+{
+  "sets": {
+    "corpus": {
+      "path": "benchmark-0.2.0.dev7",
+      "about": "Frozen inputs, independent references, question bank and the recorded text of six readers",
+      "parts": {
+        "corpus": "6,605 source files named by SHA-256, with manifest.jsonl. The single store for every replay view",
+        "refs": "Reference text decoded independently of every reader, zlib-compressed",
+        "jats": "Publisher XML for 849 journal papers",
+        "journal": "Page passages and questions of the journal study",
+        "inputs": "Page passages and questions of the earlier finance and science retrieval studies",
+        "odf": "Docling text of the OpenDocument files",
+        "parts": "Question bank before assembly, by format family, with audits",
+        "bank": "Assembled questions and literal probes, as JSONL and SQLite",
+        "reader": "Offline page for reading questions beside their evidence",
+        "output": "Text of each reader for each file, zlib-compressed",
+        "vectors.db": "Vectors of the earlier multi-vector study"
+      },
+      "files": 52097,
+      "bytes": 6196301383,
+      "seal": "858231d5ce3648beb733fb3938fdede98cb209faac0a6ede5b8cacf97de7497f"
+    },
+    "retrieval": {
+      "path": "rag-0.2.0.dev8",
+      "about": "Static encoder, vector indexes and per-query results of the 98,705-question retrieval study",
+      "parts": {
+        "static": "Encoder checkpoint, checked against chunking/rag/model.sha256",
+        "index": "Passages, vectors and ranks for each reader. doctwill8 is the baseline for new readers",
+        "final": "Text of the dev8 reader and the final generation receipts",
+        "projections": "Vectors of the punctuation ablation",
+        "facets-bank.jsonl.gz": "Office relationship probes",
+        "blind": "Generation tasks, blinded reader keys and answers",
+        "extra": "Supplementary generation tasks and answers",
+        "oracle": "Generation tasks and answers with the source file given",
+        "images": "Transcripts of the image controls",
+        "results": "Result ledgers as published"
+      },
+      "files": 6690,
+      "bytes": 7811387017,
+      "seal": "adead9dd7015e86ec138d87895b1fa2b04678b09bc0f50691c0a893a0f50da50"
+    },
+    "labels": {
+      "path": "labels",
+      "about": "PubTables-v2 test annotations that pages.py and grids.py read beside the papers",
+      "files": 2,
+      "bytes": 9326275,
+      "seal": "e9d732a10bf09833abb4c0b82ab2de6b11e8e87614968ba7fee3a966b85c21c1"
+    },
+    "acceptance": {
+      "path": "real-world-1000",
+      "about": "History. Inputs, captures and reviews behind the 0.1.0 acceptance decision in benchmarks/realworld",
+      "files": 84795,
+      "bytes": 4732349794,
+      "seal": "490c87906cb4d418b1a6320c61c91e4d44177e280be500787c8df3b624f2a610"
+    },
+    "merged-tables": {
+      "path": "merged-tables",
+      "about": "History. Generated Office files and reports for the merged-cell comparison in benchmarks/engines/merged",
+      "files": 1698,
+      "bytes": 27283113,
+      "seal": "4b1b070cb33e89f6f324ce2f6648fbcabafd0da704004a619a01948ce1ab3ab6"
+    }
+  }
+}

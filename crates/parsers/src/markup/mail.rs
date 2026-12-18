@@ -1,0 +1,875 @@
+//! E-mail messages as their readers see them: the subject, who wrote to whom
+//! and when, the body, the names of the attachments, and the messages that
+//! came attached. Readable text attachments get their own headings.
+//! With OCR, pictures among the parts are read where they stand.
+use super::{Node, html, html_reading, shallow, unseen};
+use crate::services::Session;
+use doctwill_core::{Builder, Kind, Result, Source};
+use mail_parser::{
+    Addr, Address, DateTime, HeaderName, Message, MessagePart, MimeHeaders, PartType,
+};
+use std::{borrow::Cow, collections::HashSet};
+
+mod mime;
+
+/// Attached messages are written down to this heading level; deeper ones are
+/// only named.
+const MAX_LEVEL: u8 = 6;
+
+pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Result<()> {
+    let (message, cut, deep) = mime::parse(bytes, out.limits)?;
+    if deep {
+        out.warn("MIME content nested more than 32 levels deep was left out.".into());
+    }
+    if let Some(subject) = message.subject() {
+        out.field("subject", subject);
+    }
+    for (key, address) in [
+        ("from", message.from()),
+        ("to", message.to()),
+        ("cc", message.cc()),
+    ] {
+        if let Some(text) = address.map(addresses).filter(|text| !text.is_empty()) {
+            out.field(key, text);
+        }
+    }
+    // The Date line keeps the words of the message, whatever they say.
+    if let Some(date) = message.date().filter(|date| exists(date)) {
+        out.field("date", date.to_rfc3339());
+    }
+    let mut reader = Reader {
+        out,
+        // Pictures in a message are read only when OCR is asked for.
+        session: session.ocr().then_some(session),
+        cut,
+        deep: false,
+        unread: 0,
+        words: false,
+        pictures: false,
+    };
+    let names = reader.message(&message, 1, None, None)?;
+    if !names.is_empty() {
+        reader.out.field("attachments", names);
+    }
+    // With OCR its pictures were read, and their readings say what they gave.
+    if reader.pictures && !reader.words && reader.session.is_none() {
+        crate::without_text::pictures(reader.out, "the body of the message");
+    }
+    if reader.unread > 0 {
+        let n = reader.unread;
+        let noun = if n == 1 { "attachment" } else { "attachments" };
+        reader.out.warn(format!("{n} {noun} named but not read."));
+    }
+    if reader.deep {
+        reader
+            .out
+            .warn("Messages attached deeper than six levels are only named".into());
+    }
+    if reader.cut {
+        reader.out.warn(
+            "A part of the message ends early or does not decode, so its text may be incomplete"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+struct Reader<'a, 's> {
+    out: &'a mut Builder,
+    /// With OCR, what reads the pictures shown in or attached to a message.
+    session: Option<&'a mut Session<'s>>,
+    /// A part ended without its boundary.
+    cut: bool,
+    /// A message was attached too deep to be written.
+    deep: bool,
+    unread: usize,
+    /// A body has words, beside the subjects and senders.
+    words: bool,
+    /// A picture is attached or shown.
+    pictures: bool,
+}
+
+impl Reader<'_, '_> {
+    /// Write a message, and return the names of its attachments. An attached
+    /// message is written after the message that holds it, one level deeper,
+    /// and its blocks point at the part that holds it: `place`.
+    fn message(
+        &mut self,
+        message: &Message,
+        level: u8,
+        place: Option<usize>,
+        name: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let source = |part: usize| Source::Element {
+            element: place.unwrap_or(part + 1),
+        };
+        let at = place.map_or(Source::Document, |element| Source::Element { element });
+        let subject = message.subject().map(str::trim).filter(|s| !s.is_empty());
+        let title = match (name, subject) {
+            (Some(file), Some(subject)) if file != subject => {
+                Some(format!("{} — {}", clean(file), clean(subject)))
+            }
+            (_, Some(subject)) => Some(subject.to_owned()),
+            (file, None) => file.map(clean),
+        };
+        if let Some(title) = title {
+            let marks = "#".repeat(usize::from(level));
+            self.out.block(
+                &format!("{marks} {title}"),
+                Kind::Heading,
+                at.clone(),
+                Some(level),
+            )?;
+        }
+        let lines = headers(message);
+        if !lines.is_empty() {
+            self.out.block(&lines, Kind::Text, at.clone(), None)?;
+        }
+        let pictures = pictures(message);
+        let mut names = vec![];
+        let mut attached = vec![];
+        let (parts, duplicates) = selected(message, self.out)?;
+        if place.is_none() {
+            self.out.field(
+                "attachment_count",
+                message.attachment_count().saturating_sub(duplicates),
+            );
+        }
+        for id in parts {
+            let part = &message.parts[id];
+            match &part.body {
+                PartType::Message(inner) => {
+                    attached.push(id);
+                    if let Some(name) = part.attachment_name() {
+                        names.push(name.to_owned());
+                    } else if level >= MAX_LEVEL {
+                        // A message too deep to be written is named all the
+                        // same, by its subject.
+                        let subject = inner.subject().map(clean).filter(|s| !s.is_empty());
+                        names.extend(subject.or_else(|| label(part)));
+                    }
+                }
+                PartType::Text(text) | PartType::Html(text) if shown(part) => {
+                    if let Some(name) = part.attachment_name().map(clean)
+                        && !name.is_empty()
+                    {
+                        self.out
+                            .block(&format!("**{name}**"), Kind::Text, source(id), None)?;
+                    }
+                    let parent = if place.is_some() { level } else { 0 };
+                    self.text(part, text, source(id), parent)?;
+                }
+                PartType::Text(_) | PartType::Html(_) if readable(part) => {
+                    names.extend(label(part));
+                    attached.push(id);
+                }
+                _ => {
+                    // Pictures shown inside of the text are no attachments.
+                    let picture = part
+                        .content_type()
+                        .is_some_and(|kind| kind.ctype().eq_ignore_ascii_case("image"));
+                    self.pictures |= picture;
+                    let shown = picture
+                        && !part
+                            .content_disposition()
+                            .is_some_and(|d| d.is_attachment())
+                        && part.content_id().is_some_and(|id| pictures.contains(id));
+                    if !shown {
+                        names.extend(label(part));
+                    }
+                    // With OCR, a picture is read where its part stands.
+                    if let Some(session) = self.session.as_deref_mut()
+                        && let PartType::Binary(data) | PartType::InlineBinary(data) = &part.body
+                        && holds_picture(part, data)
+                    {
+                        crate::media::embedded(self.out, session, source(id), data)?;
+                    } else if !shown {
+                        self.unread += 1;
+                    }
+                }
+            }
+        }
+        let names: Vec<String> = names
+            .iter()
+            .map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !names.is_empty() {
+            let text = format!("Attachments: {}", names.join(", "));
+            self.out.block(&text, Kind::Text, at, None)?;
+        }
+        for id in attached {
+            if level >= MAX_LEVEL {
+                self.deep = true;
+                self.unread += 1;
+                continue;
+            }
+            let part = &message.parts[id];
+            match &part.body {
+                PartType::Message(inner) => {
+                    let fallback = if inner.subject().is_none() {
+                        label(part)
+                    } else {
+                        None
+                    };
+                    self.message(
+                        inner,
+                        level + 1,
+                        Some(place.unwrap_or(id + 1)),
+                        part.attachment_name().or(fallback.as_deref()),
+                    )?;
+                }
+                PartType::Text(text) | PartType::Html(text) => {
+                    let title = label(part)
+                        .map(|s| clean(&s))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "text/plain".into());
+                    let marks = "#".repeat(usize::from(level + 1));
+                    self.out.block(
+                        &format!("{marks} {title}"),
+                        Kind::Heading,
+                        source(id),
+                        Some(level + 1),
+                    )?;
+                    self.text(part, text, source(id), level + 1)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(names)
+    }
+
+    fn text(&mut self, part: &MessagePart, raw: &str, source: Source, parent: u8) -> Result<()> {
+        if is(part, "text", "html") {
+            let start = self.out.doc.blocks.len();
+            match html_reading(self.out, self.session.as_deref_mut(), raw)? {
+                html::Shows::Words => self.words = true,
+                html::Shows::Pictures => self.pictures = true,
+                html::Shows::Nothing => {}
+            }
+            // An HTML heading inside an attachment belongs under its file
+            // name, so a passage cut beneath it still names the attachment.
+            if parent > 0 {
+                for block in &mut self.out.doc.blocks[start..] {
+                    block.source = source.clone();
+                    if let Some(level) = &mut block.level {
+                        *level = (*level + parent).min(MAX_LEVEL);
+                    }
+                }
+            }
+        } else {
+            let mut text = Cow::Borrowed(raw);
+            if let Some(kind) = part.content_type()
+                && kind.attribute("format").is_some_and(flowed)
+            {
+                let delete = kind
+                    .attribute("delsp")
+                    .is_some_and(|d| d.eq_ignore_ascii_case("yes"));
+                text = Cow::Owned(unflow(raw, delete));
+            }
+            let text = text.trim();
+            if !text.is_empty() {
+                self.words = true;
+                self.out.block(text, Kind::Text, source, None)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Delivery reports include structured text, then either the original
+/// message or its headers (RFC 3462, RFC 3464 and RFC 6533).
+fn readable(part: &MessagePart) -> bool {
+    is(part, "text", "plain")
+        || is(part, "text", "html")
+        || is(part, "text", "rfc822-headers")
+        || is(part, "message", "delivery-status")
+        || is(part, "message", "global-delivery-status")
+        || is(part, "message", "global-headers")
+}
+
+/// Whether a part holds a picture: by its type, or by its first bytes when
+/// its type says only that it is data.
+fn holds_picture(part: &MessagePart, data: &[u8]) -> bool {
+    match part.content_type() {
+        Some(kind) if kind.ctype().eq_ignore_ascii_case("image") => true,
+        Some(kind) if !kind.ctype().eq_ignore_ascii_case("application") => false,
+        _ => crate::pictures::identify(data).is_some(),
+    }
+}
+
+/// Whether a date names a moment that exists. The parser keeps the numbers
+/// that a message writes, such as 29 February 2021 or 25 o'clock, and checks
+/// each of them only on its own.
+fn exists(date: &DateTime) -> bool {
+    let year = date.year;
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match date.month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    date.is_valid() && date.day <= days
+}
+
+/// Whether a part has the given type, where no type means plain text.
+fn is(part: &MessagePart, kind: &str, subtype: &str) -> bool {
+    match part.content_type() {
+        Some(found) => {
+            found.ctype().eq_ignore_ascii_case(kind)
+                && found
+                    .subtype()
+                    .is_some_and(|found| found.eq_ignore_ascii_case(subtype))
+        }
+        None => kind == "text" && subtype == "plain",
+    }
+}
+
+/// Whether a part is text that a reader sees in the message, not a file
+/// attached to it: a file is shown only when the message says so.
+fn shown(part: &MessagePart) -> bool {
+    let disposition = part.content_disposition();
+    let attached = disposition.is_some_and(|d| d.is_attachment());
+    let inline = disposition.is_some_and(|d| d.is_inline());
+    let named = part.attachment_name().is_some();
+    (is(part, "text", "plain") || is(part, "text", "html")) && !attached && (inline || !named)
+}
+
+/// How a reader knows a part that is not read: by its file name, else by its
+/// type.
+fn label(part: &MessagePart) -> Option<String> {
+    if let Some(name) = part.attachment_name() {
+        return Some(name.to_owned());
+    }
+    let kind = part.content_type()?;
+    Some(match kind.subtype() {
+        Some(subtype) => format!("{}/{subtype}", kind.ctype()),
+        None => kind.ctype().to_owned(),
+    })
+}
+
+/// The content ids that the text of a message points at with `cid:`
+/// addresses (RFC 2392): the pictures it shows.
+fn pictures(message: &Message) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for part in &message.parts {
+        let (PartType::Text(text) | PartType::Html(text)) = &part.body else {
+            continue;
+        };
+        addresses_in(text, &mut found);
+    }
+    found
+}
+
+fn addresses_in(text: &str, found: &mut HashSet<String>) {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(start) = bytes[at..]
+        .windows(4)
+        .position(|sign| sign.eq_ignore_ascii_case(b"cid:"))
+        .map(|offset| at + offset + 4)
+    {
+        let end = bytes[start..]
+            .iter()
+            .position(|&byte| byte.is_ascii_whitespace() || b"\"'<>()[]".contains(&byte))
+            .map_or(bytes.len(), |offset| start + offset);
+        // The address starts a word: "acid:" names nothing.
+        let word = start == 4 || !bytes[start - 5].is_ascii_alphanumeric();
+        if word && end > start {
+            found.insert(unescape(&bytes[start..end]));
+        }
+        at = end;
+    }
+}
+
+/// RFC 2046 alternatives replace one another's words. A related or mixed
+/// container inside an alternative can also hold pictures, files and mail.
+/// Read those after the chosen body, before the next sibling attachment.
+fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)> {
+    let mut pending = vec![(0, false, false)];
+    let mut leaves = Vec::new();
+    while let Some((id, other, version)) = pending.pop() {
+        let Some(part) = message.parts.get(id) else {
+            continue;
+        };
+        if let PartType::Multipart(children) = &part.body {
+            let alternative = is(part, "multipart", "alternative");
+            let chosen = alternative.then(|| choose(message, children)).flatten();
+            for &child in children.iter().rev() {
+                let child = child as usize;
+                if child > id && Some(child) != chosen {
+                    pending.push((child, other || alternative, alternative));
+                }
+            }
+            if let Some(child) = chosen.filter(|&child| child > id) {
+                pending.push((child, other, alternative));
+            }
+            continue;
+        }
+        // A text/calendar or AMP sibling is itself a version. Within a
+        // mixed part only the plain and HTML body fragments are.
+        if other
+            && matches!(part.body, PartType::Text(_) | PartType::Html(_))
+            && (version || shown(part))
+            && part.attachment_name().is_none()
+            && !part
+                .content_disposition()
+                .is_some_and(|d| d.is_attachment())
+        {
+            continue;
+        }
+        leaves.push((id, other));
+    }
+    let hidden = hidden_pictures(message, &leaves, out)?;
+    let mut seen = HashSet::new();
+    let mut duplicates = 0;
+    let mut parts = Vec::new();
+    for (id, other) in leaves {
+        let part = &message.parts[id];
+        let mut name = part.attachment_name();
+        let bytes = match &part.body {
+            PartType::Text(_) | PartType::Html(_) if shown(part) && name.is_none() => {
+                parts.push(id);
+                continue;
+            }
+            PartType::Text(text) | PartType::Html(text) => text.as_bytes(),
+            PartType::Binary(data) | PartType::InlineBinary(data) => {
+                if holds_picture(part, data) {
+                    if hidden.contains(&id) {
+                        continue;
+                    }
+                    name = None;
+                }
+                data.as_ref()
+            }
+            PartType::Message(inner) => inner.raw_message.as_ref(),
+            PartType::Multipart(_) => continue,
+        };
+        // Two different pictures can share a Content-ID. Compare bytes.
+        if !seen.insert((name, bytes)) && other {
+            duplicates += 1;
+        } else {
+            parts.push(id);
+        }
+    }
+    Ok((parts, duplicates))
+}
+
+/// Content-IDs and Content-Locations belong to this message only.
+/// Do not inspect the markup if there is no picture to resolve.
+fn hidden_pictures(
+    message: &Message,
+    selected: &[(usize, bool)],
+    out: &mut Builder,
+) -> Result<HashSet<usize>> {
+    let pictures: Vec<_> = selected
+        .iter()
+        .filter_map(|&(id, _)| {
+            let part = &message.parts[id];
+            part.content_id().or_else(|| part.content_location())?;
+            let (PartType::Binary(data) | PartType::InlineBinary(data)) = &part.body else {
+                return None;
+            };
+            (holds_picture(part, data)
+                && !part
+                    .content_disposition()
+                    .is_some_and(|d| d.is_attachment()))
+            .then_some(id)
+        })
+        .collect();
+    if pictures.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let stored: HashSet<_> = pictures
+        .iter()
+        .filter_map(|&i| message.parts[i].content_location())
+        .collect();
+    let locations = Locations {
+        names: stored.iter().map(|address| file_name(address)).collect(),
+        stored,
+    };
+    let mut bases = vec![None; message.parts.len()];
+    for (i, part) in message.parts.iter().enumerate() {
+        if let PartType::Multipart(children) = &part.body {
+            let base = part.content_location().or(bases[i]);
+            for &child in children {
+                if let Some(entry) = bases.get_mut(child as usize) {
+                    *entry = base;
+                }
+            }
+        }
+    }
+    let mut hidden = HashSet::new();
+    let selected: HashSet<_> = selected.iter().map(|&(id, _)| id).collect();
+    let mut visible = HashSet::new();
+    let mut counted = HashSet::new();
+    let parser = htmd::HtmlToMarkdown::builder()
+        .scripting_enabled(false)
+        .build();
+    for (index, part) in message.parts.iter().enumerate() {
+        let base = part
+            .content_location()
+            .or(bases[index])
+            .and_then(Base::parse);
+        if is(part, "text", "css")
+            && let PartType::Text(css) = &part.body
+        {
+            addresses_in(css, &mut visible);
+            locations.collect(css, base.as_ref(), &mut visible);
+        }
+        let PartType::Html(text) = &part.body else {
+            continue;
+        };
+        let (text, _) = shallow::prepare(text);
+        let tree = parser.html_to_tree(&text)?;
+        let mut unseen = unseen::Unseen::find(&tree.root());
+        let _page = unseen.enter();
+        let mut pending = vec![Node::Html(tree.root())];
+        let mut refs = HashSet::new();
+        while let Some(node) = pending.pop() {
+            let Node::Html(element) = &node else { continue };
+            // A comment or template is no evidence of a hidden placement.
+            // Style sheets can name visible backgrounds even from the head.
+            if matches!(node.tag(), "template" | "script") || element.comment().is_some() {
+                continue;
+            }
+            for (key, value) in &element.attrs() {
+                addresses_in(value, &mut refs);
+                if matches!(
+                    key,
+                    "style"
+                        | "srcset"
+                        | "src"
+                        | "data-src"
+                        | "href"
+                        | "background"
+                        | "data"
+                        | "poster"
+                        | "xlink:href"
+                ) {
+                    locations.collect(value, base.as_ref(), &mut refs);
+                }
+            }
+            let style = element
+                .parent()
+                .is_some_and(|p| p.tag_name() == Some("style"));
+            if let Some(text) = element.text() {
+                addresses_in(&text, &mut refs);
+                if style {
+                    locations.collect(&text, base.as_ref(), &mut refs);
+                }
+            }
+            if !refs.is_empty() {
+                if !style && (unseen::within(element) || node.copy()) {
+                    if node.tag() == "img"
+                        && selected.contains(&index)
+                        && unseen.counts.iter().any(|c| c.0 == "pictures")
+                    {
+                        counted.extend(refs.iter().cloned());
+                    }
+                    hidden.extend(refs.drain());
+                } else {
+                    visible.extend(refs.drain());
+                }
+            }
+            pending.extend(node.children());
+        }
+    }
+    let mut omitted = HashSet::new();
+    let mut notices = 0;
+    for id in pictures {
+        let part = &message.parts[id];
+        let location = part.content_location().map(|s| format!("location:{s}"));
+        let matches = |set: &HashSet<String>| {
+            part.content_id().is_some_and(|cid| set.contains(cid))
+                || location.as_ref().is_some_and(|loc| set.contains(loc))
+        };
+        if matches(&hidden) && !matches(&visible) {
+            omitted.insert(id);
+            notices += usize::from(!matches(&counted));
+        }
+    }
+    html::note_hidden(out, &[("pictures", notices)]);
+    Ok(omitted)
+}
+
+/// RFC 2557 references can name a location as stored, or a relative
+/// path from the containing page. These are string comparisons only.
+struct Locations<'a> {
+    stored: HashSet<&'a str>,
+    names: HashSet<&'a str>,
+}
+
+fn file_name(address: &str) -> &str {
+    let path = address.split(['?', '#']).next().unwrap_or_default();
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+impl Locations<'_> {
+    fn collect(&self, value: &str, base: Option<&Base>, refs: &mut HashSet<String>) {
+        if self.stored.is_empty() {
+            return;
+        }
+        let value = value.trim();
+        let separator = |c: char| c.is_ascii_whitespace() || "\"'(),".contains(c);
+        for raw in
+            std::iter::once(value).chain(value.split(separator).filter(|s| s.len() < value.len()))
+        {
+            let word = raw.split_once('#').map_or(raw, |(path, _)| path);
+            if word.is_empty() || !self.names.contains(file_name(word)) {
+                continue;
+            }
+            if self.stored.contains(word) {
+                refs.insert(format!("location:{word}"));
+            }
+            if let Some(joined) = base.and_then(|b| b.join(word))
+                && self.stored.contains(joined.as_str())
+            {
+                refs.insert(format!("location:{joined}"));
+            }
+        }
+    }
+}
+
+/// An address in every attribute or CSS token must not multiply the work
+/// of parsing a long header. Longer bases still allow exact matches.
+struct Base<'a> {
+    scheme: &'a str,
+    origin: &'a str,
+    directory: &'a str,
+}
+
+impl<'a> Base<'a> {
+    fn parse(base: &'a str) -> Option<Self> {
+        if base.len() > 2048 {
+            return None;
+        }
+        let (scheme, rest) = base.split_once("://")?;
+        if !matches!(scheme, "file" | "http" | "https") {
+            return None;
+        }
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if scheme != "file" && host.is_empty() {
+            return None;
+        }
+        let origin = &base[..scheme.len() + 3 + host.len()];
+        let directory = path
+            .split(['?', '#'])
+            .next()?
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir);
+        Some(Self {
+            scheme,
+            origin,
+            directory,
+        })
+    }
+
+    fn join(&self, reference: &str) -> Option<String> {
+        if reference.contains('\\') || reference.starts_with('?') {
+            return None;
+        }
+        if reference.starts_with("//") {
+            return Some(format!("{}:{reference}", self.scheme));
+        }
+        if reference.contains(':') {
+            return None;
+        }
+        let mut path = self.origin.to_owned();
+        if !reference.starts_with('/') && !self.directory.is_empty() {
+            path.push('/');
+            path.push_str(self.directory);
+        }
+        let (relative, query) = reference.split_at(reference.find('?').unwrap_or(reference.len()));
+        for part in relative.trim_start_matches('/').split('/') {
+            match part {
+                "." => (),
+                ".." => {
+                    if path.len() > self.origin.len() {
+                        path.truncate(path.rfind('/')?);
+                    }
+                }
+                _ => {
+                    path.push('/');
+                    path.push_str(part);
+                }
+            }
+        }
+        path.push_str(query);
+        Some(path)
+    }
+}
+
+/// A `cid:` address as the content id it names: `%` and two hexadecimal
+/// digits stand for a byte.
+fn unescape(address: &[u8]) -> String {
+    let mut bytes = Vec::with_capacity(address.len());
+    let mut at = 0;
+    while at < address.len() {
+        let digits = address
+            .get(at + 1..at + 3)
+            .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        match (address[at], digits) {
+            (b'%', Some(byte)) => {
+                bytes.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                bytes.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The alternative to read: the first plain text that says something, as
+/// the plain text is what the sender wrote for every reader; otherwise the
+/// last part with something to show, as RFC 2046 puts the richest last.
+fn choose(message: &Message, children: &[u32]) -> Option<usize> {
+    let parts: Vec<(usize, &MessagePart)> = children
+        .iter()
+        .filter_map(|&id| Some((id as usize, message.parts.get(id as usize)?)))
+        .collect();
+    let blank = |part: &MessagePart| match &part.body {
+        PartType::Text(text) | PartType::Html(text) => text.trim().is_empty(),
+        PartType::Multipart(children) => children.is_empty(),
+        _ => true,
+    };
+    let readable = |part: &MessagePart| {
+        let text = matches!(
+            part.body,
+            PartType::Multipart(_) | PartType::Text(_) | PartType::Html(_)
+        );
+        text && !blank(part)
+    };
+    parts
+        .iter()
+        .find(|(_, part)| is(part, "text", "plain") && shown(part) && !blank(part))
+        .or_else(|| parts.iter().rev().find(|(_, part)| readable(part)))
+        .map(|(id, _)| *id)
+}
+
+fn flowed(format: &str) -> bool {
+    format.eq_ignore_ascii_case("flowed")
+}
+
+/// The text of a `format=flowed` part with its soft line breaks joined, as
+/// RFC 3676 defines them: a line that ends in a space goes on in the next
+/// line of the same quote depth, and with `DelSp=yes` that space is no part
+/// of the text. A space that guards the start of a line is removed.
+fn unflow(text: &str, delete: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut open: Option<usize> = None;
+    for line in text.lines() {
+        let body = line.trim_start_matches('>');
+        let depth = line.len() - body.len();
+        let body = body.strip_prefix(' ').unwrap_or(body);
+        if open != Some(depth) || body.is_empty() || body == "-- " {
+            if open.is_some() || !out.is_empty() {
+                out.push('\n');
+            }
+            if depth > 0 {
+                out.push_str(&">".repeat(depth));
+                out.push(' ');
+            }
+        }
+        let soft = body.ends_with(' ') && body != "-- ";
+        out.push_str(if soft && delete {
+            &body[..body.len() - 1]
+        } else {
+            body
+        });
+        open = soft.then_some(depth);
+    }
+    out
+}
+
+/// The lines that say who wrote to whom and when, as the message says it.
+fn headers(message: &Message) -> String {
+    let mut lines = vec![];
+    for (label, address) in [
+        ("From", message.from()),
+        ("To", message.to()),
+        ("Cc", message.cc()),
+    ] {
+        if let Some(text) = address.map(addresses).filter(|text| !text.is_empty()) {
+            lines.push(format!("{label}: {text}"));
+        }
+    }
+    if let Some(date) = message.header_raw(HeaderName::Date) {
+        let date = date.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !date.is_empty() {
+            lines.push(format!("Date: {date}"));
+        }
+    }
+    lines.join("  \n")
+}
+
+/// Addresses as people write them: `Name <address>`, and groups as
+/// `Group: members;`.
+fn addresses(address: &Address) -> String {
+    let list = |list: &[Addr]| {
+        list.iter()
+            .map(person)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match address {
+        Address::List(people) => list(people),
+        Address::Group(groups) => groups
+            .iter()
+            .map(|group| match group.name.as_deref().map(clean) {
+                Some(name) if !name.is_empty() => format!("{name}: {};", list(&group.addresses)),
+                _ => list(&group.addresses),
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn person(person: &Addr) -> String {
+    let name = person.name.as_deref().map(clean).filter(|n| !n.is_empty());
+    let address = person
+        .address
+        .as_deref()
+        .map(clean)
+        .filter(|a| !a.is_empty());
+    match (name, address) {
+        (Some(name), Some(address)) if name != address => format!("{name} <{address}>"),
+        (_, Some(address)) => address,
+        (Some(name), None) => name,
+        (None, None) => String::new(),
+    }
+}
+
+/// Text on one line, without control signs.
+fn clean(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flowed_lines_join_at_their_soft_breaks() {
+        assert_eq!(
+            unflow(
+                "one \r\ntwo\r\n> a \r\n> b\r\n>> c\r\n\r\n-- \r\nsig",
+                false
+            ),
+            "one two\n> a b\n>> c\n\n-- \nsig"
+        );
+        assert_eq!(unflow("日本 \n語", true), "日本語");
+        assert_eq!(unflow(" From here", false), "From here");
+    }
+}

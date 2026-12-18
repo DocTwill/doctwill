@@ -6,7 +6,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:table|tab\.|表)\s*([a-z]?\d+(?:[.-]\d+)*[a-z]?)\b").unwrap()
 });
 static RESUME: LazyLock<Regex> = LazyLock::new(|| {
@@ -29,8 +29,6 @@ pub(super) struct Tracker {
     tail: Option<Tail>,
     label: Option<String>,
     pub links: Vec<Value>,
-    pub aligned: Vec<Value>,
-    margin: Option<(usize, f32, Band)>,
 }
 
 fn profile(row: &[String]) -> Vec<u8> {
@@ -164,101 +162,12 @@ impl Tracker {
             columns: width,
             rows: r.fields.len(),
             headers: header.clone(),
+            header_rows: vec![],
             cells,
             merges: vec![],
             range: None,
             parent_cell: None,
         });
         Ok(())
-    }
-}
-
-// For text-layer fragments with no drawn borders retain the repeated
-// column starts at the outer page margins. A single numeric line, a normal
-// two-column page and a column of page numbers cannot establish a table.
-#[derive(Default)]
-struct Band {
-    columns: Vec<f32>,
-    nearest: f32,
-    limit: f32,
-}
-
-fn band(lines: &[&pdf_oxide::layout::TextSpan], height: f32, head: bool) -> Option<Band> {
-    if !(9..=6000).contains(&lines.len()) || !height.is_finite() || height <= 0. {
-        return None;
-    }
-    let mut offsets: Vec<(f32, f32)> = vec![];
-    for line in
-        lines.chunk_by(|a, b| (a.bbox.y - b.bbox.y).abs() < a.font_size.clamp(6., 18.) * 0.20)
-    {
-        let y = height - line[0].bbox.y;
-        let d = if head { y } else { height - y };
-        if d < height * 0.035 || d > height * 0.44 {
-            continue;
-        }
-        let before = offsets.len();
-        let mut end = f32::NEG_INFINITY;
-        for span in line {
-            if span.bbox.x - end >= span.font_size.clamp(6., 18.) * 0.7
-                && span.text.chars().any(char::is_alphanumeric)
-            {
-                offsets.push((span.bbox.x, d));
-            }
-            end = end.max(span.bbox.x + span.bbox.width);
-        }
-        if offsets.len() - before < 3 {
-            offsets.truncate(before)
-        }
-    }
-    if offsets.len() < 9 {
-        return None;
-    }
-    offsets.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut band = Band {
-        nearest: height,
-        ..Default::default()
-    };
-    let mut index = 0;
-    while index < offsets.len() {
-        let x = offsets[index].0;
-        let mut n = 0;
-        let mut min = height;
-        let mut max = 0_f32;
-        while index < offsets.len() && (offsets[index].0 - x).abs() < 2.5 {
-            let y = offsets[index].1;
-            min = min.min(y);
-            max = max.max(y);
-            n += 1;
-            index += 1;
-        }
-        if n >= 3 && max - min >= 12. {
-            band.columns.push(x);
-            band.nearest = band.nearest.min(min);
-            band.limit = band.limit.max(max);
-        }
-    }
-    (band.columns.len() >= 3 && band.nearest < height * 0.20).then_some(band)
-}
-
-impl Tracker {
-    pub fn geometry(&mut self, items: &[&pdf_oxide::layout::TextSpan], page: usize, height: f32) {
-        if let Some((prior, prev_h, tail)) = self.margin.take()
-            && page == prior + 1
-            && (height - prev_h).abs() < 4.
-            && let Some(head) = band(items, height, true)
-        {
-            let mut cols = vec![];
-            for &x in &tail.columns {
-                if cols.last().is_none_or(|&v| x - v >= 10.)
-                    && head.columns.iter().any(|&v| (v - x).abs() <= 3.)
-                {
-                    cols.push(x);
-                }
-            }
-            if cols.len() >= 3 && cols.last().unwrap() - cols[0] >= 80. {
-                self.aligned.push(json!({"page":page,"columns":cols.len(),"prior_start":prev_h-tail.limit,"start":head.nearest,"end":head.limit}));
-            }
-        }
-        self.margin = band(items, height, false).map(|b| (page, height, b));
     }
 }

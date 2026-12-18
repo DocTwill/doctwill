@@ -3,7 +3,7 @@ name = "doctwill-renderers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Markdown and HTML table rendering with merged cells for DocTwill"
+description = "Markdown, text, HTML, XML and JSON rendering of DocTwill documents"
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
@@ -13,3 +13,4 @@ include = ["/src/**", "/tests/**", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [dependencies]
 doctwill-core.workspace = true
+serde_json.workspace = true

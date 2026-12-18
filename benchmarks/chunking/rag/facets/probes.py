@@ -274,8 +274,64 @@ def workbook(bank, path, grid):
                 bank.offsets[sheet.loc(addr)] = c - left[0]
 
 
+def section_shows(number, section):
+    """What one section of a number format shows of `number`: [(the number as rounded, [its absolute value as shown, in
+    every grouping, currency and spacing that the section allows])], one per scale: the stored one, and the one that
+    commas right after the last digit give (a thousand each). None where the section shows no plain number (a
+    condition, a date or time, text, an exponent, no digit). A colour or a locale in [...] shows nothing ([$€-407]
+    shows its symbol); quoted, escaped, spacing and fill characters are no codes."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    pattern = section.strip()
+    if not pattern or re.search(r"\[[^\]]*[<>=]", pattern):  # a condition chooses the section
+        return None
+    symbols = re.findall(r"\[\$([^\]-]+)", pattern)
+    pattern = re.sub(r"\[(?![hms]+\])[^\]]*\]", "", pattern, flags=re.IGNORECASE)
+    code = re.sub(r'"[^"]*"|\\.|_.|\*.', "", pattern)
+    if not code or re.search(r"[ymdhs@?]|[eE][+-]", code, re.IGNORECASE):
+        return None
+    decimal = re.search(r"[0#](?:[#,0]*)(?:\.([0#]+))?", code)
+    if not decimal:
+        return None
+    digits = len(decimal[1] or "")
+    if digits > 15:
+        return None
+    pct = "%" in code
+    tail = re.match(r",*", code[decimal.end() :])[0]
+    scale = len(tail) if decimal[1] else len(decimal[0]) - len(decimal[0].rstrip(","))
+    found = []
+    for thousands in sorted({0, scale}):
+        value = number * (100 if pct else 1) / Decimal(1000) ** thousands
+        value = value.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+        texts = []
+        for grouping in ("", ",") if "," in code else ("",):
+            text = format(abs(value), f"{grouping}.{digits}f") + ("%" if pct else "")
+            for currency in dict.fromkeys(["", *re.findall(r"[$£¥€]", pattern), *symbols]):
+                texts += [currency + sep + text for sep in (["", " "] if currency else [""])]
+        found.append((value, texts))
+    return found
+
+
+def section_sign(section):
+    """How a section for negatives marks the number: ("before" or "after" its digits, or None for no minus; whether it
+    has brackets). A quoted or escaped minus is shown; a colour or a locale in [...], a space the width of a character
+    (_x) and a fill (*x) are not."""
+    plain = re.sub(r"\[[^\]]*\]|_.|\*.", "", section)
+    digit = re.search(r"[0#?]", plain)
+    minus = plain.find("-")
+    where = None if minus < 0 or not digit else "before" if minus < digit.start() else "after"
+    return where, "(" in plain
+
+
 def display_options(value, style):
-    """A fixed-format numeric alternative must be justified by the source style."""
+    """A fixed-format numeric alternative must be justified by the source style. Every form counts that the file
+    stores or shows, whatever grouping, currency, space or bracket it carries (decided on 17 December 2026): commas
+    right after the number's last digit scale it by a thousand each (`#,##0,` shows 1234567 as `1,235`), and a negative
+    number under a format with a section of its own for negatives shows as that section shows it: with its own
+    decimals, scale, per cent and currency, and with no minus unless that section has one, or in its brackets
+    (`#,##0.00;#,##0.00` shows -1234.5 as `1,234.50`, `0.00;0.0` shows -1.234 as `1.2`, `#,##0;#,##0,` shows -1234567
+    as `1,235`). The number's own sign under the first section stays a form (`-1,234.50`). A colour or a locale in
+    brackets shows nothing (`[Red]#,##0.00` and `[$-409]#,##0.00` show 1234.5 as `1,234.50`)."""
     from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
     if not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?", value):
@@ -294,29 +350,27 @@ def display_options(value, style):
                         "f",
                     )
                 )
-            pattern = style.split(";")[0].strip()
-            if not pattern or re.search(r"[ymdhs@?]|[eE][+-]|\[.*[<>]", pattern, re.IGNORECASE):
+            sections = style.split(";")
+            first = section_shows(number, sections[0])
+            if first is None:
                 return sorted(choices)
-            decimal = re.search(r"[0#](?:[#,0]*)(?:\.([0#]+))?", pattern)
-            if not decimal:
-                return sorted(choices)
-            digits = len(decimal[1] or "")
-            if digits > 15:
-                return sorted(choices)
-            pct = "%" in pattern
-            value = number * (100 if pct else 1)
-            value = value.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
-            for grouping in ("", ",") if "," in pattern else ("",):
-                text = format(abs(value), f"{grouping}.{digits}f") + ("%" if pct else "")
-                for currency in ["", *re.findall(r"[$£¥€]", pattern)]:
-                    for sep in ["", " "] if currency else [""]:
-                        shown = currency + sep + text
-                        if value < 0:
-                            choices.add("-" + shown)
-                            if "(" in style:
-                                choices.add("(" + shown + ")")
-                        else:
-                            choices.add(shown)
+            own = section_shows(number, sections[1]) if number < 0 and len(sections) > 1 else None
+            for rounded, texts in first:
+                for text in texts:
+                    if rounded >= 0:
+                        choices.add(text)
+                        continue
+                    choices.add("-" + text)
+                    if own is None and len(sections) == 1 and "(" in style:
+                        choices.add("(" + text + ")")
+            if (
+                own is not None
+            ):  # the section for negatives, chosen by the stored sign, marks the number its own way
+                where, brackets = section_sign(sections[1])
+                for _, texts in own:
+                    for text in texts:
+                        text = "-" + text if where == "before" else text + "-" if where == "after" else text
+                        choices.add("(" + text + ")" if brackets else text)
     except InvalidOperation:
         pass
     return sorted(choices)

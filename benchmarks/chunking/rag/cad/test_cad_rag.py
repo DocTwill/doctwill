@@ -104,3 +104,66 @@ class CadEvidence(unittest.TestCase):
         p = np.asarray([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]])
         self.assertEqual(top(q, p), [[0, 2, 1], [1, 0, 2]])
         self.assertEqual(top(q, []), [[], []])
+
+
+class NewTexts(unittest.TestCase):
+    """rank.py over the new texts: the other readers from full.py's ledger, DocTwill from the page's own run."""
+
+    def test_the_answers_come_from_the_ledger_and_the_run_and_a_capture_of_another_build_is_refused(self):
+        import csv
+        import hashlib
+        import tempfile
+
+        import rank
+
+        identity = rank.identity()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bundle/output/tika").mkdir(parents=True)
+            (tmp / "bundle/corpus").mkdir(parents=True)
+            (tmp / "bundle/corpus/manifest.jsonl").write_text('{"file": "0a.dxf"}\n')
+            (tmp / "bundle/output/tika/worker-0.jsonl").write_text(
+                json.dumps({"file": "0a.dxf", "status": "ok", "sha": "s"}) + "\n"
+            )
+            (tmp / "full").mkdir()
+            with (tmp / "full/full-files.csv").open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["engine", "file", "format", "status", "ms", "output_sha256"])
+                w.writerow(["tika", "0a.dxf", "dxf", "ok", "", "s"])
+                w.writerow(["doctwill", "0a.dxf", "dxf", "ok", "", "old"])  # never the page's DocTwill
+            identity.write(
+                tmp / "full", "full.py", "dev", ["0a.dxf"], texts=identity.texts(tmp / "bundle/output")
+            )
+            (tmp / "run/text").mkdir(parents=True)
+            (tmp / "run/run.json").write_text(
+                json.dumps({"commit": "c", "native_sha256": "n", "modified": False})
+            )
+            with (tmp / "run/documents.csv").open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["file", "format", "status", "ms", "output_sha256"])
+                w.writerow(["0a.dxf", "dxf", "ok", "1", hashlib.sha256(b"x").hexdigest()])
+            found = rank.read_log(tmp / "full", tmp / "run")
+            self.assertEqual(found["0a.dxf", "tika"]["output_sha256"], "s")
+            self.assertEqual(found["0a.dxf", "doctwill"]["folder"], str(tmp / "run/text"))
+            self.assertEqual(found["0a.dxf", "doctwill"]["output_sha256"], hashlib.sha256(b"x").hexdigest())
+            (tmp / "cap").mkdir()
+            (tmp / "cap/capture.json").write_text(json.dumps({"version": "v", "native_sha256": "n"}))
+            made = rank.source(
+                tmp / "bundle", tmp / "cap/native.jsonl.gz", tmp / "full", tmp / "run", "dev", {"0a.dxf"}
+            )
+            self.assertEqual(made["doctwill"], {"commit": "c", "native": "n", "modified": False})
+            self.assertEqual(made["texts"], identity.texts(tmp / "bundle/output"))
+            (tmp / "cap/capture.json").write_text(json.dumps({"version": "v", "native_sha256": "other"}))
+            with self.assertRaises(SystemExit) as stop:
+                rank.source(
+                    tmp / "bundle", tmp / "cap/native.jsonl.gz", tmp / "full", tmp / "run", "dev", {"0a.dxf"}
+                )
+            self.assertIn("captured by another build", str(stop.exception))
+            (tmp / "bundle/output/tika/worker-0.jsonl").write_text(
+                json.dumps({"file": "0a.dxf", "status": "ok", "sha": "t"}) + "\n"
+            )
+            with self.assertRaises(SystemExit) as stop:
+                rank.source(
+                    tmp / "bundle", tmp / "cap/native.jsonl.gz", tmp / "full", tmp / "run", "dev", {"0a.dxf"}
+                )
+            self.assertIn("was not made from the texts", str(stop.exception))

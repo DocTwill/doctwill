@@ -1,0 +1,368 @@
+"""Pages read in the order their producer painted them, on generated PDFs."""
+
+from __future__ import annotations
+
+import re
+
+import doctwill
+import pytest
+
+TABLE = [
+    ["Region", "Programme", "Budget", "Status"],
+    ["North coast", "Water supply", "1,200,000", "Open"],
+    ["Inland", "School meals", "830,500", "Closed"],
+    ["Southern", "Road repairs", "2,045,000", "Open"],
+    ["Western", "Harbour works", "975,250", "Open"],
+]
+
+
+def canvas(path, size=(612, 792)):
+    return pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=size, invariant=1)
+
+
+def width(text, size=10):
+    return pytest.importorskip("reportlab.pdfbase.pdfmetrics").stringWidth(text, "Helvetica", size)
+
+
+def table(page, top):
+    """A borderless table, painted row by row, whose fields a box reading puts on lines of their own."""
+    for i, row in enumerate(TABLE):
+        page.setFont("Helvetica-Bold" if i == 0 else "Helvetica", 9)
+        for x, value in zip([72, 200, 330, 460], row):
+            page.drawString(x, top - 16 * i, value)
+    return top - 16 * len(TABLE)
+
+
+def lines(page, x, y, texts, size=10, lead=13):
+    page.setFont("Helvetica", size)
+    for i, text in enumerate(texts):
+        page.drawString(x, y - lead * i, text)
+    return y - lead * len(texts)
+
+
+def rows(text):
+    """Table rows as lists of fields, from pipe tables and HTML tables alike."""
+    found = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("|") and not set(line) <= set("|-: "):
+            found.append([f.strip() for f in line.strip("|").split("|")])
+        elif line.startswith("<tr>"):
+            found.append([re.sub(r"<[^>]+>", "", f) for f in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", line)])
+    return found
+
+
+def test_borderless_table_painted_row_by_row(tmp_path):
+    path = tmp_path / "budget.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 8)
+    page.drawString(72, 760, "Regional Council Report 2024")
+    page.drawString(300, 30, "Page 3 of 12")
+    bottom = table(page, 700)
+    lines(page, 72, bottom - 20, ["The table lists the four largest programmes of the year."])
+    page.save()
+    doc = doctwill.load(path)
+    assert rows(doc.content) == TABLE
+    blocks = [b.strip() for b in doc.content.split("\n\n")]
+    # The line at the head of this one page shows by its size alone no running head, and stays a block of its own.
+    # The page number is no content; it stays as data.
+    assert "Regional Council Report 2024" in blocks
+    assert "Page 3 of 12" not in doc.content
+    kept = [(f["place"], f["text"]) for f in doc.metadata["page_furniture"]]
+    assert kept == [("footer", "Page 3 of 12")]
+    assert "The table lists the four largest programmes of the year." in blocks
+    assert doc.metadata.get("reflowed_pages") == [1]
+
+
+def covering(path, *, header_wraps=False):
+    page = canvas(path)
+    xs = [72, 220, 360]
+    page.setFont("Helvetica-Bold", 9)
+    if header_wraps:
+        # The first label wraps, and the other labels stand beside its last line.
+        page.drawString(xs[0], 712, "Group of")
+        page.drawString(xs[0], 700, "patients")
+    else:
+        page.drawString(xs[0], 700, "Group")
+    page.drawString(xs[1], 700, "Visits")
+    page.drawString(xs[2], 700, "Share")
+    page.setFont("Helvetica", 9)
+    groups = [
+        ("Adults", [("41", "12.5%"), ("37", "11.2%")]),
+        ("Children", [("22", "6.7%"), ("19", "5.8%")]),
+        ("Seniors", [("30", "9.1%"), ("28", "8.5%")]),
+    ]
+    y = 684
+    for label, values in groups:
+        # The label is painted with the first of its rows, at the middle of both.
+        page.drawString(xs[0], y - 8, label)
+        for i, (when, (n, share)) in enumerate(zip(["Morning", "Evening"], values)):
+            page.drawString(xs[0] + 60, y - 16 * i, when)
+            page.drawString(xs[1], y - 16 * i, n)
+            page.drawString(xs[2], y - 16 * i, share)
+        y -= 36
+    page.save()
+
+
+def test_centred_label_covers_its_rows(tmp_path):
+    path = tmp_path / "visits.pdf"
+    covering(path)
+    text = doctwill.load(path).content
+    assert '<td rowspan="2">Adults</td><td>Morning</td><td>41</td><td>12.5%</td>' in text
+    assert "<tr><td>Evening</td><td>37</td><td>11.2%</td></tr>" in text
+    assert '<td rowspan="2">Children</td><td>Morning</td><td>22</td>' in text
+
+
+def test_bottom_aligned_header_covers_nothing(tmp_path):
+    path = tmp_path / "header.pdf"
+    covering(path, header_wraps=True)
+    text = doctwill.load(path).content
+    assert "<th>Visits</th><th>Share</th>" in text
+    assert "<th rowspan" not in text
+    assert '<td rowspan="2">Adults</td>' in text
+
+
+def ruled(path, kind):
+    page = canvas(path)
+    page.setLineWidth(0.5)
+    xs = [72, 180, 300, 420, 540]
+    data = [["Item", "Count", "Price", "Total"]]
+    data += [[f"Part {k}", str(10 + k), f"{k}.50", f"{(10 + k) * k}.0"] for k in range(1, 6)]
+    ys = [700 - 18 * i for i in range(len(data) + 1)]
+    if kind == "records":
+        # Rules around the header and around the whole body only.
+        for y in (ys[0], ys[1], ys[-1]):
+            page.line(xs[0], y, xs[-1], y)
+        for x in xs:
+            page.line(x, ys[0], x, ys[-1])
+    else:
+        # The first column has no rules between its rows.
+        for i, y in enumerate(ys):
+            page.line(xs[0] if i in (0, 1, len(ys) - 1) else xs[1], y, xs[-1], y)
+        for x in xs:
+            page.line(x, ys[0], x, ys[-1])
+    page.setFont("Helvetica", 9)
+    for i, row in enumerate(data):
+        for j, value in enumerate(row):
+            page.drawString(xs[j] + 4, ys[i] - 13, value)
+    page.save()
+    return data
+
+
+def test_ruled_body_with_many_records(tmp_path):
+    path = tmp_path / "records.pdf"
+    data = ruled(path, "records")
+    assert rows(doctwill.load(path).content) == data
+
+
+def test_merged_cell_painted_in_turn_is_divided(tmp_path):
+    path = tmp_path / "turn.pdf"
+    data = ruled(path, "turn")
+    text = doctwill.load(path).content
+    assert rows(text) == data
+    assert "rowspan" not in text
+
+
+def test_wrapped_fields_painted_field_by_field_stay_in_their_row(tmp_path):
+    path = tmp_path / "wrapped.pdf"
+    page = canvas(path)
+    xs = [72, 200, 330, 460]
+    page.setFont("Helvetica-Bold", 9)
+    for x, label in zip(xs, TABLE[0]):
+        page.drawString(x, 700, label)
+    page.setFont("Helvetica", 9)
+    fields = [
+        (["North coast", "Water supply", "1,200,000", "Open"], ["district", "renewal"]),
+        (["Inland", "School", "830,500", "Closed"], ["valleys", "meals"]),
+        (["Southern", "Road", "2,045,000", "Open"], ["islands", "repairs"]),
+    ]
+    y = 682
+    for first, second in fields:
+        for j, (x, value) in enumerate(zip(xs, first)):
+            page.drawString(x, y, value)
+            if j < len(second):
+                page.drawString(x, y - 11, second[j])
+        y -= 30
+    page.save()
+    assert rows(doctwill.load(path).content) == [
+        TABLE[0],
+        ["North coast district", "Water supply renewal", "1,200,000", "Open"],
+        ["Inland valleys", "School meals", "830,500", "Closed"],
+        ["Southern islands", "Road repairs", "2,045,000", "Open"],
+    ]
+
+
+def test_link_over_two_lines_is_one_link(tmp_path):
+    path = tmp_path / "link.pdf"
+    page = canvas(path)
+    bottom = table(page, 700)
+    first = "The full budget of every programme is published in the annual report of the"
+    lines(page, 72, bottom - 20, [first, "regional council, which also lists the members of each committee."])
+    y = bottom - 20
+    end = 72 + width(first)
+    page.linkURL(
+        "https://example.org/report", (end - width("annual report of the"), y - 2, end, y + 9), relative=0
+    )
+    page.linkURL(
+        "https://example.org/report", (72, y - 15, 72 + width("regional council"), y - 4), relative=0
+    )
+    page.save()
+    text = doctwill.load(path).content
+    links = re.findall(r"\[([^\]]*)\]\(https://example\.org/report\)", text)
+    assert len(links) == 1
+    assert links[0].startswith("annual report of the regional council")
+    assert "published in the [annual" in text
+
+
+def test_a_link_in_a_table_leaves_its_field_plain(tmp_path):
+    path = tmp_path / "linked.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 8)
+    page.drawString(72, 760, "Regional Council Report 2024")
+    bottom = table(page, 700)
+    lines(page, 72, bottom - 20, ["The table lists the four largest programmes of the year."])
+    page.linkURL("https://example.org/budget", (330, 682, 330 + width("1,200,000", 9), 693), relative=0)
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.metadata.get("reflowed_pages") == [1]
+    assert rows(doc.content) == TABLE
+
+
+def test_numbered_steps_stay_items(tmp_path):
+    path = tmp_path / "steps.pdf"
+    page = canvas(path)
+    bottom = table(page, 700)
+    lines(page, 72, bottom - 30, ["The offices follow four steps each year:"])
+    steps = ["Collect the forms.", "Check the totals.", "Send the report.", "Archive the forms."]
+    for i, step in enumerate(steps):
+        page.drawString(72, bottom - 50 - 14 * i, f"{i + 1}.")
+        page.drawString(90, bottom - 50 - 14 * i, step)
+    page.save()
+    blocks = [b.strip() for b in doctwill.load(path).content.split("\n\n")]
+    for i, step in enumerate(steps):
+        assert f"{i + 1}. {step}" in blocks
+
+
+def test_prose_columns_are_read_one_after_the_other(tmp_path):
+    path = tmp_path / "columns.pdf"
+    page = canvas(path)
+    left = [
+        "The survey covered the northern",
+        "districts in spring, when farms",
+        "had finished their planting.",
+    ]
+    right = ["Prices for seed rose in the", "second quarter, and the shops", "ordered for the whole region."]
+    lines(page, 72, 700, left)
+    lines(page, 312, 700, right)
+    table(page, 600)
+    page.save()
+    words = " ".join(doctwill.load(path).content.split())
+    assert " ".join(left) in words
+    assert " ".join(right) in words
+
+
+def test_chart_gridlines_make_no_table(tmp_path):
+    path = tmp_path / "chart.pdf"
+    page = canvas(path)
+    page.setLineWidth(0.3)
+    for k in range(6):
+        page.line(100, 400 + 40 * k, 500, 400 + 40 * k)
+    for k in range(5):
+        page.line(100 + 100 * k, 400, 100 + 100 * k, 600)
+    page.setFont("Helvetica", 8)
+    for k in range(6):
+        page.drawString(80, 397 + 40 * k, str(20 * k))
+    for k, month in enumerate(["Jan", "Apr", "Jul", "Oct", "Dec"]):
+        page.drawString(94 + 100 * k, 388, month)
+    page.drawString(250, 610, "Monthly rainfall in millimetres")
+    page.save()
+    text = doctwill.load(path).content
+    assert "|" not in text and "<table>" not in text
+    assert "Monthly rainfall in millimetres" in text
+    assert all(month in text for month in ["Jan", "Apr", "Jul", "Oct", "Dec"])
+
+
+LINES = [
+    "The board reviews the annual plan in spring",
+    "Members receive the draft two weeks earlier",
+    "Every committee sends a written opinion first",
+    "The chair collects open questions by email",
+    "Minutes are published after the next meeting",
+    "Reserves must cover nine months of spending",
+]
+
+
+def write(path, objects):
+    """A PDF of the objects, numbered from 1, with its cross-reference table."""
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % at for at in offsets)
+    out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    path.write_bytes(bytes(out))
+    return path
+
+
+def tagged(path, order, mark=b"/Marked true"):
+    """Lines painted top to bottom, each a paragraph of the structure tree, in the order given."""
+    content = b"".join(
+        b"/P<</MCID %d>>BDC BT /F 11 Tf 72 %d Td (%s) Tj ET EMC\n" % (n, 700 - 16 * n, line.encode())
+        for n, line in enumerate(LINES)
+    )
+    first = 8
+    return write(
+        path,
+        [
+            b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/MarkInfo<<%s>>>>" % mark,
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+            b"<</Length %d>>stream\n%sendstream" % (len(content), content),
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+            b"<</Type/StructTreeRoot/K 7 0 R>>",
+            b"<</Type/StructElem/S/Document/P 6 0 R/K[%s]>>"
+            % b" ".join(b"%d 0 R" % (first + i) for i in range(len(order))),
+            *(b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K %d>>" % n for n in order),
+        ],
+    )
+
+
+def test_complete_tags_keep_their_order(tmp_path):
+    order = list(reversed(range(len(LINES))))
+    text = doctwill.load(tagged(tmp_path / "tagged.pdf", order)).content
+    assert sorted(LINES, key=text.index) == [LINES[n] for n in order]
+
+
+def test_suspect_tags_leave_the_order_to_the_page(tmp_path):
+    order = list(reversed(range(len(LINES))))
+    path = tagged(tmp_path / "suspect.pdf", order, mark=b"/Marked true/Suspects true")
+    text = doctwill.load(path).content
+    assert sorted(LINES, key=text.index) == LINES
+
+
+def test_too_many_runs_keep_the_first_reading(tmp_path):
+    path = tmp_path / "many.pdf"
+    count = 20_100
+    page = canvas(path, (612, 40 + 4 * count))
+    page.setFont("Helvetica", 3)
+    for i in range(count):
+        page.drawString(20 + 25 * (i % 2), 20 + 4 * (count - i), f"run {i} end")
+    page.save()
+    doc = doctwill.load(path)
+    assert "run 0 end" in doc.content and f"run {count - 1} end" in doc.content
+    assert not doc.metadata.get("reflowed_pages")
+
+
+def test_coordinates_out_of_range_keep_the_first_reading(tmp_path):
+    path = tmp_path / "far.pdf"
+    page = canvas(path)
+    table(page, 700)
+    page.setFont("Helvetica", 9)
+    page.drawString(3e6, 300, "far away")
+    page.save()
+    doc = doctwill.load(path)
+    assert rows(doc.content) == TABLE
+    assert not doc.metadata.get("reflowed_pages")

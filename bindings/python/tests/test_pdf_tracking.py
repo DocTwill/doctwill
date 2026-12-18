@@ -1,0 +1,156 @@
+"""Letters that a line spaces by moves of the pen stay one word.
+
+A heading set with tracking may write its letters one by one, each a fifth of an
+em after the other, and part its words further, by a space glyph or a wider
+move. Two groups of gaps in one line: the smaller one spaces letters.
+"""
+
+import doctwill
+import pytest
+
+
+def stream(data):
+    return b"<</Length %d>>\nstream\n%s\nendstream" % (len(data), data)
+
+
+def write(path, objects):
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number, body in objects.items():
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start, size = len(out), max(objects) + 1
+    out += b"xref\n0 1\n0000000000 65535 f \n"
+    for number, offset in offsets.items():
+        out += b"%d 1\n%010d 00000 n \n" % (number, offset)
+    out += b"trailer\n<</Root 1 0 R/Size %d>>\nstartxref\n%d\n%%%%EOF\n" % (size, start)
+    path.write_bytes(out)
+    return path
+
+
+HELVETICA = {5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"}
+UNICODE = (
+    b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap"
+    b" /CIDSystemInfo <</Registry (Adobe) /Ordering (UCS) /Supplement 0>> def"
+    b" /CMapName /Adobe-Identity-UCS def /CMapType 2 def"
+    b" 1 begincodespacerange <0000> <FFFF> endcodespacerange"
+    b" 1 beginbfrange <0000> <00FF> <0000> endbfrange"
+    b" 6 beginbfchar <6B3E> <6B3E> <9805> <9805> <76EE> <76EE> <7BC0> <7BC0>"
+    b" <540D> <540D> <7A31> <7A31> endbfchar"
+    b" endcmap CMapName currentdict /CMap defineresource pop end end"
+)
+# Two bytes a glyph, each code the Unicode of its letter.
+WIDE = {
+    5: b"<</Type/Font/Subtype/Type0/BaseFont/Wide/Encoding/Identity-H"
+    b"/DescendantFonts[6 0 R]/ToUnicode 7 0 R>>",
+    6: b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Wide/DW 600"
+    b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 8 0 R>>",
+    7: stream(UNICODE),
+    8: b"<</Type/FontDescriptor/FontName/Wide/Flags 32/FontBBox[0 -200 1000 900]"
+    b"/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>",
+}
+
+
+def read(tmp_path, array, size=12, font=HELVETICA):
+    content = b"BT /F1 %d Tf 72 700 Td [%s] TJ ET" % (size, array)
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>",
+        4: stream(content),
+        **font,
+    }
+    return " ".join(doctwill.load(str(write(tmp_path / "line.pdf", objects))).content.split())
+
+
+def tracked(words, letters, between, wide=False):
+    """The words letter by letter, `letters` apart, parted by `between`."""
+
+    def glyph(c):
+        return b"<%04X>" % c if wide else b"(%s)" % bytes([c])
+
+    return between.join(b"".join(b"%s-%d" % (glyph(c), letters) for c in word) for word in words)
+
+
+HEADING = [b"INTRODUCTION", b"AND", b"METHODS"]
+
+
+@pytest.mark.parametrize("letters", [180, 250, 400])
+def test_letters_spaced_by_moves_stay_words_parted_by_spaces(tmp_path, letters):
+    text = read(tmp_path, tracked(HEADING, letters, b"( )-850"))
+    assert "INTRODUCTION AND METHODS" in text, text
+
+
+def test_letters_spaced_by_moves_stay_words_parted_by_wider_moves(tmp_path):
+    text = read(tmp_path, tracked(HEADING, 180, b" -1030"))
+    assert "INTRODUCTION AND METHODS" in text, text
+
+
+def test_letters_of_a_font_with_two_bytes_a_glyph(tmp_path):
+    text = read(tmp_path, tracked(HEADING, 180, b"<0020>-850", wide=True), font=WIDE)
+    assert "INTRODUCTION AND METHODS" in text, text
+
+
+@pytest.mark.parametrize(
+    ("array", "words"),
+    [
+        # single letters one move apart may be words
+        (b"(a)-250(b)-250(c)-250(d)", "a b c d"),
+        # cells of a row in one array
+        (b"(Total)-4000(1,234)-4000(5,678)", "Total 1,234 5,678"),
+        # words parted by moves alone, as TeX writes them
+        (b"(The)-333(office)-334(was)-333(open)-333(today)", "The office was open today"),
+        # a kerned line that draws its spaces
+        (b"(W)80(ords )-40(are )-30(k)20(erned )-50(here)", "Words are kerned here"),
+        # moves of two sizes between letters, none of them clearly a word gap
+        (b"(A)-180(B)-300(C)-180(D)-300(E)-180(F)", "A B C D E F"),
+        # a leader of dots, signs and no letters
+        (b"(Data)-300(.)-300(.)-300(.)-300(.)-300(.)-1500(12)", "Data . . . . . 12"),
+        # a row of a font table: cells of signs at one pitch, a blank cell first
+        (b"( )-651(+)-651(=)-651(~)-651(;)-651(:)-651(!)", "+ = ~ ; : !"),
+        # cells of a row at one pitch, a space inside two of them
+        (b"(1.9)-2000(2.1)-2000(2.1)-2000(1.8 - 2.0)-2000(2.0 - 2.2)", "1.9 2.1 2.1 1.8 - 2.0"),
+        # cells of one digit, the last one further apart: numbers stay apart
+        (b"(1)-2000(2)-2000(3)-2000(4)-6000(5)", "1 2 3 4 5"),
+    ],
+)
+def test_moves_that_part_words_stay_spaces(tmp_path, array, words):
+    assert words in read(tmp_path, array)
+
+
+def test_cells_of_a_script_without_word_spaces_stay_apart(tmp_path):
+    # the heads of narrow columns at one pitch, the last head further apart:
+    # Han parts no words with spaces, so these moves part cells
+    heads = b"<6B3E>-2000<9805>-2000<76EE>-2000<7BC0>-2000<540D>-5000<7A31>"
+    text = read(tmp_path, heads, font=WIDE)
+    assert "\u6b3e \u9805 \u76ee \u7bc0 \u540d" in text, text
+
+
+# Helvetica with the widths of its letters a to o written out.
+LETTERS = b"abcdefghijklmno"
+WIDTHS = (556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556)
+MEASURED = {
+    5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding"
+    b"/FirstChar 97/LastChar 111/Widths[%s]>>" % b" ".join(b"%d" % w for w in WIDTHS)
+}
+
+
+def test_tracked_letters_of_a_font_with_widths_stay_words(tmp_path):
+    text = read(tmp_path, tracked([b"hello", b"ideal", b"model"], 200, b" -1100"), font=MEASURED)
+    assert "hello ideal model" in text, text
+
+
+def test_letters_set_at_one_pitch_are_cells(tmp_path):
+    # a row of a table of glyphs: each letter in a cell 1.3 em wide and one
+    # cell left blank, so the moves differ as the widths of the letters do
+    width = dict(zip(LETTERS, WIDTHS))
+    cells = b"abcdefghjklmno"
+    array = b""
+    for at, letter in enumerate(cells):
+        array += b"(%s)" % bytes([letter])
+        if at + 1 < len(cells):
+            pitch = 2600 if letter == ord("h") else 1300
+            array += b"-%d" % (pitch - width[letter])
+    text = read(tmp_path, array, font=MEASURED)
+    assert "a b c d e f g h j k l m n o" in text, text
