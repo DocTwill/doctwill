@@ -21,13 +21,40 @@ ROOT = BASE / "rules"
 sys.path.extend(str(BASE / k) for k in ("rules", "cross_format", "accuracy", "domain"))
 from evaluate import hit
 from fixtures import cases
-from formats import IMAGES, supported_formats
 from lexical import rank
 from public import sources
 from relations import measure, public_links
 from workbooks import probes
 
 DIGEST = "26fd1e8bc36ee55200e5a1dc18e4afc3e7566e5daaa65ee1e1cdc0d2d25b5fe7"
+# The frozen matched.zip fixture includes binary DXF as a separate encoding.
+FIXTURE_EXTENSIONS = (
+    "csv",
+    "doc",
+    "docx",
+    "dwg",
+    "dxf",
+    "dxfb",
+    "eml",
+    "html",
+    "json",
+    "jsonl",
+    "md",
+    "odp",
+    "ods",
+    "odt",
+    "pdf",
+    "pps",
+    "ppt",
+    "pptx",
+    "rtf",
+    "tsv",
+    "txt",
+    "xls",
+    "xlsm",
+    "xlsx",
+    "xml",
+)
 BUDGETS = (192, 384, 768)
 
 
@@ -43,10 +70,10 @@ def inputs():
     archive = ROOT / "matched.zip"
     if hashlib.sha256(archive.read_bytes()).hexdigest() != DIGEST:
         raise ValueError("Fixture archive changed")
-    expected = {f"{n}.{f}" for n, _ in cases() for f in (supported_formats() - set(IMAGES)) | {"dxfb"}}
+    expected = {f"{name}.{ext}" for name, _ in cases() for ext in FIXTURE_EXTENSIONS}
     with ZipFile(archive) as z:
         if set(z.namelist()) != expected or len(z.namelist()) != len(expected):
-            raise ValueError("Fixture coverage and the Rust format enum disagree")
+            raise ValueError("The archive does not match the frozen fixture list")
         for n, groups in cases():
             labels = [
                 {
@@ -84,9 +111,7 @@ def matrix(root):
             chunks = []
             for old, c, p in zip(before, aided, prefixed, strict=True):
                 if not (
-                    old.text == c.text == c.index_text == p.text
-                    and p.index_text.endswith(c.text)
-                    and len(p.index_text) <= size
+                    old.text == c.text == p.text
                     and old.block_ids == c.block_ids == p.block_ids
                     and old.sources == c.sources == p.sources
                     and c.sources
@@ -96,6 +121,9 @@ def matrix(root):
                     and all(r["id"] in ids for r in c.context_nodes)
                 ):
                     raise ValueError(f"Changed primary citation in {name}")
+                for view in (c.index_text, p.index_text):
+                    if not view or len(view) > size:
+                        raise ValueError(f"Index text outside its character limit in {name}")
                 context = [
                     r["title"]
                     for r in c.context_nodes

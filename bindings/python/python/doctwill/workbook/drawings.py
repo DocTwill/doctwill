@@ -6,13 +6,14 @@ from __future__ import annotations
 import zipfile
 import zlib
 from collections.abc import Callable
+from dataclasses import replace
 
-from openpyxl.utils import get_column_letter
-
+from doctwill._columns import get_column_letter
+from doctwill._native import written_description
 from doctwill.utils.image_utils import FORMAT_TO_MIME, detect_image_format
 from doctwill.workbook.cells import to_number
 from doctwill.workbook.model import ChartSeries, SheetChart, SheetImage, WorkbookError, WorkbookLimitError
-from doctwill.workbook.package import MAX_COLUMN, MAX_ROW, Package
+from doctwill.workbook.package import MAX_COLUMN, MAX_ROW, Package, flagged
 
 _ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
 _HEAD = 512  # bytes of a picture that tell its format
@@ -41,9 +42,10 @@ def read_drawing(
     description: list[str | None] = [None]
     alternatives = []
     skip_depth = 0
+    hidden_depth = 0  # of the outermost picture, chart or group that the file hides
 
     def start(tag, attributes):
-        nonlocal skip_depth
+        nonlocal skip_depth, hidden_depth
         path.append(tag)
         if skip_depth:
             return
@@ -58,8 +60,11 @@ def read_drawing(
             corners.clear()
         elif tag == "pic":
             description[0] = None
-        elif tag == "cNvPr" and "pic" in path:
-            description[0] = attributes.get("descr") or None
+        elif tag == "cNvPr":
+            if "pic" in path:
+                description[0] = attributes.get("descr") or None
+            if flagged(attributes.get("hidden")) and not hidden_depth:
+                hidden_depth = len(path) - 2
         elif tag == "blip" and "pic" in path:
             rel = rels.get(attributes.get("r:embed", ""))
             if rel is not None and not rel.external and rel.target in package and rel.kind == "image":
@@ -73,16 +78,20 @@ def read_drawing(
                         description[0],
                         read_media,
                         is_fallback="Fallback" in path,
+                        hidden=hidden_depth > 0,
                     )
                 )
         elif tag == "chart" and "graphicFrame" in path:
             rel = rels.get(attributes.get("r:id", ""))
             if rel is not None and not rel.external and rel.target in package:
-                charts.append(_chart(package, rel.target, sheet, corners))
+                chart = _chart(package, rel.target, sheet, corners)
+                charts.append(replace(chart, hidden=True) if hidden_depth else chart)
 
     def end(tag, text):
-        nonlocal skip_depth
+        nonlocal skip_depth, hidden_depth
         path.pop()
+        if len(path) < hidden_depth:
+            hidden_depth = 0
         if skip_depth:
             if len(path) < skip_depth:
                 skip_depth = 0
@@ -237,6 +246,7 @@ def _image(
     read_media: Callable[[str], bytes],
     *,
     is_fallback=False,
+    hidden=False,
 ) -> SheetImage:
     try:
         with package.open(part) as stream:
@@ -259,9 +269,10 @@ def _image(
         last,
         mime_type,
         package.size(part),
-        description,
+        description if description and written_description(description) else None,
         lambda: read_media(part),
         is_fallback=is_fallback,
+        hidden=hidden,
     )
 
 

@@ -1,8 +1,11 @@
 //! A constrained alternate reading for fragmented, single-flow PDF pages.
 //! Keep measured baselines and glyph origins, without inventing a reading
 //! order for a table, running columns or a link annotation.
-use super::{pdf_evidence::keeps_words, pdf_numbers::Values};
-use pdf_oxide::{
+use super::{
+    pdf_evidence::{keeps_words, right_to_left},
+    pdf_numbers::Values,
+};
+use doctwill_pdf::{
     PdfDocument,
     layout::{TextChar, TextSpan},
 };
@@ -47,7 +50,7 @@ fn uncertain(spans: &[TextSpan], md: &str) -> bool {
 
 // A number and its punctuation must be close along one baseline. Reject
 // mixed orientations, multi-column layouts and invalid coordinates.
-fn lines(mut chars: Vec<TextChar>) -> Option<String> {
+fn lines(chars: &[TextChar]) -> Option<String> {
     if chars.len() > 16_000
         || chars.iter().any(|c| {
             !c.origin_x.is_finite()
@@ -59,7 +62,10 @@ fn lines(mut chars: Vec<TextChar>) -> Option<String> {
     {
         return None;
     }
-    chars.retain(|c| !c.char.is_control() || c.char.is_whitespace());
+    let mut chars: Vec<_> = chars
+        .iter()
+        .filter(|c| !c.char.is_control() || c.char.is_whitespace())
+        .collect();
     chars.sort_by(|a, b| b.origin_y.total_cmp(&a.origin_y));
     let mut start = 0;
     let mut output = String::new();
@@ -104,10 +110,12 @@ fn lines(mut chars: Vec<TextChar>) -> Option<String> {
 }
 
 pub fn recover(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: &str) -> Option<String> {
-    if !uncertain(spans, md) {
+    // The glyphs are put in order from left to right.
+    let turned = |s: &TextSpan| s.text.chars().any(right_to_left);
+    if !uncertain(spans, md) || spans.iter().any(turned) {
         return None;
     }
-    let candidate = lines(pdf.extract_chars(page).ok()?)?;
+    let candidate = lines(&pdf.extract_chars(page).ok()?)?;
     let observed = Values::in_text(&candidate);
     if !observed.improves(md, &candidate)
         || Values::in_text(md).missing(&candidate) != 0

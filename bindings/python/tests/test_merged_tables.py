@@ -1,5 +1,7 @@
 """Test coordinates and the values they describe, including covered rows and columns."""
 
+import re
+
 import doctwill
 import pytest
 
@@ -61,6 +63,25 @@ def test_cells_are_unescaped_sparse_and_cached_by_option(tmp_path):
         == expected
     )
     assert doctwill.load(path, cache_dir=tmp_path, include_table_cells=True).metadata["cache_hit"]
+
+
+def test_line_breaks_keep_words_apart(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "breaks.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.merge_range("A1:C1", "Net\nsales")
+        sheet.write_row("A2", ["North\nregion", 12, "a<br>b"])
+    doc = doctwill.load(path, include_table_cells=True)
+    # Many readers only drop the tags
+    plain = re.sub(r"<[^>]+>", "", doc.content)
+    assert "Net sales" in plain and "North region" in plain
+    assert [c["text"] for c in doc.tables[0]["cells"]] == ["Net\nsales", "North\nregion", "12", "a<br>b"]
+    # Saved layouts can have the earlier form without a space
+    for text in (doc.content, doc.content.replace("<br> ", "<br>")):
+        chunk = doctwill.split_table_text(text, max_size=500, measure=len, split_text=lambda s: [s])[-1]
+        assert "R1C1:R1C3=Net sales" in chunk and "R2C1=North region" in chunk and "a<br>b" in chunk
+    assert any("| North region | 12 | a&lt;br>b |" in passage["text"] for passage in doc.passages(400))
 
 
 def test_covered_expansion_respects_limits(tmp_path):

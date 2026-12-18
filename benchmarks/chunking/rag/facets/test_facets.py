@@ -53,6 +53,45 @@ def test_raw_vs_source_formatted_numeric_values():
     assert check("|Elm|2351.088|", **tests) == {"row_display": 0, "row_pair": 0}
 
 
+def test_a_scaled_number_a_negative_without_minus_and_a_colour_or_locale_show_as_the_format_shows_them():
+    """Decided on 17 December 2026: the scaled form and a negative under a section without a minus count as shown;
+    the stored number and the mixed forms stay."""
+    assert {"1,235", "1234567"} <= set(display_options("1234567", "#,##0,"))
+    assert "1.2" in display_options("1234567", '#,##0.0,,"M"')
+    assert "(1,235)" in display_options("-1234567", "#,##0,;(#,##0,)")
+    for unsigned in ("#,##0.00;#,##0.00", "#,##0.00;[Red]#,##0.00", "#,##0.00_);#,##0.00_)"):
+        assert {"1,234.50", "-1,234.50", "-1234.5"} <= set(display_options("-1234.5", unsigned))
+    for signed in (
+        "#,##0.00",
+        "#,##0.00;-#,##0.00",
+        "#,##0.00;\\-#,##0.00",
+        "#,##0.00;[Red]-#,##0.00",
+        "#,##0.00;;",
+    ):
+        assert "1,234.50" not in display_options("-1234.5", signed)
+    for coloured in ("[Red]#,##0.00", "[$-409]#,##0.00", "[Color10]#,##0.00"):
+        assert "1,234.50" in display_options("1234.5", coloured)
+    assert "€1,234.50" in display_options("1234.5", "[$€-407]#,##0.00")
+    assert "$1,235" not in display_options("1234.5", "[$-409]#,##0.00")
+    assert display_options("0.5", "[h]:mm") == ["0.5"]
+    assert display_options("150", "[>100]0.0;0") == ["150"]
+
+
+def test_a_negative_number_under_a_section_of_its_own_shows_with_that_sections_decimals_scale_per_cent_and_sign():
+    """Round 5 of the review (17 December 2026): the section for negatives formats the number itself."""
+    options = set(display_options("-1.234", "0.00;0.0"))
+    assert (
+        "1.2" in options and "1.23" not in options and "-1.23" in options
+    )  # the own sign under the first section
+    assert "1,235" in display_options("-1234567", "#,##0;#,##0,")
+    assert "42.5%" in display_options("-0.425", "0.00;0.0%")
+    brackets = set(display_options("-1234.567", "0.00;(0.0)"))
+    assert "(1234.6)" in brackets and "(1234.57)" not in brackets
+    assert "1,234.50-" in display_options("-1234.5", "#,##0.00;#,##0.00-")
+    assert "-1,234.5" in display_options("-1234.5", "#,##0.00;[Red]-#,##0.0")
+    assert "(€1,234.50)" in display_options("-1234.5", "[$€-407]#,##0.00;([$€-407]#,##0.00)")
+
+
 def test_span_channel_and_repeated_value_coverage_are_different():
     tests = {
         "grid_anchor": ("1", "1", "pivot"),
@@ -214,3 +253,102 @@ def test_paired_mean_and_speed_use_matched_files():
     item = next(compare(cases, "doctwill", ("docx", "row_pair")))
     assert item["mean_delta_pp"] == item["lower_95_pp"] == item["upper_95_pp"] == 25
     assert item["wins"] == 12 and item["median_other_over_primary_ms"] == 2
+
+
+def test_a_label_and_its_value_are_also_counted_with_the_markup_of_every_line_taken_out():
+    from benchmarks.chunking.rag.facets.evidence import PLAIN, with_plain
+
+    facets = with_plain({"field_binding": [(["Owner", "Jane Roe"], "l1"), (["Room", "B-12"], "l2")]})
+    assert facets[PLAIN] == facets["field_binding"]
+    marked = "**Owner:** [Jane Roe](mailto:jane@example.org)\n\n<b>Room</b>: *B-12*\n"
+    assert Match(facets).run(marked, "pptx") == {"field_binding": 0, PLAIN: 2}
+    plain = "Owner: Jane Roe\nRoom: B-12\n"
+    assert Match(facets).run(plain, "pptx") == {"field_binding": 2, PLAIN: 2}
+    # a word joined by underscores stays one word: only emphasis is taken out
+    assert Match(with_plain({"field_binding": [(["Key", "a"], "l")]})).run("Key: a_b\n", "pptx") == {
+        "field_binding": 0,
+        PLAIN: 0,
+    }
+    assert with_plain({"row_pair": []}) == {"row_pair": []}
+
+
+def test_the_facts_of_the_other_readers_are_scored_over_a_split_without_a_recorded_doctwill_and_say_what_from(
+    tmp_path,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("bench_identity_f", "benchmarks/identity.py")
+    identity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(identity)
+    raw = b"|North|1|"
+    # a development file, a held-out one, and a development file whose probe has no facet (it gets no row)
+    names = ["0" + "a" * 63 + ".docx", "f" + "b" * 63 + ".docx", "1" + "c" * 63 + ".docx"]
+    rows = []
+    for engine in ("tika", "pymupdf4llm"):
+        (tmp_path / "output" / engine).mkdir(parents=True)
+        for name in names:
+            ok = engine == "tika"
+            if ok:
+                (tmp_path / "output" / engine / (name + ".z")).write_bytes(zlib.compress(raw))
+            rows.append(
+                [
+                    engine,
+                    "1",
+                    name,
+                    "docx",
+                    "g",
+                    "ok" if ok else "not_applicable",
+                    "",
+                    hashlib.sha256(raw).hexdigest(),
+                ]
+            )
+            (tmp_path / "output" / engine / "worker-0.jsonl").open("a").write(
+                json.dumps({"file": name, "status": "ok" if ok else "not_applicable", "sha": ""}) + "\n"
+            )
+    with (tmp_path / "ledger.csv").open("w") as f:
+        w = csv.writer(f)
+        w.writerow(["engine", "version", "file", "format", "group", "status", "ms", "output_sha256"])
+        w.writerows(r for r in rows if r[2][0] in "0123")  # full.py --split dev
+    bank = tmp_path / "bank.gz"
+    with gzip.open(bank, "wt") as f:
+        for name in names:
+            probe = {"file": name, "format": "docx", "cohort": "public", "group": "g", "qa": 1}
+            facets = {} if name[0] == "1" else {"row_pair": [[["north", "1"], "body"]]}
+            print(json.dumps({**probe, "facets": facets}), file=f)
+    generate(tmp_path, bank, tmp_path / "ledger.csv", tmp_path / "out", 1, split="dev")
+    with gzip.open(tmp_path / "out/files.csv.gz", "rt") as f:
+        result = list(csv.DictReader(f))
+    assert sorted((r["engine"], r["file"][0], r["matched"]) for r in result) == [
+        ("pymupdf4llm", "0", ""),
+        ("tika", "0", "1"),
+    ]
+    record = json.loads((tmp_path / "out/identity.json").read_text())
+    assert (record["scorer"], record["split"], record["rows"]) == ("facets/run.py", "dev", "files.csv.gz")
+    assert record["files"] == identity.digest(names[:1])
+    assert record["texts"] == identity.texts(tmp_path / "output")
+    assert record["references"] == {"bank": identity.sha256(bank)}
+
+
+def test_with_the_shown_forms_every_reader_is_scored_on_each_cell_as_shown_or_as_stored(tmp_path):
+    raw = b"| Item | Amount |\n|---|---|\n| Steel | 1,234.50 |\n"
+    name = "0" + "a" * 63 + ".xlsx"
+    (tmp_path / "output" / "tika").mkdir(parents=True)
+    (tmp_path / "output" / "tika" / (name + ".z")).write_bytes(zlib.compress(raw))
+    with (tmp_path / "ledger.csv").open("w") as f:
+        w = csv.writer(f)
+        w.writerow(["engine", "version", "file", "format", "group", "status", "ms", "output_sha256"])
+        w.writerow(["tika", "1", name, "xlsx", "g", "ok", "", hashlib.sha256(raw).hexdigest()])
+    fact = [["steel", "amount", "1234.5"], "xl/worksheets/sheet1.xml | 'S'!B2"]
+    bank = tmp_path / "bank.gz"
+    with gzip.open(bank, "wt") as f:
+        probe = {"file": name, "format": "xlsx", "cohort": "public", "group": "g", "qa": 1}
+        print(json.dumps({**probe, "facets": {"header_row_value": [fact]}}), file=f)
+    shown = tmp_path / "shown.jsonl.gz"
+    with gzip.open(shown, "wt") as f:
+        print(json.dumps({"file": name, "forms": [["1234.5", "1234.50", "1,234.50"]]}), file=f)
+    generate(tmp_path, bank, tmp_path / "ledger.csv", tmp_path / "out", 1, shown=shown)
+    with gzip.open(tmp_path / "out/files.csv.gz", "rt") as f:
+        found = {r["facet"]: r["matched"] for r in csv.DictReader(f)}
+    assert found == {"header_row_value": "0", "header_row_shown": "1"}
+    record = json.loads((tmp_path / "out/identity.json").read_text())
+    assert set(record["references"]) == {"bank", "shown forms"}

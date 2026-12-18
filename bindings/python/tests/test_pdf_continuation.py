@@ -1,7 +1,11 @@
 """Generated PDF continuations, first-row provenance, and unrelated neighbor controls."""
 
+from collections import Counter
+from types import SimpleNamespace
+
 import doctwill
 import pytest
+from doctwill import structure
 
 
 def report(path, pages):
@@ -133,3 +137,58 @@ def test_repeated_column_starts_need_uninterrupted_flow(tmp_path, heading):
     graph = doctwill.read_layout(path)
     signals = [e["signal"] for e in graph.relations if e["type"] == "continues"]
     assert signals == ([] if heading else ["aligned_columns"])
+
+
+def test_a_later_part_of_a_table_names_the_columns_of_the_part_that_it_continues(tmp_path):
+    # The context of a later part carries the line that names the columns of the first part, also two pages on,
+    # so that the search units of its rows can repeat it. A table with a header of its own takes nothing.
+    path = tmp_path / "ledger.pdf"
+    report(
+        path,
+        [
+            ("Table 21 Inventory", HEADER, WIDTHS),
+            ("Table 21 (cont.)", None, WIDTHS),
+            (None, None, WIDTHS),
+            ("Section 8 Shipping", HEADER, WIDTHS),
+        ],
+    )
+    names = {}
+    for doc in doctwill.ingest(path):
+        for _, packet in doc.records():
+            for ref in packet.get("context_nodes") or ():
+                if ref.get("signal") == "continues":
+                    names[next(f"LN{i}" for i in range(4) if f"LN{i}R0" in packet["text"])] = ref.get("names")
+    assert names == {"LN1": "| Line | Quantity | Rate |", "LN2": "| Line | Quantity | Rate |"}
+
+
+def test_a_table_over_many_pages_reads_each_of_its_parts_once():
+    # A Swedish ledger that goes on over 2,000 pages: every later part names the columns of the first page, and
+    # finding them reads each part once, not once for every part after it. A second table without names over three
+    # pages, and a link that turns back on itself, take no names and end.
+    reads = Counter()
+
+    class Part:
+        kind = "table"
+
+        def __init__(self, key, page, text):
+            self.id, self.source, self.body = key, {"page": page}, text
+
+        @property
+        def text(self):
+            reads[self.id] += 1
+            return self.body
+
+    rows = "\n".join(f"| R{n} | {n} | {2 * n} |" for n in range(5))
+    parts = [Part("t0", 1, "| Rad | Antal | Pris |\n| --- | --- | --- |\n" + rows)]
+    parts += [Part(f"t{n}", n + 1, rows) for n in range(1, 2000)]
+    parts += [Part(f"u{n}", 2001 + n, rows) for n in range(3)] + [
+        Part("v0", 3000, rows),
+        Part("v1", 3001, rows),
+    ]
+    relations = [{"type": "continues", "source": f"t{n}", "target": f"t{n - 1}"} for n in range(1, 2000)]
+    relations += [{"type": "continues", "source": f"u{n}", "target": f"u{n - 1}"} for n in (1, 2)]
+    relations += [{"type": "continues", "source": a, "target": b} for a, b in (("v0", "v1"), ("v1", "v0"))]
+    links = structure._link_index(SimpleNamespace(relations=relations), {p.id: p for p in parts})
+    assert {links[f"t{n}"][0]["names"] for n in range(1, 2000)} == {"| Rad | Antal | Pris |"}
+    assert all("names" not in links[k][0] for k in ("u1", "u2", "v0", "v1"))
+    assert max(reads.values()) == 1

@@ -1,0 +1,588 @@
+//! The parts of a formula, and which cells calculate the same from where they stand.
+use super::model::{Formula, Sheet};
+use std::collections::HashMap;
+
+/// The columns and rows of a sheet.
+const COLUMNS: u32 = 16_384;
+const ROWS: u32 = 1_048_576;
+
+/// A row or a column, and whether a `$` keeps it when the formula is copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Axis {
+    pub at: u32,
+    pub fixed: bool,
+}
+
+/// One corner of a range. A whole column has no row, and a whole row no column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Corner {
+    pub row: Option<Axis>,
+    pub column: Option<Axis>,
+}
+
+impl Corner {
+    /// Leave an out-of-sheet offset unresolved instead of inventing a cell beyond XFD1048576.
+    pub fn shifted(mut self, (row, column): (u32, u32)) -> Option<Self> {
+        for (axis, by, end) in [
+            (&mut self.row, row, ROWS),
+            (&mut self.column, column, COLUMNS),
+        ] {
+            if let Some(axis) = axis
+                && !axis.fixed
+            {
+                axis.at = axis.at.checked_add(by).filter(|at| *at < end)?;
+            }
+        }
+        Some(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Token<'a> {
+    /// Cells. The sheet stands as it is written, with its quotes and the file before it.
+    Place {
+        sheet: Option<&'a str>,
+        first: Corner,
+        last: Corner,
+    },
+    /// A defined name or a logical value, with the sheet before it.
+    Name {
+        sheet: Option<&'a str>,
+        name: &'a str,
+    },
+    /// Columns of an Excel table, such as `Sales[Amount]`.
+    Table(Option<&'a str>, &'a str),
+    Function(&'a str),
+    /// Text between quotes, with them.
+    Text(&'a str),
+    Number(&'a str),
+    Error(&'a str),
+    /// An operator, a bracket, a comma or a space.
+    Mark(char),
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\' | '?') || c > '\u{7f}'
+}
+
+/// Where a run of characters ends.
+fn run(text: &str, fits: impl Fn(char) -> bool) -> usize {
+    text.find(|c| !fits(c)).unwrap_or(text.len())
+}
+
+/// The end of a text in quotes that starts here. The same quote twice stands for itself.
+fn quoted(text: &str, quote: u8) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == quote {
+            if bytes.get(i + 1) != Some(&quote) {
+                return Some(i + 1);
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The end of square brackets that start here. A single quote takes the meaning of the next one.
+pub(super) fn bracket(text: &str) -> Option<usize> {
+    let (bytes, mut depth, mut i) = (text.as_bytes(), 0usize, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i += 1,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => (),
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A corner such as `$B$12`, `C` or `7`.
+fn corner(word: &str) -> Option<Corner> {
+    let bytes = word.as_bytes();
+    let mut i = usize::from(bytes.first() == Some(&b'$'));
+    let start = i;
+    let mut column = 0u32;
+    while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
+        if i - start == 3 {
+            return None;
+        }
+        column = column * 26 + u32::from(bytes[i].to_ascii_uppercase() - b'A') + 1;
+        i += 1;
+    }
+    let named = i > start;
+    let fixed = start == 1;
+    let found = Axis {
+        at: column.wrapping_sub(1),
+        fixed,
+    };
+    if named && column > COLUMNS {
+        return None;
+    }
+    let mut below = !named && fixed;
+    if named && bytes.get(i) == Some(&b'$') {
+        (below, i) = (true, i + 1);
+    }
+    let digits = &word[i..];
+    if digits.is_empty() {
+        return (named && !below).then_some(Corner {
+            row: None,
+            column: Some(found),
+        });
+    }
+    if digits.len() > 7 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let row: u32 = digits.parse().ok()?;
+    (1..=ROWS).contains(&row).then(|| Corner {
+        row: Some(Axis {
+            at: row - 1,
+            fixed: below,
+        }),
+        column: named.then_some(found),
+    })
+}
+
+/// Cells at the start of the text, and where they end.
+fn place(text: &str) -> Option<(Corner, Corner, usize)> {
+    let end = run(text, is_word);
+    let first = corner(&text[..end]);
+    if let Some(first) = first
+        && let Some(rest) = text[end..].strip_prefix(':')
+    {
+        let more = run(rest, is_word);
+        if let Some(last) = corner(&rest[..more])
+            && first.row.is_some() == last.row.is_some()
+            && first.column.is_some() == last.column.is_some()
+            && !rest[more..].starts_with(['(', '!', '['])
+        {
+            return Some((first, last, end + 1 + more));
+        }
+    }
+    let first = first.filter(|c| c.row.is_some() && c.column.is_some())?;
+    (!text[end..].starts_with(['(', '!', '['])).then_some((first, first, end))
+}
+
+fn number(text: &str) -> usize {
+    let mut end = run(text, |c| c.is_ascii_digit() || c == '.');
+    let rest = &text[end..];
+    if let Some(power) = rest.strip_prefix(['e', 'E']) {
+        let sign = usize::from(power.starts_with(['+', '-']));
+        let digits = run(&power[sign..], |c| c.is_ascii_digit());
+        if digits > 0 {
+            end += 1 + sign + digits;
+        }
+    }
+    end
+}
+
+/// The parts of a formula, which stands without its sign of equality.
+pub(super) struct Tokens<'a> {
+    rest: &'a str,
+    /// A quote or a bracket has no end. Nobody looks for the end of another one, so that each
+    /// character is read a few times at most.
+    broken: bool,
+}
+
+pub(super) fn tokens(formula: &str) -> Tokens<'_> {
+    Tokens {
+        rest: formula,
+        broken: false,
+    }
+}
+
+impl<'a> Tokens<'a> {
+    fn take(&mut self, end: usize) -> &'a str {
+        let (head, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        head
+    }
+
+    /// The end of what a quote or a bracket opens here.
+    fn closed(&mut self, at: usize) -> Option<usize> {
+        let text = &self.rest[at..];
+        let end = match text.as_bytes().first() {
+            Some(b'\'') if !self.broken => quoted(text, b'\''),
+            Some(b'[') if !self.broken => bracket(text),
+            _ => return None,
+        };
+        self.broken = end.is_none();
+        end.map(|end| at + end)
+    }
+
+    /// The sheet before a place or a name, without the exclamation mark.
+    fn sheet(&self, open: Option<usize>) -> Option<usize> {
+        let text = self.rest;
+        let mut end = open.unwrap_or(0);
+        if !text.starts_with('\'') {
+            end += run(&text[end..], is_word);
+            // The first and the last one of several sheets.
+            if let Some(rest) = text[end..].strip_prefix(':') {
+                let more = run(rest, is_word);
+                if more > 0 && rest[more..].starts_with('!') {
+                    end += 1 + more;
+                }
+            }
+        }
+        (end > 0 && text[end..].starts_with('!')).then_some(end)
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Token<'a>;
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        let c = self.rest.chars().next()?;
+        if c == '"' {
+            let end = quoted(self.rest, b'"').unwrap_or(self.rest.len());
+            return Some(Token::Text(self.take(end)));
+        }
+        if c == '#' {
+            let end = run(&self.rest[1..], |c| {
+                c.is_ascii_alphanumeric() || matches!(c, '/' | '_')
+            }) + 1;
+            let end = end + usize::from(self.rest[end..].starts_with(['!', '?']));
+            if end == 1 {
+                self.take(1);
+                return Some(Token::Mark('#'));
+            }
+            return Some(Token::Error(self.take(end)));
+        }
+        if !is_word(c) && !matches!(c, '\'' | '[') {
+            self.take(c.len_utf8());
+            return Some(Token::Mark(c));
+        }
+        let open = self.closed(0);
+        let sheet = self.sheet(open).map(|end| {
+            let sheet = self.take(end);
+            self.take(1);
+            sheet
+        });
+        if sheet.is_none()
+            && let Some(end) = open
+        {
+            // Only a sheet stands between single quotes, and only a table between brackets.
+            let part = self.take(end);
+            return Some(match c {
+                '[' => Token::Table(None, part),
+                _ => Token::Text(part),
+            });
+        }
+        if let Some((first, last, end)) = place(self.rest) {
+            self.take(end);
+            return Some(Token::Place { sheet, first, last });
+        }
+        if sheet.is_some() && self.rest.starts_with('#') {
+            return self.next();
+        }
+        if sheet.is_none() && (c.is_ascii_digit() || c == '.') {
+            let end = number(self.rest);
+            return Some(Token::Number(self.take(end)));
+        }
+        let end = run(self.rest, is_word);
+        if end == 0 {
+            // A quote or a bracket that never ends, or a sheet before nothing.
+            return Some(match sheet {
+                Some(name) => Token::Name { sheet: None, name },
+                None => {
+                    self.take(c.len_utf8());
+                    Token::Mark(c)
+                }
+            });
+        }
+        if self.rest[end..].starts_with('[')
+            && let Some(end) = self.closed(end)
+        {
+            return Some(Token::Table(sheet, self.take(end)));
+        }
+        let name = self.take(end);
+        Some(match self.rest.starts_with('(') {
+            true => Token::Function(name),
+            false => Token::Name { sheet, name },
+        })
+    }
+}
+
+/// The parts of a formula, each with its text.
+pub(super) fn pieces(formula: &str) -> impl Iterator<Item = (Token<'_>, &str)> {
+    let mut tokens = tokens(formula);
+    std::iter::from_fn(move || {
+        let before = tokens.rest;
+        let token = tokens.next()?;
+        Some((token, &before[..before.len() - tokens.rest.len()]))
+    })
+}
+
+/// Shared formulas move only the relative axes of cell references. Names
+/// such as Q1 inside a quoted sheet, text or table column are not cells.
+pub(crate) fn translated(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
+    let mut text = String::with_capacity(formula.len());
+    let axis = |a: Axis, from: u32, to: u32, end: u32| {
+        if a.fixed {
+            a.at
+        } else {
+            (a.at + to + end - from) % end
+        }
+    };
+    let write = |text: &mut String, corner: Corner| {
+        if let Some(col) = corner.column {
+            if col.fixed {
+                text.push('$');
+            }
+            text.push_str(&super::packet::letters(axis(col, from.1, to.1, COLUMNS)));
+        }
+        if let Some(row) = corner.row {
+            if row.fixed {
+                text.push('$');
+            }
+            text.push_str(&(1 + axis(row, from.0, to.0, ROWS)).to_string());
+        }
+    };
+    for (token, piece) in pieces(formula) {
+        if let Token::Place { sheet, first, last } = token {
+            let offset = sheet.map_or(0, |s| s.len() + 1);
+            text.push_str(&piece[..offset]);
+            write(&mut text, first);
+            if piece[offset..].contains(':') {
+                text.push(':');
+                write(&mut text, last);
+            }
+        } else {
+            text.push_str(piece);
+        }
+    }
+    text
+}
+
+/// Whether one formula is the other one, copied from cell to cell.
+pub(super) fn alike(a: &str, at: (u32, u32), b: &str, to: (u32, u32)) -> bool {
+    let same = |a: Option<Axis>, at: u32, b: Option<Axis>, to: u32| match (a, b) {
+        (Some(a), Some(b)) => {
+            a.fixed == b.fixed
+                && match a.fixed {
+                    true => a.at == b.at,
+                    false => i64::from(a.at) - i64::from(at) == i64::from(b.at) - i64::from(to),
+                }
+        }
+        (a, b) => a == b,
+    };
+    let corners = |a: Corner, b: Corner| {
+        same(a.row, at.0, b.row, to.0) && same(a.column, at.1, b.column, to.1)
+    };
+    let (mut a, mut b) = (tokens(a), tokens(b));
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (
+                Some(Token::Place { sheet, first, last }),
+                Some(Token::Place {
+                    sheet: other,
+                    first: from,
+                    last: until,
+                }),
+            ) if sheet == other && corners(first, from) && corners(last, until) => (),
+            (Some(Token::Place { .. }), Some(Token::Place { .. })) => return false,
+            (a, b) if a == b => (),
+            _ => return false,
+        }
+    }
+}
+
+/// Cells next to each other that calculate the same, under the formula of the first one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Group<'a> {
+    pub first: (u32, u32),
+    pub last: (u32, u32),
+    pub formula: &'a Formula,
+}
+
+impl Group<'_> {
+    /// The result may cover more cells than the expression itself.
+    pub fn end(&self) -> (u32, u32) {
+        let (rows, columns) = self.formula.shape();
+        (self.last.0 + rows - 1, self.last.1 + columns - 1)
+    }
+}
+
+impl Formula {
+    /// A one-cell array has precisely the footprint of an ordinary formula.
+    pub fn shape(&self) -> (u32, u32) {
+        let (row, column) = self.array_end.unwrap_or((self.row, self.column));
+        (row - self.row + 1, column - self.column + 1)
+    }
+}
+
+impl Sheet {
+    fn copies(&self, a: &Formula, b: &Formula) -> bool {
+        if a.shape() != b.shape() {
+            return false;
+        }
+        alike(
+            self.expression(a),
+            (a.row, a.column),
+            self.expression(b),
+            (b.row, b.column),
+        )
+    }
+
+    /// Whether the cell above calculates the same.
+    pub(super) fn repeats(&self, formula: &Formula) -> bool {
+        let above = formula.row.checked_sub(1);
+        above
+            .and_then(|row| self.formula(row, formula.column))
+            .is_some_and(|above| self.copies(above, formula))
+    }
+
+    /// These formulas, which come in reading order, as groups.
+    pub(super) fn groups<'a>(
+        &'a self,
+        formulas: impl Iterator<Item = &'a Formula>,
+    ) -> Vec<Group<'a>> {
+        let mut groups: Vec<Group<'a>> = Vec::new();
+        // The last group of each column.
+        let mut open: HashMap<u32, usize> = HashMap::new();
+        for formula in formulas {
+            let place = (formula.row, formula.column);
+            if let Some(&i) = open.get(&place.1)
+                && groups[i].end().0 + 1 == place.0
+                && self.copies(groups[i].formula, formula)
+            {
+                groups[i].last.0 = place.0;
+                continue;
+            }
+            open.insert(place.1, groups.len());
+            groups.push(Group {
+                first: place,
+                last: place,
+                formula,
+            });
+        }
+        // The same over several columns.
+        groups.sort_unstable_by_key(|group| (group.first.0, group.last.0, group.first.1));
+        let mut wide: Vec<Group<'a>> = Vec::new();
+        for group in groups {
+            if let Some(last) = wide.last_mut()
+                && (last.first.0, last.last.0) == (group.first.0, group.last.0)
+                && last.end().1 + 1 == group.first.1
+                && self.copies(last.formula, group.formula)
+            {
+                last.last.1 = group.last.1;
+                continue;
+            }
+            wide.push(group);
+        }
+        wide
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_child_can_move_left_or_up_across_the_origin() {
+        assert_eq!(
+            translated("A1+$B1+C$1", (1, 2), (0, 1)),
+            "XFD1048576+$B1048576+B$1"
+        );
+    }
+
+    fn say(formula: &str) -> Vec<String> {
+        let axis = |axis: Option<Axis>| {
+            axis.map_or("-".into(), |axis| {
+                format!("{}{}", if axis.fixed { "$" } else { "" }, axis.at)
+            })
+        };
+        let corner = |c: Corner| format!("{},{}", axis(c.row), axis(c.column));
+        tokens(formula)
+            .map(|token| match token {
+                Token::Place { sheet, first, last } => format!(
+                    "{}<{}:{}>",
+                    sheet.unwrap_or_default(),
+                    corner(first),
+                    corner(last)
+                ),
+                Token::Name { sheet, name } => format!("{}name {name}", sheet.unwrap_or_default()),
+                Token::Table(_, name) => format!("table {name}"),
+                Token::Function(name) => format!("{name}()"),
+                Token::Text(text) | Token::Number(text) | Token::Error(text) => text.into(),
+                Token::Mark(c) => c.into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn formulas_fall_into_places_names_and_functions() {
+        assert_eq!(
+            say("SUM($B$2:C4,'It''s 2'!D1)*Rate"),
+            [
+                "SUM()",
+                "(",
+                "<$1,$1:3,2>",
+                ",",
+                "'It''s 2'<0,3:0,3>",
+                ")",
+                "*",
+                "name Rate"
+            ]
+        );
+        assert_eq!(
+            say("A:A&\"A1 \"\"x\"\"\"&2:$3"),
+            ["<-,0:-,0>", "&", "\"A1 \"\"x\"\"\"", "&", "<1,-:$2,->"]
+        );
+        assert_eq!(
+            say("[7]Soy!HV21+First:Last!B2"),
+            ["[7]Soy<20,229:20,229>", "+", "First:Last<1,1:1,1>"]
+        );
+        // A function with the name of a cell, a number with a power, an error, a column of a table.
+        assert_eq!(say("LOG10(1.5E-3)"), ["LOG10()", "(", "1.5E-3", ")"]);
+        assert_eq!(say("Old!#REF!+#N/A"), ["#REF!", "+", "#N/A"]);
+        assert_eq!(
+            say("Data[[#This Row],[Net ']]]"),
+            ["table Data[[#This Row],[Net ']]]"]
+        );
+        assert_eq!(say("XFE1+A1048577"), ["name XFE1", "+", "name A1048577"]);
+    }
+
+    #[test]
+    fn broken_formulas_end() {
+        for text in [
+            "'", "\"", "[", "'a", "[1", "a[", "!", "'a'!", "$", "#", "a:!", "1E", "é[", "''!''!",
+        ] {
+            assert!(tokens(text).count() <= text.len(), "{text}");
+        }
+        // Each part is looked at a few times, however the quotes and brackets stand.
+        for part in [
+            "[", "'", "'[", "'a''", "a[", "a:", "''a", "[a]'", "A1:", "\"'",
+        ] {
+            let growth = crate::effort::growth(250_000, |size| {
+                let long = part.repeat(size / part.len());
+                assert!(tokens(&long).count() <= long.len());
+            });
+            assert!(growth < 10.0, "{part} {growth}");
+        }
+    }
+
+    #[test]
+    fn copies_of_a_formula_are_alike() {
+        let yes = |a, at, b, to| assert!(alike(a, at, b, to), "{a} {b}");
+        let no = |a, at, b, to| assert!(!alike(a, at, b, to), "{a} {b}");
+        yes("B2*$C$1", (1, 3), "B9*$C$1", (8, 3));
+        yes("SUM(B2:B9)", (9, 1), "SUM(C2:C9)", (9, 2));
+        yes("A:A", (0, 3), "B:B", (5, 4));
+        no("B2*$C$1", (1, 3), "B9*$C$2", (8, 3));
+        no("B2*$C$1", (1, 3), "B9*C$1", (8, 3));
+        no("B2", (1, 3), "Other!B9", (8, 3));
+        no("B2+1", (1, 3), "B9+2", (8, 3));
+        no("B2", (1, 3), "B9+0", (8, 3));
+    }
+}

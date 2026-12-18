@@ -4,6 +4,8 @@
 
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
+To reproduce the recorded offline and complete scores, build the 0.1.1 source at commit `dc077fe`. The current reader can render and divide passages differently, so the replay reports changes from those ledgers. [0.1.1 source](https://github.com/DocTwill/doctwill/commit/dc077fe)
+
 The [dev6 extraction and default ingestion replay](extraction/README.md) covers all 32 canonical formats. It separates decoding, content retention, position, CAD paths, single-packet coverage and actual retrieval at fixed total reading budgets. [Open the current offline report](complete/report.html).
 
 ## Dev8 benchmark structure
@@ -37,6 +39,8 @@ python -I benchmarks/suite.py domains
 python -I benchmarks/suite.py --out target/verified-scores.csv
 python benchmarks/report.py
 ~~~
+
+While changing a reader, use the [regression loop](loop/README.md). It compares each file with the recorded baseline and the recorded competitors in under a minute. [local_data.py](local_data.py) lists, checks and rebuilds the local inputs behind these studies.
 
 To run the engine again, follow the [controlled protocol](complete/README.md), the [five-engine comparison](comparison/README.md), the [QA rebuild](qa/README.md) and optional [dense-vector evaluation](chunking/multivector/README.md). Updating a scorecard with `--record` requires verifying the upstream observations first. The [per-case source definitions](scores.csv) carry the ledger path and matching record count. A missing or duplicated row can change the denominator and must be investigated.
 
@@ -106,7 +110,7 @@ See the [public PDF retrieval comparison](outline/README.md) for graph-aided chu
 
 See the [development retrieval tests](domain/README.md) for workbook, CAD and markup coverage. See the [cross-engine benchmarks](engines/README.md) and the [merged-cell results for 0.1.0](engines/merged/README.md) for current comparisons.
 
-For the current release candidate see the [real-world comparison, acceptance checks and reproduction commands](realworld/README.md). The older controlled fixture timings below are retained for comparison.
+For the current release candidate see the [real-world comparison, acceptance checks and reproduction commands](realworld/README.md). The older controlled fixture timings below are retained for comparison. They time seven fixture files and are no speed claim: [speed](speed/README.md) times every file of the 6,605-file corpus.
 
 Local validation on 2026-12-15 compared DocTwill 0.1.0.dev2 with doc2mark 0.10.0 at `498a95c5d951967a447f06be63ba9ef989d588ab`. The binaries were built with Rust 1.95.0 for macOS arm64.
 

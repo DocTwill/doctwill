@@ -1,6 +1,6 @@
 # Reading one piece of evidence at a time
 
-Version 0.1.1 supports two representations. A document envelope inventories the source. A chunk is a separately citable answer context. For example, a workbook may contain a stock count, its formula and a button that invokes a procedure. The three facts have different provenance and can be indexed separately.
+A document envelope inventories the source. A chunk is a separately citable answer context. For example, a workbook may contain a stock count, its formula and a button that invokes a procedure. The three facts have different provenance and can be indexed separately.
 
 See [graph-aided chunks](graph-chunking.md) to attach inherited section titles and explicit relationships, including the behavior when citations consume most of the packet budget.
 
@@ -11,16 +11,16 @@ from doctwill import read_agent
 book = read_agent("receiving.xlsm", include_workflows=True, sheet_mode="physical")
 inventory = book.to_dict()
 for packet in book.chunks(category="data", max_text_size=256, max_size=4096):
-    search_text = packet["text"]
+    search_text = packet.get("index_text", packet["text"])
     evidence = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
     # Store both together. Give the complete evidence to the answering agent.
 ~~~
 
-For regular spreadsheets, the default `sheet_mode="tables"` infers headers. Use `physical` for irregular sheets where the row location matters more than inferred columns. Both read the cached values. Excel layout requires the Python utilities extra. For scans use `ocr="tesseract"` with local language data. Without OCR a raster-only input may have no searchable text.
+For regular spreadsheets, the default `sheet_mode="tables"` infers headers. Use `physical` for irregular sheets where the row location matters more than inferred columns. Both read the cached values. Physical rows require XLSX or XLSM. For scans use `ocr="tesseract"` with local language data. Without OCR a raster-only input may have no searchable text.
 
 ## Document inventory
 
-`doc.to_agent()` on a native document and `doctwill input.xlsm --format agent --include-workflows` emit `doctwill.agent.v1`. When constructing a native loader explicitly, request `include_table_cells=True` and `include_formulas=True` for full spreadsheet evidence. `read_agent(...).to_dict()` additionally includes a Python layout graph.
+`doc.to_agent()` on a native document and `doctwill input.xlsm --format agent --include-workflows` emit `doctwill.agent.v1`. When constructing a native loader explicitly, request `include_table_cells=True` and `include_formulas=True` for cells and formulas. Add `include_workflows=True` for the static workflow inventory. `read_agent(...).to_dict()` additionally includes a Python layout graph.
 
 | Field | Interpretation |
 |---|---|
@@ -34,18 +34,22 @@ For regular spreadsheets, the default `sheet_mode="tables"` infers headers. Use 
 | quality | Warnings, partial status and inventory flags |
 | layout | Graph nodes and edges, including calls, controls, formulas, chart series, captions and cell dependencies |
 
-Scope all IDs to the original digest and reader options. Native block IDs start at b1, layout IDs at g1 and packet IDs at c1. Packet numbering also depends on the budget. The document's table IDs start at table:1. Nested native table indices and block intervals are zero-based. Row and column coordinates start at 1.
+Scope all IDs to the original digest and reader options. In the agent inventory, native block IDs start at `b1`, layout IDs at `g1` and packet IDs at `c1`. The underlying `DocumentGraph` prefixes block IDs with the file digest. Packet numbering also depends on the budget. The document's table IDs start at table:1. Nested native table indices and block intervals are zero-based. Row and column coordinates start at 1.
 
 ## A single chunk
 
-Each `doctwill.chunk.v1` includes the source identity, category, kind, heading path, text, cited evidence and limitations. Select a category from `data`, `program`, `drawing`, `prose` and `media`, or omit it for the combined stream. Index the text for the question's subject. A data chunk still carries its own relevant calculation evidence when available.
+Each `doctwill.chunk.v1` includes the source identity, category, kind, heading path, text, cited evidence and limitations. Select a category from `data`, `program`, `drawing`, `prose` and `media`, or omit it for the combined stream. For search, use `index_text` when available. Quote `text` and keep the evidence with each hit. A data chunk still carries its own relevant calculation evidence when available.
 
 - A record includes the sheet, fields, original addresses and displayed or stored values. In physical mode, cell addresses stay in the structured fields so they do not compete with the business terms during retrieval.
-- A formula identifies the expression, cached result, input cells, input values and graph citations when resolved. The expression is static. Never infer a live result from a cache. Range references without individual values, dynamic addresses and unlinked inputs remain explicit.
-- A control packet includes the procedure it invokes and the resolved static calls. Traversal stops at 16 nodes and marks remaining work as partial. A procedure name alone does not prove that a particular business action occurred.
+- A JSON record carries its parsed value in `data`. A passage of several whole records carries them as a list, in order. A piece of a record too large for one passage carries no `data` and the limitation `partial record`.
+- A worksheet row can include `program.formulas`. Inspect `expression`, `cached`, `inputs`, `dynamic` and `unresolved`. A range can lack individual values. The stored result can be stale. Use [ingestion](ingestion.md#formulas-of-a-worksheet) for descriptions of grouped calculations in words.
+- With `include_workflows=True`, the graph can also give separate formula, procedure and control packets. A control's `program.nodes` follows resolved calls up to 16 nodes. Unresolved targets and unfinished traversal set `program.partial`. No macro runs.
 - A CAD packet distinguishes geometry local to the definition from data transformed into drawing space. Follow occurrence parents to identify repeated instances. A radius under nonuniform scale can produce an ellipse. The raw radius is not a world-space measurement.
+- A passage of a table cites the rows that it shows: `row` and `last_row` in its evidence, and `rows` within the table. See [passages of a table](tables.md#passages-of-a-table).
 - An irregular table can refer to a parent cell and carry range-addressed evidence. Where possible, the cell records make the association explicit without relying on pipe-table whitespace.
 
-`max_text_size` bounds the searchable text. `max_size` bounds the full compact JSON packet using `measure`, which defaults to character count. For a token budget pass a token counting callable. Wide records split with their row identity and corresponding formulas. If even an indivisible item cannot fit, the packet reports incomplete evidence, or the call raises when the citation and primary text cannot fit. Request a larger packet before answering. Check `limitations`, the relevant program's `partial` flag and the document warnings.
+`max_size` bounds the compact JSON packet. It defaults to 4,096 characters and must be a whole number of at least 12. The passage text can use up to one third of that budget. Set `max_text_size` to a whole number of at least 4 to request a smaller limit. Pass a counting function as `measure` to change the units for both limits.
+
+Wide records can split with their row identity and associated formulas. Check `limitations`, the program’s `partial` flag and the document warnings. If a citation and its primary text cannot fit together, the call can raise `ValueError`. Retry with a larger budget.
 
 See [accuracy and independent checks](../benchmarks/accuracy/README.md) and [workbook and CAD details](industry.md).

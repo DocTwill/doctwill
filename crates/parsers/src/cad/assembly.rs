@@ -42,6 +42,7 @@ fn reference(h: Handle) -> Option<String> {
 struct Group {
     roots: usize,
     ids: Vec<usize>,
+    dynamic: Value,
 }
 
 #[derive(Default)]
@@ -69,6 +70,7 @@ impl Assembly {
         let name = child.map_or(block, |v| &v.name);
         let group = self.current.blocks.entry(name.to_owned()).or_default();
         group.ids.push(id);
+        group.dynamic = source["dynamic"]["block"].clone();
         if let Some(&parent) = self.path.last() {
             self.instances[parent]["children"]
                 .as_array_mut()
@@ -84,6 +86,7 @@ impl Assembly {
             "layout":source["layout"],"layer":source["layer"],"array":source["array"],
             "definition":source["definition"],"handle":source["handle"],"block":block,
             "block_handle":child.and_then(|v|reference(v.handle)),
+            "dynamic_block":source["dynamic"]["block"],
             "block_units":child.map(|v|units(v.units)),
             "resolution":match child {
                 None => "unresolved",
@@ -136,7 +139,14 @@ impl Assembly {
             .push(attr);
     }
 
-    pub fn finish_layout(&mut self, def: &BlockRecord, layout: &str) {
+    /// Close a layout. `definition` and `model_space` are `None` for objects
+    /// whose space the file does not prove.
+    pub fn finish_layout(
+        &mut self,
+        definition: Option<&str>,
+        model_space: Option<bool>,
+        layout: &str,
+    ) {
         debug_assert!(self.path.is_empty());
         let Layout { roots, blocks } = std::mem::take(&mut self.current);
         let count: usize = blocks.values().map(|group| group.ids.len()).sum();
@@ -144,12 +154,12 @@ impl Assembly {
             .into_iter()
             .map(|(name, group)| {
                 let total = group.ids.len();
-                json!({"block":name,"count":total,"root_count":group.roots,
-                "nested_count":total-group.roots,"instances":group.ids})
+                json!({"block":name,"dynamic_block":group.dynamic,"count":total,
+                "root_count":group.roots,"nested_count":total-group.roots,"instances":group.ids})
             })
             .collect::<Vec<_>>();
         self.layouts.push(json!({
-            "name":layout, "definition":def.name, "model_space":def.is_model_space(),
+            "name":layout, "definition":definition, "model_space":model_space,
             "roots":roots, "instance_count":count, "blocks":groups,
         }));
     }

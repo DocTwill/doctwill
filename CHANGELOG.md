@@ -1,0 +1,148 @@
+# Changelog
+
+## 0.2.0 (19 December 2026)
+
+### Added
+
+- `convert()` returns Markdown, plain text, HTML, XML, JSON or cited passages.
+- `convert_all()` returns an ordered result for each file in a folder, ZIP, TAR or input list.
+- `Loader.rows()` streams CSV and TSV rows from UTF-8 files.
+- `Loader.records()` streams JSON Lines values with their source line numbers.
+- `to_png()` returns a list of PNG byte strings for a supported picture or PDF without running OCR.
+- `doctwill --to` selects a rendering format for a single document.
+- OCR reads supported pictures at their places in documents, slides and workbooks.
+- `video=` can turn embedded recordings into timed descriptions of speech, screen text and actions.
+- Picture support includes multipage TIFF, HEIC, AVIF, JPEG 2000, JPEG XL and JPEG XR.
+- DWG and DXF expose placed objects with their layout, layer and handle.
+- Worksheet formula passages group copies of the same calculation and describe their visible inputs.
+- Macro passages describe procedures and the controls that invoke them.
+- The Python package includes typed workbook, layout and agent readers in one installation without extra Python packages.
+- `DocumentFormat` covers every native format name and recognized filename extension.
+- OCR and `to_png()` render supported SVG, EMF and WMF drawings, including EMZ, WMZ and SVGZ.
+
+### Changed
+
+- Rebuild stored indexes and refresh saved source citations. [Migration guide](docs/migration.md#changes-since-011)
+- Review the fields and units your application embeds. [Installing and updating clients](docs/migration.md#installing-and-updating-clients)
+- Check updated headings, table ranges, PDF box origins and the blocks of placed PDF graphics in saved output. [Migration guide](docs/migration.md#changes-since-011)
+- PDF text leaves out page numbers, running heads and running feet that the file tags or its pages prove. Unless the file tags it, the first copy of a repeated line stays in the text. `metadata["page_furniture"]` lists every line that is left out. [What counts](docs/ingestion.md)
+- Update per-file status and warning handling for partial reads. [Migration guide](docs/migration.md#changes-since-011)
+- Review worker settings and package limits when upgrading batch jobs. [Migration guide](docs/migration.md#changes-since-011)
+- `max_archive_bytes` defaults to 512 MiB instead of 256 MiB, so large workbooks of several hundred MiB unpacked read. The worst case of one file doubles; set it lower for untrusted uploads. The batch read-ahead stays at 256 MiB.
+- Update custom OCR callbacks and references to OCR blocks. [Migration guide](docs/migration.md#changes-since-011)
+- Allow the new workbook passage kinds in clients. [Workbook passages](docs/migration.md#workbook-passages)
+- Update exhaustive matches and direct struct construction in Rust clients. [Rust callers](docs/migration.md#rust-callers)
+- `ingest()` gives the speaker notes of PPTX, PPT and PPS slides as search units of their own. `read_layout(..., include_notes=True).chunks()` now gives each PPTX slide's notes after its text under `Notes`, where it left them out; their blocks' `source` gains `"type": "notes"`, and a line break within a paragraph of the notes starts a new line. [Migration guide](docs/migration.md#changes-since-011)
+
+### Fixed
+
+- `batch()`, `batch_files()`, `convert_all()`, `ingest()` and `doctwill -f batch` read a folder or a list of any size. `max_entries` still bounds the members of an archive.
+- PDF text joins a word that the end of a line divides with a hyphen, unless the document shows that the hyphen belongs to the word.
+- PDF Markdown writes one link for a phrase that the file links line by line.
+- PDF text preserves word spacing in supported runs of individually positioned letters.
+- PDF font mapping distinguishes character codes that have the same value but different lengths.
+- PDF reading keeps consecutive glyphs in vertical captions together.
+- Cross-page PDF table links keep the source page of each part.
+- `ingest()` and `convert(to="chunks")` name the columns of a PDF table part that prints no header of its own with
+  the header of the part that heads the table.
+- A PDF table part that prints other column names in bold keeps them as its `header` instead of being marked
+  `inherited` with the names of the part before.
+- Word keeps automatic numbering for lists and headings.
+- Word preserves the footnote and endnote marks that the document sets.
+- Word reads section headers and footers at the corresponding section boundaries.
+- PowerPoint keeps shapes in slide order.
+- Presentation output counts hidden slides and speaker notes while omitting their text.
+- Worksheet tables keep headers and cell positions through merges and blank rows.
+- Charts that plot visible cells omit points from hidden rows and columns.
+- Workbook ingestion reads each XML part using its own encoding.
+- The typed workbook reader reads supported BIFF8 tables directly.
+- Binary Word documents keep their list labels.
+- OpenDocument tables preserve declared headers and repeated cells.
+- CAD tables drawn with lines keep their source layout and layer.
+- An HTML table cell with a zero row span extends through its row group.
+- Malformed JSON Lines records remain as text while intact records stay structured.
+- An unclosed CSV quote can leave the affected record and subsequent lines as source text.
+- Damaged Office packages can retain verifiable parts and report the damage in a warning.
+- A cut worksheet can retain complete cells from its last readable row.
+- A cut Office or OpenDocument body can retain complete paragraphs, table rows or shapes.
+- Damaged XML can return readable text with a warning at the first fault.
+- PDF fonts can resolve inherited character-code maps.
+- JPEG XL decoding uses a dedicated stack for deeply nested decoder data.
+- Workbooks warn about incomplete worksheet XML or shared strings even when the ZIP directory is intact.
+- Tagged PDF words stay together when an overlapping blank is marked as layout.
+- HTML keeps the alternative text of an inline picture when OCR cannot read it.
+- Drawings can render long plotted curves that run in one direction.
+- PDF extraction can preserve the digits and separators of amounts and dates beside Hebrew or Arabic words.
+- PDF extraction can read words in the correct order when a simple Arabic font supplies joined letter forms.
+- PDF extraction can recover Arabic reading order when a LibreOffice substitute font draws joined letters in separate text segments.
+- A missing percent or currency sign no longer reverses Hebrew words during PDF text recovery.
+- PDF extraction preserves spaces beside right-to-left words and keeps Hebrew lines with punctuation in reading order.
+- Text DXF can recover readable sections after damage to line endings or section markers and retain declared names from cut tables.
+- PDF extraction keeps words together when a text adjustment only cancels negative character spacing.
+- Email can retain files and attached messages from a body version whose text was skipped.
+- OCR can read visible inline email pictures in an alternative HTML body.
+- The XLS reader opens supported workbooks protected with Excel’s built-in default password.
+- The XLSX and XLSM readers open Standard AES-128 workbooks protected with Excel’s built-in default password.
+- Very long drawings can render at a reduced resolution.
+- Metafile alpha blending uses the selected rectangle of the source picture.
+- Justified PDF lines can recover narrow word spaces when repeated gaps and glyph positions support the breaks.
+- PDF Markdown preserves measured word spaces between Hangul syllables.
+- Repeated use of a PDF form preserves the replacement text and artifact marks at each placement.
+- TIFF reads supported layouts with separate color planes and applies declared transparency once.
+- Animated PNG with 16-bit samples uses its first animation frame when it can be decoded.
+- Icon entries tied on pixel area and color depth use the first image in file order.
+- Picture decoding accepts supported CMYK PAM files, bitmaps with a zero pixel-data offset, cropped HEIC views and EPS previews with carriage-return line endings.
+- HTML keeps links, headings, lists and table structure around inline OCR readings.
+- Built-in PDF font metrics help keep words together when standard fonts omit glyph widths.
+- Saved MHTML uses picture locations in its MIME parts to resolve inline images and apply the HTML visibility rules.
+- Damaged uncompressed SVG can return readable text with a warning. Ingestion reports `partial` even when a cut in the first tag leaves no text.
+- HTML keeps each picture’s alternative text when repeated placeholders yield no OCR text.
+- A PDF with invalid cross-reference stream field widths can rebuild its object index.
+- Binary Word reads apply paragraph and character styles and text-piece properties when withholding hidden text, with a warning if hidden text may remain.
+- OCR can retain PDF text and workbook cells when a page or picture cannot be drawn because of damage.
+- Tagged PDF elements keep separate letters or words when each matches the replacement text it supplies.
+- OpenDocument metadata flags embedded charts and documents that the reader leaves out.
+- On untagged right-to-left PDF lines, separately drawn percent, currency, plus and minus signs can stay with the numbers they touch.
+- JPEG XL rejects more than 500 supporting frames or patch work beyond a limit based on 64 image areas.
+- PDF streams whose `/Filter` or `/DecodeParms` entry is an indirect reference are decoded.
+- A PDF page that names a large colour profile or spot-colour function thousands of times no longer keeps text recovery busy for minutes.
+- PDF extraction reads Arabic text of composite fonts in reading order when the joined letter forms show that it was drawn in visual order.
+- A PDF vowel sign or other combining mark drawn on the blank between two words stays with the nearer letter.
+- PDF annotation contents and form field values keep the stored order of their right-to-left text.
+- TeX bitmap fonts in the T1 (Cork) or OT1 encoding give accented letters, ligatures, quotes and dashes when the glyph widths prove the encoding. Glyphs without a Unicode mapping are still left out with a warning.
+- A PDF font whose CFF program names no glyphs, and whose dictionary has no encoding or Unicode map, reads its codes as ASCII when the glyph widths prove it.
+- PDF words that a page places one by one with a text matrix keep the blank between them.
+- PDF word gaps in a simple font that puts another character at code 32 are measured against the font's own space or a default space.
+- Quotes and marks beside a PDF word gap no longer let a blank into scripts written without spaces, such as Chinese.
+- PDF text inside a graphic marked `PlacedPDF` becomes a block of its own at the graphic's place, and text that the graphic's clip hides is left out.
+- PowerPoint 97 to 2003 slides whose shapes only point to the outline give their text, also after an outline entry that holds no text.
+- Word keeps the text boxes of list items and places them after the item.
+- Word keeps the blank between an automatic list label and its text when the label's own text ends with it.
+- RTF warns with the number of words left out when a damaged style sheet holds the text of the document.
+- XLSX and XLSM text leaves out the notes and comments of cells and counts the shown cells that hold them under `notes` in `hidden_content`.
+
+### Safety
+
+- Input, archive, output, picture and cell limits bound their respective operations.
+- Folder reads keep recognized drawings without a usable preview and report a warning when OCR and image extraction are off.
+- A PDF that needs a nonempty password to open returns a document error.
+- Workbook analysis inspects formulas and macros without executing them.
+- Linked pictures and recordings stay unopened.
+- Email withholds inline pictures referenced only in HTML content it identifies as hidden.
+- Recording analysis checks the visible playback interval before sending media.
+- PNG export reports an error if a PDF page exceeds the image drawing limit.
+- PNG export rejects JPEGs with missing scan data.
+- PNG export rejects a recovered PDF page when it is missing content used to draw the page.
+
+### Speed
+
+- Batch readers read ahead within a byte budget and deliver results in order.
+- Eligible PDF pages are read in parallel and returned in page order.
+- PDF rendering reuses decoded images across placements on a page.
+- Wide PDF rows skip unnecessary glyph overlap checks.
+- Repeated pictures can reuse an OCR reading within a document.
+- Metafile rendering reuses the latest matching rectangular clip.
+- Metafile rendering reuses font and glyph lookups for text drawn one character at a time.
+- Workbooks unpack a shared picture part once, even when several cells or drawing anchors use it.
+- CAD leader target searches count visits to nested block arrays within their work limit.
+- PDF text recovery limits the work spent retrying malformed text, including unclosed strings in long arrays.

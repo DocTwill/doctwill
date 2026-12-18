@@ -1,0 +1,136 @@
+"""The document title leads the index text of a passage that does not show it."""
+
+import time
+from types import SimpleNamespace
+
+import doctwill
+from doctwill._title import _plain, lead, title
+from doctwill.layout import DocumentGraph
+
+
+def _doc(stated=None):
+    return SimpleNamespace(metadata={"properties": {"title": stated} if stated else {}})
+
+
+def _graph(*blocks):
+    graph = DocumentGraph("report.pdf", "d")
+    parent = None
+    for kind, text in blocks:
+        block = graph.add(kind, text, {"page": 1}, None if kind == "heading" else parent)
+        parent = block if kind == "heading" else parent
+    return graph
+
+
+def test_a_stated_title_counts_only_when_the_opening_text_bears_it_out():
+    graph = _graph(("heading", "Water Use Report 2024"), ("text", "Monthly water use of the plant."))
+    assert title(_doc("Water Use Report 2024"), graph) == "Water Use Report 2024"
+    # Programs write default titles: a template, a file name, a number. The text does not show them.
+    for stated in (
+        "untitled",
+        "Microsoft Word - draft7.doc",
+        "0000000000-24-000001",
+        "PowerPoint Presentation",
+    ):
+        assert title(_doc(stated), graph) == "Water Use Report 2024"
+
+
+def test_without_a_stated_title_the_opening_heading_names_the_document():
+    assert title(_doc(), _graph(("heading", "Plant water manual"), ("text", "x"))) == "Plant water manual"
+    assert title(_doc(), _graph(("heading", "[Plant water manual](https://example.org/m)"))) == (
+        "Plant water manual"
+    )
+    assert title(_doc(), _graph(("heading", "交通部作業要點"))) == "交通部作業要點"
+    assert title(_doc(), _graph(("heading", "รายงานประจำปี"))) == "รายงานประจำปี"
+    assert title(_doc(), _graph(("heading", "Résumé des coûts"))) == "Résumé des coûts"
+    # One word names a part of a document, in any script that puts spaces between words; an address
+    # names a place.
+    for word in ("Summary", "Résumé", "Übersicht", "Содержание", "Περίληψη"):
+        assert title(_doc(), _graph(("heading", word), ("heading", "Plant water manual"))) == ""
+    assert title(_doc(), _graph(("heading", "[www.example.org](https://www.example.org)"))) == ""
+    assert title(_doc(), _graph(("text", "Plant water manual"))) == ""
+
+
+def test_links_lose_their_targets_and_keep_their_labels():
+    assert (
+        _plain("See [the manual](https://example.org/m) and [pumps](p.html).") == "See the manual and pumps."
+    )
+    # A target may hold one level of parentheses, as many encyclopaedia addresses do.
+    assert (
+        _plain("[Python](https://en.wikipedia.org/wiki/Python_(programming_language)) notes")
+        == "Python notes"
+    )
+    assert _plain("[a [b](c)") == "[a b"
+    # What opens no link stays as it is.
+    for text in ("[draft]", "[a](b", "(a)[b]", "x ] ( y", "[[["):
+        assert _plain(text) == text
+
+
+def _cpu(fn, *args):
+    best = None
+    for _ in range(5):
+        start = time.process_time_ns()
+        fn(*args)
+        spent = time.process_time_ns() - start
+        best = spent if best is None else min(best, spent)
+    return max(best, 1)
+
+
+def test_the_title_of_a_text_of_brackets_takes_time_in_proportion_to_its_length():
+    # A bracket that opens no link was read up to the end of the text for a `]`, and then for a `)`: eight
+    # times the text took sixty-four times as long. Linear work takes about eight times as long.
+    for unit in ("[", "[a](", "[a](x", "](", "[a](()", "[[a](", "[a](b)(", "[a]((b)"):
+        small, large = unit * 1_000, unit * 8_000
+
+        def name(text):
+            return title(_doc(text), _graph(("heading", text), ("text", text)))
+
+        assert _cpu(name, large) < 24 * _cpu(name, small), unit
+        assert _cpu(_plain, "[" + "a" * 8_000 * len(unit)) < 24 * _cpu(_plain, "[" + "a" * 1_000 * len(unit))
+
+
+def test_the_title_leads_each_index_text_that_lacks_it_and_can_carry_it():
+    long = "Pump P-1 runs at 12 l/s. " * 8
+    name = "Plant water manual"
+    packet = {"kind": "text", "text": long, "evidence": []}
+    assert lead(packet, name, len, 4096) == name + "\n" + long
+    # A passage that shows the title already, or that the title would outweigh, keeps its index text.
+    assert lead({"kind": "text", "text": name + "\n" + long, "evidence": []}, name, len, 4096) is None
+    assert lead({"kind": "text", "text": "Page 3", "evidence": []}, name, len, 4096) is None
+    # Nothing is added where it does not fit.
+    assert lead(packet, name, len, len(long)) is None
+    assert packet == {"kind": "text", "text": long, "evidence": []}
+
+
+def test_a_title_parted_over_a_heading_and_the_line_below_counts_as_shown():
+    # A reader parts a wrapped Spanish title into a heading and a line of its own, or into two headings of a path:
+    # the passage still shows the whole title, so the title is not put above it a second time.
+    name = "Informe anual de la junta de aguas de Cartagena 2019"
+    body = "Las bombas movieron 12 litros por segundo durante el verano. " * 6
+    for shown in (
+        "Informe anual de la junta de aguas\nde Cartagena 2019\n" + body,
+        "Informe anual de la junta de aguas › de Cartagena 2019\n" + body,
+        "INFORME ANUAL DE LA JUNTA   DE AGUAS\n\nde Cartagena 2019\n" + body,
+    ):
+        assert lead({"kind": "text", "text": shown, "evidence": []}, name, len, 4096) is None
+    # Words of the title spread over the passage, or in another order, do not show it.
+    for apart in (
+        "Informe anual de la junta de aguas\n" + body + "\nde Cartagena 2019",
+        "de Cartagena 2019\nInforme anual de la junta de aguas\n" + body,
+    ):
+        assert lead({"kind": "text", "text": apart, "evidence": []}, name, len, 4096) == name + "\n" + apart
+
+
+def test_ingest_puts_the_title_on_passages_from_the_middle_of_a_document(tmp_path):
+    f = tmp_path / "manual.md"
+    body = "\n\n".join(
+        f"Pump P-{i} feeds valve V-{i} at {i * 7} l/s and runs on line {i}." for i in range(400)
+    )
+    f.write_text(
+        f"# Plant water manual\n\n## Pumps\n\n{body}\n\n## Valves\n\nAll valves are checked weekly.\n"
+    )
+    (doc,) = doctwill.ingest(f, chunk_size=384)
+    texts = [text for text, _ in doc.records()]
+    assert len(texts) > 3
+    assert all(text.startswith("Plant water manual") for text in texts)
+    assert all(p["document"]["title"] == "Plant water manual" for p in doc.chunks)
+    assert not any(p["text"].startswith("Plant water manual\nPlant water manual") for p in doc.chunks)

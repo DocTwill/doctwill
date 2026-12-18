@@ -1,46 +1,318 @@
-//! Word table compatibility. Keep explicit empty coordinates distinct from
-//! cells which are covered by a merge or populated with list/image markup.
-use doctwill_core::{Error, Result, invalid};
+//! Word content which the shared reader would misplace or count in its own way.
+//! The document part is completed before it opens the package.
+use super::{
+    containers, notes, numbering,
+    package::{self, Edits, Package},
+    xml::Tags,
+};
+use doctwill_core::{Error, Result};
 use office_oxide::{DocumentIR, ir::Element};
-use std::io::{Cursor, Read, Write};
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use quick_xml::events::Event;
+use roxmltree::Document;
+use std::{collections::HashMap, ops::Range};
 
-// The Office IR stores rows as a list of cells. Word also permits omitted
-// columns before the first cell and after the last cell. Materialize these
-// before the IR computes vMerge spans, using an empty, private cell per gap.
-pub(super) fn align_rows(
-    package: &mut ZipArchive<Cursor<&[u8]>>,
+/// What the pass finds besides the document part.
+#[derive(Default)]
+pub(super) struct Found {
+    /// Tables nested too deeply, which are read as paragraphs.
+    pub nested: usize,
+    /// A warning for each part too large to read.
+    pub skipped: Vec<String>,
+    /// The marks that the document shows for its notes.
+    pub marks: notes::Marks,
+    /// Stretches of hidden text.
+    pub hidden: usize,
+    /// Pictures that the document does not show.
+    pub pictures: usize,
+    /// Even pages have headers and footers of their own.
+    pub even: bool,
+}
+
+/// Write omitted table columns and automatic numbers into the document part
+/// and take links apart that hold another one. Tables below the nesting limit
+/// are flattened first, so every position belongs to the text that the shared
+/// reader sees. `available` is what the archive budget leaves for the additions.
+pub(super) fn prepare(
+    package: &mut Package<'_>,
     available: u64,
     max_cells: usize,
     max_archive: usize,
+    found: &mut Found,
+    media: &mut crate::media_files::Inventory,
+    limits: &doctwill_core::Limits,
 ) -> Result<Option<Vec<u8>>> {
     const PART: &str = "word/document.xml";
-    let mut raw = Vec::new();
-    {
-        let Ok(part) = package.by_name(PART) else {
+    let skipped = &mut found.skipped;
+    let xml = match package::text(package, PART) {
+        Err(error @ Error::Limit(..)) => {
+            skipped.push(format!(
+                "Automatic numbers and tables of {PART} skipped: {error}"
+            ));
             return Ok(None);
+        }
+        xml => xml?,
+    };
+    let Some(xml) = xml else {
+        return Ok(None);
+    };
+    let loose = package::ampersands(&xml);
+    let escaped = loose.is_some();
+    let xml = loose.unwrap_or(xml);
+    media.word(package, limits, PART, &xml, None);
+    let normal = super::names::canonical(&xml);
+    let mut rewritten = escaped || normal.is_some();
+    let xml = normal.unwrap_or(xml);
+    let whole = package::closed(&xml);
+    rewritten |= whole.is_some();
+    let xml = whole.unwrap_or(xml);
+    let mut content = containers::Content::new(available, max_archive);
+    let mut misplaced = false;
+    let flat = super::nesting::flatten(&xml, &mut misplaced);
+    rewritten |= flat.is_some();
+    let xml = flat.map_or(xml, |(text, count)| {
+        found.nested = count;
+        text
+    });
+    let prepared = content.rewrite(package, &xml, misplaced)?;
+    rewritten |= prepared.is_some();
+    let xml = prepared.unwrap_or(xml);
+    // The text boxes of list items follow their paragraph, as those of others.
+    let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
+        let sheet = package::text(package, "word/styles.xml").ok().flatten();
+        let sheet = sheet.map(|text| super::names::canonical(&text).unwrap_or(text));
+        super::boxes::lift(&xml, sheet.as_deref().unwrap_or_default())
+    });
+    rewritten |= lifted.is_some();
+    let xml = lifted.unwrap_or(xml);
+    // Paragraphs that Word does not show run into the next one.
+    let joined = super::marks::join(&xml, &mut found.hidden);
+    rewritten |= joined.is_some();
+    let xml = joined.unwrap_or(xml);
+    let notes = crate::word_pictures::notes(package, &mut found.pictures);
+    let mut parts = HashMap::new();
+    for (name, xml, cut) in notes {
+        let edited = !cut.is_empty();
+        let xml = if edited {
+            package::splice(&xml, cut)
+        } else {
+            xml
         };
-        let expected = part.size();
-        part.take(expected.saturating_add(1))
-            .read_to_end(&mut raw)?;
-        if raw.len() as u64 != expected {
-            return Err(invalid("mismatched Word part length"));
+        let normal = super::names::canonical(&xml);
+        let mut changed = edited || normal.is_some();
+        let xml = normal.unwrap_or(xml);
+        let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
+        changed |= prepared.is_some();
+        let xml = prepared.unwrap_or(xml);
+        // Notes and comments hold links as the body does, nested ones too.
+        let links = nested_links(&xml);
+        changed |= !links.is_empty();
+        let xml = if links.is_empty() {
+            xml
+        } else {
+            package::splice(&xml, links)
+        };
+        super::marks::join(&xml, &mut found.hidden);
+        if changed {
+            parts.insert(name, xml);
         }
     }
-    let Ok(xml) = std::str::from_utf8(&raw) else {
-        return Ok(None);
-    };
-    if !xml.contains("gridBefore") && !xml.contains("gridAfter") {
-        return Ok(None);
-    }
+    let (even, margins) = super::margins::prepare(
+        package,
+        &xml,
+        &mut found.hidden,
+        &mut found.pictures,
+        media,
+        limits,
+        &mut content,
+    )?;
+    found.even = even;
+    parts.extend(margins);
+    let available = content.left;
+    let exceeded = || Error::Limit("max_archive_bytes", max_archive);
+    let (mut edits, mut used) = (Edits::new(), 0);
     // Compatibility markup that this optional pass cannot interpret stays
     // with the original parser. Never enable external entities.
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
+    if xml.contains("gridBefore") || xml.contains("gridAfter") {
+        match crate::tree::parse(&xml) {
+            Ok(doc) => {
+                (edits, used) = align_rows(&doc, available, max_cells)?.ok_or_else(exceeded)?;
+            }
+            Err(error @ Error::Limit(..)) => {
+                skipped.push(format!("Omitted table columns of {PART} skipped: {error}"));
+            }
+            Err(_) => {}
+        }
+    }
+    let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
+    edits.extend(numbers.ok_or_else(exceeded)?);
+    // Only notes need the settings. Without them, marks take their defaults.
+    if xml.contains("noteReference") {
+        const SETTINGS: &str = "word/settings.xml";
+        let settings = match package::text(package, SETTINGS) {
+            Ok(settings) => settings,
+            Err(error @ Error::Limit(..)) => {
+                skipped.push(format!("Note settings of {SETTINGS} skipped: {error}"));
+                None
+            }
+            Err(_) => None,
+        };
+        let (shown, custom) = notes::marks(&xml, settings.as_deref().unwrap_or_default());
+        found.marks = shown;
+        edits.extend(custom);
+    }
+    edits.extend(nested_links(&xml));
+    // No one reads, extracts or describes a picture that the document hides.
+    edits.extend(crate::word_pictures::hidden(
+        package,
+        &xml,
+        &mut found.pictures,
+    ));
+    if edits.is_empty() && !rewritten && parts.is_empty() {
         return Ok(None);
-    };
+    }
+    parts.insert(PART.to_owned(), package::splice(&xml, edits));
+    package::replace(package, &parts).map(Some)
+}
+
+/// Document defaults, paragraph styles and character styles can hide a
+/// run without a vanish element on it. Count those stretches in the same
+/// parsed runs the converter uses, before they disappear from the IR.
+/// Directly hidden stretches are already counted in the paragraph pass.
+pub(super) fn inherited(doc: &office_oxide::docx::DocxDocument, even: bool) -> usize {
+    use office_oxide::docx::{BlockElement, HeaderFooterType, ParagraphContent, RunContent};
+    let Some(sheet) = &doc.styles else { return 0 };
+    let defaults = sheet
+        .doc_defaults
+        .as_ref()
+        .and_then(|d| d.run_properties.as_ref())
+        .and_then(|p| p.hidden);
+    if defaults != Some(true)
+        && !sheet
+            .styles
+            .values()
+            .any(|style| style.run_properties.as_ref().and_then(|props| props.hidden) == Some(true))
+    {
+        return 0;
+    }
+
+    let mut blocks = vec![doc.body.elements.as_slice()];
+    for part in &doc.headers_footers {
+        if part.active && (even || part.hf_type != HeaderFooterType::Even) {
+            blocks.push(&part.content);
+        }
+    }
+    for note in doc
+        .footnotes
+        .iter()
+        .chain(&doc.endnotes)
+        .chain(&doc.comments)
+    {
+        blocks.push(&note.content);
+    }
+    let mut extra = 0;
+    while let Some(items) = blocks.pop() {
+        for item in items {
+            let p = match item {
+                BlockElement::Paragraph(p) => p,
+                BlockElement::Table(table) => {
+                    for row in &table.rows {
+                        blocks.extend(row.cells.iter().map(|cell| cell.content.as_slice()));
+                    }
+                    continue;
+                }
+            };
+            let pid = p
+                .properties
+                .as_ref()
+                .and_then(|props| props.style_id.as_deref());
+            let (mut in_stretch, mut direct) = (false, false);
+            for part in &p.content {
+                let runs = match part {
+                    ParagraphContent::Run(run) => std::slice::from_ref(run),
+                    ParagraphContent::Hyperlink(link) => link.runs.as_slice(),
+                };
+                for run in runs {
+                    let props = run.properties.as_ref();
+                    let hidden = sheet.effective_hidden(pid, props);
+                    for piece in &run.content {
+                        match piece {
+                            RunContent::TextBox(content) => blocks.push(content),
+                            RunContent::Text(text) if !text.is_empty() && hidden => {
+                                in_stretch = true;
+                                direct |= props.and_then(|p| p.hidden) == Some(true);
+                            }
+                            RunContent::Text(_) | RunContent::Drawing(_) if !hidden => {
+                                extra += usize::from(in_stretch && !direct);
+                                (in_stretch, direct) = (false, false);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            extra += usize::from(in_stretch && !direct);
+        }
+    }
+    extra
+}
+
+/// The shared reader drops the text of a link inside another link. A click
+/// follows the inner one, so the tags of the outer link go.
+fn nested_links(xml: &str) -> Edits {
+    const NAME: &str = "hyperlink";
+    let mut edits = Edits::new();
+    // Links are common and nested ones are not. Searching the text for two that
+    // begin before one ends takes a small part of the time of reading it.
+    let mut begun = 0;
+    let nested = xml.split(NAME).any(|text| {
+        let before = text.trim_end_matches(|c: char| c == ':' || c.is_alphanumeric());
+        if before.ends_with("</") {
+            begun = 0;
+        } else if before.ends_with('<') {
+            begun += 1;
+        }
+        begun > 1
+    });
+    if !nested {
+        return edits;
+    }
+    // Start tags, and whether another link began behind them.
+    let mut open: Vec<(Range<usize>, bool)> = Vec::new();
+    let mut reader = Tags::new(xml, true);
+    loop {
+        let from = reader.buffer_position() as usize;
+        let event = reader.read_event();
+        let tag = from..reader.buffer_position() as usize;
+        match event {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == NAME => {
+                if let Some((_, holds)) = open.last_mut() {
+                    *holds = true;
+                }
+                open.push((tag, false));
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == NAME => {
+                if let Some((start, true)) = open.pop() {
+                    edits.extend([(start, String::new()), (tag, String::new())]);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return edits,
+            _ => {}
+        }
+    }
+}
+
+/// The Office IR stores rows as a list of cells. Word also permits omitted
+/// columns before the first cell and after the last cell. Materialize these
+/// before the IR computes vMerge spans, using an empty, private cell per gap.
+/// Returns the insertions and their size, or `None` beyond the budget.
+fn align_rows(
+    doc: &Document<'_>,
+    available: u64,
+    max_cells: usize,
+) -> Result<Option<(Edits, u64)>> {
     let mut extra = 0usize;
     let mut total = 0u64;
-    let mut insertions = Vec::new();
+    let mut insertions = Edits::new();
     for prop in doc.descendants().filter(|n| n.tag_name().name() == "trPr") {
         let Some(tr) = prop
             .parent_element()
@@ -57,10 +329,8 @@ pub(super) fn align_rows(
                 "gridAfter" => (last, last.range().end),
                 _ => continue,
             };
-            let n = key
-                .attributes()
-                .find(|a| a.name() == "val")
-                .and_then(|a| a.value().parse::<usize>().ok())
+            let n = package::attribute(key, "val")
+                .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(0);
             if n == 0 {
                 continue;
@@ -69,59 +339,32 @@ pub(super) fn align_rows(
             if n > 16384 || extra > max_cells {
                 return Err(Error::Limit("max_cells", max_cells));
             }
-            let prefix = cell
-                .tag_name()
-                .namespace()
-                .and_then(|ns| tr.lookup_prefix(ns));
-            let pad = match prefix {
-                Some(p) => format!("<{p}:tc><{p}:p/></{p}:tc>"),
-                None => "<tc><p/></tc>".into(),
-            };
+            let prefix = package::prefix(cell);
+            let pad = format!("<{prefix}tc><{prefix}p/></{prefix}tc>");
             total = total.saturating_add((pad.len() as u64).saturating_mul(n as u64));
             if total > available {
-                return Err(Error::Limit("max_archive_bytes", max_archive));
+                return Ok(None);
             }
-            insertions.push((pos, n, pad));
+            insertions.push((pos..pos, pad.repeat(n)));
         }
     }
-    if insertions.is_empty() {
-        return Ok(None);
-    }
-    insertions.sort_by_key(|i| i.0);
-    let mut updated = Vec::new();
-    let mut from = 0;
-    for (pos, n, pad) in insertions {
-        updated.extend_from_slice(&xml.as_bytes()[from..pos]);
-        for _ in 0..n {
-            updated.extend_from_slice(pad.as_bytes());
-        }
-        from = pos;
-    }
-    updated.extend_from_slice(&xml.as_bytes()[from..]);
-    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
-    for i in 0..package.len() {
-        let file = package.by_index(i).map_err(invalid)?;
-        if file.name().map_err(invalid)? == PART {
-            output
-                .start_file(PART, SimpleFileOptions::default())
-                .map_err(invalid)?;
-            output.write_all(&updated)?;
-        } else {
-            output.raw_copy_file(file).map_err(invalid)?;
-        }
-    }
-    Ok(Some(output.finish().map_err(invalid)?.into_inner()))
+    Ok(Some((insertions, total)))
 }
 
 // Plain rendering intentionally decorates list items and embeds image alt
 // text. These decorations belong to the reading view, not typed cell values.
-// Flatten lists at the IR level so a literal "-42" is never stripped.
-pub(super) fn literal(ir: &mut DocumentIR) -> Option<String> {
+// Flatten lists at the IR level so a literal "-42" is never stripped. A cell
+// that holds nothing but an automatic number keeps it as its value. `marked`
+// says that the text has such a number or the mark of a note.
+pub(super) fn literal(ir: &mut DocumentIR, marked: bool) -> Option<String> {
     let elements = &mut ir.sections[0].elements;
-    if !elements
-        .iter()
-        .any(|el| matches!(el, Element::List(_) | Element::Image(_)))
-    {
+    let decorated = elements.iter().any(|el| {
+        matches!(
+            el,
+            Element::List(_) | Element::Image(_) | Element::Heading(_)
+        )
+    });
+    if !decorated && !marked {
         return None;
     }
     let mut pending = std::mem::take(elements);
@@ -140,5 +383,11 @@ pub(super) fn literal(ir: &mut DocumentIR) -> Option<String> {
             _ => elements.push(e),
         }
     }
-    Some(ir.plain_text().trim().to_owned())
+    let text = super::cell_text(ir);
+    let typed = numbering::typed(&text);
+    let value = match typed.trim() {
+        "" => numbering::shown(&text),
+        _ => typed,
+    };
+    Some(value.trim().to_owned())
 }

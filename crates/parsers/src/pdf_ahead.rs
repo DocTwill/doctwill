@@ -1,0 +1,385 @@
+//! Read the pages of a document ahead of their use, on a few threads.
+//!
+//! At the first page the library looks through all pages once, in their order.
+//! From then on it reads each page for itself, so a page can be read before it
+//! is needed. The pages are still handed on one after the other, and all that
+//! depends on the pages before stays with the caller.
+use std::{
+    collections::BTreeMap,
+    num::NonZero,
+    panic::resume_unwind,
+    sync::{
+        Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    thread,
+};
+
+/// Threads that read one document, with the thread of the caller.
+const THREADS: usize = 4;
+/// Pages that are read or ready, from the one that is needed. The library
+/// keeps what it found on the last eight pages, and the caller asks for more.
+const AHEAD: usize = 6;
+/// A document with fewer pages is done before a thread would help.
+const MIN_PAGES: usize = 4;
+/// As much as the threads of a batch have.
+const STACK: usize = 8 << 20;
+
+/// Threads that help now, for all documents of the process. Several documents
+/// at once share them, as their own threads already use the machine.
+static HELPING: AtomicUsize = AtomicUsize::new(0);
+
+struct Helpers(usize);
+
+impl Helpers {
+    fn claim(wanted: usize) -> Self {
+        if wanted == 0 {
+            return Self(0);
+        }
+        let cores = thread::available_parallelism().map_or(1, NonZero::get);
+        let most = wanted.min(cores.min(THREADS) - 1);
+        let mut given = 0;
+        let _ = HELPING.fetch_update(Relaxed, Relaxed, |busy| {
+            given = most.min((THREADS - 1).saturating_sub(busy));
+            Some(busy + given)
+        });
+        Self(given)
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        HELPING.fetch_sub(self.0, Relaxed);
+    }
+}
+
+struct State<T> {
+    /// The page that the caller needs, and the first that nobody reads yet.
+    needed: usize,
+    next: usize,
+    ready: BTreeMap<usize, thread::Result<T>>,
+    closed: bool,
+}
+
+struct Pages<T, F> {
+    count: usize,
+    read: F,
+    state: Mutex<State<T>>,
+    changed: Condvar,
+}
+
+impl<T, F: Fn(usize) -> T> Pages<T, F> {
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
+        let state = self.changed.wait(state);
+        state.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Read the next page that may be read, if there is one.
+    fn step<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State<T>>,
+    ) -> Result<MutexGuard<'a, State<T>>, MutexGuard<'a, State<T>>> {
+        let page = state.next;
+        if state.closed || page >= self.count.min(state.needed + AHEAD) {
+            return Err(state);
+        }
+        state.next += 1;
+        drop(state);
+        // The document guard is on the consumer's thread. A helper
+        // must suppress the hook here before handing its panic back.
+        let value = doctwill_core::quietly(|| (self.read)(page));
+        let mut state = self.lock();
+        state.ready.insert(page, value);
+        self.changed.notify_all();
+        Ok(state)
+    }
+
+    fn help(&self) {
+        let mut state = self.lock();
+        while !state.closed && state.next < self.count {
+            state = self.step(state).unwrap_or_else(|state| self.wait(state));
+        }
+    }
+
+    fn take(&self, page: usize) -> T {
+        let mut state = self.lock();
+        state.needed = page;
+        self.changed.notify_all();
+        loop {
+            if let Some(value) = state.ready.remove(&page) {
+                drop(state);
+                return value.unwrap_or_else(|panic| resume_unwind(panic));
+            }
+            state = self.step(state).unwrap_or_else(|state| self.wait(state));
+        }
+    }
+}
+
+/// Ends the help, also when the caller gives up.
+struct Close<'a, T, F: Fn(usize) -> T>(&'a Pages<T, F>);
+
+impl<T, F: Fn(usize) -> T> Drop for Close<'_, T, F> {
+    fn drop(&mut self) {
+        self.0.lock().closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// Let `work` ask for all pages from the first to the last, each once. What it
+/// gets is the result of `read`, which other threads may have called before.
+pub fn in_order<T: Send, R>(
+    count: usize,
+    threads: bool,
+    read: impl Fn(usize) -> T + Sync,
+    work: impl FnOnce(&mut dyn FnMut(usize) -> T) -> R,
+) -> R {
+    let wanted = if threads && count >= MIN_PAGES {
+        count - 1
+    } else {
+        0
+    };
+    let helpers = Helpers::claim(wanted);
+    if helpers.0 == 0 {
+        drop(helpers);
+        return work(&mut |page| read(page));
+    }
+    with(helpers.0, count, read, work)
+}
+
+fn with<T: Send, R>(
+    helpers: usize,
+    count: usize,
+    read: impl Fn(usize) -> T + Sync,
+    work: impl FnOnce(&mut dyn FnMut(usize) -> T) -> R,
+) -> R {
+    let state = State {
+        needed: 0,
+        next: 1,
+        ready: BTreeMap::new(),
+        closed: false,
+    };
+    let pages = Pages {
+        count,
+        read,
+        state: Mutex::new(state),
+        changed: Condvar::new(),
+    };
+    thread::scope(|scope| {
+        let _close = Close(&pages);
+        work(&mut |page| {
+            if page > 0 {
+                return pages.take(page);
+            }
+            let first = (pages.read)(0);
+            for _ in 0..helpers {
+                let helper = thread::Builder::new().stack_size(STACK);
+                // Without a thread the caller reads all pages alone.
+                let _ = helper.spawn_scoped(scope, || pages.help());
+            }
+            first
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pdf_update::sample::{pages, stream};
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::Duration;
+
+    /// What the threads rely on. The pages have a font F each that makes a
+    /// letter of its own. One form has another F, one has no resources, and one
+    /// shows a G that only the pages have, with a form inside.
+    #[test]
+    fn the_library_reads_pages_in_any_order_after_the_first() {
+        let font = |letter: &str| {
+            format!(
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica\
+                 /Encoding<</Type/Encoding/Differences[65/{letter}]>>>>"
+            )
+        };
+        let show = |font: &str, y| format!("BT /{font} Tf 50 {y} Td (A) Tj ET ");
+        let form = |resources: &str, data: &str| {
+            stream(&format!("/Subtype/Form/BBox[0 0 600 800]{resources}"), data)
+        };
+        let letters = ["B", "C", "D", "E", "H", "I"];
+        let mut objects = vec![
+            form("/Resources<</Font<</F 6 0 R>>>>", &show("F 11", 600)),
+            form("", &show("F 11", 500)),
+            form(
+                "/Resources<</XObject<</X 3 0 R>>>>",
+                &(show("G 11", 400) + "1 0 0 1 100 0 cm /X Do"),
+            ),
+            font("Z"),
+        ];
+        objects.extend(letters.map(font));
+        let page = |i: usize| {
+            let (f, g) = (7 + i, 7 + (i + 1) % 6);
+            let entries = format!(
+                "/Resources<</Font<</F {f} 0 R/G {g} 0 R>>/XObject<</X 3 0 R/Y 4 0 R/Z 5 0 R>>>>"
+            );
+            let forms = if i.is_multiple_of(2) {
+                "/X Do /Y Do /Z Do"
+            } else {
+                "/Z Do /Y Do /X Do"
+            };
+            (entries, show("F 12", 700) + forms)
+        };
+        let all: Vec<_> = (0..6).map(page).collect();
+        let read = |order: [usize; 6]| {
+            let pdf = pages(&all, &objects);
+            let read = |page| {
+                let spans = pdf.extract_spans(page).unwrap().into_iter();
+                let spans = spans.map(|s| (s.text, s.bbox, s.sequence, s.char_x_offsets));
+                let text = pdf.to_markdown(page, &Default::default()).unwrap();
+                (page, (spans.collect::<Vec<_>>(), text))
+            };
+            order.into_iter().map(read).collect::<BTreeMap<_, _>>()
+        };
+        let expected = read([0, 1, 2, 3, 4, 5]);
+        assert_eq!(read([0, 5, 4, 3, 2, 1]), expected);
+        assert_eq!(read([0, 3, 1, 5, 2, 4]), expected);
+        // The form omits its Font dictionary. Recovery must use the
+        // current caller's G each time, even when the placement repeats.
+        for (page, letter) in letters.into_iter().enumerate() {
+            let mut texts: Vec<_> = expected[&page].0.iter().map(|span| &*span.0).collect();
+            texts.sort_unstable();
+            let mut known = [
+                letter,
+                letter,
+                letters[(page + 1) % letters.len()],
+                "Z",
+                "Z",
+            ];
+            known.sort_unstable();
+            assert_eq!(texts, known);
+        }
+    }
+
+    /// Pages of uneven size.
+    fn slow(page: usize) -> usize {
+        thread::sleep(Duration::from_micros((page * 7919 % 13) as u64 * 60));
+        page * page
+    }
+
+    #[test]
+    fn pages_come_in_order_and_each_is_read_once() {
+        for count in [0, 1, 3, 4, 5, 40, 200] {
+            let reads = AtomicUsize::new(0);
+            let read = |page| {
+                reads.fetch_add(1, Relaxed);
+                slow(page)
+            };
+            let all = with(3, count, read, |next| {
+                (0..count).map(&mut *next).collect::<Vec<_>>()
+            });
+            let expected: Vec<_> = (0..count).map(|page| page * page).collect();
+            assert_eq!(all, expected);
+            assert_eq!(reads.into_inner(), count);
+        }
+    }
+
+    #[test]
+    fn no_page_is_read_far_ahead() {
+        let needed = AtomicUsize::new(0);
+        let read = |page| assert!(page < needed.load(Relaxed) + AHEAD + 1, "{page}");
+        with(3, 100, read, |next| {
+            for page in 0..100 {
+                needed.store(page, Relaxed);
+                next(page);
+                thread::sleep(Duration::from_micros(200));
+            }
+        });
+    }
+
+    #[test]
+    fn a_caller_can_stop_early() {
+        let found = with(3, 1000, slow, |next| {
+            (0..).map(&mut *next).find(|value| *value > 50)
+        });
+        assert_eq!(found, Some(64));
+    }
+
+    /// A page that fails does so when it is needed, like without threads.
+    #[test]
+    fn a_panic_arrives_with_its_page() {
+        let last = AtomicUsize::new(0);
+        let read = |page| {
+            if page == 9 {
+                panic!("page {page}")
+            } else {
+                page
+            }
+        };
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            with(3, 50, read, |next| {
+                for page in 0..50 {
+                    last.store(next(page), Relaxed);
+                }
+            });
+        }));
+        assert_eq!(
+            failed.unwrap_err().downcast_ref::<String>().unwrap(),
+            "page 9"
+        );
+        assert_eq!(last.into_inner(), 8);
+    }
+
+    #[test]
+    fn short_or_order_dependent_documents_stay_on_the_calling_thread() {
+        let caller = thread::current().id();
+        for (count, steady) in [(9, false), (MIN_PAGES - 1, true)] {
+            in_order(
+                count,
+                steady,
+                |_| thread::current().id(),
+                |next| {
+                    for i in 0..count {
+                        assert_eq!(next(i), caller);
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn cold_form_lookups_do_not_interfere_with_reading_another_object() {
+        use doctwill_pdf::object::ObjectRef;
+        const COUNT: u32 = 256;
+        let form = stream("/Type/XObject/Subtype/Form/BBox[0 0 9 9]", "q Q");
+        let objects: Vec<_> = (0..COUNT)
+            .flat_map(|i| [form.clone(), stream("", &format!("content {i}"))])
+            .collect();
+        let doc = pages(&[], &objects);
+        let together = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                together.wait();
+                for i in 0..COUNT {
+                    assert!(doc.is_form_xobject(ObjectRef::new(3 + 2 * i, 0)));
+                }
+            });
+            together.wait();
+            for i in 0..COUNT {
+                let object = doc.load_object(ObjectRef::new(4 + 2 * i, 0)).unwrap();
+                assert_eq!(
+                    object.decode_stream_data().unwrap(),
+                    format!("content {i}").as_bytes()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn documents_share_the_helpers() {
+        let first = Helpers::claim(1);
+        let second = Helpers::claim(100);
+        assert!(first.0 + second.0 < THREADS);
+        assert!(Helpers::claim(0).0 == 0);
+    }
+}

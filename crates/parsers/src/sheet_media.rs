@@ -1,15 +1,19 @@
 //! Resolve worksheet images through package relationships. Only referenced
 //! images on visible sheets are eligible for OCR.
-use super::{services::Session, visibility::Hidden};
+use super::{
+    media::Known,
+    services::Session,
+    visibility::{Hidden, hider, left_out},
+};
 use doctwill_core::{Builder, Error, Result, Source, invalid};
 use roxmltree::Node;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{Read, Seek},
 };
 use zip::ZipArchive;
 
-fn relative(owner: &str, target: &str) -> Option<String> {
+pub(super) fn relative(owner: &str, target: &str) -> Option<String> {
     let mut path = Vec::new();
     if !target.starts_with('/') {
         path.extend(owner.split('/'));
@@ -27,45 +31,66 @@ fn relative(owner: &str, target: &str) -> Option<String> {
     Some(path.join("/"))
 }
 
-fn text<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<String> {
-    let mut data = String::new();
-    zip.by_name(name)
-        .map_err(invalid)?
-        .read_to_string(&mut data)?;
-    Ok(data)
+/// Where a part stands in the package, if it is there. To miss a name the archive decodes every name
+/// that it stores, once for each sheet without a part of its own. A stored name that is not ASCII never
+/// decodes to one that is, so the bytes decide here.
+pub(super) fn find<R: Read + Seek>(zip: &ZipArchive<R>, name: &str) -> Option<usize> {
+    if name.is_ascii() {
+        zip.index_for_name_raw(name.as_bytes())
+    } else {
+        zip.index_for_name(name)
+    }
 }
 
-pub(super) fn links<R: Read + Seek>(
-    zip: &mut ZipArchive<R>,
-    part: &str,
-    kind: &str,
-) -> Result<HashMap<String, String>> {
+/// A part of the package that another one refers to.
+pub(super) struct Link {
+    pub id: String,
+    pub kind: String,
+    pub part: String,
+}
+
+/// The parts that a part refers to, in the order of the file.
+pub(super) fn relations<R: Read + Seek>(zip: &mut ZipArchive<R>, part: &str) -> Result<Vec<Link>> {
     let (parent, name) = part
         .rsplit_once('/')
         .ok_or_else(|| invalid("invalid spreadsheet part"))?;
     let rels = format!("{parent}/_rels/{name}.rels");
-    if zip.index_for_name(&rels).is_none() {
-        return Ok(HashMap::new());
+    if find(zip, &rels).is_none() {
+        return Ok(Vec::new());
     }
-    let xml = text(zip, &rels)?;
-    let doc = roxmltree::Document::parse(&xml).map_err(invalid)?;
+    let xml = crate::tree::text(zip, &rels)?;
+    let doc = crate::tree::parse(&xml)?;
     Ok(doc
         .descendants()
         .filter_map(|n| {
-            if n.attribute("TargetMode") == Some("External")
-                || n.attribute("Type")?.rsplit('/').next()? != kind
-            {
+            if n.attribute("TargetMode") == Some("External") {
                 return None;
             }
-            Some((
-                n.attribute("Id")?.to_owned(),
-                relative(part, n.attribute("Target")?)?,
-            ))
+            Some(Link {
+                id: n.attribute("Id")?.to_owned(),
+                kind: n.attribute("Type")?.rsplit('/').next()?.to_owned(),
+                part: relative(part, n.attribute("Target")?)?,
+            })
         })
         .collect())
 }
 
-fn attribute<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
+/// The parts of one kind that a part refers to, by the ids of the relationships. They come in the
+/// same order each time, so that nothing that is made from them depends on chance.
+pub(super) fn links<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    part: &str,
+    kind: &str,
+) -> Result<BTreeMap<String, String>> {
+    let links = relations(zip, part)?.into_iter();
+    let links = links.filter(|link| link.kind == kind);
+    Ok(links.map(|link| (link.id, link.part)).collect())
+}
+
+pub(super) fn attribute<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
+    if matches!(key, "id" | "embed" | "link") {
+        return crate::office::names::relationship(node, key);
+    }
     node.attributes()
         .find(|a| a.name() == key)
         .map(|a| a.value())
@@ -92,15 +117,15 @@ fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, Str
         return Ok(HashMap::new());
     };
     let files = links(zip, rels, "image")?;
-    let rel_xml = text(zip, rels)?;
-    let rel_doc = roxmltree::Document::parse(&rel_xml).map_err(invalid)?;
+    let rel_xml = crate::tree::text(zip, rels)?;
+    let rel_doc = crate::tree::parse(&rel_xml)?;
     let images: Vec<_> = rel_doc
         .descendants()
         .filter(|n| n.tag_name().name() == "rel")
         .map(|n| attribute(n, "id").and_then(|id| files.get(id)))
         .collect();
-    let key_xml = text(zip, structures)?;
-    let key_doc = roxmltree::Document::parse(&key_xml).map_err(invalid)?;
+    let key_xml = crate::tree::text(zip, structures)?;
+    let key_doc = crate::tree::parse(&key_xml)?;
     let offsets: Vec<_> = key_doc
         .descendants()
         .filter(|n| n.tag_name().name() == "s")
@@ -110,8 +135,8 @@ fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, Str
                 .position(|n| n.attribute("n") == Some("_rvRel:LocalImageIdentifier"))
         })
         .collect();
-    let value_xml = text(zip, values)?;
-    let value_doc = roxmltree::Document::parse(&value_xml).map_err(invalid)?;
+    let value_xml = crate::tree::text(zip, values)?;
+    let value_doc = crate::tree::parse(&value_xml)?;
     let entries: Vec<_> = value_doc
         .descendants()
         .filter(|n| n.tag_name().name() == "rv")
@@ -127,8 +152,8 @@ fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, Str
             *images.get(id)?
         })
         .collect();
-    let xml = text(zip, meta)?;
-    let doc = roxmltree::Document::parse(&xml).map_err(invalid)?;
+    let xml = crate::tree::text(zip, meta)?;
+    let doc = crate::tree::parse(&xml)?;
     let kinds: Vec<_> = doc
         .descendants()
         .filter(|n| n.tag_name().name() == "metadataType")
@@ -164,12 +189,72 @@ fn in_cell<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<HashMap<usize, Str
         .collect())
 }
 
-fn coordinate(node: Node<'_, '_>, part: &str) -> Option<u32> {
+pub(super) fn coordinate(node: Node<'_, '_>, part: &str) -> Option<u32> {
     node.children()
         .find(|n| n.tag_name().name() == part)?
         .text()?
         .parse()
         .ok()
+}
+
+/// The row and the column of the cell under a corner of an anchor.
+pub(super) fn corner(anchor: Node<'_, '_>, name: &str) -> Option<(u32, u32)> {
+    let corner = anchor.children().find(|n| n.tag_name().name() == name)?;
+    let (row, column) = (coordinate(corner, "row")?, coordinate(corner, "col")?);
+    (row < 1_048_576 && column < 16_384).then_some((row, column))
+}
+
+/// The rows and the columns between two corners, each given as row and column. A lower corner that is
+/// at the start of a row or a column takes nothing of it.
+pub(super) fn taken(first: [u32; 2], mut last: [u32; 2], start: [bool; 2]) -> ([u32; 2], [u32; 2]) {
+    for (line, (first, start)) in last.iter_mut().zip(first.iter().zip(start)) {
+        if start && *line > *first {
+            *line -= 1;
+        }
+    }
+    ([first[0], last[0]], [first[1], last[1]])
+}
+
+/// The rows and columns under a drawing that moves and sizes with its cells
+/// (`twoCellAnchor`, `editAs` absent or `twoCell`): hiding all of its rows
+/// or all of its columns hides it. A drawing that keeps its size or its place
+/// (`oneCell`, `absolute`, `oneCellAnchor`, `absoluteAnchor`) shows.
+pub(super) fn moves_with_cells(anchor: Node<'_, '_>) -> Option<([u32; 2], [u32; 2])> {
+    if anchor.tag_name().name() != "twoCellAnchor"
+        || !matches!(anchor.attribute("editAs"), None | Some("twoCell"))
+    {
+        return None;
+    }
+    let corner = |tag| anchor.children().find(|n| n.tag_name().name() == tag);
+    let (from, to) = (corner("from")?, corner("to")?);
+    let first = [coordinate(from, "row")?, coordinate(from, "col")?];
+    let last = [coordinate(to, "row")?, coordinate(to, "col")?];
+    let start = ["rowOff", "colOff"].map(|offset| {
+        let offset = to.children().find(|n| n.tag_name().name() == offset);
+        offset
+            .and_then(|n| n.text())
+            .is_some_and(|t| t.trim() == "0")
+    });
+    Some(taken(first, last, start))
+}
+
+/// Pictures add to the cells. A damaged part costs the pictures that it
+/// names, with a warning, and never the workbook. A limit of the caller
+/// still ends the reading.
+fn usable<T: Default>(
+    out: &mut Builder,
+    session: &mut Session,
+    part: &str,
+    result: Result<T>,
+) -> Result<T> {
+    match result {
+        Err(error) if crate::tree::exceeded(&error) || !matches!(error, Error::Limit(..)) => {
+            session.incomplete = true;
+            out.warn(format!("{part} skipped: {error}"));
+            Ok(T::default())
+        }
+        result => result,
+    }
 }
 
 pub fn extract<R: Read + Seek>(
@@ -179,61 +264,138 @@ pub fn extract<R: Read + Seek>(
     names: &[String],
     sheets: &HashMap<String, Hidden>,
 ) -> Result<()> {
-    let inline = in_cell(zip)?;
+    let inline = usable(out, session, "Pictures in cells", in_cell(zip))?;
+    // Many anchors can name one part. It is unpacked and decoded once.
+    let mut known: HashMap<String, Known> = HashMap::new();
     for (index, name) in names.iter().enumerate() {
         if session.options.location_markers {
             out.mark("sheet", index + 1);
         }
         let sheet = &sheets[name];
         let mut images = Vec::new();
+        // A picture in a cell is part of it: the count of hidden rows or
+        // columns stands for it. A drawing is not, and counts as a picture.
+        let mut concealed = 0;
         for &(id, row, col) in &sheet.rich {
-            if let Some(part) = inline.get(&id) {
+            if let Some(part) = inline.get(&id)
+                && !sheet.contains(row, col)
+            {
                 images.push((part.clone(), row, col));
             }
         }
-        let mut parts: Vec<_> = links(zip, &sheet.part, "drawing")?.into_values().collect();
+        let found = links(zip, &sheet.part, "drawing");
+        let drawings = usable(out, session, &format!("Pictures on sheet {name}"), found)?;
+        let mut parts: Vec<_> = drawings.into_values().collect();
         parts.sort();
+        let mut folds = None;
         for drawing in parts {
-            let targets = links(zip, &drawing, "image")?;
+            let found = links(zip, &drawing, "image");
+            let targets = usable(out, session, &drawing, found)?;
             if targets.is_empty() {
                 continue;
             }
-            let xml = text(zip, &drawing)?;
-            let doc = roxmltree::Document::parse(&xml).map_err(invalid)?;
-            for anchor in doc.root_element().children().filter(|a| a.is_element()) {
+            let found = crate::tree::text(zip, &drawing).map(Some);
+            let Some(xml) = usable(out, session, &drawing, found)? else {
+                continue;
+            };
+            let found = crate::tree::parse(&xml).map(Some);
+            let Some(doc) = usable(out, session, &drawing, found)? else {
+                continue;
+            };
+            let folds = folds.get_or_insert_with(|| sheet.folds_of_pictures());
+            for top in doc.root_element().children().filter(|a| a.is_element()) {
+                // An anchor can stand among alternatives.
+                let is_anchor = |n: &Node<'_, '_>| n.tag_name().name().ends_with("Anchor");
+                let anchor = top.descendants().find(is_anchor).unwrap_or(top);
                 let from = anchor.children().find(|n| n.tag_name().name() == "from");
                 let row = from.and_then(|n| coordinate(n, "row")).unwrap_or(0);
                 let col = from.and_then(|n| coordinate(n, "col")).unwrap_or(0);
-                for node in anchor
-                    .descendants()
-                    .filter(|n| n.tag_name().name() == "blip")
-                {
-                    if let Some(part) = attribute(node, "embed").and_then(|id| targets.get(id)) {
-                        images.push((part.clone(), row, col));
+                let folded = folds.hide(moves_with_cells(anchor));
+                let mut last = None;
+                for node in top.descendants().filter(|n| n.tag_name().name() == "blip") {
+                    let Some(part) = attribute(node, "embed").and_then(|id| targets.get(id)) else {
+                        continue;
+                    };
+                    match hider(node, anchor, folded) {
+                        // What one group holds stands together in the file.
+                        Some(hider) if last == Some(hider.id()) => (),
+                        Some(hider) => {
+                            last = Some(hider.id());
+                            concealed += 1;
+                        }
+                        None => images.push((part.clone(), row, col)),
                     }
                 }
             }
         }
+        left_out(out, "pictures", concealed);
         for (part, row, col) in images {
-            if sheet.contains(row, col) || row >= 1048576 || col >= 16384 {
+            if row >= 1048576 || col >= 16384 {
                 continue;
-            }
-            let mut data = Vec::new();
-            let max = out.limits.max_media_bytes;
-            zip.by_name(&part)
-                .map_err(invalid)?
-                .take((max as u64).saturating_add(1))
-                .read_to_end(&mut data)?;
-            if data.len() > max {
-                return Err(Error::Limit("max_media_bytes", max));
             }
             let source = Source::Cell {
                 sheet: name.clone(),
                 row: row as usize + 1,
                 column: col as usize + 1,
             };
-            super::media::embedded(out, session, source, &data)?;
+            if let Some(part) = known.get(&part) {
+                part.again(out, session, &source)?;
+                continue;
+            }
+            let read = Known::first(out, |out| {
+                let mut data = Vec::new();
+                let max = out.limits.max_media_bytes;
+                let taken = zip.by_name(&part).map_err(invalid).and_then(|file| {
+                    let mut file = file.take((max as u64).saturating_add(1));
+                    Ok(file.read_to_end(&mut data)?)
+                });
+                match taken {
+                    // A missing or damaged picture must not cost the cells.
+                    Err(error) => session.skipped_image(out, &source, error),
+                    Ok(_) if data.len() > max => {
+                        return Err(Error::Limit("max_media_bytes", max));
+                    }
+                    Ok(_) => super::media::embedded(out, session, source, &data)?,
+                }
+                Ok(())
+            })?;
+            known.insert(part, read);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn parts_are_found_by_their_stored_or_decoded_name() {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["xl/cafe.xml", "xl/b\u{fc}ro.xml", "xl/plain.xml"] {
+            out.start_file(name, SimpleFileOptions::default()).unwrap();
+            out.write_all(b"x").unwrap();
+        }
+        // A name from a program that writes code page 437, in which 0x82 is an e with an acute accent.
+        let mut bytes = out.finish().unwrap().into_inner();
+        for at in 0..bytes.len() {
+            if bytes[at..].starts_with(b"xl/cafe.xml") {
+                bytes[at + 6] = 0x82;
+            }
+        }
+        let zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        for (name, there) in [
+            ("xl/caf\u{e9}.xml", true),
+            ("xl/b\u{fc}ro.xml", true),
+            ("xl/plain.xml", true),
+            ("xl/cafe.xml", false),
+            ("xl/caf\u{e8}.xml", false),
+            ("xl/_rels/plain.xml.rels", false),
+        ] {
+            assert_eq!(find(&zip, name), zip.index_for_name(name), "{name}");
+            assert_eq!(find(&zip, name).is_some(), there, "{name}");
+        }
+    }
 }

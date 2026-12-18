@@ -1,7 +1,7 @@
 //! Recover text on complex pages where layout analysis discarded painted labels.
 //! This path has no dependency on a CLI, the evaluation corpus or a Python parser.
-use pdf_extract::{Document, PlainTextOutput};
-use pdf_oxide::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
+use super::pdf_second::Reader;
+use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
 #[derive(Default)]
@@ -35,9 +35,26 @@ impl NumberShape {
     }
 }
 
+/// Letters of Hebrew, Arabic and related scripts. The position of the glyphs
+/// alone gives their words backwards.
+pub fn right_to_left(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
+}
+
 // Matching letters alone would accept a page that fused its words, so
 // preserve distinct words in scripts that use spaces as well.
 pub fn keeps_words(original: &str, alternate: &str) -> bool {
+    // A word painted from right to left has the same letters backwards.
+    let turned = |s: &str| {
+        s.split(|c: char| !right_to_left(c))
+            .filter(|w| w.chars().nth(1).is_some())
+            .map(str::to_owned)
+            .collect::<HashSet<_>>()
+    };
+    let (before, after) = (turned(original), turned(alternate));
+    if before.intersection(&after).count() * 10 < before.len() * 9 {
+        return false;
+    }
     let word_set = |s: &str| {
         s.split(|c: char| !c.is_ascii_alphabetic())
             .filter(|w| w.len() >= 3)
@@ -77,35 +94,69 @@ fn numeric_recovery(md: &str, candidate: &str) -> bool {
     missing * 100 <= total * 2 && !candidate.contains('\u{fffd}') && candidate.len() < md.len() * 3
 }
 
-use std::{
-    collections::HashSet,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
+use doctwill_core::quietly;
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub struct Secondary {
-    source: Option<Option<Document>>,
+    source: Option<Option<Reader>>,
+    /// Whether the document has layers that are hidden.
+    hidden: Option<bool>,
+}
+
+/// Whether two texts have the same characters of one kind equally often.
+fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+    let mut left = std::collections::HashMap::new();
+    for c in a.chars().filter(&kind) {
+        *left.entry(c).or_insert(0isize) += 1;
+    }
+    for c in b.chars().filter(&kind) {
+        *left.entry(c).or_insert(0) -= 1;
+    }
+    left.values().all(|count| *count == 0)
 }
 
 fn vocabulary(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+    // Compare the same letters when one reader returns a presentation
+    // ligature and the other expands the glyph name. A neighbouring page
+    // number or chart label can touch a word in one layout only, so count
+    // runs of digits separately here. The actual text and values stay intact.
+    let mut words = HashSet::new();
+    for token in text.split(|c: char| !c.is_alphanumeric()) {
+        let mut rest = token;
+        while let Some(first) = rest.chars().next() {
+            let n = rest
+                .find(|c: char| c.is_numeric() != first.is_numeric())
+                .unwrap_or(rest.len());
+            let mut key = rest[..n].to_lowercase();
+            super::pdf_ligatures::expand(&mut key);
+            words.insert(key);
+            rest = &rest[n..];
+        }
+    }
+    words
 }
 
 fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
     if extra.contains('\u{fffd}') || extra.chars().any(|c| c.is_control() && !c.is_whitespace()) {
         return false;
     }
-    let before = vocabulary(primary);
-    let after = vocabulary(extra);
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect::<HashSet<_>>()
+    };
+    let before = words(primary);
+    let after = words(extra);
     let shared = before.intersection(&after).count();
-    let added = after.len() - shared;
-    let lost = before.len() - shared;
     // Reject disjoint readings, repeated text, and changes which discard
     // more distinct labels than they recover.
-    let richer = shared >= 4 && shared * 2 >= before.len() && added >= 5 && added > lost * 2;
+    let richer = |primary: usize, alternate: usize, shared: usize| {
+        let added = alternate - shared;
+        let lost = primary - shared;
+        shared >= 4 && shared * 2 >= primary && added >= 5 && added > lost * 2
+    };
     // Fragmented glyph placement can create many false short "words".
     // A second rendering is useful if both agree on most vocabulary, the
     // letters survive and the number of isolated fragments falls.
@@ -122,36 +173,58 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
         && shared * 100 >= after.len() * 85
         && count(extra) * 100 >= count(primary) * 96
         && fragments(&before) >= fragments(&after) + 4;
-    richer || coherent
+    if richer(before.len(), after.len(), shared) || coherent {
+        return true;
+    }
+    // Retry on letter runs only when a presentation ligature explains
+    // an apparent loss. Never loosen the comparison for unrelated text.
+    let equivalent = |a: &HashSet<String>, b: &HashSet<String>| {
+        a.difference(b).any(|w| {
+            if !w.contains(|c| matches!(c, '\u{fb00}'..='\u{fb06}')) {
+                return false;
+            }
+            let mut spelling = w.clone();
+            super::pdf_ligatures::expand(&mut spelling);
+            b.contains(&spelling)
+        })
+    };
+    if !equivalent(&before, &after) && !equivalent(&after, &before) {
+        return false;
+    }
+    let before = vocabulary(primary);
+    let after = vocabulary(extra);
+    let shared = before.intersection(&after).count();
+    richer(before.len(), after.len(), shared)
 }
 
 impl Secondary {
-    fn read_page(&mut self, pdf: &PdfDocument, index: usize, stream: &[u8]) -> Option<String> {
+    /// The text of a page from the second reader, if it passes the test.
+    fn read_page(
+        &mut self,
+        pdf: &PdfDocument,
+        index: usize,
+        stream: &[u8],
+        passes: impl Fn(&str) -> bool,
+    ) -> Option<String> {
         // Do not surface hidden optional content or invisible text.
-        if stream.windows(4).any(|b| b == b"3 Tr") || !compute_default_off_ocgs(pdf).is_empty() {
+        if memchr::memmem::find(stream, b"3 Tr").is_some()
+            || *self
+                .hidden
+                .get_or_insert_with(|| !compute_default_off_ocgs(pdf).is_empty())
+        {
             return None;
         }
         // The secondary parser can reject an unsupported font or content
         // operator. Its failure must leave the primary result intact.
-        let candidate = catch_unwind(AssertUnwindSafe(|| {
-            let source = self
-                .source
-                .get_or_insert_with(|| Document::load_mem(&pdf.source_bytes).ok())
-                .as_ref()?;
-            if source.is_encrypted() {
-                return None;
-            }
-            let mut output = String::new();
-            pdf_extract::output_doc_page(
-                source,
-                &mut PlainTextOutput::new(&mut output),
-                index as u32 + 1,
-            )
-            .ok()?;
-            Some(output)
-        }))
-        .ok()??;
-        (candidate.len() <= 512_000).then_some(candidate)
+        let load = || quietly(|| Reader::new(&pdf.source_bytes));
+        let source = self.source.get_or_insert_with(|| load().ok().flatten());
+        let source = source.as_mut()?;
+        let (text, whole) = source.read(index).filter(|(text, _)| passes(text))?;
+        if whole {
+            return Some(text);
+        }
+        // What replaces a page is the reading of the parser itself.
+        source.whole(index).filter(|text| passes(text))
     }
 
     // The layout engine can put an entire line in one span and then
@@ -202,43 +275,39 @@ impl Secondary {
         if !duplicated && !overlap && !BROKEN.is_match(md) {
             return None;
         }
-        let raw = self.read_page(pdf, index, stream)?;
-        let candidate = raw.trim();
-        if candidate.len() > md.len() * 2
-            || candidate.contains('\u{fffd}')
-            || candidate
-                .chars()
-                .any(|c| c.is_control() && !c.is_whitespace())
-            || !candidate.contains('\n')
-            || !keeps_words(md, candidate)
-        {
-            return None;
-        }
-        let before = super::pdf_numbers::Values::in_text(md);
-        let after = super::pdf_numbers::Values::in_text(candidate);
-        if after.missing(md) == 0 || (!duplicated && before.missing(candidate) > 0) {
-            return None;
-        }
-        // Each digit must be present identically often on the original
-        // page. Never accept extra digits from repeated or hidden layers.
-        let digits = original.histogram;
-        if digits != NumberShape::of(candidate).histogram
-            || !duplicated && digits != current.histogram
-        {
-            return None;
-        }
-        let mut letters = std::collections::HashMap::new();
-        for c in source.chars().filter(|c| c.is_alphabetic()) {
-            *letters.entry(c).or_insert(0u32) += 1;
-        }
-        for c in candidate.chars().filter(|c| c.is_alphabetic()) {
-            let n = letters.get_mut(&c)?;
-            *n = n.checked_sub(1)?;
-        }
-        if letters.values().any(|&v| v != 0) {
-            return None;
-        }
-        Some(candidate.to_owned())
+        let passes = |raw: &str| {
+            let candidate = raw.trim();
+            if candidate.len() > md.len() * 2
+                || candidate.contains('\u{fffd}')
+                || candidate
+                    .chars()
+                    .any(|c| c.is_control() && !c.is_whitespace())
+                || !candidate.contains('\n')
+                || !keeps_words(md, candidate)
+            {
+                return false;
+            }
+            let before = super::pdf_numbers::Values::in_text(md);
+            let after = super::pdf_numbers::Values::in_text(candidate);
+            if after.missing(md) == 0 || (!duplicated && before.missing(candidate) > 0) {
+                return false;
+            }
+            // Each digit must be present identically often on the original
+            // page. Never accept extra digits from repeated or hidden layers.
+            let digits = original.histogram;
+            if digits != NumberShape::of(candidate).histogram
+                || !duplicated && digits != current.histogram
+            {
+                return false;
+            }
+            if pdf.unmapped_glyphs(index).0 == 0 {
+                same_characters(&source, candidate, |c| c.is_alphabetic())
+            } else {
+                same_characters(&source, candidate, |c| !c.is_whitespace())
+            }
+        };
+        let raw = self.read_page(pdf, index, stream, passes)?;
+        Some(raw.trim().to_owned())
     }
 
     // A second parser may agree with a date or amount tied to a baseline
@@ -260,32 +329,19 @@ impl Secondary {
         if missing == 0 {
             return None;
         }
-        let stream = pdf.get_page_content_data(index).ok()?;
-        let candidate = self.read_page(pdf, index, &stream)?;
-        if candidate
-            .chars()
-            .any(|c| c == '\u{fffd}' || c.is_control() && !c.is_whitespace())
-            || values.missing(&candidate) >= missing
-            || super::pdf_numbers::Values::in_text(md).missing(&candidate) > 0
-            || !keeps_words(md, &candidate)
-        {
-            return None;
-        }
-        let mut visible: std::collections::HashMap<char, isize> = std::collections::HashMap::new();
-        for c in spans
-            .iter()
-            .flat_map(|s| s.text.chars())
-            .filter(|c| !c.is_whitespace())
-        {
-            *visible.entry(c).or_default() += 1;
-        }
-        for c in candidate.chars().filter(|c| !c.is_whitespace()) {
-            *visible.get_mut(&c)? -= 1;
-        }
-        visible
-            .values()
-            .all(|v| *v == 0)
-            .then(|| candidate.trim().to_owned())
+        let stream = pdf.cached_page_content(index).ok()?;
+        let passes = |candidate: &str| {
+            let source = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+            !candidate
+                .chars()
+                .any(|c| c == '\u{fffd}' || c.is_control() && !c.is_whitespace())
+                && values.missing(candidate) < missing
+                && super::pdf_numbers::Values::in_text(md).missing(candidate) == 0
+                && keeps_words(md, candidate)
+                && same_characters(&source, candidate, |c| !c.is_whitespace())
+        };
+        let candidate = self.read_page(pdf, index, &stream, passes)?;
+        Some(candidate.trim().to_owned())
     }
 
     pub fn recover(
@@ -307,32 +363,54 @@ impl Secondary {
         if !numeric && stream.len() < 30_000 {
             return None;
         }
-        let ops = stream
-            .windows(2)
-            .filter(|v| matches!(*v, b"Tj" | b"TJ"))
+        let ops = memchr::memchr_iter(b'T', stream)
+            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
             .count();
         let fragmented = ops > spans.len() * 4;
         let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
         if !numeric && !complex {
             return None;
         }
-        let candidate = self.read_page(pdf, index, stream)?;
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        if !(complex && credible(&surface, &candidate, fragmented)
-            || numeric && numeric_recovery(md, &candidate))
-        {
-            return None;
-        }
+        // A second reader may improve ordering on a page with an unreadable
+        // run, but it must never put the unsupported glyph numbers back.
+        let unmapped = pdf.unmapped_glyphs(index).0 != 0;
+        let passes = |candidate: &str| {
+            (complex && credible(&surface, candidate, fragmented)
+                || numeric && numeric_recovery(md, candidate))
+                && (!unmapped || same_characters(&surface, candidate, |c| !c.is_whitespace()))
+        };
+        let candidate = self.read_page(pdf, index, stream, passes)?;
         Some(candidate.trim().to_string())
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn words_painted_from_right_to_left_must_keep_their_direction() {
+        let words = "שלום עולם חברה 93";
+        let turned: String = words.chars().rev().collect();
+        assert!(super::keeps_words(words, "93 חברה עולם שלום %"));
+        assert!(!super::keeps_words(words, &turned));
+        assert!(!super::keeps_words("مبلغ", "غلبم"));
+        // A sign of Chinese text stands between the blocks of Arabic forms.
+        assert!(!super::right_to_left('︰') && super::right_to_left('ﻼ'));
+    }
+
+    #[test]
+    fn labels_are_independent_of_ligature_spelling_and_digit_spacing() {
+        assert_eq!(
+            super::vocabulary("7oﬃces σχήμα56"),
+            super::vocabulary("7 offices σχήμα 56")
+        );
+        assert_ne!(super::vocabulary("ﬁle"), super::vocabulary("fle"));
+    }
 
     #[test]
     fn reject_fused_words_even_if_the_same_letters_survive() {

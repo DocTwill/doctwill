@@ -10,7 +10,7 @@ __all__ = ["ConversionError", "DocumentFormat", "OutputFormat", "ProcessingError
 
 
 class DocumentFormat(Enum):
-    """Supported document formats."""
+    """Format names in native metadata and the file extensions the loader recognizes."""
 
     # Office formats
     XLSM = "xlsm"
@@ -61,10 +61,49 @@ class DocumentFormat(Enum):
     HEIC = "heic"
     HEIF = "heif"
     AVIF = "avif"
+    DIB = "dib"
+    ICO = "ico"
+    PNM = "pnm"
+    TGA = "tga"
+    PCX = "pcx"
+    PSD = "psd"
+    PICT = "pict"
+    EPS = "eps"
+    JP2 = "jp2"
+    JXL = "jxl"
+    JXR = "jxr"
+    EMF = "emf"
+    WMF = "wmf"
+    SVG = "svg"
+
+    # Additional filename extensions. Native metadata uses the canonical name,
+    # for example "dxf" for a .dxfb file and "html" for an .xhtml file.
+    TEXT = "text"
+    LOG = "log"
+    MARKDOWN_LONG = "markdown"
+    NDJSON = "ndjson"
+    DXFB = "dxfb"
+    HTM = "htm"
+    XHTML = "xhtml"
+    PPM = "ppm"
+    PGM = "pgm"
+    PBM = "pbm"
+    PAM = "pam"
+    PCT = "pct"
+    J2K = "j2k"
+    J2C = "j2c"
+    JPF = "jpf"
+    WDP = "wdp"
+    HDP = "hdp"
+    EPSI = "epsi"
+    EPT = "ept"
+    EMZ = "emz"
+    WMZ = "wmz"
+    SVGZ = "svgz"
 
 
 class OutputFormat(Enum):
-    """Supported output formats."""
+    """Output choices for UnifiedDocumentLoader (Markdown, JSON or text)."""
 
     MARKDOWN = "markdown"
     JSON = "json"

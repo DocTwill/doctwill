@@ -4,33 +4,30 @@ Convert PDFs, Office documents and archives into Markdown, structured tables and
 
 ## Python
 
-Install with **pip install doctwill** on CPython 3.10 or newer.
-
-~~~python
-from doctwill import Loader, load_bytes
-
-document = load_bytes("inventory.csv", b"sku,stock\nA1,7\n")
-print(document.content)
-
-loader = Loader()
-print(loader.load("report.pdf").content)
-~~~
-
-For one-call ingestion, install **doctwill[utilities]**. The default passage ceiling is 4,096 tokens. Each record can expose several index texts for one cited source.
+Install the Python package with `python -m pip install doctwill` on CPython 3.10 or newer. [PyPI package](https://pypi.org/project/doctwill/) · [Build from source](https://github.com/DocTwill/doctwill/blob/v0.2.0/README.md#build-from-source)
 
 ~~~python
 import doctwill
 
-for document in doctwill.ingest("incoming"):
-    for record in document.layered_records():
-        print(record["chunk_id"], record["layers"])
+doctwill.convert("plant.xlsm")                 # Markdown, a str
+doctwill.convert("plant.xlsm", to="json")      # also "xml", "html", "text"
+doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens
+
+for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of files
+    print(item.path, item.status, item.output)
 ~~~
 
-Version 0.1.1 removes the optional classifier and TypeSafe extra. See the [migration notes](https://github.com/DocTwill/doctwill/blob/v0.1.1/docs/migration.md#changes-in-011).
+The passages of an XLSM workbook hold its cells, its formulas and its macros in words, without running anything. DWG and DXF drawings give their title block, texts, tables, dimensions and block attributes with layers and handles, without CAD software. [Workbooks](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/industry.md#excel-and-erp) · [Drawings](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/industry.md#cad)
+
+A recognized file signature usually determines the reader. For text without a signature, a recognized text extension can select the reader. Give a chunk's `text` to the model and its `embed` texts to your encoder. Use `load`, `Loader` and `ingest` for the full document model, streaming and evidence packets.
+
+The typed `read_workbook` API can use LibreOffice to convert older or complex XLS files.
+
+See the [migration notes](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/migration.md) before rebuilding an existing index.
 
 ## Rust
 
-Add the main crate with **cargo add doctwill**.
+Add the published crate with `cargo add doctwill`. To try the repository version in your own project, add the local checkout with `cargo add doctwill --path /path/to/doctwill`.
 
 ~~~rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -45,11 +42,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ~~~sh
 cargo install doctwill-cli --locked
 doctwill report.pdf -f json
+doctwill plant.xlsm --to xml
 doctwill reports.zip -f batch
 ~~~
 
-Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 on x86. Optional local OCR uses Tesseract and the appropriate language files. Select a Python OCR extra for hosted transcription. Enabling a cloud provider sends the selected content to that provider.
+Ready-made programs for Linux, macOS and Windows are on the [0.2.0 release page](https://github.com/DocTwill/doctwill/releases/tag/v0.2.0). Native builds require Rust 1.92 or later, CMake and a C/C++ compiler. Install NASM 2.16.03 or later on x86. The native converter needs no Python extras. Local OCR uses Tesseract and language data. Hosted OCR needs the matching Python extra and sends the selected images to the provider. [OCR setup](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/ocr.md)
 
-[Supported formats and installation](https://github.com/DocTwill/doctwill#quick-start) · [Benchmarks](https://github.com/DocTwill/doctwill/tree/main/benchmarks) · [OCR](https://github.com/DocTwill/doctwill/blob/main/docs/ocr.md) · [Issues](https://github.com/DocTwill/doctwill/issues)
+[Outputs and formats](https://github.com/DocTwill/doctwill/tree/v0.2.0/docs) · [Results against five other readers](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/results.md) · [OCR](https://github.com/DocTwill/doctwill/blob/v0.2.0/docs/ocr.md) · [Issues](https://github.com/DocTwill/doctwill/issues)
 
-DocTwill is distributed under MIT OR Apache-2.0, at your option. The Python utilities adapted from doc2mark retain their [MIT notice](https://github.com/DocTwill/doctwill/blob/main/bindings/python/python/doctwill/DOC2MARK-LICENSE.txt).
+DocTwill is distributed under MIT OR Apache-2.0, at your option. The Python utilities adapted from doc2mark retain their [MIT notice](https://github.com/DocTwill/doctwill/blob/v0.2.0/bindings/python/python/doctwill/DOC2MARK-LICENSE.txt).

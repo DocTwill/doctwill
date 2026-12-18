@@ -1,0 +1,655 @@
+//! The inline marks DocTwill writes into Markdown, read back into runs.
+//!
+//! Only what the readers emit is understood: backslash escapes, `**strong**`,
+//! `*emphasis*` and `_emphasis_`, code spans, links, images, `<br>`, `<sup>`
+//! and `<sub>`, autolinks and character references. Anything else stays text, character for
+//! character, so no word is lost. The closing marks are indexed once per text,
+//! so finding a closer is a binary search whatever the input.
+use std::borrow::Cow;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Span<'a> {
+    Text(Cow<'a, str>),
+    Strong(Vec<Span<'a>>),
+    Emphasis(Vec<Span<'a>>),
+    Code(Cow<'a, str>),
+    Link {
+        href: Cow<'a, str>,
+        text: Vec<Span<'a>>,
+    },
+    Image {
+        alt: Cow<'a, str>,
+        src: Cow<'a, str>,
+    },
+    /// A raised (`<sup>`) or lowered (`<sub>`) run, as the Office readers write it.
+    Script {
+        raised: bool,
+        text: Vec<Span<'a>>,
+    },
+    Break,
+}
+
+/// How much of the Markdown syntax a block's text uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marks {
+    /// Text that was never Markdown: plain text, delimited data, code, drawings.
+    None,
+    /// Markdown written by a reader or by a person.
+    Markdown,
+}
+
+/// Nested marks deeper than this are kept as text.
+const DEPTH: usize = 8;
+
+pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
+    match marks {
+        Marks::None if text.is_empty() => Vec::new(),
+        Marks::None => vec![Span::Text(Cow::Borrowed(text))],
+        Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
+    }
+}
+
+/// The same spans, no longer tied to the text they were read from.
+pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
+    spans
+        .into_iter()
+        .map(|span| match span {
+            Span::Text(t) => Span::Text(Cow::Owned(t.into_owned())),
+            Span::Code(t) => Span::Code(Cow::Owned(t.into_owned())),
+            Span::Strong(inner) => Span::Strong(owned(inner)),
+            Span::Emphasis(inner) => Span::Emphasis(owned(inner)),
+            Span::Link { href, text } => Span::Link {
+                href: Cow::Owned(href.into_owned()),
+                text: owned(text),
+            },
+            Span::Image { alt, src } => Span::Image {
+                alt: Cow::Owned(alt.into_owned()),
+                src: Cow::Owned(src.into_owned()),
+            },
+            Span::Script { raised, text } => Span::Script {
+                raised,
+                text: owned(text),
+            },
+            Span::Break => Span::Break,
+        })
+        .collect()
+}
+
+/// The characters a reader sees, without marks: for plain text and for comparisons.
+pub fn plain(spans: &[Span<'_>], out: &mut String) {
+    for span in spans {
+        match span {
+            Span::Text(t) | Span::Code(t) => out.push_str(t),
+            Span::Strong(inner) | Span::Emphasis(inner) | Span::Script { text: inner, .. } => {
+                plain(inner, out)
+            }
+            Span::Link { href, text } => {
+                let start = out.len();
+                plain(text, out);
+                let shown = &out[start..];
+                if !href.is_empty() && shown.trim() != href.trim() && !href.starts_with('#') {
+                    out.push_str(" (");
+                    out.push_str(href);
+                    out.push(')');
+                }
+            }
+            Span::Image { alt, .. } => out.push_str(alt),
+            Span::Break => out.push('\n'),
+        }
+    }
+}
+
+struct Parser<'a> {
+    text: &'a str,
+    index: Option<Index>,
+    /// The target after a closing bracket, for the end of the run that looked:
+    /// every opener before the same bracket finds the same one, so it is read once.
+    targets: std::collections::HashMap<(usize, usize), Option<(&'a str, usize)>>,
+}
+
+/// Where each closing mark of the text is, found in one pass, so that every
+/// search for a closer is a binary search and no input makes the parser slow.
+#[derive(Default)]
+struct Index {
+    /// Starts of `*` runs that can close: two or more, three or more, exactly one.
+    strong: Vec<usize>,
+    triple: Vec<usize>,
+    star: Vec<usize>,
+    underscore: Vec<usize>,
+    brackets: Vec<usize>,
+    parens: Vec<usize>,
+    /// Starts of `</sup>` and `</sub>`.
+    raised: Vec<usize>,
+    lowered: Vec<usize>,
+    /// Backtick runs and, for each, the next run of the same length.
+    ticks: Vec<(usize, usize)>,
+    next_tick: Vec<Option<usize>>,
+}
+
+impl Index {
+    fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut index = Self::default();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+                mark @ (b'*' | b'_' | b'`') => {
+                    let len = bytes[i..].iter().take_while(|&&c| c == mark).count();
+                    if mark == b'`' {
+                        index.ticks.push((i, len));
+                    } else if text[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace())
+                    {
+                        let after = text[i + len..].chars().next();
+                        match (mark, len) {
+                            (b'*', 1) => index.star.push(i),
+                            (b'*', _) => {
+                                index.strong.push(i);
+                                if len >= 3 {
+                                    index.triple.push(i);
+                                }
+                            }
+                            (_, 1) if !after.is_some_and(char::is_alphanumeric) => {
+                                index.underscore.push(i)
+                            }
+                            _ => {}
+                        }
+                    }
+                    i += len;
+                }
+                b']' => {
+                    index.brackets.push(i);
+                    i += 1;
+                }
+                b')' => {
+                    index.parens.push(i);
+                    i += 1;
+                }
+                b'<' => {
+                    match script(&bytes[i..], true) {
+                        Some(true) => index.raised.push(i),
+                        Some(false) => index.lowered.push(i),
+                        None => {}
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        let mut last = std::collections::HashMap::new();
+        index.next_tick = vec![None; index.ticks.len()];
+        for k in (0..index.ticks.len()).rev() {
+            let len = index.ticks[k].1;
+            index.next_tick[k] = last.insert(len, k);
+        }
+        index
+    }
+}
+
+/// The first position in a sorted list at or after `from`.
+fn first(list: &[usize], from: usize) -> Option<usize> {
+    list.get(list.partition_point(|&p| p < from)).copied()
+}
+
+impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            index: None,
+            targets: Default::default(),
+        }
+    }
+
+    fn index(&mut self) -> &Index {
+        let text = self.text;
+        self.index.get_or_insert_with(|| Index::new(text))
+    }
+
+    fn run(&mut self, start: usize, end: usize, depth: usize) -> Vec<Span<'a>> {
+        let text = self.text;
+        let bytes = text.as_bytes();
+        let mut out: Vec<Span<'a>> = Vec::new();
+        let mut plain_from = start;
+        let mut at = start;
+        let flush = |out: &mut Vec<Span<'a>>, from: usize, to: usize| {
+            if from < to {
+                push_text(out, Cow::Borrowed(&text[from..to]));
+            }
+        };
+        while at < end {
+            let b = bytes[at];
+            match b {
+                b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
+                    flush(&mut out, plain_from, at);
+                    push_text(&mut out, Cow::Borrowed(&text[at + 1..at + 2]));
+                    at += 2;
+                    plain_from = at;
+                }
+                b'`' => {
+                    let index = self.index();
+                    let k = index.ticks.binary_search_by_key(&at, |t| t.0);
+                    let (size, closer) = match k {
+                        Ok(k) => (
+                            index.ticks[k].1,
+                            index.next_tick[k].map(|n| index.ticks[n].0),
+                        ),
+                        Err(_) => (1, None),
+                    };
+                    let open_end = at + size;
+                    match closer.filter(|&close| close + size <= end && open_end <= end) {
+                        Some(close) => {
+                            flush(&mut out, plain_from, at);
+                            let inner = &text[open_end..close];
+                            let inner =
+                                match inner.strip_prefix(' ').and_then(|s| s.strip_suffix(' ')) {
+                                    Some(trimmed) if !trimmed.trim().is_empty() => trimmed,
+                                    _ => inner,
+                                };
+                            out.push(Span::Code(Cow::Borrowed(inner)));
+                            at = close + size;
+                            plain_from = at;
+                        }
+                        // Without a closing run the rest stays as written.
+                        None => at = open_end.min(end),
+                    }
+                }
+                b'*' | b'_' if depth < DEPTH => {
+                    let size = bytes[at..end].iter().take_while(|&&c| c == b).count();
+                    match self.emphasis(at, end, b, size, depth) {
+                        Some((span, after)) => {
+                            flush(&mut out, plain_from, at);
+                            out.push(span);
+                            at = after;
+                            plain_from = at;
+                        }
+                        None => at += size,
+                    }
+                }
+                b'!' if at + 1 < end && bytes[at + 1] == b'[' => match self.link(at + 1, end) {
+                    Some((label, href, after)) => {
+                        flush(&mut out, plain_from, at);
+                        out.push(Span::Image {
+                            alt: unescape(&text[label.0..label.1]),
+                            src: Cow::Borrowed(href),
+                        });
+                        at = after;
+                        plain_from = at;
+                    }
+                    None => at += 1,
+                },
+                b'[' if depth < DEPTH => match self.link(at, end) {
+                    Some((label, href, after)) => {
+                        flush(&mut out, plain_from, at);
+                        let inner = self.run(label.0, label.1, depth + 1);
+                        out.push(Span::Link {
+                            href: Cow::Borrowed(href),
+                            text: inner,
+                        });
+                        at = after;
+                        plain_from = at;
+                    }
+                    None => at += 1,
+                },
+                b'<' => {
+                    let rest = &text[at..end];
+                    let tag = ["<br>", "<br/>", "<br />"].into_iter().find(|t| {
+                        rest.len() >= t.len()
+                            && rest.as_bytes()[..t.len()].eq_ignore_ascii_case(t.as_bytes())
+                    });
+                    let closer = match script(rest.as_bytes(), false) {
+                        Some(raised) if depth < DEPTH => {
+                            let index = self.index();
+                            let list = if raised {
+                                &index.raised
+                            } else {
+                                &index.lowered
+                            };
+                            first(list, at + 5)
+                                .filter(|&c| c + 6 <= end)
+                                .map(|c| (raised, c))
+                        }
+                        _ => None,
+                    };
+                    if let Some(tag) = tag {
+                        flush(&mut out, plain_from, at);
+                        out.push(Span::Break);
+                        at += tag.len();
+                        // The space after a cell's `<br>` only kept words apart.
+                        if at < end && bytes[at] == b' ' {
+                            at += 1;
+                        }
+                        plain_from = at;
+                    } else if let Some((raised, close)) = closer {
+                        flush(&mut out, plain_from, at);
+                        let text = self.run(at + 5, close, depth + 1);
+                        out.push(Span::Script { raised, text });
+                        at = close + 6;
+                        plain_from = at;
+                    } else if let Some(close) = autolink(rest) {
+                        flush(&mut out, plain_from, at);
+                        let target = &rest[1..close];
+                        out.push(Span::Link {
+                            href: Cow::Borrowed(target),
+                            text: vec![Span::Text(Cow::Borrowed(target))],
+                        });
+                        at += close + 1;
+                        plain_from = at;
+                    } else {
+                        at += 1;
+                    }
+                }
+                b'&' => match reference(&text[at..end]) {
+                    Some((ch, len)) => {
+                        flush(&mut out, plain_from, at);
+                        push_text(&mut out, Cow::Owned(ch.to_string()));
+                        at += len;
+                        plain_from = at;
+                    }
+                    None => at += 1,
+                },
+                _ => at += utf8_len(b),
+            }
+        }
+        flush(&mut out, plain_from, end);
+        out
+    }
+
+    /// A pair of `*`, `**`, `***` or `_` around text, with the flanking rules of
+    /// CommonMark reduced to what matters here: no space inside the marks, and
+    /// `_` only at word edges.
+    fn emphasis(
+        &mut self,
+        at: usize,
+        end: usize,
+        mark: u8,
+        size: usize,
+        depth: usize,
+    ) -> Option<(Span<'a>, usize)> {
+        let text = self.text;
+        if mark == b'_'
+            && (size != 1
+                || text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric))
+        {
+            return None;
+        }
+        let opens = |width: usize| {
+            text[at + width..end]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+        };
+        let index = self.index();
+        let closer = |list: &[usize], width: usize| {
+            first(list, at + width + 1).filter(|&c| c + width <= end)
+        };
+        let found = match (mark, size) {
+            (b'_', _) => closer(&index.underscore, 1).map(|c| (c, 1)),
+            (_, 1) => closer(&index.star, 1).map(|c| (c, 1)),
+            (_, 2) => closer(&index.strong, 2).map(|c| (c, 2)),
+            _ => closer(&index.triple, 3)
+                .map(|c| (c, 3))
+                .or_else(|| closer(&index.strong, 2).map(|c| (c, 2))),
+        };
+        let (close, width) = found.filter(|&(_, width)| opens(width))?;
+        let inner = self.run(at + width, close, depth + 1);
+        let span = match width {
+            1 => Span::Emphasis(inner),
+            2 => Span::Strong(inner),
+            _ => Span::Strong(vec![Span::Emphasis(inner)]),
+        };
+        Some((span, close + width))
+    }
+
+    /// `[label](target)` starting at the bracket: the label's range, the target
+    /// and the position after the closing parenthesis.
+    fn link(&mut self, at: usize, end: usize) -> Option<((usize, usize), &'a str, usize)> {
+        let close = first(&self.index().brackets, at + 1).filter(|&c| c < end)?;
+        let found = match self.targets.get(&(close, end)) {
+            Some(&found) => found,
+            None => {
+                let found = self.target(close, end);
+                self.targets.insert((close, end), found);
+                found
+            }
+        };
+        let (target, after) = found?;
+        Some(((at + 1, close), target, after))
+    }
+
+    /// The `(target)` right after the closing bracket at `close`, and the
+    /// position after its parenthesis.
+    fn target(&mut self, close: usize, end: usize) -> Option<(&'a str, usize)> {
+        let text = self.text;
+        if text.as_bytes().get(close + 1) != Some(&b'(') {
+            return None;
+        }
+        let paren = first(&self.index().parens, close + 2).filter(|&p| p < end)?;
+        let target = text[close + 2..paren].trim();
+        // A target with spaces or a line break is prose in parentheses.
+        if target.contains(['\n', ' ']) && !(target.starts_with('<') && target.ends_with('>')) {
+            return None;
+        }
+        let target = target
+            .strip_prefix('<')
+            .and_then(|t| t.strip_suffix('>'))
+            .unwrap_or(target);
+        Some((target, paren + 1))
+    }
+}
+
+fn push_text<'a>(out: &mut Vec<Span<'a>>, text: Cow<'a, str>) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Span::Text(last)) = out.last_mut() {
+        last.to_mut().push_str(&text);
+    } else {
+        out.push(Span::Text(text));
+    }
+}
+
+fn utf8_len(first: u8) -> usize {
+    match first {
+        0..0x80 => 1,
+        0xc0..0xe0 => 2,
+        0xe0..0xf0 => 3,
+        0xf0.. => 4,
+        _ => 1,
+    }
+}
+
+/// `<sup>`, `<sub>` (or with `closing`, `</sup>`, `</sub>`) at the start of
+/// `rest`: whether it raises.
+fn script(rest: &[u8], closing: bool) -> Option<bool> {
+    let tag = rest.get(..if closing { 6 } else { 5 })?;
+    let name = &tag[if closing { 2 } else { 1 }..tag.len() - 1];
+    if tag[0] != b'<' || (closing && tag[1] != b'/') || tag[tag.len() - 1] != b'>' {
+        return None;
+    }
+    match name.to_ascii_lowercase().as_slice() {
+        b"sup" => Some(true),
+        b"sub" => Some(false),
+        _ => None,
+    }
+}
+
+/// `<https://…>` and `<mailto:…>`: the position of the closing `>`.
+fn autolink(rest: &str) -> Option<usize> {
+    let lower = rest.get(1..9)?.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:"))
+    {
+        return None;
+    }
+    // A target holds no space, `<` or line break: the search stops at the
+    // first, so that many openers without a `>` cost one pass.
+    let close = rest[1..].find(['>', ' ', '<', '\n'])? + 1;
+    (rest.as_bytes()[close] == b'>').then_some(close)
+}
+
+/// A character reference at the start of `rest`: the character and its length.
+pub fn reference(rest: &str) -> Option<(char, usize)> {
+    let end = rest.bytes().take(12).position(|b| b == b';')?;
+    let name = rest.get(1..end)?;
+    let ch = match name {
+        "lt" => '<',
+        "gt" => '>',
+        "amp" => '&',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let value = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            char::from_u32(value).filter(|&c| c != '\0')?
+        }
+    };
+    Some((ch, end + 1))
+}
+
+/// Backslash escapes and character references only, for alternative text.
+pub fn unescape(text: &str) -> Cow<'_, str> {
+    if !text.contains(['\\', '&']) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if chars.peek().is_some_and(|(_, n)| n.is_ascii_punctuation()) => {
+                let (_, next) = chars.next().unwrap_or((i, c));
+                out.push(next);
+            }
+            '&' => match reference(&text[i..]) {
+                Some((ch, len)) => {
+                    out.push(ch);
+                    for _ in 1..text[i..i + len].chars().count() {
+                        chars.next();
+                    }
+                }
+                None => out.push('&'),
+            },
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(text: &str) -> String {
+        let mut out = String::new();
+        plain(&spans(text, Marks::Markdown), &mut out);
+        out
+    }
+
+    #[test]
+    fn marks_go_and_words_stay() {
+        assert_eq!(
+            flat("a **bold** and *it* and _it_ word"),
+            "a bold and it and it word"
+        );
+        // As CommonMark has it: `*` may mark inside a word, `_` may not.
+        assert_eq!(flat("snake_case_name and 2*3*4"), "snake_case_name and 234");
+        assert_eq!(
+            flat(r"escaped \*star\* and \\ slash"),
+            r"escaped *star* and \ slash"
+        );
+        assert_eq!(
+            flat("see [the docs](https://x.org/a) now"),
+            "see the docs (https://x.org/a) now"
+        );
+        assert_eq!(flat("<https://x.org>"), "https://x.org");
+        assert_eq!(flat("a&lt;b &amp; c&#33;"), "a<b & c!");
+        assert_eq!(flat("line<br>next<br> cell"), "line\nnext\ncell");
+        assert_eq!(flat("`a **b**` c"), "a **b** c");
+        assert_eq!(flat("![chart](img.png)"), "chart");
+        assert_eq!(
+            flat("unclosed **bold and [link"),
+            "unclosed **bold and [link"
+        );
+        assert_eq!(flat("price (in USD) [note]"), "price (in USD) [note]");
+        assert_eq!(flat("m<sup>2</sup> and H<sub>2</sub>O"), "m2 and H2O");
+        assert_eq!(flat("<sup>a</sup> Note, <sup>open"), "a Note, <sup>open");
+    }
+
+    #[test]
+    fn structure() {
+        assert_eq!(
+            spans("***both*** and **a *b* c**", Marks::Markdown),
+            vec![
+                Span::Strong(vec![Span::Emphasis(vec![Span::Text("both".into())])]),
+                Span::Text(" and ".into()),
+                Span::Strong(vec![
+                    Span::Text("a ".into()),
+                    Span::Emphasis(vec![Span::Text("b".into())]),
+                    Span::Text(" c".into()),
+                ]),
+            ]
+        );
+        assert_eq!(spans("x*y", Marks::None), vec![Span::Text("x*y".into())]);
+        assert_eq!(
+            spans("a&lt;", Marks::Markdown),
+            vec![Span::Text("a<".into())]
+        );
+        assert_eq!(
+            spans("x<SUP>**2**</SUP><sub>i</sub>", Marks::Markdown),
+            vec![
+                Span::Text("x".into()),
+                Span::Script {
+                    raised: true,
+                    text: vec![Span::Strong(vec![Span::Text("2".into())])],
+                },
+                Span::Script {
+                    raised: false,
+                    text: vec![Span::Text("i".into())],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn hostile_runs_stay_linear() {
+        let started = std::time::Instant::now();
+        for hostile in [
+            "**a ".repeat(50_000) + &"[b ".repeat(50_000) + &"`".repeat(10),
+            "* a".repeat(50_000) + &"_b ".repeat(50_000),
+            (1..2000)
+                .map(|n| "`".repeat(n % 40 + 1) + " x ")
+                .collect::<String>(),
+            "[a](".repeat(50_000) + &"](".repeat(50_000),
+            "*".repeat(100_000) + "x" + &"*".repeat(100_000),
+            "<https://a ".repeat(50_000) + &"<sup>b ".repeat(50_000) + "</sub>",
+            // Every opener finds the same closing bracket; its target is read once.
+            "x ".to_owned() + &"[".repeat(100_000) + "](" + &"a".repeat(100_000) + " b)",
+            "![".repeat(50_000) + "](" + &" ".repeat(100_000) + "a b)",
+            "[".repeat(50_000) + "](" + &" ".repeat(100_000) + "a)",
+            // References read at most 12 bytes; an autolink stops at the next opener.
+            "&#x".repeat(50_000) + &"&amp".repeat(50_000),
+            "<https://".repeat(50_000) + "<mailto:" + &"a".repeat(100_000),
+        ] {
+            let out = flat(&hostile);
+            assert!(out.len() <= hostile.len());
+            assert_eq!(
+                out.chars().filter(char::is_ascii_alphanumeric).count(),
+                hostile.chars().filter(char::is_ascii_alphanumeric).count()
+            );
+        }
+        // A label is unescaped once, however long.
+        let label = "![".to_owned() + &"&amp;\\]".repeat(30_000) + "](a)";
+        assert_eq!(flat(&label), "&]".repeat(30_000));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+}

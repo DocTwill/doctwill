@@ -1,0 +1,427 @@
+//! Legacy Excel worksheets, laid out like XLSX ones. office_oxide reads the cells and the XF of
+//! each, and `xls_records` what the file says about the look of them. Without that a time shows as a
+//! fraction, a number with seventeen digits, and hidden rows and columns show at all. Cells that show
+//! nothing of what they hold follow the rule of XLSX worksheets.
+//!
+//! Only what the records prove to show is told. What damaged records leave open stays out, and a
+//! warning says so.
+use super::{
+    bands::{self, Bands, Hiding, Writer},
+    display::{self, Style},
+    unseen::Unseen,
+    visibility::left_out,
+    xls_records::{Records, Shown, style},
+};
+use calamine::{DataRef, Dimensions};
+use doctwill_core::{Builder, Error, Result};
+use office_oxide::{
+    ir::{Element, InlineContent, Paragraph, Section},
+    xls::{CellValue, Sheet, XlsDocument},
+};
+use ooxml_numfmt::{DateSystem, FormatOptions};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// Whether a cell shows something.
+fn filled(value: &CellValue) -> bool {
+    match value {
+        CellValue::Empty => false,
+        CellValue::String(s) => !s.trim().is_empty(),
+        _ => true,
+    }
+}
+
+/// How the cells of a workbook show.
+struct Looks {
+    options: FormatOptions,
+    styles: Vec<Option<Style>>,
+    /// For each XF the place of its style, and whether its font is bold. Without such a table every
+    /// number shows as it is.
+    xf: Option<Vec<Option<(usize, bool)>>>,
+}
+
+impl Looks {
+    fn new(records: &Records) -> Self {
+        let mut slots = HashMap::new();
+        let mut styles = Vec::new();
+        let mut slot = |format: u16| {
+            *slots.entry(format).or_insert_with(|| {
+                styles.push(style(format, &records.codes));
+                styles.len() - 1
+            })
+        };
+        let looks = records.looks.as_ref().map(|looks| {
+            let looks = looks.iter();
+            let looks = looks.map(|look| look.map(|(format, bold)| (slot(format), bold)));
+            looks.collect()
+        });
+        Self {
+            options: FormatOptions {
+                date_system: match records.date1904 {
+                    true => DateSystem::Date1904,
+                    false => DateSystem::Date1900,
+                },
+                ..Default::default()
+            },
+            styles,
+            xf: looks,
+        }
+    }
+
+    /// The style of a cell and whether its text is bold, or nothing when the file does not say it.
+    fn of(&self, sheet: &Sheet, row: usize, column: usize) -> Option<(&Style, bool)> {
+        let Some(xf) = &self.xf else {
+            return Some((&Style::General, false));
+        };
+        let id = *sheet.xf.get(row)?.get(column)?;
+        let (slot, bold) = (*xf.get(usize::from(id))?)?;
+        Some((self.styles[slot].as_ref()?, bold))
+    }
+
+    /// What a cell shows, and the value behind it if `stored` asks for that. Nothing for a cell
+    /// that keeps its value to itself.
+    fn text(
+        &self,
+        unseen: &mut Unseen,
+        sheet: &Sheet,
+        (row, column): (usize, usize),
+        value: &CellValue,
+        stored: bool,
+    ) -> Option<(String, Option<String>)> {
+        let at = (row as u32, column as u32);
+        let (style, _) = self.of(sheet, row, column)?;
+        let cell = match value {
+            CellValue::Number(n) => DataRef::Float(*n),
+            CellValue::String(s) => DataRef::SharedString(s),
+            CellValue::Bool(b) => DataRef::Bool(*b),
+            // No format hides an error.
+            error => return (!unseen.below(at)).then(|| (error.as_text(), None)),
+        };
+        let text = unseen.text(at, Some(&cell), 0, Some(style), &self.options)?;
+        let stored = stored.then(|| display::stored(&cell, Some(style), &self.options, &text));
+        Some((text, stored.flatten()))
+    }
+
+    /// Which of these rows show bold text only.
+    fn bold(&self, sheet: &Sheet, shown: &Shown, rows: BTreeSet<u32>) -> HashSet<u32> {
+        rows.into_iter()
+            .filter(|&r| {
+                let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
+                row.iter().enumerate().all(|(c, value)| {
+                    !filled(value)
+                        || shown.column(c as u32)
+                        || self.of(sheet, r as usize, c).is_none_or(|(_, bold)| bold)
+                })
+            })
+            .collect()
+    }
+}
+
+/// What is left for the sheets to come.
+struct Budget {
+    total: usize,
+    remaining: usize,
+    spare: usize,
+}
+
+/// Says that damaged records cost a part of the workbook.
+fn lost(out: &mut Builder, what: String) {
+    out.warn(what);
+    out.field("incomplete", true);
+}
+
+/// Writes the tables of a worksheet.
+fn table(
+    out: &mut Builder,
+    looks: &Looks,
+    budget: &mut Budget,
+    sheet: &Sheet,
+    shown: &Shown,
+) -> Result<()> {
+    let mut bands = Bands::default();
+    let mut unknown = 0;
+    for (r, cells) in sheet.rows.iter().enumerate() {
+        let row = r as u32;
+        if shown.row(row) {
+            if cells.iter().any(filled) {
+                bands.hidden_row(row);
+            }
+            continue;
+        }
+        for (c, value) in cells.iter().enumerate() {
+            let column = c as u32;
+            if !filled(value) {
+                continue;
+            }
+            if shown.column(column) {
+                bands.hidden_column(row, column);
+                continue;
+            }
+            let Some((style, _)) = looks.of(sheet, r, c) else {
+                unknown += 1;
+                continue;
+            };
+            let kind = match value {
+                CellValue::String(s) => bands::Value::Text(s),
+                CellValue::Number(_) if style.date() => bands::Value::Date,
+                CellValue::Number(n) => bands::Value::Number(*n),
+                _ => bands::Value::Other,
+            };
+            bands.cell(row, column, kind);
+            budget.total += 1;
+            if budget.total > out.limits.max_cells {
+                return Err(Error::Limit("max_cells", out.limits.max_cells));
+            }
+        }
+    }
+    let name = &sheet.name;
+    if unknown > 0 {
+        let cells = match unknown {
+            1 => "a cell".to_owned(),
+            n => format!("{n} cells"),
+        };
+        lost(
+            out,
+            format!("Left out {cells} of sheet {name} whose number format cannot be read."),
+        );
+    }
+    let spans = bands::apart(out, name, merges(sheet));
+    let (rows, columns) = bands.concealed();
+    let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
+    let bold = looks.bold(sheet, shown, bands::undecided(&bands));
+    let mut unseen = Unseen::new(spans, Vec::new());
+    let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
+    bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
+    for band in bands {
+        budget.remaining = budget
+            .remaining
+            .checked_sub(band.area())
+            .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
+        let mut writer = Writer::new(out, name, &band)?;
+        let mut room = out.limits.max_output_bytes;
+        for &r in &band.rows {
+            let mut values = Vec::new();
+            let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
+            for (c, value) in row.iter().enumerate() {
+                if !filled(value) || shown.column(c as u32) {
+                    continue;
+                }
+                let (at, cells) = ((r as usize, c), out.include_table_cells);
+                let Some((text, stored)) = looks.text(&mut unseen, sheet, at, value, cells) else {
+                    continue;
+                };
+                room = room.checked_sub(text.len()).ok_or(Error::Limit(
+                    "max_output_bytes",
+                    out.limits.max_output_bytes,
+                ))?;
+                values.push((c as u32, text, stored));
+            }
+            writer.row(out, &mut values)?;
+        }
+        writer.finish(out)?;
+    }
+    left_out(out, "rows", rows);
+    left_out(out, "columns", columns);
+    unseen.report(out, name, true);
+    Ok(())
+}
+
+fn merges(sheet: &Sheet) -> Vec<Dimensions> {
+    let merges = sheet.merged_cells.iter().copied();
+    merges
+        .filter(|&(top, bottom, left, right)| top <= bottom && left <= right)
+        .map(|(top, bottom, left, right)| Dimensions {
+            start: (top.into(), left.into()),
+            end: (bottom.into(), right.into()),
+        })
+        .filter(|span| span.end.1 < bands::MAX_COLUMNS)
+        .collect()
+}
+
+/// The text of a paragraph that has one only.
+fn plain(paragraph: &Paragraph) -> Option<&str> {
+    match paragraph.content.as_slice() {
+        [InlineContent::Text(span)] => Some(&span.text),
+        _ => None,
+    }
+}
+
+/// Moves the pictures, which office_oxide puts behind the last sheet, to the sheets that show them.
+fn pictures(records: &Records, sections: &mut [Section]) {
+    let mut images = Vec::new();
+    for section in sections.iter_mut() {
+        let found = section
+            .elements
+            .extract_if(.., |element| matches!(element, Element::Image(_)));
+        images.extend(found);
+    }
+    let places = match images.is_empty() {
+        true => return,
+        false => records.pictures(),
+    };
+    for element in images {
+        if let Element::Image(image) = &element
+            && let Some(&sheet) = image.data.as_deref().and_then(|data| places.get(data))
+            && let Some(section) = sections.get_mut(sheet)
+        {
+            section.elements.push(element);
+        }
+    }
+}
+
+/// The sections that office_oxide makes of a workbook: one for each sheet, in their order, and
+/// behind them one with the texts of all charts.
+pub(super) struct Sheets<'a> {
+    book: &'a XlsDocument,
+    records: Records,
+    looks: Looks,
+    budget: Budget,
+}
+
+impl<'a> Sheets<'a> {
+    pub fn new(
+        out: &mut Builder,
+        records: Records,
+        book: &'a XlsDocument,
+        sections: &mut [Section],
+    ) -> Self {
+        if records.cut {
+            lost(
+                out,
+                "The workbook ends early. What follows is missing.".into(),
+            );
+        }
+        if records.unsure {
+            lost(
+                out,
+                "Left out pictures and charts: the workbook does not say clearly whether they show."
+                    .into(),
+            );
+        }
+        pictures(&records, sections);
+        left_out(out, "pictures", records.unseen());
+        Self {
+            book,
+            looks: Looks::new(&records),
+            budget: Budget {
+                total: 0,
+                remaining: out.limits.max_cells,
+                spare: out.limits.max_cells / 8,
+            },
+            records,
+        }
+    }
+
+    /// Takes out of a section what its sheet hides, apart from its cells. False when nothing of the
+    /// section may be told.
+    pub fn strip(&self, out: &mut Builder, index: usize, section: &mut Section) -> bool {
+        let Some(sheet) = self.book.sheets.get(index) else {
+            self.charts(section);
+            return !section.elements.is_empty();
+        };
+        let shown = self.records.sheets.get(index);
+        let Some((shown, true)) = shown.and_then(|shown| Some((shown, shown.open?))) else {
+            match shown.and_then(|shown| shown.open) {
+                Some(_) => left_out(out, "sheets", 1),
+                None => lost(
+                    out,
+                    "Left out a sheet: the file does not say whether it is hidden.".into(),
+                ),
+            }
+            return false;
+        };
+        let name = &sheet.name;
+        if shown.short_cells {
+            lost(
+                out,
+                format!("A cell record on sheet {name} is cut short. Some values may be missing."),
+            );
+        }
+        if let Some(what) = shown.unclear {
+            lost(
+                out,
+                format!(
+                    "Left out the contents of sheet {name}: it hides {what}, and the file does not say which."
+                ),
+            );
+        } else if shown.lost {
+            lost(
+                out,
+                format!(
+                    "Left out rows or columns of sheet {name}: their records do not say whether they show."
+                ),
+            );
+        }
+        section.elements.retain(|element| match element {
+            Element::Table(_) => shown.unclear.is_none(),
+            // The notes of a sheet are numbered in its order.
+            Element::Endnote(note) => {
+                let note = sheet.comments.get(note.id as usize);
+                shown.unclear.is_none()
+                    && note.is_some_and(|note| {
+                        !shown.disputed.contains(&(note.row, note.col))
+                            && !shown.row(note.row.into())
+                            && !shown.column(note.col.into())
+                    })
+            }
+            // office_oxide says where it cut a table short. The one that is written here is whole.
+            Element::Paragraph(paragraph) => !plain(paragraph).is_some_and(|text| {
+                text.starts_with('[')
+                    && (text.ends_with(" rows]") && text.contains(" worksheet truncated at ")
+                        || text.ends_with(" too many overlapping ranges]"))
+            }),
+            _ => true,
+        });
+        true
+    }
+
+    /// Takes out the texts of charts that nobody can see, each with the heading over it.
+    fn charts(&self, section: &mut Section) {
+        let seen = self.records.charts();
+        let mut heading = None;
+        for element in std::mem::take(&mut section.elements) {
+            match &element {
+                Element::Heading(_) => heading = Some(element),
+                Element::Paragraph(paragraph) => {
+                    let own = heading.take();
+                    if own.is_none() || plain(paragraph).is_some_and(|text| seen.contains(text)) {
+                        section.elements.extend(own);
+                        section.elements.push(element);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Writes the tables of a sheet in place of the one that office_oxide made.
+    pub fn write(&mut self, out: &mut Builder, index: usize) -> Result<()> {
+        let sheet = self.book.sheets.get(index);
+        match sheet.zip(self.records.sheets.get(index)) {
+            Some((sheet, shown)) => table(out, &self.looks, &mut self.budget, sheet, shown),
+            None => Ok(()),
+        }
+    }
+
+    /// Text boxes can be the only content of a worksheet.
+    pub fn shapes(&self, out: &mut Builder, index: usize) -> Result<()> {
+        let Some(sheet) = self.book.sheets.get(index) else {
+            return Ok(());
+        };
+        let captions = self.records.captions(index);
+        left_out(out, "shapes", captions.hidden);
+        if captions.lost != 0 {
+            let what = match captions.lost {
+                1 => "a shape".to_owned(),
+                n => format!("{n} shapes"),
+            };
+            lost(
+                out,
+                format!(
+                    "Left out text of {what} on sheet {} because the drawing records are incomplete or inconsistent.",
+                    sheet.name
+                ),
+            );
+        }
+        crate::sheet_shapes::emit(out, None, &sheet.name, captions.visible)
+    }
+}

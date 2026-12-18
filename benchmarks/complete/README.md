@@ -26,6 +26,13 @@ python benchmarks/rules/public.py target/public-books
 python -I benchmarks/run.py --complete --public target/public-books --field-data target/field --out target/verified
 ~~~
 
+A machine that holds the [local data](../local_data.py) rebuilds both input folders from the frozen corpus without a download. Each file is checked against its hash.
+
+~~~sh
+python benchmarks/local_data.py view field target/field
+python benchmarks/local_data.py view public target/public-books
+~~~
+
 The second command below adds the binary Word proxy. The first explains additional formula coordinates for the new workbooks. Use LibreOffice for the DOC reference. These reports are diagnostic and separate from the portable snapshot check.
 
 ~~~sh

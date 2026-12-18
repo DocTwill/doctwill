@@ -7,6 +7,33 @@ import doctwill
 import pytest
 
 
+def test_failed_batch_write_closes_the_file_before_cleanup(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from doctwill import compat
+
+    temp = compat.NamedTemporaryFile(dir=tmp_path, delete=False)
+    monkeypatch.setattr(compat, "NamedTemporaryFile", lambda **_: temp)
+    unlink = Path.unlink
+
+    def fail(_):
+        raise OSError("no space")
+
+    def remove(path, **options):
+        # Windows refuses deletion while this handle is still open.
+        if not temp.closed:
+            raise PermissionError("file is in use")
+        unlink(path, **options)
+
+    monkeypatch.setattr(temp, "write", fail)
+    monkeypatch.setattr(Path, "unlink", remove)
+    with pytest.raises(OSError, match="no space"):
+        compat.UnifiedDocumentLoader._save_result(
+            SimpleNamespace(content="result"), tmp_path / "out", doctwill.OutputFormat.MARKDOWN
+        )
+    assert temp.closed and not list(tmp_path.iterdir())
+
+
 def test_stale_values_behind_worksheet_merge(tmp_path):
     xlsxwriter = pytest.importorskip("xlsxwriter")
     path = tmp_path / "accounts.xlsx"
@@ -87,7 +114,13 @@ def test_matching_adjacent_image_strips_are_read_once(tmp_path):
     page.drawString(80, 740, "West inventory, monthly receipts")
     for n in range(10):
         part = tmp_path / f"strip{n}.png"
-        image.new("RGB", (400, 8), (20 * n, 10, 0)).save(part)
+        strip = image.new("RGB", (400, 8), (20 * n, 10, 0))
+        # Marks like letters, so that the figure may carry text.
+        for x in range(100, 300):
+            for y in range(2, 7):
+                if x % 12 < 7:
+                    strip.putpixel((x, y), (255, 255, 255))
+        strip.save(part)
         page.drawImage(str(part), 100, 500 - n * 8, 400, 8)
     page.save()
     shapes = []
@@ -106,8 +139,11 @@ def test_matching_adjacent_image_strips_are_read_once(tmp_path):
 
 def test_low_confidence_answer_not_indexed_or_cached(tmp_path):
     image = pytest.importorskip("PIL.Image")
+    draw = pytest.importorskip("PIL.ImageDraw")
     png = io.BytesIO()
-    image.new("RGB", (90, 130), "white").save(png, format="PNG")
+    page = image.new("RGB", (90, 130), "white")
+    draw.Draw(page).text((10, 50), "words", fill="black")
+    page.save(png, format="PNG")
     values = iter([20.0, 92.0])
     ocr = SimpleNamespace(
         cache_key="provider", recognize=lambda *_: {"text": "words", "confidence": next(values)}
@@ -124,9 +160,12 @@ def test_count_mixed_pdf_before_sending_and_keep_spend_on_partial_read(tmp_path)
     image = pytest.importorskip("PIL.Image")
     path = tmp_path / "mixed.pdf"
     page = pdf.Canvas(str(path), pagesize=(600, 800))
+    draw = pytest.importorskip("PIL.ImageDraw")
     for n in (100, 100, 160):
         part = tmp_path / f"figure{n}.png"
-        image.new("RGB", (n, n), "green").save(part)
+        figure = image.new("RGB", (n, n), "green")
+        draw.Draw(figure).text((10, n // 2), "Total 18", fill="black")
+        figure.save(part)
         page.drawString(30, 600, "Monthly figures")
         page.drawImage(str(part), 100, 50)
         page.showPage()
@@ -191,6 +230,25 @@ def test_wide_row_packs_fields_without_losing_keys_or_combining_rows():
             assert sum(c.count(f"cost-{i:03}: {i}") for c in rows) == 1
 
 
+def emf_bitmap():
+    import struct
+
+    from PIL import Image
+
+    dib = io.BytesIO()
+    Image.new("RGB", (90, 80), "blue").save(dib, format="BMP")
+    pixels = dib.getvalue()[14:]
+    header = bytearray(108)
+    struct.pack_into("<II", header, 0, 1, len(header))
+    record = bytearray(80)
+    struct.pack_into("<II", record, 0, 81, 80 + len(pixels))
+    struct.pack_into("<10I", record, 40, 90, 80, 80, 40, 120, len(pixels) - 40, 0, 0xCC0020, 90, 80)
+    trailer = struct.pack("<5I", 14, 20, 0, 0, 20)
+    raw = header + record + pixels + trailer
+    struct.pack_into("<4sIII", raw, 40, b" EMF", 0x10000, len(raw), 3)
+    return raw
+
+
 def test_office_bitmap_wrapper_requires_a_complete_drawing(tmp_path):
     import struct
     import zipfile
@@ -203,17 +261,7 @@ def test_office_bitmap_wrapper_requires_a_complete_drawing(tmp_path):
     page.add_picture(str(png))
     base = tmp_path / "base.docx"
     page.save(base)
-    dib = io.BytesIO()
-    image.new("RGB", (90, 80), "blue").save(dib, format="BMP")
-    pixels = dib.getvalue()[14:]
-    header = bytearray(108)
-    struct.pack_into("<II", header, 0, 1, len(header))
-    record = bytearray(80)
-    struct.pack_into("<II", record, 0, 81, 80 + len(pixels))
-    struct.pack_into("<10I", record, 40, 90, 80, 80, 40, 120, len(pixels) - 40, 0, 0xCC0020, 90, 80)
-    trailer = struct.pack("<5I", 14, 20, 0, 0, 20)
-    raw = header + record + pixels + trailer
-    struct.pack_into("<4sIII", raw, 40, b" EMF", 0x10000, len(raw), 3)
+    raw = emf_bitmap()
     wrapped = tmp_path / "wrapped.docx"
 
     def load_picture(raw):

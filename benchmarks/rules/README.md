@@ -1,6 +1,6 @@
 # Offline rule benchmark
 
-From a checkout of DocTwill 0.2.0.dev5, use CPython 3.12 and the Rust build prerequisites in the [main README](../../README.md). This example creates an isolated environment. Dependency installation may need a network. The core run uses the committed [fixture archive](matched.zip) and has no network step, API key, model weights, Tesseract, office converter or private data dependency.
+Use CPython 3.12 and the Rust build prerequisites to run the committed fixture archive. Dependency installation may need a network. The replay uses local fixtures and needs no provider, OCR program or office converter. [Build prerequisites](../../README.md#build-from-source) · [Fixture archive](matched.zip)
 
 ~~~sh
 python3.12 -m venv .venv
@@ -10,7 +10,7 @@ maturin develop --release --locked
 python -I benchmarks/run.py
 ~~~
 
-The command writes candidate CSVs and timing JSON to `target/benchmarks/rules`. It checks the archive digest and membership against the native format enum, and exits unsuccessfully if any deterministic output differs from the committed CSVs. A clean clone should match the reference on the documented environment. Repeat on a new output path using `--out FOLDER`. Only use `--record` to refresh a reviewed reference after examining the diff. Timing is deliberately excluded from byte comparisons.
+The command checks the frozen archive's digest and extension list, writes candidate CSVs and timing JSON to `target/benchmarks/rules`, and exits with an error when deterministic output differs from the historical CSVs. To reproduce those scores, build the 0.1.1 source at commit `dc077fe`. Repeat on a new output path with `--out FOLDER`. Timing is excluded from the comparison.
 
 ## What is measured
 

@@ -1,16 +1,7 @@
 # Adapted from doc2mark 0.10.0. See DOC2MARK-LICENSE.txt.
-"""Shared LibreOffice (soffice) conversion helper.
+"""Optional conversion of local Office files by the LibreOffice executable.
 
-Used by both the :class:`LegacyProcessor` (.doc/.xls/.ppt -> modern OOXML) and the
-Office image-dominance route (.docx/.pptx -> .pdf). Degrades gracefully when
-LibreOffice is not installed: :func:`find_libreoffice` returns ``None`` and callers
-fall back to native extraction rather than failing hard.
-
-Every conversion runs with its own throwaway LibreOffice user profile
-(``-env:UserInstallation``). Instances that share a profile hand their work to
-whichever one started first and exit, so concurrent conversions from
-``batch_process(max_workers>1)`` or ``doctwill --parallel`` used to fail with a
-missing output file; separate profiles make them independent.
+The typed XLS reader can invoke this helper. Each conversion gets a fresh profile.
 """
 
 import logging
@@ -68,8 +59,8 @@ def convert_office_to(
     """Convert ``input_path`` to ``target_format`` (e.g. ``"pdf"``, ``"docx"``) with
     LibreOffice and return the converted file path.
 
-    Each attempt uses a fresh LibreOffice user profile, so any number of conversions
-    can run at the same time; a failed attempt is retried once.
+    Each attempt uses a fresh LibreOffice profile. A conversion failure is
+    retried once unless the attempt timed out.
 
     Args:
         input_path: source document.

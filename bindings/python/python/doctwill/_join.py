@@ -1,0 +1,157 @@
+"""Join neighbouring passages of one area while they fit, so that no heading, line or table row stands alone.
+
+A joined passage cites every block of its parts once, in order. Only context that the chunker repeated at
+the start of a part is left out when the passage carries it already: the heading path of the same section,
+or the heading and header of the same table. A part that only draws a rule, such as a line of asterisks
+between two pages, is left out, so that it does not cut the passages around it. A writer draws rules with
+white space, punctuation and the ASCII signs = ~ + | ^ and the grave accent; every other sign is text, such
+as Braille, mathematics, emoji, ratings, ballot boxes, currency and music, and stays. No document loses all
+its parts so, and no heading: a rule under a heading goes only where another part of its section shows it.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from ._line_budget import LineBudget
+
+# One passage of these kinds is one addressable unit with its own citation: a worksheet row, grid or
+# sheet, a formula, a JSON record, a procedure, a form control or a drawing element.
+_ALONE = frozenset(
+    {"row", "grid", "sheet", "formula", "record", "procedure", "control", "cad", "video", "audio", "media"}
+)
+# These join only parts of themselves.
+_WHOLE = frozenset({"table", "chart", "image"})
+_RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
+# Signs of ASCII that draw rules besides punctuation: = ~ + | ^ `.
+_DRAWING = frozenset("=~+|^`")
+
+
+def join(graph, chunks, max_size, measure):
+    """Join each chunk to the passage before while both belong to one area and their text fits max_size."""
+    from .layout import LayoutChunk
+
+    lookup = {b.id: b for b in graph.blocks}
+    parts = []
+    for chunk in chunks:
+        area = _area(lookup, chunk)
+        head = _head(lookup, chunk)
+        body = chunk.text if head is None else chunk.text.partition("\n")[2]
+        parts.append((chunk, area, head, area is not None and _drawn(body)))
+    # A rule goes, unless the document has nothing else.
+    if all(rule for *_, rule in parts):
+        parts = [(chunk, area, head, False) for chunk, area, head, _ in parts]
+    # A rule under a heading, such as a dash that is a section's only line, would take the heading with it: it
+    # goes only where another part of its section shows that heading, so that no passage loses a line that the
+    # document shows.
+    shown = {(chunk.parent, head) for chunk, _, head, rule in parts if head is not None and not rule}
+    parts = [
+        (chunk, area, head, rule and (head is None or (chunk.parent, head) in shown))
+        for chunk, area, head, rule in parts
+    ]
+    # Retain the first chunk as received. A second chunk opens private
+    # lists for the join, so later extensions need no more prefix copies.
+    out, lines = [], []
+    area_of_last = previous = None
+    budget = LineBudget(measure, max_size)
+
+    def finish():
+        if len(lines) > 1:
+            first = out[-1]
+            out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
+
+    for chunk, area, head, rule in parts:
+        if rule:
+            continue
+        if area is not None and area == area_of_last:
+            extra = _rest(chunk.text, area, lines[0], previous, head)
+            if budget.fits(lines, extra):
+                if len(lines) == 1:
+                    first = out[-1]
+                    ids, sources = list(first.block_ids), list(first.sources)
+                    seen = set(ids)
+                    rows = first.rows
+                lines.append(extra)
+                for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
+                    if key not in seen:
+                        seen.add(key)
+                        ids.append(key)
+                        sources.append(source)
+                if rows and chunk.rows:
+                    # Parts of one table: the rows of both, and the table cited up to the last of them.
+                    rows = (rows[0], chunk.rows[1])
+                    if "last_row" in chunk.sources[0]:
+                        sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
+                else:
+                    rows = None
+                previous = head
+                continue
+        finish()
+        out.append(chunk)
+        area_of_last, previous = area, head
+        lines = [chunk.text]
+        budget.clear()
+    finish()
+    for i, chunk in enumerate(out):
+        chunk.index = i
+    return out
+
+
+def _drawn(text):
+    """True when text only draws: white space, punctuation (Unicode categories P and Z) and = ~ + | ^ `."""
+    return all(c.isspace() or c in _DRAWING or unicodedata.category(c)[0] in "PZ" for c in text)
+
+
+def _area(lookup, chunk):
+    block = lookup[chunk.block_ids[0]]
+    if block.kind in _ALONE:
+        return None
+    if block.kind in _WHOLE:
+        return ("part", chunk.block_ids[0])
+    source = chunk.sources[0]
+    # Pages and slides join: a slide that holds only its title, or a page that holds one line, says too
+    # little to be found alone.
+    return (
+        "code" if block.kind == "code" else "prose",
+        source.get("sheet"),
+        source.get("layout"),
+        source.get("layer"),
+    )
+
+
+def _head(lookup, chunk):
+    """The heading path on the first line of a chunk, when the chunker put it there."""
+    path = []
+    parent = lookup[chunk.block_ids[0]].parent
+    seen = set()
+    while parent and parent not in seen:
+        seen.add(parent)
+        node = lookup[parent]
+        if node.text:
+            path.append(node.text)
+        parent = node.parent
+    if not path:
+        return None
+    line, newline, _ = chunk.text.partition("\n")
+    if newline and (line == " › ".join(reversed(path)) or line in path):
+        return line
+    return None
+
+
+def _rest(text, area, first, previous, head):
+    """The text of the next part without the leading context that the passage gives already."""
+    if area[0] == "part":
+        lines = text.split("\n")
+        # Parts of one table repeat its heading and header. Stop after a Markdown rule: a data row
+        # below it may well equal another one.
+        shown = first.split("\n")
+        same = 0
+        while same < min(len(lines), len(shown)) - 1 and lines[same] == shown[same]:
+            same += 1
+            if _RULE.fullmatch(shown[same - 1].strip()):
+                break
+        return "\n".join(lines[same:])
+    if head is not None and head == previous:
+        return text.partition("\n")[2]
+    return text

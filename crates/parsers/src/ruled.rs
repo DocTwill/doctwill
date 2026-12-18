@@ -1,12 +1,13 @@
 //! Recover rectangular cell spans from the actual drawn borders of PDF tables.
 //! Coordinates here are PDF points, increasing upwards.
+use super::pdf::{columns, paint};
 use doctwill_core::Merge;
-use pdf_oxide::{
+use doctwill_pdf::{
     elements::{PathContent, PathOperation},
-    geometry::Rect,
+    geometry::{Point, Rect},
     layout::TextSpan,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy)]
 struct Edge {
@@ -19,6 +20,8 @@ impl Edge {
         self.lo - 1.5 <= x && x <= self.hi + 1.5
     }
 }
+
+type Text<'a> = (Point, &'a TextSpan);
 
 pub struct Region {
     pub column_rules: Vec<f32>,
@@ -152,57 +155,105 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
             .1
             .push(e);
     }
-    components
+    // Blank runs stay: painted between two words, they part them.
+    let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
+    let found = components
         .into_values()
-        .filter_map(|(h, v)| build(&h, &v, spans, limit))
-        .collect()
+        .filter_map(|(h, v)| build(&h, &v, &texts, limit))
+        .collect();
+    enclosing(found, spans, &texts)
 }
 
-// A superscript is sometimes painted before the base text. Accept
-// only a small, raised glyph at the blank in a parenthesized unit.
-// Both spans must have been assigned to this same table cell.
-fn unit_power(small: &TextSpan, base: &TextSpan) -> Option<String> {
-    let exponent = match small.text.trim() {
-        "2" => "²",
-        "3" => "³",
-        _ => return None,
+// Rules around some columns of a table are no grid of it. Its rows are then
+// painted beyond them, and would lose their labels.
+fn enclosing(mut regions: Vec<Region>, spans: &[TextSpan], texts: &[Text]) -> Vec<Region> {
+    let pieces = (!regions.is_empty())
+        .then(|| paint::pieces(spans))
+        .flatten();
+    let Some(pieces) = pieces else {
+        return regions;
     };
-    let unit = base.text.trim();
-    let stem = unit.strip_suffix(" )")?.strip_prefix('(')?;
-    let fraction = stem.split_once('/')?;
-    if ![fraction.0, fraction.1]
+    let centre: HashMap<_, _> = texts
         .iter()
-        .all(|s| !s.is_empty() && s.chars().all(char::is_alphabetic))
-    {
-        return None;
+        .map(|(p, s)| (std::ptr::from_ref(*s), *p))
+        .collect();
+    let mut rows = vec![(0, 0); regions.len()];
+    for row in paint::groups(pieces).iter().flat_map(|g| &g.rows) {
+        let first = row.cells.iter().map(|c| c.lines[0].bits[0].span);
+        let mut at: Vec<_> = first
+            .map(|s| centre.get(&std::ptr::from_ref(s)).copied())
+            .map(|p| p.and_then(|p| regions.iter().position(|r| r.bbox.contains_point(&p))))
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        let beyond = at[0].is_none();
+        for i in at.into_iter().flatten() {
+            rows[i].0 += 1;
+            rows[i].1 += usize::from(beyond);
+        }
     }
-    let rise = (small.bbox.y - base.bbox.y) / base.font_size;
-    let offset = base.bbox.x + base.bbox.width - small.bbox.x;
-    if small.font_size < base.font_size * 0.75
-        && (0.25..1.35).contains(&rise)
-        && (0.0..base.font_size * 1.5).contains(&offset)
-    {
-        return Some(format!("({stem}{exponent})"));
-    }
-    None
+    let mut rows = rows.into_iter();
+    regions.retain(|_| {
+        let (all, beyond) = rows.next().unwrap_or_default();
+        beyond < 2 || beyond * 2 < all
+    });
+    regions
 }
 
-fn unit_wrap(last: &TextSpan, next: &TextSpan) -> bool {
-    let Some(start) = last.text.trim().strip_prefix('(') else {
-        return false;
+// Journals leave the outer sides of a grid open. The rules at the top and at
+// the bottom then end at the same place beyond the last vertical rule, and
+// the column between them has its own text.
+fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
+    let (xs, ys) = (axes(v), axes(h));
+    let (&[left, .., right], &[low, .., top]) = (&xs[..], &ys[..]) else {
+        return vec![];
     };
-    let Some(end) = next.text.trim().strip_suffix(')') else {
-        return false;
-    };
-    start.contains('/')
-        && start.ends_with(char::is_alphabetic)
-        && end.len() == 1
-        && end.starts_with(|c: char| c.is_ascii_lowercase())
-        && next.bbox.y < last.bbox.y
-        && last.bbox.y - next.bbox.y < 2.5 * last.font_size
+    if ys.len() * h.len() > 4_000_000 {
+        return vec![];
+    }
+    let mut sides = vec![];
+    for (inner, sign) in [(left, -1.), (right, 1.)] {
+        // Distances grow outwards on both sides.
+        let reach = |y: f32| {
+            let rules = h.iter().filter(|e| (e.axis - y).abs() < 1.5);
+            rules
+                .map(|e| if sign > 0. { e.hi } else { -e.lo })
+                .fold(f32::MIN, f32::max)
+        };
+        let outer = reach(top);
+        let level = |y: f32| (reach(y) - outer).abs() < 1.5;
+        let whole = v
+            .iter()
+            .any(|e| (e.axis - inner).abs() < 1.5 && e.lo < low + 3. && e.hi > top - 3.);
+        let own = |p: &Point| {
+            let x = p.x * sign;
+            inner * sign < x && x < outer && low < p.y && p.y < top
+        };
+        if whole
+            && outer > inner * sign + 6.
+            && level(low)
+            && ys[1..ys.len() - 1].iter().any(|y| level(*y))
+            && texts
+                .iter()
+                .filter(|(p, s)| own(p) && !s.text.trim().is_empty())
+                .take(2)
+                .count()
+                == 2
+        {
+            sides.push(Edge {
+                axis: outer * sign,
+                lo: low,
+                hi: top,
+            });
+        }
+    }
+    sides
 }
 
-fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Region> {
+fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize) -> Option<Region> {
+    let mut v = v.to_vec();
+    v.extend(open_sides(h, &v, texts));
+    let v = &v[..];
     let xs = axes(v);
     let mut ys = axes(h);
     ys.reverse();
@@ -219,7 +270,6 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         width: xs[nc] - xs[0],
         height: ys[0] - ys[nr],
     };
-    let mut values = vec![vec![String::new(); nc]; nr];
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
     for r in 0..nr {
@@ -260,59 +310,42 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
             }
         }
     }
-    let mut parts: Vec<_> = spans
-        .iter()
-        .filter(|s| bbox.contains_point(&s.bbox.center()))
-        .collect();
-    super::pdf_flow::sort_lines(&mut parts);
-    let mut previous = vec![None::<&TextSpan>; nr * nc];
-    for span in parts {
-        let p = span.bbox.center();
-        let r = ys
-            .partition_point(|y| *y > p.y)
-            .saturating_sub(1)
-            .min(nr - 1);
-        let c = xs
-            .partition_point(|x| *x <= p.x)
-            .saturating_sub(1)
-            .min(nc - 1);
-        let (row, col) = anchors[r * nc + c]?;
-        let value = &mut values[row][col];
-        let word = span.text.trim();
-        if word.is_empty() {
-            continue;
-        }
-        let last = &mut previous[row * nc + col];
-        if let Some(prior) = last
-            && let Some(unit) = unit_power(prior, span)
-        {
-            value.truncate(value.len() - prior.text.trim().len());
-            value.push_str(&unit);
-            *last = Some(span);
-            continue;
-        }
-        let wrapped = last.is_some_and(|s| unit_wrap(s, span));
-        let contiguous = last.is_some_and(|prior| {
-            if prior.text.ends_with(char::is_whitespace)
-                || span.text.starts_with(char::is_whitespace)
-            {
-                return false;
+    let inside = texts.iter().filter(|(p, _)| bbox.contains_point(p));
+    let row = |y: f32| ys.partition_point(|r| *r > y).saturating_sub(1).min(nr - 1);
+    let mut fields = paint::fields(inside.map(|(_, s)| *s), &xs, nr * nc, |p| {
+        let c = xs.partition_point(|x| *x <= p.x).saturating_sub(1);
+        let at = row(p.y) * nc + c.min(nc - 1);
+        anchors[at].map_or(at, |(r, c)| r * nc + c)
+    });
+    let mut order: Vec<usize> = fields.iter().flatten().map(|l| l.painted().0).collect();
+    order.sort_unstable();
+    merges.retain(|m| {
+        let at = (m.row - 1) * nc + m.column - 1;
+        m.rowspan < 2 || m.colspan > 1 || !in_turn(&fields[at], &order, &row) || {
+            for line in std::mem::take(&mut fields[at]) {
+                fields[row(line.y) * nc + m.column - 1].push(line);
             }
-            let prior = prior.bbox;
-            let gap = span.bbox.x - prior.x - prior.width;
-            let em = prior.height.min(span.bbox.height);
-            (prior.y - span.bbox.y).abs() < em * 0.18 && gap >= -em * 0.15 && gap < em * 0.15
-        });
-        if !value.is_empty()
-            && !wrapped
-            && !(contiguous
-                && (super::pdf_numbers::numeric_boundary(value, word)
-                    || super::pdf_numbers::split_word(value, word)))
-        {
-            value.push(' ');
+            false
         }
-        *last = Some(span);
-        value.push_str(word);
+    });
+    let mut shared = vec![false; nr];
+    for m in &merges {
+        shared[m.row - 1..m.row - 1 + m.rowspan].fill(true);
+    }
+    let mut values: Vec<Vec<String>> = Vec::with_capacity(nr);
+    let mut fields = fields.into_iter();
+    for shared in shared {
+        let lines: Vec<_> = fields.by_ref().take(nc).collect();
+        let records = (!shared).then(|| columns::records(&lines, &xs)).flatten();
+        if let Some(rows) = records.filter(|v| (nr + values.len() + v.len()) * nc <= limit) {
+            // The rows below move down.
+            for m in merges.iter_mut().filter(|m| m.row > values.len() + 1) {
+                m.row += rows.len() - 1;
+            }
+            values.extend(rows);
+        } else {
+            values.push(lines.into_iter().map(paint::lines_text).collect());
+        }
     }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
@@ -323,6 +356,20 @@ fn build(h: &[Edge], v: &[Edge], spans: &[TextSpan], limit: usize) -> Option<Reg
         fields: values,
         merges,
     })
+}
+
+// A rule can be missing between the rows of one column. The lines there are
+// then painted in turn with the other fields of their rows. `order` has the
+// places of all lines of the grid in the paint order.
+fn in_turn(lines: &[paint::Piece], order: &[usize], row: &impl Fn(f32) -> usize) -> bool {
+    let (mut pairs, mut turns) = (0, 0);
+    for w in lines.windows(2).filter(|w| row(w[0].y) != row(w[1].y)) {
+        let (from, to) = (w[0].painted().1, w[1].painted().0);
+        let between = order.partition_point(|s| *s <= from) < order.partition_point(|s| *s < to);
+        pairs += 1;
+        turns += usize::from(between);
+    }
+    turns >= 2 && turns * 10 >= pairs * 9
 }
 
 #[cfg(test)]

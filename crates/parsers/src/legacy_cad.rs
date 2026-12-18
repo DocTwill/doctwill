@@ -1,5 +1,7 @@
 //! Compatibility adapters for early drawing formats. Normalized coordinates
 //! are usable for inspection, but handles in this intermediate DXF are local.
+mod records;
+
 use doctwill_core::{Error, Result, invalid};
 use std::{
     fmt::Write,
@@ -11,41 +13,116 @@ use std::{
 };
 use wait_timeout::ChildExt;
 
+const CONVERTER: &str = "DOCTWILL_DWG2DXF";
+
+/// Version codes from before Release 10, the AutoCAD release behind them and
+/// whether the reader for their records takes them.
+const EARLY: [(&str, &str, bool); 11] = [
+    ("MC0.0", "1.0", false),
+    ("AC1.2", "1.2", false),
+    ("AC1.40", "1.4", false),
+    ("AC1.50", "2.0", true),
+    ("AC2.10", "2.1", true),
+    ("AC2.21", "2.2", true),
+    ("AC2.22", "2.2", true),
+    ("AC1001", "2.2", true),
+    ("AC1002", "2.5", true),
+    ("AC1003", "2.6", true),
+    ("AC1004", "Release 9", true),
+];
+
+/// An early drawing as R12 DXF text.
+pub(super) struct Normalized {
+    pub dxf: Vec<u8>,
+    pub method: &'static str,
+    pub partial: bool,
+    /// Each handle is the position of the record in the original file.
+    pub positions: bool,
+    pub warnings: Vec<String>,
+}
+
+impl Normalized {
+    fn partial(dxf: Vec<u8>, method: &'static str) -> Self {
+        Self {
+            dxf,
+            method,
+            partial: true,
+            positions: false,
+            warnings: vec![format!(
+                "Partial legacy CAD read via {method}. Handles are local to the normalized DXF. Check unsupported records and placements against the original."
+            )],
+        }
+    }
+}
+
+/// The version code a DWG file opens with.
+pub(super) fn version(bytes: &[u8]) -> String {
+    let code = bytes.iter().take(6).take_while(|b| b.is_ascii_graphic());
+    code.copied().map(char::from).collect()
+}
+
+fn early(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
+    let version = version(bytes);
+    EARLY.into_iter().find(|(code, ..)| *code == version)
+}
+
 pub(super) fn pre_r10(bytes: &[u8]) -> bool {
-    matches!(
-        bytes.get(..6),
-        Some(
-            b"AC1.40"
-                | b"AC2.10"
-                | b"AC2.21"
-                | b"AC2.22"
-                | b"AC1001"
-                | b"AC1002"
-                | b"AC1003"
-                | b"AC1004"
-        )
-    )
+    early(bytes).is_some()
+}
+
+/// Why no reader takes this DWG file. The version it states is always named.
+pub(super) fn unreadable(bytes: &[u8]) -> Error {
+    let version = version(bytes);
+    let digits = version.strip_prefix("AC").unwrap_or_default();
+    Error::Unsupported(match early(bytes) {
+        Some((_, release, readable)) => {
+            let reason = if readable {
+                "has a header that does not describe the file"
+            } else {
+                "has no reader"
+            };
+            format!(
+                "DWG version {version} (AutoCAD {release}) {reason}. Save the drawing as DXF, or set {CONVERTER} to an external converter"
+            )
+        }
+        None if digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()) => format!(
+            "DWG version {version} is unknown. AC1.50 (AutoCAD 2.0) to AC1032 (AutoCAD 2018) can be read. Save the drawing as one of them or as DXF"
+        ),
+        None => "the file does not start with a DWG version code".into(),
+    })
+}
+
+/// Turn a drawing from before Release 10 into DXF. An external converter that
+/// the operator configured has priority over the reader in this crate.
+pub(super) fn normalize(bytes: &[u8], encoding: Option<&str>, max: usize) -> Result<Normalized> {
+    if std::env::var_os(CONVERTER).is_some() {
+        return Ok(Normalized::partial(
+            convert(bytes, max)?,
+            "external dwg2dxf",
+        ));
+    }
+    let drawing = match early(bytes) {
+        Some((.., true)) => records::normalize(bytes, encoding, max)?,
+        _ => None,
+    };
+    drawing.ok_or_else(|| unreadable(bytes))
 }
 
 // Only an explicit, absolute executable path enables the external converter.
 // No user-supplied filenames, environment expansion or shell command lines.
-pub(super) fn convert(bytes: &[u8], max: usize) -> Result<Vec<u8>> {
+fn convert(bytes: &[u8], max: usize) -> Result<Vec<u8>> {
     // Some converters return a valid but empty DXF even for a signature
     // followed by padding. Never treat a missing drawing header as a read.
     if bytes.len() < 64 || bytes[6..64].iter().all(|b| *b == 0) {
         return Err(Error::Unsupported("missing legacy DWG header".into()));
     }
-    let tool = std::env::var_os("DOCTWILL_DWG2DXF")
+    let tool = std::env::var_os(CONVERTER)
         .map(PathBuf::from)
-        .ok_or_else(|| {
-            Error::Unsupported(
-                "pre-R10 DWG requires an explicitly configured DOCTWILL_DWG2DXF".into(),
-            )
-        })?;
+        .ok_or_else(|| unreadable(bytes))?;
     if !tool.is_absolute() {
-        return Err(Error::Option(
-            "DOCTWILL_DWG2DXF requires an absolute path".into(),
-        ));
+        return Err(Error::Option(format!(
+            "{CONVERTER} requires an absolute path"
+        )));
     }
     let temp = tempfile::tempdir()?;
     fs::write(temp.path().join("input.dwg"), bytes)?;
@@ -104,7 +181,7 @@ fn values<const N: usize>(raw: &str) -> Result<[f64; N]> {
 // Early text DXF uses a keyword/layer line followed by coordinate tuples.
 // Retain block definitions separately and route the normalized entities through
 // the normal placement code. Unsupported instructions are never executed.
-pub(super) fn early_dxf(bytes: &[u8], max: usize) -> Result<Vec<u8>> {
+pub(super) fn early_dxf(bytes: &[u8], max: usize) -> Result<Normalized> {
     let source = std::str::from_utf8(bytes.split(|b| *b == 0x1a).next().unwrap_or_default())
         .map_err(invalid)?;
     let mut rows = source.lines();
@@ -207,5 +284,8 @@ pub(super) fn early_dxf(bytes: &[u8], max: usize) -> Result<Vec<u8>> {
     if text.len() > max {
         return Err(Error::Limit("max_archive_bytes", max));
     }
-    Ok(text.into_bytes())
+    Ok(Normalized::partial(text.into_bytes(), "early DXF subset"))
 }
+
+#[cfg(test)]
+mod records_tests;

@@ -47,6 +47,8 @@ def html_cell(text: str, quote: bool = False) -> str:
 
 
 class TableStyle(str, Enum):
+    """Rendering styles for tables with merged cells. The default is MINIMAL_HTML."""
+
     MINIMAL_HTML = "minimal_html"
     MARKDOWN_GRID = "markdown_grid"
     STYLED_HTML = "styled_html"

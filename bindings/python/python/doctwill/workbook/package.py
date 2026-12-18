@@ -24,6 +24,10 @@ from xml.parsers import expat
 
 from doctwill.workbook.model import InvalidWorkbookError, WorkbookError, WorkbookLimitError, WorkbookLimits
 
+_RELATIONSHIPS = {
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+}
 _CHUNK = 1 << 16  # bytes parsed between two looks at the clock
 _MAX_TOKEN = 4 << 20  # one tag or comment; expat keeps it in memory until it ends
 _MAX_DEPTH = 256  # nested elements
@@ -142,7 +146,7 @@ def walk_xml(
 
     def local(name: str) -> str:
         space, _, tag = name.rpartition(" ")
-        return "r:" + tag if space.endswith("/relationships") else tag
+        return "r:" + tag if space in _RELATIONSHIPS else tag
 
     def on_start(name, attributes):
         nonlocal size, depth
@@ -193,17 +197,37 @@ def _check_directory(stream) -> None:
     at = tail.rfind(b"PK\x05\x06")
     if at < 0 or len(tail) - at < 22:
         raise InvalidWorkbookError("not an .xlsx package")
-    directory = struct.unpack_from("<I", tail, at + 12)[0]
+    directory, offset = struct.unpack_from("<II", tail, at + 12)
+    start = size - len(tail) + at - directory - offset
     locator = tail.rfind(b"PK\x06\x07", 0, at)
     if locator >= 0 and len(tail) - locator >= 20:
         stream.seek(min(struct.unpack_from("<Q", tail, locator + 8)[0], size))
         record = stream.read(56)
         if len(record) == 56 and record[:4] == b"PK\x06\x06":
+            start = struct.unpack_from("<Q", tail, locator + 8)[0] - sum(
+                struct.unpack_from("<QQ", record, 40)
+            )
             directory = max(
                 directory if directory != 0xFFFFFFFF else 0, struct.unpack_from("<Q", record, 40)[0]
             )
     if directory > _MAX_DIRECTORY:
         raise InvalidWorkbookError("the package lists too many parts")
+    if start > 0:
+        # An embedded workbook has a directory of its own. Accept a
+        # preceding ZIP only if it ends exactly at this one's beginning.
+        stream.seek(0)
+        if stream.read(4) == b"PK\x03\x04":
+            stream.seek(max(0, start - 65_557))
+            first = stream.read(min(start, 65_557))
+            end = first.rfind(b"PK\x05\x06")
+            if (
+                end < 0
+                or len(first) - end < 22
+                or len(first) - end != 22 + struct.unpack_from("<H", first, end + 20)[0]
+            ):
+                raise InvalidWorkbookError("missing outer ZIP directory")
+            if sum(struct.unpack_from("<II", first, end + 12)) != start - len(first) + end:
+                raise InvalidWorkbookError("missing outer ZIP directory")
 
 
 class Package:
@@ -338,6 +362,17 @@ def range_position(reference: str) -> tuple | None:
 # --------------------------------------------------------------------------- shared strings
 
 _ESCAPED = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def truth(value: str) -> bool | None:
+    """What an attribute says, if it is a truth value as the file formats write them."""
+    value = value.strip().lower()
+    return None if value not in ("1", "true", "on", "0", "false", "off") else value in ("1", "true", "on")
+
+
+def flagged(value: str | None) -> bool:
+    """Whether an attribute ``hidden`` hides. One that is no truth value does: nothing says that the thing shows."""
+    return value is not None and truth(value) is not False
 
 
 def unescape(text: str) -> str:

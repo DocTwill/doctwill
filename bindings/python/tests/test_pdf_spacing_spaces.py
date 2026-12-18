@@ -1,0 +1,130 @@
+"""Word spaces that a page makes by character spacing stay spaces.
+
+Some producers (Ghostscript's ps2pdf among them) write a line in pieces and
+make the space between two words by the character spacing of a piece of two
+letters (ISO 32000-1, 9.3.2): `3.967 Tc (nq) Tj` for the space of `seven
+quick`, then place the next piece where the second letter ends. The letter
+after such a space is then drawn with that spacing wherever it stands.
+"""
+
+import doctwill
+import pytest
+
+
+def stream(data):
+    return b"<</Length %d>>\nstream\n%s\nendstream" % (len(data), data)
+
+
+def write(path, objects):
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = {}
+    for number, body in objects.items():
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start, size = len(out), max(objects) + 1
+    out += b"xref\n0 1\n0000000000 65535 f \n"
+    for number, offset in offsets.items():
+        out += b"%d 1\n%010d 00000 n \n" % (number, offset)
+    out += b"trailer\n<</Root 1 0 R/Size %d>>\nstartxref\n%d\n%%%%EOF\n" % (size, start)
+    path.write_bytes(out)
+    return path
+
+
+def width(code):
+    c = chr(code)
+    if c == " ":
+        return 250
+    if c in "ijlt":
+        return 278
+    if c in "fr":
+        return 333
+    if c in "mw":
+        return 722
+    return 667 if c.isupper() else 500
+
+
+WIDTHS = b" ".join(b"%d" % width(c) for c in range(32, 256))
+FONT = (
+    b"<</Type/Font/Subtype/Type1/BaseFont/Plain/Encoding/WinAnsiEncoding"
+    b"/FirstChar 32/LastChar 255/Widths[" + WIDTHS + b"]/FontDescriptor 6 0 R>>"
+)
+DESCRIPTOR = (
+    b"<</Type/FontDescriptor/FontName/Plain/Flags 34/FontBBox[-100 -200 1000 900]"
+    b"/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>"
+)
+SIZE = 12
+
+
+def advance(text, tc, tw):
+    return sum(width(b) * SIZE / 1000 + tc + (tw if b == 32 else 0) for b in text)
+
+
+def pieces(parts, y=700):
+    """A line written piece by piece, each placed where the glyphs of the one before end."""
+    out = b"BT /F1 %d Tf 72 %d Td " % (SIZE, y)
+    move = 0.0
+    for text, tc, tw in parts:
+        out += b"%g Tc %g Tw %.4f 0 Td (%s) Tj " % (tc, tw, move, text)
+        move = advance(text, tc, tw) - tc
+    return out + b"ET "
+
+
+def justified(line, spaced, tw=0.968):
+    """A line whose spaces after the words in `spaced` are made by the character
+    spacing of a piece of the two letters around them, as Ghostscript does."""
+    parts, rest = [], line
+    for word in spaced:
+        at = rest.index(word + b" ") + len(word)
+        parts.append((rest[: at - 1], 0, tw))
+        parts.append((rest[at - 1 : at] + rest[at + 1 : at + 2], width(32) * SIZE / 1000 + tw, tw))
+        rest = rest[at + 2 :]
+    parts.append((rest, 0, tw))
+    return parts
+
+
+def read(tmp_path, content):
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>",
+        4: stream(content),
+        5: FONT,
+        6: DESCRIPTOR,
+    }
+    return " ".join(doctwill.load(str(write(tmp_path / "spacing.pdf", objects))).content.split())
+
+
+# A paragraph whose lines break at other words, as set by a justifying producer.
+PARAGRAPH = [
+    (b"Once upon a time there were seven quick foxes in the green valley", [b"seven", b"green"]),
+    (b"near the river. The office staff filed fluent reports on the", [b"staff"]),
+    (b"affinity of seven lakes, and a small boat carried twelve people", [b"of", b"twelve"]),
+]
+
+
+def test_spaces_made_by_character_spacing_part_words(tmp_path):
+    content = b"".join(
+        pieces(justified(line, spaced), 700 - 15 * k) for k, (line, spaced) in enumerate(PARAGRAPH)
+    )
+    text = read(tmp_path, content)
+    for line, _ in PARAGRAPH:
+        assert line.decode() in text, text
+
+
+def test_tracked_words_stay_whole(tmp_path):
+    # every letter spaced by the character spacing, the words by a space
+    line, spaced = PARAGRAPH[0]
+    content = pieces([(b"Annual report of the board", 2.0, 0)], 715) + pieces(justified(line, spaced))
+    text = read(tmp_path, content)
+    assert "Annual report of the board" in text, text
+
+
+@pytest.mark.parametrize("tc", [0.6, -0.4])
+def test_spacing_inside_a_word_parts_nothing(tmp_path, tc):
+    # a pair drawn a little apart or together, far less than a space
+    line = [(b"The office was ", 0, 0), (b"op", tc, 0), (b"en today.", 0, 0)]
+    first, spaced = PARAGRAPH[0]
+    content = pieces(line, 715) + pieces(justified(first, spaced))
+    text = read(tmp_path, content)
+    assert "The office was open today." in text, text

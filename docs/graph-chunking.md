@@ -1,6 +1,6 @@
 # Graph-aided chunks
 
-The Python API adds source-backed context to the same chunks a vector index can already consume. Use it when a value or a field name makes sense only in its original section, sheet, slide or drawing. The Rust loader still supplies the underlying document. This projection is available through `DocumentGraph` and `AgentDocument` in the Python package. It does not change the Rust or CLI chunk APIs.
+The Python API adds source-backed context to the same chunks a vector index can already consume. Use it when a value or a field name makes sense only in its original section, sheet, slide or drawing. The Rust loader still supplies the underlying document. This projection is available through `DocumentGraph` and `AgentDocument` in the Python package. Use the Python API for these graph options.
 
 ## One chunk, two uses
 
@@ -22,19 +22,22 @@ for hit in chunks:
 
 The limit above is 1,200 characters. It can be changed per call. Compare [passage lengths and total reading budgets](../benchmarks/outline/sizes.md) before choosing a value. For a token budget, pass a length function such as `measure=lambda text: len(encoding.encode_ordinary(text))`. The calling application embeds the passage, stores the evidence and decides how to retrieve it. DocTwill performs no search, model request, graph traversal by an agent, or network inference in this step.
 
-- A plain `chunks()` call still yields `LayoutChunk`. With `graph_aided=True`, each `GraphChunk` retains the same text, block IDs, positions and index. Its `index_text` is identical to `text` by default.
+- A plain `chunks()` call yields `LayoutChunk` objects. With `graph_aided=True`, `GraphChunk` keeps the text, positions, index and block IDs. Its `index_text` can omit running headers or footers from heading paths and can use a field-and-value projection for JSON and JSON Lines. For standalone prose and tables, `doctwill.index_text()` strips layout marks. [Text to embed and text to cite](ingestion.md#text-to-embed-and-text-to-cite)
 - `context_nodes` contains independently traceable context. Each full node has a source ID, kind, signal, title and location. A section title is a scope hint. A supporting page does not become a primary citation. `section_path` gives the IDs of shared section, sheet or grid ancestors.
 - `outline()` gives source ranges with zero-based inclusive block positions and one-based physical page numbers when available. A document without anchors falls back to source groups. A physical locator is marked `source` and is never a generated heading.
 - `index_titles=True` opts into a separate experimental index projection. It adds at most two short labels that fit with the entire original text. It never removes a value to fit a label. Evaluate this option against the target corpus before changing an index. [Measured regressions](../benchmarks/outline/README.md) include financial statements.
-- `iter_contextual_records(graph, graph_aided=True)` exposes the same object in `record.chunk`. The existing request representation is unchanged. Neighbor windows respect the inferred section path. For a previously streamed iterator, construct the document graph first if this option is needed.
+- With `pack_neighbors=True`, adjacent prose can join across pages, slides and sections in the same sheet, layout and layer. Code lines can join. Parts of the same table can join without repeating a header. Rows, grids, sheets, formulas, records, procedures, controls, drawing elements and timed media statements remain separate. A separator consisting only of punctuation or drawing marks can be dropped. A sole line under its heading stays, as do separators in a document that consists of them. A joined passage cites its retained blocks in order.
+- A counting callable can expose `measure.token_ends(text)` to supply character offsets of token boundaries for splitting long lines.
+- `iter_contextual_records(graph, graph_aided=True)` exposes the same object in `record.chunk`. Neighbor windows respect the inferred section path. For a previously streamed iterator, construct the document graph first if this option is needed.
 
 ## How context is assigned
 
-The design borrows the idea of a [source outline](https://github.com/VectifyAI/PageIndex/blob/d6edcddf39900033d955002a8afb56d9347b58a3/pageindex/flash/outline/tree.py) from PageIndex. DocTwill keeps a flat sequence of indexable passages and a parallel structure of locations. It implements no query-time tree search.
+The [source outline](https://github.com/VectifyAI/PageIndex/blob/d6edcddf39900033d955002a8afb56d9347b58a3/pageindex/flash/outline/tree.py) informed this design. DocTwill keeps a flat sequence of passages and a parallel structure of locations. The application chooses how to search them.
 
 | Input evidence | Context carried with a hit |
 |---|---|
 | Prose, Markdown, XML, Office documents and PDFs | Native headings, numbering and visual prominence where available. Only ancestors common to every block in the hit are inherited. |
+| PDF tables over several pages | Caption and header of the table for the parts on later pages, with the page that prints them. |
 | Tables, sheets and workbook workflows | Sheet, range, available field names, explicit dependency links, control targets and procedure calls. Workflow analysis requires `include_workflows=True`. Formulas and VBA remain static. |
 | Slides, images and charts | Slide or page scope, source-backed captions and explicit series references where present. OCR is a separate loader option. |
 | DXF and DWG | Placement, layout and layer locators where emitted. A placement stays distinct from its definition. |
@@ -84,9 +87,9 @@ for packet in doc.chunks(graph_aided=True, max_text_size=512, max_size=4096):
     )
 ~~~
 
-The serialized packet budget includes compact UTF-8 JSON measured as a Python string by default. A custom measure applies to both the text and the JSON. The text budget is at most one third of the packet budget. For 1,024 tokens of text allow at least 3,072 tokens for the packet and provide a token counter. Packet references resolve against `layout.nodes` in this envelope. IDs in `doc.graph` belong to the underlying graph.
+The packet budget counts characters in compact JSON by default. A custom measure applies to both the text and the JSON. The text budget is at most one third of the packet budget. For 1,024 tokens of text allow at least 3,072 tokens for the packet and provide a token counter. Packet references resolve against `layout.nodes` in this envelope. IDs in `doc.graph` belong to the underlying graph.
 
-The packet keeps primary citations first. Dense prose may split on source blocks. A wide row may split on cells, with each dependency kept with its own value. A title can be compacted to its ID, signal and label. A missing `index_text` means use `text`. An omission count or missing context calls for a larger packet or a lookup in the envelope. An oversized indivisible primary citation can still raise `ValueError`. For stable index IDs use the layout chunks, since packet partitions depend on the size budget.
+The packet keeps primary citations first. Dense prose may split on source blocks. A wide row may split on cells, with each dependency kept with its own value. A title can be compacted to its ID, signal and label. If `index_text` is absent, use `text` or the `content` entry of `packet.layers` when present. An omission count or missing context calls for a larger packet or a lookup in the envelope. An oversized indivisible primary citation can still raise `ValueError`. Keep the document digest, chunking settings and source IDs with the index. Changing a budget can change the partitions.
 
 ## What remains to validate
 

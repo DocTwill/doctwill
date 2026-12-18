@@ -1,0 +1,1016 @@
+//! HTML as Markdown blocks. Tables leave the converter as numbered slots and
+//! come back through the shared grid renderer.
+use super::{
+    Node, Plan, citations, elements,
+    unseen::{self, Unseen},
+    xhtml,
+};
+use crate::services::Session;
+use doctwill_core::{Builder, Error, Format, Kind, Limits, Result, Source, invalid};
+use htmd::{
+    Element, HtmlToMarkdown,
+    element_handler::{HandlerResult, Handlers},
+};
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Cells still allowed, and the tables met so far.
+type Tables = (usize, Vec<Option<Result<Plan>>>);
+/// Pictures written into a page as `data:` addresses: their Base64 data,
+/// and the number of pictures it shows from other addresses.
+type Written = Arc<Mutex<Pictures>>;
+
+#[derive(Default)]
+struct Pictures {
+    images: Vec<InlineImage>,
+    linked: usize,
+    /// Finish the surrounding link, emphasis or heading before inserting
+    /// the separate paragraphs with its picture readings.
+    defer: bool,
+}
+
+struct InlineImage {
+    data: String,
+    alternative: Option<String>,
+}
+
+/// The Base64 data of a `data:` address of a picture. Nothing else is
+/// taken: a page is never a reason to download anything.
+fn written(src: &str) -> Option<String> {
+    let src = src.trim();
+    let (head, data) = src.split_once(',')?;
+    let head = head.to_ascii_lowercase();
+    (head.starts_with("data:image/") && head.ends_with(";base64")).then(|| data.to_owned())
+}
+
+/// With OCR, a picture written into the page gets a numbered slot, between
+/// two U+0001, where it stands, to be read there. Any other picture is shown
+/// as without OCR, and counted when it comes from another address.
+fn slot(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let src = elements::attribute(el.node, "src");
+    let data = src.as_deref().and_then(written);
+    let Ok(mut found) = found.lock() else {
+        return elements::image(handlers, el);
+    };
+    let Some(data) = data else {
+        let shown = elements::image(handlers, el);
+        // A part of the same message is read where it stands.
+        let address = src.or_else(|| elements::attribute(el.node, "data-src"));
+        let part = address.as_deref().is_some_and(|a| {
+            a.trim()
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("cid:"))
+        });
+        if shown.is_some() && address.is_some_and(|a| !a.trim().is_empty()) && !part {
+            found.linked += 1;
+        }
+        return shown;
+    };
+    // A picture that the page keeps out of view, itself or by an element
+    // that holds it, is shown as without OCR and not read: the rule that
+    // hides text decides. So is the picture of a formula beside its MathML.
+    if super::Node::Html(el.node.clone()).copy() {
+        return elements::image(handlers, el);
+    }
+    if unseen::within(el.node) {
+        return elements::image(handlers, el);
+    }
+    // A decoration is on the page too, so it is read. Only its
+    // alternative text stays out, as without OCR.
+    let alternative = if elements::announced(el) {
+        elements::attribute(el.node, "alt").or_else(|| elements::attribute(el.node, "title"))
+    } else {
+        None
+    };
+    found.images.push(InlineImage { data, alternative });
+    if found.defer {
+        return Some(" ".into());
+    }
+    Some(marker(found.images.len() - 1).into())
+}
+
+fn marker(index: usize) -> String {
+    format!("\n\n\u{1}{index}\u{1}\n\n")
+}
+
+/// The outermost wrapper owns the picture slots. Its regular handler
+/// still chooses all Markdown punctuation and escapes the URL and title.
+fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if matches!(el.tag, "p" | "div")
+        && elements::attribute(el.node, "role").as_deref() != Some("heading")
+    {
+        return handlers.fallback(el);
+    }
+    // Moving a reading across a nested list can put two bullets together
+    // and move the picture below the entire sublist.
+    if el.tag == "li"
+        && el
+            .node
+            .children()
+            .iter()
+            .any(|n| matches!(n.tag_name(), Some("ul" | "ol")))
+    {
+        return handlers.fallback(el);
+    }
+    let (start, nested) = {
+        let mut pictures = found.lock().ok()?;
+        let nested = pictures.defer;
+        pictures.defer = true;
+        (pictures.images.len(), nested)
+    };
+    let result = if el.tag == "a" {
+        let mut body = handlers.walk_children_content(el.node, el.context);
+        if body.trim().is_empty() {
+            // Let the picture name an otherwise empty link. Once used as
+            // the label, its alternative need not follow a failed reading.
+            let mut pictures = found.lock().ok()?;
+            for image in &mut pictures.images[start..] {
+                if let Some(label) = image.alternative.take() {
+                    if body.trim().is_empty() {
+                        body.clear();
+                    } else {
+                        body.push(' ');
+                    }
+                    body.push_str(&label);
+                }
+            }
+        }
+        elements::linked(el, body)
+    } else {
+        handlers.fallback(el)
+    };
+    if nested {
+        return result;
+    }
+    let mut pictures = found.lock().ok()?;
+    pictures.defer = false;
+    if pictures.images.len() == start {
+        return result;
+    }
+    let mut result = result.unwrap_or_else(|| "".into());
+    for i in start..pictures.images.len() {
+        result.content.push_str(&marker(i));
+    }
+    Some(result)
+}
+
+/// Grid cells use their plain text, bypassing the HTML image handler.
+/// Keep that value and put any written pictures after the intact table.
+fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
+    if node.hidden() || node.copy() {
+        return;
+    }
+    if let Node::Html(img) = node
+        && node.tag() == "img"
+        && let Some(data) = img.attr("src").as_deref().and_then(written)
+        && let Ok(mut pictures) = found.lock()
+    {
+        if !pictures.defer {
+            slots.push_str(&marker(pictures.images.len()));
+        }
+        pictures.images.push(InlineImage {
+            data,
+            alternative: None,
+        });
+    }
+    for child in node.children() {
+        cell_pictures(&child, found, slots);
+    }
+}
+
+/// One converter for a document, or for every HTML value inside of one.
+pub(super) struct Reader {
+    converter: HtmlToMarkdown,
+    limits: Limits,
+    tables: Arc<Mutex<Tables>>,
+    /// The pictures shown in the page being converted.
+    pictures: Arc<AtomicUsize>,
+    /// With OCR, the pictures written into the page.
+    written: Option<Written>,
+}
+
+impl Reader {
+    pub(super) fn new(limits: Limits) -> Self {
+        Self::build(limits, None)
+    }
+
+    /// With OCR: the pictures written into the page are read where they stand.
+    pub(super) fn reading(limits: Limits) -> Self {
+        Self::build(limits, Some(Written::default()))
+    }
+
+    fn build(limits: Limits, written: Option<Written>) -> Self {
+        let tables = Arc::new(Mutex::new((0, Vec::new())));
+        let pictures = Arc::new(AtomicUsize::new(0));
+        let converter = converter(limits, &tables, &pictures, &written, &[]);
+        Self {
+            converter,
+            limits,
+            tables,
+            pictures,
+            written,
+        }
+    }
+
+    /// Convert one document or fragment. `left` is the number of table cells
+    /// the whole document may still hold.
+    pub(super) fn read(
+        &self,
+        text: &str,
+        limits: Limits,
+        left: &mut usize,
+        mut links: Option<&mut citations::Html>,
+    ) -> Result<Page> {
+        let (text, changes) = super::shallow::prepare(text);
+        let tree = self.converter.html_to_tree(&text)?;
+        // What nothing on the page can show is left out of all that reads it.
+        let mut unseen = Unseen::find(&tree.root());
+        let _page = unseen.enter();
+        // Keep recursive inline renderers away from excessively deep documents.
+        let mut node = tree.root();
+        let mut depth = 0;
+        'walk: loop {
+            if let Some(links) = &mut links {
+                links.visit(&node, limits.max_blocks)?;
+            }
+            if let Some(child) = node.first_child() {
+                if depth >= 160 {
+                    return Err(Error::Limit("markup_depth", 160));
+                }
+                depth += 1;
+                node = child;
+                continue;
+            }
+            // Leave each element whose content is done.
+            loop {
+                if let Some(next) = node.next_sibling() {
+                    node = next;
+                    break;
+                }
+                if depth == 0 {
+                    break 'walk;
+                }
+                depth -= 1;
+                node = node
+                    .parent()
+                    .ok_or_else(|| invalid("invalid HTML parent"))?;
+            }
+        }
+        let title = tree
+            .root()
+            .find(|n| n.tag_name() == Some("head"))
+            .and_then(|head| head.find(|n| n.tag_name() == Some("title")))
+            .map(|node| Node::Html(node).value(&mut vec![]))
+            .transpose()?
+            .unwrap_or_default()
+            .replace('\n', " ");
+        self.lock()?.0 = *left;
+        self.pictures.store(0, Ordering::Relaxed);
+        let skipping;
+        let converter = if unseen.tags.is_empty() {
+            &self.converter
+        } else {
+            skipping = converter(
+                self.limits,
+                &self.tables,
+                &self.pictures,
+                &self.written,
+                &unseen.tags,
+            );
+            &skipping
+        };
+        let mut text = converter.convert(&tree)?;
+        // A hint where a word may break is not part of the word.
+        if text.contains('\u{ad}') {
+            text = text.replace('\u{ad}', "");
+        }
+        let (rest, tables) = std::mem::take(&mut *self.lock()?);
+        *left = rest;
+        let pictures = match &self.written {
+            Some(found) => std::mem::take(&mut *found.lock().map_err(|_| invalid("pictures"))?),
+            None => Pictures::default(),
+        };
+        Ok(Page {
+            changes,
+            title,
+            text,
+            tables,
+            pictures: self.pictures.load(Ordering::Relaxed),
+            written: pictures.images,
+            linked: pictures.linked,
+            unseen: std::mem::take(&mut unseen.counts),
+            loading: unseen.loading,
+        })
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Tables>> {
+        self.tables
+            .lock()
+            .map_err(|_| invalid("invalid table collector"))
+    }
+}
+
+/// The converter of a reader, which passes over the elements of the tags `skipped` that nothing on
+/// the page being read can show.
+fn converter(
+    limits: Limits,
+    tables: &Arc<Mutex<Tables>>,
+    pictures: &Arc<AtomicUsize>,
+    written: &Option<Written>,
+    skipped: &[String],
+) -> HtmlToMarkdown {
+    let store = tables.clone();
+    let shown = pictures.clone();
+    let found = written.clone();
+    let in_table = written.clone();
+    let mut builder = elements::register(HtmlToMarkdown::builder())
+        // Nothing here runs scripts, so the text for that case applies.
+        .scripting_enabled(false)
+        .add_handler(vec!["img"], move |handlers: &dyn Handlers, el: &Element| {
+            let picture = match &found {
+                Some(found) => slot(found, handlers, el),
+                None => elements::image(handlers, el),
+            };
+            if picture.is_some() {
+                shown.fetch_add(1, Ordering::Relaxed);
+            }
+            picture
+        })
+        .add_handler(
+            // The elements that hold the copy of a formula for the eye.
+            vec!["span", "nobr"],
+            |handlers: &dyn Handlers, el: &Element| {
+                if Node::Html(el.node.clone()).copy() {
+                    None
+                } else {
+                    handlers.fallback(el)
+                }
+            },
+        )
+        .add_handler(
+            vec!["table"],
+            move |handlers: &dyn Handlers, el: &Element| {
+                let node = Node::Html(el.node.clone());
+                if node.hidden() {
+                    return None;
+                }
+                let mut plan = None;
+                match elements::arranges(&node) {
+                    Ok(true) => return Some(elements::arranged(handlers, el.node).into()),
+                    Ok(false) => {}
+                    Err(error) => plan = Some(Err(error)),
+                }
+                let mut state: std::sync::MutexGuard<Tables> =
+                    store.lock().expect("per-document table collector");
+                let plan = plan.unwrap_or_else(|| Plan::build(&node, &mut state.0, limits, 0));
+                let index = state.1.len();
+                state.1.push(Some(plan));
+                // HTML5 replaces or drops raw NUL and its character reference.
+                let mut slots = format!("\n\n\0{index}\0\n\n");
+                if let Some(found) = &in_table {
+                    cell_pictures(&node, found, &mut slots);
+                }
+                Some(slots.into())
+            },
+        );
+    if let Some(found) = written.clone() {
+        builder = builder.add_handler(
+            vec![
+                "a", "em", "strong", "i", "b", "s", "del", "strike", "h1", "h2", "h3", "h4", "h5",
+                "h6", "li", "dt", "p", "div", "sub", "sup", "q", "rt",
+            ],
+            move |handlers: &dyn Handlers, el: &Element| wrapper(&found, handlers, el),
+        );
+    }
+    if !skipped.is_empty() {
+        // What nothing on the page can show is passed over, whatever its tag.
+        builder = builder.add_handler(
+            skipped.iter().map(String::as_str).collect(),
+            |handlers: &dyn Handlers, el: &Element| {
+                if !Node::Html(el.node.clone()).hidden() {
+                    return handlers.fallback(el);
+                }
+                // Only what shows itself again in it is read.
+                let shown: String = unseen::islands(el.node)
+                    .iter()
+                    .filter_map(|island| handlers.handle(island, el.context))
+                    .map(|part| part.content)
+                    .collect();
+                if shown.is_empty() {
+                    None
+                } else {
+                    Some(shown.into())
+                }
+            },
+        );
+    }
+    builder.build()
+}
+
+/// The end of the warning for the hidden parts of the pages of a document.
+const UNSEEN: &str = " of the page that nothing on it shows.";
+/// The warning for a page that shows none of its words until a script runs.
+const LOADING: &str = "The page hides all its text until a script shows it; it was read whole.";
+
+/// The number of parts in the warning for hidden parts.
+fn unseen_count(warning: &str) -> Option<usize> {
+    let words = warning.strip_prefix("Left out ")?;
+    words.split(' ').next()?.parse().ok()
+}
+
+/// Report hidden content once, including pictures held in other MIME parts.
+pub(super) fn note_hidden(out: &mut Builder, counts: &[(&'static str, usize)]) {
+    let mut parts: usize = counts.iter().map(|(_, count)| count).sum();
+    if parts == 0 {
+        return;
+    }
+    for &(kind, count) in counts {
+        crate::visibility::left_out(out, kind, count);
+    }
+    let warnings = &mut out.doc.warnings;
+    let before = warnings.iter().position(|w| {
+        w.starts_with("Left out ") && w.ends_with(UNSEEN) && unseen_count(w).is_some()
+    });
+    if let Some(at) = before {
+        parts = parts.saturating_add(unseen_count(&warnings[at]).unwrap_or(0));
+        warnings.remove(at);
+    }
+    let plural = if parts == 1 { "" } else { "s" };
+    out.warn(format!("Left out {parts} hidden part{plural}{UNSEEN}"));
+}
+
+/// Markdown with a numbered slot, between two NUL characters, for each table.
+pub(super) struct Page {
+    changes: super::shallow::Changes,
+    title: String,
+    text: String,
+    tables: Vec<Option<Result<Plan>>>,
+    pictures: usize,
+    /// With OCR, the pictures written into the page, by slot, and the
+    /// number of pictures it shows from other addresses.
+    written: Vec<InlineImage>,
+    linked: usize,
+    /// What the page leaves out because nothing on it can show it, by kind, and whether it hides
+    /// all of its words until a script shows them.
+    unseen: Vec<(&'static str, usize)>,
+    loading: bool,
+}
+
+/// What a page shows to a reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    Words,
+    /// Pictures without words, and nothing else.
+    Pictures,
+    Nothing,
+}
+
+impl Page {
+    /// Whether the page has words, or only pictures without words of their
+    /// own. Such a picture is written `![](address)`, as signs in the text of
+    /// a page are escaped; a table counts as words.
+    pub(crate) fn shows(&self) -> Shows {
+        if self.text.contains('\0') {
+            return Shows::Words;
+        }
+        let mut rest = String::new();
+        let mut text = self.text.as_str();
+        while let Some(at) = text.find("![](") {
+            let Some(end) = text[at..].find(')') else {
+                break;
+            };
+            rest.push_str(&text[..at]);
+            text = &text[at + end + 1..];
+        }
+        rest.push_str(text);
+        match (crate::without_text::silent(&rest), self.pictures > 0) {
+            (false, _) => Shows::Words,
+            (true, true) => Shows::Pictures,
+            (true, false) => Shows::Nothing,
+        }
+    }
+
+    /// Count what the page leaves out because nothing on it can show it, and say so once.
+    /// One warning says it for all pages of a document.
+    pub(super) fn note_unseen(&self, out: &mut Builder) {
+        for name in &self.changes.missing {
+            out.warn(format!(
+                "Missing HTML closing tag </{name}>. The element may have ended early."
+            ));
+        }
+        if self.changes.flat {
+            out.warn("Deeply nested HTML was flattened to keep its text.".into());
+        }
+        if self.loading {
+            if !out.doc.warnings.iter().any(|w| w == LOADING) {
+                out.warn(LOADING.into());
+            }
+            return;
+        }
+        note_hidden(out, &self.unseen);
+    }
+
+    /// The whole content, if it is a single line.
+    pub(super) fn line(&self) -> Option<Cow<'_, str>> {
+        let text = self.text.trim();
+        (!text.contains(['\0', '\n'])).then(|| plain(text))
+    }
+
+    pub(super) fn write(self, out: &mut Builder) -> Result<()> {
+        self.write_reading(out, None)
+    }
+
+    /// Write the page; with OCR, read its pictures where they stand.
+    pub(super) fn write_reading(
+        mut self,
+        out: &mut Builder,
+        mut session: Option<&mut Session>,
+    ) -> Result<()> {
+        if let Some(session) = session.as_deref_mut() {
+            session.linked(self.linked);
+        }
+        let text = std::mem::take(&mut self.text);
+        let mut pieces = text.split('\0');
+        while let Some(part) = pieces.next() {
+            // Picture slots exist only when OCR reads; then U+0001 is nothing else.
+            let shown: Vec<&str> = match session {
+                Some(_) => part.split('\u{1}').collect(),
+                None => vec![part],
+            };
+            for (n, part) in shown.into_iter().enumerate() {
+                if n % 2 == 1 {
+                    let image = part
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| self.written.get(i))
+                        .ok_or_else(|| invalid("invalid HTML picture slot"))?;
+                    if let Some(session) = session.as_deref_mut() {
+                        let source = Source::Element {
+                            element: out.doc.blocks.len() + 1,
+                        };
+                        let mut pictures = crate::media::Pictures {
+                            session,
+                            parts: &mut |name: &str| {
+                                Err(format!("the picture {name} is not in the file"))
+                            },
+                        };
+                        let index = out.doc.readings.len();
+                        pictures.inline(out, &image.data, source.clone())?;
+                        // An alternative belongs to the page. Preserve it
+                        // if the picture produced no reading of its own. One
+                        // placeholder often stands for many pictures: what
+                        // counts for a repeat is what the first one gave.
+                        let readings = &out.doc.readings;
+                        let read = readings[index..].iter().any(|r| {
+                            let first = r.same_as.and_then(|i| readings.get(i)).unwrap_or(r);
+                            matches!(first.status, doctwill_core::ReadStatus::Read)
+                        });
+                        if let Some(alt) = &image.alternative
+                            && !read
+                        {
+                            out.block(alt, Kind::Text, source, None)?;
+                        }
+                    }
+                    continue;
+                }
+                let part = beside(part);
+                if !part.is_empty() {
+                    if !out.doc.content.is_empty() {
+                        out.append("\n\n")?
+                    }
+                    prose(out, part)?;
+                }
+            }
+            if let Some(slot) = pieces.next() {
+                let i = slot.parse::<usize>().map_err(invalid)?;
+                let table = self
+                    .tables
+                    .get_mut(i)
+                    .and_then(Option::take)
+                    .ok_or_else(|| invalid("invalid HTML table slot"))??;
+                table.emit(out, None)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Text beside a table, without the quote marks and bullets around the table
+/// itself: a grid always starts at the left edge.
+fn beside(mut part: &str) -> &str {
+    let bare = |line: &str| line[marks(line)..].trim().is_empty();
+    while let Some((first, rest)) = part.split_once('\n')
+        && bare(first)
+    {
+        part = rest;
+    }
+    while let Some((rest, last)) = part.rsplit_once('\n')
+        && bare(last)
+    {
+        part = rest;
+    }
+    if bare(part) { "" } else { part }
+}
+
+/// Length of the next sign that only nests a line: a space, a quote mark, a
+/// bullet, a number or the colon of a definition.
+fn sign(text: &str) -> usize {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if text.starts_with([' ', '>']) {
+        1
+    } else if text.starts_with(": ") {
+        2
+    } else if text.starts_with("*   ") {
+        4
+    } else if digits > 0 && text[digits..].starts_with(". ") {
+        digits + 2
+    } else {
+        0
+    }
+}
+
+/// Length of all signs that nest a line.
+pub(super) fn marks(line: &str) -> usize {
+    let mut at = 0;
+    loop {
+        match sign(&line[at..]) {
+            0 => return at,
+            length => at += length,
+        }
+    }
+}
+
+/// Spaces at the start of a line that no list around it accounts for, such as
+/// the rest of a list that a table has ended. `nests` holds the columns where
+/// the text of the open list entries begins.
+fn stray(line: &str, nests: &mut Vec<usize>) -> usize {
+    let spaces = |text: &str| text.len() - text.trim_start_matches(' ').len();
+    let indent = spaces(line);
+    nests.retain(|column| *column <= indent);
+    let stray = indent - nests.last().copied().unwrap_or(0);
+    let mut at = indent;
+    loop {
+        match sign(&line[at..]) {
+            0 => return stray,
+            1 => at += 1,
+            length => {
+                at += length;
+                at += spaces(&line[at..]);
+                nests.push(at - stray);
+            }
+        }
+    }
+}
+
+/// Length of the signs that make a line a heading.
+pub(super) fn hashes(line: &str) -> usize {
+    let count = line.bytes().take_while(|c| *c == b'#').count();
+    if (1..=6).contains(&count) && line[count..].starts_with(' ') {
+        count + 1
+    } else {
+        0
+    }
+}
+
+/// Length of the code span at the start of the text.
+fn span(text: &str) -> Option<usize> {
+    let ticks = text.bytes().take_while(|c| *c == b'`').count();
+    let mut at = ticks;
+    while let Some(next) = text[at..].find('`') {
+        at += next;
+        let run = text[at..].bytes().take_while(|c| *c == b'`').count();
+        at += run;
+        if run == ticks {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Whether the text after an ampersand makes it a character reference.
+fn reference(text: &str) -> bool {
+    let name = text.bytes().take(33).position(|c| c == b';');
+    name.is_some_and(|end| {
+        let name = text[..end].strip_prefix('#').unwrap_or(&text[..end]);
+        !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// Signs next to each other that could begin or end emphasis or code.
+struct Run {
+    at: usize,
+    end: usize,
+    sign: char,
+    escaped: bool,
+    opens: bool,
+    closes: bool,
+    keep: bool,
+}
+
+/// Drop the escapes a paragraph can do without, so that `AT\&T`, `snake\_case`
+/// and `\[1\]` read and search as their page shows them. An escape stays where
+/// its sign would begin a block or tag, pair up with another one or make a
+/// link.
+pub(super) fn plain(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let mut drops: Vec<usize> = vec![];
+    let mut runs: Vec<Run> = vec![];
+    let mut brackets: Vec<(usize, bool)> = vec![];
+    // False once no code span or no link ends in the rest of the text.
+    let (mut spans, mut links) = (true, true);
+    let mut last = None;
+    let mut start = marks(text);
+    let mut at = start;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let length = match c {
+            '\n' => {
+                start = at + 1 + marks(&rest[1..]);
+                Some(start - at)
+            }
+            '`' if spans => {
+                let length = span(rest);
+                spans = length.is_some();
+                length
+            }
+            ']' if links && rest[1..].starts_with('(') => {
+                let length = rest.find(')').map(|end| end + 1);
+                links = length.is_some();
+                length
+            }
+            _ => None,
+        };
+        if let Some(length) = length {
+            at += length;
+            last = Some(c);
+            continue;
+        }
+        let escaped = c == '\\' && rest[1..].starts_with(|c: char| c.is_ascii_punctuation());
+        let width = 1 + usize::from(escaped);
+        let sign = if escaped {
+            char::from(rest.as_bytes()[1])
+        } else {
+            c
+        };
+        let first = at == start;
+        let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        if matches!(sign, '*' | '_' | '~' | '`') {
+            let mut end = at + width;
+            while text[end..].starts_with(&rest[..width]) {
+                end += width;
+            }
+            let next = text[end..].chars().next();
+            // The rules of CommonMark for signs beside words and punctuation.
+            let point = |c: Option<char>| !space(c) && !c.is_some_and(char::is_alphanumeric);
+            let left = !space(next) && (!point(next) || space(last) || point(last));
+            let right = !space(last) && (!point(last) || space(next) || point(next));
+            let word = sign == '_';
+            runs.push(Run {
+                at,
+                end,
+                sign,
+                escaped,
+                opens: sign == '`' || left && (!word || !right || point(last)),
+                closes: sign == '`' || right && (!word || !left || point(next)),
+                // A bullet, a line across the page or the start of a listing.
+                keep: first
+                    && (space(next) && sign != '~' && sign != '`'
+                        || end - at > 2 * width && !matches!(sign, '*' | '_')),
+            });
+            last = Some(sign);
+            at = end;
+            continue;
+        }
+        if escaped {
+            let after = &rest[2..];
+            let next = after.chars().next();
+            let keep = match sign {
+                '\\' => next.is_none_or(|c| c == '\n' || c.is_ascii_punctuation()),
+                '&' => reference(after),
+                '[' => {
+                    brackets.push((at, first));
+                    true
+                }
+                ']' => match brackets.pop() {
+                    Some((_, first))
+                        if matches!(next, Some('(' | '[')) || first && next == Some(':') =>
+                    {
+                        true
+                    }
+                    opened => {
+                        drops.extend(opened.map(|(at, _)| at));
+                        false
+                    }
+                },
+                '$' | '.' | ')' => false,
+                // Typed lists read as lists, but a minus sign is none.
+                '-' => {
+                    first
+                        && !after
+                            .trim_start_matches(' ')
+                            .starts_with(char::is_alphabetic)
+                }
+                '+' | '>' => first,
+                '=' => {
+                    first
+                        && after
+                            .lines()
+                            .next()
+                            .is_none_or(|l| l.trim_matches('=').is_empty())
+                }
+                '#' => {
+                    first
+                        || after.trim_start_matches('#').starts_with('\n')
+                        || after.trim_matches('#').is_empty()
+                }
+                _ => true,
+            };
+            if !keep {
+                drops.push(at);
+            }
+        }
+        last = Some(sign);
+        at += width.max(sign.len_utf8());
+    }
+    drops.extend(brackets.into_iter().map(|(at, _)| at));
+    for sign in ['*', '_', '~', '`'] {
+        let mut open = false;
+        for run in runs.iter_mut().filter(|run| run.sign == sign) {
+            run.keep |= open && run.closes;
+            open |= run.opens;
+        }
+        let mut close = false;
+        for run in runs.iter_mut().rev().filter(|run| run.sign == sign) {
+            run.keep |= close && run.opens;
+            close |= run.closes;
+        }
+    }
+    for run in runs.iter().filter(|run| run.escaped && !run.keep) {
+        drops.extend((run.at..run.end).step_by(2));
+    }
+    drops.sort_unstable();
+    let mut result = String::with_capacity(text.len());
+    let mut from = 0;
+    for drop in drops {
+        result.push_str(&text[from..drop]);
+        from = drop + 1;
+    }
+    result.push_str(&text[from..]);
+    Cow::Owned(result)
+}
+
+/// Write Markdown with one block for each line.
+fn prose(out: &mut Builder, text: &str) -> Result<()> {
+    let mut nests = vec![];
+    // The signs that close the listing around a line, and its indentation.
+    let (mut fence, mut shift) = ("", 0);
+    let mut gap = true;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next = |from: usize| rest[from..].find('\n').map_or(rest.len(), |i| from + i + 1);
+        let mut end = next(0);
+        let value = rest[..end].trim_end_matches('\n');
+        let body = value[marks(value)..].trim_end();
+        let ticks = body.bytes().take_while(|c| *c == b'`').count();
+        if !fence.is_empty() || ticks > 2 && !body[ticks..].contains('`') {
+            if fence.is_empty() {
+                fence = &body[..ticks];
+                shift = stray(value, &mut nests);
+            } else if body == fence {
+                fence = "";
+            }
+            let blank = value.trim_start_matches(' ').len();
+            write(
+                out,
+                &value[shift.min(value.len() - blank)..],
+                Kind::Code,
+                None,
+            )?;
+            out.append(&rest[value.len()..end])?;
+            gap = false;
+            rest = &rest[end..];
+            continue;
+        }
+        // A paragraph goes on after a line break.
+        while rest[..end].ends_with("  \n") && end < rest.len() {
+            end = next(end);
+        }
+        let part = plain(&rest[..end]);
+        let mut lines = part.split('\n').enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            let (signs, words) = line.split_at(marks(line));
+            let words = words.trim();
+            let signs = if signs.trim().is_empty() && words.is_empty() {
+                ""
+            } else {
+                &signs[stray(line, &mut nests)..]
+            };
+            let level = if signs.is_empty() { hashes(words) } else { 0 };
+            let value = if words.is_empty() {
+                signs.trim_end().to_owned()
+            } else if level > 0 && i > 0 {
+                // Only a line of its own is a heading.
+                format!("\\{words}")
+            } else {
+                format!("{signs}{words}")
+            };
+            if !value.is_empty() {
+                match u8::try_from(level) {
+                    Ok(level @ 2..) if i == 0 => {
+                        write(out, &value, Kind::Heading, Some(level - 1))?;
+                    }
+                    _ => write(out, &value, Kind::Text, None)?,
+                }
+            }
+            let Some((_, below)) = lines.peek() else {
+                break;
+            };
+            if !value.is_empty() {
+                let below = below[marks(below)..].trim();
+                let more = line.ends_with("  ") && !words.is_empty() && !below.is_empty();
+                out.append(if more { "  \n" } else { "\n" })?;
+            } else if !gap {
+                out.append("\n")?;
+            }
+            gap = value.is_empty();
+        }
+        rest = &rest[end..];
+    }
+    Ok(())
+}
+
+/// Write one line. Signs that only nest an empty line are no block.
+fn write(out: &mut Builder, value: &str, kind: Kind, level: Option<u8>) -> Result<()> {
+    // Pages fill gaps with spaces that must not break. Here nothing breaks.
+    let value = value.replace('\u{a0}', " ");
+    if value.trim_matches([' ', '>']).is_empty() {
+        return out.append(&value);
+    }
+    let start = out.start_block()?;
+    out.append(&value)?;
+    let source = Source::Element {
+        element: out.doc.blocks.len() + 1,
+    };
+    out.finish_block(start, kind, source, level)
+}
+
+pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
+    html_reading(out, None, text)
+}
+
+/// HTML; with OCR, the pictures written into it as `data:` addresses are
+/// read where they stand. A picture that is only linked is never fetched.
+pub(crate) fn html_reading(
+    out: &mut Builder,
+    session: Option<&mut Session>,
+    text: &str,
+) -> Result<Shows> {
+    let mut text = if text.trim_start().starts_with("<?xml") || text.contains(xhtml::NAMESPACE) {
+        xhtml::rewrite(text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
+    } else {
+        Cow::Borrowed(text)
+    };
+    let session = session.filter(|s| s.ocr());
+    if session.is_some() && text.contains('\u{1}') {
+        // U+0001 marks the place of a picture here; a page never shows it.
+        text = Cow::Owned(text.replace('\u{1}', ""));
+    }
+    let mut left = out.limits.max_cells;
+    let mut links = text.contains('#').then(citations::Html::default);
+    let reader = match session {
+        Some(_) => Reader::reading(out.limits),
+        None => Reader::new(out.limits),
+    };
+    let page = reader.read(&text, out.limits, &mut left, links.as_mut())?;
+    page.note_unseen(out);
+    // The subject of a message stands above a title inside of it.
+    let mail = out.doc.metadata.format == Format::Eml;
+    if !page.title.is_empty() && !mail {
+        out.field("title", page.title.as_str());
+    }
+    let shows = page.shows();
+    // A page that only shows pictures, such as a scan, has no text to give,
+    // as a PDF page of pictures has none. A message keeps them: its subject
+    // and sender stand around them. With OCR, a picture written into a page
+    // is a slot, so such a page only shows pictures from other addresses,
+    // which are never fetched: OCR counts them.
+    if shows == Shows::Pictures && !mail {
+        match session {
+            Some(session) => session.linked(page.linked),
+            None => crate::without_text::pictures(out, "the document"),
+        }
+        return Ok(shows);
+    }
+    page.write_reading(out, session)?;
+    if let Some(links) = links {
+        links.finish(out);
+    }
+    Ok(shows)
+}

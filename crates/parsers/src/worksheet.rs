@@ -2,7 +2,7 @@
 //! Payload, style, formula and cell reference are read in one pass.
 use doctwill_core::{Error, Result, invalid};
 use quick_xml::{
-    Reader,
+    NsReader,
     escape::unescape,
     events::{BytesStart, Event},
 };
@@ -22,7 +22,7 @@ pub type RawRow = (u32, bool, Vec<RawCell>);
 pub type Note = (String, HashMap<String, String>);
 
 pub struct Worksheet<R: Read> {
-    xml: Reader<BufReader<R>>,
+    xml: NsReader<BufReader<R>>,
     buf: Vec<u8>,
     max_columns: usize,
     max_value: usize,
@@ -68,7 +68,7 @@ fn push(dst: &mut Option<String>, value: &str, limit: usize) -> Result<()> {
 
 impl<R: Read> Worksheet<R> {
     pub fn new(reader: R, max_columns: usize, max_value: usize) -> Self {
-        let mut xml = Reader::from_reader(BufReader::with_capacity(65536, reader));
+        let mut xml = NsReader::from_reader(BufReader::with_capacity(65536, reader));
         xml.config_mut().expand_empty_elements = true;
         Self {
             xml,
@@ -130,7 +130,7 @@ impl<R: Read> Worksheet<R> {
                             }
                             self.number = n;
                             row = Some(Vec::new());
-                            hidden = matches!(attr(&tag, "hidden")?.as_deref(), Some("1" | "true"));
+                            hidden = crate::visibility::Line::of(&tag)?.closed;
                         }
                         "c" if row.is_some() => {
                             if current.is_some() {
@@ -169,8 +169,17 @@ impl<R: Read> Worksheet<R> {
                             let mut attrs = HashMap::new();
                             for a in tag.attributes() {
                                 let a = a.map_err(invalid)?;
+                                let key = if a.key.local_name().as_ref() == "id" {
+                                    let (uri, _) = self.xml.resolver().resolve_attribute(a.key);
+                                    if !crate::office::names::link_id(uri) {
+                                        continue;
+                                    }
+                                    "r:id"
+                                } else {
+                                    a.key.0
+                                };
                                 attrs.insert(
-                                    a.key.as_ref().to_owned(),
+                                    key.to_owned(),
                                     unescape(&a.value).map_err(invalid)?.into_owned(),
                                 );
                             }

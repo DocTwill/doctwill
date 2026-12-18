@@ -1,0 +1,107 @@
+"""What an encoder reads for one evidence packet. The packet's own text is never edited here."""
+
+from __future__ import annotations
+
+import re
+
+from ._native import count_tokens, index_rows, index_text
+
+# Two spaces keep a cell boundary for encoders that read spacing, and cost the others nothing.
+GAP = "  "
+# Marks in these are syntax or data. A worksheet row names its values (`Load: 44 | Cost: 9`), and
+# there a pipe did no measurable harm.
+LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
+_TABLE = {"table", "table_header", "table_row", "grid"}
+_ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
+# A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label.
+# A link without a label, such as an icon's, keeps its target: it is the only word there is.
+_TARGET = r"\(((?:https?://|mailto:)[^()\s]{1,2048})\)"
+_LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
+_AFTER = re.compile(r"(?<=\])" + _TARGET)
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def lettered(packet, text: str) -> str:
+    """The packet's text with a drawing's lettering in its index form (`ChunkPacket._lettering`), where `text`
+    is that text, and any other text as it is."""
+    lettering = getattr(packet, "_lettering", None)
+    return lettering if lettering is not None and text == packet.get("text") else text
+
+
+def project(packet: dict, text: str) -> str:
+    """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
+    text = lettered(packet, text)
+    kind = packet.get("kind")
+    # Without a kind, a line of code can look exactly like a table row.
+    if kind is None or kind in LITERAL:
+        return text
+    text = _labels(text)
+    if kind not in _TABLE:
+        return index_text(text)
+    # A Markdown row starts with a pipe. The other two table forms never do.
+    if not re.search(r"^\|", text, re.MULTILINE):
+        if _ADDRESS.search(text):
+            return _placed(text)
+        if "slide" in next(iter(packet.get("evidence", ())), {}):
+            return _slide(text) or text
+    return index_rows(text)
+
+
+def passage(packet: dict) -> str:
+    """The stored index text, or the same view of a packet that had no room to repeat itself."""
+    if packet.get("index_text"):
+        return packet["index_text"]
+    text = packet["text"]
+    plain = project(packet, text)
+    # Spacing can cost a tokenizer slightly more than the pipe it replaces.
+    return plain if plain == text or count_tokens(plain) <= count_tokens(text) else text
+
+
+def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
+    """The column names of a Markdown table, if it has any, and the lines that follow them."""
+    text = "\n".join([header, "| --- |", *lines])
+    plain = project(packet, text)
+    if plain == text:
+        return header, lines
+    body = plain.split("\n")
+    return (body[0], body[1:]) if re.search(r"\w", header) else ("", body)
+
+
+def _labels(text):
+    """Links without their targets, outside fenced code. A label of its own brackets loses them too."""
+    if "](" not in text:
+        return text
+    lines, code = text.split("\n"), False
+    for i, line in enumerate(lines):
+        if _FENCE.match(line):
+            code = not code
+        elif not code and "](" in line:
+            lines[i] = _AFTER.sub("", _LINK.sub(_label, line))
+    return "\n".join(lines)
+
+
+def _label(link):
+    return link[1] if link[1].strip() else link[2]
+
+
+def _placed(text):
+    """Merged tables write `Load R3C2=44 | Cost R3C3=9`. The address is a name that a question can
+    use, so only the pipe in front of a field goes. One inside a value stays."""
+    lines = []
+    for line in text.split("\n"):
+        fields = []
+        for part in line.split(" | "):
+            if fields and not _ADDRESS.search(part):
+                fields[-1] += " | " + part
+            else:
+                fields.append(part)
+        lines.append(GAP.join(fields))
+    return "\n".join(lines)
+
+
+def _slide(text):
+    """Slide tables join raw cells with a pipe. Trust it only if every row has the same width."""
+    rows = [line.split(" | ") for line in text.split("\n")]
+    if len({len(row) for row in rows if len(row) > 1}) != 1 or sum(len(row) > 1 for row in rows) < 2:
+        return index_text(text)
+    return "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))

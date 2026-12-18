@@ -1,38 +1,105 @@
 //! File dispatch and native parsers. Optional hooks run only when configured.
+mod bands;
 pub mod biff;
 mod cad;
+mod charts;
 mod data;
+mod display;
 mod dxf;
+#[cfg(test)]
+mod effort;
 mod legacy_cad;
+mod odf;
 mod ods;
 mod office;
 pub mod typed;
 mod visibility;
 mod workflows;
 pub mod worksheet;
+mod xls;
+mod xls_filepass;
+mod xls_package;
+mod xls_records;
+pub use cad::lettering;
 pub use data::{Records, Rows};
+#[doc(hidden)]
+pub use media_files::client as video_client;
+pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
+pub use services::Scope;
+pub use unseen::unseen;
 
 mod markup;
 mod media;
+mod media_files;
+mod mend;
 mod pdf;
+mod pdf_accents;
+mod pdf_actual;
+mod pdf_ahead;
 mod pdf_aligned;
+mod pdf_break;
+mod pdf_budget;
+mod pdf_caption;
+mod pdf_cmap;
+mod pdf_divided;
 mod pdf_evidence;
+mod pdf_extent;
 mod pdf_fields;
-mod pdf_figure;
 mod pdf_flow;
+mod pdf_fonts;
+mod pdf_furniture;
 mod pdf_glyphs;
+mod pdf_layers;
+mod pdf_ligatures;
+mod pdf_lines;
 mod pdf_numbers;
+mod pdf_parts;
+mod pdf_points;
+mod pdf_second;
+mod pdf_sheet;
+mod pdf_side;
+mod pdf_signs;
+mod pdf_spaces;
+mod pdf_table_tags;
+mod pdf_tags;
+mod pdf_torn;
+mod pdf_update;
+mod pdf_upright;
+mod pdf_wrapped;
+pub mod picture;
+mod pictures;
+mod ppt_outline;
+mod ppt_pictures;
+mod properties;
+pub mod route;
 mod ruled;
+mod salvage;
 mod services;
 mod sheet_media;
+mod sheet_shapes;
 mod spreadsheet;
 mod spreadsheet_links;
-use doctwill_core::{Builder, Format, Kind, Result, Source, invalid};
+mod text_damage;
+mod to_png;
+mod tree;
+mod unseen;
+mod without_text;
+mod word_pictures;
+pub mod workbook;
+mod xml_salvage;
+use doctwill_core::{Builder, Format, Result, invalid};
+pub use route::Route;
 pub use services::{Answer, Recognizer, Services, Tesseract};
+pub use to_png::to_png;
 
 fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> Result<()> {
+    #[cfg(test)]
+    if bytes == b"Simulated internal reader failure" {
+        panic!("private document contents");
+    }
     let options = session.options;
     let format = out.doc.metadata.format;
+    let mut original_text = None;
     let bytes = if matches!(
         format,
         Format::Txt
@@ -44,38 +111,87 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             | Format::Jsonl
             | Format::Xml
     ) {
-        let label = session
+        let named = session
             .services
             .encoding
             .as_deref()
-            .or_else(|| encoding_rs::Encoding::for_bom(&bytes).map(|(e, _)| e.name()))
+            .or_else(|| encoding_rs::Encoding::for_bom(&bytes).map(|(e, _)| e.name()));
+        let declared = match named {
+            None if matches!(format, Format::Html | Format::Xml) => markup::declared(&bytes),
+            _ => None,
+        };
+        // Neither a mark, a declaration nor the caller names it: UTF-8 when
+        // valid, otherwise the routing code's guess, which the caller is told.
+        let (guessed, bad_bytes) = match (named, declared) {
+            (None, None) => {
+                let (encoding, bad) = route::inferred(&bytes);
+                ((encoding != encoding_rs::UTF_8).then_some(encoding), bad)
+            }
+            _ => (None, 0),
+        };
+        if let Some(encoding) = guessed {
+            if text_damage::binary(&bytes, encoding) {
+                return Err(invalid(
+                    "too many binary control characters to infer a text encoding",
+                ));
+            }
+            out.warn(format!("Inferred text encoding {}", encoding.name()));
+        }
+        let label = named
+            .or(declared.map(|e| e.name()))
+            .or(guessed.map(|e| e.name()))
             .unwrap_or("utf-8");
         let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
             .ok_or_else(|| doctwill_core::Error::Option(format!("unknown encoding {label}")))?;
         out.field("encoding", encoding.name().to_ascii_lowercase());
-        if encoding == encoding_rs::UTF_8 {
+        let decoded = if bad_bytes != 0 {
+            let unit = if bad_bytes == 1 { "byte" } else { "bytes" };
+            out.warn(format!("Inferred UTF-8. Replaced {bad_bytes} invalid {unit} with the replacement character."));
+            out.field("incomplete", true);
+            String::from_utf8_lossy(&bytes).into_owned().into_bytes()
+        } else if encoding == encoding_rs::UTF_8 {
             bytes
         } else {
             let (text, _, errors) = encoding.decode(&bytes);
-            if errors {
+            if errors && declared.is_none() && guessed.is_none() {
                 return Err(invalid(format!("cannot decode {label}")));
             }
-            text.into_owned().into_bytes()
-        }
+            if errors {
+                out.warn(format!(
+                    "Replaced bytes that are not valid in the {} encoding {}",
+                    if declared.is_some() {
+                        "declared"
+                    } else {
+                        "inferred"
+                    },
+                    encoding.name()
+                ));
+            }
+            if session.services.encoding.is_none() {
+                text_damage::mark(out, &bytes, &text);
+            }
+            let decoded = text.into_owned().into_bytes();
+            if matches!(format, Format::Json | Format::Xml)
+                && guessed.is_some()
+                && !matches!(encoding.name(), "UTF-16LE" | "UTF-16BE")
+            {
+                original_text = Some(bytes);
+            }
+            decoded
+        };
+        text_damage::gaps(out, decoded)
     } else {
         bytes
     };
     match format {
-        Format::Dxf | Format::Dwg => cad::parse(out, bytes, session.services.encoding.as_deref())?,
+        Format::Dxf | Format::Dwg => {
+            cad::parse(out, bytes, session.services.encoding.as_deref())?;
+            if session.ocr() {
+                media::linked(out, session);
+            }
+        }
         Format::Pdf => pdf::parse(out, bytes, session)?,
-        Format::Png
-        | Format::Jpeg
-        | Format::Bmp
-        | Format::Tiff
-        | Format::Webp
-        | Format::Gif
-        | Format::Heic
-        | Format::Avif => media::process(out, session, Source::Document, &bytes, true)?,
+        f if f.is_picture() => media::standalone(out, session, &bytes)?,
         Format::Docx
         | Format::Pptx
         | Format::Xlsx
@@ -86,46 +202,38 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
         | Format::Xls
         | Format::Odt
         | Format::Odp
-        | Format::Ods => office::parse(out, bytes, session)?,
-        Format::Eml => {
-            let msg = mail_parser::MessageParser::default()
-                .parse(&bytes)
-                .ok_or_else(|| invalid("invalid email"))?;
-            out.field("attachment_count", msg.attachment_count());
-            if let Some(subject) = msg.subject() {
-                out.field("subject", subject);
-                out.block(
-                    &format!("# {subject}"),
-                    Kind::Heading,
-                    Source::Document,
-                    Some(1),
-                )?;
-            }
-            // For an HTML-only MIME part the text accessor strips tables.
-            // Prefer its actual HTML body. Never process attachments or fetch remote content.
-            for index in 0..msg.text_body_count() {
-                if let Some(mail_parser::PartType::Html(body)) =
-                    msg.text_part(index as u32).map(|p| &p.body)
+        | Format::Ods => office::parse(out, bytes, session).map_err(|error| {
+            // All Office streams come from the bytes already in memory.
+            // A failed checksum or decompression is a document error.
+            match error {
+                doctwill_core::Error::Io(cause)
+                    if cause.kind() != std::io::ErrorKind::Interrupted =>
                 {
-                    markup::html(out, body)?;
-                } else if let Some(body) = msg.body_text(index) {
-                    out.block(
-                        body.trim(),
-                        Kind::Text,
-                        Source::Element { element: index + 1 },
-                        None,
-                    )?;
+                    invalid(cause)
                 }
+                other => other,
             }
+        })?,
+        Format::Eml => markup::mail(out, session, &bytes)?,
+        Format::Rtf => markup::rtf(out, session, &bytes)?,
+        Format::Csv | Format::Tsv => {
+            data::delimited(out, &bytes, options, session.services.encoding.is_none())?
         }
-        Format::Rtf => {
-            let rtf = rtf_parser_tt::RtfDocument::from_bytes(&bytes).map_err(invalid)?;
-            out.block(&rtf.get_text(), Kind::Text, Source::Document, None)?;
-        }
-        Format::Csv | Format::Tsv => data::delimited(out, &bytes, options)?,
         _ => {
-            let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-                .map_err(invalid)?;
+            let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            let recovered;
+            let text = match std::str::from_utf8(body) {
+                Ok(text) => text,
+                Err(_)
+                    if session.services.encoding.is_none()
+                        && (matches!(format, Format::Txt | Format::Json | Format::Xml)
+                            || format == Format::Jsonl && !options.strict_jsonl) =>
+                {
+                    recovered = salvage::utf8(out, body, 1);
+                    &recovered
+                }
+                Err(error) => return Err(invalid(error)),
+            };
 
             match format {
                 Format::Txt | Format::Md => {
@@ -138,12 +246,80 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     };
                     doctwill_layout::text(out, text, format == Format::Md)?;
                 }
-                Format::Json | Format::Jsonl => data::json(out, text, options.strict_jsonl)?,
-                Format::Html => markup::html(out, text)?,
-                Format::Xml => markup::xml(out, text)?,
+                Format::Json | Format::Jsonl => {
+                    data::json(out, text, options.strict_jsonl, original_text.as_deref())?
+                }
+                Format::Html => markup::html_reading(out, Some(session), text).map(drop)?,
+                Format::Xml => markup::xml(out, text, original_text.as_deref())?,
                 _ => unreachable!(),
+            }
+            // The XML or text reader keeps its original output even if
+            // the optional drawing exceeds a separate rendering limit.
+            if session.ocr()
+                && (format == Format::Xml
+                    || (format == Format::Txt
+                        && Format::detect(std::path::Path::new(&out.doc.metadata.filename)).ok()
+                            == Some(Format::Svg)))
+                && pictures::identify(text.as_bytes()) == Some(Format::Svg)
+            {
+                media::embedded(
+                    out,
+                    session,
+                    doctwill_core::Source::Document,
+                    text.as_bytes(),
+                )?;
             }
         }
     }
+    without_text::file(out);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_core::{Error, Options};
+    use std::path::Path;
+
+    #[test]
+    fn a_panicking_package_does_not_start_a_second_read() {
+        let services = Services::default();
+        let first = services.workbook(
+            Path::new("any.xlsx"),
+            b"PK\x03\x04test first pass".to_vec(),
+            Options::default(),
+            512,
+            &str::len,
+        );
+        assert!(
+            matches!(first, Err(Error::Invalid(reason)) if reason == "internal error while reading workbook")
+        );
+        let recovery =
+            Services::recover_package(b"PK\x03\x04test recovery", Format::Xlsx, Default::default());
+        assert!(
+            matches!(recovery, Err(Error::Invalid(reason)) if reason == "internal error while reading package recovery")
+        );
+    }
+
+    #[test]
+    fn a_panicking_document_and_workbook_leave_the_next_read_intact() {
+        let services = Services::default();
+        let bytes = b"Simulated internal reader failure";
+        let read =
+            |data: &[u8]| services.load(Path::new("any.txt"), data.to_vec(), Options::default());
+        assert!(
+            matches!(read(bytes), Err(Error::Invalid(reason)) if reason == "internal error while reading txt")
+        );
+        let book = services.workbook(
+            Path::new("any.xlsx"),
+            bytes.to_vec(),
+            Options::default(),
+            512,
+            &str::len,
+        );
+        assert!(
+            matches!(book, Err(Error::Invalid(reason)) if reason == "internal error while reading workbook")
+        );
+        assert_eq!(read(b"unrelated").unwrap().content.trim(), "unrelated");
+    }
 }

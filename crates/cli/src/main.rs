@@ -1,10 +1,15 @@
 use clap::{Parser, ValueEnum};
-use doctwill::{Error, Loader, Result};
+use doctwill::{Document, Error, Loader, Result};
 use std::{
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
 };
+
+/// A document becomes millions of short texts, and a fifth of the time went
+/// into the allocator of the system.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Output {
@@ -19,34 +24,54 @@ enum Output {
 #[derive(Parser)]
 #[command(
     version,
-    about = "Convert local documents, stream CSV rows or process a directory or archive"
+    about = "Convert local documents, stream rows or JSON Lines, or read a directory or archive"
 )]
 struct Args {
+    /// Input file, or a directory or archive with --format batch.
     path: PathBuf,
+    /// Render one document as markdown (md), text (txt), html, xml or json.
+    /// XML requests formulas. JSON also requests table cells and workbook workflows.
+    #[arg(long, short = 't', value_parser = to, conflicts_with = "format")]
+    to: Option<doctwill::Output>,
+    /// Choose document output or stream one JSON value per CSV/TSV row, JSON Lines record
+    /// or batch item. Use --to json to request all workbook inventories automatically.
     #[arg(long, short, value_enum, default_value = "markdown")]
     format: Output,
-    /// Number of concurrent batch conversions.
+    /// Concurrent batch readers, from 1 through 64.
     #[arg(long, short, default_value_t = 1)]
     workers: usize,
+    /// Budget for inputs and results waiting in order (default 256 MiB).
+    #[arg(long)]
+    max_batch_bytes: Option<usize>,
     /// Override CSV delimiter. TSV always uses tab.
     #[arg(long)]
     delimiter: Option<char>,
+    /// Override the text encoding. Row and record streams require UTF-8.
     #[arg(long)]
     encoding: Option<String>,
+    /// Choose how to render tables with merged cells.
     #[arg(long,default_value="minimal_html",value_parser=["minimal_html","markdown_grid","styled_html"])]
     table_style: String,
+    /// Fail on a malformed JSON Lines record during document conversion.
     #[arg(long)]
     strict_jsonl: bool,
     /// Run local Tesseract on images and scanned pages.
     #[arg(long)]
     ocr: bool,
+    /// Tesseract language codes joined with +. Install the matching language data.
     #[arg(long, default_value = "eng")]
     languages: String,
+    /// Include text-bearing PDF pages and small pictures within the OCR scope.
     #[arg(long, requires = "ocr")]
     force_ocr: bool,
-    /// Include extracted images as base64 PNGs in structured output.
+    /// Select PDF pages needing OCR and eligible pictures (auto), just those pages,
+    /// just pictures, or all pages and pictures.
+    #[arg(long, requires = "ocr", default_value = "auto", value_parser = ["auto", "pages", "pictures", "all"])]
+    ocr_scope: String,
+    /// Include base64 PNG data in document JSON. Agent output gives image metadata.
     #[arg(long)]
     extract_images: bool,
+    /// Include visible workbook formulas in JSON. Agent output requests them by default.
     #[arg(long)]
     include_formulas: bool,
     /// Add a static workflow inventory to workbook JSON. Never run macros.
@@ -55,16 +80,38 @@ struct Args {
     /// Include sparse table cells with one-based coordinates in JSON.
     #[arg(long)]
     include_table_cells: bool,
+    /// Cache documents and OCR results in a private directory. Off by default.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
+    /// Limit each input in bytes (default 64 MiB).
     #[arg(long)]
     max_input_bytes: Option<usize>,
+    /// Limit document text and --to output in bytes (default 128 MiB).
     #[arg(long)]
     max_output_bytes: Option<usize>,
+    /// Limit expanded archive data in bytes (default 512 MiB).
     #[arg(long)]
     max_archive_bytes: Option<usize>,
+    /// Limit archive members in a batch, media placements and OCR readings (default 4,096).
+    /// The files of a folder do not count. An explicit value also limits Office and
+    /// OpenDocument package parts (otherwise 100,000).
     #[arg(long)]
     max_entries: Option<usize>,
+}
+
+fn to(name: &str) -> std::result::Result<doctwill::Output, String> {
+    name.parse().map_err(|e: Error| e.to_string())
+}
+
+/// Reader notes go to standard error, with a hint where OCR would read more.
+fn warn(doc: &Document, ocr: bool) {
+    for warning in &doc.warnings {
+        if !ocr && warning.contains("OCR") {
+            eprintln!("warning: {warning} Run again with --ocr to read text in pictures.");
+        } else {
+            eprintln!("warning: {warning}");
+        }
+    }
 }
 
 fn run(args: Args) -> Result<bool> {
@@ -74,6 +121,7 @@ fn run(args: Args) -> Result<bool> {
             languages: args.languages,
             ..Default::default()
         }));
+        loader.services.scope = args.ocr_scope.parse()?;
     }
     loader.services.cache_dir = args.cache_dir;
     loader.services.encoding = args.encoding;
@@ -84,6 +132,13 @@ fn run(args: Args) -> Result<bool> {
     loader.options.include_table_cells =
         args.include_table_cells || matches!(args.format, Output::Agent);
     loader.options.force_ocr = args.force_ocr;
+    if let Some(to) = args.to {
+        use doctwill::Output::{Json, Xml};
+        // What each output can show is read: formulas for XML and JSON, cells and workflows for JSON.
+        loader.options.include_formulas |= matches!(to, Xml | Json);
+        loader.options.include_table_cells |= to == Json;
+        loader.options.include_workflows |= to == Json;
+    }
     let limits = &mut loader.options.limits;
     if let Some(value) = args.max_input_bytes {
         limits.max_input_bytes = value;
@@ -95,7 +150,7 @@ fn run(args: Args) -> Result<bool> {
         limits.max_archive_bytes = value;
     }
     if let Some(value) = args.max_entries {
-        limits.max_entries = value;
+        limits.set_max_entries(value);
     }
     loader.options.strict_jsonl = args.strict_jsonl;
     if let Some(c) = args.delimiter {
@@ -106,9 +161,21 @@ fn run(args: Args) -> Result<bool> {
     }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut success = true;
+    if let Some(to) = args.to {
+        let limit = loader.options.limits.max_output_bytes;
+        let doc = loader.load(args.path)?;
+        warn(&doc, args.ocr);
+        out.write_all(doctwill::render(&doc, to, limit)?.as_bytes())?;
+        out.flush()?;
+        return Ok(true);
+    }
     match args.format {
         Output::Batch => {
-            for item in loader.batch(args.path, args.workers)? {
+            let mut options = doctwill::BatchOptions::from(args.workers);
+            if let Some(bytes) = args.max_batch_bytes {
+                options.max_batch_bytes = bytes;
+            }
+            for item in loader.batch(args.path, options)? {
                 let item = item?;
                 write!(out, "{{\"path\":{},", serde_json::json!(item.path))?;
                 match item.result {
@@ -147,9 +214,7 @@ fn run(args: Args) -> Result<bool> {
                 }
                 Output::Json => serde_json::to_writer(&mut out, &doc).map_err(io::Error::other)?,
                 _ => {
-                    for warning in &doc.warnings {
-                        eprintln!("warning: {warning}");
-                    }
+                    warn(&doc, args.ocr);
                     out.write_all(doc.content.as_bytes())?;
                 }
             }

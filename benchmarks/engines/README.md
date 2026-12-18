@@ -1,4 +1,8 @@
-# Markdown conversion on 100 public documents
+# Record: Markdown conversion on 100 public documents
+
+> **A record, not a speed claim.** This page timed 100 of the benchmark's 6,605 files on one Mac on 15 December 2026.
+> The timing of every file, with every failure counted, is in [benchmarks/speed](../speed/README.md). Quote speed only
+> from there.
 
 Measured 15 December 2026 on an Apple M4 Max, 64 GiB, macOS arm64, CPython 3.12.12. The benchmark compares local Markdown output with OCR disabled. Model initialization and file conversion have separate timings. Data and generated test inputs are listed below.
 

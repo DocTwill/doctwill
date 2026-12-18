@@ -1,0 +1,624 @@
+//! Text for an encoder or a term index, kept apart from the text a reader cites.
+//!
+//! A pipe, a rule row or a bold mark draws a page. It says nothing about the subject, yet an
+//! encoder gives each one a share of the vector, so wide tables start to resemble each other.
+//! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
+//! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
+//! everything unrecognized come back unchanged.
+use doctwill_core::is_amount;
+use std::borrow::Cow;
+use std::ops::Range;
+
+/// Between two cells. A boundary for encoders that read spacing, free for those that do not.
+pub(super) const GAP: &str = "  ";
+
+/// Returns a passage without its layout marks and amounts, in linear time.
+///
+/// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
+///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
+/// - A cell that only holds an amount or a dash is dropped. The names of the columns stay, and so
+///   do years, dates, codes such as `007` and a whole number that opens a row. A passage that has
+///   nothing else keeps its amounts.
+/// - The flat `<tr>` rows DocTwill writes for merged tables are treated the same way.
+/// - Paired `**strong**` marks are dropped where no formula or path could use them.
+///
+/// A passage can start or end inside a row. Fenced code is never edited, and neither is a
+/// passage whose fences do not show where the code is. Apart from the escapes, tags and amounts
+/// of a table, only mark characters go: every other character stays, in order. The result is never
+/// blank unless the input is. A second pass changes nothing, except in malformed fragments where
+/// a removed mark lets another one read differently. Keep the original for display, citations,
+/// offsets and for a search by keywords, which can ask for a number.
+pub fn index_text(text: &str) -> Cow<'_, str> {
+    if !["|", "**", "<t", "</t"].iter().any(|s| text.contains(s)) {
+        return Cow::Borrowed(text);
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    match fences(&lines) {
+        Some(code) => unless_blank(words(&lines, &tables(&lines, &code), false), text),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// The same for a passage cut from a table that DocTwill wrote. A long row can lose both of its
+/// edges there, so a line with spaced pipes is a row, and a last line without any is the middle
+/// of a cell. A title repeated above the rows is read as prose. Without a filled cell nothing
+/// changes, since a bare title would answer for a table that says nothing.
+pub fn index_rows(text: &str) -> Cow<'_, str> {
+    unless_blank(rows(text), text)
+}
+
+/// The same, but empty where no cell is filled.
+pub(super) fn rows(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.iter().rposition(|line| !line.trim().is_empty());
+    let role = |(i, line): (usize, &&str)| match Pipes::new(line) {
+        p if p.rule || line.chars().all(|c| c == '|' || c.is_whitespace()) => Role::Rule,
+        p if p.spaced && (p.count > 0 || Some(i) == last) => Role::Row,
+        _ => Role::Other,
+    };
+    let roles: Vec<Role> = lines.iter().enumerate().map(role).collect();
+    match roles.contains(&Role::Row) {
+        true => words(&lines, &roles, true),
+        false => String::new(),
+    }
+}
+
+/// Without the amounts, if anything is left then.
+fn words(lines: &[&str], roles: &[Role], table: bool) -> String {
+    let out = read(lines, roles, table, Keep::Words);
+    match out.trim().is_empty() {
+        true => read(lines, roles, table, Keep::All),
+        false => out,
+    }
+}
+
+/// Which cells an index reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    All,
+    /// No amounts.
+    Words,
+    /// The same for the cell that opens a row, where a whole number can be the key.
+    Key,
+}
+
+fn unless_blank(out: String, text: &str) -> Cow<'_, str> {
+    if out == text || out.trim().is_empty() {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(out)
+}
+
+fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for (i, (line, role)) in lines.iter().zip(roles).enumerate() {
+        let end = out.len();
+        if !first {
+            out.push('\n');
+        }
+        let start = out.len();
+        let cut = (table || i == 0, table || i + 1 == lines.len());
+        let kept = match role {
+            Role::Code => {
+                out.push_str(line);
+                true
+            }
+            Role::Rule => false,
+            _ if frame(line) => false,
+            _ if markup(&mut out, line, cut, keep) => out.len() > start,
+            Role::Row => {
+                out.truncate(start);
+                // The names of the columns stay, also those that look like amounts.
+                let names = roles.get(i + 1) == Some(&Role::Rule);
+                row(&mut out, line, if names { Keep::All } else { keep });
+                out.len() > start
+            }
+            Role::Other => {
+                out.truncate(start);
+                inline(&mut out, line, &[]);
+                true
+            }
+        };
+        if kept {
+            first = false;
+        } else {
+            out.truncate(end);
+        }
+    }
+    out
+}
+
+/// Marks the lines of fenced code. None if a cut passage leaves the sides of a fence uncertain.
+fn fences(lines: &[&str]) -> Option<Vec<bool>> {
+    let mut open: Option<(u8, usize, bool)> = None;
+    let mut code = Vec::with_capacity(lines.len());
+    for line in lines {
+        let line = line.trim();
+        let mark = line.bytes().next().unwrap_or_default();
+        let size = line.bytes().take_while(|b| *b == mark).count();
+        let info = line.get(size..).unwrap_or_default().trim();
+        let fence = matches!(mark, b'`' | b'~') && size >= 3 && !info.contains('`');
+        code.push(fence || open.is_some());
+        match open {
+            _ if !fence => {}
+            None => open = Some((mark, size, !info.is_empty())),
+            Some((m, n, _)) if m == mark && size >= n && info.is_empty() => open = None,
+            // A language cannot follow a bare opening fence, so that one closed earlier code.
+            Some((_, _, false)) if !info.is_empty() => return None,
+            Some(_) => {}
+        }
+    }
+    (!matches!(open, Some((_, _, false)))).then_some(code)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Other,
+    Code,
+    Row,
+    Rule,
+}
+
+/// The unescaped pipes of one line.
+#[derive(Clone, Copy, Default)]
+struct Pipes {
+    count: usize,
+    head: bool,
+    tail: bool,
+    spaced: bool,
+    rule: bool,
+}
+
+impl Pipes {
+    fn new(line: &str) -> Self {
+        let line = line.trim();
+        let bytes = line.as_bytes();
+        let blank = |at: Option<usize>| {
+            at.and_then(|i| bytes.get(i))
+                .is_none_or(|b| matches!(b, b' ' | b'\t'))
+        };
+        let mut p = Self {
+            spaced: true,
+            ..Self::default()
+        };
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 1,
+                b'|' => {
+                    p.count += 1;
+                    p.head |= i == 0;
+                    p.tail = i + 1 == bytes.len();
+                    p.spaced &= blank(i.checked_sub(1)) && blank(Some(i + 1));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        p.rule = p.count > 0
+            && line.contains("---")
+            && bytes
+                .iter()
+                .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'));
+        p
+    }
+    /// `| a |`, the way DocTwill writes a row. `|x|` and `a || b` are not rows.
+    fn framed(&self) -> bool {
+        self.head && self.tail && self.count > 1 && self.spaced
+    }
+    /// Supplies the edge of a row that lies outside the passage.
+    fn complete(&mut self) {
+        self.count += usize::from(self.head != self.tail);
+        self.head |= self.tail;
+        self.tail = self.head;
+    }
+}
+
+/// Finds table rows in one pass. A rule row proves the header above it and the rows below it.
+/// Without one, the first row has to be framed and hold two cells. A table lasts until a line
+/// without a pipe, or without the leading pipe that its other rows have.
+fn tables(lines: &[&str], code: &[bool]) -> Vec<Role> {
+    let mut roles: Vec<Role> = code
+        .iter()
+        .map(|code| match code {
+            true => Role::Code,
+            false => Role::Other,
+        })
+        .collect();
+    let mut pipes: Vec<Pipes> = lines
+        .iter()
+        .zip(code)
+        .map(|(line, code)| match code {
+            true => Pipes::default(),
+            false => Pipes::new(line),
+        })
+        .collect();
+    // A passage can begin or end inside a row. The next line then starts a row or is blank,
+    // unlike a shell pipeline that goes on after `cat a | grep b |`.
+    let last = lines.len() - 1;
+    if last > 0 {
+        let blank = |i: usize| lines[i].trim().is_empty();
+        if pipes[0].tail && (pipes[1].head || blank(1)) {
+            pipes[0].complete();
+        }
+        if pipes[last].head && (pipes[last - 1].tail || blank(last - 1)) {
+            pipes[last].complete();
+        }
+    }
+    let mut inside = false;
+    let mut edged = true;
+    let mut ruled = false;
+    for (i, &p) in pipes.iter().enumerate() {
+        let below = pipes.get(i + 1).copied().unwrap_or_default();
+        inside &= p.count > 0 && (p.head || !edged);
+        if p.rule || below.rule && p.count > 0 {
+            edged = if p.rule { p.head } else { below.head };
+            ruled = true;
+        } else if !inside {
+            let alone = below.count == 0 && (i == 0 || pipes[i - 1].count == 0);
+            if !p.framed() || p.count < 3 || alone && comparison(lines[i]) {
+                continue;
+            }
+            (edged, ruled) = (true, false);
+        }
+        if !inside {
+            // A title in a single cell can stand above the header.
+            let above = |i: &usize| roles[*i] == Role::Other && pipes[*i].framed();
+            let top = (0..i).rev().take_while(above).last().unwrap_or(i);
+            roles[top..i].fill(Role::Row);
+            inside = true;
+        }
+        if p.rule {
+            roles[i] = Role::Rule;
+        } else if p.spaced || ruled {
+            roles[i] = Role::Row;
+        }
+    }
+    roles
+}
+
+/// `| x | + | y |` on its own is an equation about magnitudes.
+fn comparison(line: &str) -> bool {
+    line.split('|').any(|cell| {
+        let cell = cell.trim();
+        !cell.is_empty() && cell.chars().all(|c| "+=<>≤≥≠≈×÷*/^±∓∝≡".contains(c))
+    })
+}
+
+const CELL: &[(&str, &str)] = &[
+    ("\\\\", "\\"),
+    ("\\|", "|"),
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&amp;", "&"),
+    ("<br>", " "),
+];
+const HTML: &[(&str, &str)] = &[("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("<br>", " ")];
+
+/// What stands between the pipes of a row. The first and the last are empty in a framed one.
+fn cells(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(line);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let mut escaped = false;
+        let pipe = text.bytes().position(|b| {
+            let pipe = b == b'|' && !escaped;
+            escaped = b == b'\\' && !escaped;
+            pipe
+        });
+        rest = pipe.map(|at| &text[at + 1..]);
+        Some(pipe.map_or(text, |at| &text[..at]))
+    })
+}
+
+/// Appends the filled cells of a line already known to belong to a table.
+fn row(out: &mut String, line: &str, keep: Keep) {
+    let start = out.len();
+    let first = usize::from(line.trim_start().starts_with('|'));
+    for (column, text) in cells(line).enumerate() {
+        let keep = match keep {
+            Keep::Words if column == first => Keep::Key,
+            keep => keep,
+        };
+        cell(out, start, text, CELL, keep);
+    }
+}
+
+/// Appends one cell of a Markdown row to the others of its row.
+pub(super) fn field(out: &mut String, text: &str, first: bool) {
+    let keep = if first { Keep::Key } else { Keep::Words };
+    cell(out, 0, text, CELL, keep);
+}
+
+/// A cell of a Markdown row without its escapes.
+pub(super) fn plain(text: &str) -> String {
+    let mut out = String::new();
+    unescape(&mut out, text.trim(), CELL);
+    out
+}
+
+/// A text as a cell of a Markdown row.
+pub(super) fn escape(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('|', "\\|");
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+/// A line of prose.
+pub(super) fn line(text: &str) -> String {
+    let mut out = String::new();
+    inline(&mut out, text, &[]);
+    out
+}
+
+/// Appends a cell, and tells whether it is filled.
+fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], keep: Keep) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let end = out.len();
+    if end > start {
+        out.push_str(GAP);
+    }
+    let at = out.len();
+    inline(out, text, escapes);
+    if keep != Keep::All && is_amount(&out[at..], keep == Keep::Key) {
+        out.truncate(end);
+    }
+    true
+}
+
+/// The lines around DocTwill's own merged tables. They hold no cell.
+fn frame(line: &str) -> bool {
+    matches!(
+        line.trim(),
+        "<table>"
+            | "</table>"
+            | "<tr></tr>"
+            | "<table border=\"1\" style=\"border-collapse: collapse; width: 100%;\">"
+    ) || line.starts_with("<!-- Merged: R") && line.trim_end().ends_with(" -->")
+}
+
+/// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
+/// Returns false for any other markup. Cell text is escaped, so a bare `<` or `>` can only
+/// belong to a tag. A row whose cells are all left out adds nothing.
+fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
+    let line = line.trim();
+    let head = line.starts_with("<tr><t");
+    let tail = line.ends_with("</td></tr>") || line.ends_with("</th></tr>");
+    let inner = || line.contains("</td><td") || line.contains("</th><t");
+    if !(head || first) || !(tail || last) || !(head || tail || inner()) {
+        return false;
+    }
+    let start = out.len();
+    let keep = |filled: bool| match keep {
+        Keep::Words if line.starts_with("<tr><th") => Keep::All,
+        Keep::Words if head && !filled => Keep::Key,
+        keep => keep,
+    };
+    let mut filled = false;
+    let mut at = 0;
+    let mut from = 0;
+    while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
+            // The end of the passage cuts this tag.
+            cell(out, start, &line[from..open], HTML, keep(filled));
+            return last;
+        };
+        if &line[open..close] != "<br>" {
+            if !tag(&line[open + 1..close - 1]) {
+                return false;
+            }
+            let mut text = &line[from..open];
+            if from == 0
+                && let Some((_, rest)) = text.split_once('>')
+            {
+                // The passage begins inside a tag.
+                text = rest;
+            }
+            filled |= cell(out, start, text, HTML, keep(filled));
+            from = close;
+        }
+        at = close;
+    }
+    filled | cell(out, start, &line[from..], HTML, keep(filled))
+}
+
+fn tag(name: &str) -> bool {
+    let cell = name.strip_prefix("td").or(name.strip_prefix("th"));
+    matches!(name, "tr" | "/tr" | "/td" | "/th")
+        || cell.is_some_and(|spans| {
+            spans.split_terminator('"').enumerate().all(|(i, part)| {
+                if i % 2 == 0 {
+                    matches!(part, " rowspan=" | " colspan=")
+                } else {
+                    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                }
+            })
+        })
+}
+
+/// Copies one line or cell without paired strong marks. Text in backticks stays as it is, and
+/// so does everything after a backtick that never closes.
+fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
+    let bytes = text.as_bytes();
+    let run = |at: usize| {
+        let same = |b: &&u8| **b == bytes[at];
+        bytes[at..].iter().take_while(same).count()
+    };
+    let mut open: Option<(usize, usize)> = None;
+    // Everything before `done` is written. A pending opening mark holds back the rest.
+    let mut done = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'`' => {
+                let size = run(at);
+                let mut end = at + size;
+                let closed = loop {
+                    let Some(next) = text[end..].find('`').map(|i| end + i) else {
+                        break false;
+                    };
+                    let n = run(next);
+                    end = next + n;
+                    if n == size {
+                        break true;
+                    }
+                };
+                unescape(out, &text[done..at], escapes);
+                open = None;
+                if !closed {
+                    out.push_str(&text[at..]);
+                    return;
+                }
+                out.push_str(&text[at..end]);
+                (done, at) = (end, end);
+            }
+            b'*' => {
+                let size = run(at);
+                let end = at + size;
+                let before = text[..at].chars().next_back();
+                let after = text[end..].chars().next();
+                match open {
+                    Some((from, n))
+                        if n == size
+                            && closes(before, after)
+                            && text[from + n..at].contains(char::is_alphanumeric) =>
+                    {
+                        unescape(out, &text[done..from], escapes);
+                        unescape(out, &text[from + n..at], escapes);
+                        done = end;
+                        open = None;
+                    }
+                    _ if size == 1 => {}
+                    _ => open = (size < 4 && opens(before, after)).then_some((at, size)),
+                }
+                at = end;
+            }
+            _ => at += 1,
+        }
+    }
+    unescape(out, &text[done..], escapes);
+}
+
+/// `2**3`, `f(x)**2`, `src/**/x` and `/**` are powers, paths and comments, not emphasis.
+fn opens(before: Option<char>, after: Option<char>) -> bool {
+    after.is_some_and(|c| !c.is_whitespace() && !"/*.,;:!?)]}=".contains(c))
+        && before.is_none_or(|c| {
+            ideograph(c) || !c.is_alphanumeric() && !")]}/\\*=+<&%@#$~^_.\"'`".contains(c)
+        })
+}
+
+fn closes(before: Option<char>, after: Option<char>) -> bool {
+    before.is_some_and(|c| !c.is_whitespace())
+        && after.is_none_or(|c| {
+            ideograph(c) || !c.is_alphanumeric() && !"([{/\\*=+<&@#$~^_\"'`".contains(c)
+        })
+}
+
+/// Scripts written without spaces, where strong marks touch the next word.
+fn ideograph(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+fn unescape(out: &mut String, mut text: &str, escapes: &[(&str, &str)]) {
+    while !escapes.is_empty()
+        && let Some(at) = text.find(['\\', '&', '<'])
+    {
+        out.push_str(&text[..at]);
+        text = &text[at..];
+        let (from, to) = escapes
+            .iter()
+            .find(|(from, _)| text.starts_with(from))
+            .map_or((1, &text[..1]), |(from, to)| (from.len(), *to));
+        if text.starts_with("<br>") && from > 1 {
+            // However many lines of a cell are blank, two spaces would look like its end.
+            while let Some(rest) = text.strip_prefix("<br>") {
+                text = rest.trim_start_matches(' ');
+            }
+            if !text.is_empty() && !out.ends_with(' ') {
+                out.push_str(to);
+            }
+            continue;
+        }
+        out.push_str(to);
+        text = &text[from..];
+    }
+    out.push_str(text);
+}
+
+/// What an index reads for a passage that is still growing.
+#[derive(Debug, Default)]
+pub(super) struct Parts(Vec<Part>);
+
+#[derive(Debug)]
+enum Part {
+    /// Adjacent prose is read together, since a Markdown table needs its rule row.
+    Prose(Range<usize>),
+    Ready(String),
+}
+
+impl Parts {
+    /// Adds a range of the passage, with the words to index in its place if already known.
+    pub fn push(&mut self, ready: Option<String>, range: Range<usize>) {
+        match (ready, self.0.last_mut()) {
+            (Some(value), _) => self.0.push(Part::Ready(value)),
+            (None, Some(Part::Prose(text))) => text.end = range.end,
+            (None, _) => self.0.push(Part::Prose(range)),
+        }
+    }
+
+    /// Joins the parts below their heading path, or below the nearest heading where the path
+    /// would take over half of the limit. The passage comes first: it is never cut for a
+    /// heading, and one that says nothing gets none, as it would then answer for its section.
+    pub fn finish(self, text: &str, headings: &[&str], max_chars: usize) -> String {
+        let mut out = String::new();
+        for part in self.0 {
+            let part = match part {
+                Part::Prose(range) => index_text(&text[range]).into_owned(),
+                Part::Ready(value) => value,
+            };
+            if !out.is_empty() && !part.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&part);
+        }
+        if out.trim().is_empty() || out.chars().count() > max_chars {
+            return text.into();
+        }
+        let nearest = headings.len().saturating_sub(1);
+        for path in [headings, &headings[nearest..]] {
+            // Measured in bytes first, so a huge heading is not read again for each passage.
+            if path.iter().map(|h| h.len()).sum::<usize>() > max_chars.saturating_mul(2) {
+                continue;
+            }
+            let mut names: Vec<_> = path.iter().map(|h| index_text(h)).collect();
+            names.retain(|name| !name.is_empty());
+            let Some(last) = names.last() else {
+                continue;
+            };
+            // A passage that opens with its own heading shows it once.
+            let body = match out.strip_prefix(&**last) {
+                Some(rest) if rest.is_empty() || rest.starts_with('\n') => rest,
+                _ => &format!("\n{out}"),
+            };
+            let path = names.join(" › ");
+            let size = path.chars().count();
+            if size <= max_chars / 2 && size + body.chars().count() <= max_chars {
+                return path + body;
+            }
+        }
+        out
+    }
+}
+
+/// Column names, taken from the table itself rather than from its Markdown.
+pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for name in names {
+        cell(&mut out, 0, name, &[], Keep::All);
+    }
+    out.replace(['\r', '\n'], " ")
+}

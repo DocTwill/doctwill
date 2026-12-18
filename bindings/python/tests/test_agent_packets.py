@@ -117,3 +117,32 @@ def test_drawing_coordinates_and_agent(tmp_path):
     assert packet["evidence"][0]["layer"] == "Route"
     with pytest.raises(doctwill.UnsupportedFormatError):
         doctwill.load_bytes("legacy.dwg", b"AC1004" + bytes(1024))
+
+
+def test_packets_of_a_long_outline_repeat_only_its_short_values(tmp_path):
+    p = tmp_path / "outline.dxf"
+    fields = [
+        (0, "SECTION"),
+        (2, "ENTITIES"),
+        (0, "LWPOLYLINE"),
+        (5, "A0"),
+        (8, "Shore"),
+        (90, 3000),
+        (70, 1),
+    ]
+    for k in range(3000):
+        fields += [(10, f"{k * 0.731:.4f}"), (20, f"{(k % 97) * 1.113:.4f}")]
+    fields += [(0, "ENDSEC"), (0, "EOF")]
+    p.write_text("".join(f"{code}\n{val}\n" for code, val in fields))
+    (result,) = doctwill.ingest(p)
+    packets = [c for c in result.chunks if c.get("drawing")]
+    assert packets
+    for packet in packets:
+        # The points of the passage are in its text; the whole outline is in doc.cad.
+        assert "incomplete evidence: increase max_size before answering" not in packet["limitations"]
+        assert packet["drawing"]["occurrence"]["handle"] == "A0"
+        assert "vertices" not in packet["drawing"]["occurrence"].get("world", {})
+        assert "world.vertices" in packet["drawing"]["omitted"]["fields"]
+    doc = doctwill.load(p)
+    (outline,) = [o for o in doc.cad["occurrences"] if o["handle"] == "A0"]
+    assert len(outline["world"]["vertices"]) == 3000

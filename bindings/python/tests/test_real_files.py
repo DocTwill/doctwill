@@ -45,7 +45,6 @@ def test_spreadsheet_semantics(fixtures):
         {"sheet": "Ledger", "cell": "D5", "formula": "=SUM(D3:D4)", "cached": "2474"}
     ]
     assert native.tables[0]["headers"] == ["Site", "Date", "ID", "Price", "Tax"]
-    pytest.importorskip("openpyxl")
     with doctwill.read_workbook(path, include_formulas=True) as book:
         sheet = book.sheets[0]
         assert sheet.formulas["D5"] == "=SUM(D3:D4)"
@@ -65,7 +64,15 @@ def test_pdf_layout_and_spans(fixtures):
         < page.content.index("End summary")
     )
     report = doctwill.load(fixtures / "columns.pdf")
+    # The running head and the page numbers stand apart from the text; the
+    # first copy of the running head stays, so that the document says it once.
     assert report.content.count("Operations Manual") == 1
+    furniture = [(f["page"], f["place"], f["text"]) for f in report.metadata["page_furniture"]]
+    expected = [(n, "header", "Operations Manual | Internal") for n in (2, 3)]
+    expected += [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
+    assert sorted(furniture) == sorted(expected)
+    # The heading of each page is larger than the text: no running head, also where it repeats in place.
+    assert all(f"## Warehouse {n}" in report.content for n in (1, 2, 3))
     assert report.metadata["page_routes"] == ["native"] * 3
     for i in range(1, 4):
         assert (

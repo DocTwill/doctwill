@@ -42,7 +42,7 @@ def table_definitions(package, relationships):
 
 def structured_range(expr, sheet, addr, definitions):
     """Resolve one column or a same-row structured reference. Never evaluate a formula."""
-    from openpyxl.utils import get_column_letter
+    from ._columns import get_column_letter
 
     table, _, selector = expr.partition("[")
     pos = cell_position(addr or "")

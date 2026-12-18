@@ -15,4 +15,4 @@ include = ["/src/**", "/tests/**", "/LICENSE-MIT", "/LICENSE-APACHE"]
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
-sha2 = "0.10"
+sha2 = "0.11"

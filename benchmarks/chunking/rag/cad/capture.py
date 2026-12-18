@@ -1,4 +1,8 @@
-"""Project native CAD into bounded evidence records, without opening the question bank."""
+"""Project native CAD into bounded evidence records, without opening the question bank.
+
+Writes OUTPUT and, beside it, capture.json: the version of DocTwill and the SHA-256 of the native module that read the
+drawings, which rank.py compares with the DocTwill run whose text it ranks.
+"""
 
 import argparse
 import gzip
@@ -154,9 +158,14 @@ def project(doc):
 
 def capture(folder, output):
     import doctwill
+    import doctwill._native as native
 
-    if doctwill.__version__ != "0.2.0.dev7":
-        raise RuntimeError(f"Expected frozen dev7, got {doctwill.__version__}")
+    module = Path(native.__file__)
+    build = {
+        "version": doctwill.__version__,
+        "native": module.name,
+        "native_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+    }
     rows = [
         r
         for r in map(json.loads, (folder / "corpus/manifest.jsonl").read_text().splitlines())
@@ -189,6 +198,7 @@ def capture(folder, output):
             stream.write(packed(dict(result, file=path.name, load_s=elapsed, project_s=projection)) + "\n")
             if i % 100 == 0:
                 print(i, flush=True)
+    (output.parent / "capture.json").write_text(json.dumps(build, indent=1) + "\n")
 
 
 if __name__ == "__main__":

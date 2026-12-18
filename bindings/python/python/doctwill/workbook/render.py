@@ -19,17 +19,14 @@ _GENERAL_FORMATS = (None, "General", "@")
 
 
 def render_for_model(workbook: Workbook, *, max_chars: int | None = None) -> str:
-    """The workbook as text for a model: per sheet and per table a few note lines, then the table as CSV.
+    """Render an open Workbook as sheet and table notes followed by CSV.
 
-    The CSV has a ``(row)`` column with each row's number in the sheet, then the table's columns with merged
-    cells already filled in and every value at its stored precision (``3.2``, not the ``NT$3`` a format
-    shows). The notes say what the CSV cannot: titles, hidden sheets, rows and columns, pictures, charts and
-    their data, formulas saved without a result, summary rows, comments and links.
+    Rows start with their worksheet number. Merged values are filled in and
+    numbers use the stored values. Hidden data may be included. Review the
+    workbook before passing this text to another service.
 
-    Args:
-        workbook: from :func:`~doctwill.read_workbook`, still open.
-        max_chars: the most characters to return. Notes come first; the rows share what is left, and a table
-            that does not fit says how many of its rows were left out.
+    max_chars is an optional nonnegative character budget. Notes take priority
+    over rows. A very small budget can truncate even the omission notice.
     """
     if max_chars is not None and max_chars < 0:
         raise ValueError("max_chars must not be negative")

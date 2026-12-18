@@ -1,9 +1,13 @@
-"""Local document parsing. File reads and conversions run in Rust."""
+"""Read local documents, render them and prepare text for indexing.
+
+Start with ``convert`` for one file and ``convert_all`` for many."""
 
 from importlib import import_module
 from importlib.metadata import version
 from os import PathLike
+from typing import TYPE_CHECKING
 
+from ._convert import Chunk, Converted, DocumentWarning, IncompleteWarning, convert, convert_all
 from ._native import (
     Batch,
     BatchItem,
@@ -14,30 +18,53 @@ from ._native import (
     Records,
     Rows,
     UnsupportedFormatError,
+    index_text,
 )
+
+if TYPE_CHECKING:
+    # These public names are resolved lazily by __getattr__ at runtime.
+    from ._png import to_png as to_png
+    from .ingestion import IngestedDocument as IngestedDocument
+    from .ingestion import ingest as ingest
 
 __all__ = [
     "Batch",
     "BatchItem",
+    "Chunk",
+    "Converted",
     "Document",
     "DocumentError",
+    "DocumentWarning",
+    "IncompleteWarning",
     "LimitError",
     "Loader",
     "Records",
     "Rows",
     "UnsupportedFormatError",
+    "convert",
+    "convert_all",
+    "index_text",
     "load",
     "load_bytes",
 ]
 
 
 def load(path: str | PathLike[str], **options) -> Document:
-    """Read one document. Keyword options configure the native loader."""
+    """Read one local file and return a Document. Keywords configure Loader.
+
+    The document contains Markdown, blocks, tables, metadata and reader warnings.
+    OCR, video reading, disk caching and picture export are off by default.
+    """
     return Loader(**options).load(path)
 
 
 def load_bytes(name: str, data: bytes, **options) -> Document:
-    """Parse in memory. The extension of name selects the parser."""
+    """Read bytes with the same options and result as load().
+
+    The name identifies the document and helps choose its reader. A recognized
+    signature takes precedence. For text without a signature, the extension
+    can select the reader.
+    """
     return Loader(**options).load_bytes(name, data)
 
 
@@ -45,12 +72,14 @@ def load_bytes(name: str, data: bytes, **options) -> Document:
 __version__ = version("doctwill")
 
 _exports = {
+    "_png": ("to_png",),
     "core.base": ("DocumentMetadata",),
     "core.table": ("TableStyle",),
     "ocr.base": ("OCRProvider",),
+    "video": ("Video", "VideoSettingError"),
     "compat": ("UnifiedDocumentLoader", "ProcessedDocument"),
     "core": ("DocumentFormat", "OutputFormat", "ConversionError", "ProcessingError", "check_mime_support"),
-    "ocr": ("OCRConfig", "OCRAgent", "ChatModelOCR"),
+    "ocr": ("OCR", "OCRConfig", "OCRAgent", "ChatModelOCR", "OCRSettingError"),
     "agent": ("AgentDocument", "read_agent"),
     "layers": ("embedding_layers", "EmbeddingLayer", "LayeredRecord", "ChunkPacket"),
     "ingestion": ("ingest", "IngestedDocument"),

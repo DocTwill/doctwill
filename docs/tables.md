@@ -21,20 +21,108 @@ The equivalent CLI command is `doctwill report.xlsx --include-table-cells -f jso
 
 - `row` and `column` start at 1 in the rendered table. A cell at row 4 and column 3 with `rowspan=2` and `colspan=2` occupies rows 4–5 and columns 3–4. Its value appears once, at the top left. Covered positions and unmerged empty cells do not have their own records.
 - A spreadsheet table's `range` gives its worksheet bounds. Hidden rows and columns can change rendered coordinates. For original XLSX addresses use `metadata["worksheet_merges"]` when available or `read_workbook`. Blank template merges outside populated tables remain in worksheet metadata. A merge with a hidden origin is excluded from this visible view.
-- A nested Word table has `parent_cell` with a zero-based `table_index` in the same document and one-based parent coordinates. The child table is emitted after its parent. Preserve the link when exporting to another format.
-- Cell text is the displayed string. Use `read_workbook` for stored numeric precision, formula annotations and typed rows. Untrusted workbook formulas are never evaluated.
+- A worksheet table ends at a blank row or an empty column, except where the cells show that it goes on. Empty rows and columns inside a table stay, so that positions lead to the cell. Tables beside each other keep their own first and last row. Hidden rows and columns that hold data lie inside their table and never show. Cells with spaces only, and formulas that return an empty text, count as empty.
+- After one blank row a table goes on when the rows below fit its columns and bring no header of their own. A header keeps its rows this way. Two blank rows always end a table.
+- After up to six empty columns a table goes on when a single column fills the same rows, or when values follow that only the labels on the left name. Columns with labels or numbers of their own start a table beside it.
+- `headers` names the columns and `header_rows` gives the rows with these names, counted from 1. Titles, notes and pairs such as `Unit: t` above them are not names. Where the names take several rows, they are joined from the outside in: `2024 / Net`, or `Weight / kg` with a row of units. Years, dates and counted hours are names when they stand above numbers. The rows are found by what the cells show, unless the file itself declares them, as HTML, Word and ODT can. `header_rows` is empty where no row names the columns, for example in a list of labels and values. `headers` then repeats the first row with several cells.
+- An XLS worksheet follows the same rules, with the number formats, fonts and hidden rows and columns of its records. Numbers and dates in files from before Excel 5 show without their format. A short cell record produces a warning naming its sheet. The other values remain available.
+- A cut XLSX or XLSM worksheet can retain complete cells, even in its last readable row. [Package recovery](ingestion.md#route-by-outcome) gives `ingest()` a `partial` status and a warning naming the damaged directory or part. With `read_workbook()`, check `Workbook.incomplete` and `Workbook.warnings`.
+- An ODS sheet follows the same rules. A cell divided into a table of its own stays one cell, with a line for each of its rows.
+- ODT and ODP tables have spans, repeated rows and columns, and the header rows that the file declares. Hidden rows, columns, sections and slides do not show.
+- A nested Word or ODT table has `parent_cell` with a zero-based `table_index` in the same document and one-based parent coordinates. The child table is emitted after its parent. Preserve the link when exporting to another format.
+- `text` is the displayed string. A worksheet cell also has a `value` where the sheet stores a number, a date or a time that the text writes another way: `0.125` for `12.5%`, `1234.5678` for `1,234.57`, `2022-11-03` for `03/11/2022`. It is a string of plain digits or in ISO 8601 order, with up to fifteen digits as in Excel's formula bar. A value that its format hides or replaces by words has none. Neither the reading text nor the index text contains it. Use `read_workbook` for the full stored precision, formula annotations and typed rows. Untrusted workbook formulas are never evaluated.
+- A negative number that only colour marks on the sheet keeps its minus, because colour does not reach the text. A format whose negative section marks the sign itself, with a minus, brackets or other words or symbols than the section of positive numbers (`100.00 Cr`, `▼5.0%`), shows as written.
+
+For XLSX and XLSM, [worksheet formula packets](ingestion.md#formulas-of-a-worksheet) explain calculations. Row packets keep the visible values, including cached results. A cached result can be missing or out of date.
+
+## Charts
+
+A chart in XLSX, XLSM, PPTX or DOCX becomes a table of the values that the file stores for it, with a row for each category and a column for each series. Series with other categories, or drawn along another axis, get a table of their own. Scatter and bubble charts whose series have their own x values get a row for each point instead.
+
+- Values keep their stored precision. A column such as `Margin (label)` follows when the chart prints more than the number, for example a percentage format or a typed remark. Dates on a category axis use the format of the axis. Full dates replace it when it would merge points.
+- A series without a name is called `Series1`, `Series2` and so on by its place in the file, and points without categories are numbered from 1. The title of an axis names the column of its labels. A title of more than 255 characters stands in the text above the table instead.
+- A worksheet chart follows the cells and text boxes of its sheet under a heading with its title. The next line names the drawing, its cells, its alternative text, the value axes and the source ranges. Visible chartsheets follow the worksheets and count as sheets. In documents and presentations, a caption and the table stand where the chart is drawn.
+- Above 1,000 chart rows the reader drops categories without values first. If more than 1,000 rows remain, the table keeps the first and last 500 and indicates the gap. For more worksheet chart data, use `read_workbook`.
+- `metadata["charts"]` lists the kind, title and source of every chart, the positions of its tables in `tables`, and its series with ranges and point counts. A chart that the file draws several times is listed each time, with its series only the first time.
+- Nothing is recalculated, and linked workbooks are never opened. Charts on hidden sheets and slides or in hidden frames, filtered series and percentages that Office computes while drawing are left out.
+- When a chart plots only visible cells (`plotVisOnly`), the reader excludes points on hidden or filtered rows and hidden columns. A series with no visible points drops out. Turning the setting off keeps hidden points. When the setting is absent, the default is visible cells only, with an exception for Office 2007.
+- This check needs a source range with a matching point count. It also works with supported embedded workbooks, including XLS and XLSB. Named sources, external links, missing workbooks and newer chart types such as waterfall or treemap can leave cached points in place. When a required embedded workbook or sheet is present but unreadable, the reader withholds the affected points and warns.
+- A damaged chart part is reported in the warnings. A workbook then leaves the chart out, and documents and presentations keep a plain list of its values.
+
+## Text boxes and controls of a worksheet
+
+Text in objects above the cells of an XLS, XLSX or XLSM worksheet belongs to that sheet. It follows the tables of the sheet as paragraphs, from top to bottom, and the source of each paragraph is the cell under the upper left corner of its object.
+
+- Read are text boxes and other shapes with text, also in groups, and the captions of buttons, check boxes, option buttons, group boxes and labels, including form controls and, for XLSX and XLSM, ActiveX controls. A text that comes from a cell reads as the file stores it, also when that cell is hidden, because the sheet shows it.
+- Not read are what a person typed or chose in an ActiveX box or list, the caption of an ActiveX control that is not part of Microsoft Forms and does not name it in the file, slicers, SmartArt, and the bullets and automatic numbers of paragraphs.
+- What the author hid stays out, by [the rules for pictures](ingestion.md#route-by-outcome): the object itself, its group, or all rows or all columns under an object that moves and sizes with its cells. A workbook can also hide all its objects at once.
+- In Excel 97–2003 XLS files the reader uses stored drawing text and captions, WordArt and author descriptions. A distinct description precedes the caption with the label `Alt text:`. A group shares its outer anchor. A box in a chart uses the chart’s cell or, on a separate chart sheet, the sheet name. Password fields stay hidden. A damaged drawing can cost its own text and a warning.
+- Cell notes are read separately.
+- For XLSX and XLSM, use `load(path, include_workflows=True)` to inspect macro bindings in `metadata["workflows"]["controls"]`. In `ingest()`, a resolved button can appear in its procedure's passage.
+- A part that cannot be read costs its texts and a warning, and the rest of the workbook is read.
+
+`load()`, `convert()` and `ingest()` read visible object text. The worksheet graphs of `read_layout()` and `read_agent()` can include macro-bound controls with `include_workflows=True`. Use the document text for other captions.
+
+## Passages of a table
+
+`Document.passages()` fills each passage with whole rows and repeats what a reader of that passage alone would miss. `ingest()`, `read_agent()` and `read_layout()` do the same for the tables of every format except XLSX, XLSM, PPTX, DOCX and PDF, which have readers of their own:
+
+- what stands above the table: its caption, a title in a small table directly above it, or the place in a drawing,
+- the names of the columns, in one line with ` | ` between them, as in `Region | 2024 / Net`,
+- the last row above that holds nothing but a label, such as `| Europe |`, and the last label at the left for rows that leave it out. A row of numbers without a label is a sum and gets none.
+
+The names take at most half of a passage. The columns of a wider table go into several passages, each with the first columns that tell the rows apart: the key and its name, and more where rows are still the same without them. A row has no line where those columns are empty. A row that is too long for one passage is written as `name: value` lines below its label. The text of a merged cell is in each of its rows, and once in the index text. A title, a label or a name of more than 120 characters is shortened where a passage repeats it. `block_ids` name the rows that a passage shows. The lines that it only repeats are not among them.
+
+For a table in the native reader, a packet of `ingest()` can begin with a sheet name or heading. Its evidence uses `row` and `last_row` for the source range and `data.rows` for the range within the table. When space permits, a complete table or one with merged cells can also carry `data.cells`. [XLSX and XLSM passages](ingestion.md#worksheets) cite worksheet ranges and cell addresses directly.
 
 ## Chunking choices
 
-Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For supported merged grids both produce table-local labels such as `R4C3:R5C4=Under renovation`. A long value repeats its range on each fragment. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
+Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. A long value repeats its range on each fragment. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
 
-PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX and XLSM in the development source, the default layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
+PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX and XLSM, the default layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
 
-The Markdown splitter accepts the native flat HTML table syntax and pipe grids. Foreign markup and impossible budgets use the caller's prose path or signal an error. Structural comments are preserved in the original Markdown. A standalone location comment is attached to its following chunk when space permits and omitted from retrieval when it would create a marker-only chunk.
+The Markdown splitter accepts the native flat HTML table syntax and pipe grids. Foreign markup and impossible budgets use the caller's prose path or signal an error. A line break in a cell of such an HTML table is `<br>` and a space, so that words stay apart when a reader only drops the tags. Structural comments are preserved in the original Markdown. A standalone location comment is attached to its following chunk when space permits and omitted from retrieval when it would create a marker-only chunk.
+
+## Tables over several PDF pages
+
+Each page of a PDF keeps its own table with its own row numbers. When a table goes on over a page break, `read_layout` adds a `continues` relation from the first block of the later part to the last block of the earlier part. With `graph_aided=True`, a passage of the later part carries the caption and the header of the table in `context_nodes`, next to the block and page they come from. Nothing is copied into the text. Where the earlier part has a Markdown header, the context node also carries `names`, its line of column names as the text writes it; the [search units](ingestion.md#search-units) of rows that name no columns of their own repeat that line.
+
+~~~python
+import doctwill
+
+doc = doctwill.load("report.pdf")
+for part in doc.metadata.get("table_parts", []):
+    print(part["previous"], part["page"], part["signal"], part["caption"], part["header"])
+~~~
+
+| `signal` | What the two pages show |
+|---|---|
+| `numbered_caption` | The same table number, with "continued" on the later page. |
+| `continued_notice` | "Continued" without a number, with agreeing columns, borders or header. |
+| `split_frame` | Cells that the file draws at full height on both pages and that the page edge cuts. |
+| `tagged_table` | One table element of a tagged PDF that holds the rows on both sides of the break. |
+| `repeated_header` | The header again above rows with the same columns, and no new title. |
+| `aligned_columns` | At least three equal columns that run to the end of one page and from the top of the next, no new title, and cells that do not read like running text. |
+
+- Every entry has at least two independent reasons, listed in `evidence`. A new number or a new title between the rows prevents a link. A missing link is possible where none of these reasons is visible, and where long names beside numbers look like running text. A link too many is possible where another table with the same columns begins on the next page without a title, or where an index goes on; such a table keeps its own header only where it prints it in bold.
+- "Table" and "continued" are known in English, German, French, Spanish, Portuguese, Chinese and Japanese. In other languages the rows themselves have to show that a table goes on, and an unknown notice above a repeated header counts as a new title.
+- `header` gives the names of the columns and `header_page` the page that prints them. `inherited` is true when that is an earlier page than the part itself. All three are empty when nothing sets the first row of the table apart from the others, such as bold type, a line below it, words above numbers, or the same row again on the next page. A later part that prints other names in bold above rows that are not keeps them as its own `header`, as where a new table with the same columns begins on the next page without a title.
+- A part marked `inherited` prints no bold names of its own, so its first row counts as data, which the Markdown of `load()` shows in the place of a header. The passages of `ingest()`, `convert(to="chunks")`, `read_layout()` and `read_agent()` name the columns of such a part with the header of the part that heads the table, the nearest part before it with a header of its own, also the cells of a merged table, and count all its rows as data, when both parts have as many columns. These passages do not quote the part's block as it stands, so their `evidence` carries no spans. A new table that the reader links by mistake (see above) and whose names are not bold takes the earlier names in the same way, and its own names stand as its first row of data.
+- `previous_box` and `box` give the place of both parts in points from the top left corner of their pages. `last_rows` and `first_rows` quote the rows next to the break, with `|` between cells and `/` between lines.
+- The `continues` relation repeats `signal`, `evidence`, `caption`, `header`, `header_page` and, where true, `inherited`.
+- Ruled grids with equal borders are also listed in `table_continuations`. The later grid takes over the header there, and its relation has the signal `ruled_columns`.
+- A relation without `evidence` comes from these grids alone, or from the same number and "continued" in the text of both pages.
+
+## Captions in PDF files
+
+The caption of a numbered table or figure is one block, also where a change of the font inside a line, a second column or a table beside it divides the text of the page. `block_boxes` holds the box of its printed lines, and `reflowed_pages` lists each page whose text was rearranged for this.
+
+- The reader reorders caption fragments only when it can identify the words and preserve link targets. Deliberate breaks, such as a number, title and period on separate lines, can remain.
+- A word that the end of a line divides is joined in captions as in the rest of the text of a PDF (see [ingestion](ingestion.md)): the hyphen stays in `web-servers` when the file writes `web-server` inside a line, and in `left- and right-hand`; it goes in `accord-ing`.
 
 ## Reproduce the merge checks
 
-With the Python test dependencies, tiktoken and the gpt-4o tokenizer data available, run the following from the repository root. Use an empty output folder to generate new files. Files are reused on later runs.
+From the repository root, run these commands with the Python test dependencies, tiktoken and the gpt-4o tokenizer data available. Use an empty output folder to generate new files. Files are reused on later runs.
 
 ~~~sh
 python benchmarks/merged_tables.py dist/merged --count 250 --tag mixed-results
@@ -43,8 +131,6 @@ python benchmarks/merged_tables.py dist/merged --covered --count 100 --tag cover
 
 The first command renders each seed as XLSX, DOCX, PPTX and a ruled PDF. The second inserts interior and trailing rows and columns fully covered by spans in the Office formats. PDF has no recoverable coordinate for an axis with no visible separating line. The tests check independent tilings, complete span sets, exact anchor labels, HTML reconstruction, layout references and the saved-text path. They cover clean, machine-generated grids. Borderless tables, photographs, partially erased borders and handwritten forms require their own evidence.
 
-With the frozen [real-world corpus](../benchmarks/realworld/README.md), run `python benchmarks/realworld/merges.py` to compare the structured output with Office XML. This check audits merge geometry. It does not check the interpretation of cell contents or execute OCR.
+Set `CORPUS` to a directory with a manifest and a `files/` subdirectory, as described in the real-world benchmark. Run `python benchmarks/realworld/merges.py` to compare merge geometry with the Office XML. The script writes an `office-<version>.json` report under that directory. [Real-world benchmark](../benchmarks/realworld/README.md)
 
-For cross-engine results on dense tables, see the [five-format comparison](../benchmarks/engines/merged/README.md). DocTwill 0.1.0 retains rendered HTML spans when converting these Office files and ruled PDFs. When the input itself is HTML, this version extracts the text and loses the cell grid.
-
-The [0.1.1 reader](industry.md) preserves HTML input tables and supports physical worksheet rows. See the [post-development replay](../benchmarks/domain/README.md#file-coverage) for results separate from the 0.1.0 release.
+See the [dense table study](../benchmarks/engines/merged/README.md) and [file coverage](../benchmarks/domain/README.md#file-coverage) for the tested formats and limitations.

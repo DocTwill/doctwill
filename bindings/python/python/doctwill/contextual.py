@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain, islice
 from pathlib import Path
 
@@ -17,7 +17,7 @@ def _label(text):
     return str(text).replace("|", "｜").replace("\r", " ").replace("\n", " ")
 
 
-def _columns(sheet, table, hidden, hidden_cols):
+def _columns(sheet, table, hidden, hidden_cols, closed=frozenset()):
     """Recognize repeated leaf headings under multiple merged column bands.
 
     The typed reader deliberately treats a populated cell below a plain header
@@ -36,13 +36,12 @@ def _columns(sheet, table, hidden, hidden_cols):
             spans.append((rect[1], rect[3]))
     if len(spans) < 2:
         return cols, rows, table.header_rows
-    from dataclasses import replace
-
     sample = list(islice(rows, 2))
     if (
         len(sample) == 2
         and sample[0].number == top + 1
         and all(not r.hidden and r.number not in hidden for r in sample)
+        and sample[0].number not in closed
     ):
         first, second = sample
         labels = [str(v).strip() if isinstance(v, str) else "" for v in first.values]
@@ -74,12 +73,14 @@ def _columns(sheet, table, hidden, hidden_cols):
     return cols, chain(sample, rows), table.header_rows
 
 
-def _tables(sheet, digest):
+def _tables(sheet, digest, unseen=frozenset()):
+    """The typed tables of a sheet. `unseen` are cells that show nothing of what they hold."""
     hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
+    closed = {position[0] for ref in unseen if (position := cell_position(ref))}
 
     def excluded(ref):
         addr = cell_position(ref)
-        return addr and (addr[0] in hidden or ref.rstrip("0123456789") in hidden_cols)
+        return addr and (addr[0] in hidden or ref.rstrip("0123456789") in hidden_cols or ref in unseen)
 
     def entries(table, rows, cols, grid):
         summaries = set(table.summary_rows)
@@ -93,10 +94,11 @@ def _tables(sheet, digest):
                 original = table.columns[i].name
                 addr = f"{col.letter}{row.number}"
                 val = row.values[i]
-                types.append("s" if isinstance(val, str) else "n" if type(val) in (int, float) else "-")
-                if original in row.filled_from and excluded(row.filled_from[original]):
+                if excluded(row.filled_from.get(original, addr)):
+                    types.append("-")
                     values.append("")
                     continue
+                types.append("s" if isinstance(val, str) else "n" if type(val) in (int, float) else "-")
                 if val is None and original in row.uncached_formulas:
                     val = "[no cached result]"
                 if original in row.filled_from or (isinstance(val, str) and _label(val) != val):
@@ -133,10 +135,18 @@ def _tables(sheet, digest):
     for table in sheet.tables:
         if hidden.intersection(table.header_rows):
             continue
-        cols, rows, headers = _columns(sheet, table, hidden, hidden_cols)
+        cols, rows, headers = _columns(sheet, table, hidden, hidden_cols, closed)
         if not cols:
             continue
-        title = "" if hidden_cols else " / ".join(t.text for t in table.title_rows if t.number not in hidden)
+        if unseen:
+            cols = [
+                (i, replace(c, name=f"column_{c.letter}"))
+                if any(f"{c.letter}{row}" in unseen for row in headers)
+                else (i, c)
+                for i, c in cols
+            ]
+        titles = (t.text for t in table.title_rows if t.number not in hidden and t.number not in closed)
+        title = "" if hidden_cols else " / ".join(titles)
         key = f"{digest}:s{sheet.index}:{table.range}"
         grid = Block(
             key,
@@ -272,10 +282,12 @@ def iter_spreadsheet_chunks(
     digest = _digest(path)
     index = 0
     with read_workbook(path, limits=limits) as book:
+        unseen = book._unseen()
         for sheet in book.sheets:
             if sheet.state != "visible":
                 continue
-            for grid, entries in _tables(sheet, digest):
+            gone = frozenset(unseen.get(sheet.name, ((),))[0])
+            for grid, entries in _tables(sheet, digest, gone):
                 for chunk in _row_chunks(grid, (b for b, _ in entries), max_size, measure, pack_rows):
                     chunk.index = index
                     index += 1
@@ -366,6 +378,7 @@ class ContextualRecord:
     media: list[dict]
 
     def request(self) -> dict[str, str]:
+        """Return the context document and target chunk as separate strings."""
         return {"document": self.document, "chunk": self.chunk.text}
 
 
@@ -730,9 +743,9 @@ def iter_native_sections(document, *, presentation: bool = False):
             yield label, text
 
 
-def _physical_tables(sheet, digest):
+def _physical_tables(sheet, digest, unseen=frozenset()):
     """Index the sparse rows of a form without assuming any header, table, or data types."""
-    from openpyxl.utils import get_column_letter
+    from ._columns import get_column_letter
 
     if sheet._physical is None or sheet.state != "visible":
         return
@@ -774,7 +787,7 @@ def _physical_tables(sheet, digest):
                     continue
                 if value is None and col in (uncached or {}):
                     value = "[no cached result]"
-                if value is None or value == "":
+                if value is None or value == "" or f"{letter}{number}" in unseen:
                     continue
                 letters.append(letter)
                 display.append(_label(value))

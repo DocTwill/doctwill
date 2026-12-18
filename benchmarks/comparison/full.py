@@ -1,4 +1,10 @@
-"""Score every expected cell, including unavailable formats and unsigned text witnesses."""
+"""Score every expected cell, including unavailable formats and unsigned text witnesses.
+
+--split dev scores only the development files (the first hex character of the SHA-256 in 0123, as in claims/build.py):
+the held-out texts of a new reading are not opened before the final switch. DEST gets identity.json beside the rows
+(benchmarks/identity.py): the texts, the split, the files and the reference that they were made from. A record without
+a time (rivals.py export keeps none) has none in the rows either.
+"""
 
 import argparse
 import csv
@@ -13,11 +19,15 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(BASE / "comparison"), str(BASE / "engines"), str(BASE / "domains/scientific")]
+sys.path[:0] = [str(BASE / "comparison"), str(BASE / "engines"), str(BASE / "domains/scientific"), str(BASE)]
 os.environ.setdefault("CORPUS", str(BASE))
+import identity
 from evaluate import markdown_words, save, tokens
 from papers import JOURNALS, measure
 from shared import READERS
+
+DEV = frozenset("0123")  # the development files, by the first hex character of the SHA-256
+FAILED = ("error", "worker_error", "memory", "crash")  # a timeout is counted apart
 
 
 def load(path):
@@ -40,6 +50,11 @@ def blob(folder, name, digest):
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Corrupt output " + name)
     return raw.decode()
+
+
+def time_of(r):
+    """A record's time in ms, or "" where it has none (rivals.py export keeps no time)."""
+    return "" if r.get("ms") is None else r["ms"]
 
 
 def one(job):
@@ -67,7 +82,7 @@ def one(job):
             "group": source["group"],
             "status": r["status"],
             "error": r.get("error", ""),
-            "ms": r.get("ms", ""),
+            "ms": time_of(r),
             "chars": r.get("chars", ""),
             "output_sha256": r.get("sha", ""),
             "reference": ref["reference"],
@@ -111,7 +126,7 @@ def one(job):
                     "id": paper["id"],
                     "scie": int(paper["journal"] in JOURNALS),
                     "status": r["status"],
-                    "ms": r.get("ms", ""),
+                    "ms": time_of(r),
                     **values,
                 }
             )
@@ -141,7 +156,7 @@ def summary(rows):
             "attempted": len(applicable),
             "nonempty": sum(r["status"] == "ok" for r in g),
             "empty": sum(r["status"] == "empty" for r in g),
-            "failed": sum(r["status"] in ("error", "worker_error") for r in g),
+            "failed": sum(r["status"] in FAILED for r in g),
             "timeouts": sum(r["status"] == "timeout" for r in g),
             "scorable": len(scorable),
             "macro_recall": avg("recall"),
@@ -164,12 +179,14 @@ if __name__ == "__main__":
         cli.add_argument(key, type=Path)
     cli.add_argument("--jobs", type=int, default=5)
     cli.add_argument("--engines", nargs="+", choices=READERS, default=READERS)
+    cli.add_argument("--split", choices=("all", "dev"), default="all", help="dev: the development files only")
     a = cli.parse_args()
-    files = list(map(json.loads, (a.data / "manifest.jsonl").read_text().splitlines()))
-    names = {r["file"] for r in files}
+    every = list(map(json.loads, (a.data / "manifest.jsonl").read_text().splitlines()))
     references = {r["file"]: r for r in load(a.refs / "references.csv")}
-    if len(names) != len(files) or names != references.keys():
+    if len({r["file"] for r in every}) != len(every) or {r["file"] for r in every} != references.keys():
         raise ValueError("Input set mismatch")
+    files = [r for r in every if a.split == "all" or r["sha256"][0] in DEV]
+    names = {r["file"] for r in files}
     witness = {
         r["id"]: r
         for r in map(json.loads, (BASE / "domains/scientific/witnesses.jsonl").read_text().splitlines())
@@ -179,11 +196,13 @@ if __name__ == "__main__":
         for r in map(json.loads, (BASE / "complete/papers.jsonl").read_text().splitlines())
         if r["status"] == "ready"
     }
+    in_split = sum(r["sha256"] in papers for r in files)
     engines = {e: records(a.results / e) for e in a.engines}
     for e, obs in engines.items():
-        expected = {k for k in names if k.endswith(".pdf") or e != "pymupdf4llm"}
+        expected = {k["file"] for k in every if k["file"].endswith(".pdf") or e != "pymupdf4llm"}
         if obs.keys() != expected or len({r["version"] for r in obs.values()}) != 1:
             raise ValueError(f"Invalid results for {e}, expected {len(expected)}, got {len(obs)}")
+        engines[e] = {k: r for k, r in obs.items() if k in names}
     a.dest.mkdir(parents=True, exist_ok=True)
     tasks = [
         (
@@ -205,8 +224,24 @@ if __name__ == "__main__":
             papers.extend(ss)
             if i % 200 == 0:
                 print(i, flush=True)
-    if len(papers) != 849 * len(a.engines):
+    if len(papers) != in_split * len(
+        a.engines
+    ):  # every paper of the files (849 in all of the frozen corpus, none in
+        # a corpus of other files, such as the unseen set, whose data folder has no JATS) scored for every reader
         raise ValueError("Missing scientific papers")
     save(a.dest / "full-files.csv", rows)
     save(a.dest / "full-summary.csv", list(summary(rows)))
-    save(a.dest / "full-papers.csv", papers)
+    if papers:
+        save(a.dest / "full-papers.csv", papers)
+    else:  # a split without a scientific paper
+        (a.dest / "full-papers.csv").unlink(missing_ok=True)
+    identity.write(
+        a.dest,
+        "full.py",
+        a.split,
+        names,
+        corpus=identity.sha256(a.data / "manifest.jsonl"),
+        texts=identity.texts(a.results),
+        references={"references.csv": a.refs / "references.csv"},
+        rows="full-files.csv",
+    )

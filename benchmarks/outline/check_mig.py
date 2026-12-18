@@ -8,6 +8,7 @@ from pathlib import Path
 
 import doctwill
 from corpus import ROOT, rows, verified
+from doctwill._index import project
 from prepare import measure
 
 
@@ -31,7 +32,8 @@ def check(root):
                     partial += 1
             if budget == 2048:
                 for p, c in zip(packets, prepared, strict=True):
-                    assert c["text"] == p["text"] == p.get("index_text", p["text"])
+                    assert c["text"] == p["text"]
+                    assert p.get("index_text", p["text"]) in (p["text"], project(p, p["text"]))
                     assert {s["page"] for s in p["evidence"]} == set(c["pages"])
                     assert c["inherited"] == [
                         v["title"]

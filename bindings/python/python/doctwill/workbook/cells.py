@@ -7,9 +7,7 @@ import datetime
 import math
 import re
 
-from openpyxl.styles.numbers import BUILTIN_FORMATS, is_timedelta_format
-from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel, from_ISO8601
-
+from doctwill.workbook._formats import BUILTIN_FORMATS, elapsed, from_iso, from_serial
 from doctwill.workbook.model import CellError, CellValue, InvalidWorkbookError
 from doctwill.workbook.package import Package, SharedStrings, unescape
 
@@ -98,6 +96,7 @@ def to_number(text: str) -> int | float | None:
 # --------------------------------------------------------------------------- number formats
 
 _NOT_TOKENS = re.compile(r'"[^"]*"|\\.|_.|\*.|\[(?!h+\]|m+\]|s+\])[^\]]*\]', re.IGNORECASE)
+_ELAPSED = re.compile(r"\[(?:hh?|mm?|ss?)\]")
 
 
 def temporal_kind(number_format: str | None) -> int:
@@ -105,7 +104,7 @@ def temporal_kind(number_format: str | None) -> int:
     if not number_format or number_format == "General":
         return BLANK
     section = _NOT_TOKENS.sub("", number_format.split(";")[0]).lower()
-    if is_timedelta_format(section):
+    if _ELAPSED.search(section):
         return DURATION
     day = "y" in section or "d" in section
     clock = "h" in section or "s" in section
@@ -190,7 +189,7 @@ class CellReader:
         self.strings, self.styles = strings, styles
         self.pictures = pictures or {}  # value-metadata index -> picture part, for pictures placed in cells
         self._temporal = styles.temporal
-        self._epoch = CALENDAR_MAC_1904 if date1904 else CALENDAR_WINDOWS_1900
+        self._date1904 = date1904
         self._dates: dict[tuple, CellValue] = {}
 
     def value(self, ctype: str | None, style: str | None, text: str | None) -> CellValue:
@@ -225,7 +224,7 @@ class CellReader:
             return None if ctype[2:] in self.pictures else CellError(text)
         if ctype == "d":
             try:
-                return from_ISO8601(text)
+                return from_iso(text)
             except ValueError:
                 return text
         raise InvalidWorkbookError(f"a cell has the unknown type {ctype!r}")
@@ -273,10 +272,10 @@ class CellReader:
         """The date or time of a serial number, or the number itself where no calendar has it."""
         try:
             if kind == DURATION:
-                return from_excel(number, self._epoch, timedelta=True)
+                return elapsed(number)
             if number < 0 or (number < 1 and kind != TIME):
                 return number
-            value = from_excel(number, self._epoch)
+            value = from_serial(number, self._date1904)
         except (ValueError, OverflowError):
             return number
         if kind == DATE and isinstance(value, datetime.datetime) and value.time() == datetime.time():

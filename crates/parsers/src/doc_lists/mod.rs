@@ -1,0 +1,320 @@
+//! Automatic numbers in Word binary files. office_oxide groups a run of
+//! paragraphs into a list and keeps just the first ilfo, losing changes
+//! within the run as well as numbering on headings and in cells. Read the
+//! marks in logical order, then put the labels on the existing IR so its
+//! text, links, source positions and other formatting are preserved.
+mod dense;
+mod levels;
+mod pictures;
+mod records;
+
+use super::numbering::{CLOSE, OPEN};
+use doctwill_core::Builder;
+use office_oxide::{
+    DocumentIR,
+    cfb::CfbReader,
+    ir::{Element, InlineContent, List, Paragraph, TextSpan},
+};
+use records::{Part, long, word};
+use std::io::{Cursor, Write};
+
+#[derive(Default)]
+pub(super) struct Labels {
+    parts: [Story; 7],
+    skipped: bool,
+    pictures: pictures::Hidden,
+    pages: dense::Pages,
+    text: Option<(Vec<u8>, usize)>,
+    conflict: bool,
+}
+
+#[derive(Default)]
+struct Story {
+    // Plain empty paragraphs disappear from the IR. Blank list items
+    // survive, so keep a separate index for them.
+    items: Vec<(usize, String)>,
+    count: usize,
+    blanks: Vec<String>,
+    first: Option<usize>,
+    multiple: bool,
+}
+
+impl Labels {
+    pub(super) fn read(bytes: &[u8], mut available: usize) -> Self {
+        let mut labels = Self::default();
+        if labels.collect(bytes, &mut available).is_none() {
+            return Self {
+                pages: labels.pages,
+                conflict: labels.conflict,
+                skipped: true,
+                ..Self::default()
+            };
+        }
+        labels
+    }
+
+    fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
+        let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
+            return Some(());
+        };
+        let mut doc = file.open_stream("WordDocument").ok()?;
+        if word(&doc, 0)? != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
+            return Some(());
+        }
+        let numbered = long(&doc, 0x2e6).unwrap_or(0) != 0 || long(&doc, 0x2ee).unwrap_or(0) != 0;
+        let name = if word(&doc, 10)? & 0x200 != 0 {
+            "1Table"
+        } else {
+            "0Table"
+        };
+        let Ok(table) = file.open_stream(name) else {
+            self.conflict = records::may_hide(&doc, &[]);
+            return None;
+        };
+        self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
+        let may_hide = records::may_hide(&doc, &table);
+        if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
+        {
+            return Some(());
+        }
+        let mut lists = levels::Lists::from_table(&doc, &table);
+        self.skipped = numbered && lists.is_none();
+        let mut anchors = pictures::Anchors::default();
+        let data = file.open_stream("Data").unwrap_or_default();
+        let complete = records::paragraphs(
+            &mut doc,
+            &table,
+            &data,
+            &mut anchors,
+            |kind, story, props, visible, hidden| {
+                if !numbered || *available == 0 {
+                    return Some(());
+                }
+                let part = &mut self.parts[kind as usize];
+                let at = part.count;
+                part.count += usize::from(visible);
+                if visible {
+                    part.multiple |= *part.first.get_or_insert(story) != story;
+                }
+                // §2.6.2: negative ilfo preserves indentation. Zero and F801
+                // remove list membership. Level C skips numbering altogether.
+                let id = match props.ilfo {
+                    None | Some(0 | -0x7ff) => return Some(()),
+                    Some(n) => n.unsigned_abs(),
+                };
+                let depth = props.depth.unwrap_or(0) as usize;
+                let label = if props.removed || depth == 12 {
+                    Some(String::new())
+                } else if depth < 9 && id <= 0x7fe {
+                    lists.as_mut().and_then(|l| l.next(story, id, depth))
+                } else {
+                    None
+                };
+                self.skipped |= label.is_none();
+                let label = label.filter(|_| !hidden).unwrap_or_default();
+                // Bound both expanded text and per-item bookkeeping, even for
+                // a repeated empty entry or a very long literal LVL template.
+                let Some(left) = available.checked_sub(label.len() + size_of::<(usize, String)>())
+                else {
+                    *available = 0;
+                    self.skipped = true;
+                    return Some(());
+                };
+                *available = left;
+                if visible {
+                    part.items.push((at, label));
+                } else if kind == Part::Body && !props.table && props.outline.is_none_or(|d| d >= 9)
+                {
+                    part.blanks.push(label);
+                }
+                Some(())
+            },
+        );
+        if let Some((count, conflict)) = complete {
+            self.pictures = anchors.resolve(&doc, &table, &data);
+            self.conflict = conflict;
+            self.text = (count > 0).then_some((doc, count));
+        } else {
+            // One unreadable record stops the whole walk. Nothing was
+            // withheld then, so do not stay silent about hidden words.
+            self.conflict = may_hide;
+            if numbered {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
+        if let Some((text, count)) = self.text.take() {
+            let mut copy = bytes.clone();
+            let mut replace = || {
+                let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
+                let mut stream = file.open_stream("/WordDocument")?;
+                stream.write_all(&text)?;
+                stream.flush()
+            };
+            if replace().is_ok() {
+                *bytes = copy;
+                crate::visibility::left_out(out, "text", count);
+            } else {
+                self.conflict = true;
+            }
+        }
+        if self.conflict {
+            out.warn("Hidden DOC text could not be fully removed. The text may contain words that Word does not show.".into());
+        }
+        if !self.pages.empty() {
+            let mut copy = bytes.clone();
+            if std::mem::take(&mut self.pages).apply(&mut copy).is_ok() {
+                *bytes = copy;
+            } else {
+                out.warn("Some DOC character formatting could not be recovered.".into());
+            }
+        }
+        self.pictures.mask(bytes);
+    }
+
+    pub(super) fn apply(self, ir: &mut DocumentIR, out: &mut Builder) {
+        self.pictures.strip(ir, out);
+        let mut slots: [Slots<'_>; 7] = Default::default();
+        for section in &mut ir.sections {
+            for element in &mut section.elements {
+                match element {
+                    Element::Footnote(n) => slots[Part::Footnote as usize].visit(&mut n.content),
+                    Element::Endnote(n) => {
+                        let kind = if n.marker.as_deref() == Some("comment") {
+                            Part::Comment
+                        } else {
+                            Part::Endnote
+                        };
+                        slots[kind as usize].visit(&mut n.content);
+                    }
+                    Element::TextBox(frame) => slots[Part::Box as usize].visit(&mut frame.content),
+                    _ => slots[Part::Body as usize].visit(std::slice::from_mut(element)),
+                }
+            }
+        }
+        let mut skipped = self.skipped;
+        for (i, (story, slots)) in self.parts.into_iter().zip(slots).enumerate() {
+            // Boxes may be reordered by anchor. Header stories are
+            // redistributed across sections. Neither has a stable ordinal.
+            if i == Part::Box as usize && story.multiple {
+                skipped |= !story.items.is_empty();
+            } else {
+                skipped |= story.apply(slots);
+            }
+        }
+        if skipped {
+            out.warn(
+                "Some automatic DOC list labels could not be determined and were omitted.".into(),
+            );
+        }
+    }
+}
+
+impl Story {
+    fn apply(self, mut slots: Slots<'_>) -> bool {
+        // A damaged piece or a dropped paragraph must never shift all
+        // subsequent numbers. Remove the renderer's synthetic counts even
+        // when the source cannot supply trustworthy replacements.
+        let mut skipped = false;
+        if self.count == slots.visible.len() {
+            for (i, label) in self.items {
+                slots.visible[i].label = Some(label);
+            }
+        } else if !self.items.is_empty() {
+            skipped = true;
+        }
+        if self.blanks.len() == slots.blank.len() {
+            for (slot, label) in slots.blank.iter_mut().zip(self.blanks) {
+                slot.label = Some(label);
+            }
+        } else if !self.blanks.is_empty() {
+            skipped = true;
+        }
+        for slot in slots.visible.into_iter().chain(slots.blank) {
+            let label = slot.label.or_else(|| {
+                slot.list.then(|| {
+                    skipped = true;
+                    String::new()
+                })
+            });
+            if let Some(label) = label {
+                if slot.list && label == "- " {
+                    continue;
+                }
+                let mark = TextSpan::plain(format!("{OPEN}{label}{CLOSE}"));
+                slot.content.insert(0, InlineContent::Text(mark));
+            }
+        }
+        skipped
+    }
+}
+
+struct Slot<'a> {
+    content: &'a mut Vec<InlineContent>,
+    list: bool,
+    label: Option<String>,
+}
+
+#[derive(Default)]
+struct Slots<'a> {
+    visible: Vec<Slot<'a>>,
+    blank: Vec<Slot<'a>>,
+}
+
+impl<'a> Slots<'a> {
+    fn paragraph(&mut self, content: &'a mut Vec<InlineContent>, list: bool) {
+        let shown = content
+            .iter()
+            .any(|item| matches!(item, InlineContent::Text(span) if !span.text.trim().is_empty()));
+        let slot = Slot {
+            content,
+            list,
+            label: None,
+        };
+        if shown {
+            self.visible.push(slot);
+        } else if list {
+            self.blank.push(slot);
+        }
+    }
+
+    fn visit(&mut self, elements: &'a mut [Element]) {
+        for element in elements {
+            match element {
+                Element::List(list) => self.list(list),
+                Element::Paragraph(p) => self.paragraph(&mut p.content, false),
+                Element::Heading(h) => self.paragraph(&mut h.content, false),
+                Element::Table(table) => {
+                    for row in &mut table.rows {
+                        for cell in &mut row.cells {
+                            self.visit(&mut cell.content);
+                        }
+                    }
+                }
+                // Text boxes, footnotes and endnotes belong to other stories.
+                _ => {}
+            }
+        }
+    }
+
+    fn list(&mut self, list: &'a mut List) {
+        list.ordered = false;
+        for item in &mut list.items {
+            if item.content.is_empty() {
+                item.content.push(Element::Paragraph(Paragraph::default()));
+            }
+            if let Some(Element::Paragraph(p)) = item.content.first_mut() {
+                self.paragraph(&mut p.content, true);
+            }
+            if let Some(nested) = &mut item.nested {
+                self.list(nested);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

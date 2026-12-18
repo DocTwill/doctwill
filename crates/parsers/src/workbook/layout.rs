@@ -1,0 +1,680 @@
+//! What the rows of a sheet are: titles, headers, sections and data.
+//!
+//! The file proves some headers: Excel tables, filters, frozen rows and rows repeated on every
+//! printed page. Elsewhere the rows have to tell. A header names its columns in text, years or
+//! dates, and differs from the rows below it: in its look, or because numbers follow. Without such
+//! proof a table has no header, and a column is called by its letter.
+use super::{
+    model::{Book, Cell, Kind, Look, Sheet},
+    regions::{Part, SPACER, parts},
+    rows::clip,
+};
+use calamine::Dimensions;
+use std::ops::Range;
+
+/// Rows to look at when the first ones and the typical ones are compared.
+const TOP: usize = 12;
+const SAMPLE: usize = 48;
+/// A title is at most this many rows above its table.
+const TITLE_GAP: u32 = 4;
+/// A header has at most this many lines.
+const NAMES: usize = 6;
+const TITLE_ROWS: usize = 8;
+const TITLE_BYTES: usize = 300;
+
+/// Places that name the header of a table, from the parts of the sheet.
+#[derive(Default)]
+pub(crate) struct Marks {
+    /// The range of an Excel table or a filter whose first row is its header.
+    pub tables: Vec<Dimensions>,
+    /// The first and last row that repeat on every printed page.
+    pub printed: Option<(u32, u32)>,
+    pub frozen: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Line<'a> {
+    pub row: u32,
+    pub cells: &'a [Cell],
+}
+
+/// Merged ranges over the top rows of a table, where its header is.
+#[derive(Default)]
+struct Spans(Vec<(u32, u32, u32, (u32, u32))>);
+
+impl Spans {
+    /// Merged ranges never overlap, so that each row has them in order.
+    fn new(merges: &[Dimensions], last: u32) -> Self {
+        let mut spans = Vec::new();
+        for m in merges.iter().filter(|m| m.start.0 <= last) {
+            for row in m.start.0..=m.end.0.min(last).min(m.start.0 + 8) {
+                spans.push((row, m.start.1, m.end.1, m.start));
+            }
+        }
+        spans.sort_unstable();
+        Self(spans)
+    }
+
+    /// The first cell of the range that lies over this position.
+    fn over(&self, row: u32, column: u32) -> Option<(u32, u32)> {
+        let i = self
+            .0
+            .partition_point(|&(r, c, ..)| (r, c) <= (row, column));
+        let &(r, _, right, start) = self.0.get(i.checked_sub(1)?)?;
+        (r == row && right >= column).then_some(start)
+    }
+}
+
+/// One table of a sheet, or a run of text that has no columns.
+pub(crate) struct Table<'a> {
+    pub sheet: &'a Sheet,
+    pub columns: Vec<u32>,
+    /// Rows with at least one cell.
+    pub lines: Vec<Line<'a>>,
+    pub merges: Vec<Dimensions>,
+    spans: Spans,
+    /// Text above the table that says what it is, from the outside in.
+    pub titles: Vec<&'a Cell>,
+    /// Positions in `lines`.
+    pub header: Range<usize>,
+    /// A name for each column, empty where the sheet has none.
+    pub names: Vec<String>,
+    /// How many columns at the left tell the rows apart.
+    pub labels: usize,
+    /// The first line with data.
+    pub body: usize,
+}
+
+impl Table<'_> {
+    pub fn position(&self, column: u32) -> usize {
+        self.columns.partition_point(|&c| c < column)
+    }
+
+    /// The name of a column in at most so many bytes.
+    pub fn name(&self, i: usize, most: usize) -> String {
+        clip(&self.names[i], most)
+    }
+}
+
+fn is_year(cell: &Cell) -> bool {
+    cell.kind == Kind::Number
+        && cell.number.fract() == 0.0
+        && (1900.0..=2100.0).contains(&cell.number)
+}
+
+/// Text, a year or a date, which is what headers are made of.
+pub(super) fn is_label(cell: &Cell) -> bool {
+    matches!(cell.kind, Kind::Text | Kind::Date) || is_year(cell)
+}
+
+/// Words, years and dates, as names of columns are.
+fn header_like(line: &Line<'_>) -> bool {
+    line.cells.iter().all(is_label)
+}
+
+struct Reader<'a, 'b> {
+    book: &'a Book,
+    sheet: &'a Sheet,
+    marks: &'b Marks,
+}
+
+/// The tables of a sheet in reading order.
+pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec<Table<'a>> {
+    let reader = Reader { book, sheet, marks };
+    let mut found: Vec<Table<'a>> = Vec::new();
+    // Titles wait for the table below them. Without one they are text of their own.
+    let mut waiting: Vec<Table<'a>> = Vec::new();
+    for block in &sheet.blocks {
+        let mut merges = block.merges.clone();
+        merges.sort_unstable_by_key(|m| m.start);
+        let top = block.rows.first().copied().unwrap_or(0);
+        let last = |table: &Table<'_>| table.lines[table.lines.len() - 1].row;
+        while waiting.first().is_some_and(|t| top - last(t) > TITLE_GAP) {
+            found.push(waiting.remove(0));
+        }
+        let parts = parts(book, sheet, block);
+        let alone = parts.len() == 1;
+        let mut tables = Vec::new();
+        let read = parts
+            .into_iter()
+            .flat_map(|part| reader.read(part, &merges));
+        for table in read {
+            if alone && reader.is_title(&table) {
+                waiting.push(table);
+            } else {
+                tables.push(table);
+            }
+        }
+        if !tables.is_empty() {
+            let outer: Vec<_> = waiting
+                .drain(..)
+                .flat_map(|title| title.lines)
+                .flat_map(|line| line.cells)
+                .collect();
+            for mut table in tables {
+                let own = std::mem::take(&mut table.titles);
+                table.titles = outer.iter().copied().chain(own).collect();
+                found.push(table);
+            }
+        }
+    }
+    found.extend(waiting);
+    found
+}
+
+impl<'a> Reader<'a, '_> {
+    fn look(&self, cell: &Cell) -> Look {
+        self.book.look(cell)
+    }
+
+    fn stands_out(&self, cell: &Cell) -> bool {
+        let look = self.look(cell);
+        look.bold || look.fill.is_some()
+    }
+
+    /// A short block of single texts that says what follows, as opposed to a list or a note.
+    fn is_title(&self, table: &Table<'a>) -> bool {
+        let lines = &table.lines;
+        let bytes: usize = lines
+            .iter()
+            .flat_map(|l| l.cells)
+            .map(|c| self.sheet.shown(c).len())
+            .sum();
+        lines.len() <= 4
+            && table.header.is_empty()
+            && bytes <= TITLE_BYTES
+            && lines.iter().all(|line| self.single(line))
+    }
+
+    /// Whether a formula stands right beside the only text of a line. Its result shows nothing
+    /// now, and the text is its name rather than a title.
+    fn asks(&self, line: &Line<'_>) -> bool {
+        let own = (line.row, line.cells[0].column);
+        let formulas = &self.sheet.formulas;
+        let next = formulas.partition_point(|f| (f.row, f.column) <= own);
+        let next = formulas.get(next).filter(|next| next.row == own.0);
+        next.is_some_and(|next| {
+            let shows = self.sheet.at(next.row, next.column).is_some();
+            next.column - own.1 <= SPACER + 1 && !shows
+        })
+    }
+
+    /// One text, or a short label with its value.
+    fn single(&self, line: &Line<'_>) -> bool {
+        match line.cells {
+            [only] => is_label(only) && !self.asks(line),
+            [label, value] => {
+                label.kind == Kind::Text
+                    && is_label(value)
+                    && self.sheet.shown(label).trim_end().ends_with(':')
+            }
+            _ => false,
+        }
+    }
+
+    /// The tables of a part with at least one line. Frozen rows and those that each printed page
+    /// repeats can hold more than the header, such as a choice. What an empty row parts from the
+    /// names is a table of its own.
+    fn read(&self, part: Part<'a>, merges: &[Dimensions]) -> Vec<Table<'a>> {
+        let titles = part.titles.clone();
+        let mut table = self.table(part, merges);
+        let mut header = table.header.clone().skip(1);
+        let gap = header.rfind(|&i| table.lines[i].row > table.lines[i - 1].row + 1);
+        let Some(gap) = gap else {
+            return vec![table];
+        };
+        let below = Part {
+            lines: table.lines.split_off(gap),
+            titles: Vec::new(),
+        };
+        let above = Part {
+            lines: table.lines,
+            titles,
+        };
+        vec![self.table(above, merges), self.table(below, merges)]
+    }
+
+    /// Reads a part with at least one line. `merges` are in the order of their first rows.
+    fn table(&self, part: Part<'a>, merges: &[Dimensions]) -> Table<'a> {
+        let lines = part.lines;
+        let mut filled = std::collections::BTreeSet::new();
+        for line in &lines {
+            let mut last = None;
+            for cell in line.cells {
+                // Most rows fill the same columns, so that few of them add one.
+                if last != Some(cell.column) {
+                    filled.insert(cell.column);
+                }
+                last = Some(cell.column);
+            }
+        }
+        let columns: Vec<_> = filled.into_iter().collect();
+        let (left, right) = (columns[0], columns[columns.len() - 1]);
+        let (first, last) = (lines[0].row, lines[lines.len() - 1].row);
+        let from = merges.partition_point(|m| m.start.0 < first);
+        let to = merges.partition_point(|m| m.start.0 <= last);
+        let merges: Vec<_> = merges[from..to]
+            .iter()
+            .filter(|m| m.start.1 <= right && m.end.1 >= left)
+            .copied()
+            .collect();
+        let mut table = Table {
+            sheet: self.sheet,
+            columns,
+            spans: Spans::new(&merges, lines[(lines.len() - 1).min(TOP + 8)].row),
+            lines,
+            merges,
+            titles: part.titles,
+            header: 0..0,
+            names: Vec::new(),
+            labels: 0,
+            body: 0,
+        };
+        self.find_header(&mut table);
+        self.name_columns(&mut table);
+        self.count_labels(&mut table);
+        table
+    }
+
+    /// The last line of the header that the file itself marks.
+    fn marked(&self, table: &Table<'_>) -> Option<usize> {
+        let (left, right) = (table.columns[0], *table.columns.last().unwrap());
+        let lines = &table.lines;
+        for range in &self.marks.tables {
+            if range.start.1 <= right && range.end.1 >= left {
+                let i = lines.partition_point(|line| line.row < range.start.0);
+                if lines.get(i).is_some_and(|line| line.row == range.start.0)
+                    && i < TOP
+                    && i + 1 < lines.len()
+                {
+                    return Some(i);
+                }
+            }
+        }
+        let last = |row: u32| {
+            let below = lines.partition_point(|line| line.row <= row);
+            (1..=TOP)
+                .contains(&below)
+                .then(|| below - 1)
+                .filter(|&i| i + 1 < lines.len())
+                .filter(|&i| lines[i].cells.len() > 1 && header_like(&lines[i]))
+        };
+        if let Some((first, end)) = self.marks.printed
+            && lines[0].row <= end
+            && let Some(i) = last(end)
+            && lines[i].row >= first
+        {
+            return Some(i);
+        }
+        if self.marks.frozen > 0 && lines[0].row < self.marks.frozen {
+            return last(self.marks.frozen - 1);
+        }
+        None
+    }
+
+    fn find_header(&self, table: &mut Table<'a>) {
+        let lines = &table.lines;
+        let wide = table.columns.len();
+        let marked = self.marked(table);
+        // Titles: single texts above the first line with several cells.
+        let mut top = 0;
+        while top < lines.len().min(TITLE_ROWS) {
+            let line = &lines[top];
+            let next = lines.get(top + 1);
+            let title = match line.cells {
+                [only] => {
+                    is_label(only)
+                        && wide > 1
+                        && !self.asks(line)
+                        // A label over some columns in the middle belongs to the header.
+                        && !self.covers_part(table, line, only)
+                        && !next.is_some_and(|next| self.names_with(table, line, next))
+                }
+                [a, b] if wide > 3 => {
+                    is_label(a)
+                        && is_label(b)
+                        && next.is_some_and(|next| next.cells.len() > 2 && header_like(next))
+                        && !next.is_some_and(|next| self.names_with(table, line, next))
+                        && !self.tied(table, top, top, top + 1)
+                }
+                _ => false,
+            };
+            if !title || marked == Some(top) {
+                break;
+            }
+            top += 1;
+        }
+        if top == lines.len() {
+            // Only single texts: a list or a note.
+            return;
+        }
+        let first = top;
+        let mut end = first;
+        if let Some(last) = marked.filter(|&last| last >= first) {
+            // Beside a name that reaches down over more rows stand further lines of names.
+            let rows = lines[first].row..=lines[last].row;
+            let tall =
+                |m: &&Dimensions| rows.contains(&m.start.0) && m.end.0 - m.start.0 < NAMES as u32;
+            let names = table.merges.iter().filter(tall);
+            let reach = names.map(|m| m.end.0).max().unwrap_or(0);
+            let below = lines[last + 1..].iter();
+            let more = below.take_while(|line| line.row <= reach && header_like(line));
+            end = last + 1 + more.count();
+            if end == lines.len() {
+                end = last + 1;
+            }
+        } else if wide > 1
+            && header_like(&lines[first])
+            && (lines[first].cells.len() > 1
+                || lines
+                    .get(first + 1)
+                    .is_some_and(|next| self.names_with(table, &lines[first], next)))
+        {
+            end = first + 1;
+            while end < lines.len().min(first + NAMES) && self.continues(table, first, end) {
+                end += 1;
+            }
+            // Merged cells tie lines of data as well. Without more proof one line names the rest.
+            if end >= lines.len() || !self.names_columns(table, first, end) {
+                let one = end > first + 1 && first + 1 < lines.len();
+                end = first + usize::from(one && self.names_columns(table, first, first + 1));
+            }
+        }
+        table
+            .titles
+            .extend(lines[..top].iter().flat_map(|line| line.cells));
+        table.header = first..end;
+        table.body = end;
+    }
+
+    /// Short words above some names of the next line, in the same look: `Number` over
+    /// `of Hospitals`.
+    fn names_with(&self, table: &Table<'_>, line: &Line<'_>, next: &Line<'_>) -> bool {
+        let goes_on = |cell: &Cell| {
+            self.sheet.shown(cell).len() <= 24
+                && cell_at(next, cell.column).is_some_and(|below| {
+                    let (a, b) = (self.look(cell), self.look(below));
+                    (a.bold, a.fill) == (b.bold, b.fill)
+                })
+        };
+        line.cells[0].column != table.columns[0]
+            && next.row == line.row + 1
+            && next.cells.len() > 1
+            && header_like(next)
+            && line.cells.iter().all(goes_on)
+    }
+
+    /// A merged or centred label over several columns, but not over the whole table.
+    fn covers_part(&self, table: &Table<'_>, line: &Line<'_>, cell: &Cell) -> bool {
+        let (left, right) = (table.columns[0], *table.columns.last().unwrap());
+        cell.column > left
+            && table.merges.iter().any(|m| {
+                m.start == (line.row, cell.column)
+                    && m.end.1 > m.start.1
+                    && (m.start.1 > left || m.end.1 < right)
+            })
+    }
+
+    /// Whether a merged range holds two lines together as one header.
+    fn tied(&self, table: &Table<'_>, first: usize, above: usize, below: usize) -> bool {
+        let (upper, lower) = (table.lines[above].row, &table.lines[below]);
+        let first = table.lines[first].row;
+        table.merges.iter().any(|m| {
+            // A name that reaches down from the first line of the header.
+            let tall = (first..=upper).contains(&m.start.0)
+                && m.start.0 == first
+                && m.end.0 >= lower.row
+                && m.end.0 - m.start.0 < NAMES as u32;
+            let label = m.end.0 == upper
+                && m.end.1 > m.start.1
+                && lower
+                    .cells
+                    .iter()
+                    .filter(|c| (m.start.1..=m.end.1).contains(&c.column))
+                    .count()
+                    > 1;
+            tall || label
+        })
+    }
+
+    /// Whether line `at` is one more line of the header that starts at `first`.
+    fn continues(&self, table: &Table<'_>, first: usize, at: usize) -> bool {
+        let lines = &table.lines;
+        let line = &lines[at];
+        if !header_like(line) || line.row != lines[at - 1].row + 1 {
+            return false;
+        }
+        if self.tied(table, first, at - 1, at) {
+            return true;
+        }
+        // A line with nothing but a label at the left opens a section of the data.
+        if line.cells.len() == 1 && line.cells[0].column == table.columns[0] {
+            return false;
+        }
+        let Some(next) = lines.get(at + 1) else {
+            return false;
+        };
+        let look = |line: &Line<'_>| {
+            let marked = line.cells.iter().filter(|c| self.stands_out(c)).count();
+            2 * marked > line.cells.len()
+        };
+        // Lines in the look of a header, up to the first one without it.
+        let plain = lines[at..]
+            .iter()
+            .take(NAMES + 1)
+            .position(|line| !look(line) || !header_like(line));
+        if look(&lines[at - 1]) && plain.is_some_and(|n| n > 0 && at - first + n <= NAMES) {
+            return true;
+        }
+        // Words that go on in the next line, or columns that had no name yet, above numbers.
+        let numbers = |column: u32| {
+            lines[at + 1..]
+                .iter()
+                .take(SAMPLE)
+                .filter_map(|l| cell_at(l, column))
+                .fold((0, 0), |(n, all), c| {
+                    (n + usize::from(!matches!(c.kind, Kind::Text)), all + 1)
+                })
+        };
+        line.cells.iter().all(|c| c.kind == Kind::Text)
+            && lines[first..at].iter().any(|l| l.cells.len() > 1)
+            && !header_like(next)
+            && line
+                .cells
+                .iter()
+                .filter(|c| {
+                    let (n, all) = numbers(c.column);
+                    2 * n > all
+                })
+                .count()
+                * 2
+                > line.cells.len()
+    }
+
+    /// Whether a line has a label with a colon beside a cell without one, as the lines of a form do.
+    /// The names of columns have such signs all or not at all.
+    fn answers(&self, line: &Line<'_>) -> bool {
+        let asks = |cell: &Cell| {
+            cell.kind == Kind::Text && self.sheet.shown(cell).trim_end().ends_with(':')
+        };
+        line.cells
+            .windows(2)
+            .any(|pair| asks(&pair[0]) && !asks(&pair[1]))
+    }
+
+    /// Whether these lines name the columns of what follows.
+    fn names_columns(&self, table: &Table<'_>, first: usize, end: usize) -> bool {
+        if self.answers(&table.lines[end - 1]) {
+            return false;
+        }
+        let header = &table.lines[first..end];
+        let body: Vec<_> = table.lines[end..].iter().take(SAMPLE).collect();
+        let columns = table.columns.len();
+        let (mut named, mut over_numbers, mut different, mut short) = (0, 0, 0, true);
+        for &column in &table.columns {
+            let Some(name) = header
+                .iter()
+                .rev()
+                .find_map(|line| cell_at(line, column))
+                .or_else(|| covered(table, first, end, column))
+            else {
+                continue;
+            };
+            named += 1;
+            short &= self.sheet.shown(name).chars().take(81).count() <= 80;
+            let below: Vec<_> = body.iter().filter_map(|l| cell_at(l, column)).collect();
+            if below.is_empty() {
+                continue;
+            }
+            let values = below.iter().filter(|c| c.kind != Kind::Text).count();
+            over_numbers += usize::from(name.kind == Kind::Text && 2 * values > below.len());
+            let look = self.look(name);
+            let same = below
+                .iter()
+                .filter(|c| {
+                    let other = self.look(c);
+                    (other.bold, other.fill) == (look.bold, look.fill)
+                })
+                .count();
+            different += usize::from((look.bold || look.fill.is_some()) && 2 * same < below.len());
+        }
+        if named < 2 {
+            return false;
+        }
+        if 2 * different >= named {
+            return true;
+        }
+        if columns == 2 {
+            // Pairs of a label and its value look like this too.
+            return false;
+        }
+        let covers = body
+            .iter()
+            .flat_map(|line| line.cells)
+            .filter(|c| covered(table, first, end, c.column).is_none())
+            .map(|c| c.column)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            <= 1;
+        if over_numbers > 0 && covers {
+            return true;
+        }
+        // Text over text: a full row of short, different words is a header by convention. A single
+        // date among them is rather the first value of a list.
+        let last = &table.lines[end - 1];
+        let written = last.cells.iter().all(|cell| cell.kind == Kind::Text);
+        let mut words: Vec<_> = last.cells.iter().map(|c| self.sheet.shown(c)).collect();
+        words.sort_unstable();
+        end == first + 1
+            && written
+            && short
+            && covers
+            && named == columns
+            && body.len() > 2
+            && words.windows(2).all(|w| w[0] != w[1])
+    }
+
+    fn name_columns(&self, table: &mut Table<'a>) {
+        let mut names = vec![String::new(); table.columns.len()];
+        let header = table.lines[table.header.clone()].to_vec();
+        let last = header.len().saturating_sub(1);
+        // Labels without a merge reach over the names at their right when these repeat and the
+        // labels tell them apart, because nothing else would.
+        let apart = last > 0 && {
+            let above = |line: &Line<'a>, column: u32| {
+                let upto = line.cells.partition_point(|cell| cell.column <= column);
+                let label = line.cells[..upto].last();
+                label.map(|cell| self.sheet.shown(cell).trim())
+            };
+            let name = |cell: &'a Cell| {
+                let labels = header[..last].iter().map(|line| above(line, cell.column));
+                let name = self.sheet.shown(cell).trim();
+                (name, labels.collect::<Vec<_>>())
+            };
+            let mut words: Vec<_> = header[last].cells.iter().map(name).collect();
+            words.sort_unstable();
+            words.windows(2).all(|pair| pair[0] != pair[1])
+        };
+        // A name can have several lines, of which the last is often a unit.
+        let repeat = |lines: &[Line<'a>]| {
+            let text = |line: &Line<'a>, column| {
+                let cell = cell_at(line, column).or_else(|| merged(table, line.row, column));
+                cell.map(|cell| self.sheet.shown(cell).trim())
+            };
+            let name = |cell: &Cell| {
+                let texts = lines.iter().map(|line| text(line, cell.column));
+                texts.collect::<Vec<_>>()
+            };
+            let mut names: Vec<_> = header[last].cells.iter().map(name).collect();
+            names.sort_unstable();
+            names.windows(2).any(|pair| pair[0] == pair[1])
+        };
+        for (depth, line) in header.iter().enumerate() {
+            let spreads = apart && depth < last && repeat(&header[depth + 1..]);
+            let spreads = |column| spreads && cell_at(&header[last], column).is_some();
+            let mut carried: Option<&Cell> = None;
+            for (position, &column) in table.columns.iter().enumerate() {
+                let cell = cell_at(line, column);
+                let over = merged(table, line.row, column);
+                if cell.is_some() {
+                    // A merged range says itself how far it reaches.
+                    carried = cell.filter(|_| over.is_none());
+                }
+                let found = cell
+                    .or(over)
+                    .or_else(|| carried.filter(|c| spreads(column) || self.look(c).spread));
+                let Some(cell) = found else { continue };
+                let text = self.sheet.shown(cell);
+                let name = &mut names[position];
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() || name.ends_with(&text) {
+                    continue;
+                }
+                if !name.is_empty() {
+                    name.push(' ');
+                }
+                name.push_str(&text);
+            }
+        }
+        table.names = names;
+    }
+
+    /// The columns at the left up to the last one of the first three that holds mostly text.
+    fn count_labels(&self, table: &mut Table<'_>) {
+        let body: Vec<_> = table.lines[table.body..].iter().take(SAMPLE).collect();
+        let mut labels = 1;
+        for (position, &column) in table.columns.iter().enumerate().take(3) {
+            let (text, all) = body
+                .iter()
+                .filter_map(|line| cell_at(line, column))
+                .fold((0, 0), |(text, all), c| {
+                    (text + usize::from(c.kind == Kind::Text), all + 1)
+                });
+            if 2 * text > all {
+                labels = position + 1;
+            }
+        }
+        table.labels = labels.min(table.columns.len());
+    }
+}
+
+pub(crate) fn cell_at<'a>(line: &Line<'a>, column: u32) -> Option<&'a Cell> {
+    line.cells
+        .binary_search_by_key(&column, |c| c.column)
+        .ok()
+        .map(|i| &line.cells[i])
+}
+
+/// The cell whose merged range lies over this position at the top of the table.
+fn merged<'a>(table: &Table<'a>, row: u32, column: u32) -> Option<&'a Cell> {
+    let (row, column) = table.spans.over(row, column)?;
+    table.sheet.at(row, column)
+}
+
+/// The header cell of a column, its own or a merged one.
+fn covered<'a>(table: &Table<'a>, first: usize, end: usize, column: u32) -> Option<&'a Cell> {
+    table.lines[first..end]
+        .iter()
+        .rev()
+        .find_map(|line| cell_at(line, column).or_else(|| merged(table, line.row, column)))
+}

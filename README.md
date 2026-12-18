@@ -2,188 +2,240 @@
 
 # DocTwill
 
-Convert a file, a directory or an archive to Markdown and structured JSON. The Rust loader performs discovery, batch scheduling, parsing, layout extraction, OCR routing and caching. A standalone CLI and a PyO3 extension use the same implementation.
-
-[Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [API reference](https://docs.rs/doctwill/) · [CLI crate](https://crates.io/crates/doctwill-cli) · [CLI downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.1.1) · [Migration from doc2mark](docs/migration.md)
-
-Install the Python package on CPython 3.10 or newer.
+DocTwill turns documents into text that a search index and a language model can use, and says where each passage stands in the file.
+One call reads PDF, Word, PowerPoint, Excel, CAD drawings, web pages, mail, pictures and more ([all formats](docs/convert.md#what-goes-in)).
+By default everything runs on your machine, no model is called, and no format needs settings. It is written in Rust, with a Python
+package and a command line tool.
 
 ~~~sh
 python -m pip install doctwill
 ~~~
 
-## DocTwill 0.1.1
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.0) · [Changes](docs/migration.md)
 
-[Read the cross-engine study](benchmarks/chunking/rag/README.md) · [Interactive report](benchmarks/chunking/rag/report.html) · [Per-format measurements](benchmarks/chunking/rag/results/matrix.csv)
+## Convert any document
 
-On 849 publisher PDFs, the new reading order retained 25,467 of 33,140 reference table rows in visible text, up from 16,291. On public XLSM files, 1,011 of 1,292 saved values stayed with their sheet and row labels, up from 935. Across 98,705 questions, the fixed vector index recovered five more answers with dev7 than with dev8 when given only the file type. See the [paired breakdown](benchmarks/chunking/rag/results/paired.csv) for gains, losses and uncertainty by search scope.
-
-The study uses the development build labelled dev8. Version 0.1.1 ships the same reader code. [Migration notes](docs/migration.md#changes-in-011) cover the removal of the optional classifier and TypeSafe extra. Only OCR can call a model.
-
-### One call for RAG ingestion
-
-Install `python -m pip install "doctwill[utilities]>=0.1.1"` once to include spreadsheet and presentation layout. Give `ingest` one file, a directory or a ZIP, TAR, TGZ or TAR.GZ archive. A damaged member gets a separate outcome.
+`python examples/make_examples.py` writes the two example files of this page, `plant.xlsm` and `pump-room.dxf`, and
+`python examples/make_examples.py inbox` writes them into a folder.
 
 ~~~python
 import doctwill
 
-for item in doctwill.ingest("incoming"):
-    if item.status != "ok":
-        print(item.path, item.status, item.warnings)
-    for passage, packet in item.records():
-        # Index the passage. Keep the full packet and source path with the hit.
-        print(item.path, packet["category"], packet["id"], passage[:80])
+doctwill.convert("plant.xlsm")                 # Markdown, a str
+doctwill.convert("plant.xlsm", to="json")      # also "xml", "html", "text"
+doctwill.convert("plant.xlsm", to="chunks")    # passages of at most 4,096 tokens
+doctwill.convert("plant.xlsm", to="chunks", size=1024, layers=["content", "scope"])
+
+for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of files
+    print(item.path, item.status, item.output)
 ~~~
 
-The default ceiling is **4,096 ordinary o200k tokens per passage**. A row, title, caption, figure or section can finish earlier. When a downstream index requires a smaller bound, set `chunk_size=2048` once for the pipeline. The source packet has a separate metadata allowance. Only the optional `ocr` argument can enable transcription. Neither a model nor an embedding service is required.
+The content of a file usually decides how it is read, so a PDF named `report.doc` is read as a PDF. Where the content has no mark of
+its own, as in plain text, the name can decide. A damaged file does not stop a folder: `item.status` and `item.warnings` say what
+happened to it.
 
-[Default behavior and status handling](docs/ingestion.md) · [Paired 2,048 vs 4,096 tests and all 32 formats](benchmarks/extraction/README.md)
-
-### Multiple vectors for the same evidence
+## Put documents into a search index
 
 ~~~python
-for document in doctwill.ingest("incoming"):
-    for hit in document.layered_records():
-        for layer in hit["layers"]:
-            print(hit["chunk_id"], layer["id"], layer["kind"], layer["text"][:80])
+import doctwill
+
+def add(path, encoder, index):                 # your encoder, your index
+    for chunk in doctwill.convert(path, to="chunks"):
+        for part in chunk["embed"]:
+            index.add(encoder(part["text"]), {**part, "cite": chunk["cite"]})
 ~~~
 
-Each result carries one original packet and the available content, scope, detail and relation texts. Use your own encoder and group hits by source and parent before taking top k. See the [layer schema](docs/ingestion.md#multiple-vector-inputs-per-chunk) and [retrieval ablation](benchmarks/chunking/multivector/README.md).
+When a search finds a part, give the model its `excerpt` and cite `cite`, such as "plant.xlsm, Stock, A4:F7". The excerpt is the
+stretch around the hit with the headings and column names that it needs, and `excerpt_source_ids` names the rows or blocks it was taken
+from.
 
-[Research report](benchmarks/STUDY.md) · [Interactive dashboard](benchmarks/report.html) · [6,605 inputs and five alternatives](benchmarks/comparison/README.md) · [Raw-source QA](benchmarks/qa/README.md)
+A passage follows the document: a section, a table with its column names, a slide, a sheet region, a macro. Small neighbours can share
+a passage, and one that is too long is split between rows, between columns or within its text. For folders with a status per file, use
+`doctwill.ingest("inbox")`.
+[How to index](docs/ingestion.md)
 
-### Advanced interfaces
+## Excel workbooks, with what they do
 
-[Run the offline benchmark](benchmarks/rules/README.md) with `python -I benchmarks/run.py` after building the checkout. It checks 24 non-image formats, six domains, citation integrity, exact joins, formula dependencies and retrieval. [OCR provider scores](benchmarks/rules/results/ocr.csv) are separate.
+The passages of an XLSX or XLSM file hold its cells, and also its formulas and its macros in words, without running anything. Of the
+[example workbook](examples/make_examples.py), `for chunk in doctwill.convert("plant.xlsm", to="chunks"): print(chunk["text"])` prints:
 
-[Graph-aided chunks](docs/graph-chunking.md) use local rules for layout, table headers, formula references and explicitly declared keys. Only OCR can use a language model. DocTwill does not run a retriever. Callers choose their own index and size budget.
+~~~text
+Stock!A4:F7 › Spare parts, pump station 3
+Part | Description | Shelf | On hand | Minimum | To order
+P-100 | Shaft seal 40 mm | A2 | 12 | 20 | 8
+…
 
-On [14 public workbooks](benchmarks/rules/README.md#optional-public-replication), four supplied 484 eligible direct references. DocTwill linked all 256 same-sheet and 228 cross-sheet references. The first five BM25 results recovered a complete sheet, label and value for 118 of 125 public questions when indexing data packets. See [per-file outcomes](benchmarks/rules/results/lookups.csv) and the [larger source audit](benchmarks/cross_format/README.md).
+Stock › Spare parts, pump station 3 › Formulas
+To order (F4:F7: P-100, P-200, P-300, P-400) = largest of 0 and (Minimum (column E) − On hand (column D))
+F4: =MAX(0,E4-D4) → 8, from E4 = 20, D4 = 12
+F7: =MAX(0,E7-D7) → 4
 
-[Structured agent output](docs/agent-output.md) separates document data, static formulas and workflows, CAD drawings, media and source references. For a single-hit answer, give the model the complete packet. See the [industry guide](docs/industry.md) for workbook and CAD conventions.
-
-~~~python
-from doctwill import read_agent
-
-drawing = read_agent("assembly.dwg")
-packet = next(drawing.chunks(category="drawing"))
-print(packet["evidence"], packet["text"])
+Macro Purchasing.CreateOrder (lines 1–9) · sub
+Starts when you click the button “Create order” at H3 on sheet Stock
+• for each iteration, reads column F of sheet Stock, in a row found at run time (line 5)
+• if the condition holds during the loop, calls AddLine (line 5)
+…
+• writes to Order!B2 (line 7)
+• shows a message “The order is ready. Check it before you send it.” (line 8)
 ~~~
 
-## Benchmarks
+A formula's result is the one that Excel stored. Hidden sheets, rows, columns and values stay out of the text. The document counts the
+hidden sheets, and the hidden rows and columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
-**[Complete benchmark and failure analysis](benchmarks/complete/README.md)** · [Offline report](benchmarks/complete/report.html) · [CSV by format](benchmarks/complete/summary.csv)
+## CAD drawings, without CAD software
 
-The field replay covers 2,736 distinct public files, including 491 CAD drawings. Across new and earlier Office inputs, 757 of 794 populated DOCX tables and 283 of 283 PPTX tables matched every reference anchor. All 59,623 reference XLSX cache points were found. The graph identified 776 of 1,076 annotated positive PDF page pairs and linked 3 of 742 negative pairs. Only 326 true links joined two native grids. The remaining links involve text fragments. See the [field report](benchmarks/complete/README.md) for exact denominators and unverified content.
+DWG and DXF files become readable text: title block, sheets and views, texts by area, tables drawn with lines, blocks with their
+attributes, dimensions with measured values, and each object with its layer and handle. From the passages of the
+[example drawing](examples/make_examples.py):
 
-Run `python -I benchmarks/run.py --complete` after installing the [additional local dependencies](benchmarks/complete/requirements.txt). The [field replay](benchmarks/complete/README.md#run-it) uses separately downloaded public documents. Check the results for each signal before adopting a reader.
-
-### Earlier conversion comparisons
-
-**100 public files in 0.545 seconds, with 89 MiB peak RSS.** DocTwill returned Markdown for every file and retained 99.93% of the reference text tokens. The mix was 40 PDFs, 20 Word documents, 20 slide decks and 20 Excel workbooks.
-
-[![DocTwill converted 183.4 files per second, Xberg 135.2, MarkItDown 11.7, doc2mark 11.2 and Docling 2.0. See the full results table.](benchmarks/engines/results/comparison.svg)](benchmarks/engines/README.md)
-
-On the [98 files all five engines converted](benchmarks/engines/results/shared.csv), DocTwill took 0.535 s, compared with 0.723 s for Xberg, 8.063 s for Microsoft MarkItDown, 8.823 s for doc2mark and 50.052 s for Docling. **Xberg had the lowest median file latency** and was fastest on PPTX. MarkItDown had the highest token F1 on the 40 PDFs.
-
-**Do the numbers stay with the right row?** On 32 generated borderless financial tables, DocTwill and Xberg kept all 245 data rows intact, including all 1,438 values in order. doc2mark and PyMuPDF4LLM kept 224 rows intact, Docling 219 and MarkItDown 140.
-
-These are local results from three warm CPU passes on an Apple M4 Max, with OCR off. Docling retained its layout and table models. The table check is a separate generated test. Token recall measures text retention. It cannot establish whether a model will answer a question correctly.
-
-**What about merged cells?** On [144 generated tables in five formats](benchmarks/engines/merged/README.md), DocTwill 0.1.0 exported 120 exact grids to Markdown in 95 ms. doc2mark exported 112 in 1,149 ms. The eight additional matches were [Excel sheets with fully covered rows and columns](benchmarks/engines/merged/example.svg). Times are median warm batch totals with OCR off.
-
-DocTwill and Docling each reproduced 120 grids through their native table APIs. Both matched all 96 Office inputs. DocTwill matched all 24 ruled PDFs and flattened all 24 HTML tables. Docling matched all 24 HTML tables and had partial success on the PDFs. See the [native API comparison and separate audit of 2,513 public Office merges](benchmarks/engines/merged/README.md#what-survives-in-the-native-table-apis).
-
-[Results by engine and format](benchmarks/engines/README.md) · [Public files and hashes](benchmarks/engines/public.jsonl) · [1,250-file validation](benchmarks/realworld/README.md) · [Live OCR tests](benchmarks/realworld/providers.md)
-
-## Quick start
-
-Install the Python package with **pip install doctwill**. For a first read, pass a file or in-memory data.
-
-~~~python
-from doctwill import load_bytes
-
-document = load_bytes("inventory.csv", b"sku,stock\nA1,7\n")
-print(document.content)
-print(document.metadata["sha256"])
-print(document.tables[0]["headers"])
-print(load_bytes("note.md", "# Report\n\nStock checked.".encode()).passages())
+~~~text
+Layout Model block placements: GATE_VALVE: 3.
+…
+Block GATE_VALVE
+TAG = V-101
+SIZE = DN80
+…
+Table drawn with lines: 4 rows, 3 columns.
+| VALVE | SIZE | SERVES |
+| --- | --- | --- |
+| V-101 | DN80 | PUMP 1 SUCTION |
+…
 ~~~
 
-The basic wheel has no runtime dependency on doc2mark or a model provider. The optional `utilities` extra supplies type helpers and presentation geometry for the advanced Python APIs. For a development environment, install `openpyxl chardet python-pptx` alongside the editable build.
+Placed objects and tables carry their layout, layer and handles, so a person can find them in the drawing. [Drawings](docs/industry.md#cad)
 
-To retain page, slide or sheet boundaries in Markdown, use `doctwill.load(path, location_markers=True)`. The default keeps source locations in structured fields. See [replaying saved text](docs/migration.md#replaying-saved-text).
+## How good is it?
 
-For merged cells, `doctwill.load(path, include_table_cells=True)` keeps each displayed value with its row, column and spans in `doc.tables`. See [structured tables and layout-aware chunking](docs/tables.md).
+**New public files.** Five readers read all 104,049 public files in ten formats, PyMuPDF4LLM the 30,000 PDFs among
+them. One half (54,133 files) was also used to find and repair faults before the freeze. The other half (49,916 files)
+was first opened for this reading. DocTwill gave text for 99.93 % of the first half and 99.94 % of the second.
+Of the PDF words that a person sees, it gave 95.6 % and 95.0 %, Tika 97.6 % and 98.3 %, and Xberg 95.6 % and 96.0 %.
 
-PDF reads can report `metadata["numeric_review"]` with the one-based page and number of unmatched fields. Where accuracy matters, inspect those pages against the source. For certain placed vector charts, `metadata["figure_text"]` includes the page, block index and positioned label runs. These are individual labels and values. Confirm category associations against the chart. The [PDF quality checks](benchmarks/realworld/README.md#pdf-field-checks) include full dates, document numbers, percentages and form labels.
+On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. This was measured before the one repair that came from the second half: a file that took 300 s reads in 0.6 s now, with the same text, and the outputs of the 6,605 benchmark files stayed the same.
 
-## Data loading
+Over all files, DocTwill gave no text for 66 and Apache Tika for 569; Xberg, Docling and
+MarkItDown gave none for 4,765, 10,277 and 14,309, mostly in formats that they do not
+take. In DOCX, PPTX, XLSX and XLSM, DocTwill left out the fewest words without a notice: 0.19, 0.32, 0.00072 and
+0.0056 per 1,000 words, against Tika's 0.29, 0.83, 0.099 and 0.45. In PDF it is behind: of the words that a
+person sees on a page, Tika gives 97.9 %, Xberg 95.8 % and DocTwill 95.4 %. DocTwill leaves out running heads,
+running feet and page numbers that the file proves, and lists them in `metadata["page_furniture"]`; the reference counts
+them on every page.
 
-See [the loader audit](docs/loaders.md) for native processing boundaries, the three typed XLS modes and migration considerations.
+**Answers to questions.** One open model answered questions about the five main formats, PDF, DOCX, PPTX, XLSX and XLSM,
+from the first three hits that a search finds in one reader's text, at most 1,600 characters each. This is the share of
+questions answered right, as the mean of the five formats with its 95 % interval, for benchmark files that were kept out
+of development (591 questions) and for newly collected documents from makers, languages and programs that the benchmark
+does not have (600 questions):
 
-- `load(path)` and `load_bytes(filename, data)` produce one document. The extension selects the parser. Pass `encoding="big5"` or another supported encoding for non-UTF-8 text.
-- `loader.rows("sales.csv")` streams UTF-8 CSV or TSV records as lists of strings, including the header. CSV detects comma, semicolon, tab or pipe. `delimiter` overrides CSV detection. TSV preserves literal quotes.
-- `loader.records("events.jsonl")` streams UTF-8 records as pairs of physical line number and decoded value. An invalid record raises `DocumentError`. The next call continues with the following record. `load` skips malformed JSONL lines with a warning unless `strict_jsonl=True`.
-- `loader.batch_files(paths, workers=4)` preserves the supplied order. `loader.batch(path, workers=4)` takes a file, directory tree, ZIP, TAR, TGZ or TAR.GZ. Both return iterators. Call `close()` to stop consuming early.
+| Reader | Benchmark files, file known | Whole index | New documents, file known | Whole index |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill, `ingest()` | 49.7 % (41.6–56.5) | 29.5 % (23.7–35.1) | 49.9 % (45.6–54.1) | 37.0 % (32.9–41.1) |
+| DocTwill, `load()` | 53.7 % (44.6–62.0) | 28.6 % (21.3–35.9) | 49.2 % (44.9–54.0) | 30.6 % (26.8–34.4) |
+| Apache Tika | 53.3 % (45.0–60.2) | 32.1 % (25.2–38.7) | 50.5 % (46.2–55.1) | 34.3 % (30.4–38.3) |
+| Xberg | 49.8 % (40.3–58.1) | 28.0 % (20.5–36.3) | 44.2 % (40.0–48.6) | 26.4 % (22.8–29.8) |
+| MarkItDown | 49.6 % (39.6–58.2) | 26.6 % (20.2–33.5) | 43.7 % (39.5–48.0) | 27.4 % (23.6–30.9) |
+| Docling † | 41.3 % (32.1–49.7) | 22.3 % (16.2–28.9) | 40.4 % (36.2–44.7) | 27.5 % (23.8–31.2) |
+| PyMuPDF4LLM †, PDF only ‡ | 54.4 % | 32.5 % | 43.3 % | 35.8 % |
 
-~~~python
-from doctwill import Loader
+† Reads the page layout with a model. The other readers, DocTwill among them, read by rules. ‡ PDF only, so its row gives
+its share on PDF, not a mean of five: with the file known it is second on the benchmark PDFs after Tika's 55.9 %, and first
+on the new ones. *File known*: the search runs in the one file that holds the answer. *Whole index*: in all files at once.
 
-for item in Loader(max_entries=5000).batch("reports.tar.gz", workers=4):
-    if item.error:
-        print(item.path, item.error)
-        continue
-    print(item.path, item.document.metadata["format"], len(item.document.content))
-~~~
+**DocTwill's `ingest()` and Apache Tika are level in every comparison. `load()`, searched over the whole index, trails Tika
+on the newly collected documents** (30.6 % to 34.3 %; paired -3.7 points, interval
+-6.6 to -1.2). `ingest()` is the call made for search: use it for retrieval. It is weakest with the
+file known on PDF, where it answers the fewest of all seven on the benchmark files (45.7 % against Tika's 55.9 % and
+`load()`'s 53.1 %), and on DOCX, where it answers fewer than `load()`. The questions were written and checked
+by Claude agents, not by people, and the answers come from one open model, Qwen3.8 Flash Next in four bits.
+[Each format, each set and the rules](docs/results.md)
 
-Batches process bounded groups of 1–64 documents. Results retain relative paths and archive order or sorted depth-first directory order. Directory walks skip symlinks and unrecognized extensions. Archive contents stay in memory. Unsupported nested archives, links, invalid member names and file-level parse failures produce member errors. A corrupt container or exhausted archive budget can terminate iteration after earlier results.
+**Drawings.** DWG and DXF are a feature, not ranked against the others: of 4,473 new DWG files and
+4,796 DXF files, DocTwill read 4,471 and 4,793. [Drawings](docs/industry.md#cad)
+
+**Layout of PDF pages.** On the public olmOCR-bench (data revision `54a96a6`, scorer `f7cfe4c`, 1,403 pages, no OCR),
+DocTwill scores 39.5, Docling † 47.4, PyMuPDF4LLM † 37.5, Xberg 36.2, Tika 31.1 and
+MarkItDown 28.7. DocTwill reads no formula as LaTeX and is behind Docling in several categories, among
+them headers and footers, tables and multi-column pages ([every category](docs/results.md#layout-of-pdf-pages-olmocr-bench)).
+
+**No model, one package.** DocTwill reads by rules and calls no model unless you ask for OCR or for recordings. It is one
+package, without Java or PyTorch, under MIT or Apache-2.0.
+
+## How fast is it?
+
+Every reader read the same 2,000 public files, one at a time, on AWS m7i.2xlarge machines (8 vCPU on 4 cores, 32 GiB,
+nothing else running). The files were drawn by their hash, each format with its share, by a rule fixed before anyone
+looked, from the half of the new public files that was also used to find faults; no speed work was done on them. A
+file's time is the median of three machines for Tika, Xberg and MarkItDown; Docling and PyMuPDF4LLM read each file once,
+on one of four and one of two machines, beside DocTwill `load()` on the same machine. On the files that both read, each
+reader needed this many times the time of DocTwill `load()`:
+
+| Reader | PDF | DOCX | PPTX | XLSX | XLSM | All files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Apache Tika | 1.35 | 3.32 | 4.42 | 1.92 | 3.25 | 1.94 (139.6 s to 71.9 s) |
+| Xberg | 1.68 | 1.01 | 0.33 | 1.14 | 2.27 | 1.51 (110.2 s to 72.9 s) |
+| MarkItDown | 19 | 42 | 3.80 | 33 | 71 | 28 (1,935.7 s to 69.9 s) |
+| Docling † | 299 | 126 | 161 | 28 | 80 | 192 (9,606.6 s to 49.9 s) |
+| PyMuPDF4LLM †, PDF only | 48 | | | | | 48 (1,740.2 s to 36.4 s) |
+
+Where DocTwill is slower: on PPTX Xberg needs a third of its time (1.1 s against 3.4 s); DOCX is level with Xberg (2.7 s and 2.7 s),
+and so is a folder read with 8 workers (Xberg 30.1 s, DocTwill 30.6 s). Per PDF, the median is 17 ms against Tika's 18 ms, and DocTwill is quicker on only 56 % of the PDFs.
+`ingest()`, which also builds the search units, takes about twice as long as `load()` (155.4 s against 79.7 s over all 2,000 files). On an ARM machine with
+the 6,605 benchmark files, Tika read the PDFs in 144.7 s and `load()` in 165.4 s, so the lead on PDF depends on the
+files and the processor.
+
+A warm process held this much memory while it read a file (median): 308 MiB for DocTwill, 1,103 MiB for Tika and 1,102 MiB for Xberg; the first
+document came after 63 ms with DocTwill and 1,096 ms with Tika. Docling and PyMuPDF4LLM ran on the CPU with their layout
+models: Docling is made for a GPU and would be quicker with one, it needed 2,872 MiB at the median, and for its time it
+gives 47.4 on olmOCR-bench against DocTwill's 39.5. [Every format and reader](docs/results.md#speed-and-memory)
+
+## What happens with broken files?
+
+From some damaged Office files the reader still recovers the parts that are whole. The result then has the status `partial`, with a
+warning that says what can be missing. The options of `Loader` limit the input, the output, the contents of archives, pictures and cells
+of one file. The unpacked contents of an archive or an Office package may take 512 MiB by default, twice what 0.1 allowed; set
+`max_archive_bytes=256 * 1024 * 1024` or lower for uploads from strangers. `max_entries` (4,096) counts the members of an archive,
+media placements and OCR readings, not the files of a folder: a folder or a list of any size is read. The limits are no hard cap
+on the time or the memory of the process, so read files from strangers in a process of its own, as with every reader.
 
 ## Formats
 
-| Input | Behavior |
+Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, and the pages below say what each format can carry.
+
+| Input | What is read |
 | --- | --- |
-| PDF | Native text, column reading order, paragraph boxes where matched, repeated page-edge filtering, ruled and aligned numeric tables and optional per-page or per-picture OCR |
-| DOCX, DOC | Ordered elements, paragraphs, captions, headings and tables. Word page locations require optional rendering. |
-| PPTX, PPT, PPS | Physical slide numbers and content without hidden slides or speaker notes. The layout utility can include notes separately. |
-| XLSX, XLSM | Visible sheets and rows, table regions, merged spans, formatted numbers, dates, cached values and optional `include_formulas=True`. Formulas and macros are never executed. |
-| XLS, ODS | Legacy worksheet content and OpenDocument grids. Typed BIFF8 tables use Rust. Rich or older XLS files use the LibreOffice compatibility path. |
-| ODT, ODP, RTF | Text with available headings or slide numbers |
-| CSV, TSV, JSON, JSONL, NDJSON | Rectangular tables, JSON with individual record spans for top-level arrays of objects, and individually citable JSON Lines records |
-| TXT, TEXT, LOG, MD, MARKDOWN | Line locations and heading detection. Markdown front matter remains in the input text. |
-| HTML, HTM, XHTML, XML, EML | Development builds include span-aware HTML, CALS tables, scientific notation, XML section labels and layout graphs. Email attachments are counted. |
-| DXF, binary DXF and DWG | Development builds read drawing definitions, object data, layers, model and paper space, nested block placements, dimensions, attributes and geometry. See [coverage and limits](docs/industry.md#cad). |
-| PNG, JPEG, JPG, BMP, GIF, WebP, TIFF, TIF, HEIC, HEIF, AVIF | Decoded still image, dimensions, optional PNG export and OCR |
+| PDF | Text in reading order, headings, tables with and without lines, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
+| DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
+| PPTX, PPT, PPS, ODP | Slides in order, tables, charts, grouped shapes; hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
+| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, charts, text boxes; formulas and macros of XLSX and XLSM |
+| DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
+| CSV, TSV, JSON, JSONL | Records with their line or row |
+| HTML, XML, EML | Sections, tables, lists, links; mail with a list of its attachments |
+| TXT, Markdown | Lines, headings, code |
+| PNG, JPEG, TIFF, GIF, BMP, WebP, HEIC, AVIF and more | Text through OCR, on request |
 
-Complex tables retain row and column spans in HTML by default. `table_style="markdown_grid"` emits merge annotations and direction markers, and `"styled_html"` adds inline styling. `extract_images=True` includes PNG data in `document.images`. Each entry carries a source, dimensions, digest and base64 data.
+## Pictures, scans and films
 
-## OCR and quality checks
+Nothing leaves your machine unless you ask for it. `ocr="tesseract"` reads scans with a local Tesseract and its language data. A hosted
+model can be chosen instead: OpenAI, Anthropic, Gemini, Vertex AI, or any server that speaks the OpenAI protocol. When OCR reads a
+picture, as a file or inside a PDF, a document or a slide, it is turned upright and sent as PNG, or as JPEG when a provider's size limit
+requires it. Small icons and pictures without detail are skipped. [`doctwill.to_png(source)`](docs/ocr.md#any-picture-as-png) renders a
+picture or a PDF on your machine and returns a list of PNG byte strings, one for each page, without running OCR. [OCR](docs/ocr.md)
 
-OCR is off by default. For local OCR, put Tesseract and the required language data on the host and set `ocr="tesseract"`. A single optional [LangChain OCR agent](docs/ocr.md) handles OpenAI, OpenAI-compatible servers, Gemini, Anthropic, Vertex Gemini and Vertex Anthropic. Enabling a hosted provider sends document data to that provider.
+Films and sound in a document are listed. What is said, shown and done in them is written down only on request, with times, by a model
+that you choose or by a function of your own. [Films and sound](docs/video.md)
 
-~~~python
-from doctwill import Loader
+## Command line and Rust
 
-loader = Loader(ocr="tesseract", languages="eng", cache_dir=".cache/doctwill")
-document = loader.load("scan.pdf")
-print(document.metadata["page_routes"], document.warnings)
-~~~
-
-## Output and limits
-
-`Document.content` is Markdown. `metadata` includes the filename, SHA-256 of the original bytes, size and format. `blocks` contain one-based locations and half-open UTF-8 byte offsets. Read a span in Python with `document.content.encode()[start:end].decode()`. `chunks(max_chars=1200)` gives exact block slices. `passages(max_chars=1200, context_chars=2400, window=1)` packs related blocks, carries heading paths and repeats short headers within the character budget. `to_dict()` exports the structured document.
-
-`load` holds the input and converted output in memory. The defaults per file are 64 MiB input, 128 MiB Markdown, 64 MiB normalized image bytes and 32 million pixels per image. `max_input_bytes` applies to compressed archive files too. The expanded archive or Office package budget defaults to 256 MiB. `max_entries` defaults to 4,096, `max_blocks` to 1,000,000 and `max_cells` to 10,000,000 for delimited tables and modern worksheet grids. Worker budgets are independent. These limits do not cap total process memory, serialized output, all decoder allocations or elapsed time. Run untrusted files in isolated workers.
-
-## Rust and CLI
-
-The [0.1.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.1.1) includes CLI binaries for Apple Silicon and Linux ARM64. For source builds, see the [toolchain requirements](#build-from-source).
-
-Choose the first command to add the library to your Cargo project or the second to install the `doctwill` command.
+The command is a program of its own and no part of the Python package. The
+[0.2.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.0) includes CLI binaries for Linux (x86-64 and ARM64),
+macOS (Apple silicon and Intel) and Windows x64. For source builds, see the [toolchain requirements](#build-from-source).
+`cargo install doctwill-cli --locked` builds it from crates.io. Put your own scan and ZIP in the place of the two names; `--ocr`
+needs Tesseract.
 
 ~~~sh
-cargo add doctwill
-cargo install doctwill-cli --locked
+doctwill plant.xlsm --to xml
+doctwill scan.pdf --ocr --languages eng
+doctwill reports.zip -f batch -w 4 > reports.jsonl
 ~~~
 
 ~~~rust
@@ -196,35 +248,27 @@ fn main() -> doctwill::Result<()> {
 }
 ~~~
 
-Run these examples from a local checkout.
+`cargo add doctwill` adds the published library to a Rust project.
 
-~~~sh
-cargo build --release --locked -p doctwill-cli
-target/release/doctwill report.pdf -f json
-target/release/doctwill scan.pdf --ocr --languages eng
-target/release/doctwill ledger.xlsx --include-formulas --extract-images -f json
-target/release/doctwill examples/inventory.csv -f rows
-target/release/doctwill events.jsonl -f records
-target/release/doctwill reports.zip -f batch -w 4 > reports.jsonl
-~~~
+## More
 
-Markdown is the default output. Rows, records and batches use JSON Lines. Exit codes are 0 for completed conversion, 1 for batch member failures and 2 for command or container errors. Inspect `warnings` and `metadata.incomplete` for degraded OCR.
-
-See [rule-based extraction](docs/rule-based-extraction.md), the [1,250-file validation](benchmarks/realworld/README.md), [benchmarks and validation](benchmarks/README.md), [migration](docs/migration.md), [OCR](docs/ocr.md) and the [roadmap](docs/roadmap.md).
+[Loading, streams and batches](docs/loaders.md) · [Tables](docs/tables.md) · [Graph of a document](docs/graph-chunking.md) ·
+[Output for agents](docs/agent-output.md) · [From doc2mark or an older version](docs/migration.md) · [Roadmap](docs/roadmap.md)
 
 ## Build from source
 
-Install Rust 1.92 or newer, CMake and a C/C++ toolchain. Install NASM 2.16.03 on x86 for the AV1 decoder. Use CPython 3.10 or newer for the extension.
+Rust 1.92 or newer, CMake, a C and C++ compiler, and NASM on x86 (2.16.03 is the version that the release uses). CPython 3.10 or newer
+for the Python package.
 
 ~~~sh
 cargo build --release --locked -p doctwill-cli
-uv venv --python 3.12
-source .venv/bin/activate
+uv venv --python 3.12 && source .venv/bin/activate
 uv pip install "maturin>=1.16,<2"
 maturin develop --release --locked
-python examples/load.py
 ~~~
 
 ## License
 
-DocTwill is available under either the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. Adapted doc2mark utilities retain their [original MIT notice](bindings/python/python/doctwill/DOC2MARK-LICENSE.txt).
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose. Third-party parts and their notices are in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Parts adapted from doc2mark keep their
+[MIT notice](bindings/python/python/doctwill/DOC2MARK-LICENSE.txt).

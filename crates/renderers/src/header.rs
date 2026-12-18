@@ -1,0 +1,395 @@
+//! Which rows of a table name its columns.
+//!
+//! A title and notes often stand above the names, and the names can take several rows. What the
+//! cells show has to tell: a name is a text, or a year or date above numbers.
+use doctwill_core::{Merge, Shown};
+use std::ops::Range;
+
+/// Rows to look at. Notes above a header and the first values below it are among them.
+const SAMPLE: usize = 64;
+/// A header has at most this many rows.
+const DEPTH: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Cell {
+    column: usize,
+    /// The last column that it covers, and its first and last row.
+    right: usize,
+    top: usize,
+    bottom: usize,
+    kind: Shown,
+}
+
+impl Cell {
+    fn spans(&self) -> bool {
+        self.right > self.column
+    }
+}
+
+/// The cell that covers a column.
+fn over(line: &[Cell], column: usize) -> Option<&Cell> {
+    let at = line.partition_point(|cell| cell.right < column);
+    line.get(at).filter(|cell| cell.column <= column)
+}
+
+/// The first rows of a table, as they arrive.
+#[derive(Default)]
+pub struct Header {
+    rows: Vec<Vec<String>>,
+}
+
+impl Header {
+    /// Keeps a row while it can be part of the header or tell where it ends.
+    pub fn row<'a>(&mut self, fields: impl Iterator<Item = &'a str>) {
+        if self.rows.len() < SAMPLE {
+            self.rows.push(fields.map(str::to_owned).collect());
+        }
+    }
+
+    /// The name of each column, and the rows that hold the names, counted from one. Without such
+    /// rows the first one with several cells stands in. `declared` is the number of rows that the
+    /// file itself calls a header. The merged ranges are in reading order.
+    pub fn read(mut self, merges: &[Merge], declared: usize) -> (Vec<String>, Vec<usize>) {
+        let lines = Lines::new(&self.rows, merges);
+        let Some(first) = lines.cells.iter().position(|line| line.len() > 1) else {
+            return (self.rows.into_iter().next().unwrap_or_default(), Vec::new());
+        };
+        let rows = match declared.min(self.rows.len()) {
+            count if count > first => first..count,
+            _ => lines.header(first),
+        };
+        let filled: Vec<_> = (rows.clone().filter(|&row| !lines.cells[row].is_empty()))
+            .map(|row| row + 1)
+            .collect();
+        let names = match filled[..] {
+            [] => self.rows.swap_remove(first),
+            [row] if merges.is_empty() => self.rows.swap_remove(row - 1),
+            _ => lines.names(rows),
+        };
+        (names, filled)
+    }
+}
+
+/// What a row has above a column of values.
+#[derive(Clone, Copy, PartialEq)]
+enum Above {
+    Name,
+    /// A name for this column and its neighbours.
+    Group,
+    /// The same kind of value.
+    Value,
+    Nothing,
+}
+
+#[derive(PartialEq)]
+enum Label {
+    /// `Unit:`
+    Alone,
+    /// `Unit: kg`
+    WithValue,
+}
+
+/// Whether a colon makes a text a label. The one in `12:30` does not.
+fn label(text: &str) -> Option<Label> {
+    let colon = |c: char| matches!(c, ':' | '：');
+    let name = text.trim_end_matches(colon);
+    if name.len() < text.len() {
+        return Some(Label::Alone);
+    }
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let calls = |(at, sign): (usize, &str)| {
+        !digit(text[..at].chars().last()) || !digit(text[at + sign.len()..].chars().next())
+    };
+    (text.match_indices(colon).any(calls)).then_some(Label::WithValue)
+}
+
+struct Lines<'a> {
+    rows: &'a [Vec<String>],
+    /// The filled cells of each row, with those that reach down into it.
+    cells: Vec<Vec<Cell>>,
+    /// For each row, what most cells of a column hold from there on, if those are values.
+    values: Vec<Vec<Option<Shown>>>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(rows: &'a [Vec<String>], merges: &[Merge]) -> Self {
+        let anchor = |row: usize, column: usize| {
+            let at = merges.partition_point(|m| (m.row, m.column) < (row + 1, column + 1));
+            (merges.get(at)).filter(|m| (m.row, m.column) == (row + 1, column + 1))
+        };
+        let mut cells: Vec<Vec<Cell>> = Vec::with_capacity(rows.len());
+        for (top, row) in rows.iter().enumerate() {
+            let above = cells.last().into_iter().flatten().copied();
+            let mut tall = above.filter(|cell| cell.bottom >= top).peekable();
+            let mut line: Vec<Cell> = Vec::new();
+            for (column, text) in row.iter().enumerate() {
+                line.extend(tall.next_if(|cell| cell.column <= column));
+                if text.trim().is_empty() || line.last().is_some_and(|cell| cell.right >= column) {
+                    continue;
+                }
+                let (right, bottom) = anchor(top, column).map_or((column, top), |m| {
+                    (column + m.colspan.max(1) - 1, top + m.rowspan.max(1) - 1)
+                });
+                let kind = Shown::of(text);
+                line.push(Cell {
+                    column,
+                    right,
+                    top,
+                    bottom,
+                    kind,
+                });
+            }
+            line.extend(tall);
+            // Numbers that count up over several columns, such as hours or days, name them.
+            let value = |cell: &Cell| row.get(cell.column)?.trim().parse::<u64>().ok();
+            let next = |a: &Cell, b: &Cell| {
+                b.column == a.right + 1 && value(a).is_some_and(|n| value(b) == n.checked_add(1))
+            };
+            for run in line.chunk_by_mut(next).filter(|run| run.len() > 4) {
+                run.iter_mut().for_each(|cell| cell.kind = Shown::Year);
+            }
+            cells.push(line);
+        }
+        Self {
+            rows,
+            values: values(&cells),
+            cells,
+        }
+    }
+
+    fn text(&self, cell: &Cell) -> &str {
+        self.rows[cell.top][cell.column].trim()
+    }
+
+    /// The cells that begin in a row.
+    fn own(&self, row: usize) -> Vec<&Cell> {
+        self.cells[row]
+            .iter()
+            .filter(|cell| cell.top == row)
+            .collect()
+    }
+
+    /// What a row has above the columns that hold values from another row on.
+    fn above(&self, row: usize, from: usize) -> impl Iterator<Item = (usize, Above)> {
+        let below = self.values[from].iter().enumerate();
+        below.filter_map(move |(column, below)| {
+            let below = (*below)?;
+            let above = match over(&self.cells[row], column) {
+                None => Above::Nothing,
+                Some(cell) => match cell.kind {
+                    Shown::Text if cell.spans() => Above::Group,
+                    Shown::Text => Above::Name,
+                    Shown::Year | Shown::Date if below == Shown::Number => Above::Name,
+                    Shown::Nothing => Above::Nothing,
+                    _ => Above::Value,
+                },
+            };
+            Some((column, above))
+        })
+    }
+
+    /// Whether the cells of a row can name columns: text, and years or dates above numbers.
+    fn can_name(&self, row: usize) -> bool {
+        let numbers = self.cells[row]
+            .iter()
+            .any(|cell| cell.kind == Shown::Number);
+        !numbers
+            && !self
+                .above(row, row + 1)
+                .any(|(_, what)| what == Above::Value)
+    }
+
+    /// The rows of the header. `first` is the first one with several cells.
+    fn header(&self, first: usize) -> Range<usize> {
+        let lines = &self.cells;
+        let most = lines.iter().map(Vec::len).max().unwrap_or(0);
+        let full = |row: usize| lines[row].len() * 2 > most;
+        // The names fill most columns and come before the first full row of values. Only titles,
+        // notes, groups of columns, and pairs of a label and its value stand above them.
+        let body = (first..lines.len()).find(|&row| full(row) && !self.can_name(row));
+        let last = body.unwrap_or(lines.len());
+        let rows = || (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
+        let score = |row: usize| {
+            let above: Vec<_> = self.above(row, last).map(|(_, what)| what).collect();
+            let count = |kind| above.iter().filter(|&&what| what == kind).count();
+            (count(Above::Name), count(Above::Group))
+        };
+        let best = rows().rev().max_by_key(|&row| score(row));
+        let wide = |notes: bool| rows().find(|&row| full(row) && (notes || !self.notes(row)));
+        let head = match wide(body.is_none()).or_else(|| wide(true)) {
+            // Pairs can fill a narrow table. The names stand above more of the values.
+            Some(row) => {
+                let better = best.filter(|&best| score(best).0 > score(row).0 + 1);
+                better.unwrap_or(row)
+            }
+            None => match best.filter(|&row| score(row) > (0, 0)) {
+                Some(row) => row,
+                None => return 0..0,
+            },
+        };
+        if self.form(head) {
+            return 0..0;
+        }
+        let mut top = head;
+        while top > 0 && head - top + 1 < DEPTH && self.groups(top - 1, top) {
+            top -= 1;
+        }
+        let mut end = head + 1;
+        while end - top < DEPTH {
+            // A blank row can keep the last names apart.
+            let next = end + usize::from(lines.get(end).is_some_and(Vec::is_empty));
+            if next + 1 >= lines.len() || !self.goes_on(top, next) {
+                break;
+            }
+            end = next + 1;
+        }
+        top..end
+    }
+
+    /// Whether a row says the same in two columns.
+    fn repeats(&self, row: usize) -> bool {
+        let mut words: Vec<_> = self
+            .own(row)
+            .into_iter()
+            .map(|cell| self.text(cell))
+            .collect();
+        words.sort_unstable();
+        words.windows(2).any(|pair| pair[0] == pair[1])
+    }
+
+    /// Whether half of a row are notes such as `Unit: kg`, or labels with a value beside them.
+    fn notes(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let label = |cell: &Cell| label(self.text(cell));
+        let note = |(at, cell): &(usize, &&Cell)| match label(cell) {
+            Some(Label::Alone) => line.get(at + 1).is_some_and(|next| {
+                next.column == cell.right + 1 && label(next) != Some(Label::Alone)
+            }),
+            what => what.is_some(),
+        };
+        line.iter().enumerate().filter(note).count() * 2 >= line.len()
+    }
+
+    /// Whether this row and most rows below it are the labels of a form, filled in or not.
+    fn form(&self, first: usize) -> bool {
+        let labels = |row: usize| {
+            let line = self.own(row);
+            let labels = line.iter().filter(|cell| label(self.text(cell)).is_some());
+            labels.count() * 2 >= line.len()
+        };
+        let below = (first + 1..self.cells.len()).filter(|&row| self.own(row).len() > 1);
+        let below: Vec<_> = below.map(labels).collect();
+        labels(first) && below.iter().filter(|&&labels| labels).count() * 2 > below.len()
+    }
+
+    /// Whether a row above the names has groups of columns, and not a title or a note.
+    fn groups(&self, row: usize, below: usize) -> bool {
+        let line = self.own(row);
+        let starts = |row: usize| self.own(row).first().is_some_and(|cell| cell.column == 0);
+        let names = self
+            .above(row, below + 1)
+            .filter(|&(column, what)| column > 0 && what == Above::Name);
+        let apart = match line[..] {
+            [] => return false,
+            [only] => only.column > 0 && (only.spans() || self.repeats(below)),
+            _ => {
+                !starts(row)
+                    || !starts(below)
+                    || line.iter().any(|cell| cell.spans())
+                    || names.count() > 1
+            }
+        };
+        apart && !self.notes(row) && self.can_name(row)
+    }
+
+    /// Whether one more row belongs to the header. It has a name above the values that no name from
+    /// above reaches: above most of them if nothing stands at the left, else above all. And it is no
+    /// row of the data: it has no name of its own at the left, or the first one there, or different
+    /// words above several columns of values, or one above the numbers of the rows.
+    fn goes_on(&self, top: usize, row: usize) -> bool {
+        let line = self.own(row);
+        let above = &self.cells[top..row];
+        if self.cells[row].is_empty() || !self.can_name(row) {
+            return false;
+        }
+        let named = |column: usize| above.iter().any(|line| over(line, column).is_some());
+        let left = line.first().is_some_and(|cell| cell.column == 0);
+        let apart = !left || !named(0);
+        let (mut names, mut without) = (Vec::new(), 0);
+        for (column, what) in self.above(row, row + 1) {
+            match what {
+                Above::Name | Above::Group => {
+                    let cell = over(&self.cells[row], column).filter(|cell| cell.top == row);
+                    names.extend(cell.map(|cell| self.text(cell)));
+                }
+                _ if apart && named(column) => {}
+                _ => without += 1,
+            }
+        }
+        if without > 0 && (left || without >= names.len()) {
+            return false;
+        }
+        if names.is_empty() && !line.is_empty() {
+            // Above text only merged ranges can tie the rows of a header together.
+            let split = |group: &Cell| {
+                let at = line.partition_point(|cell| cell.column < group.column);
+                line.get(at + 1)
+                    .is_some_and(|cell| cell.column <= group.right)
+            };
+            let tall = !left && over(&self.cells[row], 0).is_some();
+            return tall && above.last().is_some_and(|line| line.iter().any(split));
+        }
+        let numbered = self.values[row + 1].first().is_some_and(Option::is_some);
+        apart
+            || names.iter().any(|&name| name != names[0])
+            || numbered && line.len() > 2 && !self.repeats(row)
+    }
+
+    /// The names of a header with several rows, from the outside in: `2024 / Net`. A group without
+    /// a merged range reaches over the empty cells at its right where only it can tell two equal
+    /// names apart.
+    fn names(&self, rows: Range<usize>) -> Vec<String> {
+        let last = rows.end - 1;
+        let spreads = self.repeats(last);
+        let mut names = vec![Vec::new(); self.values[0].len()];
+        for row in rows {
+            let mut group = None;
+            for (column, name) in names.iter_mut().enumerate() {
+                let cell = over(&self.cells[row], column);
+                if cell.is_some() {
+                    group = cell.filter(|cell| cell.top == row);
+                }
+                let reaches = spreads && row < last && over(&self.cells[last], column).is_some();
+                let cell = cell.or(group.filter(|_| reaches));
+                let text = cell.map(|cell| self.text(cell));
+                name.extend(text.filter(|&text| name.last() != Some(&text)));
+            }
+        }
+        names.iter().map(|name| name.join(" / ")).collect()
+    }
+}
+
+/// Reads the rows from below and counts what each column holds.
+fn values(cells: &[Vec<Cell>]) -> Vec<Vec<Option<Shown>>> {
+    let ends = cells.iter().filter_map(|line| line.last());
+    let columns = ends.map(|cell| cell.right + 1).max().unwrap_or(0);
+    let mut seen = vec![(0, 0, None); columns];
+    let mut values = vec![vec![None; columns]];
+    for (row, line) in cells.iter().enumerate().rev() {
+        for cell in line.iter().filter(|cell| cell.top == row) {
+            for (all, found, kind) in &mut seen[cell.column..=cell.right] {
+                *all += usize::from(cell.kind != Shown::Nothing);
+                if matches!(cell.kind, Shown::Number | Shown::Year | Shown::Date) {
+                    *found += 1;
+                    *kind = kind.filter(|&k| k == Shown::Number).or(Some(cell.kind));
+                }
+            }
+        }
+        let most = |&(all, found, kind): &(usize, usize, Option<Shown>)| {
+            kind.filter(|_| found * 3 >= all * 2)
+        };
+        values.push(seen.iter().map(most).collect());
+    }
+    values.reverse();
+    values
+}

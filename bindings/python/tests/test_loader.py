@@ -83,8 +83,11 @@ def test_bindings(tmp_path):
     assert all(doc.content.encode()[c["start"] : c["end"]].decode() == c["text"] for c in doc.chunks(3))
     with pytest.raises(FileNotFoundError):
         doctwill.load(tmp_path / "missing.txt")
+    # The content decides: text under an unknown extension is read as text,
+    # bytes that are no format still fail.
+    assert doctwill.load_bytes("test.unknown", raw).content == doc.content
     with pytest.raises(doctwill.UnsupportedFormatError):
-        doctwill.load_bytes("test.unknown", raw)
+        doctwill.load_bytes("test.unknown", bytes(range(256)) * 4)
     with pytest.raises(doctwill.LimitError):
         doctwill.load(path, max_blocks=1)
     with pytest.raises(ValueError):
@@ -102,6 +105,15 @@ def test_odf(fmt, part):
         )
     doc = doctwill.load_bytes(f"book.{fmt}", data.getvalue())
     assert "Hello 世界" in doc.content
+    assert "embedded_packages_omitted" not in doc.metadata
+    # A chart or a document inside of the file is not read. The result says so.
+    with zipfile.ZipFile(data, "a") as archive:
+        archive.writestr(
+            "Object 1/content.xml", "<document><body><chart><p>Sales</p></chart></body></document>"
+        )
+    doc = doctwill.load_bytes(f"book.{fmt}", data.getvalue())
+    assert "Hello 世界" in doc.content and "Sales" not in doc.content
+    assert doc.metadata["embedded_packages_omitted"] is True
 
 
 def test_rtf():

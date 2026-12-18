@@ -1,67 +1,122 @@
 """Static workbook evidence. Ambiguous or external references never acquire a local target."""
 
+import re
 from collections import defaultdict
+
+# The button's anchor and source lines belong to the citation. Repeating
+# them in a short index text can make a button match every cell lookup.
+_ANCHOR = re.compile(r" at [A-Z]{1,3}\d+ on sheet ")
+_REGION = re.compile(
+    r"the (?:region around|range from) \$?[A-Z]{1,3}\$?\d+(?: down to the end of the region)? on "
+)
+
+
+def _view(proc, procedures):
+    """Describe the actions first, with the exact caption and code identifiers.
+    Only collapse address lists whose owner is known. Keep the complete text
+    and references in the cited passage, including values and conditions.
+    """
+    lines = []
+    refs = defaultdict(dict)
+    for ref in proc["references"]:
+        if ref["sheet"]:
+            refs[ref["line"]].setdefault(ref["access"], ref)
+    expanded = set()
+    for step in proc["steps"]:
+        action = step["action"]
+        if action in {"exit", "toggle_filter"} and len(proc["steps"]) > 1:
+            continue
+        text = step["text"]
+        if action in {"read", "write", "clear", "filter", "toggle_filter", "paste", "sort", "copy"}:
+            target, mark, value = text.partition("“")
+            if ref := refs[step["line"]].get(action):
+                target = target.replace(f"{ref['sheet']}!{ref['address']}", ref["sheet"], 1)
+            target = _REGION.sub("cells on ", target)
+            text = target + mark + value
+        if action == "filter" and " by field " in text:
+            area, _, key = text.partition(" by field ")
+            # Recorded filter sequences repeat the same region and differ only
+            # by column. The evidence retains every numbered field in order.
+            if "“" not in key:
+                text = area
+        if step["condition"]:
+            text = f"Conditional action · {text}"
+        lines.append(text)
+        if proc["entry"] and "target" in step and step["target"] not in expanded:
+            helper = procedures[step["target"]]
+            if helper is not proc and helper["steps"]:
+                lines.append(helper["summary"])
+            expanded.add(step["target"])
+    for start in proc["triggers"]:
+        if start != "from Excel’s Macros dialog":
+            lines.append(_ANCHOR.sub(" · ", start.removeprefix("when you click the ")))
+    lines.append(f"Excel VBA macro {proc['module']}.{proc['name']}")
+    return "\n".join(dict.fromkeys(lines))
+
+
+def macro_index(chunks, lookup, measure, budget):
+    """Only index complete procedures. A split must never refer to an action outside the passage."""
+    for chunk in chunks:
+        if lookup[chunk.block_ids[0]].kind != "procedure":
+            continue
+        blocks = [lookup[key] for key in chunk.block_ids]
+        if not chunk.text.endswith("\n".join(b.text for b in blocks)):
+            continue
+        index = "\n".join(b.attributes["search"] for b in blocks)
+        if measure(index) <= budget:
+            chunk.index_text = index
 
 
 def add_workflows(graph, inventory):
     roots = {b.source["sheet"]: b.id for b in graph.blocks if b.kind == "sheet"}
-    procedures = defaultdict(list)
     owners = inventory.get("code_names", {})
-    for proc in inventory["procedures"]:
+    procedures = inventory["procedures"]
+    ids = []
+    bound = {(c.get("module"), c.get("procedure")) for c in inventory["controls"]}
+    for proc in procedures:
         module, name = proc["module"], proc["name"]
         sheet = owners.get(module)
-        if not sheet and name.lower().startswith("worksheet_"):
-            graph.warnings.append(f"Worksheet owner unavailable for {module}.{name}.")
         loc = {"module": module, "procedure": name, "lines": [proc["start_line"], proc["end_line"]]}
         if sheet:
             loc["sheet"] = sheet
-        fields = [f"{proc['kind']} {module}.{name}"]
-        if name.lower().startswith(("workbook_", "worksheet_", "auto_")):
-            fields.append("event handler candidate")
-        if proc["calls"]:
-            fields.append("calls " + ", ".join(proc["calls"]))
-        for ref in proc["references"]:
-            scope = ref["sheet"] or "(unresolved sheet)"
-            fields.append(f"{ref['access']} {scope}!{ref['address']} (line {ref['line']})")
-        if proc["unresolved"]:
-            fields.append(f"{proc['unresolved']} dynamic references")
         bid = graph.add(
             "procedure",
-            " · ".join(fields),
+            proc["description"],
             loc,
             roots.get(sheet),
-            **{k: v for k, v in proc.items() if k != "kind"},
+            **{k: v for k, v in proc.items() if k not in {"kind", "description"}},
             declaration=proc["kind"],
+            helper=not proc["entry"],
+            search=_view(proc, procedures),
+            empty=not (proc["steps"] or proc["dynamic_lines"] or (module, name) in bound),
         )
-        procedures[name.casefold()].append((module.casefold(), bid))
+        ids.append(bid)
 
-    def connect(bid, target, kind, module=None):
-        owner, _, short = target.rpartition(".")
-        matches = procedures[short.casefold()]
-        if owner:
-            matches = [x for x in matches if x[0] == owner.casefold()]
-        elif module:
-            local = [x for x in matches if x[0] == module.casefold()]
-            matches = local or matches
-        if len(matches) == 1:
-            graph.link(bid, kind, matches[0][1])
-        else:
-            graph.warnings.append(f"Unresolved procedure reference: {target}")
-
-    for b in graph.blocks:
-        if b.kind == "procedure":
-            for target in b.attributes["calls"]:
-                connect(b.id, target, "calls", b.source["module"])
+    # Rust resolved the exact target, including module scope and ambiguous names.
+    # Repeating a lookup by bare name here could connect an external call to a local procedure.
+    by_name = {}
+    for proc, bid in zip(procedures, ids, strict=True):
+        by_name[proc["module"], proc["name"]] = bid
+        for target in dict.fromkeys(s["target"] for s in proc["steps"] if "target" in s):
+            graph.link(bid, "calls", ids[target])
     for control in inventory["controls"]:
         label, target, sheet = control["label"], control["target"], control["sheet"]
+        proc_id = by_name.get((control.get("module"), control.get("procedure")))
+        loc = {"sheet": sheet, "control": label}
+        if cell := control.get("cell"):
+            loc["cell"] = cell
         bid = graph.add(
             "control",
             f"{label or 'Control'} → {target}",
-            {"sheet": sheet, "control": label},
+            loc,
             roots.get(sheet),
             target=target,
+            described=bool(proc_id),
         )
-        connect(bid, target, "invokes")
+        if proc_id:
+            graph.link(bid, "invokes", proc_id)
+        else:
+            graph.warnings.append(f"Unresolved procedure reference: {target}")
 
 
 def resolve_links(graph, inventory, definitions, visibility):
@@ -259,8 +314,7 @@ def link_row_labels(graph, groups):
     """Reuse only the label on the exact visible row attested by a local calculation."""
     if not groups:
         return
-    from openpyxl.utils import get_column_letter
-
+    from ._columns import get_column_letter
     from .workbook.package import range_position
 
     # Multiple tables on the same sheet can cover overlapping ranges. Resolve

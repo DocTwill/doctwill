@@ -69,7 +69,8 @@ def test_unstructured_source_falls_back_without_fake_section(tmp_path):
     assert g.outline()[0]["signal"] == "source"
     records = list(doctwill.iter_contextual_records(g, graph_aided=True))
     assert len(records) == 2
-    assert all(r.chunk.index_text == r.chunk.text for r in records)
+    # No section is made up: a record is indexed by its own keys and values.
+    assert [r.chunk.index_text for r in records] == ["stock: 00091\ncost: 50", "stock: 00099\ncost: 30"]
     assert records[1].chunk.context_nodes[0]["source"]["first"] == 2
     with pytest.raises(ValueError):
         list(doctwill.iter_contextual_records(iter([]), graph_aided=True))
@@ -182,3 +183,114 @@ def test_json_array_is_citable_by_record_and_rendered_as_one_document(tmp_path):
     assert "B02" not in packets[0]["text"]
     with pytest.raises(doctwill.LimitError):
         doctwill.load(f, max_blocks=2)
+
+
+def test_a_running_header_read_as_a_heading_leaves_the_index_text_but_not_the_text():
+    said = ["Pumps move water.", "Valves hold pressure.", "Pipes carry flow.", "Tanks store fuel."]
+    graph = doctwill.DocumentGraph("paper.pdf", "d")
+    for page, text in enumerate(said, 1):
+        head = graph.add("heading", f"Journal of Things | (2025) 15:964 {page + 6}", {"page": page})
+        graph.add("text", text, {"page": page}, head)
+    chunks = graph.chunks(500, graph_aided=True)
+    assert chunks[0].text == "Journal of Things | (2025) 15:964 7\nPumps move water."
+    assert [c.index_text for c in chunks] == said
+    # Numbered headings on a few pages are headings, not furniture.
+    book = doctwill.DocumentGraph("book.pdf", "d")
+    for number, page in ((1, 1), (2, 5), (3, 9)):
+        head = book.add("heading", f"Chapter {number}", {"page": page})
+        book.add("text", said[number], {"page": page}, head)
+    assert [c.index_text for c in book.chunks(500, graph_aided=True)][1] == "Chapter 2\nPipes carry flow."
+    # A heading on two pages is a heading; the running header of every page is not.
+    report = doctwill.DocumentGraph("report.pdf", "d")
+    for page in range(1, 9):
+        parent = report.add("heading", f"Annual Report 2024 | {page}", {"page": page})
+        if page in (2, 3):
+            parent = report.add("heading", "Table 1. Cont.", {"page": page}, parent)
+        report.add("text", said[page % 4], {"page": page}, parent)
+    views = [c.index_text for c in report.chunks(500, graph_aided=True)]
+    assert views[:3] == [said[1], f"Table 1. Cont.\n{said[2]}", f"Table 1. Cont.\n{said[3]}"]
+    # A page that holds only its running header and a number keeps the header: a number alone names nothing.
+    budget = doctwill.DocumentGraph("budget.pdf", "d")
+    for page, own in ((1, "Revenue rose by a tenth."), (2, "4"), (3, "Costs fell."), (4, "Staff grew.")):
+        head = budget.add("heading", "Ministry of Works", {"page": page})
+        budget.add("text", own, {"page": page}, head)
+    views = [c.index_text for c in budget.chunks(40, measure=lambda s: len(s.split()), graph_aided=True)]
+    assert "Ministry of Works\n4" in views and "Revenue rose by a tenth." in views
+    # In another script, with the page number inside the header, the same holds.
+    said = ["水庫蓄水量上升。", "用電量下降。", "雨量偏少。"]
+    annual = doctwill.DocumentGraph("annual.pdf", "d")
+    for page, text in enumerate(said, 3):
+        head = annual.add("heading", f"經濟部 113年 統計年報 第{page}頁", {"page": page})
+        annual.add("text", text, {"page": page}, head)
+    assert [c.index_text for c in annual.chunks(500, graph_aided=True)] == said
+    # A header that alternates between left and right pages, each with its page number.
+    sides = doctwill.DocumentGraph("sides.pdf", "d")
+    for page in range(2, 9):
+        words = f"{page} Journal" if page % 2 == 0 else f"Smith et al. {page}"
+        head = sides.add("heading", words, {"page": page})
+        sides.add("text", said[page % 3], {"page": page}, head)
+    assert [c.index_text for c in sides.chunks(500, graph_aided=True)] == [said[p % 3] for p in range(2, 9)]
+    # A footer read as a heading heads the top of the next page. With or without its number, it is furniture.
+    for words in ("Company confidential", "Page {}"):
+        memo = doctwill.DocumentGraph("memo.pdf", "d")
+        parent = memo.add("heading", "Budget memo", {"page": 1})
+        for page in range(1, 6):
+            memo.add("text", said[page % 3], {"page": page}, parent)
+            parent = memo.add("heading", words.format(page), {"page": page})
+        views = [c.index_text for c in memo.chunks(500, graph_aided=True)]
+        assert views[:5] == [f"Budget memo\n{said[1]}", said[2], said[0], said[1], said[2]]
+    # A number sign of the text is not a number: "1#2" and "#3#" are different shapes.
+    signs = doctwill.DocumentGraph("signs.pdf", "d")
+    for page, text in ((1, "1#2"), (2, "#3#"), (3, "5#6"), (4, "#7#")):
+        signs.add("text", text, {"page": page})
+    assert "\n".join(c.text for c in signs.chunks(500, graph_aided=True)) == "1#2\n#3#\n5#6\n#7#"
+
+
+def test_headings_that_repeat_on_pages_stay_in_the_index_text():
+    # A cookbook with one recipe a page: "Ingredients" and "Method" stand inside each page.
+    recipes = [
+        ("Bean stew", "beans, onion", "Simmer the beans."),
+        ("Pea soup", "peas, mint", "Blend the peas."),
+        ("Lentil curry", "lentils, cumin", "Fry the cumin."),
+        ("Rice salad", "rice, lemon", "Cool the rice."),
+        ("Corn bread", "corn meal, milk", "Bake for an hour."),
+        ("Fig jam", "figs, sugar", "Boil the figs."),
+    ]
+    for numbered in (False, True):
+        book = doctwill.DocumentGraph("cookbook.pdf", "d")
+        for page, (name, food, method) in enumerate(recipes, 1):
+            recipe = book.add("heading", f"Recipe {page}" if numbered else name, {"page": page})
+            part = book.add("heading", "Ingredients", {"page": page}, recipe)
+            book.add("text", food, {"page": page}, part)
+            part = book.add("heading", "Method", {"page": page}, recipe)
+            book.add("text", method, {"page": page}, part)
+        views = [c.index_text for c in book.chunks(500, graph_aided=True)]
+        name = "Recipe 2" if numbered else "Pea soup"
+        assert views[2:4] == [f"{name} › Ingredients\npeas, mint", f"{name} › Method\nBlend the peas."]
+    # A report on four regions of four pages each: "Key figures" and "Outlook" come every fourth page,
+    # and "Outlook" ends the first page of each region.
+    report = doctwill.DocumentGraph("report.pdf", "d")
+    for k, region in enumerate(("North", "South", "East", "West")):
+        first = 4 * k + 1
+        head = report.add("heading", f"Region {region}", {"page": first})
+        part = report.add("heading", "Key figures", {"page": first}, head)
+        report.add("text", f"Sales in the {region.lower()} rose by {k + 2} per cent.", {"page": first}, part)
+        part = report.add("heading", "Outlook", {"page": first}, head)
+        for page in range(first + 1, first + 4):
+            report.add("text", f"The {region.lower()} expects growth on page {page}.", {"page": page}, part)
+    views = [c.index_text for c in report.chunks(500, graph_aided=True)]
+    assert views[4:6] == [
+        "Region South › Key figures\nSales in the south rose by 3 per cent.",
+        "Region South › Outlook\nThe south expects growth on page 6.",
+    ]
+    # Exercise 1 to Exercise 5 on pages 1 to 5, alone or with a task below: a number that grows by one on
+    # every page may count parts that each fill a page, so each keeps its heading.
+    for task in (False, True):
+        exercises = doctwill.DocumentGraph("workbook.pdf", "d")
+        for page in range(1, 6):
+            head = exercises.add("heading", f"Exercise {page}", {"page": page})
+            if task:
+                exercises.add("text", f"Add {page} and {page + 1}.", {"page": page}, head)
+        views = [c.index_text for c in exercises.chunks(500, graph_aided=True)]
+        below = [f"\nAdd {n} and {n + 1}." if task else "" for n in range(1, 6)]
+        assert views == [f"Exercise {n}{below[n - 1]}" for n in range(1, 6)]

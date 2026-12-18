@@ -2,7 +2,7 @@
 //! matching header band, before treating aligned text as a grid.
 use super::ruled::Region;
 use doctwill_core::Merge;
-use pdf_oxide::{geometry::Rect, layout::TextSpan};
+use doctwill_pdf::{geometry::Rect, layout::TextSpan};
 
 struct Cell {
     bbox: Rect,

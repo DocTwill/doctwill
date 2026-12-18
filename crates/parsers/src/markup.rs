@@ -1,12 +1,224 @@
 //! Preserve document order and build sparse origin records. HTML and XML share grid placement.
+mod charset;
 mod citations;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, invalid};
+mod elements;
+mod html;
+mod mail;
+mod rtf;
+mod shallow;
+mod unseen;
+mod xhtml;
+pub(crate) mod xml;
+pub(super) use charset::declared;
+use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source};
 use doctwill_renderers::Grid;
-use htmd::{Element, HtmlToMarkdown, element_handler::Handlers};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+pub(super) use html::{html, html_reading};
+pub(super) use mail::mail;
+pub(super) use rtf::rtf;
+use std::collections::HashMap;
+pub(super) use xml::xml;
+
+/// Elements that hold one paragraph in common vocabularies.
+fn paragraph(tag: &str) -> bool {
+    matches!(
+        tag,
+        "p" | "P" | "para" | "simpara" | "t" | "Text" | "claim-text" | "abstract-text" | "content"
+    )
+}
+
+/// Elements whose content no page shows: the converter passes over them.
+fn skipped(tag: &str) -> bool {
+    matches!(
+        tag,
+        "script"
+            | "style"
+            | "template"
+            | "head"
+            | "iframe"
+            | "datalist"
+            | "rp"
+            | "ix:hidden"
+            | "ix:header"
+    )
+}
+
+/// Formulas, whose parts mean nothing on their own.
+fn formula(tag: &str) -> bool {
+    matches!(
+        tag,
+        "math"
+            | "tex-math"
+            | "inline-formula"
+            | "disp-formula"
+            | "equation"
+            | "informalequation"
+            | "inlineequation"
+    )
+}
+
+/// Parts of MathML whose children are operands, not text.
+fn operation(tag: &str) -> bool {
+    matches!(
+        tag,
+        "math"
+            | "mfenced"
+            | "mfrac"
+            | "mover"
+            | "mpadded"
+            | "mroot"
+            | "mrow"
+            | "msqrt"
+            | "mstyle"
+            | "msub"
+            | "msubsup"
+            | "msup"
+            | "mtable"
+            | "mtd"
+            | "mtr"
+            | "munder"
+            | "munderover"
+            | "semantics"
+    )
+}
+
+/// Signs around one operand, so that `x²` does not read as `x2`.
+fn operand(tag: &str, index: usize) -> (&'static str, &'static str) {
+    match (tag, index) {
+        ("msub" | "msubsup" | "munder" | "munderover", 1) => ("_{", "}"),
+        ("msup" | "mover", 1) | ("msubsup" | "munderover", 2) => ("^{", "}"),
+        ("mfrac" | "mroot", 0) => ("(", ")"),
+        ("mfrac", 1) => ("/(", ")"),
+        ("mroot", 1) => ("^{1/", "}"),
+        ("mtr", _) => ("", " "),
+        ("mtable", _) => ("", "; "),
+        _ => ("", ""),
+    }
+}
+
+/// A listing between signs that do not occur in it, without blank lines around
+/// but with the indentation of its first line. None if nothing is there.
+fn fenced(raw: &str, language: &str) -> Option<String> {
+    let first = raw.find(|c: char| !c.is_whitespace())?;
+    let start = raw[..first].rfind('\n').map_or(0, |at| at + 1);
+    let body = raw[start..].trim_end();
+    let (mut run, mut fence) = (0, 3);
+    for c in body.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        fence = fence.max(run + 1);
+    }
+    let fence = "`".repeat(fence);
+    let known = language.len() <= 24
+        && language
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-#._".contains(c));
+    let language = if known { language } else { "" };
+    Some(format!("{fence}{language}\n{body}\n{fence}"))
+}
+
+/// The label of a list entry in the styles `a`, `A`, `i` and `I` of HTML.
+fn numeral(style: &str, number: i32) -> String {
+    const ROMAN: [(i32, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut text = String::new();
+    let mut rest = number;
+    match style {
+        "a" | "A" if number > 0 => {
+            while rest > 0 {
+                text.insert(0, char::from(b'a' + ((rest - 1) % 26) as u8));
+                rest = (rest - 1) / 26;
+            }
+        }
+        "i" | "I" if (1..4000).contains(&number) => {
+            for (value, sign) in ROMAN {
+                while rest >= value {
+                    text.push_str(sign);
+                    rest -= value;
+                }
+            }
+        }
+        _ => return number.to_string(),
+    }
+    if matches!(style, "A" | "I") {
+        text.make_ascii_uppercase();
+    }
+    text
+}
+
+/// Text collected from one element.
+#[derive(Default)]
+struct Words<'a> {
+    text: String,
+    /// Tables inside, which are rendered on their own.
+    tables: Vec<Node<'a>>,
+    /// Keep the targets of links. A cell holds its plain value.
+    links: bool,
+}
+
+impl Words<'_> {
+    fn with_links() -> Self {
+        Self {
+            links: true,
+            ..Self::default()
+        }
+    }
+
+    /// Append text with white space collapsed. A line end in XML stays one
+    /// unless the next line is indented: exporters store plain text that way.
+    fn flow(&mut self, text: &str, lines: bool) {
+        let (mut ends, mut spaces, mut indented) = (0, false, false);
+        for c in text.chars().map(Some).chain([None]) {
+            match c {
+                Some('\n') => {
+                    ends += 1;
+                    indented = false;
+                }
+                // Hyphenation hints and the unseen operators of MathML.
+                Some('\u{ad}' | '\u{2061}'..='\u{2064}') => {}
+                Some(c) if c.is_whitespace() => {
+                    spaces = true;
+                    indented = true;
+                }
+                _ => {
+                    if lines && (ends > 1 || ends == 1 && !indented) {
+                        self.text.push('\n');
+                    } else if spaces || ends > 0 {
+                        self.text.push(' ');
+                    }
+                    (ends, spaces, indented) = (0, false, false);
+                    self.text.extend(c);
+                }
+            }
+        }
+    }
+
+    fn line(&mut self) {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+    }
+
+    fn finish(self) -> String {
+        self.text
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
 
 #[derive(Clone)]
 enum Node<'a> {
@@ -39,93 +251,230 @@ impl<'a> Node<'a> {
             Node::Xml(n) => n.next_sibling().map(Node::Xml),
         })
     }
+    /// Whether HTML keeps the element out of view: what no page shows, and an element that
+    /// hides itself, on a page being read only when nothing on it can show the element
+    /// (`unseen`). XML has no such rule: its `style`, `head` or `hidden` can be the name of
+    /// any field.
     fn hidden(&self) -> bool {
-        matches!(
-            self.tag(),
-            "script" | "style" | "template" | "head" | "ix:hidden" | "ix:header"
-        ) || self.attr("hidden").is_some()
-            || self.attr("aria-hidden").as_deref() == Some("true")
-            || self.attr("style").is_some_and(|style| {
-                style.split(';').any(|rule| {
-                    let Some((key, value)) = rule.split_once(':') else {
-                        return false;
-                    };
-                    let v = value.split('!').next().unwrap_or("").trim();
-                    (key.trim().eq_ignore_ascii_case("display") && v.eq_ignore_ascii_case("none"))
-                        || (key.trim().eq_ignore_ascii_case("visibility")
-                            && v.eq_ignore_ascii_case("hidden"))
-                })
-            })
+        if let Self::Xml(n) = self
+            && n.tag_name().namespace() != Some(xhtml::NAMESPACE)
+        {
+            return false;
+        }
+        if skipped(self.tag()) {
+            return true;
+        }
+        let style = self.attr("style");
+        unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
+            && match self {
+                Self::Html(n) => unseen::left_out(n),
+                Self::Xml(_) => true,
+            }
     }
 
-    fn text(&self, s: &mut String, tables: &mut Vec<Node<'a>>, depth: usize) -> Result<()> {
+    /// The copy of a formula for the eye. `aria-hidden` keeps an element from
+    /// screen readers only; a person sees it. But KaTeX, MathJax and MediaWiki
+    /// write each formula twice, as MathML and as signs or a picture so marked,
+    /// right before or after the MathML: the formula is read once, from it.
+    fn copy(&self) -> bool {
+        if let Self::Xml(n) = self
+            && n.tag_name().namespace() != Some(xhtml::NAMESPACE)
+        {
+            return false;
+        }
+        self.attr("aria-hidden").as_deref() == Some("true")
+            && [true, false]
+                .into_iter()
+                .filter_map(|before| self.beside(before))
+                .any(|node| node.formula())
+    }
+
+    /// The element right before or after this one, past spaces and comments.
+    fn beside(&self, before: bool) -> Option<Self> {
+        let step = |node: &Self| match (node, before) {
+            (Self::Html(n), true) => n.prev_sibling().map(Self::Html),
+            (Self::Html(n), false) => n.next_sibling().map(Self::Html),
+            (Self::Xml(n), true) => n.prev_sibling().map(Self::Xml),
+            (Self::Xml(n), false) => n.next_sibling().map(Self::Xml),
+        };
+        std::iter::successors(step(self), step)
+            .find(|node| !node.spacing())
+            .filter(|node| !node.tag().is_empty())
+    }
+
+    /// Spaces or a comment.
+    fn spacing(&self) -> bool {
+        match self {
+            Self::Html(n) => {
+                n.comment().is_some() || n.text().is_some_and(|text| text.trim().is_empty())
+            }
+            Self::Xml(n) => {
+                n.is_comment()
+                    || n.is_pi()
+                    || n.is_text() && n.text().is_none_or(|text| text.trim().is_empty())
+            }
+        }
+    }
+
+    /// A formula, or an element that holds one and nothing else, through
+    /// elements that each hold one element.
+    fn formula(&self) -> bool {
+        let mut node = self.clone();
+        loop {
+            if node.tag() == "math" {
+                return true;
+            }
+            let only = {
+                let mut inside = node.children().filter(|n| !n.spacing());
+                match (inside.next(), inside.next()) {
+                    (Some(only), None) if !only.tag().is_empty() => Some(only),
+                    _ => None,
+                }
+            };
+            match only {
+                Some(only) => node = only,
+                None => return false,
+            }
+        }
+    }
+
+    fn table(&self) -> bool {
+        match self {
+            Self::Html(_) => self.tag() == "table",
+            Self::Xml(n) => xml::grid(*n),
+        }
+    }
+
+    fn text(&self, words: &mut Words<'a>, depth: usize) -> Result<()> {
         if depth > 160 {
             return Err(Error::Limit("markup_depth", 160));
         }
         match self {
             Node::Html(n) if n.text().is_some() => {
-                s.push_str(&n.text().unwrap());
+                words.flow(&n.text().unwrap(), false);
                 return Ok(());
             }
             Node::Xml(n) if n.is_text() => {
-                s.push_str(n.text().unwrap_or_default());
+                words.flow(n.text().unwrap_or_default(), true);
                 return Ok(());
             }
             _ => {}
         }
-        if self.hidden() {
+        if self.hidden() || self.copy() {
+            return Ok(());
+        }
+        if self.table() {
+            words.tables.push(self.clone());
             return Ok(());
         }
         let tag = self.tag();
-        if matches!(tag, "table" | "tgroup" | "informaltable") {
-            tables.push(self.clone());
-            return Ok(());
-        }
         if tag == "img" {
-            s.push_str(&self.attr("alt").unwrap_or_default());
+            // A picture kept from screen readers is decoration, without
+            // words, as in running text.
+            if self.attr("aria-hidden").as_deref() != Some("true") {
+                words.text.push_str(&self.attr("alt").unwrap_or_default());
+            }
             return Ok(());
         }
         if tag == "math"
             && let Some(alt) = self.attr("alttext")
         {
-            s.push_str(&alt);
+            words.text.push_str(&alt);
             return Ok(());
         }
         if tag == "annotation" || tag == "annotation-xml" {
             return Ok(());
         }
-        let line = matches!(tag, "p" | "div" | "li" | "br" | "para" | "break");
-        if line && !s.is_empty() && !s.ends_with('\n') {
-            s.push('\n')
+        if let Self::Html(_) = self
+            && let Some(text) = elements::shown(self)?
+        {
+            words.text.push_str(&format!(" {text} "));
+            return Ok(());
         }
-        if tag == "sup" {
-            s.push_str("^{")
-        } else if tag == "sub" {
-            s.push_str("_{")
+        if let Self::Xml(n) = self {
+            // One of several forms of the same formula or picture is enough.
+            if let Some(best) = xml::alternative(*n) {
+                return Self::Xml(best).text(words, depth + 1);
+            }
+            if depth > 0
+                && let Some(label) = xml::reference(*n)
+            {
+                words.text.push_str(&label);
+                return Ok(());
+            }
         }
-        for (i,child) in self.children().filter(|n|!matches!(n,Self::Xml(t) if t.is_text()&&t.text().unwrap_or("").trim().is_empty()&&matches!(tag,"msub"|"msup"|"mfrac"))).enumerate(){
-            let decoration=match (tag,i){("msub",1)=>"_{",("msup",1)=>"^{",("mfrac",0)=>"(",("mfrac",1)=>"/(",_=>""};
-            s.push_str(decoration);
-            child.text(s,tables,depth+1)?;
-            if !decoration.is_empty(){s.push(if tag=="mfrac"{')'}else{'}'})}
+        let line = matches!(tag, "div" | "li" | "br" | "break")
+            || paragraph(tag)
+            || matches!(self, Self::Html(_)) && elements::block(tag);
+        if line {
+            words.line();
         }
-        if matches!(tag, "sup" | "sub") {
-            s.push('}')
+        let begin = words.text.len();
+        let (start, end) = match tag {
+            "superscript" => elements::signs("sup"),
+            "subscript" => elements::signs("sub"),
+            "sup" | "sub" => elements::signs(tag),
+            "msqrt" => ("√(", ")"),
+            "mfenced" => ("(", ")"),
+            "label" => ("", " "),
+            // In XML, `s` or `q` can be the name of any field.
+            _ if matches!(self, Self::Html(_)) => elements::signs(tag),
+            _ => ("", ""),
+        };
+        words.text.push_str(start);
+        let mut index = 0;
+        for child in self.children() {
+            if operation(tag) && child.blank() {
+                continue;
+            }
+            // An accent is an operator and stays next to its letter.
+            let accent = matches!(tag, "mover" | "munder") && child.tag() == "mo";
+            let (open, close) = if accent {
+                ("", "")
+            } else {
+                operand(tag, index)
+            };
+            words.text.push_str(open);
+            child.text(words, depth + 1)?;
+            words.text.push_str(close);
+            index += 1;
         }
-        if line && tag != "br" {
-            s.push('\n')
+        if !start.is_empty() && words.text.len() == begin + start.len() {
+            words.text.truncate(begin);
+        } else {
+            words.text.push_str(end);
+        }
+        if let Self::Xml(n) = self
+            && depth > 0
+        {
+            xml::annotate(*n, words, begin);
+        }
+        if line && !matches!(tag, "br" | "break") {
+            words.text.push('\n');
         }
         Ok(())
     }
+
+    fn blank(&self) -> bool {
+        match self {
+            Self::Html(n) => n.text().is_some_and(|s| s.trim().is_empty()),
+            Self::Xml(n) => n.is_text() && n.text().is_some_and(|s| s.trim().is_empty()),
+        }
+    }
+
+    /// The text of a cell or caption. Tables inside go to `children`.
     fn value(&self, children: &mut Vec<Self>) -> Result<String> {
-        let mut raw = String::new();
-        self.text(&mut raw, children, 0)?;
-        Ok(raw
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        let mut words = Words::default();
+        self.text(&mut words, 0)?;
+        children.append(&mut words.tables);
+        Ok(words.finish())
+    }
+
+    /// The text of a paragraph, where links keep their targets.
+    fn prose(&self) -> Result<String> {
+        let mut words = Words::with_links();
+        self.text(&mut words, 0)?;
+        Ok(words.finish())
     }
 }
 
@@ -367,398 +716,4 @@ impl Plan {
         }
         Ok(())
     }
-}
-
-fn prose(out: &mut Builder, text: &str) -> Result<()> {
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let value = line.trim_end_matches('\n');
-        if value.trim().is_empty() {
-            if !out.doc.content.is_empty() {
-                out.append(line)?
-            }
-            continue;
-        }
-        let depth = value.bytes().take_while(|c| *c == b'#').count();
-        let fence = value.trim_start().starts_with("```") || value.trim_start().starts_with("~~~");
-        let (kind, level) = if fenced || fence {
-            (Kind::Code, None)
-        } else if (1..=6).contains(&depth) && value[depth..].starts_with(' ') {
-            (Kind::Heading, Some(depth as u8))
-        } else {
-            (Kind::Text, None)
-        };
-        if fence {
-            fenced = !fenced;
-        }
-        let start = out.start_block()?;
-        out.append(value)?;
-        out.finish_block(
-            start,
-            kind,
-            Source::Element {
-                element: out.doc.blocks.len() + 1,
-            },
-            level,
-        )?;
-        if line.ends_with('\n') {
-            out.append("\n")?
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn html(out: &mut Builder, text: &str) -> Result<()> {
-    let limits = out.limits;
-    let queue = Arc::new(Mutex::new((limits.max_cells, Vec::new())));
-    let store = queue.clone();
-    let converter = HtmlToMarkdown::builder()
-        .skip_tags(vec![
-            "head",
-            "script",
-            "style",
-            "template",
-            "ix:header",
-            "ix:hidden",
-        ])
-        .add_handler(
-            vec!["sup", "sub"],
-            |handlers: &dyn Handlers, el: &Element| {
-                let body = handlers.walk_children_content(el.node, el.context);
-                Some(format!("{}{{{body}}}", if el.tag == "sup" { "^" } else { "_" }).into())
-            },
-        )
-        .add_handler(
-            vec!["table"],
-            move |handlers: &dyn Handlers, el: &Element| {
-                let node = Node::Html(el.node.clone());
-                if node.hidden() {
-                    return None;
-                }
-                if matches!(node.attr("role").as_deref(), Some("presentation" | "none")) {
-                    return Some(handlers.walk_children(el.node, el.context));
-                }
-                let mut state = store.lock().expect("per-document table collector");
-                let plan = Plan::build(&node, &mut state.0, limits, 0);
-                let index = state.1.len();
-                state.1.push(Some(plan));
-                // HTML5 replaces or drops raw NUL and its character reference.
-                Some(format!("\n\n\0{index}\0\n\n").into())
-            },
-        )
-        .build();
-    let tree = converter.html_to_tree(text)?;
-    // Keep recursive inline renderers away from excessively deep documents.
-    let mut node = tree.root();
-    let mut depth = 0usize;
-    let mut links = citations::Html::default();
-    let local_links = text.contains('#');
-    loop {
-        if local_links {
-            links.visit(&node, limits.max_blocks)?;
-        }
-        if let Some(child) = node.first_child() {
-            depth += 1;
-            if depth > 160 {
-                return Err(Error::Limit("markup_depth", 160));
-            }
-            node = child;
-        } else {
-            while node.next_sibling().is_none() && depth > 0 {
-                node = node
-                    .parent()
-                    .ok_or_else(|| invalid("invalid HTML parent"))?;
-                depth -= 1;
-            }
-            let Some(next) = node.next_sibling() else {
-                break;
-            };
-            node = next;
-        }
-    }
-    let md = converter.convert(tree)?;
-    let mut tables = queue
-        .lock()
-        .map_err(|_| invalid("invalid table collector"))?;
-    let mut pieces = md.split('\0');
-    while let Some(part) = pieces.next() {
-        let part = part.trim_matches('\n');
-        if !part.is_empty() {
-            if !out.doc.content.is_empty() {
-                out.append("\n\n")?
-            }
-            prose(out, part)?;
-        }
-        if let Some(slot) = pieces.next() {
-            let i = slot.parse::<usize>().map_err(invalid)?;
-            let table = tables
-                .1
-                .get_mut(i)
-                .and_then(Option::take)
-                .ok_or_else(|| invalid("invalid HTML table slot"))??;
-            table.emit(out, None)?;
-        }
-    }
-    links.finish(out);
-    Ok(())
-}
-
-fn xml_walk(
-    out: &mut Builder,
-    node: roxmltree::Node,
-    links: &mut citations::Xml,
-    level: u8,
-    left: &mut usize,
-    depth: usize,
-) -> Result<()> {
-    if depth > 160 {
-        return Err(Error::Limit("markup_depth", 160));
-    }
-    let tag = node.tag_name().name();
-    let source = Source::Element {
-        element: out.doc.blocks.len() + 1,
-    };
-    let item = Node::Xml(node);
-    if matches!(tag, "table" | "informaltable" | "tgroup")
-        && node.children().any(|c| {
-            matches!(
-                c.tag_name().name(),
-                "tr" | "row" | "thead" | "tbody" | "tfoot" | "tgroup"
-            )
-        })
-    {
-        return Plan::build(&item, left, out.limits, 0)?.emit(out, None);
-    }
-    let child = |keys: &[&str]| {
-        node.children()
-            .find(|c| c.is_element() && keys.contains(&c.tag_name().name()))
-    };
-    let structural = matches!(
-        tag,
-        "article"
-            | "sec"
-            | "section"
-            | "chapter"
-            | "part"
-            | "claim"
-            | "claims"
-            | "description"
-            | "abstract"
-            | "InvoiceLine"
-            | "OrderLine"
-            | "DespatchLine"
-            | "CreditNoteLine"
-            | "ReceiptLine"
-            | "LineItem"
-            | "P1group"
-            | "provision"
-            | "subsection"
-            | "paragraph"
-    );
-    let title = if structural {
-        child(&[
-            "heading", "title", "Title", "label", "num", "ID", "Number", "Pnumber",
-        ])
-    } else {
-        None
-    };
-    let mut level = level;
-    if structural {
-        links.visit(node, out.doc.blocks.len(), false)?;
-        if let Some(title) = title {
-            links.visit(title, out.doc.blocks.len(), true)?;
-        }
-        level = (level + 1).min(6);
-        let label = title
-            .map(|v| Node::Xml(v).value(&mut vec![]))
-            .transpose()?
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                node.attribute("num")
-                    .or(node.attribute("id"))
-                    .or(node.attribute("eId"))
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        out.block(
-            format!("{} {tag} {label}", "#".repeat(level as usize)).trim_end(),
-            Kind::Heading,
-            source.clone(),
-            Some(level),
-        )?;
-    }
-    let leaf = node.children().all(|n| !n.is_element());
-    let inline = matches!(
-        tag,
-        "p" | "para"
-            | "claim-text"
-            | "Text"
-            | "math"
-            | "caption"
-            | "title"
-            | "heading"
-            | "abstract-text"
-            | "t"
-            | "P"
-            | "content"
-    ) && !node.descendants().any(|n| {
-        matches!(
-            n.tag_name().name(),
-            "table" | "informaltable" | "tgroup" | "section" | "sec" | "article"
-        )
-    });
-    if leaf || inline {
-        let value = item.value(&mut vec![])?;
-        if !value.is_empty() {
-            let units = node
-                .attributes()
-                .filter(|a| {
-                    matches!(
-                        a.name(),
-                        "unitCode"
-                            | "currencyID"
-                            | "unitRef"
-                            | "unit"
-                            | "uom"
-                            | "contextRef"
-                            | "schemeID"
-                    )
-                })
-                .map(|a| format!(" [{}={}]", a.name(), a.value()))
-                .collect::<String>();
-            let kind = if tag == "caption" {
-                Kind::Caption
-            } else {
-                Kind::Text
-            };
-            if !structural {
-                links.visit(node, out.doc.blocks.len(), true)?;
-            }
-            out.block(&format!("**{tag}**: {value}{units}"), kind, source, None)?;
-        }
-        return Ok(());
-    }
-    let before = out.doc.blocks.len();
-    for sub in node.children() {
-        if Some(sub) == title {
-            continue;
-        }
-        if sub.is_element() {
-            xml_walk(out, sub, links, level, left, depth + 1)?;
-        } else if sub.is_text()
-            && let Some(value) = sub.text().map(str::trim).filter(|s| !s.is_empty())
-        {
-            out.block(
-                value,
-                Kind::Text,
-                Source::Element {
-                    element: out.doc.blocks.len() + 1,
-                },
-                None,
-            )?;
-        }
-    }
-    if !structural
-        && out.doc.blocks.len() > before
-        && matches!(
-            tag,
-            "fig" | "fn" | "ref" | "list-item" | "table-wrap" | "footnote" | "figure"
-        )
-    {
-        links.visit(node, before, false)?;
-    }
-    Ok(())
-}
-
-// Some tabular exporters put the edge quotes of a delimited header into
-// the opening AND closing tag names. Repair only unambiguous, attribute-free
-// names. Never change text, entities, attributes, comments or declarations.
-fn repair_quoted_names(text: &str, limit: usize) -> Option<(String, usize)> {
-    let mut rest = text;
-    let mut result = String::with_capacity(text.len());
-    let mut names = HashMap::new();
-    let mut repaired = 0;
-    if rest.starts_with("<?xml ") {
-        let (decl, body) = rest.split_once("?>")?;
-        result.push_str(decl);
-        result.push_str("?>");
-        rest = body;
-    }
-    while let Some((value, after)) = rest.split_once('<') {
-        let (raw, tail) = after.split_once('>')?;
-        rest = tail;
-        result.push_str(value);
-        result.push('<');
-        let close = raw.starts_with('/');
-        let empty = raw.ends_with('/');
-        if close && empty {
-            return None;
-        }
-        let tag = raw.strip_prefix('/').unwrap_or(raw);
-        let tag = tag.strip_suffix('/').unwrap_or(tag);
-        let name = tag.trim_matches(['"', '\'']);
-        if name.is_empty()
-            || name.contains(['<', '/', '!', '?', '=', ':', '"', '\''])
-            || name.chars().any(char::is_whitespace)
-        {
-            return None;
-        }
-        // Also reject aliases such as <"amount> and <amount> in the same document.
-        if let Some(old) = names.insert(name, tag)
-            && old != tag
-        {
-            return None;
-        }
-        if names.len() > limit {
-            return None;
-        }
-        if close {
-            result.push('/');
-        }
-        if name != tag && !close {
-            repaired += 1;
-        }
-        result.push_str(name);
-        if empty {
-            result.push('/');
-        }
-        result.push('>');
-    }
-    result.push_str(rest);
-    (repaired > 0).then_some((result, repaired))
-}
-
-pub(super) fn xml(out: &mut Builder, text: &str) -> Result<()> {
-    let options = || roxmltree::ParsingOptions {
-        allow_dtd: !text.contains("<!ENTITY"),
-        nodes_limit: out
-            .limits
-            .max_blocks
-            .saturating_mul(16)
-            .clamp(4096, 8_000_000) as u32,
-        ..Default::default()
-    };
-    let fixed;
-    let document = match roxmltree::Document::parse_with_options(text, options()) {
-        Ok(doc) => doc,
-        Err(err) => {
-            let Some((repaired, count)) = repair_quoted_names(text, options().nodes_limit as usize)
-            else {
-                return Err(invalid(err));
-            };
-            fixed = repaired;
-            let doc = roxmltree::Document::parse_with_options(&fixed, options())
-                .map_err(|_| invalid(err))?;
-            out.field("xml_repaired_elements", count);
-            out.warn(format!("Removed stray edge quotes from {count} XML element names. Verify the source headers."));
-            doc
-        }
-    };
-    let root = document.root_element();
-    out.field("root_tag", root.tag_name().name());
-    let mut left = out.limits.max_cells;
-    let mut links = citations::Xml::new(text, out.limits.max_blocks);
-    xml_walk(out, root, &mut links, 0, &mut left, 0)?;
-    links.finish(out, root);
-    Ok(())
 }

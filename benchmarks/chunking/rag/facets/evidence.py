@@ -21,8 +21,15 @@ DECIMAL = re.compile(r"([+-]?(?:0|[1-9][0-9]*))\.([0-9]+)\Z")
 HEADING = re.compile(r"^#{1,6}\s+(.+)$")
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 TAGS = re.compile(r"</?(?:strong|em|br|b|i|u|sup|sub|span)(?:\s[^>]*)?/?>", re.IGNORECASE)
+EMPHASIS = re.compile(r"(?<!\w)(\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)")
+# field_binding as the bank has it, matched after links, emphasis and inline tags are taken out of every reader's
+# lines alike (table cells lose them already, in field()). Both counts are reported: the first keeps the markup.
+PLAIN = "field_binding_plain"
 CHARTS = {"chart_triplet", "chart_display"}
-DISPLAY = {"chart_display", "row_display", "header_display", "cache_display", "cache_offset"}
+# header_row_value with every form of its cell, as shown or as stored (claims/shown.py; decided on 17 December
+# 2026): one rule for the four workbook formats, given by with_shown().
+SHOWN = "header_row_shown"
+DISPLAY = {"chart_display", "row_display", "header_display", "cache_display", "cache_offset", SHOWN}
 SCOPED = {"sheet_row_pair", "cross_sheet_cache", "cache_display", "cache_offset"}
 ROW_KINDS = DISPLAY | {
     "row_pair",
@@ -54,6 +61,39 @@ def canonical(value):
     if "." in s and (m := DECIMAL.fullmatch(s)):
         s = (m[1] + "." + m[2].rstrip("0")).rstrip(".")
     return s
+
+
+def with_plain(facets):
+    """The bank's facets, and PLAIN beside field_binding: the same label and value facts."""
+    if "field_binding" in facets and PLAIN not in facets:
+        return {**facets, PLAIN: facets["field_binding"]}
+    return facets
+
+
+def with_shown(facets, forms):
+    """The facets, and SHOWN beside header_row_value: its facts, each cell given in every form of `forms` (one list
+    per fact, in the bank's order, from claims/shown.py's shown.jsonl.gz). No forms: the facets unchanged."""
+    facts = facets.get("header_row_value")
+    if not facts or forms is None:
+        return facets
+    if len(forms) != len(facts):
+        raise ValueError(f"{len(forms)} forms for {len(facts)} facts of header_row_value")
+    return {**facets, SHOWN: [([*vals[:-1], "\x1f".join(f)], loc) for (vals, loc), f in zip(facts, forms)]}
+
+
+def unmarked(line):
+    """A text line without links (their text stays), emphasis and inline tags."""
+    if "&" in line:
+        line = html.unescape(line)
+    if "<" in line:
+        line = TAGS.sub(" ", line)
+    if "](" in line:
+        line = LINK.sub(r"\1", line)
+    while True:
+        bare = EMPHASIS.sub(r"\2", line)
+        if bare == line:
+            return line
+        line = bare
 
 
 def field(text):
@@ -150,6 +190,7 @@ def text_rows(text, fmt):
 
 class Match:
     def __init__(self, facets):
+        facets = with_plain(facets)
         self.requests = {
             k: [tuple(canonical(v) for v in vals) for vals, _ in pairs] for k, pairs in facets.items()
         }
@@ -332,13 +373,15 @@ class Match:
 
     def structural(self, text):
         if "field_binding" in self.requests:
-            lines = [norm(x) for x in text.splitlines() if x.strip()]
-            for i, (key, value) in enumerate(self.requests["field_binding"]):
-                pair = re.compile(
-                    r"(?<!\w)" + re.escape(key) + r"[\s:=：|*_]+?" + re.escape(value) + r"(?!\w)"
-                )
-                if any(key in l and pair.search(l) for l in lines):
-                    self.matches["field_binding"].add(i)
+            raw = [x for x in text.splitlines() if x.strip()]
+            for kind, lines in (("field_binding", map(norm, raw)), (PLAIN, (norm(unmarked(x)) for x in raw))):
+                lines = list(lines)
+                for i, (key, value) in enumerate(self.requests[kind]):
+                    pair = re.compile(
+                        r"(?<!\w)" + re.escape(key) + r"[\s:=：|*_]+?" + re.escape(value) + r"(?!\w)"
+                    )
+                    if any(key in l and pair.search(l) for l in lines):
+                        self.matches[kind].add(i)
         features = self.requests.keys() & FEATURES.keys() - {"explicit_span"}
         if not features:
             return

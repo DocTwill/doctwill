@@ -1,0 +1,338 @@
+//! Read-ahead for convert_all and ingest. A native result crosses into
+//! Python only when the consumer needs it. Preserve the package only where
+//! the Python layout pass needs a second view.
+use super::{PyDocument, Stream, count, exception, options, workbook};
+use doctwill::{
+    Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
+    route, workbook::Workbook,
+};
+use pyo3::{
+    exceptions::PyStopIteration,
+    prelude::*,
+    pybacked::PyBackedBytes,
+    types::{PyBytes, PyList},
+};
+use std::path::{Path, PathBuf};
+
+enum Read {
+    Document(Box<Document>),
+    Workbook(Box<Workbook>),
+}
+
+struct Parsed {
+    read: Read,
+    name: String,
+    notice: Option<String>,
+    package: Option<Vec<u8>>,
+    /// The speaker notes of each shown slide of a PPT deck, by its one-based number.
+    notes: Vec<(usize, String)>,
+}
+
+impl Parsed {
+    fn bytes(&self) -> usize {
+        let result = match &self.read {
+            Read::Document(doc) => size_of::<Document>() + doc.buffered_bytes(),
+            Read::Workbook(book) => size_of::<Workbook>() + book.buffered_bytes(),
+        };
+        result
+            + self.name.capacity()
+            + self.notice.as_ref().map_or(0, String::capacity)
+            + self.package.as_ref().map_or(0, Vec::capacity)
+            + self
+                .notes
+                .iter()
+                .map(|(_, text)| size_of::<(usize, String)>() + text.capacity())
+                .sum::<usize>()
+    }
+
+    fn read(
+        loader: &Loader,
+        path: &str,
+        bytes: Vec<u8>,
+        chunks: Option<usize>,
+        convert: bool,
+    ) -> Result<Self> {
+        let path = Path::new(path);
+        let filename = path.file_name().unwrap_or_default();
+        let mut name = filename.to_string_lossy().into_owned();
+        let Some(size) = chunks else {
+            let doc = loader.load_bytes(filename, bytes)?;
+            return Ok(Self {
+                read: Read::Document(Box::new(doc)),
+                name,
+                notice: None,
+                package: None,
+                notes: Vec::new(),
+            });
+        };
+
+        let routed = route(Path::new(filename), &bytes)?;
+        let fmt = label(routed.format);
+        // convert(..., to="chunks") normalizes aliases as well. Ingestion
+        // keeps a matching extension, including .log, .jpg and .markdown.
+        let keep = if convert {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(std::ffi::OsStr::new(fmt)))
+        } else {
+            routed.notice.is_none() && path.extension().is_some_and(|ext| !ext.is_empty())
+        };
+        if !keep {
+            name = format!(
+                "{}.{fmt}",
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            );
+        }
+        let mut loader = loader.clone();
+        let is_book = matches!(routed.format, Format::Xlsx | Format::Xlsm);
+        loader.options.include_formulas = true;
+        loader.options.include_workflows = is_book;
+        loader.options.include_table_cells = !is_book;
+        loader.options.image_references = routed.format == Format::Pdf;
+        let package = (routed.format == Format::Pptx).then(|| bytes.clone());
+        let mut notes = Vec::new();
+        let (read, package) = if is_book {
+            let (book, package) = loader.services.workbook_with_package(
+                Path::new(&name),
+                bytes,
+                loader.options,
+                size,
+                &count,
+            )?;
+            (Read::Workbook(Box::new(book)), Some(package))
+        } else if let Some(original) = package {
+            let (doc, recovered) =
+                loader
+                    .services
+                    .load_with_package(Path::new(&name), bytes, loader.options)?;
+            (
+                Read::Document(Box::new(doc)),
+                Some(recovered.unwrap_or(original)),
+            )
+        } else if matches!(routed.format, Format::Ppt | Format::Pps) {
+            // The passages give the speaker notes of each shown slide after its text.
+            let (doc, spoken) = loader
+                .services
+                .deck(Path::new(&name), bytes, loader.options)?;
+            notes = spoken;
+            (Read::Document(Box::new(doc)), None)
+        } else {
+            (
+                Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),
+                None,
+            )
+        };
+        Ok(Self {
+            read,
+            name,
+            notice: routed.notice,
+            package,
+            notes,
+        })
+    }
+}
+
+#[pyclass(name = "_ParsedFiles", module = "doctwill._native")]
+pub(super) struct ParsedFiles(Reader);
+
+enum Reader {
+    One(Option<BatchItem<Parsed>>),
+    Many(Stream<Parsed>),
+    Video(Stream<Vec<u8>>, Box<Loader>, Option<usize>, bool),
+}
+
+type Parts<'py> = (
+    String,
+    Option<String>,
+    PyDocument,
+    Option<Bound<'py, PyAny>>,
+    Option<(Bound<'py, PyList>, Vec<String>)>,
+    Vec<(usize, String)>,
+);
+
+#[pymethods]
+impl ParsedFiles {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn __next__<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(String, Option<Parts<'py>>, Option<Py<PyAny>>)>> {
+        let item = match &mut self.0 {
+            Reader::One(slot) => slot.take(),
+            Reader::Many(stream) => stream.next(py)?,
+            Reader::Video(stream, loader, chunks, convert) => {
+                let Some(item) = stream.next(py)? else {
+                    return Ok(None);
+                };
+                let result = py.detach(|| {
+                    reading("batch item", || {
+                        item.result.and_then(|data| {
+                            Parsed::read(loader, &item.path, data, *chunks, *convert)
+                        })
+                    })
+                });
+                Some(BatchItem {
+                    result,
+                    path: item.path,
+                    duration: item.duration,
+                })
+            }
+        };
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        let parts = item.result.and_then(|parsed| {
+            // Packet conversion and opening a presentation for layout
+            // happen on the consumer thread, outside the batch worker.
+            reading("document layout", || Ok(parsed.into_parts(py)))
+        });
+        match parts {
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+                self.close(py);
+                Err(exception(Error::Io(error)))
+            }
+            Err(error) => Ok(Some((
+                item.path,
+                None,
+                Some(exception(error).into_value(py).into_any()),
+            ))),
+            Ok(parts) => Ok(Some((item.path, Some(parts?), None))),
+        }
+    }
+
+    fn close(&mut self, py: Python<'_>) {
+        match &mut self.0 {
+            Reader::One(slot) => *slot = None,
+            Reader::Many(stream) => stream.close(py),
+            Reader::Video(stream, ..) => stream.close(py),
+        }
+    }
+}
+
+impl Parsed {
+    fn into_parts(self, py: Python<'_>) -> PyResult<Parts<'_>> {
+        let (document, packets) = match self.read {
+            Read::Document(doc) => (*doc, None),
+            Read::Workbook(mut book) => {
+                let packets = workbook::packets(py, &mut book)?;
+                (book.document, Some((packets, book.lost)))
+            }
+        };
+        let package = match self.package {
+            Some(data) if packets.is_none() => Some(super::deck::Archive::package(py, data)?),
+            Some(data) => Some(PyBytes::new(py, &data).into_any()),
+            None => None,
+        };
+        Ok((
+            self.name,
+            self.notice,
+            PyDocument(document),
+            package,
+            packets,
+            self.notes,
+        ))
+    }
+}
+
+// Pull only the next descriptor from Python. A buffer stays owned by its
+// caller until the window has admitted it. The copy into Rust runs detached.
+type Listed = (
+    String,
+    Option<PathBuf>,
+    Option<PyBackedBytes>,
+    Option<String>,
+);
+
+fn listed(iterator: Py<PyAny>) -> impl Iterator<Item = Result<BatchInput>> {
+    std::iter::from_fn(move || {
+        Python::attach(|py| {
+            let next = iterator
+                .bind(py)
+                .call_method0("__next__")
+                .and_then(|item| item.extract::<Listed>());
+            Some(match next {
+                Ok((name, Some(path), _, _)) => Ok(BatchInput::Path(name, path)),
+                Ok((name, _, Some(bytes), _)) => Ok(BatchInput::Bytes(
+                    name,
+                    bytes.len(),
+                    Box::new(move || bytes.to_vec()),
+                )),
+                Ok((name, _, _, error)) => Ok(BatchInput::Failed(
+                    name,
+                    Error::Invalid(error.unwrap_or_default()),
+                )),
+                Err(error) if error.is_instance_of::<PyStopIteration>(py) => return None,
+                Err(error) if !error.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+                    Err(doctwill::stop_batch(super::interrupt(error)))
+                }
+                Err(error) => Err(Error::Invalid(error.to_string())),
+            })
+        })
+    })
+}
+
+pub(super) fn open(
+    py: Python<'_>,
+    loader: &Loader,
+    source: Py<PyAny>,
+    workers: usize,
+    max_batch_bytes: Option<usize>,
+    chunks: Option<usize>,
+    convert: bool,
+) -> PyResult<ParsedFiles> {
+    let options = options(workers, max_batch_bytes);
+    options.validate().map_err(exception)?;
+    let paths = if let Ok(path) = source.extract::<PathBuf>(py) {
+        py.detach(|| Inputs::open(loader, path))
+            .map_err(exception)?
+    } else if let Ok((name, data)) = source.extract::<(String, PyBackedBytes)>(py) {
+        let limit = loader.options.limits.max_input_bytes;
+        let data = if data.len() > limit {
+            Err(Error::Limit("max_input_bytes", limit))
+        } else {
+            Ok(py.detach(move || data.to_vec()))
+        };
+        Inputs::Single(doctwill::InputFile { path: name, data })
+    } else {
+        Inputs::Stream(Box::new(listed(source)))
+    };
+    if let Inputs::Single(file) = paths {
+        let started = std::time::Instant::now();
+        let result = py.detach(|| {
+            reading("input file", || {
+                file.data
+                    .and_then(|data| Parsed::read(loader, &file.path, data, chunks, convert))
+            })
+        });
+        let item = BatchItem {
+            path: file.path,
+            result,
+            duration: started.elapsed(),
+        };
+        return Ok(ParsedFiles(Reader::One(Some(item))));
+    }
+    if loader.services.video.is_some() {
+        let stream = Stream::start(py, move || {
+            Batch::inputs(loader.clone(), paths, options, true)
+        })?;
+        return Ok(ParsedFiles(Reader::Video(
+            stream,
+            Box::new(loader.clone()),
+            chunks,
+            convert,
+        )));
+    }
+    let stream = Stream::start(py, move || {
+        Batch::read_with(
+            loader.clone(),
+            paths,
+            options,
+            move |loader, path, data| Parsed::read(loader, path, data, chunks, convert),
+            Parsed::bytes,
+        )
+    })?;
+    Ok(ParsedFiles(Reader::Many(stream)))
+}

@@ -6,7 +6,7 @@ use acadrust::{
 };
 use std::path::Path;
 
-fn add_block(doc: &mut CadDocument, name: &str, units: i16) -> Handle {
+pub(super) fn add_block(doc: &mut CadDocument, name: &str, units: i16) -> Handle {
     let mut record = BlockRecord::new(name);
     record.handle = doc.allocate_handle();
     record.block_entity_handle = doc.allocate_handle();
@@ -17,7 +17,26 @@ fn add_block(doc: &mut CadDocument, name: &str, units: i16) -> Handle {
     id
 }
 
-fn read(format: Format, data: Vec<u8>) -> Builder {
+/// The texts a reader sees on the sheets, in reading order.
+pub(super) fn reading(out: &Builder) -> Vec<String> {
+    let blocks = out.doc.blocks.iter();
+    let texts = blocks.filter(|b| b.kind == Kind::Text && matches!(b.source, Source::Cad { .. }));
+    texts
+        .filter_map(|b| out.doc.block_text(b).map(str::to_owned))
+        .collect()
+}
+
+/// The record of each placed object, from the first line of its block.
+pub(super) fn records(out: &Builder) -> Vec<Value> {
+    let blocks = out.doc.blocks.iter();
+    let placed =
+        blocks.filter(|b| b.kind == Kind::Record && matches!(b.source, Source::Cad { .. }));
+    placed
+        .filter_map(|b| serde_json::from_str(out.doc.block_text(b)?.lines().next()?).ok())
+        .collect()
+}
+
+pub(super) fn read(format: Format, data: Vec<u8>) -> Builder {
     let mut out = Builder::new(Path::new("assembly"), format, &data, Default::default()).unwrap();
     parse(&mut out, data, None).unwrap();
     out
@@ -72,8 +91,12 @@ fn assembly_preserves_nested_instances_attributes_and_source_coordinates() {
         (Format::Dwg, DwgWriter::write_to_vec(&doc).unwrap()),
     ] {
         let out = read(format, data);
+        // A hidden attribute is not written, and the default of a definition
+        // that was never filled in is named as a default, never as shown text.
         assert!(!out.doc.content.contains("INTERNAL"));
-        assert!(!out.doc.content.contains("not installed"));
+        assert!(!reading(&out).join("\n").contains("not installed"));
+        assert!(!out.doc.content.contains(r#""text":"not installed""#));
+        assert!(out.doc.content.contains(r#""default":"not installed""#));
         let cad = out.doc.cad.unwrap();
         let assembly = &cad["assembly"];
         assert_eq!(assembly["units"], json!({"code":4,"label":"mm"}));
@@ -142,7 +165,15 @@ fn hidden_attributes_are_bounded_even_when_markdown_is_empty_for_them() {
     let mut out = Builder::new(Path::new("fixture.dxf"), Format::Dxf, &data, limits).unwrap();
     parse(&mut out, data, None).unwrap();
     let cad = out.doc.cad.unwrap();
-    assert_eq!(out.doc.content.trim(), "Block Fixture");
+    // The text stops at the block limit and says so; doc.cad keeps the rest.
+    assert_eq!(out.doc.blocks.len(), 1);
+    assert_eq!(out.doc.content, "# DXF drawing with blocks Fixture");
+    assert!(
+        out.doc
+            .warnings
+            .iter()
+            .any(|w| w.contains("stops at max_blocks (1)"))
+    );
     assert_eq!(
         cad["assembly"]["units"],
         json!({"code":21,"label":"US survey ft"})

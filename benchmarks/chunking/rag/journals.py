@@ -1,4 +1,12 @@
-"""Separate the raw serialization score from visible text order. JATS is used only here."""
+"""Separate the raw serialization score from visible text order. JATS is used only here.
+
+  python -I journals.py ROOT OVERLAY DEST                    the frozen study (comparison/results/full-files.csv)
+  python -I journals.py ROOT DEST --ledger FULL [--split dev] the readers of comparison/full.py's folder FULL
+
+With --ledger the readers are those of FULL, every paper of the split has a row of each, and DEST gets identity.json
+beside papers.csv (benchmarks/identity.py): the texts, the split, the papers and the ledger that they were made from.
+DocTwill's own tables come from its run (loop/score.py), not from here.
+"""
 
 import argparse
 import collections
@@ -18,6 +26,7 @@ sys.path.insert(0, str(BASE / "domains/scientific"))
 from papers import measure
 
 TAGS = re.compile(r"</?(?:table|tbody|thead|tfoot|tr|td|th|br)\b[^>]*>", re.IGNORECASE)
+DEV = frozenset("0123")  # the development files, by the first hex character of the SHA-256
 
 
 def one(job):
@@ -49,11 +58,21 @@ def one(job):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    for k in ("root", "overlay", "dest"):
-        cli.add_argument(k, type=Path)
+    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument("paths", type=Path, nargs="+", help="ROOT OVERLAY DEST, or ROOT DEST with --ledger")
+    cli.add_argument("--ledger", type=Path, help="comparison/full.py's folder: its readers' texts")
+    cli.add_argument("--split", choices=("dev", "all"), default="all")
     cli.add_argument("--jobs", type=int, default=5)
     a = cli.parse_args()
+    if a.ledger:
+        if len(a.paths) != 2:
+            cli.error("with --ledger: ROOT DEST")
+        a.root, a.dest = a.paths
+        a.overlay = None
+    elif len(a.paths) != 3 or a.split != "all":
+        cli.error("without --ledger: ROOT OVERLAY DEST over all files")
+    else:
+        a.root, a.overlay, a.dest = a.paths
     source = {
         r["sha256"] + ".pdf": r["id"]
         for r in map(json.loads, (BASE / "complete/papers.jsonl").read_text().splitlines())
@@ -65,10 +84,24 @@ if __name__ == "__main__":
     }
     scie = {r["id"]: r["scie"] for r in rows(BASE / "domains/scientific/results.csv")}
     jobs = []
-    for item in rows(BASE / "comparison/results/full-files.csv") + rows(a.overlay / "documents.csv"):
-        if pid := source.get(item["file"]):
+    if a.ledger:
+        sys.path.insert(0, str(BASE))
+        import identity
+
+        texts = identity.texts(a.root / "output")
+        if identity.read(a.ledger, "full.py").get("texts") != texts:
+            raise SystemExit(f"{a.ledger} was not made from the texts of {a.root / 'output'}")
+        found = rows(a.ledger / "full-files.csv")
+        readers = {r["engine"] for r in found}
+    else:
+        found = rows(BASE / "comparison/results/full-files.csv") + rows(a.overlay / "documents.csv")
+        readers = {*READERS, "doctwill8"}
+    papers = {f for f in source if a.split == "all" or f[0] in DEV}
+    for item in found:
+        if item["file"] in papers:
+            pid = source[item["file"]]
             jobs.append((a.root, item, pid, linked[pid], scie[pid], a.overlay))
-    if len(jobs) != 849 * (len(READERS) + 1):
+    if len(jobs) != len(papers) * len(readers) or len(source) != 849:
         raise ValueError("Article cohort mismatch")
     with ProcessPoolExecutor(a.jobs) as pool:
         data = list(pool.map(one, jobs))
@@ -95,7 +128,18 @@ if __name__ == "__main__":
                     "expected": sum(r[key + "_expected"] for r in chosen),
                     "raw": sum(r[key + "_matched"] for r in chosen),
                     "visible": sum(r["visible_" + key + "_matched"] for r in chosen),
-                    "parse_ms": round(sum(float(r["parse_ms"]) for r in chosen), 4),
+                    "parse_ms": round(sum(float(r["parse_ms"] or 0) for r in chosen), 4),
                 }
             )
     save(a.dest / "journals.csv", out)
+    if a.ledger:
+        identity.write(
+            a.dest,
+            "journals.py",
+            a.split,
+            papers,
+            corpus=identity.sha256(a.root / "corpus/manifest.jsonl"),
+            texts=texts,
+            references={"jats": a.root / "jats", "papers": BASE / "complete/papers.jsonl"},
+            rows="papers.csv",
+        )

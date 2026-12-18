@@ -3,13 +3,14 @@
 import argparse
 import concurrent.futures
 import json
+import os
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 
-def answer(task, port, model):
+def answer(task, port, model, key=None):
     payload = {
         "model": model,
         "messages": task["messages"],
@@ -21,7 +22,7 @@ def answer(task, port, model):
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json"} | ({"Authorization": f"Bearer {key}"} if key else {}),
     )
     start = time.perf_counter()
     result = {"id": task["id"], "model": model}
@@ -47,7 +48,9 @@ if __name__ == "__main__":
     cli.add_argument("--port", required=True, type=int)
     cli.add_argument("--model", required=True)
     cli.add_argument("--parallel", type=int, default=1)
+    cli.add_argument("--key-variable", help="environment variable that holds the key of the server")
     args = cli.parse_args()
+    key = os.environ[args.key_variable] if args.key_variable else None
     tasks = list(map(json.loads, args.tasks.open(encoding="utf-8")))
     if (
         not tasks
@@ -67,7 +70,7 @@ if __name__ == "__main__":
     ):
         start = time.perf_counter()
         pending = [r for r in tasks if r["id"] not in existing]
-        for i, row in enumerate(pool.map(lambda r: answer(r, args.port, args.model), pending), 1):
+        for i, row in enumerate(pool.map(lambda r: answer(r, args.port, args.model, key), pending), 1):
             print(json.dumps(row, ensure_ascii=False), file=f)
             if i % 10 == 0 or i == len(pending):
                 print(i, round(time.perf_counter() - start, 3), flush=True)

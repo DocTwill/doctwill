@@ -1,6 +1,6 @@
 //! Recover reading order when a single CJK text column has been segmented
 //! into side-by-side columns. Use only visible positioned text from the page.
-use pdf_oxide::layout::TextSpan;
+use doctwill_pdf::layout::TextSpan;
 use std::collections::{HashMap, HashSet};
 
 fn cjk(c: char) -> bool {

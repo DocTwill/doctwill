@@ -1,0 +1,985 @@
+//! Passages of one table. Each holds whole rows, below what a reader of that passage alone would
+//! miss: the title, the names of the columns and the labels that stand above its first row.
+use crate::{
+    grid::{Cell, Rows},
+    index, place, same_area,
+};
+use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number};
+use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
+
+/// The most characters of a title, a label or a name that passages repeat.
+const LABEL: usize = 120;
+/// So many rows show how much room the columns need.
+const SAMPLE: usize = 64;
+/// At most so many columns tell the rows apart.
+const LABELS: usize = 8;
+/// A passage with less room than this repeats nothing.
+const LEAST: usize = 40;
+/// More bytes than a character or a token has on average in any text.
+const UNIT: usize = 64;
+/// A table of at most this part of a passage fits, also with the marks of its header.
+const SMALL: usize = 8;
+/// No table repeats so much that its passages hold more than four times its own text and this.
+const MOST: usize = 32 << 20;
+
+/// How long a passage can be, in the unit of the caller.
+pub struct Room<'m> {
+    pub size: usize,
+    pub measure: &'m dyn Fn(&str) -> usize,
+    /// Whether each unit has at least one byte, as a character or a token has.
+    pub bytes: bool,
+}
+
+impl Room<'_> {
+    /// The size of a line with its line break. One that no unit can fit in is only estimated.
+    fn of(&self, line: &str) -> usize {
+        let most = self.size.saturating_mul(UNIT);
+        if line.len() <= most {
+            return (self.measure)(line) + 1;
+        }
+        let part = &line[..line.floor_char_boundary(most)];
+        let size = (self.measure)(part).saturating_mul(line.len() / part.len().max(1));
+        size.max(self.size).saturating_add(2)
+    }
+
+    fn line(&self, text: String, index: String) -> Line {
+        let size = match text.is_empty() {
+            true => 0,
+            false => self.of(&text),
+        };
+        Line { text, index, size }
+    }
+
+    /// Where to cut a text to fit: between two cells or words if that leaves most of the room full.
+    fn cut(&self, text: &str, room: usize) -> usize {
+        let end = |count: usize| {
+            let next = text.char_indices().nth(count);
+            next.map_or(text.len(), |(at, _)| at)
+        };
+        // The unit can be a character or a token of several. A few steps find the place.
+        let (mut best, mut over, mut count) = (1, usize::MAX, room.max(1));
+        for _ in 0..12 {
+            let size = (self.measure)(&text[..end(count)]);
+            if size <= room {
+                best = best.max(count);
+                if size == room || end(count) == text.len() {
+                    break;
+                }
+            } else {
+                over = over.min(count);
+            }
+            count =
+                (count.saturating_mul(room) / size.max(1)).clamp(best + 1, over.max(best + 2) - 1);
+            if count >= over {
+                break;
+            }
+        }
+        let end = end(best);
+        if end == text.len() {
+            return end;
+        }
+        let cell = text[..end].rfind(" | ").filter(|at| *at >= end / 3);
+        let word = text[..end].rfind([' ', '\n']).filter(|at| *at > end / 2);
+        cell.map(|at| at + 3)
+            .or(word.map(|at| at + 1))
+            .unwrap_or(end)
+    }
+}
+
+/// One passage of a table.
+pub struct Piece {
+    pub text: String,
+    /// The same for an index, as [`index_text`](crate::index_text) describes it.
+    pub index: String,
+    /// The blocks that it shows. Those of the lines that it only repeats are not among them.
+    pub blocks: Vec<usize>,
+    /// Counts the pages that the table has gone through.
+    pub area: usize,
+}
+
+/// How passages show what they repeat.
+#[derive(Clone, Copy, Default)]
+pub struct Style<'a> {
+    /// Stands before the title, such as the headings above the table.
+    pub lead: &'a str,
+    /// Whether the names of the columns are the header of a Markdown table, not a line of their own.
+    pub rule: bool,
+}
+
+/// Fills passages with the rows of `doc.tables[at]`.
+pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Vec<Piece>> {
+    let invalid = || Error::Invalid("invalid table blocks".into());
+    let table = doc.tables.get(at).ok_or_else(invalid)?;
+    let blocks = doc.blocks.get(table.start_block..table.end_block);
+    let blocks = blocks.ok_or_else(invalid)?;
+    let texts = blocks.iter().map(|b| doc.block_text(b).ok_or_else(invalid));
+    let texts = texts.collect::<Result<Vec<_>>>()?;
+    // The bytes of a small table prove that it fits. To count its tokens, the vocabulary would have
+    // to be loaded, which takes longer than everything else.
+    let titles = above(doc, at).0;
+    let lines = (texts.iter().copied()).chain(titles.iter().map(String::as_str));
+    let bytes: usize = lines.chain([style.lead]).map(|line| line.len() + 1).sum();
+    let small = Room {
+        measure: &str::len,
+        ..*room
+    };
+    let room = match room.bytes && bytes <= room.size / SMALL {
+        true => &small,
+        false => room,
+    };
+    let last = table.header_rows.last().copied().unwrap_or(0);
+    let head = match table.header_rows.first() {
+        _ if room.size < LEAST => 0..0,
+        // A table that goes on from the page before has the names in a block of their own.
+        None if blocks.len() > table.rows => 0..1,
+        // Without a row below them they name nothing.
+        Some(&first) if first > 0 && (first..texts.len()).contains(&last) => first - 1..last,
+        _ => 0..0,
+    };
+    let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style);
+    let mut rows = Rows::new(table);
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
+            filler.close();
+            filler.area += 1;
+        }
+        let row = Row {
+            number: i,
+            block: table.start_block + i,
+            text,
+            cells: rows.read(text),
+        };
+        if i < filler.head.end {
+            filler.head(&row);
+        } else {
+            filler.row(&row);
+        }
+    }
+    filler.end();
+    // In the order of the document, and groups of columns beside each other.
+    let key = |(g, piece): &(usize, Piece)| (piece.area, piece.blocks.first().copied(), *g);
+    filler.done.sort_by_key(key);
+    Ok(filler.done.into_iter().map(|(_, piece)| piece).collect())
+}
+
+struct Row<'a> {
+    number: usize,
+    block: usize,
+    text: &'a str,
+    cells: Vec<Cell<'a>>,
+}
+
+impl Row<'_> {
+    fn filled(&self) -> impl Iterator<Item = &Cell<'_>> {
+        self.cells.iter().filter(|cell| cell.filled())
+    }
+
+    /// The filled cells in some columns. One that reaches down is in all of its rows, unless it
+    /// holds a long text.
+    fn over(&self, columns: &Range<usize>) -> impl Iterator<Item = &Cell<'_>> {
+        let first = self
+            .cells
+            .partition_point(|cell| cell.right < columns.start);
+        let end = columns.end;
+        let cells = self.cells[first..]
+            .iter()
+            .take_while(move |cell| cell.column < end);
+        cells.filter(|cell| cell.filled() && (cell.row == self.number || short(&cell.text)))
+    }
+}
+
+/// The cell as the groups after the first one repeat it.
+fn brief<'r>(cell: &Cell<'r>) -> Cell<'r> {
+    let mut cell = cell.clone();
+    if !short(&cell.text) {
+        cell.text = index::escape(&shorten(&index::plain(&cell.text), LABEL)).into();
+    }
+    cell
+}
+
+fn short(text: &str) -> bool {
+    text.len() <= LABEL || text.chars().nth(LABEL).is_none()
+}
+
+/// A line of a passage, what an index reads for it, and its size.
+#[derive(Default)]
+struct Line {
+    text: String,
+    index: String,
+    size: usize,
+}
+
+/// A passage that can take more rows.
+#[derive(Default)]
+struct Open {
+    text: String,
+    index: String,
+    blocks: Vec<usize>,
+    size: usize,
+    /// Whether the names of the columns stand in it.
+    named: bool,
+}
+
+impl Open {
+    fn add(&mut self, line: &Line) {
+        self.push(&line.text, &line.index, line.size);
+    }
+
+    fn push(&mut self, text: &str, index: &str, size: usize) {
+        for (out, line) in [(&mut self.text, text), (&mut self.index, index)] {
+            if !out.is_empty() && !line.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        self.size += size;
+    }
+}
+
+/// Columns that stand beside each other in a passage, after the labels of the rows.
+struct Group {
+    columns: Range<usize>,
+    names: Line,
+    /// The blocks of the names, until a passage shows them.
+    header: Vec<usize>,
+    open: Option<Open>,
+}
+
+/// The first rows below the names.
+struct Sample<'a> {
+    columns: Vec<Column>,
+    /// The cells at the left of each row.
+    keys: Vec<Vec<Cell<'a>>>,
+}
+
+/// What the rows hold in one column.
+#[derive(Clone, Copy, Default)]
+struct Column {
+    chars: usize,
+    filled: usize,
+    words: usize,
+    whole: usize,
+}
+
+impl Sample<'_> {
+    /// Whether no two rows have the same cells in the first columns.
+    fn apart(&self, columns: usize) -> bool {
+        let rows = self.keys.iter().map(|row| {
+            let cells = row.iter().take_while(|cell| cell.column < columns);
+            let cells = cells.map(|cell| (cell.column, cell.text.as_ref()));
+            cells.collect::<Vec<_>>()
+        });
+        rows.collect::<HashSet<_>>().len() == self.keys.len()
+    }
+}
+
+struct Filler<'a> {
+    room: &'a Room<'a>,
+    /// Whether rows are written anew: those with merged cells, and those in groups of columns.
+    anew: bool,
+    /// Whether the first passage shows the rows up to the names as the document does.
+    same: bool,
+    /// The rows that name the columns, and one name for each column, if something names them.
+    head: Range<usize>,
+    names: Vec<String>,
+    /// So many columns at the left tell the rows apart. Each group repeats them.
+    labels: usize,
+    /// The number of columns.
+    width: usize,
+    groups: Vec<Group>,
+    /// What stands above the table, and that with the titles in its own first rows.
+    titles: [Line; 2],
+    /// The blocks of the titles that each passage shows in full, until one has them.
+    above: Range<usize>,
+    /// The last row with nothing but a label, and the last label at the left.
+    section: Option<String>,
+    label: Option<String>,
+    area: usize,
+    /// How much text the table has, and how much the passages hold.
+    read: usize,
+    written: usize,
+    done: Vec<(usize, Piece)>,
+}
+
+impl<'a> Filler<'a> {
+    fn new(
+        doc: &Document,
+        at: usize,
+        texts: &[&str],
+        head: Range<usize>,
+        room: &'a Room<'a>,
+        Style { lead, rule }: Style,
+    ) -> Self {
+        let table = &doc.tables[at];
+        let mut sample = Sample {
+            columns: vec![Column::default(); table.columns],
+            keys: Vec::new(),
+        };
+        let (mut own, mut whole) = (Vec::new(), true);
+        let mut rows = Rows::new(table);
+        for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
+            let mut cells = rows.read(text);
+            if i < head.start {
+                let (title, all) = title(&cells);
+                own.extend(Some(title).filter(|title| !title.is_empty()));
+                whole &= all;
+            }
+            if i < head.end {
+                continue;
+            }
+            for cell in cells.iter().filter(|cell| cell.filled()) {
+                let column = &mut sample.columns[cell.column];
+                let amount = is_amount(&cell.text, false);
+                column.chars += cell.text.chars().count();
+                column.filled += 1;
+                column.words += usize::from(!amount);
+                column.whole += usize::from(is_number(&cell.text));
+            }
+            cells.truncate(cells.partition_point(|cell| cell.column < LABELS));
+            sample.keys.push(cells);
+        }
+        let mut filler = Self {
+            room,
+            anew: !table.merges.is_empty(),
+            same: false,
+            head: head.clone(),
+            names: Vec::new(),
+            labels: 0,
+            width: table.columns,
+            groups: Vec::new(),
+            titles: Default::default(),
+            above: 0..0,
+            section: None,
+            label: None,
+            area: 0,
+            read: 0,
+            written: 0,
+            done: Vec::new(),
+        };
+        let all = 0..table.columns;
+        let mut groups = vec![all];
+        if !head.is_empty() {
+            let names = table.headers.iter().map(|name| shorten(name, LABEL));
+            filler.names = names.collect();
+            filler.names.resize(table.columns, String::new());
+            groups = filler.arrange(&sample, rule);
+            if groups.len() > 1 && doc.metadata.fields.contains_key("ragged_rows") {
+                // A short record need not visit column groups that
+                // only the widest row has. Keep the header once, in
+                // its original position, and continue with whole rows.
+                groups.truncate(1);
+                groups[0] = 0..table.columns;
+                filler.head = 0..0;
+                filler.labels = 0;
+                filler.names.clear();
+                own.clear();
+                whole = false;
+            }
+            filler.anew |= groups.len() > 1;
+            let size: usize = texts[..head.end].iter().map(|text| room.of(text)).sum();
+            filler.same = !filler.head.is_empty() && !filler.anew && !rule && size <= room.size / 2;
+        }
+        if room.size >= LEAST {
+            let (mut titles, mut blocks) = above(doc, at);
+            if !lead.is_empty() && room.of(lead) <= room.size / 4 {
+                titles.insert(0, lead.to_owned());
+            }
+            let (count, line) = filler.path(&titles);
+            if count < titles.len() {
+                blocks.start = blocks.end;
+            }
+            titles.append(&mut own);
+            let (count, all) = filler.path(&titles);
+            if whole && count == titles.len() && !filler.same {
+                blocks.end += head.start;
+            }
+            (filler.titles, filler.above) = ([line, all], blocks);
+        }
+        let group = |columns: Range<usize>| Group {
+            names: filler.header(&columns, rule),
+            columns,
+            header: Vec::new(),
+            open: None,
+        };
+        filler.groups = groups.into_iter().map(group).collect();
+        filler
+    }
+
+    /// As many titles as fit into a quarter of a passage, the outermost first.
+    fn path(&self, titles: &[String]) -> (usize, Line) {
+        let mut best = (0, Line::default());
+        for count in 1..=titles.len() {
+            let text = titles[..count].join(" › ");
+            let line = self.room.line(text.clone(), text);
+            if line.size > self.room.size / 4 {
+                break;
+            }
+            best = (count, line);
+        }
+        best
+    }
+
+    /// The names of the labels and of a group of columns.
+    fn header(&self, columns: &Range<usize>, rule: bool) -> Line {
+        if self.names.is_empty() {
+            return Line::default();
+        }
+        let names = &self.names[columns.start.max(self.labels)..columns.end];
+        let names = self.names[..self.labels].iter().chain(names);
+        let mut names: Vec<_> = names.map(String::as_str).collect();
+        let text = match rule {
+            true => {
+                let rule = " --- |".repeat(names.len());
+                let names: Vec<_> = names.iter().map(|name| index::escape(name)).collect();
+                format!("| {} |\n|{rule}", names.join(" | "))
+            }
+            false => names.join(" | "),
+        };
+        // A name over several columns stands in each of them.
+        names.dedup();
+        self.room.line(text, index::labels(names))
+    }
+
+    /// Which columns stand together: all of them if their names take at most half of a passage
+    /// and leave room for a usual row. Long texts make no row wide, since its cells can follow
+    /// each other.
+    fn arrange(&mut self, sample: &Sample, rule: bool) -> Vec<Range<usize>> {
+        let columns = &sample.columns;
+        let all = 0..columns.len();
+        let line = self.header(&all, rule);
+        let count = line.text.chars().count().max(1);
+        let most = self.room.size;
+        // Text measures like the names do.
+        let size = |chars: usize| chars.saturating_mul(line.size).div_ceil(count);
+        let name = |c: usize| self.names[c].chars().count() + if rule { 9 } else { 3 };
+        let cell = |c: usize| columns[c].chars / sample.keys.len().max(1) + 3;
+        // A key and its name, and more if rows are still the same without them.
+        let (mut labels, mut found, mut used) = (0, 0, 0);
+        for (c, column) in columns.iter().enumerate().take(LABELS) {
+            used += size(name(c) + cell(c));
+            if used > most / 4 {
+                break;
+            }
+            let most_are = |count: usize| count * 2 >= column.filled;
+            let more = match found {
+                0 => true,
+                1 if most_are(column.words) => true,
+                _ => most_are(column.words + column.whole) && !sample.apart(c),
+            };
+            if !more {
+                break;
+            }
+            if column.filled > 0 {
+                (labels, found) = (c + 1, found + 1);
+            }
+        }
+        let row: usize = all.clone().map(cell).sum();
+        let long = row > columns.len() * 40;
+        let mut groups = vec![all];
+        if line.size > most / 2 || !long && line.size + size(row) > most {
+            let first = (0..labels).fold((0, 0), |sum, c| (sum.0 + name(c), sum.1 + cell(c)));
+            let (mut names, mut cells) = first;
+            groups[0].end = labels;
+            for c in labels..columns.len() {
+                names += name(c);
+                cells += cell(c);
+                let group = groups.len() - 1;
+                let wide = size(names) > most / 2 || size(names + cells) > most;
+                if wide && groups[group].end > groups[group].start.max(labels) {
+                    groups.push(c..c);
+                    (names, cells) = (first.0 + name(c), first.1 + cell(c));
+                }
+                let group = groups.len() - 1;
+                groups[group].end = c + 1;
+            }
+        }
+        self.labels = labels;
+        groups
+    }
+
+    /// One of the first rows, up to the names of the columns.
+    fn head(&mut self, row: &Row) {
+        let names = self.head.contains(&row.number);
+        if self.same {
+            let index = match names {
+                false => self.index(row.filled()),
+                true if row.number == self.head.start => self.groups[0].names.index.clone(),
+                true => String::new(),
+            };
+            let line = self.room.line(row.text.to_owned(), index);
+            return self.put(row.block, &line, names, names);
+        }
+        let inside = |cell: &Cell| {
+            let text = index::plain(&cell.text);
+            let mut names = self.names[cell.column..=cell.right].iter();
+            names.any(|name| name.contains(text.trim()))
+        };
+        if names && row.filled().all(inside) {
+            // Each group shows the names above its first row.
+            for group in &mut self.groups {
+                group.header.push(row.block);
+            }
+        } else if !self.above.contains(&row.block) {
+            let cells: Vec<_> = row.filled().collect();
+            let mut text = match cells[..] {
+                [cell] if !names => index::plain(&cell.text),
+                _ => self.markdown(&cells, &(0..self.width)),
+            };
+            let mut index = self.index(row.filled());
+            // Where a name is too long to be repeated, its row stands for itself above the first
+            // rows.
+            let whole = names && self.head.len() == 1 && self.groups.len() == 1;
+            if names {
+                let cells: Vec<_> = cells.iter().map(|cell| index::plain(&cell.text)).collect();
+                index = index::labels(cells.iter().map(String::as_str));
+            }
+            if whole && let Some((_, rule)) = self.groups[0].names.text.split_once('\n') {
+                text = text + "\n" + rule;
+            }
+            self.put(row.block, &self.room.line(text, index), names, whole);
+        }
+    }
+
+    /// Adds one of the first rows. `names` is true for a row that names columns, and `whole` if no
+    /// other line has to do that in this passage.
+    fn put(&mut self, block: usize, line: &Line, names: bool, whole: bool) {
+        let limit = self.room.size + 1;
+        if line.size > limit {
+            self.finish(0);
+            return self.cut(0, block, &line.text);
+        }
+        let full = |open: &Open| open.size + line.size > limit;
+        if self.groups[0].open.as_ref().is_some_and(full) {
+            self.finish(0);
+        }
+        let mut open = match self.groups[0].open.take() {
+            Some(open) => open,
+            None => self.titled(usize::from(names), line.size),
+        };
+        open.add(line);
+        open.blocks.push(block);
+        open.named |= whole;
+        self.groups[0].open = Some(open);
+    }
+
+    /// A new passage below the titles, if they leave room for `size`.
+    fn titled(&mut self, own: usize, size: usize) -> Open {
+        let mut open = Open::default();
+        let title = &self.titles[own];
+        if title.size + size <= self.room.size + 1 {
+            open.add(title);
+            open.blocks.extend(mem::take(&mut self.above));
+        } else {
+            self.alone(own);
+        }
+        open
+    }
+
+    /// Gives the titles a passage of their own if none has shown them yet.
+    fn alone(&mut self, own: usize) {
+        let blocks: Vec<_> = mem::take(&mut self.above).collect();
+        let Line { text, index, .. } = &self.titles[own];
+        if !blocks.is_empty() && !text.is_empty() {
+            self.written += text.len();
+            let piece = Piece {
+                text: text.clone(),
+                index: index.clone(),
+                blocks,
+                area: 0,
+            };
+            self.done.push((0, piece));
+        }
+    }
+
+    /// A row below the names.
+    fn row(&mut self, row: &Row) {
+        let limit = self.room.size + 1;
+        let section = self.section(row);
+        if !row.filled().any(|cell| cell.row == row.number) {
+            // It only goes on with cells from above.
+            if let Some(open) = &mut self.groups[0].open {
+                open.blocks.push(row.block);
+            }
+            return;
+        }
+        self.read += row.text.len();
+        let most = self.read.saturating_mul(4).saturating_add(MOST);
+        if self.written > most && !self.names.is_empty() {
+            self.repeat_nothing();
+        }
+        let labels: Vec<_> = row.over(&(0..self.labels)).cloned().collect();
+        let brief: Vec<_> = match self.groups.len() {
+            1 => Vec::new(),
+            _ => labels.iter().map(brief).collect(),
+        };
+        for g in 0..self.groups.len() {
+            let columns = self.groups[g].columns.clone();
+            let own = row.over(&columns).filter(|cell| cell.column >= self.labels);
+            let mut cells: Vec<_> = own.collect();
+            // A row has its place in each group where it has a value.
+            let open = self.groups[g].open.is_some();
+            if g > 0 && cells.is_empty() && !(open && section.is_some()) {
+                continue;
+            }
+            cells.splice(..0, if g == 0 { &labels } else { &brief });
+            let text = match self.anew {
+                true => Cow::Owned(self.markdown(&cells, &columns)),
+                false => Cow::Borrowed(row.text),
+            };
+            if cells.is_empty() {
+                continue;
+            }
+            let size = self.room.of(&text);
+            let here = cells.iter().copied().filter(|cell| cell.row == row.number);
+            let index = self.index(here);
+            let group = &mut self.groups[g];
+            if let Some(open) = &mut group.open {
+                let names = if open.named { 0 } else { group.names.size };
+                if open.size + names + size <= limit {
+                    if !open.named {
+                        open.blocks.append(&mut group.header);
+                        open.add(&group.names);
+                        open.named = true;
+                    }
+                    open.push(&text, &index, size);
+                    open.blocks.push(row.block);
+                    continue;
+                }
+            }
+            self.finish(g);
+            if self.groups[g].names.size + size > limit {
+                self.spread(g, row.block, &cells, &text);
+                continue;
+            }
+            let mut open = self.begin(g, row, size);
+            let above = cells.iter().copied().filter(|cell| cell.row < row.number);
+            open.push("", &self.index(above), 0);
+            open.push(&text, &index, size);
+            open.blocks.push(row.block);
+            self.groups[g].open = Some(open);
+        }
+        if section.is_some() {
+            (self.section, self.label) = (section, None);
+        } else if let Some(cell) = row.cells.first().filter(|cell| cell.filled()) {
+            self.label = short(&cell.text).then(|| cell.text.to_string());
+        }
+    }
+
+    /// A Markdown row with the cells of one group. A wide cell stands in the first of its columns.
+    fn markdown(&self, cells: &[&Cell], columns: &Range<usize>) -> String {
+        let mut out = String::new();
+        let mut next = 0;
+        for cell in cells {
+            let place = match cell.column.checked_sub(self.labels) {
+                None => cell.column,
+                Some(_) => self.labels + cell.column.saturating_sub(columns.start.max(self.labels)),
+            };
+            out.push_str(&"|  ".repeat(place.saturating_sub(next)));
+            out.push_str("| ");
+            out.push_str(&cell.text);
+            out.push(' ');
+            next = place + 1;
+        }
+        out.push('|');
+        out
+    }
+
+    /// The text of a row that holds nothing else, a label for the rows below it.
+    fn section(&self, row: &Row) -> Option<String> {
+        let mut filled = row.filled();
+        let (Some(cell), None) = (filled.next(), filled.next()) else {
+            return None;
+        };
+        let label = self.names.len() > 1 && (cell.column == 0 || cell.right > cell.column);
+        let own = cell.row == row.number && short(&cell.text);
+        (label && own && Shown::of(&cell.text) == Shown::Text).then(|| cell.text.to_string())
+    }
+
+    /// A new passage for a row of this size, with the names of the columns.
+    fn begin(&mut self, g: usize, row: &Row, row_size: usize) -> Open {
+        let mut open = self.titled(1, self.groups[g].names.size + row_size);
+        let group = &mut self.groups[g];
+        open.blocks.append(&mut group.header);
+        open.add(&group.names);
+        open.named = true;
+        if self.names.is_empty() || self.section(row).is_some() {
+            return open;
+        }
+        // A row of amounts without a label is a sum, and not one that belongs to the last label.
+        let words = |cell: &Cell| Shown::of(&cell.text) == Shown::Text;
+        let bare = row.cells.first().is_some_and(|cell| !cell.filled());
+        let label = self
+            .label
+            .iter()
+            .filter(|_| bare && row.filled().any(words));
+        let labels = self.section.iter().chain(label).map(|label| {
+            let mut index = String::new();
+            index::field(&mut index, label, true);
+            self.room.line(format!("| {label} |"), index)
+        });
+        let mut labels: Vec<_> = labels.collect();
+        // The nearest one counts most.
+        let size = |labels: &[Line]| labels.iter().map(|line| line.size).sum::<usize>();
+        while open.size + size(&labels) + row_size > self.room.size + 1 {
+            labels.remove(0);
+        }
+        labels.iter().for_each(|line| open.add(line));
+        open
+    }
+
+    /// Shows a row that is too long for one passage cell by cell, each after the name of its
+    /// column and all below the labels of the row.
+    fn spread(&mut self, g: usize, block: usize, cells: &[&Cell], text: &str) {
+        if self.names.is_empty() {
+            return self.cut(g, block, text);
+        }
+        let quarter = self.room.size / 4;
+        let mut above = Open::default();
+        above.add(&self.titles[1]);
+        let mut fields = Vec::new();
+        for (n, cell) in cells.iter().enumerate() {
+            let name = match shorten(&self.names[cell.column], quarter) {
+                name if name.is_empty() => name,
+                name => name + ": ",
+            };
+            let text = index::plain(&cell.text);
+            let amount = is_amount(&text, cell.column == 0);
+            let line = format!("{name}{text}");
+            let size = self.room.of(&line);
+            let label = cell.column < self.labels || n == 0;
+            if label && short(&text) && above.size + size <= self.room.size / 2 {
+                above.push(&line, if amount { "" } else { &line }, size);
+            } else {
+                fields.push((name, text, amount));
+            }
+        }
+        let limit = self.room.size + 1;
+        let mut blocks: Vec<_> = mem::take(&mut self.above).collect();
+        // The names of empty cells are still missing.
+        let shown: HashSet<_> = cells.iter().map(|cell| &self.names[cell.column]).collect();
+        let columns = (0..self.labels).chain(self.groups[g].columns.clone());
+        if columns
+            .map(|c| &self.names[c])
+            .all(|name| name.is_empty() || shown.contains(name) && name.chars().count() <= quarter)
+        {
+            blocks.append(&mut self.groups[g].header);
+        }
+        blocks.push(block);
+        let begin = || Open {
+            text: above.text.clone(),
+            index: above.index.clone(),
+            blocks: blocks.clone(),
+            size: above.size,
+            named: true,
+        };
+        let mut open = begin();
+        let mut done = Vec::new();
+        for (name, text, amount) in &fields {
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                let mut end = rest.len();
+                let mut line = String::new();
+                let mut size = limit + 1;
+                if end / UNIT <= limit {
+                    line = format!("{name}{rest}");
+                    size = self.room.of(&line);
+                }
+                if open.size + size > limit {
+                    let left = limit.saturating_sub(open.size);
+                    if open.size > above.size && (above.size + size <= limit || left < quarter) {
+                        done.push(mem::replace(&mut open, begin()));
+                        continue;
+                    }
+                    end = self.room.cut(rest, left.saturating_sub(self.room.of(name)));
+                    line = format!("{name}{}", &rest[..end]);
+                    size = self.room.of(&line);
+                }
+                let index = if *amount {
+                    String::new()
+                } else {
+                    index::line(&line)
+                };
+                open.push(&line, &index, size);
+                rest = rest[end..].trim_start();
+            }
+        }
+        done.push(open);
+        done.into_iter().for_each(|open| self.push(g, open));
+    }
+
+    /// Shows a line that is too long in parts, with nothing else.
+    fn cut(&mut self, g: usize, block: usize, mut text: &str) {
+        while !text.is_empty() {
+            let (part, rest) = text.split_at(self.room.cut(text, self.room.size));
+            let open = Open {
+                text: part.into(),
+                blocks: vec![block],
+                ..Open::default()
+            };
+            self.push(g, open);
+            text = rest;
+        }
+    }
+
+    /// What an index reads for some cells of a row.
+    fn index<'r>(&self, cells: impl Iterator<Item = &'r Cell<'r>>) -> String {
+        let mut out = String::new();
+        for cell in cells {
+            index::field(&mut out, &cell.text, cell.column == 0);
+        }
+        out
+    }
+
+    /// Goes on with the rows alone.
+    fn repeat_nothing(&mut self) {
+        self.end();
+        (self.names, self.titles, self.labels) = Default::default();
+        (self.section, self.label) = (None, None);
+        self.groups = vec![Group {
+            columns: 0..self.width,
+            names: Line::default(),
+            header: Vec::new(),
+            open: None,
+        }];
+    }
+
+    fn push(&mut self, g: usize, open: Open) {
+        if open.text.trim().is_empty() {
+            return;
+        }
+        self.written += open.text.len();
+        let index = match open.index.trim().is_empty() {
+            true => index::rows(&open.text),
+            false => open.index,
+        };
+        let piece = Piece {
+            text: open.text,
+            index,
+            blocks: open.blocks,
+            area: self.area,
+        };
+        self.done.push((g, piece));
+    }
+
+    fn finish(&mut self, g: usize) {
+        if let Some(open) = self.groups[g].open.take() {
+            self.push(g, open);
+        }
+    }
+
+    fn close(&mut self) {
+        (0..self.groups.len()).for_each(|g| self.finish(g));
+    }
+
+    /// Closes all passages. Names that no passage shows get one, too.
+    fn end(&mut self) {
+        self.close();
+        let area = mem::take(&mut self.area);
+        for g in 0..self.groups.len() {
+            let group = &mut self.groups[g];
+            let mut blocks = mem::take(&mut group.header);
+            let names = mem::take(&mut group.names);
+            if blocks.is_empty() {
+                continue;
+            }
+            if names.size > self.room.size + 1 {
+                self.cut(g, blocks[0], &names.text);
+                continue;
+            }
+            let mut open = self.titled(1, names.size);
+            open.add(&names);
+            open.blocks.append(&mut blocks);
+            self.push(g, open);
+        }
+        self.alone(1);
+        self.area = area;
+    }
+}
+
+/// The start of a text, on one line.
+fn shorten(text: &str, most: usize) -> String {
+    let text = text.replace(['\r', '\n'], " ");
+    let Some((end, _)) = text.char_indices().nth(most) else {
+        return text;
+    };
+    let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
+    format!("{}…", text[..word.unwrap_or(end)].trim_end())
+}
+
+/// The texts of a row as a title, as many as make a short one. And whether this shows the whole
+/// row, since several cells also say where they stand. A row with an amount is no title.
+fn title(cells: &[Cell]) -> (String, bool) {
+    let mut title = String::new();
+    let filled = || cells.iter().filter(|cell| cell.filled());
+    for cell in filled() {
+        let text = index::plain(&cell.text);
+        if Shown::of(&text) == Shown::Number {
+            return (String::new(), false);
+        }
+        if title.len() + text.len() >= LABEL && !short(&format!("{title} {text}")) {
+            return (title, false);
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(&text);
+    }
+    (title, filled().count() < 2)
+}
+
+/// What stands right above a table and not in its rows: the place in a drawing, a caption, or the
+/// title over the columns, which a sheet can hold in a small table of its own. With the blocks
+/// that this shows in full.
+fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
+    let table = &doc.tables[at];
+    let start = table.start_block;
+    let mut titles: Vec<_> = place(&table.source).into_iter().collect();
+    let block = start.checked_sub(1).map(|i| &doc.blocks[i]);
+    let Some(block) = block.filter(|block| same_area(&block.source, &table.source)) else {
+        return (titles, start..start);
+    };
+    if block.kind == Kind::Caption
+        && let Some(text) = doc.block_text(block)
+    {
+        titles.push(shorten(text.trim(), LABEL));
+        return (titles, start - usize::from(short(text.trim()))..start);
+    }
+    let small = at.checked_sub(1).map(|i| &doc.tables[i]).filter(|small| {
+        small.end_block == start && small.rows <= 4 && small.header_rows.is_empty()
+    });
+    let Some(small) = small else {
+        return (titles, start..start);
+    };
+    let (Some(wide), Some(under)) = (columns(small), columns(table)) else {
+        return (titles, start..start);
+    };
+    let over = |cell: &Cell| {
+        let (first, last) = (wide.start + cell.column, wide.start + cell.right);
+        first < under.end && last >= under.start
+    };
+    let mut rows = Rows::new(small);
+    let mut first = small.start_block;
+    for i in small.start_block..start {
+        let cells = rows.read(doc.block_text(&doc.blocks[i]).unwrap_or_default());
+        let (title, whole) = match cells.iter().filter(|cell| cell.filled()).all(over) {
+            true => title(&cells),
+            false => (String::new(), false),
+        };
+        if !whole {
+            first = i + 1;
+        }
+        titles.extend(Some(title).filter(|title| !title.is_empty()));
+    }
+    (titles, first..start)
+}
+
+/// The columns of a table in its sheet: `B2:D9` has 1 to 3.
+fn columns(table: &Table) -> Option<Range<usize>> {
+    let number = |cell: &str| {
+        let letters = cell.bytes().take_while(u8::is_ascii_uppercase).take(4);
+        let number = letters.fold(0, |n, b| n * 26 + usize::from(b - b'A') + 1);
+        number.checked_sub(1)
+    };
+    let (first, last) = table.range.as_deref()?.split_once(':')?;
+    Some(number(first)?..number(last)? + 1)
+}

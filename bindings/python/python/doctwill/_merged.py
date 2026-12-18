@@ -40,7 +40,7 @@ def html_cells(lines):
             ):
                 raise ValueError("Invalid merged range")
             active[column:end] = [number + height - 1] * span
-            text = html.unescape(cell[4].replace("<br>", " "))
+            text = html.unescape(cell[4].replace("<br> ", " ").replace("<br>", " "))
             if text or span > 1 or height > 1:
                 yield number, column + 1, height, span, text
             column = end
@@ -161,25 +161,23 @@ def _pack_cells(cells, heading, limit, measure):
         yield pending
 
 
-def _labeled_rows(cells, depth, heading, limit, measure):
-    """Repeat the right header path and any continuing group label on split rows."""
+def _labeled_rows(cells, depth, heading, limit, measure, labels=None):
+    """Repeat the right header path and any continuing group label on split rows. Given `labels`, the names of
+    each column from the header of another part of the table, every row is data and no header is shown."""
     from itertools import groupby
 
     from .layout import _split
 
-    labels = {}
+    body = labels is not None
+    labels = {} if labels is None else labels
     head = []
     groups = {}
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
-    body = False
     for number, batch in groupby(cells, key=lambda c: c[0]):
         row = list(batch)
         if number <= depth:
             head.extend(row)
-            for _, c, _, w, value in row:
-                if value and len(value) <= 128:
-                    for col in range(c, c + w):
-                        labels.setdefault(col, []).append(value)
+            _name(labels, row)
             continue
         if not body:
             yield from _pack_cells(head, heading, limit, measure)
@@ -230,29 +228,77 @@ def _labeled_rows(cells, depth, heading, limit, measure):
         yield from _pack_cells(head, heading, limit, measure)
 
 
-def chunk_html(lines, heading, limit, measure):
+def _name(labels, row):
+    """Add the names that one header row gives its columns."""
+    for _, c, _, w, value in row:
+        if value and len(value) <= 128:
+            for col in range(c, c + w):
+                labels.setdefault(col, []).append(value)
+
+
+def _depth(rows):
+    """How many rows of an HTML table head it, or 0 where none or all of them do."""
+    depth = 0
+    for line in rows:
+        if "<th" not in line or "<td" in line:
+            break
+        depth += 1
+    if not depth or depth >= len(rows) or depth > 8:
+        return 0
+    # Multi-tier headers are explicit in HTML. An Office corner spanning
+    # two rows alongside horizontal groups also identifies the lower tier.
+    if (
+        depth == 1
+        and len(rows) > 2
+        and rows[0].startswith('<tr><th rowspan="2"')
+        and 'colspan="' in rows[0]
+        and "<td" in rows[1]
+    ):
+        depth = 2
+    return depth
+
+
+def _first_row(row):
+    """The texts of the cells of a table's first row, and how many columns they fill."""
+    cells = [
+        (int(m[3] or 1), html.unescape(m[4].replace("<br> ", " ").replace("<br>", " ")))
+        for m in _CELL.finditer(row)
+    ]
+    return [text.strip() for _, text in cells], sum(span for span, _ in cells)
+
+
+def header(lines):
+    """The names that the header of an HTML table gives each of its columns, the texts of its first row and its
+    width, or None where it has no header or is not a table of the Rust grid."""
+    if len(lines) < 3 or lines[0] not in STARTS or lines[-1] != "</table>":
+        return None
+    rows = lines[1:-1]
+    depth = _depth(rows)
+    if not depth:
+        return None
+    labels = {}
+    try:
+        for number, column, height, width, value in html_cells(rows):
+            if number > depth:
+                break
+            _name(labels, [(number, column, height, width, value)])
+    except ValueError:
+        return None
+    return (labels, *_first_row(rows[0])) if labels else None
+
+
+def chunk_html(lines, heading, limit, measure, labels=None):
+    """Passages of an HTML table. Given `labels`, the names of each column from the header of the part of the
+    table that this part continues, every row of this part is data."""
     if len(lines) < 3 or lines[0] not in STARTS or lines[-1] != "</table>":
         return None
     try:
         rows = lines[1:-1]
-        depth = 0
-        for line in rows:
-            if "<th" not in line or "<td" in line:
-                break
-            depth += 1
-        if depth and depth < len(rows) and depth <= 8:
-            # Multi-tier headers are explicit in HTML. An Office corner spanning
-            # two rows alongside horizontal groups also identifies the lower tier.
-            if (
-                depth == 1
-                and len(rows) > 2
-                and rows[0].startswith('<tr><th rowspan="2"')
-                and 'colspan="' in rows[0]
-                and "<td" in rows[1]
-            ):
-                depth = 2
-            if depth > 1 or any('rowspan="' in line for line in rows[1:]):
-                return list(_labeled_rows(html_cells(rows), depth, heading, limit, measure)) or None
+        if labels is not None:
+            return list(_labeled_rows(html_cells(rows), 0, heading, limit, measure, labels)) or None
+        depth = _depth(rows)
+        if depth and (depth > 1 or any('rowspan="' in line for line in rows[1:])):
+            return list(_labeled_rows(html_cells(rows), depth, heading, limit, measure)) or None
         return list(pack(html_cells(rows), heading, limit, measure)) or None
     except ValueError:
         # Malformed markup or impossibly small budget. Preserve the source.

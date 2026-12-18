@@ -7,14 +7,18 @@ from collections.abc import Iterator
 
 from doctwill._native import DocumentError, LimitError, SheetReader
 from doctwill.workbook.model import InvalidWorkbookError, WorkbookLimitError, WorkbookLimits
-from doctwill.workbook.package import Clock, typed_errors
+from doctwill.workbook.package import Clock, flagged, typed_errors
 
 #: column, type, style, value text, formula text
 RawCell = tuple[int, str | None, str | None, str | None, str | None]
 
 
-def _relationship_id(attributes: dict) -> str | None:
-    return next((value for name, value in attributes.items() if name.endswith(":id")), None)
+def _without_width(attributes: dict) -> bool:
+    """Whether a column has no width, which hides it as well."""
+    try:
+        return float(attributes["width"]) == 0
+    except (KeyError, ValueError):
+        return False
 
 
 class SheetXml:
@@ -77,13 +81,14 @@ class SheetXml:
         elif tag == "hyperlink":
             if len(self.links) >= self._limits.max_annotations:
                 raise WorkbookLimitError("max_annotations", self._limits.max_annotations)
-            self.links.append(
-                (attributes.get("ref", ""), _relationship_id(attributes), attributes.get("location"))
-            )
+            self.links.append((attributes.get("ref", ""), attributes.get("r:id"), attributes.get("location")))
         elif tag == "col":
-            if attributes.get("hidden") in ("1", "true"):
-                first, last = attributes.get("min", ""), attributes.get("max", "")
-                if first.isdecimal() and last.isdecimal() and len(self.hidden_columns) < 16_384:
-                    self.hidden_columns.append((int(first), int(last)))
+            if flagged(attributes.get("hidden")) or _without_width(attributes):
+                ends = [attributes.get(key, "") for key in ("min", "max")]
+                first, last = (int(end) if end.isdecimal() and len(end) < 6 else 0 for end in ends)
+                # A caller would take the columns that the file means for ones that show.
+                if not 1 <= first <= last <= 16_384 or len(self.hidden_columns) >= 16_384:
+                    raise InvalidWorkbookError(f"{self._where}: it does not say which columns it hides")
+                self.hidden_columns.append((first, last))
         elif tag == "drawing":
-            self.drawing = self.drawing or _relationship_id(attributes)
+            self.drawing = self.drawing or attributes.get("r:id")

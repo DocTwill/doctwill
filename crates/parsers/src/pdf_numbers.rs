@@ -1,7 +1,7 @@
 //! Preserve independent digit glyphs which a layout converter can mistake
 //! for a double-painted character. A page-wide recall score cannot protect
 //! a value that differs by one digit.
-use pdf_oxide::layout::TextSpan;
+use doctwill_pdf::layout::TextSpan;
 use std::collections::HashMap;
 
 fn horizontal(a: &TextSpan, b: &TextSpan) -> bool {
@@ -335,22 +335,28 @@ impl Values {
         gain
     }
     pub fn missing(&self, rendered: &str) -> usize {
-        if self.0.is_empty() {
-            return 0;
-        }
+        self.absent(rendered).map(|(_, n)| n).sum()
+    }
+    /// Values which a rendering shows less often than the page.
+    pub fn absent(&self, rendered: &str) -> impl Iterator<Item = (&str, usize)> {
         let mut extracted = Self::default();
-        extracted.collect(&rendered.replace("**", ""));
+        if !self.0.is_empty() {
+            extracted.collect(&rendered.replace("**", ""));
+        }
         self.0
             .iter()
-            .map(|(k, n)| n.saturating_sub(*extracted.0.get(k).unwrap_or(&0)))
-            .sum()
+            .map(move |(k, n)| {
+                let shown = extracted.0.get(k).unwrap_or(&0);
+                (k.as_str(), n.saturating_sub(*shown))
+            })
+            .filter(|(_, n)| *n > 0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdf_oxide::geometry::Rect;
+    use doctwill_pdf::geometry::Rect;
 
     fn span(x: f32, y: f32, text: &str) -> TextSpan {
         TextSpan {

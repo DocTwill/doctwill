@@ -1,0 +1,1401 @@
+[
+ {
+  "n": 1,
+  "name": "glyph-numbers-as-letters.pdf",
+  "sha256": "734e0d9ef23bd4100171d396901349887df4cc3803fed1790fa5552764f9c639",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue11578_reduced.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "Volumes"
+  ],
+  "told": true
+ },
+ {
+  "n": 1,
+  "name": "glyph-number-as-han.pdf",
+  "sha256": "14f9955e5a0c8fa698664d89bf9a65485980249cea730c3df823173db2410690",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue16176.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "𠮷"
+  ],
+  "told": true
+ },
+ {
+  "n": 2,
+  "name": "torn-words.pdf",
+  "sha256": "ca9772528f6ed1a59e0e336d10185a6743576ea610d591bd080d89e059bf6ef0",
+  "must": [
+   "Lettonie",
+   "Lituanie"
+  ],
+  "made": "page 3 of mozilla/pdf.js test/pdfs/issue6127.pdf"
+ },
+ {
+  "n": 3,
+  "name": "latin-in-arabic-reversed.pdf",
+  "sha256": "1017c4559eb7d0ccf7d151a3f051c8c1da27a7c1dc8050b2b687e3d3228e1b6f",
+  "project": "py-pdf/sample-files",
+  "path": "015-arabic/habibi.pdf",
+  "commit": "ef81aaf7595f8662f063375a9cd5cb6671ffb295",
+  "must": [
+   "habibi"
+  ],
+  "not": [
+   "ibibah"
+  ]
+ },
+ {
+  "n": 4,
+  "name": "list-numbers.doc",
+  "sha256": "4854e5fea6b92c2b99b418df5d12113cb2e35f2208784c7a59f3c1f9b3e6dea9",
+  "project": "apache/tika",
+  "path": "tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testWORD_numbered_list.doc",
+  "commit": "76c7d9be1a9de4572ffd4217d8ce699a8b43064e",
+  "must": [
+   "1) This",
+   "a) Is",
+   "2) foo"
+  ]
+ },
+ {
+  "n": 5,
+  "name": "comment.rtf",
+  "sha256": "742ec05361e5c9bfc128ae3f1885acd558ef1a48a9b3a92bb843d7d54cfc3844",
+  "project": "apache/tika",
+  "path": "tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testComment.rtf",
+  "commit": "76c7d9be1a9de4572ffd4217d8ce699a8b43064e",
+  "must": [
+   "Here is a comment"
+  ],
+  "told": true
+ },
+ {
+  "n": 5,
+  "name": "comment-in-word.rtf",
+  "sha256": "26eb3d0a89ed9ab3d030aba5302fb804902207e5c5d4530d4d17b84c5cd5bf4a",
+  "project": "apache/tika",
+  "path": "tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testRTF_annotation_spacing.rtf",
+  "commit": "76c7d9be1a9de4572ffd4217d8ce699a8b43064e",
+  "must": [
+   "This is a comment"
+  ],
+  "told": true
+ },
+ {
+  "n": 6,
+  "name": "speaker-notes.pptx",
+  "sha256": "40d07c0c9433c65c640bc6d4d5f25228735dc15d1bb719530cad0662a926a618",
+  "project": "LibreOffice/core",
+  "path": "sd/qa/unit/data/pptx/connector-shape-animations.pptx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "Eckpunkten"
+  ],
+  "told": true
+ },
+ {
+  "n": 6,
+  "name": "speaker-notes.ppt",
+  "sha256": "64275a6685b8f267827178037dcc59de927475e56385725916f4c6039c7ce7f6",
+  "project": "apache/poi",
+  "path": "test-data/slideshow/SampleShow.ppt",
+  "commit": "8e751e86c9cb41a2c9e74039a413a14b0e500143",
+  "must": [
+   "THIS LINE IS BOLD"
+  ],
+  "told": true
+ },
+ {
+  "n": 7,
+  "name": "no-text-layer-but-text.pdf",
+  "sha256": "6e7422f615f4df076d02be4c71a0e08156fcb6e52e749082ba66437b778c45ba",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue16091.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "Provenienza"
+  ]
+ },
+ {
+  "n": 8,
+  "name": "utf16.xlsx",
+  "sha256": "2d51dd935ccc0c8d600cd5da84c5be9a60524722d018c384113f3d4b20be16dc",
+  "made": "wrap.py",
+  "must": [
+   "Z"
+  ]
+ },
+ {
+  "n": 8,
+  "name": "utf16.odt",
+  "sha256": "58cf6bdf750a435e239526398d277125f92991b0be32a392c7c24df3cb03d186",
+  "made": "wrap.py",
+  "must": [
+   "Z"
+  ]
+ },
+ {
+  "n": 8,
+  "name": "utf16.ods",
+  "sha256": "c6d74d893315bfa7c123e97dd2b44c07a3d42f07aa8ffef1d6678112acb3f46b",
+  "made": "wrap.py",
+  "must": [
+   "Z"
+  ]
+ },
+ {
+  "n": 8,
+  "name": "utf16.odp",
+  "sha256": "972949b520de261e6aef50abf2ac2e61a1f43d4d8f09a4a678938d258f33ee74",
+  "made": "wrap.py",
+  "must": [
+   "Z"
+  ]
+ },
+ {
+  "n": 8,
+  "name": "utf16-without-mark.txt",
+  "sha256": "738f4529e0e9c48ea12d71faee7e15fe1ecd6b4e682df215e3168d6797dd8481",
+  "must": [
+   "彼は背後に"
+  ],
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/txtimport/data/UTF16BEWITHOUTBOM.txt",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839"
+ },
+ {
+  "n": 9,
+  "name": "part-names-other-case.xlsx",
+  "sha256": "4237e7a06cfba518904fac9d2085bc38c4912290c9c698acd38234b86691c546",
+  "project": "apache/poi",
+  "path": "test-data/spreadsheet/49609.xlsx",
+  "commit": "8e751e86c9cb41a2c9e74039a413a14b0e500143",
+  "must": [
+   "FAM",
+   "Cycle"
+  ]
+ },
+ {
+  "n": 9,
+  "name": "part-names-backslash.xlsx",
+  "sha256": "17270be2c9b871781527ef5d4f3356df25c6d9602312858ecd14c89019d9e524",
+  "project": "tafia/calamine",
+  "path": "tests/backward_slash_part_name.xlsx",
+  "commit": "89850f232f0128fb886dc82201f9bb2c7c53dfbf",
+  "must": [
+   "出勤分类组织汇总表"
+  ]
+ },
+ {
+  "n": 9,
+  "name": "part-names-backslash-2.xlsx",
+  "sha256": "734da58777193e9e4239dbb331c500b2efdfa561e0e05f10fc376910da5b3383",
+  "project": "LibreOffice/core",
+  "path": "sc/qa/unit/data/xlsx/tdf131575.xlsx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "ETAT DES SORTIES"
+  ]
+ },
+ {
+  "n": 10,
+  "name": "empty-password.pdf",
+  "sha256": "3c2815853e6fe5c34feb76bb14402cbc46bbd484ecd57b672fc03577d0458ee8",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue15893_reduced.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "refuse": true
+ },
+ {
+  "n": 10,
+  "name": "default-password.xls",
+  "sha256": "20bedf59942b86ead6f6fdf1dc4db5b474d8be9c09ee837f445a3131966ad90f",
+  "project": "apache/poi",
+  "path": "test-data/spreadsheet/50833.xls",
+  "commit": "8e751e86c9cb41a2c9e74039a413a14b0e500143",
+  "must": [
+   "test cell value"
+  ]
+ },
+ {
+  "n": 11,
+  "name": "broken-relations.xlsx",
+  "sha256": "56f6e3105f5123f8cebb35ea722a54fb101e16e1e1146097e61dce59d561c50c",
+  "project": "apache/poi",
+  "path": "test-data/spreadsheet/xlsx-corrupted.xlsx",
+  "commit": "8e751e86c9cb41a2c9e74039a413a14b0e500143",
+  "must": [
+   "second",
+   "data"
+  ]
+ },
+ {
+  "n": 12,
+  "name": "page-tree-loop.pdf"
+ },
+ {
+  "n": 13,
+  "name": "nested-arrays-4000.pdf",
+  "must": [
+   "Potato"
+  ],
+  "told": true
+ },
+ {
+  "n": 13,
+  "name": "nested-arrays-32000.pdf",
+  "must": [
+   "Potato"
+  ],
+  "told": true
+ },
+ {
+  "n": 13,
+  "name": "nested-dictionaries-32000.pdf",
+  "must": [
+   "Potato"
+  ],
+  "told": true
+ },
+ {
+  "n": 14,
+  "name": "digest-boundary.eml"
+ },
+ {
+  "n": 15,
+  "name": "object-header-byte.pdf",
+  "must": [
+   "Potato"
+  ],
+  "told": true
+ },
+ {
+  "n": 15,
+  "name": "cmap-byte-cut.pdf"
+ },
+ {
+  "n": 16,
+  "name": "open-strings.pdf",
+  "seconds": 10
+ },
+ {
+  "n": 16,
+  "name": "many-object-starts.pdf",
+  "seconds": 10
+ },
+ {
+  "n": 16,
+  "name": "open-div.html",
+  "seconds": 5
+ },
+ {
+  "n": 16,
+  "name": "long-report.pdf",
+  "sha256": "5e1b42bf4f63d50388ecdc4a91c34ffd49473f0a1330ecfe158b69ce3ed346a5",
+  "project": "openpreserve/format-corpus",
+  "path": "govdocs1-error-pdfs/error_set_1/499039.pdf",
+  "commit": "be8d9e968cf857859ef2da032baaaa37252bd977",
+  "seconds": 40
+ },
+ {
+  "n": 16,
+  "name": "nested-sections.docx",
+  "sha256": "d4e0649ec1c47cf92c8d6227d9108619f0a6ada8df4d7885e877545a1dd793e0",
+  "seconds": 5,
+  "made": "fuzzing: 21,000 nested w:sectPr around one footer reference"
+ },
+ {
+  "n": 16,
+  "name": "slow-error.docx",
+  "sha256": "616131de3c8b1da3e851076488098189bfb80974ccef3cd3589ecf47368cf2d0",
+  "made": "fuzzing",
+  "seconds": 5
+ },
+ {
+  "n": 16,
+  "name": "slow-error.dwg",
+  "sha256": "3adf371c5d50c4cb76ba4d64afe021da8e3cb3239ed85b8e0611ac4a50d88794",
+  "made": "fuzzing",
+  "seconds": 5
+ },
+ {
+  "n": 16,
+  "name": "slow-fuzz-4.pdf",
+  "sha256": "5084b7b2c5fec608e6fc646f552dfb15406ba943bb5decf364030775f0441604",
+  "made": "fuzzing",
+  "seconds": 10
+ },
+ {
+  "n": 16,
+  "name": "slow-error.pdf",
+  "sha256": "bfcb794b06289373a45d965015e1b5f22b38ee552cb42b41fdf10ebd71924744",
+  "made": "fuzzing",
+  "seconds": 10
+ },
+ {
+  "n": 17,
+  "name": "hebrew-names.pdf",
+  "sha256": "1023771b723835b53c3078ae872ad702e8e9aa411ff3304cab4d11f4b6f3af8e",
+  "project": "chromium/pdfium",
+  "path": "testing/resources/hebrew_mirrored.pdf",
+  "commit": "a84323421e94f484faca52dd9d027934eba42ab8",
+  "must": [
+   "בנימין"
+  ]
+ },
+ {
+  "n": 17,
+  "name": "hebrew-text.pdf",
+  "sha256": "73a430a80708d8574d11e66dab26937bcbbfc1a167470e59020611ec739639fa",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue11656.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "שלום עולם"
+  ]
+ },
+ {
+  "n": 17,
+  "name": "arabic-words.pdf",
+  "sha256": "1cad1de912ba29f89a6d8b08bc5b0f84382874ffedab2c8f9e05ef608c265bb1",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/ArabicCIDTrueType.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "الخطوط"
+  ]
+ },
+ {
+  "n": 17,
+  "name": "arabic-article.pdf",
+  "sha256": "30d675db2a5c9613f2b12cb03e74c8f9384f473274216ee6a271cf0c99301f14",
+  "project": "docling-project/docling",
+  "path": "tests/data/pdf/sources/right_to_left_01.pdf",
+  "commit": "75bbd034f05c967a1b38e63995f78b447acf34e2",
+  "must": [
+   "عقلية تحليلية",
+   "اللغات يمكن"
+  ]
+ },
+ {
+  "n": 18,
+  "name": "symbols-of-tex.pdf",
+  "sha256": "3177f85287fa16d0a3a5060895498b69f535e3e7a51969effeb3ac45dadc0662",
+  "project": "veraPDF/veraPDF-corpus",
+  "path": "PDF_A-1a/6.3 Fonts/6.3.8 Unicode character maps/veraPDF test suite 6-3-8-t01-fail-a.pdf",
+  "commit": "bb75f4f0073d9350dfd058c0162a367e6fadf25e",
+  "must": [
+   "∞",
+   "Here is a sample text",
+   "−"
+  ]
+ },
+ {
+  "n": 18,
+  "name": "braces-of-tex.pdf",
+  "sha256": "1b99b3a7f841e08e8177a97ca379a6b556355cd2616679534fbe8ff6e9f6ddf6",
+  "project": "chromium/pdfium",
+  "path": "testing/resources/bigtable_mini.pdf",
+  "commit": "a84323421e94f484faca52dd9d027934eba42ab8",
+  "must": [
+   "{fay",
+   "jeff",
+   "google.com"
+  ],
+  "not": [
+   "ffay"
+  ]
+ },
+ {
+  "n": 19,
+  "name": "drawn-twice.pdf",
+  "sha256": "3c6e23a23a9893d87f96574a31e052f251dc71b2b73e623a4dcc3d4b53756421",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/poor_man_bold.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "glyph drawn twice"
+  ],
+  "not": [
+   "ggllyypphh"
+  ]
+ },
+ {
+  "n": 19,
+  "name": "bold-drawn-four-times.pdf",
+  "sha256": "1c49e633f46097016b41113160de375ae7367d607706b3a042580baed90defeb",
+  "project": "jsvine/pdfplumber",
+  "path": "tests/pdfs/issue-842-example.pdf",
+  "commit": "af4c1b149d736e876197c345a6b0378d17b3d189",
+  "must": [
+   "300218",
+   "27"
+  ],
+  "not": [
+   "300218300218",
+   "333",
+   "272727"
+  ]
+ },
+ {
+  "n": 20,
+  "name": "fi-lost.pdf",
+  "sha256": "255889d533fe7b7d8db56b2ae0137f0cb676d2bab9245b417175cfbe8f899185",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue6132.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "field arithmetic"
+  ],
+  "not": [
+   "nite eld"
+  ]
+ },
+ {
+  "n": 20,
+  "name": "fi-lost-2.pdf",
+  "sha256": "79f6d8bf755e3d39409f50b62b7de3b0e3592ba2b6904fd60e06e340554cc7b5",
+  "project": "apache/pdfbox",
+  "path": "pdfbox/src/test/resources/input/PDFBOX-3044-010197-p5-ligatures.pdf",
+  "commit": "335b9427968ab3340955a699adc56b61d930484d",
+  "must": [
+   "five years"
+  ],
+  "not": [
+   "rst ve"
+  ]
+ },
+ {
+  "n": 20,
+  "name": "ligatures-cut.pdf",
+  "sha256": "52e65f522805d7c3baa69f3f5fbcad41d7a3922146a3bd591f4ae5bd84359aad",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue15516_reduced.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "ffl",
+   "Th"
+  ]
+ },
+ {
+  "n": 21,
+  "name": "sentence-lost.pdf",
+  "sha256": "782b30e1b9e272d83f77ed7c89d7b46e647407455949ed7de47623ebecde65d8",
+  "project": "Unstructured-IO/unstructured",
+  "path": "example-docs/pdf/embedded-cmap-cidfont.pdf",
+  "commit": "3e9fb767e0c74255549f8cdd930777a10fa9dc00",
+  "must": [
+   "This text uses an embedded CMap"
+  ]
+ },
+ {
+  "n": 21,
+  "name": "word-lost.pdf",
+  "sha256": "1a86f259208896a670930e65a01636b3c628619309d37a0f7f3ad1aa3417ded0",
+  "project": "pdfminer/pdfminer.six",
+  "path": "samples/simple3.pdf",
+  "commit": "0bd92531dde2a51931503ddfacf26d8c529c0b63",
+  "must": [
+   "World"
+  ]
+ },
+ {
+  "n": 21,
+  "name": "words-lost.pdf",
+  "sha256": "5253cb0ef9d1a455e3e74d487b3713b1c3a09979fb3fbd5d8fb9c4b2a6872ed0",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/issue7901.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "Free Software"
+  ]
+ },
+ {
+  "n": 22,
+  "name": "torn-letters.pdf",
+  "sha256": "762d17b10d66936f3880102f983d804ced293f6ceb0d9ddd8bfdebecd2bcca43",
+  "project": "kreuzberg-dev/kreuzberg",
+  "path": "crates/xberg/tests/fixtures/pdf/regressions/word_spacing/gh3960-tracked-tj.pdf",
+  "commit": "b34c5085b96bd47bf54fa29df088d32658279812",
+  "must": [
+   "probni odlomak",
+   "napisao",
+   "paragraph with"
+  ]
+ },
+ {
+  "n": 22,
+  "name": "torn-journal.pdf",
+  "sha256": "5d226c251819392d1a51d31276b5df106e6a1649c3f3f0c67100a272bba3b78f",
+  "project": "openpreserve/format-corpus",
+  "path": "jhove-errors/PDF-HUL-34/jcpe13896_am.pdf",
+  "commit": "be8d9e968cf857859ef2da032baaaa37252bd977",
+  "must": [
+   "induction and resolution of peri-implant mucositis"
+  ],
+  "not": [
+   "inductio n",
+   "impla n t"
+  ]
+ },
+ {
+  "n": 22,
+  "name": "joined-words.pdf",
+  "sha256": "4db9f5e127325b375689ed8336fa71fa61b2d3068a796fbdf1ae78ee396e1576",
+  "project": "apache/pdfbox",
+  "path": "pdfbox/src/test/resources/input/PDFBOX-3042-003177-p2.pdf",
+  "commit": "335b9427968ab3340955a699adc56b61d930484d",
+  "must": [
+   "Federal Tort Claims"
+  ],
+  "not": [
+   "FederalTort",
+   "SamuelCleveland"
+  ]
+ },
+ {
+  "n": 22,
+  "name": "korean-spaces.pdf",
+  "sha256": "31e288b798efe06f5eee3a6cc3d1c6770ecd6c83408188f7eff7538fd933d456",
+  "project": "mozilla/pdf.js",
+  "path": "test/pdfs/bug1627427_reduced.pdf",
+  "commit": "79cabe3657648676ceaeb76d3677fd1abff73e77",
+  "must": [
+   "눈이 올 듯하더니"
+  ]
+ },
+ {
+  "n": 23,
+  "name": "ligature-characters.pdf",
+  "sha256": "7ac8ec08037168a6c55e770e577341483b6bff4de604c3410857248ae9f371c6",
+  "project": "jsvine/pdfplumber",
+  "path": "tests/pdfs/issue-848.pdf",
+  "commit": "af4c1b149d736e876197c345a6b0378d17b3d189",
+  "must": [
+   "officer"
+  ],
+  "not": [
+   "ﬃ",
+   "ﬁ"
+  ]
+ },
+ {
+  "n": 24,
+  "name": "ruby.docx",
+  "sha256": "6c5940209c085fd384a555aeb80e16c4a3a495415839d7366a7c76ddcda4501f",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/ooxmlexport/data/tdf49073.docx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "鬼門",
+   "方角",
+   "凝視"
+  ]
+ },
+ {
+  "n": 24,
+  "name": "ruby-in-text.docx",
+  "sha256": "181b561b0a6aa868ac6df461c36452b02a21a63ff59b68d5fec247cb53dc9662",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/rtfexport/data/tdf138779.docx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "今日"
+  ]
+ },
+ {
+  "n": 25,
+  "name": "table-row-lost.rtf",
+  "sha256": "49db62c6029ff58348d2964920d162c4cbb69a3198a7067232afdb97a67a593d",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/writerfilter/filters-test/data/pass/sf_2063317381c4a46d642c79a4b1817dc0-108116-minimized.rtf",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "Luogo e Data di nascita",
+   "E-mail"
+  ]
+ },
+ {
+  "n": 25,
+  "name": "table-lost.rtf",
+  "sha256": "33135d66f1a59bbf83d1f6337303cc24605760151c35e271118e0e4ec2e4807f",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/layout/data/forcepoint93-1.rtf",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "Trūksta mokinių",
+   "Teiginys"
+  ]
+ },
+ {
+  "n": 26,
+  "name": "table-in-paragraph.docx",
+  "sha256": "0627e9c1e5b4e7ba5db641c0215e357d4eb0ebb82471a09b621f9b8f5dce2005",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/ooxmlimport/data/tdf111550.docx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "[inner:A1]"
+  ],
+  "told": true
+ },
+ {
+  "n": 26,
+  "name": "hidden-by-default.docx",
+  "sha256": "0b14b3d58ee8b4f349e5a4c6dc63ab37bd4bf00017db8557584dfad9d46d99d4",
+  "project": "plutext/docx4j",
+  "path": "docx4j-core-tests/src/test/resources/styles/toggle-w1/tg2-defaults.docx",
+  "commit": "e2807baac9ab731407bbdeabf2bb33d552153392",
+  "must": [
+   "D01_DEFAULTS_ONLY"
+  ],
+  "told": true
+ },
+ {
+  "n": 27,
+  "name": "parts-in-root.xlsx",
+  "sha256": "655b1003ead7a4ec711733ef0f1139ef72c5b5465a8df30514206d1ee959ff72",
+  "project": "tafia/calamine",
+  "path": "tests/minimal_package.xlsx",
+  "commit": "89850f232f0128fb886dc82201f9bb2c7c53dfbf",
+  "must": [
+   "ARREST BOOKINGS"
+  ]
+ },
+ {
+  "n": 27,
+  "name": "main-part-other-name.docx",
+  "sha256": "10819d3a9c5a582174851a35241a0b261c1bb91d7460fc5ac699827a6271cbb0",
+  "project": "LibreOffice/core",
+  "path": "sw/qa/extras/ooxmlexport/data/tdf104713_undefinedStyles.docx",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "Trial data",
+   "Second statement"
+  ]
+ },
+ {
+  "n": 28,
+  "name": "zip-times.xlsx",
+  "sha256": "0b32859ab2e325bf48725a403373d420eb789f84c47c9e4f7f54ec96582a0d23",
+  "project": "dotnet/Open-XML-SDK",
+  "path": "test/DocumentFormat.OpenXml.Tests.Assets/assets/TestFiles/Revision_NameCommentChange.xlsx",
+  "commit": "431ab05cf160248cc3885a4a766026d4f8243792",
+  "must": [
+   "Sheet1",
+   "Sheet3"
+  ]
+ },
+ {
+  "n": 28,
+  "name": "zip-times-2.xlsx",
+  "sha256": "0915acf26f4bf9484b649702fa3544123cc802bf4efda7ebeb82c2759cacf281",
+  "project": "ClosedXML/ClosedXML",
+  "path": "ClosedXML.Tests/Resource/TryToLoad/InvalidPrintTitles2.xlsx",
+  "commit": "057f5976c788d97e8eac86d1a528bd5411d9386e",
+  "must": [
+   "MAIL PLAN",
+   "LETTERSHOP"
+  ]
+ },
+ {
+  "n": 29,
+  "name": "page-without-size.pdf",
+  "sha256": "0233db11499ffbde327ff962b5dd3292d5389fa7d538c095616dbb5d0f38c082",
+  "project": "openpreserve/format-corpus",
+  "path": "pdf-handbuilt-test-corpus/T02-03_008_page-object-mediabox-missing.pdf",
+  "commit": "be8d9e968cf857859ef2da032baaaa37252bd977",
+  "must": [
+   "Hello PDF-world"
+  ]
+ },
+ {
+  "n": 29,
+  "name": "page-without-size-2.pdf",
+  "sha256": "3d9f7d6f1ed4bc07f62dabdb3412f74f1529d24730f98a8b1a57c1e1944f18c2",
+  "project": "qpdf/qpdf",
+  "path": "qpdf/qtest/qpdf/page-no-content.pdf",
+  "commit": "004d625cca66c7686d732b153e8f116c84753b02",
+  "must": [
+   "Potato"
+  ]
+ },
+ {
+  "n": 30,
+  "name": "empty-repeats.ods",
+  "sha256": "0a85fa4cff2979c997970c5abfb7ea98397d1df6b1efe62ce63d5b6fdc898f2a",
+  "project": "tdf/odftoolkit",
+  "path": "odfdom/src/test/resources/test-input/Basic.ods",
+  "commit": "7cf7a0ba6432268628cf3c8c066234c9ede7e624",
+  "must": [
+   "DoubleAtStart",
+   "Quadruple"
+  ]
+ },
+ {
+  "n": 30,
+  "name": "empty-repeats-2.ods",
+  "sha256": "6f5d4c0822ec2d9d79d70f28a8b5212da88acfff744755d2fdceb4fa980d731a",
+  "project": "LibreOffice/core",
+  "path": "sc/qa/unit/data/ods/tdf136551.ods",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "Opening balance",
+   "Board Reports"
+  ]
+ },
+ {
+  "n": 30,
+  "name": "too-many-cols-rows.ods",
+  "sha256": "17f076bfb3abdaeedb8b364f5a99610348dd3c1acf56491860189d37b302bc8f",
+  "project": "LibreOffice/core",
+  "path": "sc/qa/unit/data/ods/too-many-cols-rows.ods",
+  "commit": "a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "must": [
+   "11",
+   "21"
+  ]
+ },
+ {
+  "n": 30,
+  "name": "bad-repeat-columns.ods",
+  "sha256": "1432cb64c7284d431885c818d18ffbdc1dff57f9867274f796389682c6c4ac0c",
+  "project": "PHPOffice/PhpSpreadsheet",
+  "path": "tests/data/Reader/Ods/BadRepeatCol.ods",
+  "commit": "4245584f06ee5c180aa3a75bc6c83bda6327d001",
+  "must": [
+   "4",
+   "9"
+  ]
+ },
+ {
+  "n": 30,
+  "name": "bad-repeat-rows.ods",
+  "sha256": "25da038cb8ff7cffa34083db2bd6f00d8ec9ddc913713dbf896a9bcd6a196348",
+  "project": "PHPOffice/PhpSpreadsheet",
+  "path": "tests/data/Reader/Ods/BadRepeatRow.ods",
+  "commit": "4245584f06ee5c180aa3a75bc6c83bda6327d001",
+  "must": [
+   "2",
+   "3"
+  ]
+ },
+ {
+  "n": 31,
+  "name": "sheet-without-id.xlsx",
+  "sha256": "6fc31142a3db9f17e391e61dcd226959c501d41384df5f83580c15c52e78aff4",
+  "project": "ClosedXML/ClosedXML",
+  "path": "ClosedXML.Tests/Resource/TryToLoad/SheetsWithoutRelId.xlsx",
+  "commit": "057f5976c788d97e8eac86d1a528bd5411d9386e",
+  "must": [
+   "Sheet1"
+  ]
+ },
+ {
+  "n": 32,
+  "name": "hidden.html",
+  "must": [
+   "Unseen words"
+  ],
+  "told": true
+ },
+ {
+  "n": 33,
+  "name": "one-bad-byte.csv",
+  "must": [
+   "Zürich",
+   "東京",
+   "Østergård"
+  ]
+ },
+ {
+  "n": 33,
+  "name": "one-bad-byte.html",
+  "must": [
+   "Köln",
+   "Zürich"
+  ]
+ },
+ {
+  "n": 34,
+  "name": "unclosed-title.html",
+  "must": [
+   "Words of the page"
+  ],
+  "told": true
+ },
+ {
+  "n": 37,
+  "name": "actualtext-fi.pdf",
+  "must": [
+   "The office of the town"
+  ]
+ },
+ {
+  "n": 37,
+  "name": "actualtext-letter.pdf",
+  "must": [
+   "MATERIALS AND METHODS"
+  ]
+ },
+ {
+  "n": 38,
+  "name": "prefix-chart.pptx",
+  "sha256": "65310e4ed281eac6f972bd8693b848698a4ebf8c99bcd4f71a743c5ef13052e6",
+  "made": "rewrap.py, rule prefixes, from scanny/python-pptx features/steps/test_files/cht-ticklabels-props.pptx at 278b47b1dedd5b46ee84c286e77cdfb0bf4594be",
+  "must": [
+   "Category 1",
+   "Series 3"
+  ]
+ },
+ {
+  "n": 38,
+  "name": "prefix-header.docx",
+  "sha256": "662488c2e4fbed9633694916bef2bb62de0b250bd86ab6583256657d25dfdd81",
+  "made": "rewrap.py, rule prefixes, from Unstructured-IO/unstructured example-docs/handbook-1p.docx at 3e9fb767e0c74255549f8cdd930777a10fa9dc00",
+  "must": [
+   "US Trustee Handbook",
+   "Copyright"
+  ]
+ },
+ {
+  "n": 38,
+  "name": "prefix-link.docx",
+  "sha256": "fb5e8f8f0d9a5e1d4a7e20cde83ab526d02954df9cacc6f52657e6b1bde00115",
+  "made": "rewrap.py, rule prefixes, from Unstructured-IO/unstructured example-docs/hlink-meta.docx at 3e9fb767e0c74255549f8cdd930777a10fa9dc00",
+  "must": [
+   "(https://foo.com)"
+  ]
+ },
+ {
+  "n": 38,
+  "name": "prefix-merged-cell.dotx",
+  "sha256": "95fcc95976e89ef25e6548afb63eb616c59b3384661dce6bf783a7b9849c96ca",
+  "made": "rewrap.py, rule prefixes, from dotnet/Open-XML-SDK test/DocumentFormat.OpenXml.Tests.Assets/assets/TestDataStorage/v2FxTestFiles/wordprocessing/O12 templates/Invoice1_TP10072676.dotx at 431ab05cf160248cc3885a4a766026d4f8243792",
+  "must": [
+   "Company Slogan"
+  ]
+ },
+ {
+  "n": 39,
+  "name": "field-reference.docx",
+  "sha256": "00b8354a5646ac028aee199de475db4478491ebb0a146783ab5bfd8ef2f8e3af",
+  "made": "rewrap.py, rule entities, from LibreOffice/core sw/qa/extras/odfexport/data/tdf135144.docx at a15d10e84f789df259e5ce5cae10dfa00ba09839",
+  "not": [
+   "Examples of style use | 1"
+  ]
+ },
+ {
+  "n": 40,
+  "name": "many-pages.pdf",
+  "must": [
+   "Page 4000 words"
+  ],
+  "seconds": 5
+ },
+ {
+  "n": 41,
+  "name": "font-never-closed.html",
+  "must": [
+   "last words"
+  ]
+ },
+ {
+  "n": 42,
+  "name": "one-wide-row.csv",
+  "must": [
+   "c6399"
+  ]
+ },
+ {
+  "n": 43,
+  "name": "ways-tracking.pdf",
+  "sha256": "2425308d8744ef36ffa0c3f4ec9535bb53b81766997a4971ec34543e074d53bf",
+  "made": "ways.py",
+  "not": [
+   "N T R O D"
+  ]
+ },
+ {
+  "n": 44,
+  "name": "ways-drop-cap.pdf",
+  "sha256": "4e6f81eec8a3d1a24c8695e04f9353c5d3163f037bf78587b52f8e0734c4d059",
+  "made": "ways.py",
+  "must": [
+   "affinity of"
+  ],
+  "not": [
+   "Treports",
+   "ofseven"
+  ]
+ },
+ {
+  "n": 43,
+  "name": "makers-chromium.pdf",
+  "sha256": "c38ff2c923f24152ed42dd3ba60193c92e2077add3a4d3f64d2a09030d194e8e",
+  "made": "makers.py",
+  "must": [
+   "INTRODUCTION AND METHODS"
+  ]
+ },
+ {
+  "n": 43,
+  "name": "makers-libreoffice.pdf",
+  "sha256": "1d553a54ac6f37b598b585874449cb4061163c9085b15ddd490622061446d11a",
+  "made": "makers.py",
+  "must": [
+   "INTRODUCTION AND METHODS"
+  ]
+ },
+ {
+  "n": 44,
+  "name": "makers-pdflatex.pdf",
+  "sha256": "59d6d8b2eabfe9ae8a1a6af64766065d82baec8b77b104c38a91f71e00788916",
+  "made": "makers.py",
+  "not": [
+   "Oncethe",
+   "uponriver"
+  ]
+ },
+ {
+  "n": 44,
+  "name": "makers-chromium.pdf",
+  "sha256": "c38ff2c923f24152ed42dd3ba60193c92e2077add3a4d3f64d2a09030d194e8e",
+  "made": "makers.py",
+  "not": [
+   "Onupceo"
+  ]
+ },
+ {
+  "n": 45,
+  "name": "makers-groff.pdf",
+  "sha256": "4d1e3f43b1007ad71bb4fb82cabe07646529452e30e4c90e2a78eb7be2896602",
+  "made": "makers.py",
+  "must": [
+   "CO2 and H2O"
+  ]
+ },
+ {
+  "n": 45,
+  "name": "makers-libreoffice.pdf",
+  "sha256": "1d553a54ac6f37b598b585874449cb4061163c9085b15ddd490622061446d11a",
+  "made": "makers.py",
+  "must": [
+   "CO2 and H2O"
+  ]
+ },
+ {
+  "n": 46,
+  "name": "makers-ghostscript.pdf",
+  "sha256": "741104e9dea8b993cbcbb3bbd2befb5730d6887d6ced743759c8f938c3ccc9c2",
+  "made": "makers.py",
+  "must": [
+   "staff filed",
+   "seven quick",
+   "valley near"
+  ]
+ },
+ {
+  "n": 47,
+  "name": "makers-cairo.pdf",
+  "sha256": "7c674ba963137be3bc034af3007690bd0d6a4cfc0a10b8b8dbf35cc7c6951b37",
+  "made": "makers.py",
+  "must": [
+   "staff filed fluent",
+   "affinity of seven"
+  ]
+ },
+ {
+  "n": 48,
+  "name": "huge-allocation.pdf",
+  "sha256": "0b206f50f345d3a012ef038bcde4dceb772044fcb6c9bbccccfc216bacbfdf98",
+  "made": "fuzzing",
+  "seconds": 1
+ },
+ {
+  "n": 48,
+  "name": "huge-allocation-fuzz.pdf",
+  "sha256": "a9a070e1f2b095269f1d903561cc7c787a6f4d89137223f53adb6870162129a3",
+  "made": "fuzzing",
+  "seconds": 1
+ },
+ {
+  "n": 49,
+  "name": "sheet-in-latin-1.xlsx",
+  "sha256": "1428f774dd01d4c5489de8be56c81fe61bf5fffb5e082956763d32d272bba20f",
+  "project": "LibreOffice/core",
+  "path": "sc/qa/unit/data/xlsx/tdf76115.xlsx",
+  "must": [
+   "Descrição",
+   "Situação NF-e"
+  ]
+ },
+ {
+  "n": 50,
+  "name": "many-parts.eml",
+  "must": [
+   "Part words"
+  ]
+ },
+ {
+  "n": 50,
+  "name": "nested-mail.eml",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 51,
+  "name": "deep-groups.rtf",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 52,
+  "name": "deep-sections.odt",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 53,
+  "name": "wide-row.html",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 53,
+  "name": "wide-row.docx",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 53,
+  "name": "wide-row.xlsx",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 54,
+  "name": "many-slides.pptx",
+  "must": [
+   "Slide 1",
+   "Slide 4200"
+  ]
+ },
+ {
+  "n": 55,
+  "name": "nested.xml",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 55,
+  "name": "nested.json",
+  "must": [
+   "first words"
+  ]
+ },
+ {
+  "n": 56,
+  "name": "nested-text-arrays.pdf",
+  "seconds": 5
+ },
+ {
+  "n": 56,
+  "name": "hang-fuzz.pdf",
+  "sha256": "aa7d1f8ac886e5b7a65ab0aed89e4ad76857fc1ef354d1529538c0d4443624b1",
+  "made": "fuzzing",
+  "seconds": 10
+ },
+ {
+  "n": 57,
+  "name": "slow-picture.pdf",
+  "sha256": "fea82d298c41870a9bd7bda45f10018bdaccfd7b374f985b5beaa6461543bdb3",
+  "made": "fuzzing",
+  "ocr": "caller",
+  "seconds": 5
+ },
+ {
+  "n": 57,
+  "name": "slow-picture-long.pdf",
+  "sha256": "d475051a05906b91e8a517aedad3eca5f0325aabb3262b5d1311af1b7af2b97a",
+  "made": "fuzzing",
+  "ocr": "caller",
+  "seconds": 5
+ },
+ {
+  "n": 58,
+  "name": "upright-panic.pdf",
+  "made": "fuzzing",
+  "seconds": 1
+ },
+ {
+  "n": 59,
+  "name": "numfmt-panic.xlsx",
+  "must": [
+   "1"
+  ],
+  "seconds": 1
+ },
+ {
+  "n": 59,
+  "name": "numfmt-fuzz.xls",
+  "sha256": "d2939abbf12354a5046f901b7615c401305ef6b73a8587ebfccdca69f1993c2b",
+  "made": "fuzzing",
+  "seconds": 1
+ },
+ {
+  "n": 60,
+  "name": "embedded-cut.pptx",
+  "must": [
+   "slideword"
+  ],
+  "not": [
+   "embeddedword"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 60,
+  "name": "embedded-24f56e90-cut-50.pptx",
+  "sha256": "2382b4bd6459d45832f8c05546fd6dc247101ad2d798efa02cd88da98774e32c",
+  "made": "damage cut-50 of a test file of apache/tika (sha256 24f56e90...)",
+  "must": [
+   "Slide2Header"
+  ],
+  "not": [
+   "Sheet1"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 60,
+  "name": "embedded-4f33c1d2-cut-50.pptx",
+  "sha256": "0fe3fd737abfb3029aeec6d867b387ab676720177dda161b6b98b93ee72e74ce",
+  "made": "damage cut-50 of a test file of plutext/docx4j (sha256 4f33c1d2...)",
+  "must": [
+   "Subtitle",
+   "Second"
+  ],
+  "not": [
+   "Sheet1"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 60,
+  "name": "embedded-4954aef3-lost-directory.pptx",
+  "sha256": "6f1b2806c0b228990673383a5696dc7836f33a76fde780d11636e07901e25820",
+  "made": "damage lost-directory of a test file of LibreOffice/core (sha256 4954aef3...)",
+  "must": [
+   "Stacked"
+  ],
+  "not": [
+   "Sheet1"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 61,
+  "name": "cut-picture.pdf",
+  "png": true,
+  "seconds": 5
+ },
+ {
+  "n": 61,
+  "name": "cut-picture.jpg",
+  "sha256": "9ef233595bd7e307c63053a6b6955dbb0654ec71c870bff7928ccef250f48cab",
+  "made": "a 16 x 16 JPEG made by Pillow, cut at 90 % of its 758 bytes",
+  "png": true,
+  "seconds": 5
+ },
+ {
+  "n": 62,
+  "name": "jxl-stack.bmp",
+  "sha256": "5c1f5bbd7d97a1e9d9ebc2db87c65e4823e7541bab168d97fdd3629899df0561",
+  "made": "fuzzing",
+  "seconds": 5
+ },
+ {
+  "n": 63,
+  "name": "dxf-quote-first-line.dxf",
+  "sha256": "0dda2fb52d4135e78abfe2f194afdbd2831c2e203b22c225aae46175e4900439",
+  "made": "damage unclosed (a quote before the first line) of a test file of LibreOffice/core (sha256 2a2674f7...)",
+  "must": [
+   "LINE"
+  ],
+  "seconds": 5
+ },
+ {
+  "n": 63,
+  "name": "dxf-mixed-line-ends.dxf",
+  "sha256": "e00a9c10a609bb5d09aafc90f02dad714c72e98184f1e4b202301c4b61e88753",
+  "made": "damage mixed-ends (CR, LF and CRLF in turn) of a test file of LibreOffice/core (sha256 2a2674f7...)",
+  "must": [
+   "LINE"
+  ],
+  "seconds": 5
+ },
+ {
+  "n": 63,
+  "name": "dxf-utf16-mark.dxf",
+  "sha256": "8e89df9bf742dd1309ac2a6a8aec18ab089a1910c8976600053f31deb5bb9b42",
+  "made": "damage encoding (a UTF-16 byte order mark before the ASCII text) of a test file of LibreOffice/core (sha256 2a2674f7...)",
+  "must": [
+   "LINE"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 64,
+  "name": "dxf-cut-tables-only.dxf",
+  "sha256": "78c3d796565da757dff0ba058a7922a2ff787777c79e0e00f645ad3eb4f278ee",
+  "made": "damage cut-10 of a test file of mozman/ezdxf (sha256 5ed4ceca...)",
+  "must": [
+   "LEICA_DISTO_ID",
+   "ByLayer"
+  ],
+  "told": true,
+  "seconds": 5
+ },
+ {
+  "n": 65,
+  "name": "slow-page-fuzz.pdf",
+  "sha256": "75109ffa0746311b3c0eb1d4d3229655cac40c02f0dee715ee37276bebf74e36",
+  "made": "fuzzing",
+  "png": "time",
+  "seconds": 10
+ },
+ {
+  "n": 66,
+  "name": "ocr-slow-refusal.pdf",
+  "sha256": "3f0cb44d216ccb19af3547a97005c36fcd90fc60b6af271dca23992dc6de3e49",
+  "made": "fuzzing",
+  "ocr": "caller",
+  "time": true,
+  "seconds": 10
+ },
+ {
+  "n": 67,
+  "name": "dxf-insert-hang.dxf",
+  "sha256": "67fc0d7318a7358da0f8e8536bb67b76c04cbaa3fc0468a77192ca2cdbf1cd25",
+  "made": "fuzzing",
+  "time": true,
+  "seconds": 10
+ },
+ {
+  "n": 68,
+  "name": "many-pages-one-content.pdf",
+  "sha256": "20fc7123ebd3d329ac83158e50e2bcee86f56ea6f98dae8415ee8d42cbdda6f3",
+  "made": "many.py: one content stream of 20 MB unpacked, the content of every page named from 1,000 places",
+  "time": true,
+  "seconds": 10
+ },
+ {
+  "n": 68,
+  "name": "many-pages-one-form.pdf",
+  "sha256": "d428cadc5b95335aa0591c4a6480e3853d1bc5db5ec8aeb7853ecb1e6e4b9b62",
+  "made": "many.py: one form of 20 MB unpacked, drawn by every page named from 1,000 places",
+  "time": true,
+  "seconds": 10
+ },
+ {
+  "n": 69,
+  "name": "many-pages-one-picture.pdf",
+  "sha256": "e6379b1419677e6d647cfd195bdea72229ad947333235bad025216d8b7914cf5",
+  "made": "many.py: one picture of 2000 x 2000 pixels, drawn by every page named from 1,000 places",
+  "ocr": "tesseract",
+  "time": true,
+  "seconds": 10
+ },
+ {
+  "n": 70,
+  "name": "many-drawings-one-picture.docx",
+  "sha256": "644bc2293d195bb354972a79e54ee220e58013096f4463aa22e4ab308b500509",
+  "made": "many.py: one picture of 2000 x 2000 pixels, under every drawing named from 1,000 places",
+  "ocr": "tesseract",
+  "time": true,
+  "seconds": 10,
+  "images": true
+ },
+ {
+  "n": 70,
+  "name": "many-images-one-picture.odt",
+  "sha256": "19e3e33f807b561fe4bfbe4184c127e00d7674510f9c4f7dec5c7ee4fec460d4",
+  "made": "many.py: one picture of 2000 x 2000 pixels, under every draw:image named from 1,000 places",
+  "ocr": "tesseract",
+  "time": true,
+  "seconds": 10,
+  "images": true
+ },
+ {
+  "n": 71,
+  "name": "odt-object-text.odt",
+  "sha256": "616868b53357d63ec233998f9edfd6b275312bc248c5f5921a5d04d78efa4c01",
+  "made": "many.py: an ODT whose one frame embeds a text document (Object1)",
+  "must": [
+   "main text",
+   "shared object words"
+  ],
+  "seconds": 5,
+  "told": true
+ },
+ {
+  "n": 71,
+  "name": "odt-object-chart.odt",
+  "sha256": "d7fac2b42eda6492978ccfbc808a40b4b307928016093341c37a5812794a56fe",
+  "made": "many.py: an ODT whose one frame embeds a chart (Object1)",
+  "must": [
+   "main text",
+   "shared chart title"
+  ],
+  "seconds": 5,
+  "told": true
+ },
+ {
+  "n": 72,
+  "name": "jxl-chain-a39c4b14.json",
+  "sha256": "a39c4b14c72716556cfca9f783033685f0dd530450d25e5339037e392a09beb7",
+  "made": "fuzzing (round 12): a JPEG XL codestream under another extension",
+  "time": true,
+  "seconds": 5
+ },
+ {
+  "n": 72,
+  "name": "jxl-chain-ce9670b2.json",
+  "sha256": "ce9670b26867c874776f1adb915e355429777ade1ff97034c595a1b984cf9b7c",
+  "made": "fuzzing (round 12): a JPEG XL codestream under another extension",
+  "time": true,
+  "seconds": 5
+ },
+ {
+  "n": 72,
+  "name": "jxl-chain-65b6d077.txt",
+  "sha256": "65b6d0777a98c31e042da65f8387b35756e4fd1852acfe00af8d70edc24ca490",
+  "made": "fuzzing (round 12): a JPEG XL codestream under another extension",
+  "time": true,
+  "seconds": 5
+ },
+ {
+  "n": 72,
+  "name": "jxl-chain-73ff3010.txt",
+  "sha256": "73ff3010bf803b76d3576546c502d8ab1080574a72bb1f6da583e4b95817877a",
+  "made": "fuzzing (round 12): a JPEG XL codestream under another extension",
+  "time": true,
+  "seconds": 5
+ }
+]

@@ -1,5 +1,11 @@
-//! Markdown emitted directly into the document's bounded output buffer.
+//! Markdown emitted directly into the document's bounded output buffer, and the
+//! other outputs of a document read back from it: text, HTML, XML and JSON.
 use doctwill_core::{Builder, Kind, Result, Source};
+
+pub mod inline;
+pub mod outline;
+mod output;
+pub use output::{Output, render};
 
 fn cell(out: &mut Builder, text: &str) -> Result<()> {
     let mut at = 0;
@@ -61,6 +67,9 @@ pub fn table_row<'a>(
     )
 }
 
+mod header;
+pub use header::Header;
+
 use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
@@ -71,7 +80,9 @@ pub struct Grid {
     anchors: Vec<usize>,
     row: usize,
     next_merge: usize,
+    header: Header,
     header_rows: usize,
+    declared: usize,
 }
 impl Grid {
     pub fn new(
@@ -97,6 +108,7 @@ impl Grid {
             rows,
             columns,
             headers: Vec::new(),
+            header_rows: Vec::new(),
             merges,
             range,
             cells: out.include_table_cells.then(Vec::new),
@@ -107,12 +119,15 @@ impl Grid {
             anchors: vec![0; columns],
             row: 0,
             next_merge: 0,
+            header: Header::default(),
             header_rows: 1,
+            declared: 0,
         })
     }
     /// Preserve explicitly declared header bands in span-bearing markup.
     pub fn set_header_rows(&mut self, count: usize) {
         self.header_rows = count;
+        self.declared = count;
     }
 
     pub fn row(&mut self, out: &mut Builder, fields: &[String], source: Source) -> Result<()> {
@@ -122,19 +137,8 @@ impl Grid {
             return Err(invalid("table dimensions changed"));
         }
         let header = self.row == 1;
-        if header
-            || (self.row == 2
-                && table
-                    .headers
-                    .iter()
-                    .filter(|s| !s.trim().is_empty())
-                    .count()
-                    == 1
-                && fields.len() > 1)
-        {
-            table.headers = fields.to_vec();
-        }
         if table.merges.is_empty() {
+            self.header.row(fields.iter().map(String::as_str));
             if let Some(cells) = &mut table.cells {
                 for (c, value) in fields.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
                     cells.push(doctwill_core::TableCell::single(self.row, c + 1, value));
@@ -175,6 +179,8 @@ impl Grid {
             }
         }
         out.append(if markdown { "|" } else { "<tr>" })?;
+        // What stands below a merged cell names no column either.
+        let mut shown = Vec::with_capacity(fields.len());
         for c in 0..table.columns {
             let value = fields.get(c).map_or("", String::as_str);
             let anchor = table
@@ -199,8 +205,10 @@ impl Grid {
                         " → |"
                     })?;
                 }
+                shown.push("");
                 continue;
             }
+            shown.push(value);
             if !markdown {
                 out.append(if self.row <= self.header_rows {
                     "<th"
@@ -238,6 +246,7 @@ impl Grid {
                     rowspan: anchor.map_or(1, |m| m.rowspan),
                     colspan: anchor.map_or(1, |m| m.colspan),
                     text: value.to_owned(),
+                    value: None,
                 });
             }
             if markdown {
@@ -255,7 +264,8 @@ impl Grid {
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
                 .replace("\r\n", "\n")
-                .replace(['\n', '\r'], "<br>");
+                // The space keeps words apart for readers that only drop the tags.
+                .replace(['\n', '\r'], "<br> ");
             out.append(&escaped)?;
             out.append(if self.row <= self.header_rows {
                 "</th>"
@@ -263,6 +273,7 @@ impl Grid {
                 "</td>"
             })?;
         }
+        self.header.row(shown.into_iter().take(fields.len()));
         if markdown {
             if header {
                 out.append("\n|")?;
@@ -292,6 +303,8 @@ impl Grid {
             return Err(invalid("incomplete grid"));
         }
         self.table.end_block = out.doc.blocks.len();
+        (self.table.headers, self.table.header_rows) =
+            self.header.read(&self.table.merges, self.declared);
         out.doc.tables.push(self.table);
         Ok(())
     }
@@ -306,9 +319,195 @@ pub fn grid(
     if width == 0 {
         return Ok(());
     }
+    let merges = if matches!(source, Source::Sheet { .. }) {
+        merges
+    } else {
+        drawable(out, fields, width, merges)
+    };
     let mut grid = Grid::new(out, source.clone(), fields.len(), width, merges, None)?;
     for row in fields {
         grid.row(out, row, source.clone())?;
     }
     grid.finish(out)
+}
+
+/// The merged cells of a table in a document that can be drawn. A merged cell
+/// shows one value, so one that would hide another value, cross a merged cell
+/// kept before it or reach past the table is left out with a notice, and its
+/// cells are read one by one: a table detected on a page or written by a
+/// careless program then keeps all of its text instead of failing the whole
+/// file. Worksheets keep their own rule, as Excel shows a merge over values.
+fn drawable(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    width: usize,
+    mut merges: Vec<Merge>,
+) -> Vec<Merge> {
+    if merges.is_empty() {
+        return merges;
+    }
+    merges.sort_by_key(|m| (m.row, m.column));
+    let rows = fields.len();
+    // The columns of each row that hold a value, in order.
+    let filled: Vec<Vec<usize>> = fields
+        .iter()
+        .map(|row| {
+            let values = row.iter().enumerate().filter(|(_, v)| !v.is_empty());
+            values.map(|(c, _)| c).collect()
+        })
+        .collect();
+    // The last row that a merged cell kept so far covers, column by column.
+    let mut covered = vec![0; width];
+    let mut kept = Vec::with_capacity(merges.len());
+    let mut dropped = 0;
+    for m in merges {
+        let fits = m.row >= 1
+            && m.column >= 1
+            && m.rowspan >= 1
+            && m.colspan >= 1
+            && m.row <= rows
+            && m.rowspan <= rows + 1 - m.row
+            && m.column <= width
+            && m.colspan <= width + 1 - m.column;
+        if !fits {
+            dropped += 1;
+            continue;
+        }
+        let (top, bottom) = (m.row, m.row + m.rowspan - 1);
+        let columns = m.column - 1..m.column - 1 + m.colspan;
+        // Merged cells kept before start no lower, so one that meets this
+        // one covers its top row.
+        let crosses = covered[columns.clone()].iter().any(|&end| end >= top);
+        let hides = || {
+            (top..=bottom).any(|r| {
+                let row = &filled[r - 1];
+                let from = row.partition_point(|&c| c < columns.start);
+                let mut inside = row[from..].iter().take_while(|&&c| c < columns.end);
+                inside.any(|&c| (r, c) != (top, columns.start))
+            })
+        };
+        if crosses || hides() {
+            dropped += 1;
+            continue;
+        }
+        covered[columns].fill(bottom);
+        kept.push(m);
+    }
+    if dropped > 0 {
+        let table = out.doc.tables.len() + 1;
+        out.warn(if dropped == 1 {
+            format!(
+                "Ignored a merged cell of table {table} that would hide text, cross another \
+                 merged cell or reach past the table; its cells are read one by one."
+            )
+        } else {
+            format!(
+                "Ignored {dropped} merged cells of table {table} that would hide text, cross \
+                 other merged cells or reach past the table; their cells are read one by one."
+            )
+        });
+    }
+    kept
+}
+
+#[cfg(test)]
+mod drawable_tests {
+    use super::*;
+    use doctwill_core::{Format, Limits};
+    use std::path::Path;
+
+    fn builder() -> Builder {
+        let path = Path::new("schedule.pdf");
+        Builder::new(path, Format::Pdf, b"x", Limits::default()).unwrap()
+    }
+
+    fn rows(cells: &[&[&str]]) -> Vec<Vec<String>> {
+        let row = |r: &&[&str]| r.iter().map(|c| (*c).to_owned()).collect();
+        cells.iter().map(row).collect()
+    }
+
+    fn merge(row: usize, column: usize, rowspan: usize, colspan: usize) -> Merge {
+        Merge {
+            row,
+            column,
+            rowspan,
+            colspan,
+        }
+    }
+
+    // A table found on a page: the last column has no rules between the rows
+    // of one name, yet its text stands in the first and the last of them.
+    fn schedule() -> Vec<Vec<String>> {
+        rows(&[
+            &["Name", "Day", "Time"],
+            &["Ann", "Mon", "9:30"],
+            &["", "Tue", ""],
+            &["", "Wed", "Late"],
+        ])
+    }
+
+    #[test]
+    fn a_merged_cell_over_text_of_a_page_is_not_drawn_and_its_text_is_read() {
+        let mut out = builder();
+        let merges = vec![merge(2, 1, 3, 1), merge(2, 3, 3, 1)];
+        grid(&mut out, &schedule(), merges, Source::Page { page: 1 }).unwrap();
+        assert!(out.doc.content.contains("Late") && out.doc.content.contains("9:30"));
+        assert_eq!(out.doc.tables[0].merges, [merge(2, 1, 3, 1)]);
+        assert_eq!(
+            out.doc.warnings,
+            [
+                "Ignored a merged cell of table 1 that would hide text, cross another merged \
+              cell or reach past the table; its cells are read one by one."
+            ]
+        );
+    }
+
+    #[test]
+    fn crossing_merged_cells_keep_the_first_and_one_past_the_table_is_left_out() {
+        let mut out = builder();
+        let fields = rows(&[&["A", "", "B"], &["", "", ""], &["C", "", "D"]]);
+        let merges = vec![
+            merge(1, 2, 2, 2),
+            merge(1, 1, 2, 2),
+            merge(1, 1, 2, 2),
+            merge(3, 2, 2, 1),
+            merge(3, 3, 1, 0),
+        ];
+        grid(&mut out, &fields, merges, Source::Page { page: 1 }).unwrap();
+        assert_eq!(out.doc.tables[0].merges, [merge(1, 1, 2, 2)]);
+        assert!(out.doc.warnings[0].starts_with("Ignored 4 merged cells of table 1"));
+        assert!(
+            ["A", "B", "C", "D"]
+                .iter()
+                .all(|v| out.doc.content.contains(v))
+        );
+    }
+
+    #[test]
+    fn merged_cells_over_empty_cells_stay_without_a_notice() {
+        let mut out = builder();
+        let fields = rows(&[
+            &["Name", "Day", "Time"],
+            &["Ann", "Mon", "9:30"],
+            &["", "Tue", ""],
+        ]);
+        let merges = vec![merge(2, 1, 2, 1), merge(2, 3, 2, 1)];
+        grid(&mut out, &fields, merges.clone(), Source::Page { page: 1 }).unwrap();
+        assert_eq!(out.doc.tables[0].merges, merges);
+        assert!(out.doc.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_worksheet_keeps_its_merge_over_a_value_and_omits_the_value() {
+        let mut out = builder();
+        let sheet = Source::Sheet {
+            sheet: "Plan".into(),
+            row: None,
+        };
+        let merges = vec![merge(2, 3, 3, 1)];
+        grid(&mut out, &schedule(), merges.clone(), sheet).unwrap();
+        assert_eq!(out.doc.tables[0].merges, merges);
+        assert!(!out.doc.content.contains("Late"));
+        assert!(out.doc.warnings[0].starts_with("Omitted a stored value behind a worksheet merge"));
+    }
 }

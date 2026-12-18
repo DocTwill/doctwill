@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The XML that doctwill.convert(path, to="xml") and the doctwill command write, schema_version 1.
+
+  A document holds its reader warnings, then its places in reading order: page, sheet, slide and
+  layout (a drawing layout). Content outside any such place stands directly in the document.
+  A heading opens a section that runs to the next heading of the same or a higher level, or to
+  the end of its place. Tables keep their rows and cells; a cell names its column, its A1 address
+  when it lies on a sheet, its spans and, on sheets, its formula. Text taken from a drawing is an
+  object with its entity, layer and handle. Inline text marks are strong, em, code, link, sup, sub and br.
+  Picture OCR and recording readings follow the warnings, as in the JSON's readings.
+  Text from either has a reading attribute with the index of its reading.
+  Characters that XML 1.0 forbids are written as U+FFFD.
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="unqualified">
+
+  <xs:element name="document">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="warning" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element name="reading" type="reading" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+          <xs:element name="page" type="numbered"/>
+          <xs:element name="slide" type="numbered"/>
+          <xs:element name="sheet" type="named"/>
+          <xs:element name="layout" type="named"/>
+          <xs:group ref="flow"/>
+        </xs:choice>
+      </xs:sequence>
+      <xs:attribute name="schema_version" type="xs:positiveInteger" use="required"/>
+      <xs:attribute name="file" type="xs:string" use="required"/>
+      <xs:attribute name="format" type="xs:string" use="required"/>
+      <xs:attribute name="bytes" type="xs:nonNegativeInteger" use="required"/>
+      <xs:attribute name="sha256" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- What a document, a place and a section hold. -->
+  <xs:group name="flow">
+    <xs:choice>
+      <xs:element name="section" type="section"/>
+      <xs:group ref="block"/>
+    </xs:choice>
+  </xs:group>
+
+  <xs:group name="block">
+    <xs:choice>
+      <xs:element name="heading" type="heading"/>
+      <xs:element name="p" type="paragraph"/>
+      <xs:element name="object" type="object"/>
+      <xs:element name="list" type="list"/>
+      <xs:element name="table" type="table"/>
+      <xs:element name="pre" type="code"/>
+      <xs:element name="figure" type="figure"/>
+    </xs:choice>
+  </xs:group>
+
+  <xs:complexType name="numbered">
+    <xs:group ref="flow" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="number" type="xs:positiveInteger" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="named">
+    <xs:group ref="flow" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="name" type="xs:string" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="section">
+    <xs:group ref="flow" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="level" type="level" use="required"/>
+  </xs:complexType>
+
+  <xs:simpleType name="level">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:maxInclusive value="6"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- One picture, page or recording: its source, status and reader. -->
+  <xs:complexType name="reading">
+    <xs:sequence>
+      <xs:element name="source" type="readingSource"/>
+      <xs:element name="sent" type="sent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:element name="reason" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attribute name="index" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="object" type="xs:string" use="required"/>
+    <xs:attribute name="status" type="readStatus" use="required"/>
+    <xs:attribute name="provider" type="xs:string"/>
+    <xs:attribute name="model" type="xs:string"/>
+    <xs:attribute name="confidence" type="xs:decimal"/>
+    <xs:attribute name="width" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="height" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="sha256" type="xs:string"/>
+    <xs:attribute name="frame" type="xs:positiveInteger"/>
+    <xs:attribute name="same_as" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <xs:simpleType name="readStatus">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="read"/>
+      <xs:enumeration value="repeat"/>
+      <xs:enumeration value="no_text"/>
+      <xs:enumeration value="empty"/>
+      <xs:enumeration value="refused"/>
+      <xs:enumeration value="cut"/>
+      <xs:enumeration value="low_confidence"/>
+      <xs:enumeration value="failed"/>
+      <xs:enumeration value="skipped"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- The keys of the reading's JSON source: its type, then page, slide, sheet and so on. -->
+  <xs:complexType name="readingSource">
+    <xs:attribute name="type" type="xs:string" use="required"/>
+    <xs:attribute name="page" type="xs:positiveInteger"/>
+    <xs:attribute name="slide" type="xs:positiveInteger"/>
+    <xs:attribute name="sheet" type="xs:string"/>
+    <xs:attribute name="row" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="column" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="first" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="last" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="element" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="layout" type="xs:string"/>
+    <xs:attribute name="layer" type="xs:string"/>
+    <xs:attribute name="entity" type="xs:string"/>
+    <xs:attribute name="handle" type="xs:string"/>
+    <xs:attribute name="block" type="xs:string"/>
+    <xs:attribute name="insert" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="section" type="xs:positiveInteger"/>
+  </xs:complexType>
+
+  <!-- One piece as it went to the recognizer, such as a picture tile or an audio sample. -->
+  <xs:complexType name="sent">
+    <xs:attribute name="media_type" type="xs:string" use="required"/>
+    <xs:attribute name="width" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="height" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="bytes" type="xs:nonNegativeInteger" use="required"/>
+  </xs:complexType>
+
+  <!-- reading: the zero-based index of the reading that supplied this text. -->
+  <xs:complexType name="heading" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="level" type="level" use="required"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <!-- kind: caption or quote (ocr in documents read before readings). Absent for ordinary text. -->
+  <xs:complexType name="paragraph" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="kind" type="role"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <xs:simpleType name="role">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="caption"/>
+      <xs:enumeration value="ocr"/>
+      <xs:enumeration value="quote"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Text of a drawing entity: its type (TEXT, MTEXT, ATTRIB, ...), layer, handle and block. -->
+  <xs:complexType name="object" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="entity" type="xs:string" use="required"/>
+    <xs:attribute name="layer" type="xs:string" use="required"/>
+    <xs:attribute name="handle" type="xs:string"/>
+    <xs:attribute name="block" type="xs:string"/>
+    <xs:attribute name="kind" type="role"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <xs:complexType name="list">
+    <xs:sequence>
+      <xs:element name="item" type="item" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="ordered" type="xs:boolean"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <!-- An entry's text, then any lists nested in it. -->
+  <xs:complexType name="item" mixed="true">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:group ref="inline"/>
+      <xs:element name="list" type="list"/>
+    </xs:choice>
+    <xs:attribute name="number" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <!-- range: the sheet range the table covers. entity, layer, handle: a table of a drawing. -->
+  <xs:complexType name="table">
+    <xs:sequence>
+      <xs:element name="row" type="row" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="columns" type="xs:nonNegativeInteger" use="required"/>
+    <xs:attribute name="range" type="xs:string"/>
+    <xs:attribute name="entity" type="xs:string"/>
+    <xs:attribute name="layer" type="xs:string"/>
+    <xs:attribute name="handle" type="xs:string"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <!-- number: the row of the sheet or of the delimited file. header: a header row. -->
+  <xs:complexType name="row">
+    <xs:sequence>
+      <xs:element name="cell" type="cell" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="number" type="xs:positiveInteger"/>
+    <xs:attribute name="header" type="xs:boolean"/>
+  </xs:complexType>
+
+  <!-- column: one-based column of the table. Positions a span covers have no cell of their own. -->
+  <xs:complexType name="cell" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="column" type="xs:positiveInteger" use="required"/>
+    <xs:attribute name="address" type="xs:string"/>
+    <xs:attribute name="rowspan" type="xs:positiveInteger"/>
+    <xs:attribute name="colspan" type="xs:positiveInteger"/>
+    <xs:attribute name="formula" type="xs:string"/>
+  </xs:complexType>
+
+  <!-- Code and data records. line: the line or element of the source the record came from. -->
+  <xs:complexType name="code">
+    <xs:simpleContent>
+      <xs:extension base="xs:string">
+        <xs:attribute name="language" type="xs:string"/>
+        <xs:attribute name="line" type="xs:positiveInteger"/>
+        <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <!-- A picture: its placeholder or alternative text, size in pixels, and its address when inline. -->
+  <xs:complexType name="figure" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="width" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="height" type="xs:nonNegativeInteger"/>
+    <xs:attribute name="src" type="xs:string"/>
+    <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
+  </xs:complexType>
+
+  <xs:group name="inline">
+    <xs:choice>
+      <xs:element name="strong" type="span"/>
+      <xs:element name="em" type="span"/>
+      <xs:element name="code" type="xs:string"/>
+      <xs:element name="link" type="link"/>
+      <xs:element name="sup" type="span"/>
+      <xs:element name="sub" type="span"/>
+      <xs:element name="figure" type="figure"/>
+      <xs:element name="br">
+        <xs:complexType/>
+      </xs:element>
+    </xs:choice>
+  </xs:group>
+
+  <xs:complexType name="span" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+  </xs:complexType>
+
+  <xs:complexType name="link" mixed="true">
+    <xs:group ref="inline" minOccurs="0" maxOccurs="unbounded"/>
+    <xs:attribute name="href" type="xs:string" use="required"/>
+  </xs:complexType>
+</xs:schema>

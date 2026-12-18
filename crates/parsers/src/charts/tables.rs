@@ -1,0 +1,458 @@
+//! Arrange the series of a chart in tables, and write them with a heading or caption.
+use super::{Cells, Plan, Series, sentence};
+use doctwill_core::{Builder, Kind, ParentCell, Result, Source};
+use doctwill_renderers::Grid;
+use office_oxide::core::markdown::escape_text;
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap, HashSet},
+};
+
+/// A full 13.33 inch slide is 960 points wide. A longer axis puts several
+/// categories on one point, so the drawing itself cannot tell them apart.
+/// Of a longer list the first and last rows stay, which keeps the start and the
+/// latest values of a time series.
+const MAX_ROWS: usize = 1_000;
+/// Characters in the title of an axis, which names a column in every table. A longer
+/// one stands once in the note. Excel cuts a title that comes from a cell here.
+const MAX_TITLE: usize = 255;
+
+struct Column {
+    title: String,
+    cells: Cells,
+    /// A label of this column holds for the rows below it, up to the next label.
+    spans: bool,
+}
+
+impl Column {
+    fn new(title: &str, cells: Cells) -> Self {
+        Self {
+            title: title.into(),
+            cells,
+            spans: false,
+        }
+    }
+
+    /// `from` is the row where the label of the column before starts. A label ends
+    /// where that one ends.
+    fn at(&self, row: usize, from: &mut usize) -> String {
+        if !self.spans {
+            return self.cells.get(&row).cloned().unwrap_or_default();
+        }
+        let Some((&start, text)) = self.cells.range(*from..=row).next_back() else {
+            return String::new();
+        };
+        *from = start;
+        text.clone()
+    }
+}
+
+struct Table {
+    columns: Vec<Column>,
+    rows: Vec<usize>,
+    total: usize,
+    /// Whether rows are missing in the middle.
+    gap: bool,
+}
+
+impl Table {
+    /// The first `labels` columns name a row and the others hold its values.
+    fn new(mut columns: Vec<Column>, labels: usize) -> Option<Self> {
+        let keys = |columns: &[Column]| -> BTreeSet<usize> {
+            let cells = columns.iter().flat_map(|c| c.cells.keys());
+            cells.copied().collect()
+        };
+        let valued = keys(&columns[labels..]);
+        if valued.is_empty() {
+            return None;
+        }
+        let all = keys(&columns);
+        let total = all.len();
+        // A category without a value is the first to go.
+        let rows = if total > MAX_ROWS { valued } else { all };
+        let mut rows: Vec<_> = rows.into_iter().collect();
+        let gap = rows.len() > MAX_ROWS;
+        if gap {
+            rows.drain(MAX_ROWS / 2..rows.len() - MAX_ROWS / 2);
+        }
+        for column in columns.iter_mut().filter(|c| !c.spans) {
+            column.cells.retain(|i, _| rows.binary_search(i).is_ok());
+        }
+        Some(Self {
+            columns,
+            rows,
+            total,
+            gap,
+        })
+    }
+
+    fn emit(&self, out: &mut Builder, source: &Source) -> Result<()> {
+        let height = 1 + self.rows.len() + usize::from(self.gap);
+        let width = self.columns.len();
+        let mut grid = Grid::new(out, source.clone(), height, width, Vec::new(), None)?;
+        let titles: Vec<_> = self.columns.iter().map(|c| c.title.clone()).collect();
+        grid.row(out, &titles, source.clone())?;
+        for (n, &row) in self.rows.iter().enumerate() {
+            // The two ends must not read as neighbours.
+            if self.gap && n == MAX_ROWS / 2 {
+                grid.row(out, &vec!["…".to_owned(); width], source.clone())?;
+            }
+            let mut from = 0;
+            let fields = self.columns.iter().map(|c| c.at(row, &mut from));
+            grid.row(out, &fields.collect::<Vec<_>>(), source.clone())?;
+        }
+        grid.finish(out)
+    }
+}
+
+/// Office numbers the points of a chart without categories from one.
+fn number(point: usize) -> String {
+    (point as u64 + 1).to_string()
+}
+
+/// One row per category or shared x value, one column per series.
+fn wide(labels: &[Cells], title: &str, series: &[&Series]) -> Option<Table> {
+    let mut columns = Vec::new();
+    for (n, level) in labels.iter().enumerate() {
+        let title = match labels.len() {
+            1 => title.to_owned(),
+            _ => format!("{title} {}", n + 1),
+        };
+        columns.push(Column {
+            spans: n + 1 < labels.len(),
+            ..Column::new(&title, level.clone())
+        });
+    }
+    if columns.is_empty() {
+        let points = series.iter().flat_map(|s| s.values.keys());
+        let cells = points.map(|&i| (i, number(i))).collect();
+        columns.push(Column::new("Point", cells));
+    }
+    let lead = columns.len();
+    for s in series {
+        columns.push(Column::new(&s.name, s.values.clone()));
+        if !s.shown.is_empty() {
+            columns.push(Column::new(&format!("{} (label)", s.name), s.shown.clone()));
+        }
+    }
+    Table::new(columns, lead)
+}
+
+/// One row per point, for series that each have their own x values.
+fn long(series: &[&Series], x: &str, y: &str) -> Option<Table> {
+    let titles = ["Series", x, y, "Size", "Label"];
+    let mut columns: Vec<_> = titles.map(|t| Column::new(t, Cells::new())).into();
+    columns[0].spans = true;
+    let mut row = 0;
+    for s in series.iter().filter(|s| !s.values.is_empty()) {
+        columns[0].cells.insert(row, s.name.clone());
+        for (i, value) in &s.values {
+            let across = match s.labels.last() {
+                Some(labels) => labels.get(i).cloned(),
+                None => Some(number(*i)),
+            };
+            let size = s.sizes.get(i).cloned();
+            let label = s.shown.get(i).cloned();
+            for (n, text) in [across, Some(value.clone()), size, label]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(text) = text {
+                    columns[n + 1].cells.insert(row, text);
+                }
+            }
+            row += 1;
+        }
+    }
+    for n in [4, 3] {
+        if columns[n].cells.is_empty() {
+            columns.remove(n);
+        }
+    }
+    Table::new(columns, 2)
+}
+
+fn too_long(title: &str) -> bool {
+    title.chars().nth(MAX_TITLE).is_some()
+}
+
+/// The title of a column with the labels or values of an axis.
+fn column_title<'t>(title: &'t str, default: &'t str) -> &'t str {
+    if title.is_empty() || too_long(title) {
+        default
+    } else {
+        title
+    }
+}
+
+/// Series along one axis with the same labels share a table.
+fn by_category(plan: &Plan<'_>) -> Vec<Table> {
+    let series = || plan.series.iter().filter(|s| !s.xy);
+    let mut groups: Vec<(&Series, Vec<&Series>)> = Vec::new();
+    let mut known = HashMap::new();
+    // The first group along each axis.
+    let mut first = HashMap::new();
+    for s in series().filter(|s| !s.labels.is_empty()) {
+        let group = *known.entry((s.along, &s.labels)).or_insert_with(|| {
+            groups.push((s, Vec::new()));
+            groups.len() - 1
+        });
+        first.entry(s.along).or_insert(group);
+    }
+    for s in series() {
+        let group = match known.get(&(s.along, &s.labels)) {
+            Some(&group) => group,
+            // Office draws a series without labels on those of its neighbours.
+            None => *first.entry(s.along).or_insert_with(|| {
+                groups.push((s, Vec::new()));
+                groups.len() - 1
+            }),
+        };
+        groups[group].1.push(s);
+    }
+    let table = |(labelled, members): (&Series, Vec<&Series>)| {
+        let title = column_title(plan.axis(labelled.along), "Category");
+        wide(&labelled.labels, title, &members)
+    };
+    groups.into_iter().filter_map(table).collect()
+}
+
+fn by_position(plan: &Plan<'_>) -> Vec<Table> {
+    let mut groups: Vec<Vec<&Series>> = Vec::new();
+    for s in plan.series.iter().filter(|s| s.xy) {
+        match groups.iter_mut().find(|g| g[0].along == s.along) {
+            Some(group) => group.push(s),
+            None => groups.push(vec![s]),
+        }
+    }
+    let table = |group: Vec<&Series>| {
+        let first = group[0];
+        let x = column_title(plan.axis(first.along), "X");
+        let all = |same: fn(&Series, &Series) -> bool| group.iter().all(|s| same(s, first));
+        if all(|s, first| s.labels == first.labels && s.sizes.is_empty()) {
+            return wide(&first.labels, x, &group);
+        }
+        // Values of several axes share a column. The note names the axis of each series.
+        let one = all(|s, first| s.measure == first.measure);
+        let measure = first.measure.filter(|_| one);
+        long(&group, x, column_title(plan.axis(measure), "Y"))
+    };
+    groups.into_iter().filter_map(table).collect()
+}
+
+fn heading(kinds: &[String], title: &str) -> String {
+    let mut text = match kinds {
+        [] => String::new(),
+        [only] => format!("{only} "),
+        [most @ .., last] => format!("{} and {last} ", most.join(", ")),
+    } + "chart";
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    if !title.is_empty() {
+        text.push_str(": ");
+        text.push_str(&escape_text(title));
+    }
+    text
+}
+
+/// The ranges behind the chart as the file writes them, also for a linked workbook.
+fn sources(series: &[Series]) -> String {
+    let labels = || series.iter().map(|s| s.ranges[0]).filter(|r| !r.is_empty());
+    let first = labels().next();
+    let shared = labels().all(|r| Some(r) == first);
+    let mut parts = Vec::new();
+    if let (true, Some(range)) = (shared, first) {
+        let word = if series.iter().all(|s| s.xy) {
+            "X values"
+        } else {
+            "Categories"
+        };
+        parts.push(format!("{word}: {range}."));
+    }
+    let values: Vec<_> = series
+        .iter()
+        .filter(|s| !s.ranges[1].is_empty())
+        .map(|s| {
+            let [labels, values, sizes] = s.ranges;
+            let mut text = format!("{} {values}", escape_text(&s.name));
+            if !shared && !labels.is_empty() {
+                text += &format!(" by {labels}");
+            }
+            if !sizes.is_empty() {
+                text += &format!(" sized by {sizes}");
+            }
+            text
+        })
+        .collect();
+    if !values.is_empty() {
+        parts.push(format!("Values: {}.", values.join("; ")));
+    }
+    parts.join(" ")
+}
+
+/// A chart ready to be written, as often as the document places it.
+pub(super) struct Chart {
+    /// The part a slide's graphic frame points to, for matching its bounds.
+    pub slide_part: Option<String>,
+    kinds: String,
+    title: String,
+    heading: String,
+    /// What the tables do not say: value axes and what is missing.
+    details: String,
+    sources: String,
+    tables: Vec<Table>,
+    /// Paragraphs of text boxes drawn on the chart.
+    pub notes: Vec<String>,
+    /// Warnings about parts that were too large to read.
+    pub skipped: Vec<String>,
+    /// Names and ranges for the metadata, given out once for each chart part.
+    series: Cell<Vec<Value>>,
+}
+
+impl Chart {
+    pub fn new(mut plan: Plan<'_>) -> Self {
+        let mut details = Vec::new();
+        let named: Vec<_> = plan.series.iter().map(|s| s.name.as_str()).collect();
+        let named = named.into_iter().filter(|n| !n.is_empty());
+        let named = named.collect::<Vec<_>>().join(", ");
+        for (n, s) in plan.series.iter_mut().enumerate() {
+            if s.name.is_empty() {
+                s.name = format!("Series{}", n + 1);
+            }
+        }
+        // The value axes in the order of their first series.
+        let mut axes: Vec<(Option<usize>, Vec<&str>)> = Vec::new();
+        for s in &plan.series {
+            match axes.iter_mut().find(|(axis, _)| *axis == s.measure) {
+                Some((_, names)) => names.push(&s.name),
+                None => axes.push((s.measure, vec![&s.name])),
+            }
+        }
+        for (axis, names) in &axes {
+            let title = plan.axis(*axis);
+            if title.is_empty() {
+                continue;
+            }
+            details.push(escape_text(&match axes.len() {
+                1 => format!("Value axis: {title}."),
+                _ => format!("Value axis of {}: {title}.", names.join(", ")),
+            }));
+        }
+        let mut tables = by_category(&plan);
+        tables.extend(by_position(&plan));
+        // The title of the axis of categories or x values heads their column.
+        // A long title, or one that no column carries because the chart has
+        // no categories or the file stores no values, is told here instead.
+        let carried = |title: &str| {
+            let headers = tables.iter().flat_map(|t| &t.columns);
+            headers.map(|c| c.title.as_str()).any(|header| {
+                header == title
+                    || header
+                        .strip_prefix(title)
+                        .and_then(|level| level.strip_prefix(' '))
+                        .is_some_and(|level| level.parse::<usize>().is_ok())
+            })
+        };
+        let mut told = HashSet::new();
+        for s in &plan.series {
+            let title = plan.axis(s.along);
+            if !title.is_empty() && (too_long(title) || !carried(title)) && told.insert(s.along) {
+                let axis = if s.xy { "X axis" } else { "Category axis" };
+                details.push(format!("{axis}: {}", sentence(escape_text(title))));
+            }
+        }
+        if tables.is_empty() && !plan.series.is_empty() {
+            if !named.is_empty() {
+                details.push(format!("Series: {}.", escape_text(&named)));
+            }
+            details.push("The file stores no values for this chart.".into());
+        }
+        for table in tables.iter().filter(|t| t.rows.len() < t.total) {
+            let (kept, total) = (table.rows.len(), table.total);
+            details.push(format!("The table lists {kept} of {total} points."));
+        }
+        if plan.omitted_series > 0 {
+            details.push(format!("Series left out: {}.", plan.omitted_series));
+        }
+        let series = plan.series.iter().map(|s| {
+            let [categories, values, sizes] = s.ranges;
+            json!({"name": s.name, "categories": categories, "values": values, "sizes": sizes,
+                "points": s.values.len()})
+        });
+        Self {
+            slide_part: None,
+            heading: heading(&plan.kinds, &plan.title),
+            details: details.join(" "),
+            sources: sources(&plan.series),
+            series: Cell::new(series.collect()),
+            kinds: plan.kinds.join(", "),
+            title: plan.title,
+            tables,
+            notes: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// Write the chart under a heading when it belongs to a sheet, where `place`
+    /// names the drawing and its cells, and under a caption in running text.
+    pub fn emit(
+        &self,
+        out: &mut Builder,
+        source: &Source,
+        place: Option<&str>,
+        parent: Option<(usize, usize, usize)>,
+    ) -> Result<()> {
+        let parts = [self.title.is_empty(), self.details.is_empty()];
+        if parts == [true; 2] && self.tables.is_empty() && self.notes.is_empty() {
+            return Ok(());
+        }
+        let start = out.doc.blocks.len();
+        if let Some(place) = place {
+            let heading = format!("## {}", self.heading);
+            out.block(&heading, Kind::Heading, source.clone(), Some(2))?;
+            let note = [place, &self.details, &self.sources];
+            let note = note
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            out.block(&note.join(" "), Kind::Text, source.clone(), None)?;
+        } else {
+            let caption = match self.details.as_str() {
+                "" => self.heading.clone(),
+                details => format!("{} {details}", sentence(self.heading.clone())),
+            };
+            out.block(&caption, Kind::Caption, source.clone(), None)?;
+        }
+        let first = out.doc.tables.len();
+        for table in &self.tables {
+            table.emit(out, source)?;
+        }
+        let tables: Vec<_> = (first..out.doc.tables.len()).collect();
+        for &index in &tables {
+            out.doc.tables[index].parent_cell =
+                parent.map(|(table_index, row, column)| ParentCell {
+                    table_index,
+                    row,
+                    column,
+                });
+        }
+        for note in &self.notes {
+            out.block(&escape_text(note), Kind::Text, source.clone(), None)?;
+        }
+        let mut record = json!({"kind": self.kinds, "title": self.title, "source": source, "tables": tables,
+            "series": self.series.take()});
+        if let Some(part) = &self.slide_part {
+            record["part"] = json!(part);
+            record["start_block"] = json!(start);
+            record["end_block"] = json!(out.doc.blocks.len());
+        }
+        let fields = &mut out.doc.metadata.fields;
+        let charts = fields.entry("charts".into()).or_insert_with(|| json!([]));
+        if let Some(charts) = charts.as_array_mut() {
+            charts.push(record);
+        }
+        Ok(())
+    }
+}

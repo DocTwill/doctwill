@@ -4,9 +4,9 @@ The native engine covers extraction, typed workbook views, archives, source-awar
 
 ## Release and validation priorities
 
-1. Review dependency notices for each release. Keep the upstream notice with the Python utilities.
+1. Review dependency notices for each release. Keep upstream notices with adapted Python code.
 2. Build and test wheels for Linux, macOS and Windows. Exercise a clean installation, CLI, ABI compatibility and codec availability on each supported architecture.
-3. Compare golden output on independently labeled multilingual files. Track merged spans, columns, figures, worksheet types, source locators and incomplete conversions separately.
+3. Check expected output on independently labeled multilingual files. Track merged spans, columns, figures, worksheet types, source locators and incomplete conversions separately.
 4. Stress large mixed archives and sparse sheets. Measure throughput, p95 latency and peak memory at fixed concurrency. Add cancellation and hard worker budgets before processing untrusted uploads in a shared service.
 5. Qualify opt-in provider integrations with authorized non-sensitive examples and explicit request budgets. Keep native extraction available offline.
 
@@ -26,13 +26,13 @@ The project has no hosted service or embedding dependency. Additional language b
 
 ## Domain coverage
 
-1. Extend static workbook evidence to structured references, shared formulas, named expressions and additional controls. Keep code execution and data refresh outside the reader. Validate individual dependency edges separately from file counts.
-2. Extend DXF and DWG checks to dimensions, dynamic blocks, external references, revision tables and BOM joins. Keep layout transforms, units and definitions separately traceable.
+1. Extend static workbook evidence to more structured references, named expressions and control types. Validate individual dependency edges separately from file counts.
+2. Expand validation of DXF and DWG dimensions, dynamic blocks and external reference metadata. Investigate revision tables and BOM joins with independently checked layout transforms, units and definitions.
 3. Evaluate independently annotated retrieval tasks for legal cross-references, inline XBRL contexts, scientific equations, dependent patent claims and multi-page manuals. Measure retrieval failures, contradictory values, latency and indexed bytes together.
 
 ## Candidate readers
 
-These are proposals, not implemented formats.
+These formats are proposals for future readers.
 
 | Priority | Formats | Evidence to preserve | Reference implementations |
 |---|---|---|---|

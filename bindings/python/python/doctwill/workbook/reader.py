@@ -14,8 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import IO, Union
 
-from openpyxl.utils import get_column_letter
-
+from doctwill._columns import get_column_letter
 from doctwill.core.base import ConversionError, UnsupportedFormatError
 from doctwill.utils.number_format import format_cell_value
 from doctwill.workbook import cells as k
@@ -86,7 +85,7 @@ def read_workbook(
     Raises:
         UnsupportedFormatError: the extension is not one of the above.
         WorkbookLimitError: the file exceeds a limit; ``.limit`` names which.
-        InvalidWorkbookError: the file is damaged, encrypted or not a spreadsheet.
+        InvalidWorkbookError: the file is damaged, uses unsupported encryption or is not a spreadsheet.
         ConversionError: LibreOffice could not convert a ``.xls`` file.
     """
     if xls_engine not in ("auto", "native", "libreoffice"):
@@ -99,6 +98,27 @@ def read_workbook(
     closers: list[Callable[[], None]] = []
     try:
         stream, fmt, stem = _open(source, filename, limits, closers)
+        if fmt == "encrypted":
+            from doctwill._native import DocumentError, LimitError, _excel_package
+
+            limit = min(64 << 20, int(limits.max_total_bytes))
+            if stream.seek(0, 2) > limit:
+                raise WorkbookLimitError("max_total_bytes", limit)
+            stream.seek(0)
+            try:
+                package = _excel_package(stream.read(limit + 1), int(limits.max_total_bytes))
+            except LimitError as exc:
+                raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes, str(exc)) from exc
+            except (DocumentError, UnsupportedFormatError):
+                package = None
+            if package is None:
+                raise InvalidWorkbookError("the workbook is password-protected")
+            fmt, raw = package
+            stream = io.BytesIO(raw)
+            limits = replace(limits, max_total_bytes=limits.max_total_bytes - len(raw))
+            clock.check()
+        unseen = dict
+        notices = ()
         if fmt in ("csv", "tsv"):
             sheets = _DelimitedBook(stream, fmt, stem, limits, clock, state).read()
         else:
@@ -107,17 +127,47 @@ def read_workbook(
                 if fmt == "xls" and xls_engine != "libreoffice"
                 else None
             )
-            if sheets is None:
+            if sheets is not None:
+                sheets, cells = sheets
+                unseen = cells.copy
+            else:
                 if fmt == "xls":
                     if xls_engine == "native":
                         raise UnsupportedFormatError("This XLS requires the LibreOffice compatibility reader")
                     stream = _from_xls(stream, clock, closers)
-                book = _XlsxBook(stream, limits, clock, state)
-                book.include_formulas = include_formulas
-                closers.append(book.close)
-                sheets = book.read()
+
+                def scan(source):
+                    book = _XlsxBook(source, limits, clock, state)
+                    book.include_formulas = include_formulas
+                    closers.append(book.close)
+                    return book, book.read()
+
+                try:
+                    book, sheets = scan(stream)
+                except InvalidWorkbookError:
+                    from doctwill._native import DocumentError, LimitError, _recover_package
+
+                    if fmt == "xls" or stream.seek(0, 2) > 64 << 20:
+                        raise
+                    clock.check()
+                    stream.seek(0)
+                    try:
+                        result = _recover_package(
+                            stream.read((64 << 20) + 1), "book." + fmt, limits.max_total_bytes
+                        )
+                    except LimitError as exc:
+                        raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes, str(exc)) from exc
+                    except DocumentError as exc:
+                        raise InvalidWorkbookError(str(exc)) from exc
+                    if result is None:
+                        raise
+                    raw, warning = result
+                    notices = (warning,)
+                    clock.check()
+                    book, sheets = scan(io.BytesIO(raw))
+                unseen = book.unseen
         closers.append(state.close)
-        return Workbook(fmt, tuple(sheets), _on_close=closers)
+        return Workbook(fmt, tuple(sheets), _on_close=closers, _unseen=unseen, warnings=notices)
     except BaseException:
         for close in reversed(closers):
             with suppress(Exception):  # preserve the original read failure
@@ -214,7 +264,7 @@ def _checked(stream, fmt: str) -> str:
         start = stream.read(1 << 20)
         stream.seek(max(0, stream.seek(0, 2) - (1 << 16)))
         if _ENCRYPTED in start or _ENCRYPTED in stream.read():
-            raise InvalidWorkbookError("the workbook is password-protected")
+            return "encrypted"
         fmt = "xls"
     elif head.startswith(_ZIP):
         fmt = "xlsx" if fmt == "xls" else fmt
@@ -730,7 +780,7 @@ def _read_biff(stream, limits, clock, state, closers):
         source = _BiffSheet(part, styles, date1904, limits)
         closers.append(source.close)
         sheets.append(source.describe(i, budget, state, clock))
-    return sheets
+    return sheets, {part.name: (part.unseen, ()) for part in parts if part.unseen}
 
 
 class _XlsxSheet(_SheetSource):
@@ -803,6 +853,7 @@ def _formula(text: str | None) -> str | None:
 class _XlsxBook:
     def __init__(self, stream, limits: WorkbookLimits, clock: Clock, state: _State):
         self.limits, self.clock, self.state = limits, clock, state
+        self.stream = stream
         self.package = Package(stream, limits, clock)
         self.budget = _Budget(limits)
         self.strings = SharedStrings(text_kind, limits)
@@ -816,6 +867,13 @@ class _XlsxBook:
             source.close()
         self.strings.close()
         self.package.close()
+
+    def unseen(self) -> dict[str, list[list[str]]]:
+        from doctwill import _native
+
+        self.state.check()
+        self.stream.seek(0)
+        return _native.unseen(self.stream.read())
 
     def read(self) -> list[Sheet]:
         package, limits = self.package, self.limits
@@ -831,18 +889,24 @@ class _XlsxBook:
             raise InvalidWorkbookError("the package holds no workbook")
         entries: list[tuple[str, str, str | None]] = []
         date1904 = []
+        undrawn = []
 
         def start(tag, attributes):
             if tag == "sheet":
                 if len(entries) >= limits.max_sheets:
                     raise WorkbookLimitError("max_sheets", limits.max_sheets)
                 entries.append(
-                    (attributes.get("name", ""), attributes.get("state") or "visible", attributes.get("r:id"))
+                    (attributes.get("name", ""), attributes.get("state", "visible"), attributes.get("r:id"))
                 )
-            elif tag == "workbookPr" and attributes.get("date1904") in ("1", "true"):
-                date1904.append(True)
+            elif tag == "workbookPr":
+                if attributes.get("date1904") in ("1", "true"):
+                    date1904.append(True)
+                # `none` shows no object, `placeholders` a gray box for each picture and chart.
+                if attributes.get("showObjects", "all") != "all":
+                    undrawn.append(True)
 
         package.walk(main, start)
+        self._undrawn = bool(undrawn)
         rels = package.relationships(main)
         for rel in rels.values():
             if rel.kind == "sharedStrings" and rel.target in package and not len(self.strings):
@@ -857,7 +921,9 @@ class _XlsxBook:
         headers: dict[str, dict[tuple[int, int], str]] = {}
         for index, (name, state, rid) in enumerate(entries):
             rel = rels.get(rid or "")
-            state = state if state in ("visible", "hidden", "veryHidden") else "visible"
+            if state not in ("visible", "hidden", "veryHidden"):
+                # Some programs write `show`. Any other word does not say that the sheet shows.
+                state = "visible" if state == "show" else "hidden"
             if rel is None and state != "visible":
                 # Preserve the original sheet index for scoped names, without inventing a part.
                 sheets.append(Sheet(name, index, "other", state))
@@ -915,6 +981,9 @@ class _XlsxBook:
         links, sheet_links = self._links(xml.links, rels)
         comments, sheet_comments = self._comments(rels)
         images, charts = self._drawing(rels, xml.drawing, name, part)
+        if self._undrawn:
+            images = [replace(image, hidden=True) for image in images]
+            charts = [replace(chart, hidden=True) for chart in charts]
         looked: dict[str, SheetImage] = {}
         for row, column, picture in placed:  # pictures placed in a cell: anchored to it
             clock.check()

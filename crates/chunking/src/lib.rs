@@ -1,7 +1,11 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
-use doctwill_core::{Document, Error, Result, Source};
+use doctwill_core::{Document, Error, Kind, Result, Source};
 use serde::Serialize;
 mod grid;
+mod index;
+mod table;
+pub use index::{index_rows, index_text};
+pub use table::{Piece, Room, Style, pieces as table_pieces};
 
 #[derive(Debug, Serialize)]
 pub struct Chunk<'a> {
@@ -55,13 +59,22 @@ pub fn chunks(doc: &Document, max_chars: usize) -> Result<Vec<Chunk<'_>>> {
 #[derive(Debug, Serialize)]
 pub struct Passage<'a> {
     pub index: usize,
+    /// What to show and cite.
     pub text: String,
+    /// What to embed. The heading path and the same passage without its layout marks,
+    /// within the same limit.
+    pub index_text: String,
     pub document: String,
     pub block_ids: Vec<String>,
     pub sources: Vec<&'a Source>,
     pub headings: Vec<&'a str>,
+    /// Its first block.
+    #[serde(skip)]
+    first: usize,
     #[serde(skip)]
     boundary: usize,
+    #[serde(skip)]
+    parts: index::Parts,
 }
 
 fn same_area(a: &Source, b: &Source) -> bool {
@@ -81,11 +94,33 @@ fn same_area(a: &Source, b: &Source) -> bool {
             },
         ) => i == j && a == b && x == y,
         (Source::Sheet { sheet: x, .. }, Source::Sheet { sheet: y, .. }) => x == y,
-        (Source::Lines { .. }, Source::Lines { .. })
-        | (Source::Element { .. }, Source::Element { .. })
+        // A Word header stands where its section begins and a footer where it
+        // ends, in the flow of the body, as those of a PDF page stand on its page.
+        (
+            Source::Element { .. } | Source::Header { .. } | Source::Footer { .. },
+            Source::Element { .. } | Source::Header { .. } | Source::Footer { .. },
+        )
+        | (Source::Lines { .. }, Source::Lines { .. })
         | (Source::Row { .. }, Source::Row { .. }) => true,
         _ => a == b,
     }
+}
+
+/// Where a drawing holds a text or a table.
+fn place(source: &Source) -> Option<String> {
+    let Source::Cad {
+        layout,
+        layer,
+        block,
+        ..
+    } = source
+    else {
+        return None;
+    };
+    Some(match block {
+        Some(block) => format!("{layout} / {layer} / {block}"),
+        None => format!("{layout} / {layer}"),
+    })
 }
 
 pub fn passages(
@@ -102,19 +137,61 @@ pub fn passages(
     let mut result: Vec<Passage> = Vec::new();
     let mut headings: Vec<(u8, &str)> = vec![];
     let mut boundary = 0usize;
-    let mut table_idx = 0;
     let mut used = 0;
-    let mut header = String::new();
-    let mut grid = grid::Rows::default();
-    for (i, block) in doc.blocks.iter().enumerate() {
+    let id = |block: usize| format!("{}:b{}", doc.metadata.sha256, block + 1);
+    let mut tables = doc.tables.iter().enumerate().peekable();
+    let mut next = 0;
+    while let Some(block) = doc.blocks.get(next) {
+        let i = next;
+        next += 1;
         let text = doc
             .block_text(block)
             .ok_or_else(|| Error::Invalid("invalid block offsets".into()))?;
-        let table = doc.tables.get(table_idx);
-        let in_table = table.is_some_and(|t| i >= t.start_block && i < t.end_block);
         if i > 0 && !same_area(&doc.blocks[i - 1].source, &block.source) {
             boundary += 1;
             headings.clear();
+        }
+        while tables
+            .next_if(|(_, t)| t.start_block < i || t.end_block <= t.start_block)
+            .is_some()
+        {}
+        if let Some((at, table)) = tables.next_if(|(_, t)| t.start_block == i) {
+            let room = Room {
+                size: max_chars,
+                measure: &|text| text.chars().count(),
+                bytes: true,
+            };
+            let pieces = table::pieces(doc, at, &room, Style::default())?;
+            // The first one shows a title above the table, which needs no passage of its own then.
+            let first = pieces.first().and_then(|piece| piece.blocks.first());
+            while first.is_some_and(|first| result.last().is_some_and(|p| p.first >= *first)) {
+                result.pop();
+            }
+            boundary += 1;
+            let mut area = 0;
+            for piece in pieces {
+                area = piece.area;
+                let mut parts = index::Parts::default();
+                parts.push(Some(piece.index), 0..piece.text.len());
+                result.push(Passage {
+                    index: result.len(),
+                    text: piece.text,
+                    index_text: String::new(),
+                    document: String::new(),
+                    block_ids: piece.blocks.iter().map(|&block| id(block)).collect(),
+                    sources: (piece.blocks.iter().map(|&b| &doc.blocks[b].source)).collect(),
+                    headings: headings.iter().map(|h| h.1).collect(),
+                    first: piece.blocks[0],
+                    boundary: boundary + area,
+                    parts,
+                });
+            }
+            boundary += area + 1;
+            if area > 0 {
+                headings.clear();
+            }
+            next = table.end_block;
+            continue;
         }
         if let Some(level) = block.level {
             boundary += 1;
@@ -123,51 +200,24 @@ pub fn passages(
             }
             headings.push((level, text.trim_start_matches('#').trim()));
         }
-        if in_table
-            && let Some(t) = table
-            && t.start_block == i
-        {
-            boundary += 1;
-            grid = grid::Rows::default();
-            header = t
-                .headers
-                .iter()
-                .map(|s| s.replace(['\n', '\r'], " "))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            if header.chars().count() + 2 > max_chars / 2 {
-                header.clear();
-            }
-        }
         let mut text = text;
-        let rendered;
-        let cad;
-        if in_table
-            && let Some(t) = table
-            && !t.merges.is_empty()
+        let placed;
+        if let Some(place) = place(&block.source)
+            && place.chars().count() < max_chars / 2
         {
-            rendered = grid.render(text, i - t.start_block + 1, max_chars)?;
-            if let Some(ref body) = rendered {
-                text = body;
-                header.clear();
-            }
-        } else if let Source::Cad {
-            layout,
-            layer,
-            block,
-            ..
-        } = &block.source
-        {
-            let prefix = match block {
-                Some(b) => format!("{layout} / {layer} / {b}"),
-                None => format!("{layout} / {layer}"),
-            };
-            if prefix.chars().count() < max_chars / 2 {
-                cad = format!("{prefix}: {text}");
-                text = &cad;
-            }
+            placed = format!("{place}: {text}");
+            text = &placed;
         }
-        let id = format!("{}:b{}", doc.metadata.sha256, i + 1);
+        let size = text.len();
+        // Prose is read later, together with its neighbours.
+        let read = |piece: &str| match block.kind {
+            Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::rows(piece)),
+            Kind::Code | Kind::Record => Some(piece.into()),
+            Kind::Heading if piece.len() == size => {
+                Some(index_text(piece.trim_start_matches('#').trim()).into())
+            }
+            _ => None,
+        };
         while !text.is_empty() {
             let width = text.chars().take(max_chars.saturating_add(1)).count();
             if let Some(prev) = result.last_mut()
@@ -175,22 +225,17 @@ pub fn passages(
                 && width < max_chars.saturating_sub(used)
             {
                 prev.text.push('\n');
+                let start = prev.text.len();
                 prev.text.push_str(text);
-                prev.block_ids.push(id.clone());
+                prev.parts.push(read(text), start..prev.text.len());
+                prev.block_ids.push(id(i));
                 prev.sources.push(&block.source);
                 used += width + 1;
                 break;
             }
-            let prefix =
-                if in_table && !header.is_empty() && block.kind == doctwill_core::Kind::TableRow {
-                    format!("{header}\n")
-                } else {
-                    String::new()
-                };
-            let remaining = max_chars - prefix.chars().count();
             let mut cut = text
                 .char_indices()
-                .nth(remaining)
+                .nth(max_chars)
                 .map_or(text.len(), |(at, _)| at);
             if cut < text.len()
                 && let Some(pos) = text[..cut].rfind([' ', '\n'])
@@ -198,32 +243,27 @@ pub fn passages(
             {
                 cut = pos + 1;
             }
-            if cut < text.len()
-                && in_table
-                && let Some(bound) = text[..cut].rfind(" | ")
-                && bound >= cut / 3
-            {
-                cut = bound + 3;
-            }
             let (part, rest) = text.split_at(cut);
-            let body = prefix + part;
-            used = body.chars().count();
+            let mut parts = index::Parts::default();
+            parts.push(read(part), 0..part.len());
+            used = part.chars().count();
             result.push(Passage {
                 index: result.len(),
-                text: body,
+                text: part.to_owned(),
+                index_text: String::new(),
                 document: String::new(),
-                block_ids: vec![id.clone()],
+                block_ids: vec![id(i)],
                 sources: vec![&block.source],
                 headings: headings.iter().map(|h| h.1).collect(),
+                first: i,
                 boundary,
+                parts,
             });
             text = rest;
         }
-        if in_table && table.is_some_and(|t| i + 1 == t.end_block) {
-            table_idx += 1;
-            header.clear();
-            boundary += 1;
-        }
+    }
+    for p in &mut result {
+        p.index_text = std::mem::take(&mut p.parts).finish(&p.text, &p.headings, max_chars);
     }
     let sizes: Vec<_> = result.iter().map(|r| r.text.chars().count()).collect();
     for i in 0..result.len() {
