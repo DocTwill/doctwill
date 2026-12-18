@@ -1,7 +1,8 @@
 # Results against five other readers
 
-DocTwill 0.2.0 and five other readers read the same files: Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, Docling 2.159.0
-and PyMuPDF4LLM 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules.
+DocTwill, as frozen for 0.2.0, and five other readers read the same files: Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10,
+Docling 2.159.0 and PyMuPDF4LLM 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and
+MarkItDown read by rules.
 The rules for every number and claim of this page were fixed before the first held-out score:
 [CONDITIONS.md](../benchmarks/claims/CONDITIONS.md).
 
@@ -13,44 +14,151 @@ by Claude agents, not by people. *File known*: the search runs in the one file t
 files at once. A hit of `ingest()` is one of its search units with the excerpt that it gives for it; the text of `load()` and
 of the other readers is cut into windows.
 
-Two sets of files stand side by side:
+Three sets of files stand side by side, the only blind one first:
 
-- **Benchmark files, held out**: files of the benchmark corpus that were not used while DocTwill was developed, chosen by their
-  SHA-256, with 591 questions on the five main formats.
+- **New public files**: 395 files drawn by a fixed rule from the half of the 104,049 [new public files](#new-public-files)
+  that was first opened for the final reading: 60, 60, 59, 60 and 59 of PDF, DOCX,
+  PPTX, XLSX and XLSM, and 20, 20, 20, 20 and 17 of DOC, XLS, PPT, DWG and DXF. Two Claude agents wrote 994
+  questions on them after the freeze, 749 on the five main formats and 744 of them in the mean, and each checked
+  the other's questions blind.
+- **Benchmark files, held out**: files of the benchmark corpus held out by their SHA-256, with 591 questions in the mean of the
+  five main formats.
 - **Newly collected documents**: 200 documents, 40 in each of the five main formats, from makers, languages and programs that
-  the corpus does not have, read once after the design was frozen, with 600 questions. Their numbers are computed by the
-  same rule as the page of the benchmark files, with 2,000 resamplings for the intervals.
+  the corpus does not have, with 600 questions, 599 of them in the mean of the five formats.
 
-The main number is the mean of the five main formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text, tables and
-charts), each format counting once. A format counts by the mean over its makers where one maker made more than a fifth of
-its files, else by its questions. Beside each value stands its 95 % interval.
+### How often each set was read
 
-| Reader | Benchmark files, file known | Whole index | New documents, file known | Whole index |
+DocTwill's numbers on this page come from f017b3bd, the frozen build of 0.2.0. 0.2.0 adds one later repair, told under
+[New public files](#new-public-files), which left the outputs of the 6,605 benchmark files as they were; 0.2.0 itself did
+not read the two sets of new files.
+
+- **New public files**: drawn and asked after the freeze, read once with f017b3bd and graded once, by the same frozen program
+  with a table of makers for these files. This is the only blind set.
+- **Benchmark files, held out**: no file of them was opened while DocTwill was developed. But their scores were known from
+  two earlier readings, with the builds 556a7654 and eb55c9d0, and the scores of the second reading, together with those of
+  the new documents, chose the last work on the reader, on PDF and PPTX. The first of those readings is not comparable:
+  4,815 of its answers came back empty when the answer server failed. The numbers here are those of the third reading.
+- **Newly collected documents**: read three times, with 556a7654, eb55c9d0 and f017b3bd. After the first reading, the files
+  that lost words were opened (PDF, Word and workbooks). Three faults of their PDFs were repaired by general rules with
+  made-up tests and checked on those files: Arabic written backwards, the accented letters of bitmap fonts left out, and
+  the text of placed graphics left out. A workbook that the first reading refused for its size reads in the last one: the
+  default limit of unpacked archives went from 256 MiB to 512 MiB, decided on files of the half of the new public files
+  that was used to find faults, after this workbook had been seen refused. The scores of the second reading then chose,
+  with those of the benchmark files, the last work on PDF and PPTX. The rules ask for the number from before such a
+  repair, so the first reading stands beside the last.
+
+The numbers of the two sets of new files are computed by the same rule as the page of the benchmark files, with 2,000
+resamplings for the intervals. The main number is the mean of the five main formats (PDF, DOCX, PPTX, XLSX, and XLSM by its
+values, text, tables and charts), each format counting once. A format counts by the mean over its makers where one maker
+made more than a fifth of its files, else by its questions. Beside each value stands its 95 % interval.
+
+**File known**
+
+| Reader | New public files (blind) | Benchmark files | New documents | New documents, first reading |
 | --- | ---: | ---: | ---: | ---: |
-| DocTwill `ingest()` | 49.7 % (41.6 % to 56.5 %) | 29.5 % (23.7 % to 35.1 %) | 49.9 % (45.6 % to 54.1 %) | 37.0 % (32.9 % to 41.1 %) |
-| DocTwill `load()` | 53.7 % (44.6 % to 62.0 %) | 28.6 % (21.3 % to 35.9 %) | 49.2 % (44.9 % to 54.0 %) | 30.6 % (26.8 % to 34.4 %) |
-| Apache Tika 3.3.1 | 53.3 % (45.0 % to 60.2 %) | 32.1 % (25.2 % to 38.7 %) | 50.5 % (46.2 % to 55.1 %) | 34.3 % (30.4 % to 38.3 %) |
-| Xberg 1.5.5 | 49.8 % (40.3 % to 58.1 %) | 28.0 % (20.5 % to 36.3 %) | 44.2 % (40.0 % to 48.6 %) | 26.4 % (22.8 % to 29.8 %) |
-| MarkItDown 0.1.10 | 49.6 % (39.6 % to 58.2 %) | 26.6 % (20.2 % to 33.5 %) | 43.7 % (39.5 % to 48.0 %) | 27.4 % (23.6 % to 30.9 %) |
-| Docling 2.159.0 † | 41.3 % (32.1 % to 49.7 %) | 22.3 % (16.2 % to 28.9 %) | 40.4 % (36.2 % to 44.7 %) | 27.5 % (23.8 % to 31.2 %) |
-| PyMuPDF4LLM 2.2 †, its PDF share ‡ | 54.4 % (45.2 % to 64.2 %) | 32.5 % (23.7 % to 41.8 %) | 43.3 % | 35.8 % |
+| DocTwill `ingest()` | 64.7 % (60.6 % to 68.6 %) | 49.7 % (41.6 % to 56.5 %) | 49.9 % (45.6 % to 54.1 %) | 48.9 % (44.5 % to 53.1 %) |
+| DocTwill `load()` | 65.6 % (61.4 % to 69.7 %) | 53.7 % (44.6 % to 62.0 %) | 49.2 % (44.9 % to 54.0 %) | 49.5 % (45.3 % to 54.4 %) |
+| Apache Tika 3.3.1 | 68.2 % (64.3 % to 72.4 %) | 53.3 % (45.0 % to 60.2 %) | 50.5 % (46.2 % to 55.1 %) | 50.5 % (46.2 % to 55.1 %) |
+| Xberg 1.5.5 | 58.8 % (54.7 % to 63.3 %) | 49.8 % (40.3 % to 58.1 %) | 44.2 % (40.0 % to 48.6 %) | 44.2 % (40.0 % to 48.6 %) |
+| MarkItDown 0.1.10 | 56.8 % (52.9 % to 60.8 %) | 49.6 % (39.6 % to 58.2 %) | 43.7 % (39.5 % to 48.0 %) | 43.7 % (39.5 % to 48.0 %) |
+| Docling 2.159.0 † | 50.3 % (46.4 % to 54.2 %) | 41.3 % (32.1 % to 49.7 %) | 40.4 % (36.2 % to 44.7 %) | 40.4 % (36.2 % to 44.7 %) |
+| PyMuPDF4LLM 2.2 †, its PDF share ‡ | 65.1 % | 54.4 % (45.2 % to 64.2 %) | 43.3 % | 43.3 % |
+
+**Whole index**
+
+| Reader | New public files (blind) | Benchmark files | New documents | New documents, first reading |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `ingest()` | 49.3 % (45.1 % to 53.3 %) | 29.5 % (23.7 % to 35.1 %) | 37.0 % (32.9 % to 41.1 %) | 35.6 % (31.8 % to 39.6 %) |
+| DocTwill `load()` | 40.1 % (36.2 % to 44.1 %) | 28.6 % (21.3 % to 35.9 %) | 30.6 % (26.8 % to 34.4 %) | 30.7 % (27.0 % to 34.5 %) |
+| Apache Tika 3.3.1 | 46.6 % (42.3 % to 50.9 %) | 32.1 % (25.2 % to 38.7 %) | 34.3 % (30.4 % to 38.3 %) | 34.3 % (30.4 % to 38.3 %) |
+| Xberg 1.5.5 | 32.5 % (29.2 % to 36.1 %) | 28.0 % (20.5 % to 36.3 %) | 26.4 % (22.8 % to 29.8 %) | 26.4 % (22.8 % to 29.8 %) |
+| MarkItDown 0.1.10 | 33.2 % (29.7 % to 36.7 %) | 26.6 % (20.2 % to 33.5 %) | 27.4 % (23.6 % to 30.9 %) | 27.4 % (23.6 % to 30.9 %) |
+| Docling 2.159.0 † | 32.8 % (29.4 % to 36.3 %) | 22.3 % (16.2 % to 28.9 %) | 27.5 % (23.8 % to 31.2 %) | 27.5 % (23.8 % to 31.2 %) |
+| PyMuPDF4LLM 2.2 †, its PDF share ‡ | 51.3 % | 32.5 % (23.7 % to 41.8 %) | 35.8 % | 35.8 % |
 
 ‡ PyMuPDF4LLM reads PDF only, so its row gives its share on PDF, not a mean of five formats that it mostly does not read.
-On PDF with the file known it answers 54.4 % on the benchmark files, second after Tika's 55.9 %, and 43.3 % on the new
-documents, the most of all seven (DocTwill `ingest()` 38.3 %, `load()` 37.5 %).
+On PDF with the file known it answers 65.1 % on the new public files, third after Tika and `load()` with 67.1 % each (`ingest()`
+59.2 %); 54.4 % on the benchmark files, second after Tika's 55.9 %; and 43.3 % on the new documents, the
+most of all seven in both readings (DocTwill `ingest()` 38.3 % in both, `load()` 37.5 % in the last and 40.8 % in the first).
 
-**DocTwill's `ingest()` and Apache Tika are level in every comparison. `load()`, searched over the whole index, trails Tika on
-the newly collected documents** (30.6 % to 34.3 %; paired -3.7 points, interval -6.6 to -1.2). `ingest()` is the call
-made for search: use it for retrieval. It is weakest with the file known on PDF, where it answers the fewest of all seven
-on the benchmark files (45.7 % against Tika's 55.9 % and `load()`'s 53.1 %), and on DOCX, where it answers fewer than `load()`
-(54.6 % against 75.7 % on the benchmark files, too few makers for a claim; 48.3 % against 53.3 % on the new documents). Paired on the same questions, against Tika:
+**DocTwill's `ingest()` and Apache Tika are level in every comparison.** With the file known, `ingest()` lies below Tika in
+all three sets and in both readings of the new documents, by 0.6 to 3.6 points, and none of these gaps is
+larger than its uncertainty: every interval holds zero. **`load()`, searched over the whole index, trails Tika on the two
+sets of new files**: 40.1 % to 46.6 % on the new public files (paired -6.5 points, interval -9.7 to -3.4) and
+30.6 % to 34.3 % on the new documents (-3.7 points, -6.6 to -1.2; in their first reading 30.7 % to 34.3 %, -3.6 points,
+-6.4 to -1.0). `ingest()` is the call made for search: use it for retrieval. It is weakest with the file known on PDF,
+where it answers the fewest of all seven on the new public files (59.2 % against 67.1 % for Tika and `load()`) and on the benchmark
+files (45.7 % against Tika's 55.9 % and `load()`'s 53.1 %), and on DOCX, where it answers fewer than `load()` in all
+three sets (75.9 % against 76.6 % on the new public files; 54.6 % against 75.7 % on the benchmark files, too few
+makers for a claim; 48.3 % against 53.3 % on the new documents, in both readings). Paired on the same
+questions, against Tika:
 
+- New public files, file known: `ingest()` -3.6 points (-7.5 to +0.2), `load()` -2.7 points (-6.2 to +0.7).
+- New public files, whole index: `ingest()` +2.7 points (-1.2 to +6.7), `load()` -6.5 points (-9.7 to -3.4).
 - Benchmark files, file known: `ingest()` -3.5 points (-8.5 to +1.1), `load()` +0.4 points (-3.3 to +4.3).
 - Benchmark files, whole index: `ingest()` -2.6 points (-7.2 to +2.0), `load()` -3.5 points (-7.5 to +0.4).
-- New documents, file known: `ingest()` -0.6 points (-4.1 to +2.8), `load()` -1.3 points (-4.3 to +1.8).
-- New documents, whole index: `ingest()` +2.7 points (-0.5 to +5.7), `load()` -3.7 points (-6.6 to -1.2).
+- New documents, file known: `ingest()` -0.6 points (-4.1 to +2.8), `load()` -1.3 points (-4.3 to +1.8); first reading `ingest()` -1.6 points (-5.1 to +1.8), `load()` -1.0 points (-4.0 to +2.2).
+- New documents, whole index: `ingest()` +2.7 points (-0.5 to +5.7), `load()` -3.7 points (-6.6 to -1.2); first reading `ingest()` +1.4 points (-1.8 to +4.3), `load()` -3.6 points (-6.4 to -1.0).
 
 No answer row makes a claim against any reader: by the rules, a claim needs a second grader, and none graded these answers.
+
+### The five formats one by one, new public files
+
+**File known**
+
+| Format | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 152 questions | 59.2 | 67.1 | 67.1 | 62.5 | 59.9 | 61.2 | 65.1 |
+| DOCX | 137 questions | 75.9 | 76.6 | 75.9 | 75.9 | 75.2 | 67.9 | 14.6 |
+| PPTX | 146 questions | 69.9 | 65.1 | 73.3 | 63.7 | 67.8 | 63.7 | 9.6 |
+| XLSX | 165 questions | 60.6 | 61.8 | 65.5 | 52.1 | 51.5 | 30.9 | 7.3 |
+| XLSM values | 58 makers | 57.8 | 57.2 | 59.5 | 39.9 | 29.6 | 27.9 | 4.3 |
+
+**Whole index**
+
+| Format | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 152 questions | 48.0 | 49.3 | 53.3 | 48.0 | 50.0 | 48.7 | 51.3 |
+| DOCX | 137 questions | 63.5 | 66.4 | 68.6 | 60.6 | 57.7 | 54.7 | 14.6 |
+| PPTX | 146 questions | 56.8 | 40.4 | 53.4 | 37.7 | 42.5 | 41.8 | 9.6 |
+| XLSX | 165 questions | 36.4 | 21.8 | 26.7 | 9.7 | 9.1 | 9.1 | 7.3 |
+| XLSM values | 58 makers | 41.7 | 22.7 | 31.0 | 6.6 | 6.6 | 9.8 | 4.3 |
+
+### DOC, XLS and PPT of the new public files
+
+Each format on its own, not in the mean, counted by its questions:
+
+| Format, scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DOC, file known | 53 questions | 73.6 | 75.5 | 79.2 | 79.2 | 13.2 | 66.0 | 13.2 |
+| DOC, whole index | 53 questions | 52.8 | 64.2 | 60.4 | 60.4 | 13.2 | 54.7 | 13.2 |
+| XLS, file known | 49 questions | 59.2 | 65.3 | 75.5 | 69.4 | 59.2 | 26.5 | 12.2 |
+| XLS, whole index | 49 questions | 34.7 | 18.4 | 22.4 | 14.3 | 12.2 | 12.2 | 12.2 |
+| PPT, file known | 52 questions | 80.8 | 78.8 | 84.6 | 84.6 | 7.7 | 80.8 | 7.7 |
+| PPT, whole index | 52 questions | 65.4 | 55.8 | 53.8 | 51.9 | 7.7 | 55.8 | 7.7 |
+
+Paired on the same questions, against Tika:
+
+- DOC, file known: `ingest()` -5.7 points (-21.2 to +9.3), `load()` -3.8 points (-12.5 to +5.6).
+- DOC, whole index: `ingest()` -7.5 points (-20.8 to +5.8), `load()` +3.8 points (-3.8 to +14.0).
+- XLS, file known: `ingest()` -16.3 points (-32.0 to 0.0), `load()` -10.2 points (-23.4 to +4.1).
+- XLS, whole index: `ingest()` +12.2 points (0.0 to +27.7), `load()` -4.1 points (-10.2 to 0.0).
+- PPT, file known: `ingest()` -3.8 points (-16.1 to +7.3), `load()` -5.8 points (-15.7 to +2.1).
+- PPT, whole index: `ingest()` +11.5 points (-6.0 to +30.8), `load()` +1.9 points (-5.9 to +11.1).
+
+### Questions without text, new public files
+
+With the file known, how many of the 994 questions a reader had no text for: it gave no text for the question's file, so there was no passage to send.
+
+| Reader | Questions | Of them in the five main formats | By format |
+| --- | ---: | ---: | --- |
+| DocTwill `ingest()` | 11 | 11 | PDF 11 |
+| DocTwill `load()` | 13 | 13 | PDF 11, PPTX 2 |
+| Apache Tika 3.3.1 | 65 | 13 | DWG 16, DXF 36, PDF 11, XLSM 2 |
+| Xberg 1.5.5 | 71 | 16 | DWG 55, PDF 11, XLSM 5 |
+| MarkItDown 0.1.10 | 204 | 39 | DOC 53, DWG 55, DXF 5, PDF 11, PPT 52, XLSM 23, XLSX 5 |
+| Docling 2.159.0 † | 120 | 27 | DWG 55, DXF 36, PDF 13, PPTX 2, XLS 2, XLSM 9, XLSX 3 |
+| PyMuPDF4LLM 2.2 †, PDF only | 856 | 611 | DOC 53, DOCX 137, DWG 55, DXF 36, PDF 14, PPT 52, PPTX 146, XLS 49, XLSM 149, XLSX 165 |
 
 ### The five formats one by one, benchmark files
 
@@ -96,6 +204,31 @@ No answer row makes a claim against any reader: by the rules, a claim needs a se
 | XLSX | 120 questions | 28.3 | 20.0 | 22.5 | 16.7 | 16.7 | 15.8 | 11.7 |
 | XLSM values | 38 makers | 29.8 | 22.8 | 27.2 | 13.6 | 11.8 | 14.0 | 10.1 |
 
+### The five formats one by one, new documents, first reading
+
+Read with 556a7654, before the files were opened and the three PDF faults repaired, and before the last work on the
+reader. The other readers' numbers are the same in both readings, so only DocTwill's rows differ from the tables above.
+
+**File known**
+
+| Format | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 120 questions | 38.3 | 40.8 | 40.8 | 36.7 | 37.5 | 36.7 | 43.3 |
+| DOCX | 120 questions | 48.3 | 53.3 | 54.2 | 55.8 | 54.2 | 47.5 | 14.2 |
+| PPTX | 120 questions | 60.0 | 61.7 | 67.5 | 56.7 | 58.3 | 57.5 | 8.3 |
+| XLSX | 120 questions | 44.2 | 37.5 | 40.0 | 37.5 | 39.2 | 35.0 | 11.7 |
+| XLSM values | 38 makers | 53.5 | 54.4 | 50.0 | 34.2 | 29.4 | 25.4 | 10.1 |
+
+**Whole index**
+
+| Format | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 120 questions | 35.8 | 32.5 | 35.8 | 32.5 | 33.3 | 32.5 | 35.8 |
+| DOCX | 120 questions | 39.2 | 39.2 | 39.2 | 38.3 | 38.3 | 36.7 | 15.8 |
+| PPTX | 120 questions | 45.0 | 40.0 | 46.7 | 30.8 | 36.7 | 38.3 | 8.3 |
+| XLSX | 120 questions | 28.3 | 20.0 | 22.5 | 16.7 | 16.7 | 15.8 | 11.7 |
+| XLSM values | 38 makers | 29.8 | 21.9 | 27.2 | 13.6 | 11.8 | 14.0 | 10.1 |
+
 ## Formulas and macros of XLSM workbooks
 
 A block of its own, as the rules say: the questions about formulas, macros, controls, named ranges and steps. Benchmark files:
@@ -105,6 +238,8 @@ A block of its own, as the rules say: the questions about formulas, macros, cont
 | file known | 41 makers | 11.9 | 8.3 | 12.7 | 5.0 | 4.4 | 7.2 | 2.1 |
 | whole index | 41 makers | 8.5 | 4.1 | 7.1 | 4.1 | 2.9 | 3.3 | 2.1 |
 
+The newly collected documents hold 1 such question and the new public files 5, from 5 makers, too few for a claim. With the file known, Tika answers 4 of those 5, `ingest()` and `load()` 3 and 3.
+
 ## Drawings, DWG and DXF
 
 A feature of DocTwill without a ranking: the other readers read drawings as raw text, where at all. Benchmark files:
@@ -113,6 +248,15 @@ A feature of DocTwill without a ranking: the other readers read drawings as raw 
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | file known | 5 makers | 51.5 | 44.9 | 5.5 | 9.5 | 9.5 | 5.5 | 5.5 |
 | whole index | 5 makers | 23.0 | 9.1 | 5.5 | 5.5 | 5.5 | 5.5 | 5.5 |
+
+New public files, each format on its own and counted by its questions:
+
+| Format, scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DWG, file known | 55 questions | 74.5 | 67.3 | 7.3 | 7.3 | 7.3 | 7.3 | 7.3 |
+| DWG, whole index | 55 questions | 54.5 | 18.2 | 7.3 | 7.3 | 7.3 | 7.3 | 7.3 |
+| DXF, file known | 36 questions | 75.0 | 58.3 | 25.0 | 30.6 | 30.6 | 25.0 | 25.0 |
+| DXF, whole index | 36 questions | 52.8 | 25.0 | 25.0 | 25.0 | 25.0 | 25.0 | 25.0 |
 
 ## Other formats, benchmark files
 
@@ -152,6 +296,60 @@ Many of these formats have few questions; a single question moves their share by
 | XLS, whole index | 9 makers (too few: 42 questions from 9 makers) | 22.8 | 24.1 | 25.9 | 16.7 | 15.4 | 8.6 | 8.6 |
 | XML, file known | 7 makers (too few: 33 questions from 7 makers) | 64.9 | 64.9 | 66.7 | 62.8 | 64.7 | 11.3 | 11.3 |
 | XML, whole index | 7 makers (too few: 33 questions from 7 makers) | 19.8 | 25.0 | 35.0 | 20.3 | 28.7 | 11.3 | 11.3 |
+
+## Answers with Gemini Embedding 2
+
+The questions of the benchmark files and of the new documents were asked again with one change: the encoder that turns
+passages and questions into vectors for the search. In place of the small local encoder of the tables above (model2vec, a
+static encoder of 256 dimensions), Gemini Embedding 2 on Vertex AI ranked them (768 dimensions, the document form for
+passages and the query form for questions); with the file known it ranks the windows or units of that one file. Every
+reader's text and hits (those of the last reading), the answer model, its prompt, the grading program and the rule of
+the mean of the five stayed the same.
+
+Only text of files with a recorded public address went to Google, and both encoders searched only those files: 4,290 of the
+6,605 benchmark files have one, and so have all the newly collected documents. That leaves 564 of the 591 questions of the
+benchmark files in the mean of the five formats (the other 27 are about files without one) and all 599 of the
+new documents. The third set was not asked with Gemini. As the index is smaller, the local encoder's numbers differ a little from
+those above.
+
+**Benchmark files with a public address (564 of the 591 questions)**
+
+| Reader | File known, local encoder | File known, Gemini | Whole index, local encoder | Whole index, Gemini |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `ingest()` | 50.1 % (42.0 % to 57.2 %) | 64.5 % (58.0 % to 70.6 %) | 29.8 % (23.9 % to 35.3 %) | 62.6 % (55.8 % to 69.4 %) |
+| DocTwill `load()` | 53.7 % (45.0 % to 62.1 %) | 66.6 % (61.8 % to 71.4 %) | 28.5 % (21.6 % to 35.9 %) | 60.7 % (56.1 % to 65.2 %) |
+| Apache Tika 3.3.1 | 52.9 % (44.2 % to 59.9 %) | 62.7 % (57.4 % to 67.7 %) | 31.8 % (25.1 % to 38.3 %) | 59.0 % (54.0 % to 63.9 %) |
+| Xberg 1.5.5 | 50.0 % (40.8 % to 58.4 %) | 61.4 % (55.1 % to 67.3 %) | 28.0 % (20.8 % to 36.3 %) | 56.5 % (50.1 % to 62.2 %) |
+| MarkItDown 0.1.10 | 49.5 % (39.7 % to 58.3 %) | 58.1 % (51.4 % to 63.9 %) | 26.5 % (20.2 % to 33.2 %) | 53.7 % (47.6 % to 59.3 %) |
+| Docling 2.159.0 † | 41.7 % (32.2 % to 50.2 %) | 51.5 % (46.4 % to 56.6 %) | 23.2 % (17.0 % to 30.0 %) | 48.6 % (44.0 % to 53.3 %) |
+| PyMuPDF4LLM 2.2 †, its PDF share | 51.4 % | 61.8 % | 34.6 % | 56.0 % |
+
+**Newly collected documents (all 599 questions)**
+
+| Reader | File known, local encoder | File known, Gemini | Whole index, local encoder | Whole index, Gemini |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `ingest()` | 49.9 % (45.6 % to 54.1 %) | 65.8 % (61.9 % to 69.7 %) | 37.3 % (33.3 % to 41.4 %) | 65.8 % (61.9 % to 69.7 %) |
+| DocTwill `load()` | 49.2 % (44.9 % to 54.0 %) | 63.4 % (59.1 % to 67.7 %) | 31.2 % (27.4 % to 35.2 %) | 63.2 % (58.9 % to 67.5 %) |
+| Apache Tika 3.3.1 | 50.5 % (46.2 % to 55.1 %) | 62.5 % (58.5 % to 66.5 %) | 34.9 % (31.1 % to 39.0 %) | 62.8 % (58.8 % to 66.9 %) |
+| Xberg 1.5.5 | 44.2 % (40.0 % to 48.6 %) | 60.8 % (56.7 % to 65.4 %) | 26.4 % (22.8 % to 29.8 %) | 60.8 % (56.6 % to 65.3 %) |
+| MarkItDown 0.1.10 | 43.7 % (39.5 % to 48.0 %) | 60.0 % (55.9 % to 64.1 %) | 27.4 % (23.6 % to 30.9 %) | 59.7 % (55.5 % to 63.8 %) |
+| Docling 2.159.0 † | 40.4 % (36.2 % to 44.7 %) | 54.7 % (50.3 % to 58.8 %) | 27.5 % (23.8 % to 31.2 %) | 54.4 % (50.0 % to 58.5 %) |
+| PyMuPDF4LLM 2.2 †, its PDF share | 43.3 % | 60.0 % | 35.8 % | 60.0 % |
+
+Every reader answers far more with Gemini Embedding 2: 8.6 to 16.6 points more with the file known and 25.4 to 34.4
+points more over the whole index, and more in each of the five formats; PyMuPDF4LLM, which reads only PDF, 10.4 to
+24.2 points more on PDF. `ingest()` gains 14.4 to 32.8 points and Tika 9.8 to 27.9, while the
+two stay within 3.6 points of each other with either encoder: the encoder matters more than the reader. Paired on the
+same questions, against Tika, with the local encoder and with Gemini:
+
+- Benchmark files, file known: `ingest()` -2.8 points (-7.4 to +1.9) and +1.8 points (-4.7 to +9.0); `load()` +0.8 points (-2.7 to +4.6) and +3.9 points (+0.01 to +7.6).
+- Benchmark files, whole index: `ingest()` -2.1 points (-6.6 to +2.8) and +3.6 points (-2.9 to +10.4); `load()` -3.3 points (-7.3 to +0.6) and +1.7 points (-1.6 to +4.8).
+- New documents, file known: `ingest()` -0.6 points (-4.1 to +2.8) and +3.3 points (-0.04 to +6.8); `load()` -1.3 points (-4.3 to +1.8) and +0.9 points (-2.3 to +4.2).
+- New documents, whole index: `ingest()` +2.4 points (-0.8 to +5.2) and +2.9 points (-0.5 to +6.5); `load()` -3.8 points (-6.5 to -1.3) and +0.4 points (-2.8 to +3.6).
+
+With Gemini every interval of `ingest()` against Tika holds zero. Of `load()`'s, one leaves it out by a hair, with the file
+known on the benchmark files (+3.9 points, +0.01 to +7.6); with the local encoder `load()`
+trails Tika over the whole index of the new documents, as above. As for every answer row, the rules allow no claim.
 
 ## New public files
 
@@ -206,6 +404,7 @@ sees (precision):
 
 DocTwill leaves out running heads, running feet and page numbers that the file's tags or its pages prove, and lists them in
 `metadata["page_furniture"]`; the reference counts such lines on every page. DOC, XLS and PPT come from one public collection.
+The third set of [answers to questions](#answers-to-questions) is about 395 files of the second half.
 
 ## Layout of PDF pages: olmOCR-bench
 
@@ -213,7 +412,10 @@ DocTwill leaves out running heads, running feet and page numbers that the file's
 revision `54a96a6fb6a2`, scored with [allenai/olmocr](https://github.com/allenai/olmocr) at commit `f7cfe4c22098`, unchanged,
 on all 1,403 pages ([how it was run](../benchmarks/independent/README.md)). No reader used OCR, so scanned pages and
 formulas drawn as pictures cannot be read by any of them. The scores are the share of passed tests, with the
-scorer's interval for the overall score; they are shown, and no claim rests on them.
+scorer's interval for the overall score; they are shown, and no claim rests on them. The pages are not new to DocTwill: the
+last work on the layout of PDF pages was chosen partly by this benchmark's categories, and it measured the total over all
+pages at each step, from 36.5 before that work to 39.5 after it; only the 330 pages of the development split were looked at
+test by test.
 
 | Reader | ArXiv (2,927 tests) | Old scans math (458 tests) | Tables (1,022 tests) | Old scans (526 tests) | Headers & footers (760 tests) | Multi column (884 tests) | Long tiny text (442 tests) | Base (1,394 tests) | Overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

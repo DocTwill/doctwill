@@ -26,7 +26,9 @@ the repository. Neither the data nor any reader's output is committed.
   Its whole output is kept in `OUT/score.txt`. The overall score is its own: the mean of the per-category pass rates,
   with a 95% bootstrap interval.
 - **Split.** The development split takes the pages whose page file's SHA-256 starts with 0–3: 330 of the 1,403 pages.
-  Only these were looked at before the final run. The final run scores all pages once with the frozen build.
+  Only these were looked at test by test before the final run. The pages are not new to DocTwill, though: the last work on
+  the layout of PDF pages was chosen partly by the categories of all pages, and it measured the total over all pages at
+  each step (36.5 before that work, 39.5 after it). The final run scores all pages with the frozen build.
 
 ## What a reader without OCR cannot pass
 
@@ -85,7 +87,8 @@ bootstrap interval. DocTwill is the be8a2a7 reader. Docling ran on CUDA, the dev
   baseline test, so Base is about 92 for all.
 
 These figures cover 330 pages without OCR. The published ones cover all 1,403 pages, read by OCR or vision models.
-The final run scores all pages once with the frozen build.
+The final run scores all pages with the frozen build; their totals were also measured during the work on the layout
+(see Split).
 
 ## Commands
 

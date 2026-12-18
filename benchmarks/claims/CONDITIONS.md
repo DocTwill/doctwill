@@ -5,6 +5,7 @@ first held-out score, the choice of formats below does not change any more. `bui
 
 Short names such as `cf9fa45` are commits of the work before the release. The published repository holds the result of that
 work in one commit, so these names only tell apart the states that a sentence speaks of. "Owner" is the maintainer of DocTwill.
+Paths that begin with `reports/` name internal reports of that work; they are not published.
 
 ## The five formats of the comparison (owner, 16 December 2026)
 
@@ -86,6 +87,12 @@ Decided before any held-out score.
    itself lost, judged by the independent reference, is left out, and these are counted.
 6. **Read once.** The set is read once, after the design freeze. If a defect found there is repaired afterwards, the
    page says so and shows the number from before the repair.
+   (Note of 19 December 2026: the set was not kept as "none for development", "never on this set" and this rule say.
+   After its first reading, on 18 December, the files that lost words were opened; three faults of its PDFs were
+   repaired by general rules with made-up tests and checked on those files, and the set was read twice more. The scores
+   of its second reading, with those of the held-out files, chose the last work on PDF and PPTX.
+   [docs/results.md](../../docs/results.md#how-often-each-set-was-read) tells each reading and shows the first beside the
+   last.)
 7. **Words kept.** A front-page sentence about words kept states both the mean and the counts of files where
    DocTwill keeps more and where another reader does.
 
