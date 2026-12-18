@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The results page adds a third answer set, 994 questions on 395 new public files, the only blind one, and the answers with Gemini Embedding 2 beside the small local encoder. [Results](docs/results.md#answers-to-questions)
+- The results page now says how often each answer set was read. The newly collected documents were read three times, files of them were opened after the first reading, and that first reading stands beside the last; 0.2.0 said that they were read once. No held-out benchmark file was opened for a repair, but their scores and those of the new documents helped choose the last work on PDF and PPTX. The totals of olmOCR-bench were measured during the work on the layout. [How often each set was read](docs/results.md#how-often-each-set-was-read)
+- The migration guide has a section for users who come from 0.1.0 on PyPI.
+- The trademark policy of `doctwill-pdf` links the upstream FORKS.md that it names.
+
 ## 0.2.0 (19 December 2026)
 
 ### Added

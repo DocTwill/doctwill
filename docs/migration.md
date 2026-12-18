@@ -2,7 +2,7 @@
 
 ## Changes since 0.1.1
 
-**Rebuild indexes from the original files.** This version changes passage boundaries, IDs, offsets and citations. Keep the old output for replay. All 54 top-level Python names in the 0.1.1 source tag remain available.
+**Rebuild indexes from the original files.** This version changes passage boundaries, IDs, offsets and citations. Keep the old output for replay. All 54 top-level Python names of 0.1.1 remain available. Coming from 0.1.0 on PyPI, read [the section for 0.1.0 users](#coming-from-010-on-pypi) as well.
 
 - **Search.** `ingest()` packs worksheet rows and joins short passages. Embed each `packet.units` entry. For one vector per passage, pass `layers=["content"]` to `convert(..., to="chunks")`. Use `span` for the match and `excerpt_span` and `excerpt_source_ids` for the wider excerpt. Keep `packet["text"]` for amounts omitted from index text. [Search units](ingestion.md#search-units)
 - **Output.** Recheck headings, automatic list numbers, comments, Word headers and footers, and table headers and ranges. PDF boxes in `block_boxes`, `table_parts` and `figure_text` use the top left of the visible crop. Text inside a graphic that the page marks as `PlacedPDF` comes as a block of its own at the graphic's place, one line per label, and `figure_text` lists every such block. A page whose text all comes from placements keeps its ordinary paragraphs. Text that the graphic's clip or layer hides is not printed, while an invisible text layer that the clip shows is kept. Check `hidden_content` for withheld values, shapes and speaker notes. The passages of a PPTX, PPT or PPS deck give each shown slide's speaker notes after its text, labelled `Notes`, as a unit of their own: leave out units whose evidence has the type `notes` where notes must not be indexed. Damaged workbook cells can leave partial results. [Tables](tables.md) · [Damaged worksheets](ingestion.md#worksheets-that-are-damaged-in-places)
@@ -10,6 +10,10 @@
 - **Warnings.** File signatures can override extensions. Review format, encoding, damage and partial-read warnings. [`convert()`](convert.md) emits `DocumentWarning` or its subclass `IncompleteWarning`. `convert_all()` returns per-file statuses and warnings.
 - **Limits.** `chunk_size` still defaults to 4,096 tokens, minimum 4. Agent packets require `max_size >= 12` and `max_text_size >= 4`. [Office packages](loaders.md#limits-for-office-and-opendocument-packages) allow 100,000 parts by default. Set `max_entries=4096` for the old ceiling.
 - **Batches and media.** `ingest()` and `convert_all()` default to four workers, one with a supplied recognizer or video callback. OCR and recording analysis are opt-in. Custom OCR replies default to Markdown. Set `markdown = False` for plain text. Look for `block.reading` in place of the old `ocr` kind. Repeated pictures use the first reading's text and cite it through `same_as`. [OCR](ocr.md) · [Recording analysis](video.md)
+
+## Coming from 0.1.0 on PyPI
+
+0.1.1 was published for Rust only, so Python users go from 0.1.0 straight to 0.2.0, and everything in this guide applies to you as well. 0.1.1 also removed the optional TypeSafe judge, whose callbacks classified page legibility, repeated lines at the page edges and OCR refusals: the `typesafe` extra, `doctwill.TypeSafeJudge` and the `doctwill.judge` module, the `judge` argument of `load()`, `load_bytes()`, `Loader` and `UnifiedDocumentLoader`, the `judge_usage` argument of `doctwill.compat.as_document()`, the `DOCTWILL_JUDGE`, `DOCTWILL_JUDGE_CACHE` and `DOCTWILL_JUDGE_HOOKS` environment variables and `metadata["judge"]`. Remove them from your calls; the file alone now decides these points. The other 45 top-level names of 0.1.0 are still there, and apart from the judge, 0.1.1 removed no argument and changed no default of 0.1.0's Python calls.
 
 ## Examples to check before switching
 

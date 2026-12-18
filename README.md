@@ -123,31 +123,42 @@ them on every page.
 
 **Answers to questions.** One open model answered questions about the five main formats, PDF, DOCX, PPTX, XLSX and XLSM,
 from the first three hits that a search finds in one reader's text, at most 1,600 characters each. This is the share of
-questions answered right, as the mean of the five formats with its 95 % interval, for benchmark files that were kept out
-of development (591 questions) and for newly collected documents from makers, languages and programs that the benchmark
-does not have (600 questions):
+questions answered right, as the mean of the five formats, in three sets: 744 questions on 298 of the new public files
+above, drawn by a fixed rule from the second half; 591 on benchmark files held out by their hash; and 599 on newly collected
+documents from makers, languages and programs that the benchmark does not have. The intervals are in
+[the results](docs/results.md#answers-to-questions). Only the new public files are blind: their questions were
+written after the freeze, and they were read once. The scores of the other two sets helped choose the last work on PDF and
+PPTX, and files of the new documents were opened after their first reading to repair three PDF faults
+([how often each set was read](docs/results.md#how-often-each-set-was-read)).
 
-| Reader | Benchmark files, file known | Whole index | New documents, file known | Whole index |
-| --- | ---: | ---: | ---: | ---: |
-| DocTwill, `ingest()` | 49.7 % (41.6–56.5) | 29.5 % (23.7–35.1) | 49.9 % (45.6–54.1) | 37.0 % (32.9–41.1) |
-| DocTwill, `load()` | 53.7 % (44.6–62.0) | 28.6 % (21.3–35.9) | 49.2 % (44.9–54.0) | 30.6 % (26.8–34.4) |
-| Apache Tika | 53.3 % (45.0–60.2) | 32.1 % (25.2–38.7) | 50.5 % (46.2–55.1) | 34.3 % (30.4–38.3) |
-| Xberg | 49.8 % (40.3–58.1) | 28.0 % (20.5–36.3) | 44.2 % (40.0–48.6) | 26.4 % (22.8–29.8) |
-| MarkItDown | 49.6 % (39.6–58.2) | 26.6 % (20.2–33.5) | 43.7 % (39.5–48.0) | 27.4 % (23.6–30.9) |
-| Docling † | 41.3 % (32.1–49.7) | 22.3 % (16.2–28.9) | 40.4 % (36.2–44.7) | 27.5 % (23.8–31.2) |
-| PyMuPDF4LLM †, PDF only ‡ | 54.4 % | 32.5 % | 43.3 % | 35.8 % |
+| Reader | New public files (blind), file known | Whole index | Benchmark files, file known | Whole index | New documents, file known | Whole index |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DocTwill, `ingest()` | 64.7 % | 49.3 % | 49.7 % | 29.5 % | 49.9 % | 37.0 % |
+| DocTwill, `load()` | 65.6 % | 40.1 % | 53.7 % | 28.6 % | 49.2 % | 30.6 % |
+| Apache Tika | 68.2 % | 46.6 % | 53.3 % | 32.1 % | 50.5 % | 34.3 % |
+| Xberg | 58.8 % | 32.5 % | 49.8 % | 28.0 % | 44.2 % | 26.4 % |
+| MarkItDown | 56.8 % | 33.2 % | 49.6 % | 26.6 % | 43.7 % | 27.4 % |
+| Docling † | 50.3 % | 32.8 % | 41.3 % | 22.3 % | 40.4 % | 27.5 % |
+| PyMuPDF4LLM †, PDF only ‡ | 65.1 % | 51.3 % | 54.4 % | 32.5 % | 43.3 % | 35.8 % |
 
 † Reads the page layout with a model. The other readers, DocTwill among them, read by rules. ‡ PDF only, so its row gives
-its share on PDF, not a mean of five: with the file known it is second on the benchmark PDFs after Tika's 55.9 %, and first
-on the new ones. *File known*: the search runs in the one file that holds the answer. *Whole index*: in all files at once.
+its share on PDF, not a mean of five: with the file known it is third on the new public files, after Tika and `load()`,
+second on the benchmark PDFs after Tika's 55.9 %, and first on the new documents. *File known*: the search runs in the one file
+that holds the answer. *Whole index*: in all files at once.
 
-**DocTwill's `ingest()` and Apache Tika are level in every comparison. `load()`, searched over the whole index, trails Tika
-on the newly collected documents** (30.6 % to 34.3 %; paired -3.7 points, interval
--6.6 to -1.2). `ingest()` is the call made for search: use it for retrieval. It is weakest with the
-file known on PDF, where it answers the fewest of all seven on the benchmark files (45.7 % against Tika's 55.9 % and
-`load()`'s 53.1 %), and on DOCX, where it answers fewer than `load()`. The questions were written and checked
-by Claude agents, not by people, and the answers come from one open model, Qwen3.8 Flash Next in four bits.
-[Each format, each set and the rules](docs/results.md)
+**DocTwill's `ingest()` and Apache Tika are level in every comparison.** With the file known, `ingest()` lies below Tika in
+all three sets, by 0.6 to 3.6 points, none of them larger than its uncertainty. **`load()`, searched over the whole index,
+trails Tika on the two sets of new files** (40.1 % to 46.6 % on the new public files, paired -6.5 points, interval -9.7 to -3.4;
+30.6 % to 34.3 % on the new documents, -3.7 points, -6.6 to -1.2, and likewise in their first reading). `ingest()` is the call made for
+search: use it for retrieval. It is weakest with the file known on PDF, where it answers the fewest of all seven on the new
+public files (59.2 % against 67.1 % for Tika and `load()`) and on the benchmark files (45.7 % against Tika's 55.9 % and `load()`'s 53.1 %), and on
+DOCX, where it answers fewer than `load()` in all three sets.
+
+**Another encoder.** With Gemini Embedding 2 in place of the small local encoder, asked again of the benchmark files and
+the new documents on the files with a public address, every reader answers far more: `ingest()` 14.4 to 32.8 points more and Tika 9.8 to 27.9,
+the most over the whole index, while the two stay within 3.6 points of each other with either encoder. So the encoder matters more
+than the reader. The questions were written and checked by Claude agents, not by people, and the answers come from one open
+model, Qwen3.8 Flash Next in four bits. [Each format, each set, Gemini Embedding 2 and the rules](docs/results.md)
 
 **Drawings.** DWG and DXF are a feature, not ranked against the others: of 4,473 new DWG files and
 4,796 DXF files, DocTwill read 4,471 and 4,793. [Drawings](docs/industry.md#cad)
@@ -155,7 +166,8 @@ by Claude agents, not by people, and the answers come from one open model, Qwen3
 **Layout of PDF pages.** On the public olmOCR-bench (data revision `54a96a6`, scorer `f7cfe4c`, 1,403 pages, no OCR),
 DocTwill scores 39.5, Docling † 47.4, PyMuPDF4LLM † 37.5, Xberg 36.2, Tika 31.1 and
 MarkItDown 28.7. DocTwill reads no formula as LaTeX and is behind Docling in several categories, among
-them headers and footers, tables and multi-column pages ([every category](docs/results.md#layout-of-pdf-pages-olmocr-bench)).
+them headers and footers, tables and multi-column pages. These pages are not new to DocTwill: the last work on the layout
+measured their total at each step ([every category and how](docs/results.md#layout-of-pdf-pages-olmocr-bench)).
 
 **No model, one package.** DocTwill reads by rules and calls no model unless you ask for OCR or for recordings. It is one
 package, without Java or PyTorch, under MIT or Apache-2.0.
