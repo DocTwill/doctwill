@@ -67,11 +67,11 @@ struct Tokens<'d> {
     items: Vec<Operand<'d>>,
 }
 
-fn white(byte: u8) -> bool {
+pub(super) fn white(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0 | 12)
 }
 
-fn regular(byte: u8) -> bool {
+pub(super) fn regular(byte: u8) -> bool {
     !white(byte) && !b"()<>[]{}/%".contains(&byte)
 }
 

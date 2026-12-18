@@ -1,6 +1,6 @@
 //! Recover text on complex pages where layout analysis discarded painted labels.
 //! This path has no dependency on a CLI, the evaluation corpus or a Python parser.
-use super::pdf_second::Reader;
+use super::{pdf_held::fits, pdf_second::Reader};
 use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
@@ -102,6 +102,8 @@ pub struct Secondary {
     source: Option<Option<Reader>>,
     /// Whether the document has layers that are hidden.
     hidden: Option<bool>,
+    /// Whether the second reader would hold too much of the file to read it.
+    pub large: bool,
 }
 
 /// Whether two texts have the same characters of one kind equally often.
@@ -215,9 +217,21 @@ impl Secondary {
             return None;
         }
         // The secondary parser can reject an unsupported font or content
-        // operator. Its failure must leave the primary result intact.
-        let load = || quietly(|| Reader::new(&pdf.source_bytes));
-        let source = self.source.get_or_insert_with(|| load().ok().flatten());
+        // operator. Its failure must leave the primary result intact. It is
+        // not given a file whose object streams it would hold in too much
+        // memory.
+        let bytes = &pdf.source_bytes;
+        let large = &mut self.large;
+        let source = self
+            .source
+            .get_or_insert_with(|| match quietly(|| fits(bytes)) {
+                Ok(true) => quietly(|| Reader::new(bytes)).ok().flatten(),
+                Ok(false) => {
+                    *large = true;
+                    None
+                }
+                Err(_) => None,
+            });
         let source = source.as_mut()?;
         let (text, whole) = source.read(index).filter(|(text, _)| passes(text))?;
         if whole {

@@ -49,6 +49,7 @@ mod pdf_flow;
 mod pdf_fonts;
 mod pdf_furniture;
 mod pdf_glyphs;
+mod pdf_held;
 mod pdf_layers;
 mod pdf_ligatures;
 mod pdf_lines;

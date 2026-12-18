@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Text recovery no longer runs the process out of memory on a PDF whose object streams unpack to millions of objects. Complex pages of such a file are not read a second time, and a warning says so.
+
 ### Documentation
 
 - The results page adds a third answer set, 994 questions on 395 new public files, the only blind one, and the answers with Gemini Embedding 2 beside the small local encoder. [Results](docs/results.md#answers-to-questions)

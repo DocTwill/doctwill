@@ -1395,6 +1395,12 @@ fn write(
                 .into(),
         );
     }
+    if secondary.large {
+        out.warn(format!(
+            "Complex pages were not read a second time: the object streams of this PDF would take more than {} GiB of memory. Some painted labels may be missing.",
+            super::pdf_held::MAX_HELD >> 30
+        ));
+    }
     words.join(&mut out.doc);
     wrapped.join(&mut out.doc);
     if estimate {
