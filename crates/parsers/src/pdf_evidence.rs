@@ -219,18 +219,18 @@ impl Secondary {
         // The secondary parser can reject an unsupported font or content
         // operator. Its failure must leave the primary result intact. It is
         // not given a file whose object streams it would hold in too much
-        // memory.
+        // memory, or unpack again and again to read lengths.
         let bytes = &pdf.source_bytes;
         let large = &mut self.large;
         let source = self
             .source
             .get_or_insert_with(|| match quietly(|| fits(bytes)) {
-                Ok(true) => quietly(|| Reader::new(bytes)).ok().flatten(),
-                Ok(false) => {
+                Ok(Some(true)) => quietly(|| Reader::new(bytes)).ok().flatten(),
+                Ok(Some(false)) => {
                     *large = true;
                     None
                 }
-                Err(_) => None,
+                _ => None,
             });
         let source = source.as_mut()?;
         let (text, whole) = source.read(index).filter(|(text, _)| passes(text))?;
