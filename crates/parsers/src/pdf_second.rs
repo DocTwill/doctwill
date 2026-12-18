@@ -8,6 +8,7 @@
 //! rules leave open is read by the library itself. The streams that it would
 //! unpack again at each colour-space operator are empty in its copy, since no
 //! text depends on them.
+use super::pdf_held::{MAX_STREAM, unpacks_within, within};
 use doctwill_core::quietly;
 use pdf_extract::{
     Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput,
@@ -753,7 +754,7 @@ impl<'a> Run<'a> {
                 self.ask(Kind::Picture, entry, object)
             };
         }
-        let data = decoded(form);
+        let data = within(form, MAX_FORMS as u64).ok_or(Fails)?;
         let repeated = &mut self.known.repeated;
         if !self.forms.allow(form, data.len(), depth, repeated) {
             return Err(Fails);
@@ -905,15 +906,6 @@ impl State {
     }
 }
 
-fn decoded(stream: &Stream) -> Cow<'_, [u8]> {
-    match stream.filters() {
-        Ok(_) => stream
-            .decompressed_content()
-            .map_or(Cow::Borrowed(&stream.content[..]), Cow::Owned),
-        Err(_) => Cow::Borrowed(&stream.content),
-    }
-}
-
 /// Whether the library comes to an end with a content. It follows forms into
 /// forms without a limit.
 fn ends(
@@ -939,9 +931,12 @@ fn ends(
         };
         let own = form.dict.get(b"Resources").ok();
         let own = own.and_then(|own| deref(doc, own).ok()?.as_dict().ok());
-        let data = decoded(form);
         // The data of a true picture soon end the page.
-        let size = data.len() / if picture(form) { 16 } else { 1 };
+        let share = if picture(form) { 16 } else { 1 };
+        let Some(data) = within(form, (share * MAX_FORMS) as u64) else {
+            return false;
+        };
+        let size = data.len() / share;
         read.allow(form, size, depth, repeated)
             && ends(
                 doc,
@@ -1189,8 +1184,8 @@ fn scope_form_fonts(doc: &mut Document) -> Option<()> {
         if !fonts.iter().any(|(name, _)| names.get(name) == Some(&None)) {
             continue;
         }
-        let data = decoded(form);
-        left = left.checked_sub(data.len())?;
+        let data = within(form, left as u64)?;
+        left -= data.len();
         let mut lexer = Lexer { data: &data, at: 0 };
         let mut selected = None;
         let mut aliases = HashMap::new();
@@ -1246,6 +1241,153 @@ fn scope_form_fonts(doc: &mut Document) -> Option<()> {
     Some(())
 }
 
+/// The streams of a font that the library unpacks whole when it builds the
+/// font: its program, and its maps of codes (§9.7.5) and to Unicode (§9.10.3).
+const FONT_STREAMS: [&[u8]; 5] = [
+    b"FontFile",
+    b"FontFile2",
+    b"FontFile3",
+    b"Encoding",
+    b"ToUnicode",
+];
+/// No font has more glyphs than 65,536, the most that its program can number.
+const MAX_CODES: u64 = 1 << 20;
+/// A map without codes. The library reads no map without a word.
+const NO_CODES: &[u8] = b"begincmap endcmap";
+
+/// The library unpacks the streams of a font whole, and it lists each code
+/// of a range of a map by itself. In its copy, a font stream that unpacks to
+/// more than the main reader unpacks of a stream is empty, and so is a map
+/// whose ranges hold more codes than any font can have: a map without codes.
+fn empty_fonts(doc: &mut Document) {
+    let mut named = BTreeSet::new();
+    let mut open: Vec<&Object> = doc.objects.values().collect();
+    while let Some(object) = open.pop() {
+        let members = match object {
+            Object::Array(members) => {
+                open.extend(members);
+                continue;
+            }
+            Object::Dictionary(members) => members,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        for (key, value) in members.iter() {
+            if let Object::Reference(id) = value
+                && let Some(at) = FONT_STREAMS.iter().position(|name| *name == key.as_slice())
+                && matches!(doc.objects.get(id), Some(Object::Stream(_)))
+            {
+                named.insert((*id, at >= 3));
+            }
+            open.push(value);
+        }
+    }
+    for (id, map) in named {
+        let Some(Object::Stream(stream)) = doc.objects.get_mut(&id) else {
+            continue;
+        };
+        // A program only has to fit, and most are known to without unpacking.
+        let held = if map {
+            within(stream, MAX_STREAM).is_some_and(|data| codes(&data) <= MAX_CODES)
+        } else {
+            unpacks_within(stream, MAX_STREAM)
+        };
+        if !held {
+            let empty = if map { NO_CODES.to_vec() } else { Vec::new() };
+            stream.set_plain_content(empty);
+        }
+    }
+}
+
+/// The codes in the ranges of a map, as the library reads them: each range
+/// from its first code to its last, of the last four bytes of each.
+fn codes(map: &[u8]) -> u64 {
+    let mut total = 0u64;
+    let mut rest = map;
+    while let Some(at) = memchr::memmem::find(rest, b"beginbfrange") {
+        rest = &rest[at + b"beginbfrange".len()..];
+        let end = memchr::memmem::find(rest, b"endbfrange").unwrap_or(rest.len());
+        let (mut at, mut values) = (0, Vec::new());
+        let section = &rest[..end];
+        // The first, the last and what they map to: a string or a list.
+        while let Some(&byte) = section.get(at) {
+            match byte {
+                b'<' => {
+                    let close = section[at..].iter().position(|&b| b == b'>');
+                    let close = close.map_or(section.len(), |close| at + close);
+                    let digits: Vec<u8> = section[at + 1..close]
+                        .iter()
+                        .filter_map(|&b| (b as char).to_digit(16).map(|d| d as u8))
+                        .collect();
+                    let bytes = digits
+                        .chunks(2)
+                        .map(|pair| (pair[0] << 4) | pair.get(1).copied().unwrap_or(0));
+                    values.push(Some(
+                        bytes.fold(0u32, |code, byte| (code << 8) | u32::from(byte)),
+                    ));
+                    at = close + 1;
+                }
+                b'[' => {
+                    let close = section[at..].iter().position(|&b| b == b']');
+                    at = close.map_or(section.len(), |close| at + close + 1);
+                    values.push(None);
+                }
+                _ => at += 1,
+            }
+        }
+        for range in values.chunks(3) {
+            if let [Some(first), Some(last), ..] = *range
+                && last >= first
+            {
+                total = total.saturating_add(u64::from(last - first) + 1);
+            }
+        }
+        rest = &rest[end..];
+    }
+    total
+}
+
+/// The library looks up what a page inherits from parent to parent, without
+/// end where the parents come round. In its copy, a page whose parents do not
+/// end within 256 has what it found of them as its own and no parent.
+fn end_parents(doc: &mut Document, pages: &[ObjectId]) {
+    for &page in pages {
+        let Ok(mut node) = doc.get_dictionary(page) else {
+            continue;
+        };
+        let mut found: Vec<(&[u8], Object)> = Vec::new();
+        let mut ends = false;
+        for _ in 0..256 {
+            for key in [b"Resources".as_slice(), b"MediaBox"] {
+                if let Ok(value) = node.get(key)
+                    && !found.iter().any(|(seen, _)| *seen == key)
+                {
+                    found.push((key, value.clone()));
+                }
+            }
+            let parent = node.get(b"Parent").and_then(Object::as_reference);
+            match parent.and_then(|id| doc.get_dictionary(id)) {
+                Ok(parent) => node = parent,
+                Err(_) => {
+                    ends = true;
+                    break;
+                }
+            }
+        }
+        if ends {
+            continue;
+        }
+        if let Ok(own) = doc.get_dictionary_mut(page) {
+            for (key, value) in found {
+                if !own.has(key) {
+                    own.set(key, value);
+                }
+            }
+            own.remove(b"Parent");
+        }
+    }
+}
+
 /// A document for the second reader.
 pub struct Reader {
     doc: Document,
@@ -1266,8 +1408,10 @@ impl Reader {
             return None;
         }
         empty_spaces(&mut doc);
+        empty_fonts(&mut doc);
         scope_form_fonts(&mut doc)?;
-        let pages = doc.get_pages().into_values().collect();
+        let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        end_parents(&mut doc, &pages);
         let last = doc.objects.keys().next_back()?.0.max(doc.max_id);
         last.checked_add(4)?;
         doc.max_id = last;
@@ -1316,11 +1460,15 @@ impl Reader {
     }
 
     /// Whether the data of a picture begin with no operator, as they nearly
-    /// always do. The library stops there and does nothing.
-    fn blank(&self, entry: &Object) -> bool {
-        let picture = deref(&self.doc, entry).and_then(|o| o.as_stream().map_err(|_| Fails));
-        let content = picture.map(|picture| Content::decode(&decoded(picture)));
-        matches!(content, Ok(Ok(content)) if content.operations.is_empty())
+    /// always do. The library stops there and does nothing. None when they
+    /// unpack to more than a page may read.
+    fn blank(&self, entry: &Object) -> Option<bool> {
+        let Ok(picture) = deref(&self.doc, entry).and_then(|o| o.as_stream().map_err(|_| Fails))
+        else {
+            return Some(false);
+        };
+        let data = within(picture, 16 * MAX_FORMS as u64)?;
+        Some(matches!(Content::decode(&data), Ok(content) if content.operations.is_empty()))
     }
 
     /// What the library makes of a content with one named object.
@@ -1449,9 +1597,15 @@ impl Reader {
                     Kind::State => ("ExtGState", "/X gs"),
                     Kind::Picture => ("XObject", "/X Do"),
                 };
-                let takes = key.0 == Kind::Picture && self.blank(&entry) || {
-                    let (seen, fine) = self.ask(group, entry, content.into());
-                    fine && seen.words == 0
+                let blank = (key.0 == Kind::Picture).then(|| self.blank(&entry));
+                let takes = match blank {
+                    Some(Some(true)) => true,
+                    // The library would unpack it whole.
+                    Some(None) => false,
+                    _ => {
+                        let (seen, fine) = self.ask(group, entry, content.into());
+                        fine && seen.words == 0
+                    }
                 };
                 self.known.takes.insert(key, takes);
             }
@@ -1987,5 +2141,179 @@ mod tests {
             same > 500 && failed > 100 && open > 10,
             "{same} {failed} {open}"
         );
+    }
+
+    /// Bytes of zeros, packed small.
+    fn zeros(mib: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let chunk = vec![0; 1 << 20];
+        for _ in 0..mib {
+            packed.write_all(&chunk).unwrap();
+        }
+        packed.finish().unwrap()
+    }
+
+    /// Fonts whose maps to Unicode hold a range of four billion codes (W),
+    /// unpack to 300 MiB (D), and map the printable codes to themselves (F).
+    fn mapped(doc: &mut Document) -> Object {
+        let map = |ranges: &str| {
+            format!(
+                "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+                 1 begincodespacerange <00> <FF> endcodespacerange\n{ranges}\n\
+                 endcmap CMapName currentdict /CMap defineresource pop end end"
+            )
+        };
+        let wide = map("1 beginbfrange <00000000> <FFFFFFFF> <0041> endbfrange");
+        let wide = doc.add_object(stream(&[], wide.as_bytes()));
+        let deep = doc.add_object(stream(&[("Filter", name("FlateDecode"))], &zeros(300)));
+        let own = map("1 beginbfrange <20> <7E> <0020> endbfrange");
+        let own = doc.add_object(stream(&[], own.as_bytes()));
+        let mut font = |map: ObjectId| {
+            let font = dictionary([
+                ("Type", name("Font")),
+                ("Subtype", name("Type1")),
+                ("BaseFont", name("Helvetica")),
+                ("Encoding", name("WinAnsiEncoding")),
+                ("ToUnicode", map.into()),
+            ]);
+            Object::from(doc.add_object(font))
+        };
+        let fonts = dictionary([("W", font(wide)), ("D", font(deep)), ("F", font(own))]);
+        dictionary([("Font", fonts)])
+    }
+
+    /// Wait for some work that would otherwise not end.
+    fn soon<T: Send + 'static>(seconds: u64, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send(work()).ok());
+        got.recv_timeout(std::time::Duration::from_secs(seconds))
+            .expect("the library reads it without end")
+    }
+
+    #[test]
+    fn font_maps_too_large_for_the_library_are_held_empty() {
+        // The library lists each code of a range by itself, and unpacks a
+        // map whole. Both kept it busy until the memory ran out.
+        let page = b"BT /W 12 Tf (A) Tj /D 12 Tf (B) Tj /F 12 Tf 72 700 Td (Rain) Tj ET";
+        let (sizes, text) = soon(30, || {
+            let mut reader = document(&[page.to_vec()], mapped);
+            let doc = &reader.doc;
+            let node = doc.get_dictionary(reader.pages[0]).unwrap();
+            let tree = node.get(b"Parent").and_then(Object::as_reference).unwrap();
+            let resources = doc.get_dictionary(tree).unwrap().get(b"Resources").unwrap();
+            let fonts = resources
+                .as_dict()
+                .unwrap()
+                .get(b"Font")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let size = |font: &[u8]| {
+                let font = fonts.get(font).and_then(Object::as_reference).unwrap();
+                let map = doc.get_dictionary(font).unwrap().get(b"ToUnicode").unwrap();
+                doc.get_object(map.as_reference().unwrap())
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content
+                    .len()
+            };
+            let sizes = [size(b"W"), size(b"D"), size(b"F")];
+            (sizes, reader.whole(0))
+        });
+        assert_eq!(sizes[..2], [NO_CODES.len(); 2]);
+        assert!(sizes[2] > NO_CODES.len());
+        assert!(text.unwrap().contains("Rain"));
+    }
+
+    /// A page whose parent's parent is the parent itself, with a media box
+    /// there or nowhere.
+    fn looped(media: bool) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let font = doc.add_object(dictionary([
+            ("Type", name("Font")),
+            ("Subtype", name("Type1")),
+            ("BaseFont", name("Helvetica")),
+        ]));
+        let content = doc.add_object(stream(&[], b"BT /F 12 Tf 72 700 Td (Rain) Tj ET"));
+        let node = doc.new_object_id();
+        let mut parent = Dictionary::from_iter([("Type", name("Pages")), ("Parent", node.into())]);
+        if media {
+            parent.set(
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+            );
+        }
+        doc.objects.insert(node, parent.into());
+        let page = doc.add_object(dictionary([
+            ("Type", name("Page")),
+            ("Parent", node.into()),
+            ("Contents", content.into()),
+            (
+                "Resources",
+                dictionary([("Font", dictionary([("F", font.into())]))]),
+            ),
+        ]));
+        let tree = doc.add_object(dictionary([
+            ("Type", name("Pages")),
+            ("Kids", vec![Object::from(page)].into()),
+            ("Count", 1.into()),
+        ]));
+        let root = doc.add_object(dictionary([
+            ("Type", name("Catalog")),
+            ("Pages", tree.into()),
+        ]));
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_page_whose_parents_do_not_end_keeps_what_it_inherits() {
+        // The library looked the media box up from parent to parent until
+        // its stack ran out.
+        let read = |media| Reader::new(&looped(media)).and_then(|mut reader| reader.whole(0));
+        let (nowhere, there) = soon(10, move || (read(false), read(true)));
+        assert_eq!(nowhere, None);
+        assert!(there.unwrap().contains("Rain"));
+    }
+
+    /// A form and a picture whose data are deflated twice: a few KB that
+    /// could unpack to more than a page may read.
+    fn heavy(doc: &mut Document) -> Object {
+        let twice = Object::Array(vec![name("FlateDecode"), name("FlateDecode")]);
+        let packed = zeros(1).repeat(8);
+        let form = stream(
+            &[("Subtype", name("Form")), ("Filter", twice.clone())],
+            &packed,
+        );
+        let picture = stream(
+            &[
+                ("Subtype", name("Image")),
+                ("Width", 100.into()),
+                ("Height", 100.into()),
+                ("Filter", twice),
+            ],
+            &packed,
+        );
+        let (form, picture) = (doc.add_object(form), doc.add_object(picture));
+        dictionary([(
+            "XObject",
+            dictionary([("Fm", form.into()), ("Im", picture.into())]),
+        )])
+    }
+
+    #[test]
+    fn forms_and_pictures_that_unpack_past_a_page_are_left_unread() {
+        // Neither is unpacked further than a page may read, and the library
+        // is given neither.
+        let pages = [b"/Fm Do".to_vec(), b"/Im Do".to_vec()];
+        let read = soon(30, move || {
+            let mut reader = document(&pages, heavy);
+            (reader.read(0), reader.read(1))
+        });
+        assert_eq!(read, (None, None));
     }
 }

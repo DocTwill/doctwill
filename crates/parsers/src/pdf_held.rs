@@ -25,6 +25,7 @@ use pdf_extract::{
     xref::{Xref, XrefEntry, XrefType},
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     io::{Cursor, Read},
@@ -39,6 +40,10 @@ pub const MAX_HELD: u64 = 4 << 30;
 /// Each token of an object can be an object of the library, in a list that
 /// may keep twice the room that it uses.
 const TOKEN: u64 = 2 * size_of::<Object>() as u64;
+
+/// The most that the main reader unpacks of one stream: the limit of its
+/// flate decoder, which the library does not have.
+pub(super) const MAX_STREAM: u64 = 256 << 20;
 
 /// What is known of the object streams of the file that is being counted.
 #[derive(Default)]
@@ -267,6 +272,16 @@ fn unpacked(stream: &Stream, left: u64) -> Option<u64> {
 /// `left`. The library unpacks these three filters only, and it keeps the data
 /// of a stream that it cannot unpack.
 fn decoded(stream: &Stream, left: u64) -> Option<Vec<u8>> {
+    unpacks_within(stream, left).then(|| {
+        stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone())
+    })
+}
+
+/// Whether the library unpacks a stream to no more than `cap`; unpacked only
+/// to count when its size is not known to fit.
+pub(super) fn unpacks_within(stream: &Stream, cap: u64) -> bool {
     let raw = &stream.content;
     let filters = stream.filters().unwrap_or_default();
     // What a filter makes of one byte at most: deflate 1,032 bytes, a code of
@@ -279,13 +294,17 @@ fn decoded(stream: &Stream, left: u64) -> Option<Vec<u8>> {
             _ => 1,
         })
     });
-    let small = most.is_some_and(|most| most <= left)
-        || (matches!(filters[..], [b"FlateDecode"]) && inflated(raw, left) <= left);
-    small.then(|| {
-        stream
-            .decompressed_content()
-            .unwrap_or_else(|_| raw.clone())
-    })
+    most.is_some_and(|most| most <= cap)
+        || (matches!(filters[..], [b"FlateDecode"]) && inflated(raw, cap) <= cap)
+}
+
+/// The data of a stream as the library unpacks it, if no longer than `cap`.
+pub(super) fn within(stream: &Stream, cap: u64) -> Option<Cow<'_, [u8]>> {
+    if stream.filters().is_err() {
+        let raw = &stream.content;
+        return (raw.len() as u64 <= cap).then_some(Cow::Borrowed(raw));
+    }
+    decoded(stream, cap).map(Cow::Owned)
 }
 
 /// How many bytes the library inflates from `raw`, counted up to one more
