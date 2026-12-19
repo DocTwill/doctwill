@@ -50,7 +50,9 @@ log. A bare tag without a release does nothing.
 - **A pre-release later marked as a full release does not start a run** (GitHub sends no *published* event then). Run
   the workflow on its tag with *dry_run* unchecked, or set the release back to a draft and publish it again.
 - **One run at a time:** runs that may publish wait for each other, so two releases published at once go one after
-  the other, and a version is never uploaded twice.
+  the other, and a version is never uploaded twice. GitHub keeps only one waiting run, though: if a third release is
+  published while one runs and one waits, the waiting run is cancelled, and its version needs a manual run on its tag
+  with *dry_run* unchecked.
 
 ## The crates.io token
 
