@@ -1,4 +1,8 @@
-"""Publish the DocTwill crates in dependency order, with safe resume after rate limits."""
+"""Publish the DocTwill crates in dependency order, with safe resume after rate limits.
+
+Uploads only, with --no-verify: this runs where the crates.io token is, so it compiles nothing and runs no build script
+or procedural macro of any dependency. The crates were verified, by building them, in the release workflow's job
+crates-verify (cargo publish --dry-run), which holds no secret and which this job needs."""
 
 import json
 import os
@@ -59,7 +63,7 @@ def main():
                 break
             print(f"Publishing {package} {version}", flush=True)
             proc = subprocess.run(
-                ["cargo", "publish", "--locked", "-p", package],
+                ["cargo", "publish", "--locked", "--no-verify", "-p", package],
                 stdout=subprocess.PIPE,
                 check=False,
                 stderr=subprocess.STDOUT,
