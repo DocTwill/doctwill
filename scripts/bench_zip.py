@@ -1,0 +1,166 @@
+"""The benchmarks archive of a GitHub release: python -I scripts/bench_zip.py REPO SHA OUT_DIR
+
+Same recipe as doctwill-0.1.1-benchmarks.zip (benchmarks/ and docs/ of the release commit with LICENSE-MIT, LICENSE-APACHE and
+THIRD-PARTY-NOTICES.txt, under doctwill-VERSION-benchmarks/), minus the files that hold questions or answers. Rule for this
+archive (rule of 18 December 2026): no corpus file, no held-out question, no answer. The held-out questions and the corpus live
+outside the repository ($QA, $DOCTWILL_DATA); the files below are the repository's own question and answer examples, public
+since 0.1.0. A gate then refuses the archive when any data file left in it has text in a question, query, prompt, answer or
+gold column, a text cell that ends in a question mark, or a document file outside the generated fixture archive of
+benchmarks/rules (matched.zip, generated from field groups per benchmarks/rules/README.md). Dated at the commit time, sorted."""
+
+import csv
+import gzip
+import io
+import json
+import re
+import subprocess
+import sys
+import time
+import zipfile
+
+import tomllib
+
+repo, sha, out_dir = sys.argv[1:4]
+EXCLUDE = {
+    "benchmarks/qa/pdf_review.tsv": "reviewed PDF questions with their answers",
+    "benchmarks/qa/pdf_visual.tsv": "visual PDF questions with their answers",
+    "benchmarks/outline/taiwan.jsonl": "Taiwan MIG questions with the page of each answer",
+    "benchmarks/outline/results/queries.csv": "gold answer pages per question",
+    "benchmarks/outline/results/size-queries.csv": "gold answer pages per question",
+    "benchmarks/extraction/results/queries-8192.csv": "gold answer pages per question",
+    "benchmarks/extraction/results/queries-32768.csv": "gold answer pages per question",
+}
+DOCUMENTS = {
+    "pdf",
+    "doc",
+    "docx",
+    "docm",
+    "xls",
+    "xlsx",
+    "xlsm",
+    "xlsb",
+    "ppt",
+    "pptx",
+    "pps",
+    "ppsx",
+    "odt",
+    "ods",
+    "odp",
+    "rtf",
+    "eml",
+    "msg",
+    "mht",
+    "mhtml",
+    "dwg",
+    "dxf",
+    "epub",
+    "png",
+    "jpg",
+    "jpeg",
+    "tif",
+    "tiff",
+    "heic",
+    "avif",
+    "jp2",
+    "jxl",
+    "wmf",
+    "emf",
+    "mp4",
+    "mov",
+    "wav",
+    "mp3",
+}
+FIXTURES = {"benchmarks/rules/matched.zip"}
+ASK = re.compile(r"question|query|queries|prompt|answer|gold", re.IGNORECASE)
+NUMBERS = re.compile(
+    r"^([-+0-9.,%:;/ eE]*|[0-9a-f]{16,})$"
+)  # counts, rates, page lists, or a hash that names a question
+
+
+def git(*args, text=False):
+    return subprocess.check_output(["git", "-C", repo, *args], text=text)
+
+
+version = tomllib.loads(git("show", f"{sha}:Cargo.toml", text=True))["workspace"]["package"]["version"]
+epoch = int(git("log", "-1", "--format=%ct", sha, text=True))
+paths = git("ls-tree", "-r", "--name-only", sha, "--", "benchmarks", "docs", text=True).split("\n")
+paths = sorted(p for p in paths if p) + ["LICENSE-APACHE", "LICENSE-MIT", "THIRD-PARTY-NOTICES.txt"]
+missing = sorted(set(EXCLUDE) - set(paths))
+assert not missing, f"exclusions not found at {sha}: {missing}"
+kept = [p for p in paths if p not in EXCLUDE]
+
+problems = []
+
+
+def rows_of(name, blob):
+    if name.endswith(".gz"):
+        blob, name = gzip.decompress(blob), name[:-3]
+    if name.endswith((".csv", ".tsv")):
+        csv.field_size_limit(1 << 30)
+        return list(
+            csv.DictReader(
+                io.StringIO(blob.decode("utf-8", "replace")), delimiter="\t" if name.endswith(".tsv") else ","
+            )
+        )
+    if name.endswith(".jsonl"):
+        return [
+            r
+            for r in (json.loads(x) for x in blob.decode("utf-8", "replace").splitlines() if x.strip())
+            if isinstance(r, dict)
+        ]
+    return None
+
+
+blobs = {}
+for path in kept:
+    blob = git("show", f"{sha}:{path}")
+    blobs[path] = blob
+    ext = path.rsplit(".", 1)[-1].lower()
+    if ext in DOCUMENTS:
+        problems.append(f"document file {path}")
+    if ext == "zip" and path not in FIXTURES:
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            docs = [n for n in z.namelist() if n.rsplit(".", 1)[-1].lower() in DOCUMENTS]
+        if docs:
+            problems.append(f"documents inside {path}: {docs[:3]}")
+    rows = rows_of(path, blob)
+    for row in rows or []:
+        for col, value in row.items():
+            value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            value = (value or "").strip()
+            if ASK.search(str(col)) and value and not NUMBERS.match(value):
+                problems.append(f"text in column {col!r} of {path}: {value[:40]!r}")
+                break
+            if len(value) >= 20 and value.endswith(("?", "？")):
+                problems.append(f"a question in column {col!r} of {path}: {value[:40]!r}")
+                break
+        else:
+            continue
+        break
+
+if problems:
+    print("\n".join(problems))
+    raise SystemExit(
+        f"refused: {len(problems)} files would bring questions, answers or documents into the archive"
+    )
+
+folder = f"doctwill-{version}-benchmarks"
+out = f"{out_dir}/{folder}.zip"
+stamp = time.gmtime(epoch)[:6]
+with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    dirs = sorted(
+        {f"{folder}/" + "/".join(p.split("/")[:i]) + "/" for p in kept for i in range(1, p.count("/") + 1)}
+    )
+    for name in [f"{folder}/"] + dirs:
+        info = zipfile.ZipInfo(name, date_time=stamp)
+        info.external_attr = (0o40755 << 16) | 0x10
+        z.writestr(info, b"")
+    for path in kept:
+        info = zipfile.ZipInfo(f"{folder}/{path}", date_time=stamp)
+        info.external_attr = 0o100644 << 16
+        info.compress_type = zipfile.ZIP_DEFLATED
+        z.writestr(info, blobs[path])
+size = sum(len(b) for b in blobs.values())
+print(f"{out}: {len(kept)} files ({size:,} bytes before compression) from {sha[:12]}, version {version}")
+for path, why in sorted(EXCLUDE.items()):
+    print(f"  left out {path}: {why}")

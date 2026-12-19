@@ -22,13 +22,14 @@ The rest happens by itself in the run that the published release starts.
 |---|---|---|
 | Gate | `gate` | Nothing else runs; the release goes back to a draft |
 | Tests | `rust-lint` (rustfmt, clippy with `-D warnings`), `rust-test`, `rust-msrv` (Rust 1.92), `python-test` (pytest, ruff) | Nothing is uploaded; the release goes back to a draft |
-| Builds | `source`, `wheels` (Linux x86-64 and ARM64, macOS Intel and Apple silicon, Windows), each wheel installed and checked on its runner; `crates-verify` (`cargo publish --dry-run` of the eight crates) | Nothing is uploaded; the release goes back to a draft |
+| Builds | `source`, `wheels` (Linux x86-64 and ARM64, macOS Intel and Apple silicon, Windows), each wheel installed and checked on its runner; `crates-verify` (`cargo publish --dry-run` of the eight crates); `cli` (the command-line program of each system, inspected, packed and run on a runner of that system); `bench` (the benchmarks archive) | Nothing is uploaded; the release goes back to a draft |
 | Uploads | `pypi` (trusted publishing, environment `pypi`), `crates` (environment `crates-io`, `cargo publish --no-verify`) | The run is red; run the failed jobs again |
+| Files of the release | `release-files`: the five command-line archives, the benchmarks archive and `SHA256SUMS`, attached after both uploads and compared with GitHub's digests | The run is red; run the failed jobs again; a file already attached is never replaced |
 | Look from outside | `after`: PyPI holds this run's six files by SHA-256, crates.io all eight crates; a fresh install of each runs the README's first example | The run is red; nothing is yanked by itself |
 
-The upload jobs compile nothing: building a crate runs the build scripts and procedural macros of its dependencies, so
-the crates are built in `crates-verify`, which holds no secret, and the `crates` job only uploads them, so that no
-third-party code ever runs beside the crates.io token or PyPI's publishing identity.
+The jobs that hold a credential or may write compile nothing: building a crate runs the build scripts and procedural
+macros of its dependencies, so everything is built in jobs without any secret, the `crates` job only uploads, and
+`release-files`, which may write to the release, only attaches files that the build jobs made.
 
 The gate stops a run before any build when:
 - the tag is not `vX.Y.Z`, or it does not name the commit of the run;
@@ -88,7 +89,16 @@ From then on the `crates` job asks crates.io for a token with `rust-lang/crates-
 only when the variable is not `true`. A crate that is new to crates.io still needs a token with `publish-new` for its
 first version.
 
-## Not automatic yet
+## The files of the release
 
-The command-line archives and `SHA256SUMS` of the GitHub release are still built and attached by hand. A later change
-of the workflow will build them on the runners and add them to the release after both uploads.
+The run attaches to the published release, after both uploads:
+- `doctwill-X.Y.Z-linux-x86_64.tar.gz` and `-linux-arm64.tar.gz`, built with Zig for glibc 2.28;
+- `-macos-arm64.tar.gz` (macOS 11 or newer) and `-macos-x86_64.tar.gz` (macOS 10.12 or newer), signed ad hoc;
+- `-windows-x86_64.zip`, with the C runtime inside the program;
+- `doctwill-X.Y.Z-benchmarks.zip`: `benchmarks/` and `docs/` without questions, answers or documents;
+- `SHA256SUMS` of all six.
+
+Each archive holds the program, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt`, `DOC2MARK-LICENSE.txt` and
+`PACKAGE.md`, packed the same way every time and dated at the commit. Each program is inspected for what it needs from
+the system and runs on a runner of its own system before anything is uploaded. Write the release notes with this list
+in mind; the run does not change them.
