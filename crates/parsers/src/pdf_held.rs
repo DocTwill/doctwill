@@ -21,7 +21,7 @@
 //! The library also builds its own table of the objects of a file, and not
 //! as the main reader does ([retabled]). So it is given the file with the
 //! main reader's table written once more at its end, and the count reads the
-//! file by that table too.
+//! file by that table too. An encrypted file is left to the main reader.
 use super::pdf_second::{regular, white};
 use doctwill_pdf::{
     object::Object as Value,
@@ -81,10 +81,10 @@ pub enum Prepared {
 }
 
 /// What the second reader is to do with a file. None when the library is not
-/// to be given the file: the main reader finds no table of objects in it, or
-/// the length of an object stream stands in an object stream, which ISO
-/// 32000-1 (7.5.7) forbids. The library would unpack one to read the length
-/// of another, and of itself without end.
+/// to be given the file: the main reader finds no table of objects in it, the
+/// file is encrypted ([retabled]), or the length of an object stream stands in
+/// an object stream, which ISO 32000-1 (7.5.7) forbids. The library would
+/// unpack one to read the length of another, and of itself without end.
 pub fn prepare(bytes: &[u8]) -> Option<Prepared> {
     prepare_within(bytes, MAX_HELD)
 }
@@ -120,9 +120,11 @@ fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
 /// free entries of a cross-reference stream, so that older entries stand. The
 /// count would read a file by one table and the library by another. The
 /// section written last names no other, so the library reads the table that
-/// is counted. None when the main reader finds no table, no catalog by
-/// reference in its trailer, or an encryption dictionary that is not a
-/// reference, which the library does not read.
+/// is counted. None when the main reader finds no table, or no catalog by
+/// reference in its trailer, or the file is encrypted: the library loads an
+/// encrypted file without the filter that counts, it unpacks the object
+/// streams that it has decrypted, where the count would read the encrypted
+/// data, and it copies each object up to the next `endobj`.
 fn retabled(bytes: &[u8]) -> Option<(Vec<u8>, BTreeMap<u32, XrefEntry>)> {
     // The library reads the file from its header on.
     let bytes = &bytes[memchr::memmem::find(bytes, b"%PDF-").unwrap_or(0)..];
@@ -131,28 +133,15 @@ fn retabled(bytes: &[u8]) -> Option<(Vec<u8>, BTreeMap<u32, XrefEntry>)> {
         .and_then(|at| parse_xref(&mut cursor, at))
         .ok()?;
     let trailer = found.trailer()?;
+    if trailer.contains_key("Encrypt") {
+        return None;
+    }
     let reference = |key: &str| match trailer.get(key) {
         Some(Value::Reference(to)) => Some(format!("/{key} {} {} R", to.id, to.r#gen)),
         _ => None,
     };
     let mut keys = reference("Root")?;
     keys += &reference("Info").unwrap_or_default();
-    if trailer.contains_key("Encrypt") {
-        keys += &reference("Encrypt")?;
-    }
-    // The library keys the encryption of a file by the first part of its ID.
-    if let Some(Value::Array(parts)) = trailer.get("ID") {
-        let parts: Option<String> = parts
-            .iter()
-            .map(|part| match part {
-                Value::String(id) => Some(format!("<{}>", hex(id))),
-                _ => None,
-            })
-            .collect();
-        keys += &parts
-            .map(|parts| format!("/ID[{parts}]"))
-            .unwrap_or_default();
-    }
     let mut table = BTreeMap::new();
     for number in found.all_object_numbers() {
         let Some(entry) = found.get(number) else {
@@ -210,14 +199,6 @@ fn retabled(bytes: &[u8]) -> Option<(Vec<u8>, BTreeMap<u32, XrefEntry>)> {
     file.extend_from_slice(&rows);
     file.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
     Some((file, table))
-}
-
-/// The bytes of a string as hexadecimal digits (ISO 32000-1, 7.3.4.3).
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02X}");
-        out
-    })
 }
 
 /// What the library builds of the object streams of a file, by the table
@@ -535,7 +516,10 @@ mod tests {
     use super::*;
     use crate::pdf_second::Reader as Second;
     use flate2::{Compression, write::ZlibEncoder};
-    use pdf_extract::Dictionary;
+    use pdf_extract::{
+        Dictionary, EncryptionState, EncryptionVersion, Permissions, StringFormat,
+        encryption::encrypt_object,
+    };
     use std::io::Write;
 
     fn packed(data: &[u8]) -> Vec<u8> {
@@ -568,6 +552,11 @@ mod tests {
     /// them the catalog; each of `packed` (number, object stream, index)
     /// stands in an object stream.
     fn modern(alone: &[Vec<u8>], packed: &[(u32, u32, u16)]) -> Vec<u8> {
+        modern_with(alone, packed, "")
+    }
+
+    /// The same, with the keys `keys` in its trailer.
+    fn modern_with(alone: &[Vec<u8>], packed: &[(u32, u32, u16)], keys: &str) -> Vec<u8> {
         let mut out = b"%PDF-1.5\n".to_vec();
         let mut places = vec![0];
         for (number, object) in (1..).zip(alone) {
@@ -594,7 +583,7 @@ mod tests {
             rows.extend_from_slice(&at.to_be_bytes());
         }
         let head = format!(
-            "{table} 0 obj\n<</Type/XRef/Size {size}/W[1 4 2]/Root 1 0 R/Length {}>>\nstream\n",
+            "{table} 0 obj\n<</Type/XRef/Size {size}/W[1 4 2]/Root 1 0 R{keys}/Length {}>>\nstream\n",
             rows.len()
         );
         out.extend_from_slice(head.as_bytes());
@@ -662,6 +651,13 @@ mod tests {
 
     fn objects(objects: &[&[u8]], again: u32) -> Vec<u8> {
         objects_with("/Type/ObjStm", objects, again)
+    }
+
+    /// The bytes of a string as hexadecimal digits (ISO 32000-1, 7.3.4.3).
+    fn hex(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .fold(String::new(), |out, byte| out + &format!("{byte:02X}"))
     }
 
     fn nulls(count: u64) -> Vec<u8> {
@@ -853,6 +849,62 @@ mod tests {
                 assert_eq!(format!("{read:?}"), format!("{:?}", Some(entry)));
             }
         }
+    }
+
+    #[test]
+    fn an_encrypted_file_is_left_to_the_main_reader() {
+        // An object stream that holds a list of 100,000 objects, encrypted
+        // by the library's own handler, 40 bits and no user password.
+        let id = b"0123456789abcdef";
+        let mut doc = Document::new();
+        let part = Object::String(id.to_vec(), StringFormat::Hexadecimal);
+        doc.trailer
+            .set("ID", Object::Array(vec![part.clone(), part]));
+        let state = EncryptionState::try_from(EncryptionVersion::V1 {
+            document: &doc,
+            owner_password: "owner",
+            user_password: "",
+            permissions: Permissions::default(),
+        })
+        .unwrap();
+        let list = nulls(100_000);
+        let held = holding(&[list.as_slice()], 0);
+        let line = held.iter().position(|&b| b == b'\n').unwrap();
+        let first = std::str::from_utf8(&held[..line]).unwrap();
+        let mut data = Object::Stream(Stream::new(Dictionary::new(), packed(&held[line + 1..])));
+        encrypt_object(&state, (6, 0), &mut data).unwrap();
+        let data = &data.as_stream().unwrap().content;
+        let dict = state.encode().unwrap();
+        let string = |key: &[u8]| hex(dict.get(key).unwrap().as_str().unwrap());
+        let number = |key: &[u8]| dict.get(key).unwrap().as_i64().unwrap();
+        let handler = format!(
+            "<</Filter/Standard/V {}/R {}/O<{}>/U<{}>/P {}>>",
+            number(b"V"),
+            number(b"R"),
+            string(b"O"),
+            string(b"U"),
+            number(b"P")
+        );
+        let mut alone = page();
+        let keys = format!("/Type/ObjStm/N 1/First {first}/Filter/FlateDecode");
+        alone.push(stream(&keys, data));
+        alone.push(handler.into_bytes());
+        let trailer = format!("/Encrypt 7 0 R/ID[<{0}><{0}>]", hex(id));
+        let file = modern_with(&alone, &[(1000, 6, 0)], &trailer);
+        // The library decrypts the object stream and unpacks it, past a
+        // budget of 1 MiB: it loads an encrypted file without the filter
+        // that counts, and the count would read the encrypted data.
+        let loaded = Document::load_mem(&file).unwrap();
+        let unpacked = loaded.get_object((1000, 0));
+        assert!(matches!(unpacked, Ok(Object::Array(list)) if list.len() == 100_000));
+        assert!(prepare_within(&file, 1 << 20).is_none());
+        assert!(prepare(&file).is_none());
+        // The same object stream, not encrypted, is counted.
+        let mut open = page();
+        open.push(objects(&[list.as_slice()], 0));
+        let open = modern(&open, &[(1000, 6, 0)]);
+        assert_eq!(fits_within(&open, 1 << 20), Some(false));
+        assert_eq!(fits(&open), Some(true));
     }
 
     #[test]
