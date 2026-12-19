@@ -30,12 +30,13 @@ Three sets of files stand side by side, the only blind one first:
 
 The README counts the questions of all three sets together, 1,934 on the five main formats and 692 files, as plain shares, and its
 average counts each format once. Decided on 20 December 2026, so that a reader of the README meets one number. The sets stand apart in
-the tables below, and no claim rests on this one. Differences to Tika are paired; their 95 % intervals are drawn by file, 1,000 times.
+the tables below, and no claim rests on this one. Differences to Tika are paired by question; their 95 % intervals come from 2,000
+resamplings of each format's files on its own (seed 29), as the other paired differences on this page.
 
 | | Searching all files | Difference to Tika | Given the right file | Difference to Tika |
 | --- | ---: | ---: | ---: | ---: |
-| DocTwill `ingest()` | 39.7 % | +2.1 (+0.2 to +4.1) | 54.9 % | -1.5 (-3.6 to +0.6) |
-| DocTwill `load()` | 33.4 % | -4.3 (-5.9 to -2.6) | 54.3 % | -2.1 (-3.9 to -0.4) |
+| DocTwill `ingest()` | 39.7 % | +2.1 (-0.2 to +4.2) | 54.9 % | -1.5 (-3.7 to +0.6) |
+| DocTwill `load()` | 33.4 % | -4.3 (-6.0 to -2.6) | 54.3 % | -2.1 (-4.0 to -0.3) |
 | Apache Tika | 37.7 % | | 56.4 % | |
 | Xberg | 28.9 % | | 50.0 % | |
 | MarkItDown | 29.0 % | | 49.3 % | |

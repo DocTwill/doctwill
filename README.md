@@ -107,7 +107,7 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 ## How does it compare?
 
 Six document readers, the same public files: PDF, Word, PowerPoint and Excel. All tables have the same columns, and the best value of a
-row is bold. PyMuPDF4LLM reads PDF only.
+row is bold, or two where they are level. PyMuPDF4LLM reads PDF only.
 
 ### At a glance
 
@@ -116,8 +116,8 @@ row is bold. PyMuPDF4LLM reads PDF only.
 | Time to read the same files | **1×** | 1.9× | 1.5× | 28× | 187× | 48× |
 | Memory while reading a file | **0.3 GB** | 0.9 GB | 1.0 GB | 0.6 GB | 2.8 GB | 0.8 GB |
 | Files without any text, of 10,000 | **7** | 13 | 24 | 131 | 89 | 215 |
-| Right answers, searching all files | **40 %** | 38 % | 29 % | 29 % | 28 % | – |
-| Right answers, given the right file | 55 % | **56 %** | 50 % | 49 % | 43 % | – |
+| Right answers, searching all files | **40 %** | **38 %** | 29 % | 29 % | 28 % | – |
+| Right answers, given the right file | **55 %** | **56 %** | 50 % | 49 % | 43 % | – |
 | PDF page layout (olmOCR-bench) | 39.5 | 31.1 | 36.2 | 28.7 | **47.4** | 37.5 |
 | Reads CAD drawings (DWG, DXF) | **yes** | no | DXF as raw text | DXF as raw text | no | no |
 | Uses a machine-learning model | no | no | no | no | yes | yes |
@@ -137,7 +137,7 @@ the usual case: the search first has to find the right passage among thousands o
 | PowerPoint (300 questions) | **51 %** | 47 % | 34 % | 38 % | 39 % | – |
 | Excel (352 questions) | **31 %** | 24 % | 12 % | 12 % | 11 % | – |
 | Excel with macros (512 questions) | **29 %** | 23 % | 12 % | 11 % | 12 % | – |
-| **Average** | **40 %** | 38 % | 29 % | 29 % | 28 % | – |
+| **Average** | **40 %** | **38 %** | 29 % | 29 % | 28 % | – |
 
 **Given the right file**, the search only looks inside the file that holds the answer:
 
@@ -148,7 +148,7 @@ the usual case: the search first has to find the right passage among thousands o
 | PowerPoint (300 questions) | 66 % | **69 %** | 60 % | 63 % | 61 % | – |
 | Excel (352 questions) | **56 %** | 55 % | 48 % | 48 % | 33 % | – |
 | Excel with macros (512 questions) | **45 %** | 42 % | 29 % | 25 % | 21 % | – |
-| **Average** | 55 % | **56 %** | 50 % | 49 % | 43 % | – |
+| **Average** | **55 %** | **56 %** | 50 % | 49 % | 43 % | – |
 
 The average counts each format once. DocTwill and Tika are level: their averages differ by about two points, which is about as much as
 the measuring error. DocTwill's numbers are those of `ingest()`, the call made for search; with `load()` the averages are 33 % and 54 %.
