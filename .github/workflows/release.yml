@@ -1,31 +1,172 @@
 name: Release
+# Publishing a GitHub release publishes the version: its tag vX.Y.Z is gated, tested and built here, then uploaded to PyPI
+# and crates.io side by side, and looked at from outside. A draft does nothing; a pre-release publishes nothing; a bare tag
+# does nothing. If a gate, a test or a build fails, nothing is uploaded and the release goes back to a draft, unless the
+# version is already public. A manual run is a dry run unless it stands on a tag and dry_run is false. See docs/releasing.md.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      task:
-        description: Build or publish a tagged release
-        type: choice
+      dry_run:
+        description: "true: gate, tests, builds, cargo publish --dry-run and the package checker; nothing is uploaded. false: publish, from a tag v* only"
+        type: boolean
         required: true
-        default: build
-        options: [build, pypi, crates]
-      build_run:
-        description: Successful build run ID for this exact tag (PyPI only)
-        type: string
-        required: false
-permissions:
-  contents: read
+        default: true
+permissions: {}
 concurrency:
-  group: doctwill-${{ inputs.task }}-${{ github.ref }}
+  # Every run that may publish waits for the one before it; dry runs of a branch do not hold up a release.
+  group: doctwill-release-${{ (github.event_name == 'release' || format('{0}', inputs.dry_run) == 'false') && 'publish' || github.ref }}
   cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
 jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+      version: ${{ steps.gate.outputs.version }}
+      tag: ${{ steps.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Unit tests of the release scripts
+        run: python -I -m unittest discover -s scripts -p "test_release_*.py"
+      - name: Gate
+        id: gate
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python -I scripts/release_gate.py >> "$GITHUB_OUTPUT"
+
+  rust-lint:
+    name: Rust format and clippy
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Toolchains as on the development machines
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+          rustup toolchain install 1.95.0 --profile minimal -c rustfmt
+          rustup toolchain install 1.98.1 --profile minimal -c clippy
+      - run: cargo +1.95.0 fmt --check
+      - run: cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-test:
+    name: Rust tests
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+          rustup toolchain install 1.95.0 --profile minimal
+      - run: cargo +1.95.0 test --workspace --locked
+
+  rust-msrv:
+    name: Rust 1.92
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Toolchain of the declared minimum
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+          rustup toolchain install 1.92.0 --profile minimal
+      - run: cargo +1.92.0 check --workspace --all-targets --locked
+      - run: cargo +1.92.0 test --workspace --locked
+
+  python-test:
+    name: Python tests and ruff
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: System packages as on the development machines
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nasm tesseract-ocr fonts-dejavu fonts-liberation \
+            fonts-droid-fallback fonts-ipafont-gothic fonts-noto-cjk qpdf poppler-utils libreoffice ghostscript ffmpeg
+          rustup toolchain install 1.95.0 --profile minimal
+      - name: Python packages
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -q --disable-pip-version-check -r scripts/release-test-requirements.txt
+      - name: Build the package into the environment
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          . .venv/bin/activate
+          maturin develop --release --locked -q
+      - name: pytest
+        run: |
+          mkdir -p "$RUNNER_TEMP/doctwill-data"
+          export DOCTWILL_DATA="$RUNNER_TEMP/doctwill-data"
+          . .venv/bin/activate
+          python -m pytest -q bindings/python/tests benchmarks
+      - name: ruff
+        run: |
+          . .venv/bin/activate
+          ruff check .
+
   wheels:
-    if: inputs.task == 'build'
+    name: Wheel
+    needs: gate
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
@@ -66,10 +207,14 @@ jobs:
           name: dist-${{ matrix.os }}
           path: dist/*.whl
           if-no-files-found: error
+
   source:
-    if: inputs.task == 'build'
+    name: Source distribution
+    needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,12 +222,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Test Rust and build the source distribution
+      - name: Package the crates and build the source distribution
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y nasm
+          sudo apt-get install -y -qq nasm
           python -m pip install maturin==1.16.0 twine
-          cargo test --workspace --locked
           cargo package --workspace --exclude doctwill-python --locked --no-verify
           maturin sdist --out dist
           python -I scripts/check_distribution.py "$(python -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" --folder dist
@@ -92,59 +236,193 @@ jobs:
           name: dist-source
           path: dist/*.tar.gz
           if-no-files-found: error
+
   pypi:
-    if: inputs.task == 'pypi' && startsWith(github.ref, 'refs/tags/v')
+    name: Publish to PyPI
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: pypi
     permissions:
-      actions: read
       contents: read
       id-token: write
-    steps:
-      - name: Require a successful release build from the same commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.build_run }}
-        run: |
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e '(.path == ".github/workflows/release.yml") and (.head_sha == env.GITHUB_SHA) and (.conclusion == "success") and (.event == "workflow_dispatch") and (.head_repository.full_name == env.GITHUB_REPOSITORY)'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          run-id: ${{ inputs.build_run }}
-          github-token: ${{ github.token }}
-          pattern: dist-*
-          merge-multiple: true
-          path: dist
-      - name: Require a complete set for this tag
-        run: |
-          python - <<'PY'
-          import os, pathlib, re
-          version = os.environ["GITHUB_REF_NAME"][1:]
-          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-          names = [f.name for f in pathlib.Path("dist").iterdir()]
-          assert len(names) == 6, names
-          assert f"doctwill-{version}.tar.gz" in names
-          assert len([n for n in names if n.startswith(f"doctwill-{version}-cp310-abi3-") and n.endswith(".whl")]) == 5, names
-          PY
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          skip-existing: true
-  crates:
-    if: inputs.task == 'crates' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    environment: crates-io
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check packages
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Require this run's complete set of the version
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: python3 -I src/scripts/check_distribution.py "$VERSION" --folder dist --complete
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  crates:
+    name: Publish to crates.io
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # used only when the repository variable CRATES_IO_TRUSTED_PUBLISHING is 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y nasm
-          cargo package --workspace --exclude doctwill-python --locked --no-verify
-      - name: Publish in dependency order
+          sudo apt-get install -y -qq nasm
+      - name: A short-lived crates.io token by trusted publishing
+        id: trusted
+        if: vars.CRATES_IO_TRUSTED_PUBLISHING == 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish in dependency order; what is up is skipped, throttling is waited for
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.trusted.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: python3 scripts/publish_crates.py
+
+  pypi-dry:
+    name: PyPI dry run
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    if: needs.gate.outputs.publish != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: The complete set and the package checker in place of the upload
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          python3 -I src/scripts/check_distribution.py "$VERSION" --folder dist --complete
+          python3 -m pip install -q --disable-pip-version-check twine
+          python3 -m twine check --strict dist/*
+          echo "Dry run: these six files would be uploaded to PyPI:" >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*; do echo "- ${f#dist/}"; done >> "$GITHUB_STEP_SUMMARY"
+
+  crates-dry:
+    name: crates.io dry run
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    if: needs.gate.outputs.publish != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+      - name: cargo publish --dry-run of all eight crates, in place of the upload
+        run: |
+          cargo publish --workspace --exclude doctwill-python --dry-run --locked
+          echo "Dry run: all eight crates were packaged and verified by cargo publish --dry-run." >> "$GITHUB_STEP_SUMMARY"
+      - name: Where this version already stands (read only)
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: python3 -I scripts/release_gate.py --state "$VERSION"
+
+  after:
+    name: Look from outside
+    needs: [gate, pypi, crates]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
+      - name: PyPI holds this run's six files, crates.io all eight crates
+        run: python -I scripts/release_after.py "$VERSION" "$RUNNER_TEMP/dist" --wait 900
+      - name: A fresh install from PyPI runs the README's first example
+        run: |
+          d=$(mktemp -d)
+          python -m venv "$d/venv"
+          for _ in $(seq 30); do
+            "$d/venv/bin/python" -m pip install -q --no-cache-dir --index-url https://pypi.org/simple "doctwill==$VERSION" && break
+            sleep 20
+          done
+          "$d/venv/bin/python" -c 'import doctwill, sys; assert doctwill.__version__ == sys.argv[1], doctwill.__version__' "$VERSION"
+          cp examples/make_examples.py "$d/"
+          python -I scripts/readme_example.py README.md python > "$d/first.py"
+          cd "$d"
+          venv/bin/python make_examples.py
+          venv/bin/python make_examples.py inbox
+          venv/bin/python first.py
+      - name: A fresh cargo project with the crates from crates.io runs the README's Rust example
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+          d=$(mktemp -d)
+          export CARGO_HOME="$d/cargo-home"
+          cargo new -q --bin "$d/firstuse"
+          for _ in $(seq 30); do (cd "$d/firstuse" && cargo add -q "doctwill@$VERSION") && break; sleep 20; done
+          mkdir -p "$d/firstuse/examples"
+          cp examples/inventory.csv "$d/firstuse/examples/"
+          python -I scripts/readme_example.py README.md rust > "$d/firstuse/src/main.rs"
+          cd "$d/firstuse"
+          cargo run -q
+          grep -A1 -E '^name = "doctwill' Cargo.lock | grep -E '^version' | sort -u
+
+  draft:
+    name: Back to draft after a failure
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    if: failure() && github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the release back to a draft unless the version is already public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          version="${TAG#v}"
+          python3 -I scripts/release_gate.py --state "$version" > "$RUNNER_TEMP/state.json"
+          failed=$(python3 -I -c 'import json,os; print(", ".join(k for k, v in json.loads(os.environ["RESULTS"]).items() if v["result"] == "failure"))')
+          if python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["pypi"] or s["crates"] else 1)' "$RUNNER_TEMP/state.json"; then
+            echo "## $TAG stays published: $version is already on PyPI or crates.io. Failed: $failed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true
+          echo "## $TAG is a draft again: nothing was uploaded. Failed: $failed. Repair, then publish the release again." >> "$GITHUB_STEP_SUMMARY"

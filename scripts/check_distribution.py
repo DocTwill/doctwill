@@ -33,6 +33,14 @@ def inspect(folder: Path, version: str):
         print(path.name, "checked")
 
 
+def complete(folder: Path, version: str):
+    """A release's whole set: the source distribution and the five abi3 wheels of the version, nothing else."""
+    names = sorted(p.name for p in folder.iterdir())
+    wheels = [n for n in names if n.startswith(f"doctwill-{version}-cp310-abi3-") and n.endswith(".whl")]
+    assert len(names) == 6 and len(wheels) == 5 and f"doctwill-{version}.tar.gz" in names, names
+    print("complete set of", version, "checked")
+
+
 def smoke(version: str):
     import doctwill
 
@@ -48,10 +56,15 @@ if __name__ == "__main__":
     parser.add_argument("version")
     parser.add_argument("--folder", type=Path)
     parser.add_argument("--installed", action="store_true")
+    parser.add_argument(
+        "--complete", action="store_true", help="the folder must hold exactly the six files of a release"
+    )
     args = parser.parse_args()
     # Maturin writes Cargo's -dev.N as .devN in filenames and Python metadata.
     version = args.version.replace("-dev.", ".dev")
     if args.folder:
         inspect(args.folder, version)
+        if args.complete:
+            complete(args.folder, version)
     if args.installed:
         smoke(version)
