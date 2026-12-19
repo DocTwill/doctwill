@@ -1,7 +1,8 @@
 """The benchmarks archive of a GitHub release: python -I scripts/bench_zip.py REPO SHA OUT_DIR
 
-Same recipe as doctwill-0.1.1-benchmarks.zip (benchmarks/ and docs/ of the release commit with LICENSE-MIT, LICENSE-APACHE and
-THIRD-PARTY-NOTICES.txt, under doctwill-VERSION-benchmarks/), minus the files that hold questions or answers. Rule for this
+The recipe that began with doctwill-0.1.1-benchmarks.zip and made the archives of 0.2.0 and 0.2.1 (the 0.2.1 one is rebuilt
+byte for byte): benchmarks/ and docs/ of the release commit with LICENSE-MIT, LICENSE-APACHE and
+THIRD-PARTY-NOTICES.txt, under doctwill-VERSION-benchmarks/, minus the files that hold questions or answers. Rule for this
 archive (rule of 18 December 2026): no corpus file, no held-out question, no answer. The held-out questions and the corpus live
 outside the repository ($QA, $DOCTWILL_DATA); the files below are the repository's own question and answer examples, public
 since 0.1.0. A gate then refuses the archive when any data file left in it has text in a question, query, prompt, answer or

@@ -542,7 +542,12 @@ jobs:
             if printf '%s\n' "$there" | grep -qxF "$name"; then echo "already attached: $name"; continue; fi
             gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
           done
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | "\(.digest) \(.name)"' > "$RUNNER_TEMP/assets.txt"
+          # GitHub may give a fresh file its digest a moment after the upload: ask again for up to two minutes.
+          for _ in $(seq 12); do
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | "\(.digest) \(.name)"' > "$RUNNER_TEMP/assets.txt"
+            python3 -I scripts/release_files.py "$VERSION" "$RUNNER_TEMP/files" --check "$RUNNER_TEMP/assets.txt" && break
+            sleep 10
+          done
           python3 -I scripts/release_files.py "$VERSION" "$RUNNER_TEMP/files" --check "$RUNNER_TEMP/assets.txt"
           echo "The release holds the five command-line archives, the benchmarks archive and SHA256SUMS of this run." >> "$GITHUB_STEP_SUMMARY"
 
