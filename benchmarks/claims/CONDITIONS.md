@@ -31,6 +31,9 @@ Paths that begin with `reports/` name internal reports of that work; they are no
    formulas and macros, then drawings, then the rest. The rule for "more than X" (below) is applied to the mean of
    the five and to each format alone. Where a format has too few questions for it, the page says so.
 
+Note of 20 December 2026: by the owner's decision the README shows all question sets together, one number for each reader and format, so
+that it can be read at a glance. The result page keeps the sets apart, and every claim still follows the rules of this file.
+
 ## One rule for a hit (decided on 16 December 2026)
 
 Decided before any held-out score, and before anyone knew what it gives. It is the same for every reader, and it

@@ -26,6 +26,23 @@ Three sets of files stand side by side, the only blind one first:
 - **Newly collected documents**: 200 documents, 40 in each of the five main formats, from makers, languages and programs that
   the corpus does not have, with 600 questions, 599 of them in the mean of the five formats.
 
+### All question sets together
+
+The README counts the questions of all three sets together, 1,934 on the five main formats and 692 files, as plain shares, and its
+average counts each format once. Decided on 20 December 2026, so that a reader of the README meets one number. The sets stand apart in
+the tables below, and no claim rests on this one. Differences to Tika are paired; their 95 % intervals are drawn by file, 1,000 times.
+
+| | Searching all files | Difference to Tika | Given the right file | Difference to Tika |
+| --- | ---: | ---: | ---: | ---: |
+| DocTwill `ingest()` | 39.7 % | +2.1 (+0.2 to +4.1) | 54.9 % | -1.5 (-3.6 to +0.6) |
+| DocTwill `load()` | 33.4 % | -4.3 (-5.9 to -2.6) | 54.3 % | -2.1 (-3.9 to -0.4) |
+| Apache Tika | 37.7 % | | 56.4 % | |
+| Xberg | 28.9 % | | 50.0 % | |
+| MarkItDown | 29.0 % | | 49.3 % | |
+| Docling † | 28.4 % | | 43.4 % | |
+
+*Searching all files* is called *whole index* below, and *given the right file* is called *file known*.
+
 ### How often each set was read
 
 DocTwill's numbers on this page come from f017b3bd, the frozen build of 0.2.0. 0.2.0 and 0.2.1 add later repairs;
