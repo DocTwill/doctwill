@@ -50,7 +50,10 @@ log. A bare tag without a release does nothing.
   only the run is red.
 - **One upload went up and the other did not** (for example crates.io throttled the run longer than the job waits):
   open the run and choose *Re-run failed jobs*. Files and crates that are already up are skipped, never replaced.
-  Inside the job each crate is tried up to five times, about ten minutes apart, when crates.io throttles.
+  Inside the job each crate is tried up to five times, about ten minutes apart, when crates.io throttles. The same
+  holds when only some files were attached to the release. Never choose *Re-run all jobs* once anything is up or
+  attached: it builds the programs again, not byte for byte the same, and the files attached already would no longer
+  match the run.
 - **The look from outside fails:** the run is red and nothing is yanked. Check by hand what the job names.
 - **A pre-release later marked as a full release does not start a run** (GitHub sends no *published* event then). Run
   the workflow on its tag with *dry_run* unchecked, or set the release back to a draft and publish it again.

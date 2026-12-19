@@ -188,6 +188,19 @@ class ReleaseFiles(unittest.TestCase):
         for text in texts:
             self.assertNotRegex(text, r"\b(cargo|maturin|pip|rustup|zig|cmake|make|npm|apt-get)\b", text)
 
+    def test_it_runs_only_gh_and_our_script(self):
+        """Every command line starts with gh, our checking script or shell control: no downloaded program is run."""
+        allowed = {"python3", "gh", "if", "fi", "then", "for", "do", "done", "echo", "exit", "sleep"}
+        allowed |= {"there=$(gh", "name=$(basename"}
+        for text in runs(J["release-files"]):
+            for line in text.splitlines():
+                words = line.replace("!", " ").split()
+                if words:
+                    self.assertIn(words[0], allowed, line)
+                    if words[0] == "python3":
+                        self.assertIn("scripts/release_files.py", line)
+        self.assertNotIn("chmod", "\n".join(J["release-files"]))
+
     def test_it_comes_after_both_uploads(self):
         self.assertTrue({"pypi", "crates"} <= needs(J["release-files"]))
 
