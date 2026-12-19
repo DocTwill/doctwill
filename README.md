@@ -123,7 +123,7 @@ row is bold, or two where they are level. PyMuPDF4LLM reads PDF only.
 | Uses a machine-learning model | no | no | no | no | yes | yes |
 
 DocTwill is the quickest, needs the least memory and fails on the fewest files. On right answers it is level with Apache Tika. It is
-behind Docling on page layout and behind Tika on the words of a PDF.
+behind Docling on page layout and behind Tika on the words of a PDF. It is one package, without Java, PyTorch or a model.
 
 ### Right answers when used for search (RAG)
 
@@ -191,7 +191,8 @@ Time of each reader as a multiple of DocTwill's `load()`, on the files that both
 | Excel with macros | **1×** | 3.2× | 2.3× | 71× | 80× | – |
 
 Measured on AWS m7i.2xlarge machines, one file at a time, without a GPU. Docling and PyMuPDF4LLM run a layout model, and Docling would
-be quicker with a GPU. `ingest()` takes about twice as long as `load()`.
+be quicker with a GPU. `ingest()` takes about twice as long as `load()`. Time and memory here are those of the PDF and Office files;
+the results page also counts older formats and drawings.
 
 ### Before you trust these numbers
 
