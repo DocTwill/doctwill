@@ -1,6 +1,9 @@
 //! Recover text on complex pages where layout analysis discarded painted labels.
 //! This path has no dependency on a CLI, the evaluation corpus or a Python parser.
-use super::{pdf_held::fits, pdf_second::Reader};
+use super::{
+    pdf_held::{Prepared, prepare},
+    pdf_second::Reader,
+};
 use doctwill_pdf::{PdfDocument, layout::TextSpan, optional_content::compute_default_off_ocgs};
 // Only choose complete text views. Never guess at a digit or join values
 // in unrelated cells to make a longer number.
@@ -219,14 +222,15 @@ impl Secondary {
         // The secondary parser can reject an unsupported font or content
         // operator. Its failure must leave the primary result intact. It is
         // not given a file whose object streams it would hold in too much
-        // memory, or unpack again and again to read lengths.
+        // memory, or unpack again and again to read lengths, and it reads a
+        // file by the main reader's table of objects.
         let bytes = &pdf.source_bytes;
         let large = &mut self.large;
         let source = self
             .source
-            .get_or_insert_with(|| match quietly(|| fits(bytes)) {
-                Ok(Some(true)) => quietly(|| Reader::new(bytes)).ok().flatten(),
-                Ok(Some(false)) => {
+            .get_or_insert_with(|| match quietly(|| prepare(bytes)) {
+                Ok(Some(Prepared::Read(file))) => quietly(|| Reader::new(&file)).ok().flatten(),
+                Ok(Some(Prepared::Large)) => {
                     *large = true;
                     None
                 }

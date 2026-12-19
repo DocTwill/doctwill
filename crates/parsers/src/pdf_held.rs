@@ -17,8 +17,16 @@
 //! stand alone, where it finds no object of an object stream, unpacks none,
 //! and leaves such a length unread. Each object stream is counted for each
 //! length that it holds, and once for what it holds.
+//!
+//! The library also builds its own table of the objects of a file, and not
+//! as the main reader does ([retabled]). So it is given the file with the
+//! main reader's table written once more at its end, and the count reads the
+//! file by that table too.
 use super::pdf_second::{regular, white};
-use doctwill_pdf::xref::{XRefEntryType, find_xref_offset, parse_xref};
+use doctwill_pdf::{
+    object::Object as Value,
+    xref::{XRefEntryType, find_xref_offset, parse_xref},
+};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use pdf_extract::{
     Document, LoadOptions, Object, ObjectId, Reader, Stream,
@@ -28,6 +36,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
+    fmt::Write,
     io::{Cursor, Read},
     mem::size_of,
     str::FromStr,
@@ -61,20 +70,30 @@ thread_local! {
     static COUNT: RefCell<Count> = RefCell::default();
 }
 
-/// Whether the library builds no more than [MAX_HELD] of the object streams
-/// of a file when it loads it. None when the library is not to be given the
-/// file: its own table of objects cannot be read, or the length of an object
-/// stream stands in an object stream, which ISO 32000-1 (7.5.7) forbids. The
-/// library would unpack one to read the length of another, and of itself
-/// without end.
-pub fn fits(bytes: &[u8]) -> Option<bool> {
-    fits_within(bytes, MAX_HELD)
+/// What the second reader is to do with a file.
+pub enum Prepared {
+    /// Read it as the library is to read it, with the main reader's table of
+    /// objects written once more at its end ([retabled]).
+    Read(Vec<u8>),
+    /// Leave it: the library would build more than [MAX_HELD] of its object
+    /// streams.
+    Large,
 }
 
-fn fits_within(bytes: &[u8], budget: u64) -> Option<bool> {
-    let known = streams(bytes, budget)?;
+/// What the second reader is to do with a file. None when the library is not
+/// to be given the file: the main reader finds no table of objects in it, or
+/// the length of an object stream stands in an object stream, which ISO
+/// 32000-1 (7.5.7) forbids. The library would unpack one to read the length
+/// of another, and of itself without end.
+pub fn prepare(bytes: &[u8]) -> Option<Prepared> {
+    prepare_within(bytes, MAX_HELD)
+}
+
+fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
+    let (file, table) = retabled(bytes)?;
+    let known = streams(&file, &table, budget)?;
     if known.held > budget {
-        return Some(false);
+        return Some(Prepared::Large);
     }
     // The filter counts the object streams that the library holds, after
     // what reading lengths takes. It keeps nothing, so there is no
@@ -83,55 +102,152 @@ fn fits_within(bytes: &[u8], budget: u64) -> Option<bool> {
         held: known.read,
         ..known
     });
-    let _ = Document::load_mem_with_options(bytes, LoadOptions::with_filter(count));
-    Some(COUNT.take().held <= budget)
+    let _ = Document::load_mem_with_options(&file, LoadOptions::with_filter(count));
+    Some(if COUNT.take().held <= budget {
+        Prepared::Read(file)
+    } else {
+        Prepared::Large
+    })
 }
 
-/// What the library builds of the object streams of a file, by the file's
-/// own table: each once, for what it holds, and once more for each length
-/// that stands in it. None when the library is not to be given the file.
-fn streams(bytes: &[u8], budget: u64) -> Option<Count> {
+/// The file from its header on, with the main reader's table of objects
+/// written after it once more, and that table.
+///
+/// The library builds its own table from the last section of a file and the
+/// sections that this one names, and it builds it otherwise than the main
+/// reader: it takes the sections before a hybrid file's cross-reference
+/// stream (ISO 32000-1, 7.5.8.4) before that stream, and it passes over the
+/// free entries of a cross-reference stream, so that older entries stand. The
+/// count would read a file by one table and the library by another. The
+/// section written last names no other, so the library reads the table that
+/// is counted. None when the main reader finds no table, no catalog by
+/// reference in its trailer, or an encryption dictionary that is not a
+/// reference, which the library does not read.
+fn retabled(bytes: &[u8]) -> Option<(Vec<u8>, BTreeMap<u32, XrefEntry>)> {
     // The library reads the file from its header on.
     let bytes = &bytes[memchr::memmem::find(bytes, b"%PDF-").unwrap_or(0)..];
     let mut cursor = Cursor::new(bytes);
-    let table = find_xref_offset(&mut cursor)
+    let found = find_xref_offset(&mut cursor)
         .and_then(|at| parse_xref(&mut cursor, at))
         .ok()?;
+    let trailer = found.trailer()?;
+    let reference = |key: &str| match trailer.get(key) {
+        Some(Value::Reference(to)) => Some(format!("/{key} {} {} R", to.id, to.r#gen)),
+        _ => None,
+    };
+    let mut keys = reference("Root")?;
+    keys += &reference("Info").unwrap_or_default();
+    if trailer.contains_key("Encrypt") {
+        keys += &reference("Encrypt")?;
+    }
+    // The library keys the encryption of a file by the first part of its ID.
+    if let Some(Value::Array(parts)) = trailer.get("ID") {
+        let parts: Option<String> = parts
+            .iter()
+            .map(|part| match part {
+                Value::String(id) => Some(format!("<{}>", hex(id))),
+                _ => None,
+            })
+            .collect();
+        keys += &parts
+            .map(|parts| format!("/ID[{parts}]"))
+            .unwrap_or_default();
+    }
+    let mut table = BTreeMap::new();
+    for number in found.all_object_numbers() {
+        let Some(entry) = found.get(number) else {
+            continue;
+        };
+        let Ok(field) = u32::try_from(entry.offset) else {
+            continue;
+        };
+        let entry = match entry.entry_type {
+            XRefEntryType::Uncompressed if entry.in_use => XrefEntry::Normal {
+                offset: field,
+                generation: entry.generation,
+            },
+            XRefEntryType::Compressed => XrefEntry::Compressed {
+                container: field,
+                index: entry.generation,
+            },
+            _ => continue,
+        };
+        table.insert(number, entry);
+    }
+    let own = table.last_key_value()?.0.checked_add(1)?;
+    let (mut rows, mut runs) = (
+        Vec::with_capacity(7 * table.len()),
+        Vec::<(u32, u32)>::new(),
+    );
+    for (&number, entry) in &table {
+        let (kind, field, last) = match *entry {
+            XrefEntry::Normal { offset, generation } => (1, offset, generation),
+            XrefEntry::Compressed { container, index } => (2, container, index),
+            _ => continue,
+        };
+        rows.push(kind);
+        rows.extend_from_slice(&field.to_be_bytes());
+        rows.extend_from_slice(&last.to_be_bytes());
+        match runs.last_mut() {
+            Some((start, count)) if number - *start == *count => *count += 1,
+            _ => runs.push((number, 1)),
+        }
+    }
+    let index = runs
+        .iter()
+        .fold(String::new(), |mut index, (start, count)| {
+            let _ = write!(index, "{start} {count} ");
+            index
+        });
+    let mut file = Vec::with_capacity(bytes.len() + rows.len() + index.len() + keys.len() + 128);
+    file.extend_from_slice(bytes);
+    let at = file.len() + 1;
+    let head = format!(
+        "\n{own} 0 obj\n<</Type/XRef/Size {own}/W[1 4 2]/Index[{index}]{keys}/Length {}>>\nstream\n",
+        rows.len()
+    );
+    file.extend_from_slice(head.as_bytes());
+    file.extend_from_slice(&rows);
+    file.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    Some((file, table))
+}
+
+/// The bytes of a string as hexadecimal digits (ISO 32000-1, 7.3.4.3).
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02X}");
+        out
+    })
+}
+
+/// What the library builds of the object streams of a file, by the table
+/// that it reads: each once, for what it holds, and once more for each
+/// length that stands in it. None when the library is not to be given the
+/// file.
+fn streams(file: &[u8], table: &BTreeMap<u32, XrefEntry>, budget: u64) -> Option<Count> {
     let mut known = Count {
         budget,
         ..Count::default()
     };
-    let (mut packed, mut alone, mut places) = (BTreeMap::new(), Vec::new(), Vec::new());
-    for number in table.all_object_numbers() {
-        let Some(entry) = table.get(number) else {
-            continue;
-        };
-        let Ok(at) = u32::try_from(entry.offset) else {
-            continue;
-        };
-        match entry.entry_type {
-            XRefEntryType::Compressed => {
-                packed.insert(number, at);
+    let (mut packed, mut reference_table, mut places) = (
+        BTreeMap::new(),
+        Xref::new(0, XrefType::CrossReferenceTable),
+        Vec::new(),
+    );
+    for (&number, entry) in table {
+        match *entry {
+            XrefEntry::Compressed { container, .. } => {
+                packed.insert(number, container);
             }
-            XRefEntryType::Uncompressed if entry.in_use => {
-                alone.push((
-                    number,
-                    XrefEntry::Normal {
-                        offset: at,
-                        generation: entry.generation,
-                    },
-                ));
-                places.push(at);
+            XrefEntry::Normal { offset, .. } => {
+                reference_table.insert(number, entry.clone());
+                places.push(offset);
             }
             _ => {}
         }
     }
-    let mut reference_table = Xref::new(0, XrefType::CrossReferenceTable);
-    for (number, entry) in alone {
-        reference_table.insert(number, entry);
-    }
     let mut reader = Reader {
-        buffer: bytes,
+        buffer: file,
         document: Document {
             reference_table,
             ..Document::new()
@@ -167,7 +283,7 @@ fn streams(bytes: &[u8], budget: u64) -> Option<Count> {
     // The library reads the object at the place of each entry, whatever
     // number it gives itself.
     for at in places {
-        let Some(id) = bytes.get(at as usize..).and_then(header) else {
+        let Some(id) = file.get(at as usize..).and_then(header) else {
             continue;
         };
         let entries = &mut reader.document.reference_table.entries;
@@ -552,8 +668,56 @@ mod tests {
         [b"[".as_slice(), &b"null ".repeat(count as usize)[..], b"]"].concat()
     }
 
+    fn fits(bytes: &[u8]) -> Option<bool> {
+        fits_within(bytes, MAX_HELD)
+    }
+
+    fn fits_within(bytes: &[u8], budget: u64) -> Option<bool> {
+        prepare_within(bytes, budget).map(|prepared| matches!(prepared, Prepared::Read(_)))
+    }
+
+    /// The text of the first page, as the second reader reads the file.
     fn text(file: &[u8]) -> String {
-        Second::new(file).unwrap().whole(0).unwrap()
+        let Some(Prepared::Read(file)) = prepare(file) else {
+            panic!("the file is not read");
+        };
+        Second::new(&file).unwrap().whole(0).unwrap()
+    }
+
+    /// An entry of a cross-reference stream: number, type and two fields.
+    type Row = (u32, u8, u32, u16);
+
+    /// The objects `objects`, numbered as given, after a header; the entry
+    /// (number, type, place, generation) of each.
+    fn body(objects: &[(u32, Vec<u8>)]) -> (Vec<u8>, Vec<Row>) {
+        let (mut out, mut rows) = (b"%PDF-1.5\n".to_vec(), Vec::new());
+        for (number, object) in objects {
+            rows.push((*number, 1, out.len() as u32, 0));
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        (out, rows)
+    }
+
+    /// A cross-reference stream (7.5.8) numbered `own` at the end of `out`,
+    /// with the entries `rows` and the keys `keys`; where it starts.
+    fn section(out: &mut Vec<u8>, own: u32, rows: &[Row], keys: &str) -> usize {
+        let (at, mut index, mut data) = (out.len(), String::new(), Vec::new());
+        for &(number, kind, field, last) in rows {
+            index += &format!("{number} 1 ");
+            data.push(kind);
+            data.extend_from_slice(&field.to_be_bytes());
+            data.extend_from_slice(&last.to_be_bytes());
+        }
+        let head = format!(
+            "{own} 0 obj\n<</Type/XRef/Size 2000/W[1 4 2]/Index[{index}]/Root 1 0 R{keys}/Length {}>>\nstream\n",
+            data.len()
+        );
+        out.extend_from_slice(head.as_bytes());
+        out.extend_from_slice(&data);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+        at
     }
 
     #[test]
@@ -637,6 +801,58 @@ mod tests {
         assert!(text(&file).contains("Rainfall by month"));
         // Nor is a file without a table of objects.
         assert_eq!(fits(b"%PDF-1.5\n1 0 obj\n<<>>\nendobj\n"), None);
+    }
+
+    #[test]
+    fn the_library_reads_the_table_that_is_counted() {
+        // An object stream (6) that holds objects 1000 and 1001, its length
+        // in object 1000, which also stands alone after it.
+        let held = holding(&[b"0".as_slice(), b"(x)".as_slice()], 0);
+        let line = held.iter().position(|&b| b == b'\n').unwrap();
+        let first = std::str::from_utf8(&held[..line]).unwrap();
+        let data = packed(&held[line + 1..]);
+        let keys = format!("<</Type/ObjStm/N 2/First {first}/Filter/FlateDecode/Length 1000 0 R>>");
+        let mut objects: Vec<(u32, Vec<u8>)> = (1..).zip(page()).collect();
+        objects.push((
+            6,
+            [keys.as_bytes(), b"\nstream\n", &data, b"\nendstream"].concat(),
+        ));
+        objects.push((1000, data.len().to_string().into_bytes()));
+        let (body, rows) = body(&objects);
+        let (alone, length) = rows.split_at(6);
+        let older = [alone, &[(1000, 2, 6, 0), (1001, 2, 6, 1)]].concat();
+        // A newer section frees the length. The main reader takes it for
+        // free; the library passes over the free entry and takes the older
+        // one, which puts the length in the object stream.
+        let mut freed = body.clone();
+        let at = section(&mut freed, 7, &older, "");
+        let start = section(&mut freed, 8, &[(1000, 0, 0, 0)], &format!("/Prev {at}"));
+        freed.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+        // A hybrid file (7.5.8.4): its cross-reference stream puts the length
+        // where it stands alone, the section before puts it in the object
+        // stream. The main reader takes the stream first, the library last.
+        let mut hybrid = body;
+        let at = section(&mut hybrid, 7, &older, "");
+        let stream = section(&mut hybrid, 8, length, "");
+        let classic = format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<</Size 2000/Root 1 0 R/Prev {at}/XRefStm {stream}>>\nstartxref\n{}\n%%EOF\n",
+            hybrid.len()
+        );
+        hybrid.extend_from_slice(classic.as_bytes());
+        // By its own table, the library unpacked the object stream to read
+        // its length, which it unpacked the object stream to read, until its
+        // stack ran out. By the main reader's table it reads both files.
+        for file in [freed, hybrid] {
+            assert_eq!(fits(&file), Some(true));
+            assert!(text(&file).contains("Rainfall by month"));
+            let (file, table) = retabled(&file).unwrap();
+            let doc = Document::load_mem(&file).unwrap();
+            assert_eq!(doc.reference_table.entries.len(), table.len());
+            for (number, entry) in &table {
+                let read = doc.reference_table.get(*number);
+                assert_eq!(format!("{read:?}"), format!("{:?}", Some(entry)));
+            }
+        }
     }
 
     #[test]
