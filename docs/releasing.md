@@ -22,8 +22,12 @@ The rest happens by itself in the run that the published release starts.
 |---|---|---|
 | Gate | `gate` | Nothing else runs; the release goes back to a draft |
 | Tests | `rust-lint` (rustfmt, clippy with `-D warnings`), `rust-test`, `rust-msrv` (Rust 1.92), `python-test` (pytest, ruff) | Nothing is uploaded; the release goes back to a draft |
-| Builds | `source`, `wheels` (Linux x86-64 and ARM64, macOS Intel and Apple silicon, Windows), each wheel installed and checked on its runner | Nothing is uploaded; the release goes back to a draft |
-| Uploads | `pypi` (trusted publishing, environment `pypi`), `crates` (environment `crates-io`) | The run is red; run the failed jobs again |
+| Builds | `source`, `wheels` (Linux x86-64 and ARM64, macOS Intel and Apple silicon, Windows), each wheel installed and checked on its runner; `crates-verify` (`cargo publish --dry-run` of the eight crates) | Nothing is uploaded; the release goes back to a draft |
+| Uploads | `pypi` (trusted publishing, environment `pypi`), `crates` (environment `crates-io`, `cargo publish --no-verify`) | The run is red; run the failed jobs again |
+
+The upload jobs compile nothing: building a crate runs the build scripts and procedural macros of its dependencies, so
+the crates are built in `crates-verify`, which holds no secret, and the `crates` job only uploads them, so that no
+third-party code ever runs beside the crates.io token or PyPI's publishing identity.
 | Look from outside | `after`: PyPI holds this run's six files by SHA-256, crates.io all eight crates; a fresh install of each runs the README's first example | The run is red; nothing is yanked by itself |
 
 The gate stops a run before any build when:

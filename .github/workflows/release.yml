@@ -237,9 +237,36 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  crates-verify:
+    # Every mode, before any upload: cargo publish --dry-run builds each of the eight crates from its packaged files, so
+    # the build scripts and procedural macros of the dependencies run here, in a job without any secret. The upload jobs
+    # need this job, and the crates job then uploads with --no-verify: no third-party code runs where the token is.
+    name: crates.io verify (cargo publish --dry-run)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm
+      - name: cargo publish --dry-run of all eight crates
+        run: |
+          cargo publish --workspace --exclude doctwill-python --dry-run --locked
+          echo "All eight crates were packaged and verified by cargo publish --dry-run, in a job without any secret." >> "$GITHUB_STEP_SUMMARY"
+      - name: Where this version already stands (read only)
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: python3 -I scripts/release_gate.py --state "$VERSION"
+
   pypi:
     name: Publish to PyPI
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, crates-verify]
     if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -266,8 +293,10 @@ jobs:
           skip-existing: true
 
   crates:
+    # Uploads only: scripts/publish_crates.py runs cargo publish --no-verify, so nothing is compiled here and no build
+    # script or procedural macro of a dependency runs beside the token. The crates were built in crates-verify.
     name: Publish to crates.io
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, crates-verify]
     if: needs.gate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -279,10 +308,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Toolchain
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq nasm
       - name: A short-lived crates.io token by trusted publishing
         id: trusted
         if: vars.CRATES_IO_TRUSTED_PUBLISHING == 'true'
@@ -294,7 +319,7 @@ jobs:
 
   pypi-dry:
     name: PyPI dry run
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, crates-verify]
     if: needs.gate.outputs.publish != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -319,31 +344,6 @@ jobs:
           python3 -m twine check --strict dist/*
           echo "Dry run: these six files would be uploaded to PyPI:" >> "$GITHUB_STEP_SUMMARY"
           for f in dist/*; do echo "- ${f#dist/}"; done >> "$GITHUB_STEP_SUMMARY"
-
-  crates-dry:
-    name: crates.io dry run
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
-    if: needs.gate.outputs.publish != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq nasm
-      - name: cargo publish --dry-run of all eight crates, in place of the upload
-        run: |
-          cargo publish --workspace --exclude doctwill-python --dry-run --locked
-          echo "Dry run: all eight crates were packaged and verified by cargo publish --dry-run." >> "$GITHUB_STEP_SUMMARY"
-      - name: Where this version already stands (read only)
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: python3 -I scripts/release_gate.py --state "$VERSION"
 
   after:
     name: Look from outside
@@ -401,7 +401,7 @@ jobs:
 
   draft:
     name: Back to draft after a failure
-    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source]
+    needs: [gate, rust-lint, rust-test, rust-msrv, python-test, wheels, source, crates-verify]
     if: failure() && github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
