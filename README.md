@@ -11,7 +11,7 @@ package and a command line tool.
 python -m pip install doctwill
 ~~~
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.0) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.1) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -106,12 +106,15 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 ## How good is it?
 
+DocTwill's numbers here were measured with f017b3bd, the frozen build of 0.2.0. 0.2.1 gives the same output for all
+6,605 benchmark files ([what changed since](docs/results.md#how-often-each-set-was-read)).
+
 **New public files.** Five readers read all 104,049 public files in ten formats, PyMuPDF4LLM the 30,000 PDFs among
 them. One half (54,133 files) was also used to find and repair faults before the freeze. The other half (49,916 files)
 was first opened for this reading. DocTwill gave text for 99.93 % of the first half and 99.94 % of the second.
 Of the PDF words that a person sees, it gave 95.6 % and 95.0 %, Tika 97.6 % and 98.3 %, and Xberg 95.6 % and 96.0 %.
 
-On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. This was measured before the one repair that came from the second half: a file that took 300 s reads in 0.6 s now, with the same text, and the outputs of the 6,605 benchmark files stayed the same.
+On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. Of the four hard stops of f017b3bd, all on PDF, two read now: a file that took 300 s reads in 0.6 s since 0.2.0, with the same text, and that large PDF, a book of 24 MB, since 0.2.1.
 
 Over all files, DocTwill gave no text for 66 and Apache Tika for 569; Xberg, Docling and
 MarkItDown gave none for 4,765, 10,277 and 14,309, mostly in formats that they do not
@@ -193,7 +196,7 @@ Where DocTwill is slower: on PPTX Xberg needs a third of its time (1.1 s against
 and so is a folder read with 8 workers (Xberg 30.1 s, DocTwill 30.6 s). Per PDF, the median is 17 ms against Tika's 18 ms, and DocTwill is quicker on only 56 % of the PDFs.
 `ingest()`, which also builds the search units, takes about twice as long as `load()` (155.4 s against 79.7 s over all 2,000 files). On an ARM machine with
 the 6,605 benchmark files, Tika read the PDFs in 144.7 s and `load()` in 165.4 s, so the lead on PDF depends on the
-files and the processor.
+files and the processor. DocTwill's times are those of f017b3bd; 0.2.1 takes 1.4 % to 2.4 % more processor time on PDF.
 
 A warm process held this much memory while it read a file (median): 308 MiB for DocTwill, 1,103 MiB for Tika and 1,102 MiB for Xberg; the first
 document came after 63 ms with DocTwill and 1,096 ms with Tika. Docling and PyMuPDF4LLM ran on the CPU with their layout
@@ -239,7 +242,7 @@ that you choose or by a function of your own. [Films and sound](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.2.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.0) includes CLI binaries for Linux (x86-64 and ARM64),
+[0.2.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.1) includes CLI binaries for Linux (x86-64 and ARM64),
 macOS (Apple silicon and Intel) and Windows x64. For source builds, see the [toolchain requirements](#build-from-source).
 `cargo install doctwill-cli --locked` builds it from crates.io. Put your own scan and ZIP in the place of the two names; `--ocr`
 needs Tesseract.

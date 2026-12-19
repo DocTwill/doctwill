@@ -28,9 +28,11 @@ Three sets of files stand side by side, the only blind one first:
 
 ### How often each set was read
 
-DocTwill's numbers on this page come from f017b3bd, the frozen build of 0.2.0. 0.2.0 adds one later repair, told under
-[New public files](#new-public-files), which left the outputs of the 6,605 benchmark files as they were; 0.2.0 itself did
-not read the two sets of new files.
+DocTwill's numbers on this page come from f017b3bd, the frozen build of 0.2.0. 0.2.0 and 0.2.1 add later repairs;
+[New public files](#new-public-files) tells which two files they read that f017b3bd did not. Both give the same output as
+f017b3bd for all 6,605 benchmark files, and neither read the two sets of new files. 0.2.1 takes 1.4 % to 2.4 % more
+processor time on PDF (two runs on 470 PDFs of the benchmark files), because it first counts the memory that a second
+reading of complex pages would take.
 
 - **New public files**: drawn and asked after the freeze, read once with f017b3bd and graded once, by the same frozen program
   with a table of makers for these files. This is the only blind set.
@@ -367,7 +369,7 @@ the share of files read and the share of the PDF words that a person sees:
 | Docling † | 90.61 % of 54,133 | 89.60 % of 49,916 | 82.8 % | 85.7 % |
 | PyMuPDF4LLM †, PDF only | 97.85 % of 17,001 | 97.85 % of 12,999 | 60.5 % | 63.7 % |
 
-The first half was also used to find faults; the second was first opened for this reading. PDF words are counted on 14,940 and 11,411 PDFs. On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. This was measured before the one repair that came from the second half: a file that took 300 s reads in 0.6 s now, with the same text, and the outputs of the 6,605 benchmark files stayed the same.
+The first half was also used to find faults; the second was first opened for this reading. PDF words are counted on 14,940 and 11,411 PDFs. On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. This was measured with f017b3bd. Of its four hard stops, all on PDF, two read now: a file that took 300 s reads in 0.6 s since 0.2.0, with the same text, and that large PDF, a book of 24 MB, since 0.2.1. Neither release changed the output of the 6,605 benchmark files.
 
 Over all files:
 
@@ -471,4 +473,5 @@ A whole folder of 2,000 files in one call, with the same number of workers (wall
 
 Where DocTwill is slower: PPTX against Xberg (1.1 s to 3.4 s; DocTwill quicker on 12 % of the files); DOCX against Xberg, level (2.7 s to 2.7 s); the folder with 8 workers against Xberg, level. On an ARM machine with the 6,605 benchmark
 files, Tika read the PDFs in 144.7 s and `load()` in 165.4 s (1,994 files both read), so the lead on PDF depends on the files and the processor.
+DocTwill's times on this page are those of f017b3bd; 0.2.1 takes 1.4 % to 2.4 % more processor time on PDF ([why](#how-often-each-set-was-read)).
 
