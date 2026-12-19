@@ -8,7 +8,9 @@
 //! library, and the process ran out of memory before a page was read. So the
 //! library first reads the file with a filter that keeps no object. An object
 //! stream that is not kept is never unpacked, and the filter counts what the
-//! library would hold of it instead.
+//! library would hold of it instead, by its own data. The filter counts each
+//! other object too, as often as the library reads it: the library holds all
+//! that it reads of a file before it keeps one object of a number.
 //!
 //! To read the length of a stream that stands in an object stream, the
 //! library unpacks that object stream, each time and before the filter sees
@@ -29,7 +31,7 @@ use doctwill_pdf::{
 };
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use pdf_extract::{
-    Document, LoadOptions, Object, ObjectId, Reader, Stream,
+    Dictionary, Document, LoadOptions, Object, ObjectId, Reader, Stream,
     xref::{Xref, XrefEntry, XrefType},
 };
 use std::{
@@ -62,8 +64,11 @@ struct Count {
     held: u64,
     /// What it builds to read the lengths that stand in them.
     read: u64,
-    /// What the library holds of an object stream once it has unpacked it.
-    weights: BTreeMap<u32, u64>,
+    /// What the library holds of an object stream once it has unpacked it,
+    /// and the object stream so counted.
+    weights: BTreeMap<u32, (Stream, u64)>,
+    /// The length of the file that the library reads.
+    file: u64,
 }
 
 thread_local! {
@@ -100,6 +105,7 @@ fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
     // document to use.
     COUNT.set(Count {
         held: known.read,
+        file: file.len() as u64,
         ..known
     });
     let _ = Document::load_mem_with_options(&file, LoadOptions::with_filter(count));
@@ -252,7 +258,7 @@ fn streams(file: &[u8], table: &BTreeMap<u32, XrefEntry>, budget: u64) -> Option
         }
         let weight = unpacked(&stream, budget.saturating_sub(known.held)).unwrap_or(u64::MAX);
         known.held = known.held.saturating_add(weight);
-        known.weights.insert(container, weight);
+        known.weights.insert(container, (stream, weight));
         if known.held > budget {
             return Some(known);
         }
@@ -283,7 +289,10 @@ fn streams(file: &[u8], table: &BTreeMap<u32, XrefEntry>, budget: u64) -> Option
             && let Ok(Object::Reference(length)) = stream.dict.get(b"Length")
             && let Some(container) = packed.get(&length.0)
         {
-            let weight = known.weights.get(container).copied().unwrap_or(0);
+            let weight = known
+                .weights
+                .get(container)
+                .map_or(0, |(_, weight)| *weight);
             known.read = known.read.saturating_add(weight);
             known.held = known.held.saturating_add(weight);
             if known.held > budget {
@@ -319,23 +328,57 @@ fn header(data: &[u8]) -> Option<ObjectId> {
         .then_some((number, generation))
 }
 
-/// Count what the library holds of an object stream before it unpacks it,
-/// and keep no object.
+/// Count what the library holds of an object that it reads, an object stream
+/// before it unpacks it, and keep no object. An object stream counts as one
+/// counted before only if it is that one: another can give itself its number.
 fn count(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
-    if let Object::Stream(stream) = object
-        && stream.dict.has_type(b"ObjStm")
-    {
-        COUNT.with_borrow_mut(|known| {
-            if known.held <= known.budget {
-                let weight = match known.weights.get(&id.0) {
-                    Some(&weight) => weight,
-                    None => unpacked(stream, known.budget - known.held).unwrap_or(u64::MAX),
-                };
-                known.held = known.held.saturating_add(weight);
+    COUNT.with_borrow_mut(|known| {
+        if known.held > known.budget {
+            return;
+        }
+        let weight = match object {
+            Object::Stream(stream) if stream.dict.has_type(b"ObjStm") => {
+                match known.weights.get(&id.0) {
+                    Some((counted, weight)) if counted == &*stream => *weight,
+                    _ => unpacked(stream, known.budget - known.held).unwrap_or(u64::MAX),
+                }
             }
-        });
-    }
+            object => held(object, known.file),
+        };
+        known.held = known.held.saturating_add(weight);
+    });
     None
+}
+
+/// What the library holds of an object that it has read from a file of
+/// `file` bytes: an object for each value, and the bytes of its names,
+/// strings and data. The data of a stream whose length the library cannot
+/// read yet it reads once it holds the file, if it then finds the length:
+/// as much as that says, to the end of the file at most.
+fn held(object: &Object, file: u64) -> u64 {
+    TOKEN
+        + match object {
+            Object::Name(name) => name.len() as u64,
+            Object::String(string, _) => string.len() as u64,
+            Object::Array(values) => values.iter().map(|value| held(value, file)).sum(),
+            Object::Dictionary(dict) => entries(dict, file),
+            Object::Stream(stream) => {
+                let later = match stream.start_position {
+                    Some(start) if stream.content.is_empty() => file.saturating_sub(start as u64),
+                    _ => 0,
+                };
+                stream.content.len() as u64 + later + entries(&stream.dict, file)
+            }
+            _ => 0,
+        }
+}
+
+/// What the library holds of the entries of a dictionary: each name, and
+/// what it names.
+fn entries(dict: &Dictionary, file: u64) -> u64 {
+    dict.iter()
+        .map(|(key, value)| TOKEN + key.len() as u64 + held(value, file))
+        .sum()
 }
 
 /// What the library holds of an object stream once it has unpacked it, if no
@@ -905,6 +948,78 @@ mod tests {
         let open = modern(&open, &[(1000, 6, 0)]);
         assert_eq!(fits_within(&open, 1 << 20), Some(false));
         assert_eq!(fits(&open), Some(true));
+    }
+
+    #[test]
+    fn an_object_stream_is_counted_by_its_own_data() {
+        // The object stream at the place of entry 7 calls itself 6, as the
+        // object stream that holds object 1000 does, and holds a list of
+        // 100,000 objects. The library unpacks both.
+        let list = nulls(100_000);
+        let mut alone: Vec<(u32, Vec<u8>)> = (1..).zip(page()).collect();
+        alone.push((6, objects(&[b"0".as_slice()], 0)));
+        alone.push((6, objects(&[list.as_slice()], 0)));
+        let (body, mut rows) = body(&alone);
+        rows[6].0 = 7;
+        rows.push((1000, 2, 6, 0));
+        let written = |rows: &[Row]| {
+            let mut file = body.clone();
+            let start = section(&mut file, 8, rows, "");
+            file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+            file
+        };
+        assert_eq!(fits_within(&written(&rows), 1 << 20), Some(false));
+        // Without it, the file is read.
+        rows.remove(6);
+        assert_eq!(fits_within(&written(&rows), 1 << 20), Some(true));
+    }
+
+    #[test]
+    fn each_object_is_counted_as_often_as_the_library_reads_it() {
+        // Entries more at the place of a stream of 1 MiB: the library reads
+        // it again for each, and holds them all before it keeps one.
+        let data = vec![b' '; 1 << 20];
+        let mut alone: Vec<(u32, Vec<u8>)> = (1..).zip(page()).collect();
+        alone.push((6, stream("", &data)));
+        let (body, rows) = body(&alone);
+        let place = rows[5].2;
+        let again = |count: u32| {
+            let mut file = body.clone();
+            let more = (7..7 + count).map(|number| (number, 1, place, 0));
+            let rows: Vec<Row> = rows.iter().copied().chain(more).collect();
+            let start = section(&mut file, 100, &rows, "");
+            file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+            file
+        };
+        assert_eq!(fits_within(&again(10), 4 << 20), Some(false));
+        assert_eq!(fits_within(&again(0), 4 << 20), Some(true));
+        assert!(text(&again(10)).contains("Rainfall by month"));
+    }
+
+    #[test]
+    fn a_stream_that_the_library_reads_once_it_holds_the_file_is_counted() {
+        // Streams whose length is object 1000, which stands only in an
+        // object stream (6) that the table does not name, and 2 MiB of data
+        // after them. The library reads each stream once it holds the file
+        // and finds the length, 1 MiB.
+        let mut alone: Vec<(u32, Vec<u8>)> = (1..).zip(page()).collect();
+        alone.push((6, objects(&[b"1048576".as_slice()], 0)));
+        let read = b"<</Length 1000 0 R>>\nstream\nBT ET\nendstream".to_vec();
+        let filler = vec![b' '; 2 << 20];
+        let streams = |count: u32| {
+            let mut all = alone.clone();
+            all.extend((7..7 + count).map(|number| (number, read.clone())));
+            all.push((50, stream("", &filler)));
+            let (mut file, rows) = body(&all);
+            let start = section(&mut file, 100, &rows, "");
+            file.extend_from_slice(format!("startxref\n{start}\n%%EOF\n").as_bytes());
+            file
+        };
+        let loaded = Document::load_mem(&streams(8)).unwrap();
+        let again = loaded.get_object((7, 0)).and_then(Object::as_stream);
+        assert_eq!(again.unwrap().content.len(), 1 << 20);
+        assert_eq!(fits_within(&streams(8), 8 << 20), Some(false));
+        assert_eq!(fits_within(&streams(1), 8 << 20), Some(true));
     }
 
     #[test]
