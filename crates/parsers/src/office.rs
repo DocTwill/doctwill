@@ -445,7 +445,17 @@ fn read(
         bytes = padded.into();
     }
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    let document = names::open(bytes, kind, &settings, &out.doc.metadata.filename)?;
+    let mut fixed = names::Fixed::default();
+    let name = &out.doc.metadata.filename;
+    let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
+    crate::visibility::left_out(out, "shapes", fixed.hidden);
+    if !fixed.lost.is_empty() && !session.settled && salvage::fresh(out, session) {
+        return Err(invalid(mend::SKIPPED));
+    }
+    for name in fixed.lost {
+        out.warn(format!("Left out {name}: it cannot be read."));
+        out.field("incomplete", true);
+    }
     // A style can hide its text. Text whose styles are there and say nothing is not told before
     // they have been looked for.
     if styled

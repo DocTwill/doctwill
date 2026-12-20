@@ -11,7 +11,10 @@ use quick_xml::{
     name::{Namespace, QName, ResolveResult},
 };
 use roxmltree::Node;
-use std::{collections::HashMap, io::Cursor};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+};
 use zip::ZipArchive;
 
 const OFFICE: &str = "urn:schemas-microsoft-com:office:office";
@@ -253,6 +256,7 @@ pub(super) fn open(
     kind: Office,
     settings: &ParseOptions,
     name: &str,
+    fixed_text: &mut Fixed,
 ) -> Result<Document> {
     if !matches!(kind, Office::Docx | Office::Pptx) {
         return Document::from_reader_with(Cursor::new(bytes), kind, settings)
@@ -307,23 +311,80 @@ pub(super) fn open(
         })
         .map(|n| n.into_owned())
         .collect();
+    let deck = document.as_ref().ok().and_then(Document::as_pptx);
+    let unshown = deck.map(unshown).unwrap_or_default();
     let mut parts = HashMap::new();
     for name in names {
-        if let Ok(Some(xml)) = package::text(&mut package, &name)
-            && let Some(normal) = canonical(&xml)
-        {
-            parts.insert(name, normal);
+        if unshown.contains(&name) {
+            parts.insert(name, super::slides::EMPTY.to_owned());
+            continue;
+        }
+        let drawn = name.starts_with("ppt/slide");
+        package.broken = false;
+        let xml = match package::text(&mut package, &name) {
+            Ok(xml) => xml,
+            Err(error) => {
+                package.broken = !crate::tree::exceeded(&error);
+                None
+            }
+        };
+        let normal = xml.as_deref().and_then(canonical);
+        let xml = normal.as_deref().or(xml.as_deref());
+        let mut lost = package.broken;
+        let visible = drawn.then(|| super::slides::visible(&mut package, &name, xml, &mut lost));
+        if lost && drawn {
+            fixed_text.lost.push(name.clone());
+        }
+        if let Some(changed) = visible.flatten().or(normal) {
+            parts.insert(name, changed);
         }
     }
     if parts.is_empty() {
         return document;
     }
+    // The same text can stand on many layouts, and shows once.
+    let texts = |document: &Result<Document>| {
+        let deck = document.as_ref().ok().and_then(Document::as_pptx);
+        deck.map_or(0, |deck| deck.master_static_text().len())
+    };
+    let before = texts(&document);
     drop(document);
     let copy = package::replace(&mut package, &parts)?;
     drop(parts);
     drop(package);
     drop(bytes);
-    read(copy.into())
+    let document = read(copy.into());
+    fixed_text.hidden = before.saturating_sub(texts(&document));
+    document
+}
+
+/// What is missing from the fixed text of the layouts and masters.
+#[derive(Default)]
+pub(super) struct Fixed {
+    /// How many texts the deck hides.
+    pub hidden: usize,
+    /// Parts that cannot be read, or not far enough to tell what they hide.
+    pub lost: Vec<String>,
+}
+
+/// The layouts and masters that only hidden slides use.
+fn unshown(deck: &office_oxide::pptx::PptxDocument) -> HashSet<String> {
+    let used = |hidden: bool| {
+        let slides = deck.slides.iter().filter(|slide| slide.hidden == hidden);
+        let layouts: HashSet<usize> = slides.filter_map(|slide| slide.layout_index).collect();
+        let layouts = layouts.iter().filter_map(|&i| deck.layouts.get(i));
+        let mut names = HashSet::new();
+        for layout in layouts {
+            names.insert(&layout.part_name);
+            let master = layout.master_index.and_then(|i| deck.masters.get(i));
+            names.extend(master.map(|master| &master.part_name));
+        }
+        names
+    };
+    let shown = used(false);
+    let hidden = used(true).into_iter().filter(|name| !shown.contains(name));
+    let plain = |name: &String| name.trim_start_matches('/').to_owned();
+    hidden.map(plain).collect()
 }
 
 fn static_text(shapes: &[office_oxide::pptx::Shape]) -> bool {

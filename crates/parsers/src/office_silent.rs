@@ -2,7 +2,7 @@
 //! The headers and footers of a .doc file are read only then: its reader
 //! cannot tell which of them a page shows.
 use super::{render, text::Writer};
-use crate::visibility::truth;
+use crate::visibility::{flagged, truth};
 use crate::{
     services::Session,
     without_text::{Shows, WithoutText, silent},
@@ -298,7 +298,7 @@ fn shows_picture(shape: Node<'_, '_>, slide: bool) -> bool {
             || non_visual(a)
                 .and_then(|nv| child(nv, "cNvPr"))
                 .and_then(|c| c.attribute("hidden"))
-                .is_some_and(|v| truth(v) == Some(true))
+                .is_some_and(flagged)
     });
     let placeholder = !slide
         && non_visual(shape)

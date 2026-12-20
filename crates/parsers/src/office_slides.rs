@@ -339,9 +339,107 @@ impl Slide {
     }
 }
 
+/// A layout or a master without the shapes that it hides and that hold words, or `None` when it hides
+/// none. The shared reader takes the words of its other shapes, which stand on every slide, and
+/// nothing else of it. `lost` is set when it hides something and cannot be read far enough to tell
+/// what. Then nothing of it is left.
+pub(super) fn visible(
+    package: &mut Package<'_>,
+    name: &str,
+    xml: Option<&str>,
+    lost: &mut bool,
+) -> Option<String> {
+    let hides = match xml {
+        Some(xml) if !xml.contains("hidden") => false,
+        Some(xml) => match scan(xml) {
+            Ok((found, _)) => {
+                let mut edits = found.edits;
+                edits.retain(|(range, _)| worded(&xml[range.clone()]));
+                return (!edits.is_empty()).then(|| package::splice(xml, edits));
+            }
+            Err(_) => conceals(xml.as_bytes()).unwrap_or(true),
+        },
+        None => conceals(package.by_name(name).ok()?).unwrap_or(true),
+    };
+    *lost |= hides;
+    hides.then(|| EMPTY.to_owned())
+}
+
+/// Whether a piece of a tree of shapes holds a shape with words that is no placeholder. The shared
+/// reader takes the words of such shapes from a layout or a master, and nothing else of them: a
+/// placeholder there only prompts for the words of a slide.
+fn worded(piece: &str) -> bool {
+    let mut reader = Tags::new(piece, false);
+    // For each open shape: whether it is a placeholder, and whether it has words.
+    let mut shapes: Vec<(bool, bool)> = Vec::new();
+    let mut text = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) | Ok(Event::Empty(tag)) => match tag.local_name().as_ref() {
+                "sp" => shapes.push((false, false)),
+                "ph" => shapes
+                    .last_mut()
+                    .into_iter()
+                    .for_each(|shape| shape.0 = true),
+                "t" => text = true,
+                _ => {}
+            },
+            Ok(Event::Text(words)) if text && !words.trim().is_empty() => {
+                shapes
+                    .last_mut()
+                    .into_iter()
+                    .for_each(|shape| shape.1 = true);
+            }
+            Ok(Event::End(tag)) => match tag.local_name().as_ref() {
+                "t" => text = false,
+                "sp" if shapes.pop().is_some_and(|(ph, words)| words && !ph) => return true,
+                _ => {}
+            },
+            Ok(Event::Eof) => return false,
+            // What cannot be read could hold words.
+            Err(_) => return true,
+            Ok(_) => {}
+        }
+    }
+}
+
 /// The slide with its shapes in order, or `None` when nothing changes. The
 /// shapes that it hides are added to `hidden` if the slide itself shows.
 fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>> {
+    let (found, shows) = scan(xml)?;
+    let Slide {
+        mut edits,
+        mut positions,
+        shapes,
+        count,
+        hidden: concealed,
+        pictures,
+        ..
+    } = found;
+    if shows {
+        hidden.shapes += concealed;
+        hidden.pictures += pictures;
+    }
+    // The reader takes one title per slide and drops the text of every other
+    // title placeholder. Those become plain text in their place.
+    let mut titled = false;
+    for shape in &shapes {
+        if let Some(title) = &shape.title {
+            if titled || !shape.filled {
+                edits.push((title.clone(), String::new()));
+            }
+            titled |= shape.filled;
+        }
+    }
+    if count > 1 && !upward(&shapes) {
+        edits.append(&mut positions);
+    }
+    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+}
+
+/// What a tree of shapes holds, with the edits that take out its hidden shapes, and whether the
+/// slide itself shows.
+fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
     // The slide is read as a stream: a tree of a large part would take many
     // times its size.
     let mut reader = Tags::new(xml, true);
@@ -403,34 +501,7 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
     if tree.is_none() || !open.is_empty() {
         return Err(odd());
     }
-    let Slide {
-        mut edits,
-        mut positions,
-        shapes,
-        count,
-        hidden: concealed,
-        pictures,
-        ..
-    } = found;
-    if shows {
-        hidden.shapes += concealed;
-        hidden.pictures += pictures;
-    }
-    // The reader takes one title per slide and drops the text of every other
-    // title placeholder. Those become plain text in their place.
-    let mut titled = false;
-    for shape in &shapes {
-        if let Some(title) = &shape.title {
-            if titled || !shape.filled {
-                edits.push((title.clone(), String::new()));
-            }
-            titled |= shape.filled;
-        }
-    }
-    if count > 1 && !upward(&shapes) {
-        edits.append(&mut positions);
-    }
-    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+    Ok((found, shows))
 }
 
 /// A slide without one whole tree of shapes.
@@ -609,6 +680,25 @@ fn upward(shapes: &[Shape]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hidden_shapes_with_words_of_their_own_matter_on_a_layout() {
+        let shape = |ph: &str, text: &str| {
+            format!(
+                "<p:sp><p:nvSpPr><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"
+            )
+        };
+        assert!(worded(&shape("", "Confidential")));
+        assert!(!worded(&shape("<p:ph type=\"body\"/>", "Click to edit")));
+        assert!(!worded(&shape("", " ")));
+        assert!(!worded("<p:pic><p:nvPicPr/></p:pic>"));
+        let group = format!(
+            "<p:grpSp>{}{}</p:grpSp>",
+            shape("<p:ph/>", "Prompt"),
+            shape("", "Words")
+        );
+        assert!(worded(&group));
+    }
 
     #[test]
     fn nested_pictures_do_not_supply_a_title_and_the_outer_shape_resumes() {
