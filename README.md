@@ -11,7 +11,7 @@ package and a command line tool.
 python -m pip install doctwill
 ~~~
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.1) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.2) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -203,6 +203,7 @@ the results page also counts older formats and drawings.
 - The search used a small local encoder. With Gemini Embedding 2 every reader gives far more right answers, so the choice of the encoder
   matters more than the choice of the reader.
 - The numbers were measured with the frozen build of 0.2.0. 0.2.1 gives the same text and takes 1.4 % to 2.4 % more processor time on PDF.
+  0.2.2 reads about 7 % of PDFs differently ([changelog](CHANGELOG.md)) and was not measured again.
 
 [All results](docs/results.md): more formats, every question set on its own, error ranges, and how everything was measured.
 
@@ -245,7 +246,7 @@ that you choose or by a function of your own. [Films and sound](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.2.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.1) includes CLI binaries for Linux (x86-64 and ARM64),
+[0.2.2 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.2) includes CLI binaries for Linux (x86-64 and ARM64),
 macOS (Apple silicon and Intel) and Windows x64. For source builds, see the [toolchain requirements](#build-from-source).
 `cargo install doctwill-cli --locked` builds it from crates.io. Put your own scan and ZIP in the place of the two names; `--ocr`
 needs Tesseract.
