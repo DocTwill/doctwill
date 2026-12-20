@@ -211,8 +211,8 @@ pub(crate) fn flagged(value: &str) -> bool {
 
 /// Whether a sheet in this state is hidden. A state that no workbook has counts as hidden too.
 pub(crate) fn away(state: Option<&str>) -> bool {
-    // Some programs write `show`.
-    !matches!(state, None | Some("visible" | "show"))
+    // Some programs write `show`. An empty state says nothing, and Excel shows the sheet.
+    !matches!(state.map(str::trim), None | Some("visible" | "show" | ""))
 }
 
 /// Whether a drawing object is hidden itself, and with it what it holds. One with a style that is
@@ -339,7 +339,8 @@ impl<'a> Line<'a> {
             match key {
                 "r" | "min" => line.first = Some(value),
                 "max" => line.last = Some(value),
-                "hidden" => {
+                // An empty flag says nothing, and a line without a flag shows.
+                "hidden" if !value.trim().is_empty() => {
                     line.closed |= flagged(value);
                     line.guessed |= truth(value).is_none();
                 }
@@ -989,7 +990,7 @@ mod tests {
         }
         let sheet = scan(
             &br#"<worksheet><cols><col min="1" max="1" hidden="-1"/><col min="3" max="3" hidden="0"/>
-            </cols><sheetData><row r="1" hidden=""/><row r="2" hidden="false"/></sheetData>
+            </cols><sheetData><row r="1" hidden="x"/><row r="2" hidden="false"/></sheetData>
             </worksheet>"#[..],
         )
         .unwrap();
@@ -998,7 +999,22 @@ mod tests {
         let sheet = scan(&br#"<sheetData><row r="1" hidden="1"/></sheetData>"#[..]).unwrap();
         assert!(!sheet.guessed);
         assert!(!away(None) && !away(Some("visible")) && !away(Some("show")));
+        assert!(!away(Some("")) && !away(Some(" ")));
         assert!(away(Some("hidden")) && away(Some("veryHidden")) && away(Some("-1")));
+    }
+
+    /// PHP writes its `false` as an empty text. Excel and LibreOffice show such rows and columns.
+    #[test]
+    fn an_empty_flag_of_a_row_or_a_column_hides_nothing() {
+        let sheet = scan(
+            &br#"<worksheet><cols><col min="1" max="2" hidden=""/><col min="4" max="4" hidden=" "/>
+            <col min="5" max="5" hidden="" width="0"/></cols><sheetData>
+            <row collapsed="" customHeight="1" hidden="" ht="19" r="1"/><row r="2" hidden="1"/>
+            <row r="3" hidden="" ht="0"/></sheetData></worksheet>"#[..],
+        )
+        .unwrap();
+        assert_eq!(sheet.sorted(), [vec![1, 2], vec![4]]);
+        assert!(!sheet.guessed && !sheet.unclear);
     }
 
     #[test]

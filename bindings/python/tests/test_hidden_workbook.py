@@ -415,7 +415,7 @@ def test_a_cell_whose_format_cannot_be_read_is_left_out(tmp_path):
         assert "Remark on West" in said["load"] and "cannot be read" in said["ingest"]
 
 
-@pytest.mark.parametrize("flag", ["-1", "x", "", "2"])
+@pytest.mark.parametrize("flag", ["-1", "x", "2"])
 def test_a_flag_that_does_not_say_whether_something_shows_hides_it(tmp_path, flag):
     f = tmp_path / "flags.xlsx"
     with writer.Workbook(f) as book:
@@ -457,6 +457,60 @@ def test_a_flag_that_does_not_say_whether_something_shows_hides_it(tmp_path, fla
     f.write_bytes(patched(whole, shown))
     doc = doctwill.load(f)
     assert all(f"secret-{word}" in doc.content for word in ("sheet", "column", "row", "last"))
+
+
+def test_rows_that_php_wrote_without_a_flag_value_show(tmp_path):
+    """PHP_XLSXWriter 0.36 to 0.38 writes PHP's false as an empty text: hidden="", but "1" for a hidden row."""
+    f = tmp_path / "results.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Results")
+        for at, row in enumerate(
+            [["Rank", "Runner"], [1, "Anna Berg"], [2, "secret-runner"], [3, "Cem Demir"]]
+        ):
+            sheet.set_row(at, 19)
+            sheet.write_row(at, 0, row)
+    part = "xl/worksheets/sheet1.xml"
+    rows = re.findall(r"<row [^>]*>", zipfile.ZipFile(f).read(part).decode())
+    said = 'collapsed="" customFormat="false" customHeight="1" hidden="{}" ht="19" outlineLevel="0"'
+    changes = [
+        (row, f'<row {said.format("1" if at == 2 else "")} r="{at + 1}">') for at, row in enumerate(rows)
+    ]
+    f.write_bytes(patched(f.read_bytes(), {part: changes}))
+    doc = doctwill.load(f)
+    assert "| Rank | Runner |" in doc.content
+    assert "| 1 | Anna Berg |\n| 3 | Cem Demir |" in doc.content
+    assert not doc.warnings and "incomplete" not in doc.metadata
+    assert doc.metadata["hidden_content"] == {"rows": 1}
+    assert not [reader for reader, text in everything(f).items() if "secret-" in text]
+    assert doctwill.read_workbook(f).sheets[0].hidden_rows == (3,)
+
+
+def test_an_empty_state_of_a_sheet_and_an_empty_flag_of_a_column_hide_nothing(tmp_path):
+    """Excel 16 shows both. A word that is no state or flag still hides."""
+    f = tmp_path / "plan.xlsx"
+    with writer.Workbook(f) as book:
+        for name in ("First", "Second", "Third"):
+            sheet = book.add_worksheet(name)
+            sheet.write_row("A1", [f"left of {name}", f"right of {name}"])
+            sheet.set_column(1, 1, 30)
+        sheet.hide()
+    whole = f.read_bytes()
+    main = zipfile.ZipFile(f).read("xl/workbook.xml").decode()
+    (second,) = re.findall(r'<sheet name="Second"', main)
+    (column,) = re.findall(r"<col [^>]*/>", zipfile.ZipFile(f).read("xl/worksheets/sheet1.xml").decode())
+    for word, shows in (("", True), ("gone", False)):
+        changes = {
+            "xl/workbook.xml": [(second, f'{second} state="{word}"')],
+            "xl/worksheets/sheet1.xml": [(column, column.replace("<col ", f'<col hidden="{word}" '))],
+        }
+        f.write_bytes(patched(whole, changes))
+        doc = doctwill.load(f)
+        assert ("left of Second" in doc.content) == shows == ("right of First" in doc.content), word
+        assert "left of First" in doc.content and "Third" not in doc.content
+        lost = [w for w in doc.warnings if w.startswith("Left out")]
+        assert len(lost) == (0 if shows else 2) and ("incomplete" in doc.metadata) != shows, doc.warnings
+        hidden = doc.metadata["hidden_content"]
+        assert hidden == ({"sheets": 1} if shows else {"sheets": 2, "columns": 1})
 
 
 def test_places_count_from_behind_a_byte_order_mark(tmp_path):
