@@ -205,13 +205,14 @@ pub(crate) const FLOOR_LINE: f32 = 21.0;
 /// they are and 88 to 90 % at one and a half times their size; from 17 pixels
 /// on, enlarging gains nothing and costs whole cells of tables. Heights of 14
 /// to 18 pixels give the same within the error, 10 and 24 give less.
-/// Characters of Chinese, Japanese and Korean have many more strokes: 24 to 42
-/// pixels give the same, 16 less. Other scripts are not measured. They keep
-/// [`FLOOR_LINE`], the height of all scripts before.
+/// Characters of Chinese, Japanese and Korean have many more strokes, and on
+/// clean pages 24 to 42 pixels give more of them than 16. But enlarged that far,
+/// some pages fall below the confidence at which Tesseract's answer is withheld,
+/// and lose all their text: worse than fewer words. So they keep [`FLOOR_LINE`],
+/// the height of all scripts before, as do the scripts that are not measured.
 fn least_line(profile: &Profile) -> f32 {
     match profile.name {
-        "tesseract-cjk" => 28.0,
-        "tesseract-other" => FLOOR_LINE,
+        "tesseract-cjk" | "tesseract-other" => FLOOR_LINE,
         _ => 16.0,
     }
 }
@@ -871,8 +872,8 @@ mod tests {
         for (name, line, width) in [
             ("tesseract", 16.0, 300),
             ("tesseract", 30.0, 300),
-            ("tesseract-cjk", 14.0, 600),
-            ("tesseract-cjk", 28.0, 300),
+            ("tesseract-cjk", 14.0, 450),
+            ("tesseract-cjk", 21.0, 300),
             ("tesseract-other", 14.0, 450),
             ("tesseract-other", 21.0, 300),
         ] {
