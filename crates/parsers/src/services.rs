@@ -70,7 +70,22 @@ impl Recognizer for Tesseract {
         Some(format!("tesseract:confidence-v3:{}", self.languages))
     }
     fn profile(&self) -> &str {
-        "tesseract"
+        // The languages that are written in neither Latin, Greek nor Cyrillic letters, by the first
+        // part of the name of their data. A model for a whole script says `script`.
+        const CJK: [&str; 3] = ["chi", "jpn", "kor"];
+        const OTHER: &str = "amh ara asm ben bod chr div dzo fas guj heb hin hye iku kan kat khm \
+            lao mal mar mya nep ori pan pus san script sin snd syr tam tel tha tir uig urd yid";
+        let any = |list: &[&str]| {
+            let mut own = self.languages.split('+');
+            own.any(|code| list.contains(&code.split(['_', '/']).next().unwrap_or_default()))
+        };
+        if any(&CJK) {
+            "tesseract-cjk"
+        } else if any(&OTHER.split_ascii_whitespace().collect::<Vec<_>>()) {
+            "tesseract-other"
+        } else {
+            "tesseract"
+        }
     }
     fn reader(&self) -> (String, String) {
         ("tesseract".into(), self.languages.clone())

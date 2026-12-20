@@ -44,7 +44,23 @@ pub struct Profile {
 const ANY: u32 = u32::MAX;
 const MB: usize = 1_000_000;
 
-/// One row for each reader. `default` is a caller's own recognizer.
+const TESSERACT: Profile = Profile {
+    name: "tesseract",
+    types: &["image/png"],
+    // Larger pictures fail with "Image too large" (measured with 5.3.4).
+    max_side: 32_767,
+    max_pixels: u64::MAX,
+    max_bytes: usize::MAX,
+    useful_side: ANY,
+    useful_pixels: u64::MAX,
+    min_side: 0,
+    enlarge: true,
+    source: "https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html \
+             (works best at 300 dpi or more)",
+};
+
+/// One row for each reader. `default` is a caller's own recognizer. Tesseract has one for each
+/// group of scripts, whose letters need lines of different height.
 pub static PROFILES: &[Profile] = &[
     Profile {
         name: "default",
@@ -58,19 +74,14 @@ pub static PROFILES: &[Profile] = &[
         enlarge: false,
         source: "A caller's own recognizer: no limit is known, the picture goes as it is.",
     },
+    TESSERACT,
     Profile {
-        name: "tesseract",
-        types: &["image/png"],
-        // Larger pictures fail with "Image too large" (measured with 5.3.4).
-        max_side: 32_767,
-        max_pixels: u64::MAX,
-        max_bytes: usize::MAX,
-        useful_side: ANY,
-        useful_pixels: u64::MAX,
-        min_side: 0,
-        enlarge: true,
-        source: "https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html \
-                 (works best at 300 dpi or more)",
+        name: "tesseract-cjk",
+        ..TESSERACT
+    },
+    Profile {
+        name: "tesseract-other",
+        ..TESSERACT
     },
     Profile {
         name: "openai",
@@ -185,11 +196,27 @@ pub fn profile(name: &str) -> &'static Profile {
 /// (<https://tesseract-ocr.github.io/tessdoc/tess3/FAQ-Old.html>, "Is there a
 /// Minimum / Maximum Text Size?"; above about 30 they are read worse again).
 pub(crate) const TARGET_LINE: f32 = 42.0;
-/// Half of it: lower-case letters of 10 pixels, below which the same page
-/// gives Tesseract very little chance. Smaller text is cut into pieces for a
-/// provider, and enlarged to this height for Tesseract: enlarging adds no
-/// detail, unlike rendering, so no further.
+/// Half of it. Smaller text is cut into pieces for a provider.
 pub(crate) const FLOOR_LINE: f32 = 21.0;
+/// Lower lines are enlarged to this height for Tesseract. Enlarging adds no
+/// detail, unlike rendering, and makes a dot of every speck, so no further.
+/// Measured with Tesseract 5.3.4 on 2,180 made-up scans and pictures of a
+/// screen. Latin lines of 8 to 11 pixels give 66 to 72 % of their words as
+/// they are and 88 to 90 % at one and a half times their size; from 17 pixels
+/// on, enlarging gains nothing and costs whole cells of tables. Heights of 14
+/// to 18 pixels give the same within the error, 10 and 24 give less.
+/// Characters of Chinese, Japanese and Korean have many more strokes: 24 to 42
+/// pixels give the same, 16 less. Other scripts are not measured. They keep
+/// [`FLOOR_LINE`], the height of all scripts before.
+fn least_line(profile: &Profile) -> f32 {
+    match profile.name {
+        "tesseract-cjk" => 28.0,
+        "tesseract-other" => FLOOR_LINE,
+        _ => 16.0,
+    }
+}
+/// A mark of fewer rows is no letter: it is a speck, a dot or a thin rule.
+const MARK: u32 = 4;
 /// At most this many pieces of one picture are read.
 const MAX_PIECES: usize = 16;
 
@@ -352,9 +379,12 @@ pub(crate) fn no_text(image: &RgbImage) -> Option<&'static str> {
     None
 }
 
-/// Height in pixels of the smallest lines of text, from the rows that hold
-/// ink, in strips so that columns side by side do not merge their lines.
-/// None when there are too few lines to tell.
+/// Height in pixels of the smallest lines of text, in strips so that columns
+/// side by side do not merge their lines. A row belongs to a line when a mark
+/// of [`MARK`] rows or more crosses it. The specks of a dirty scan stand in
+/// nearly every row, so that ink alone would show lines of a few rows between
+/// the real ones, or no end of a line at all. None when there are too few
+/// lines to tell.
 pub(crate) fn line_height(image: &RgbImage) -> Option<f32> {
     let (w, h) = image.dimensions();
     if w < 16 || h < 16 {
@@ -367,21 +397,30 @@ pub(crate) fn line_height(image: &RgbImage) -> Option<f32> {
     let strips = (w / 300).clamp(1, 8);
     let width = w / strips;
     let mut heights = Vec::new();
+    let mut rows = vec![false; h as usize];
     for s in 0..strips {
         let (x0, x1) = (s * width, if s + 1 == strips { w } else { (s + 1) * width });
-        let mut run = 0u32;
-        for y in 0..=h {
-            let marked = y < h
-                && (x0..x1)
-                    .step_by(step as usize)
-                    .any(|x| ink(luma(image.get_pixel(x, y)), bg));
-            if marked {
-                run += 1;
-            } else {
-                if run >= 4 && run * 3 <= h {
-                    heights.push(run);
+        rows.fill(false);
+        // The rows of ink that end here, for each column that is looked at.
+        let mut marks = vec![0u32; (x1 - x0).div_ceil(step) as usize];
+        for y in 0..h {
+            for (mark, x) in marks.iter_mut().zip((x0..x1).step_by(step as usize)) {
+                if !ink(luma(image.get_pixel(x, y)), bg) {
+                    *mark = 0;
+                    continue;
                 }
-                run = 0;
+                *mark += 1;
+                if *mark == MARK {
+                    rows[(y + 1 - MARK) as usize..=y as usize].fill(true);
+                } else if *mark > MARK {
+                    rows[y as usize] = true;
+                }
+            }
+        }
+        for line in rows.chunk_by(|a, b| a == b).filter(|line| line[0]) {
+            let height = line.len() as u32;
+            if height * 3 <= h {
+                heights.push(height);
             }
         }
     }
@@ -425,9 +464,9 @@ pub(crate) fn prepared(
     let mut scale = 1.0f64;
     if profile.enlarge
         && let Some(line) = line
-        && line < FLOOR_LINE
     {
-        scale = f64::from(FLOOR_LINE / line).min(4.0);
+        let height = f64::from(least_line(profile) / line);
+        scale = height.clamp(1.0, 4.0);
     }
     let short = w.min(h);
     if short * scale < f64::from(profile.min_side) {
@@ -776,16 +815,69 @@ mod tests {
     }
 
     #[test]
+    fn specks_are_no_lines() {
+        let lines: Vec<_> = (0..12).map(|i| (60 + i * 70, 30)).collect();
+        let clean = page(1_200, 900, &lines);
+        assert_eq!(line_height(&clean), Some(30.0));
+        // Dirty scans: a speck on every 150th, 300th or 600th pixel. Then many rows between the
+        // lines hold a speck and others do not, and a few rows of specks in a row looked like a
+        // small line.
+        for every in [150, 300, 600] {
+            let mut dirty = clean.clone();
+            let mut at = 7u64;
+            for _ in 0..1_200 * 900 / every {
+                at ^= at << 13;
+                at ^= at >> 7;
+                at ^= at << 17;
+                let (x, y) = (at % 1_200, (at >> 32) % 900);
+                dirty.put_pixel(x as u32, y as u32, Rgb([90; 3]));
+            }
+            let found = line_height(&dirty).unwrap();
+            assert!((30.0..=32.0).contains(&found), "{every}: {found}");
+            let limits = Limits::default();
+            let sent = pieces(&dirty, Some(found), profile("tesseract"), &limits).unwrap();
+            assert_eq!((sent[0].width, sent[0].height), (1_200, 900));
+        }
+    }
+
+    #[test]
+    fn the_scripts_of_tesseract_choose_the_height_of_its_lines() {
+        use crate::services::{Recognizer, Tesseract};
+        for (languages, name) in [
+            ("eng", "tesseract"),
+            ("deu+rus+ell", "tesseract"),
+            ("eng+chi_tra", "tesseract-cjk"),
+            ("jpn_vert", "tesseract-cjk"),
+            ("ara+eng", "tesseract-other"),
+            ("script/Devanagari", "tesseract-other"),
+        ] {
+            let reader = Tesseract {
+                languages: languages.into(),
+                ..Tesseract::default()
+            };
+            assert_eq!(reader.profile(), name, "{languages}");
+            assert_eq!(profile(name).name, name);
+        }
+    }
+
+    #[test]
     fn small_text_is_enlarged_for_tesseract_only() {
         let image = page(300, 200, &[(20, 10), (50, 10), (80, 10), (110, 10)]);
         let limits = Limits::default();
-        // Lines of 10 pixels reach the 21 below which Tesseract reads little.
+        // Lines of 10 pixels reach the 16 below which Tesseract reads less.
         let local = pieces(&image, Some(10.0), profile("tesseract"), &limits).unwrap();
-        assert_eq!((local[0].width, local[0].height), (630, 420));
-        // Text that is large enough is left as it is.
-        for line in [21.0, 30.0] {
-            let large = pieces(&image, Some(line), profile("tesseract"), &limits).unwrap();
-            assert_eq!((large[0].width, large[0].height), (300, 200));
+        assert_eq!((local[0].width, local[0].height), (480, 320));
+        // Text that is large enough is left as it is. Some scripts need more room.
+        for (name, line, width) in [
+            ("tesseract", 16.0, 300),
+            ("tesseract", 30.0, 300),
+            ("tesseract-cjk", 14.0, 600),
+            ("tesseract-cjk", 28.0, 300),
+            ("tesseract-other", 14.0, 450),
+            ("tesseract-other", 21.0, 300),
+        ] {
+            let large = pieces(&image, Some(line), profile(name), &limits).unwrap();
+            assert_eq!(large[0].width, width, "{name} {line}");
         }
         let hosted = pieces(&image, Some(10.0), profile("openai"), &limits).unwrap();
         assert_eq!((hosted[0].width, hosted[0].height), (300, 200));

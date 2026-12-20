@@ -111,7 +111,7 @@ For PDFs, the error names the page when an image cannot be decoded or the page r
 
 The OCR pipeline normalizes orientation and converts to 8-bit RGB with transparency on white. It treats colors as sRGB without applying an embedded color profile. Your own recognizer on the default profile always receives PNG bytes. A provider that accepts JPEG can receive JPEG when required by its byte limit. Multi-page TIFF can supply several pictures. The reader checks dimensions against `max_pixels` and enforces additional decoder limits. For the first JPEG XL picture, the decoder rejects more than 500 supporting frames or patch work above 64 image areas plus an allowance based on the channel count.
 
-The provider profile controls scaling and tiling. The reader can split a large picture into overlapping tiles and join the answers. For local Tesseract, it aims to enlarge small text to 21 pixels per line. For PDF rendering, it targets 42 pixels per line using text sizes of at least 4 points, with a target of 100–600 dpi. It also estimates scan resolution in the range 150–400 dpi, using the larger of the two targets when both are available. With neither signal the initial target is 200 dpi. The pixel budget can reduce the resolution.
+The provider profile controls scaling and tiling. The reader can split a large picture into overlapping tiles and join the answers. For local Tesseract, it enlarges lines of text below 16 pixels to that height. With language data for Chinese, Japanese or Korean the height is 28 pixels, and 21 for other scripts than Latin, Greek and Cyrillic. Marks of fewer than four rows, such as the specks of a dirty scan, do not count as lines. For PDF rendering, it targets 42 pixels per line using text sizes of at least 4 points, with a target of 100–600 dpi. It also estimates scan resolution in the range 150–400 dpi, using the larger of the two targets when both are available. With neither signal the initial target is 200 dpi. The pixel budget can reduce the resolution.
 
 A repeated picture can reuse a previous reading within a document. A `repeat` entry points to the original with `same_as`. Local checks can reject solid colors, line drawings or images with too little detail. Small embedded images (width below 48 pixels, height below 20 or area below 4,096 pixels) can be skipped. `scope="all"` or `force_ocr=True` relaxes this size filter.
 
@@ -121,7 +121,7 @@ These are the profiles built into the reader. Providers can impose additional re
 
 | Profile | Types | Largest side | Largest bytes | Useful size | Source |
 |---|---|---|---|---|---|
-| `tesseract` | PNG | 32,767 px | none | small text enlarged to 21 px a line; pages rendered at 42 | <https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html> |
+| `tesseract` | PNG | 32,767 px | none | small text enlarged to 16 px a line (28 for Chinese, Japanese and Korean, 21 for other scripts); pages rendered at 42 | <https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html> |
 | `openai` | PNG, JPEG, WebP, GIF | 65,535 px; 30,000 patches of 32 px | 512 MB a request | 30,000 patches | <https://developers.openai.com/api/docs/guides/images-vision> |
 | `openai-compatible` | PNG, JPEG | 65,535 px | 20 MB | 2,048 px, 2,500 patches (high detail) | <https://developers.openai.com/api/docs/guides/images-vision> |
 | `anthropic`, `vertex-anthropic` | PNG, JPEG, GIF, WebP | 8,000 px; at least 200 px | 10 MB in base64 (7.5 MB raw) | 2,576 px, 4,784 patches of 28 px | <https://platform.claude.com/docs/en/build-with-claude/vision> |
