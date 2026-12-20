@@ -124,7 +124,7 @@ impl Unseen {
         let text = match value {
             Some(value) => display::text(value, style, options),
             None if hides() => String::new(),
-            None => "[no cached result]".into(),
+            None => crate::uncached::placeholder(),
         };
         if text.is_empty() {
             let number = matches!(

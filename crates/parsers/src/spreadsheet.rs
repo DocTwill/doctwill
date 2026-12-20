@@ -344,6 +344,7 @@ fn read(
     let mut total = 0usize;
     let mut formulas = Vec::new();
     let mut missing = Vec::new();
+    let mut uncached = crate::uncached::Uncached::new(&out.limits);
     let budget = out.limits.max_archive_bytes as u64;
     let mut charts = super::charts::Sheets::open(bytes, opts.date_system, &visibility, budget)?;
     // The passages of a workbook hold its notes. Its text counts those of the cells that show.
@@ -384,7 +385,8 @@ fn read(
             out.field("incomplete", true);
         }
         let mut bands = Bands::default();
-        let mut uncached = HashSet::new();
+        // Cells without a stored result, each with its formula.
+        let mut open = HashMap::new();
         let mut empty_text = HashSet::new();
         // The formulas of this sheet, and its cells without a stored result.
         let (mut told, mut lacking) = (Vec::new(), Vec::new());
@@ -423,7 +425,7 @@ fn read(
                     book.formula(r, c, f, hidden.arrays.get(&(r, c)).copied());
                 }
                 if empty {
-                    uncached.insert((r, c));
+                    open.insert((r, c), uncached.beside(f));
                     if missing.len() + lacking.len() < 1000 {
                         lacking.push((r, c));
                     }
@@ -562,9 +564,9 @@ fn read(
                     if i > r {
                         break;
                     }
-                    let without = uncached.contains(&(i, c));
-                    let holds = !blank(cell.get_value()) || without;
-                    let value = (!without).then(|| cell.get_value());
+                    let formula = open.get(&(i, c));
+                    let holds = !blank(cell.get_value()) || formula.is_some();
+                    let value = formula.is_none().then(|| cell.get_value());
                     if !holds && empty_text.remove(&(i, c)) {
                         unseen.protect((i, c), *style);
                         unseen.below((i, c));
@@ -572,9 +574,12 @@ fn read(
                     if i == r
                         && holds
                         && !hidden.contains(r, c)
-                        && let Some(text) =
+                        && let Some(mut text) =
                             unseen.text((r, c), value, *style, styles.get(*style), &opts)
                     {
+                        if let Some(formula) = formula.filter(|_| unseen.tells((r, c))) {
+                            text += formula;
+                        }
                         budget = budget.checked_sub(text.len()).ok_or(Error::Limit(
                             "max_output_bytes",
                             out.limits.max_output_bytes,
@@ -628,6 +633,11 @@ fn read(
                 formula["cached"] = "".into();
             }
         }
+        let shows = |position: &&(u32, u32)| !unseen.cells.contains(position);
+        let first = open.keys().filter(shows).min().copied();
+        if let Some((r, c)) = first {
+            uncached.add(name, || address(r, c), open.keys().filter(shows).count());
+        }
         lacking.retain(|position| !unseen.cells.contains(position));
         formulas.extend(told.into_iter().map(|(_, formula)| formula));
         missing.extend(
@@ -668,6 +678,10 @@ fn read(
     }
     if !missing.is_empty() {
         out.field("uncached_formulas", missing);
+    }
+    // The passages say it themselves.
+    if session.book.is_none() {
+        uncached.report(out);
     }
     if session.options.include_formulas {
         out.field("formulas", Value::Array(formulas));

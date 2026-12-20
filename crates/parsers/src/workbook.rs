@@ -228,10 +228,7 @@ fn lost(document: &Document, book: &Book) -> Vec<String> {
         _ => format!("{count} formulas have"),
     };
     if let Some(first) = first {
-        lost.push(format!(
-            "{} no stored result, the first in {first}. Excel stores results when it saves the workbook.",
-            formulas(count)
-        ));
+        lost.push(crate::uncached::notice(count, &first));
     }
     if book.dropped > 0 {
         lost.push(format!(

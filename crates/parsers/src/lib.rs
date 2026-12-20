@@ -88,6 +88,7 @@ mod spreadsheet_links;
 mod text_damage;
 mod to_png;
 mod tree;
+mod uncached;
 mod unseen;
 mod without_text;
 mod word_pictures;

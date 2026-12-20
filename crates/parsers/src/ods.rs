@@ -6,6 +6,8 @@ use super::{
     media::Pictures,
     odf::{Element, Runs, Styles, attr, axis, count, tag},
     office::sheet_title,
+    spreadsheet::address,
+    uncached::Uncached,
     unseen::Unseen,
 };
 use calamine::Dimensions;
@@ -222,6 +224,7 @@ pub(super) fn parse<'a>(
     let mut names = Vec::new();
     let mut remaining = out.limits.max_cells;
     let mut spare = out.limits.max_cells / 8;
+    let mut uncached = Uncached::new(&out.limits);
     let mut end = 0;
     for table in body.descendants().filter(|n| tag(*n) == "table") {
         // A table inside a cell is not a sheet. Neither is the stored copy of linked data.
@@ -240,7 +243,16 @@ pub(super) fn parse<'a>(
             out.mark("sheet", names.len());
         }
         sheet_title(out, name, markers)?;
-        let found = sheet(out, styles, &all, name, table, &mut remaining, &mut spare)?;
+        let found = sheet(
+            out,
+            styles,
+            &all,
+            name,
+            table,
+            &mut remaining,
+            &mut spare,
+            &mut uncached,
+        )?;
         // With OCR, the pictures of the shapes, at their row of the sheet.
         if let Some(pictures) = pictures.as_mut() {
             for (row, image) in found {
@@ -268,10 +280,12 @@ pub(super) fn parse<'a>(
     if let Some(warning) = skipped.into_inner() {
         out.warn(warning);
     }
+    uncached.report(out);
     out.field("sheet_names", names);
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sheet<'a, 's: 'f, 'f>(
     out: &mut Builder,
     styles: &Styles<'a>,
@@ -280,6 +294,7 @@ fn sheet<'a, 's: 'f, 'f>(
     table: Element<'a>,
     remaining: &mut usize,
     spare: &mut usize,
+    uncached: &mut Uncached,
 ) -> Result<Vec<(Option<usize>, Element<'a>)>> {
     let limit = out.limits.max_cells;
     let mut hidden = Hidden::default();
@@ -359,7 +374,29 @@ fn sheet<'a, 's: 'f, 'f>(
             let mut floating = Vec::new();
             let (before, pictures) = (styles.concealed.get(), styles.unseen.get());
             let text = content(styles, cell, &mut floating)?;
-            let (text, silent) = read(text, cell, first, node);
+            let (mut text, silent) = read(text, cell, first, node);
+            // A formula that has been calculated has a result of some type, also an empty one.
+            if text.trim().is_empty()
+                && !silent
+                && !covered
+                && let Some(formula) = attr(cell, "formula")
+                && attr(cell, "value-type").is_none()
+                && !style(cell, first, node).is_some_and(|style| {
+                    protected && styles.is_secret(style)
+                        || all().tells(style, Some(1.0)) == Some(false)
+                })
+            {
+                text = crate::uncached::placeholder();
+                if !protected {
+                    text += &uncached.beside(&crate::uncached::spoken(formula));
+                }
+                let columns = first..column.min(MAX_COLUMNS as usize);
+                let shown = columns.filter(|&column| !gone && !hidden.columns.contains(column));
+                let shown: Vec<_> = shown.collect();
+                let place =
+                    || address(start as u32, shown.first().copied().unwrap_or(first) as u32);
+                uncached.add(name, place, shown.len().saturating_mul(at - start));
+            }
             if !gone && !hidden.columns.contains(first) {
                 shapes.extend(floating.into_iter().map(|node| (Some(start + 1), node)));
             } else {
