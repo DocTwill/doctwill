@@ -80,6 +80,9 @@ struct Args {
     /// Add a static workflow inventory to workbook JSON. Never run macros.
     #[arg(long)]
     include_workflows: bool,
+    /// Add the source code of macros to the workflow metadata. Code can hold passwords and paths.
+    #[arg(long)]
+    include_macro_source: bool,
     /// Include sparse table cells with one-based coordinates in JSON.
     #[arg(long)]
     include_table_cells: bool,
@@ -145,7 +148,8 @@ fn run(args: Args) -> Result<bool> {
     loader.options.table_style = args.table_style.parse()?;
     loader.options.extract_images = args.extract_images;
     loader.options.include_formulas = args.include_formulas || matches!(args.format, Output::Agent);
-    loader.options.include_workflows = args.include_workflows;
+    loader.options.include_workflows = args.include_workflows || args.include_macro_source;
+    loader.options.include_macro_source = args.include_macro_source;
     loader.options.include_table_cells =
         args.include_table_cells || matches!(args.format, Output::Agent);
     loader.options.force_ocr = args.force_ocr;

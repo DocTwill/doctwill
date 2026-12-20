@@ -148,6 +148,7 @@ class Loader:
         location_markers: bool = False,
         include_formulas: bool = False,
         include_workflows: bool = False,
+        include_macro_source: bool = False,
         include_table_cells: bool = False,
         ocr: Any = None,
         video: Any = None,

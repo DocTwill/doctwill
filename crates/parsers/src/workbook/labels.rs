@@ -1065,6 +1065,21 @@ impl<'a> Labels<'a> {
         found
     }
 
+    /// The last row above the cells of a column where a table names its columns, for cells between
+    /// two rows.
+    fn head(&self, sheet: usize, column: u32, first: u32, last: u32) -> Option<u32> {
+        let places = self.places[sheet].iter().take(NEAR);
+        let mut heads = places
+            .filter(|place| place.bottom >= first && place.top <= last)
+            .filter(|place| (place.left..=place.right).contains(&column))
+            .filter_map(|place| {
+                let table = self.get(sheet, place.table);
+                Some(table.lines[table.header.clone()].last()?.row)
+            });
+        let head = heads.next()?;
+        heads.next().is_none().then_some(head)
+    }
+
     /// A missing measurement can make a second block in the layout.
     /// Follow only a proved continuation of the column directly above.
     fn primary(&self, sheet: usize, mut position: usize, column: u32) -> Option<String> {
@@ -1145,5 +1160,32 @@ impl<'a> Labels<'a> {
                 .flatten()
         })?;
         (!name.is_empty()).then_some(name)
+    }
+}
+
+impl crate::workflows::Names for Labels<'_> {
+    fn cell(&self, sheet: &str, row: u32, column: u32) -> Option<String> {
+        let sheet = self.sheet(sheet)?;
+        if self.hides(sheet, (row, column)) {
+            return None;
+        }
+        // The words of a row can change when the macro runs, a heading stays.
+        let Name { row, column } = self.name(sheet, row, column);
+        column.or(row).map(super::calculations::apart)
+    }
+    fn column(&self, sheet: &str, column: u32, rows: Option<(u32, u32)>) -> Option<(String, u32)> {
+        let sheet = self.sheet(sheet)?;
+        let (first, last) = match rows {
+            Some(rows) => rows,
+            None => {
+                let over = |place: &&Place| (place.left..=place.right).contains(&column);
+                let place = self.places[sheet].iter().filter(over);
+                let bottom = place.map(|place| place.bottom).max()?;
+                (bottom, bottom)
+            }
+        };
+        let name = Labels::column(self, sheet, column, first, last)?;
+        let head = self.head(sheet, column, first, last)?;
+        Some((super::calculations::apart(name), head))
     }
 }

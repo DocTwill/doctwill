@@ -2,7 +2,10 @@
 //! checking it. In particular a missing operand never exposes a quoted fragment.
 use super::lex::{Syntax, Words};
 use regex::Regex;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 const TEXT: usize = 1024;
 pub(super) const HOME: &str = "[workbook folder]";
@@ -11,6 +14,10 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
 ).unwrap()
 });
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
 
 pub(super) fn safe(s: &str) -> bool {
     if s.contains(char::REPLACEMENT_CHARACTER)
@@ -29,6 +36,39 @@ pub(super) fn safe(s: &str) -> bool {
         })
 }
 
+/// A variable or a parameter whose name says that it holds something that nobody should read. Short
+/// names count only as a whole word: `pw`, `strPin`.
+pub(super) fn private(name: &str) -> bool {
+    if !safe(name) {
+        return true;
+    }
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in name.chars() {
+        if matches!(c, '_' | '.') || c.is_ascii_digit() || c.is_uppercase() && small {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        if c.is_alphabetic() {
+            words.last_mut().unwrap().extend(c.to_lowercase());
+        }
+    }
+    // Names come here in small letters too, so that `strpin` has to fall apart without them.
+    let short = |word: &str| {
+        matches!(
+            word,
+            "pw" | "pass" | "psw" | "pswd" | "pin" | "kw" | "mdp" | "clave" | "login"
+        )
+    };
+    let kinds = [
+        "str", "txt", "my", "user", "usr", "new", "old", "db", "sql", "admin",
+    ];
+    words.iter().any(|word| {
+        let rest = |kind: &str| word.strip_prefix(kind).is_some_and(short);
+        short(word) || kinds.iter().any(|kind| rest(kind))
+    })
+}
+
 pub(super) fn public(s: &str) -> bool {
     safe(s) && !s.contains(['\\', '/', '=']) && !s.contains(HOME)
 }
@@ -37,6 +77,8 @@ pub(super) fn public(s: &str) -> bool {
 pub(super) struct Values {
     pub local: HashMap<String, String>,
     pub constants: HashMap<String, String>,
+    /// Constants whose value has no words here.
+    pub unknown: HashSet<String>,
 }
 
 impl Values {
@@ -81,6 +123,16 @@ impl Values {
         }
         format!(" with value “{s}”")
     }
+    /// A value that is known without running the macro, as a reader sees it.
+    pub fn shown(&self, t: &Words) -> Option<String> {
+        let text = self.text(t).filter(|s| public(s))?;
+        let number = text.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+        Some(match text.trim() {
+            "" => return None,
+            _ if number => text,
+            _ => format!("“{text}”"),
+        })
+    }
     pub fn text(&self, t: &Words) -> Option<String> {
         self.expression(t, false)
     }
@@ -122,7 +174,12 @@ impl Values {
                     value.push(' ');
                     1
                 }
-                (k, _, _) if !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()) => {
+                // The sign of a fraction is a word of its own.
+                (k, ".", d) if digits(k) && digits(d) => {
+                    value.push_str(&format!("{k}.{d}"));
+                    3
+                }
+                (k, _, _) if digits(k) => {
                     value.push_str(k);
                     1
                 }
@@ -147,7 +204,7 @@ impl Values {
     }
     pub fn assignment(&mut self, name: &str, t: &Words, constant: bool) {
         self.local.remove(name);
-        if !safe(name) {
+        if private(name) {
             return;
         }
         if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {

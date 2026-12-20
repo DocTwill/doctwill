@@ -11,10 +11,38 @@ _REGION = re.compile(
 )
 
 
+# What stands in brackets behind a name only says where the cells are.
+_PLACE = re.compile(r" \((?:named range |columns? [A-Z]{1,3}\b|[^()!]*![A-Z]{1,3}\d)")
+_ROW = re.compile(
+    r"(\bcolumn [A-Z]{1,3}(?: of (?:sheet [^,()]+|the sheet in \w+))?), row [^,()]+(?: \(below[^()]*\))?"
+)
+
+
+_SHEET = re.compile(r"(?:of sheet |, |^)([^,()!]+?)(?:![A-Z]{1,3}\d[^,]*|, row .*|$)")
+_QUOTED = re.compile(r"(“[^”]*”)")
+
+
+def _brief(text):
+    """A step or a condition with the sheet of each named cell in place of its address."""
+    start = 0
+    while match := _PLACE.search(text, start):
+        depth, end = 0, match.start() + 1
+        while end < len(text):
+            depth += (text[end] == "(") - (text[end] == ")")
+            end += 1
+            if depth == 0:
+                break
+        sheet = _SHEET.search(text[match.start() + 2 : end - 1])
+        sheet = f" ({sheet[1]})" if sheet and not sheet[1].startswith(("column", "named range")) else ""
+        text = text[: match.start()] + sheet + text[end:]
+        start = match.start() + len(sheet)
+    return _ROW.sub(r"\1", text)
+
+
 def _view(proc, procedures):
-    """Describe the actions first, with the exact caption and code identifiers.
+    """Describe the actions and their conditions first, with the exact caption and code identifiers.
     Only collapse address lists whose owner is known. Keep the complete text
-    and references in the cited passage, including values and conditions.
+    and references in the cited passage, including rows and the values of variables.
     """
     lines = []
     refs = defaultdict(dict)
@@ -26,26 +54,30 @@ def _view(proc, procedures):
         action = step["action"]
         if action in {"exit", "toggle_filter"} and len(proc["steps"]) > 1:
             continue
-        text = step["text"]
+        if action in {"set", "flow", "loop"} or step.get("covered") or step["text"] == "otherwise":
+            continue
+        text = _brief(step["text"])
         if action in {"read", "write", "clear", "filter", "toggle_filter", "paste", "sort", "copy"}:
-            target, mark, value = text.partition("“")
+            parts = _QUOTED.split(text)
             if ref := refs[step["line"]].get(action):
-                target = target.replace(f"{ref['sheet']}!{ref['address']}", ref["sheet"], 1)
-            target = _REGION.sub("cells on ", target)
-            text = target + mark + value
+                # Words in quotes are data, also where they look like an address.
+                whole = f"{ref['sheet']}!{ref['address']}"
+                parts[::2] = [part.replace(whole, ref["sheet"]) for part in parts[::2]]
+            parts[::2] = [_REGION.sub("cells on ", part) for part in parts[::2]]
+            text = "".join(parts)
         if action == "filter" and " by field " in text:
             area, _, key = text.partition(" by field ")
             # Recorded filter sequences repeat the same region and differ only
             # by column. The evidence retains every numbered field in order.
             if "“" not in key:
                 text = area
-        if step["condition"]:
+        if step["condition"] and action != "if":
             text = f"Conditional action · {text}"
         lines.append(text)
         if proc["entry"] and "target" in step and step["target"] not in expanded:
             helper = procedures[step["target"]]
             if helper is not proc and helper["steps"]:
-                lines.append(helper["summary"])
+                lines.append(_brief(helper["summary"]))
             expanded.add(step["target"])
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
@@ -57,14 +89,58 @@ def _view(proc, procedures):
 def macro_index(chunks, lookup, measure, budget):
     """Only index complete procedures. A split must never refer to an action outside the passage."""
     for chunk in chunks:
-        if lookup[chunk.block_ids[0]].kind != "procedure":
+        if lookup[chunk.block_ids[0]].kind not in {"procedure", "code"}:
             continue
         blocks = [lookup[key] for key in chunk.block_ids]
+        if not all("search" in b.attributes for b in blocks):
+            continue
         if not chunk.text.endswith("\n".join(b.text for b in blocks)):
             continue
         index = "\n".join(b.attributes["search"] for b in blocks)
         if measure(index) <= budget:
             chunk.index_text = index
+
+
+def add_source(graph, inventory, size, measure):
+    """The code that the caller asked for, each procedure with its line numbers behind its description."""
+    owners = inventory.get("code_names", {})
+    described = {
+        (b.source["module"], b.source["procedure"]): b for b in graph.blocks if b.kind == "procedure"
+    }
+    roots = {b.source["sheet"]: b.id for b in graph.blocks if b.kind == "sheet"}
+    parts = [(p["module"], "", p["lines"][0], p["source"]) for p in inventory.get("declarations", ())]
+    parts += [
+        (p["module"], p["name"], p["start_line"], p["source"])
+        for p in inventory["procedures"]
+        if "source" in p
+    ]
+    for module, name, first, source in parts:
+        what = f"macro {module}.{name}" if name else f"module {module}, outside of its procedures"
+        lines = [f"{n} | {line}" for n, line in enumerate(source.split("\n"), first)]
+        while lines:
+            # A long procedure is cut between its lines, and each part says which lines it has.
+            room, count = size - 64, 0
+            while count < len(lines) and (room := room - measure(lines[count] + "\n")) >= 0:
+                count += 1
+            count = max(count, 1)
+            last = first + count - 1
+            loc = {"module": module, "lines": [first, last]}
+            if name:
+                loc["procedure"] = name
+            if sheet := owners.get(module):
+                loc["sheet"] = sheet
+            title = f"Source of {what}, lines {first}–{last}"
+            bid = graph.add(
+                "code",
+                "\n".join([title, *lines[:count]]),
+                loc,
+                roots.get(sheet),
+                language="vba",
+                search=f"Source code of Excel VBA {what}",
+            )
+            if owner := described.get((module, name)):
+                graph.link(bid, "source_of", owner.id)
+            lines, first = lines[count:], last + 1
 
 
 def add_workflows(graph, inventory):
@@ -84,7 +160,7 @@ def add_workflows(graph, inventory):
             proc["description"],
             loc,
             roots.get(sheet),
-            **{k: v for k, v in proc.items() if k not in {"kind", "description"}},
+            **{k: v for k, v in proc.items() if k not in {"kind", "description", "source"}},
             declaration=proc["kind"],
             helper=not proc["entry"],
             search=_view(proc, procedures),

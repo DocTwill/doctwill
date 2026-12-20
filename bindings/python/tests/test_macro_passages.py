@@ -197,3 +197,230 @@ def test_search_terms_do_not_compete_with_cell_citations(tmp_path):
     assert "Report!X20" not in index
     assert "Report!X19" in packet["text"] and "Report!X20" in packet["text"]
     assert "lines 3–7" in packet["text"]
+
+
+def modules(*parts, keys=""):
+    """A project with several modules and the text stream PROJECT. `parts` are (name, kind, code)."""
+    free, end, fat = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD
+
+    def record(tag, data=b""):
+        return struct.pack("<HI", tag, len(data)) + data
+
+    directory = record(3, struct.pack("<H", 1252)) + record(15, struct.pack("<H", len(parts)))
+    for name, kind, _code in parts:
+        directory += record(0x19, name.encode()) + record(0x1A, name.encode()) + record(0x31, bytes(4))
+        directory += record(0x21 if kind == "Module" else 0x22) + record(0x2B)
+    listed = [f"{kind}={name}" + ("/&H00000000" if kind == "Document" else "") for name, kind, _ in parts]
+    streams = [("VBA", None), ("PROJECT", "\r\n".join([*listed, keys, ""]).encode())]
+    streams += [("dir", packed(directory + record(0x10)))]
+    streams += [(name, packed(code.replace("\n", "\r\n").encode("cp1252"))) for name, _, code in parts]
+    # Every stream takes whole sectors behind two sectors of entries and one of the table.
+    table, body, entries = [1, end, fat], b"", []
+    for name, data in [("Root Entry", None), *streams]:
+        start = end
+        if data is not None:
+            assert len(data) <= 4096
+            start = len(table)
+            table += [*range(start + 1, start + 8), end]
+            body += data.ljust(4096, b"\0")
+        entries.append([name, 5 if name == "Root Entry" else 1 if data is None else 2, free, free, start])
+    assert len(entries) <= 8 and len(table) <= 128
+    # VBA beside PROJECT in the root, all other streams in a row inside of VBA.
+    entries[0][3], entries[1][2], entries[1][3] = 1, 2, 3
+    for i in range(3, len(entries) - 1):
+        entries[i][2] = i + 1
+    directory = b""
+    for name, kind, right, child, start in entries:
+        text = (name + "\0").encode("utf-16-le")
+        size = 4096 if kind == 2 else 0
+        directory += struct.pack("<64sHBBIII36xIQ", text, len(text), kind, 1, free, right, child, start, size)
+    header = bytearray(512)
+    header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+    struct.pack_into("<5H", header, 24, 62, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<9I", header, 40, 0, 1, 0, 0, 4096, end, 0, end, 0)
+    struct.pack_into("<109I", header, 76, 2, *([free] * 108))
+    table = struct.pack("<128I", *table, *([free] * (128 - len(table))))
+    return bytes(header) + directory.ljust(1024, b"\0") + table + body
+
+
+def cells(*rows):
+    """Sheet rows from (number, {column: value})."""
+    out = ""
+    for number, values in rows:
+        out += f'<row r="{number}">'
+        for column, value in values.items():
+            if isinstance(value, str):
+                out += f'<c r="{column}{number}" t="inlineStr"><is><t>{value}</t></is></c>'
+            else:
+                out += f'<c r="{column}{number}"><v>{value}</v></c>'
+        out += "</row>"
+    return out
+
+
+LOADS = cells(
+    (1, {"A": "Beams of hall 2"}),
+    (2, {"A": "Largest load", "B": 40}),
+    (4, {"A": "Beam", "B": "Load", "C": "State"}),
+    (5, {"A": "B-1", "B": 12, "C": "ok"}),
+    (6, {"A": "B-2", "B": 42, "C": "ok"}),
+)
+CHECK = """Attribute VB_Name = "Loads"
+Option Explicit
+Const Factor = 1.5
+Sub Check()
+    Dim r As Long
+    ' A note of the author
+    For r = 5 To 6
+        If Worksheets("Plan").Cells(r, 2).Value * Factor > Worksheets("Plan").Range("B2").Value Then
+            Worksheets("Plan").Cells(r, 3).Value = "too heavy"
+        End If
+    Next r
+End Sub"""
+
+
+def macro(path, **options):
+    (doc,) = doctwill.ingest(path, **options)
+    assert doc.status == "ok", doc.warnings
+    return "\n".join(p["text"] for p in doc.chunks if p["kind"] in ("procedure", "code"))
+
+
+def test_a_step_says_its_condition_with_the_names_of_the_sheet(tmp_path):
+    path = tmp_path / "loads.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", CHECK)), rows=LOADS))
+    text = macro(path)
+    assert (
+        "• for each r from 5 to 6 (line 7):\n"
+        "  • if Load (column B of sheet Plan, row r) × Factor (1.5) is more than Largest load (Plan!B2) (line 8):\n"
+        "    • writes “too heavy” to State (column C of sheet Plan, row r) (line 9)\n"
+        "The names of columns stand in row 4 of sheet Plan."
+    ) in text
+    # The text of load() has the places, and no marks for the names that it does not look up.
+    flow = doctwill.load(path, include_workflows=True).metadata["workflows"]
+    step = next(s for s in flow["procedures"][0]["steps"] if s["action"] == "write")
+    assert step["text"] == "writes “too heavy” to column C of sheet Plan, row r"
+    assert step["condition"].startswith(
+        "if (column B of sheet Plan, row r) × Factor (1.5) is more than Plan!B2, for"
+    )
+    assert not any(ord(c) < 32 and c != "\n" for c in json.dumps(flow, ensure_ascii=False))
+
+
+def test_a_column_with_two_names_or_a_hidden_one_has_only_its_letter(tmp_path):
+    code = CHECK.replace("r = 5 To 6", "r = 5 To 60")
+    second = cells(
+        (20, {"A": "Bolt", "B": "Torque"}), (21, {"A": "M8", "B": 25}), (22, {"A": "M10", "B": 49})
+    )
+    path = tmp_path / "two.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", code)), rows=LOADS + second))
+    text = macro(path)
+    assert "if (column B of sheet Plan, row r) × Factor (1.5) is more than" in text
+    assert "Torque (column" not in text and "Load (column" not in text
+    path = tmp_path / "hidden.xlsm"
+    hidden = '<cols><col min="3" max="3" hidden="1"/></cols>'
+    path.write_bytes(macro_book(modules(("Loads", "Module", CHECK)), rows=LOADS, cols=hidden))
+    text = macro(path)
+    assert "writes “too heavy” to column C of sheet Plan, row r" in text and "State" not in text
+
+
+def test_arrays_filters_and_the_active_cell_get_the_names_of_their_columns(tmp_path):
+    code = """Attribute VB_Name = "Loads"
+Public wsPlan As Worksheet
+Sub Check()
+    Set wsPlan = Worksheets("Plan")
+    Dim all As Variant
+    all = wsPlan.Range("A5:C6").Value
+    wsPlan.Range("A4:C6").AutoFilter Field:=2, Criteria1:=">40"
+    wsPlan.Select
+    Range("B5").Select
+    Do While ActiveCell.Value <> ""
+        ActiveCell.Offset(0, 1).Value = "seen"
+        ActiveCell.Offset(1, 0).Select
+    Loop
+    Mark all
+End Sub
+Private Sub Mark(all)
+    If all(1, 2) = 0 Then wsPlan.Range("C5").Value = "none"
+End Sub"""
+    path = tmp_path / "all.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", code)), rows=LOADS))
+    text = macro(path)
+    for step in (
+        "• sets all to Plan!A5:C6, with the columns Beam (A), Load (B), State (C) (line 6)",
+        "• filters Plan!A4:C6 by Load (column B) for “>40” (line 7)",
+        "• selects Load (Plan!B5) (line 9)",
+        "  • selects the cell below the active cell on Plan (line 12)",
+        "• if all(1, 2) is 0, writes “none” to State (Plan!C5) (line 17)",
+    ):
+        assert step in text
+    # The heading of a hidden column stays out of all of them.
+    path = tmp_path / "hidden.xlsm"
+    cols = '<cols><col min="2" max="2" hidden="1"/></cols>'
+    path.write_bytes(macro_book(modules(("Loads", "Module", code)), rows=LOADS, cols=cols))
+    text = macro(path)
+    assert "• filters Plan!A4:C6 by column B for “>40” (line 7)" in text
+    assert "Load" not in text.replace("Loads", "")
+
+
+def test_the_source_stands_behind_each_macro_only_when_it_is_asked_for(tmp_path):
+    path = tmp_path / "loads.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", CHECK)), rows=LOADS))
+    flow = doctwill.load(path, include_workflows=True).metadata["workflows"]
+    plain = json.dumps([flow, macro(path)], ensure_ascii=False)
+    for code in ("Option Explicit", "A note of the author", "Next r", "declarations"):
+        assert code not in plain
+    flow = doctwill.load(path, include_macro_source=True).metadata["workflows"]
+    assert flow["procedures"][0]["source"] == "\n".join(CHECK.split("\n")[3:])
+    (outside,) = flow["declarations"]
+    assert outside == {"module": "Loads", "lines": [2, 3], "source": "Option Explicit\nConst Factor = 1.5"}
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    (listing,) = [p for p in doc.chunks if p["kind"] == "code"]
+    assert "Source of macro Loads.Check, lines 4–12\n4 | Sub Check()\n" in listing["text"]
+    assert "\n8 |         If Worksheets(" in listing["text"]
+    assert {tuple(e["lines"]) for e in listing["evidence"]} == {(2, 3), (4, 12)}
+    # The search finds the macro by its name, not by the words of its code.
+    assert "Loads.Check" in listing["index_text"] and "Worksheets" not in listing["index_text"]
+    chunks = doctwill.convert(path, to="chunks", include_macro_source=True)
+    assert sum("12 | End Sub" in c["text"] for c in chunks) == 1
+    (item,) = doctwill.convert_all([path], to="chunks", include_macro_source=True)
+    assert sum("12 | End Sub" in c["text"] for c in item.output) == 1
+    for call in (doctwill.convert, lambda *a, **k: next(doctwill.convert_all(*a, **k))):
+        with pytest.raises(ValueError, match="include_macro_source"):
+            call(path, include_macro_source=True)
+
+
+def test_a_long_source_is_cut_between_its_lines(tmp_path):
+    lines = "\n".join(f'    Cells({n}, 1).Value = "row {n}"' for n in range(1, 90))
+    path = tmp_path / "long.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", f"Sub Fill()\n{lines}\nEnd Sub"))))
+    (doc,) = doctwill.ingest(path, chunk_size=400, include_macro_source=True)
+    parts = [p["text"] for p in doc.chunks if p["kind"] == "code"]
+    assert len(parts) > 2 and all(t.startswith("Source of macro Loads.Fill, lines ") for t in parts)
+    numbers = [int(line.split(" | ")[0]) for text in parts for line in text.splitlines()[1:]]
+    assert numbers == list(range(1, 92))
+
+
+# A password and the mark of a project that nobody is meant to see, with the key bytes of an open one.
+OPEN = 'CMG="0705D8E3D8EDDBF1DBF1DBF1DBF1"\r\nDPB="0E0CD1ECDFF4E7F5E7F5E7"\r\nGC="1517CAF1D6F9D7F9D706"'
+LOCKED = OPEN.replace('GC="1517CAF1D6F9D7F9D706"', 'GC="1517CAF1D6F9D7F9D7F9"')
+
+
+@pytest.mark.parametrize(("keys", "shown"), [(OPEN, True), (LOCKED, False)])
+def test_a_locked_project_keeps_its_source(tmp_path, keys, shown):
+    path = tmp_path / "keys.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", CHECK), keys=keys), rows=LOADS))
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    text = "\n".join(p["text"] for p in doc.chunks)
+    assert ("Option Explicit" in text) is shown
+    assert any("locked for viewing" in w for w in doc.warnings) is not shown
+    # What the macro does is told either way, as before.
+    assert "writes “too heavy” to State" in text
+
+
+def test_the_code_of_a_hidden_sheet_stays_out(tmp_path):
+    inner = 'Private Sub Worksheet_Activate()\nMe.Range("A1").Value = 5 \'remark inside\nEnd Sub'
+    data = modules(("Loads", "Module", CHECK), ("SheetX", "Document", inner))
+    path = tmp_path / "behind.xlsm"
+    path.write_bytes(macro_book(data, rows=LOADS, more=[("Costs", "hidden")]))
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    text = json.dumps([p["text"] for p in doc.chunks], ensure_ascii=False)
+    assert "Option Explicit" in text and "remark inside" not in text and "Costs" not in text
+    assert any("source code of 1 hidden sheet" in w for w in doc.warnings)

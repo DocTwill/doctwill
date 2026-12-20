@@ -10,8 +10,9 @@ mod lex;
 mod places;
 mod project;
 mod values;
+mod words;
 use doctwill_core::{Builder, Error, Result, invalid, quietly};
-use places::Context;
+use places::{BELOW, Context};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -95,6 +96,9 @@ fn controls(
                 proc.triggers.push(format!(
                     "when you click the {what} “{label}”{at} on sheet {sheet}"
                 ));
+                if !proc.sheets.contains(sheet) {
+                    proc.sheets.push(sheet.clone());
+                }
             }
             buttons.push(button);
         }
@@ -102,8 +106,75 @@ fn controls(
     buttons
 }
 
+/// What the sheets call the places that macros work on.
+pub(super) trait Names {
+    /// The name of one cell.
+    fn cell(&self, sheet: &str, row: u32, column: u32) -> Option<String>;
+    /// The name of a column between two rows, and the row where that name stands. Without rows it
+    /// is the column where a new row goes, behind the last one.
+    fn column(&self, sheet: &str, column: u32, rows: Option<(u32, u32)>) -> Option<(String, u32)>;
+}
+
+/// Put the names into the words of the steps. They are known only when the cells have been read.
+pub(super) fn name(fields: &mut BTreeMap<String, Value>, names: Option<&dyn Names>) {
+    let procedures = fields
+        .get_mut("workflows")
+        .and_then(|flows| flows.get_mut("procedures"))
+        .and_then(Value::as_array_mut);
+    let mut known = HashMap::new();
+    for procedure in procedures.into_iter().flatten() {
+        let mut heads = BTreeMap::<String, std::collections::BTreeSet<u32>>::new();
+        let mut called = |sheet: &str, columns: (u32, u32), rows: (u32, u32)| {
+            let names = names.filter(|_| columns.0 == columns.1)?;
+            let key = (sheet.to_owned(), columns.0, rows);
+            let found = known.entry(key).or_insert_with(|| match rows {
+                (BELOW, _) => names.column(sheet, columns.0, None),
+                (top, bottom) if top == bottom => names
+                    .cell(sheet, top, columns.0)
+                    .map(|name| (name, u32::MAX)),
+                rows => names.column(sheet, columns.0, Some(rows)),
+            });
+            let (name, head) = found.clone()?;
+            if head != u32::MAX {
+                heads.entry(sheet.to_owned()).or_default().insert(head + 1);
+            }
+            Some(name)
+        };
+        let mut tell = |value: &mut Value| {
+            if let Value::String(text) = value
+                && text.contains(places::OPEN)
+            {
+                *text = places::named(text, &mut called);
+            }
+        };
+        for step in procedure["steps"].as_array_mut().into_iter().flatten() {
+            tell(&mut step["text"]);
+            tell(&mut step["condition"]);
+        }
+        tell(&mut procedure["summary"]);
+        tell(&mut procedure["description"]);
+        if let Value::String(text) = &mut procedure["description"] {
+            let heads: Vec<_> = heads
+                .into_iter()
+                .flat_map(|(sheet, rows)| {
+                    let row = move |row| format!("row {row} of sheet {sheet}");
+                    rows.into_iter().map(row)
+                })
+                .collect();
+            if !heads.is_empty() {
+                text.push_str(&format!(
+                    "\nThe names of columns stand in {}.",
+                    heads.join(", ")
+                ));
+            }
+        }
+    }
+}
+
 /// `shapes` is what stands on each of the sheets in `names`. `whole` says that nothing of it was
-/// left out, because it could not be read.
+/// left out, because it could not be read. `named` says that `name` follows with the names of the
+/// sheets' columns. `with_source` asks for the code itself.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn inspect(
     out: &mut Builder,
     bytes: &[u8],
@@ -111,12 +182,15 @@ pub(super) fn inspect(
     names: &[String],
     shapes: &[Vec<Shape>],
     whole: bool,
+    named: bool,
+    with_source: bool,
 ) {
     let Ok(mut zip) = ZipArchive::new(Cursor::new(bytes)) else {
         return;
     };
     let mut modules = vec![];
     let mut procedures = vec![];
+    let mut declarations = vec![];
     let mut status = "absent";
     let mut partial = !whole;
     let mut context = Context::default();
@@ -176,6 +250,7 @@ pub(super) fn inspect(
         let source = read_part(&mut zip, &path)
             .ok()
             .and_then(|bytes| quietly(|| project::read(bytes)).ok().flatten());
+        let (source, access) = source.unzip();
         if let Some(modules) = &source {
             context.forms = modules
                 .iter()
@@ -186,10 +261,14 @@ pub(super) fn inspect(
         if let Some(source) = source
             && let Some((found, defs)) = analysis::procedures(&source, &context, limit)
         {
-            modules = source.into_iter().map(|m| m.name).collect();
             procedures = found;
             symbols = defs;
             status = "parsed";
+            if with_source {
+                let access = access.unwrap_or_default();
+                declarations = code(out, &source, &access, &context, &mut procedures);
+            }
+            modules = source.into_iter().map(|m| m.name).collect();
         } else {
             status = "unreadable"
         }
@@ -206,7 +285,7 @@ pub(super) fn inspect(
         );
         status = "unreadable";
     }
-    if status == "parsed" && symbols.1 {
+    if status == "parsed" && symbols.incomplete {
         partial = true;
         out.warn("Some VBA procedures were incomplete or beyond the analysis limits.".into());
     }
@@ -227,6 +306,80 @@ pub(super) fn inspect(
     }
     out.field("workflows",json!({"analysis":"static","vba":status,"partial":partial,
         "code_names":code_names,"modules":modules,"procedures":procedures,"controls":buttons,"named_ranges":ranges,"macro_sheets":macro_sheets}));
+    if with_source && let Some(flows) = out.doc.metadata.fields.get_mut("workflows") {
+        flows["declarations"] = json!(declarations);
+    }
+    if !named {
+        name(&mut out.doc.metadata.fields, None);
+    }
+}
+
+/// Give each procedure its source, and return what the modules say outside of them.
+fn code(
+    out: &mut Builder,
+    modules: &[project::Module],
+    access: &project::Access,
+    context: &Context,
+    procedures: &mut [analysis::Procedure],
+) -> Vec<Value> {
+    if access.locked {
+        out.warn("The VBA project is locked for viewing. Its source code is left out.".into());
+        return vec![];
+    }
+    let mut hidden = 0;
+    let mut room = out.limits.max_output_bytes.min(MAX_PART);
+    let mut rest = procedures.iter_mut().peekable();
+    let mut declarations = vec![];
+    for module in modules {
+        let key = module.name.to_lowercase();
+        let closed = access.documents.contains(&key)
+            && key != context.workbook
+            && !context.owners.contains_key(&key);
+        hidden += usize::from(closed);
+        let lines: Vec<_> = module.code.lines().collect();
+        let mut told = vec![false; lines.len()];
+        while let Some(procedure) = rest.next_if(|p| p.module == module.name) {
+            let (first, last) = procedure.lines();
+            let Some(text) = lines.get(first - 1..last.min(lines.len())) else {
+                continue;
+            };
+            told[first - 1..last.min(lines.len())].fill(true);
+            let size = text.iter().map(|line| line.len() + 1).sum::<usize>();
+            if closed || size > room {
+                continue;
+            }
+            room -= size;
+            procedure.source = Some(text.join("\n"));
+        }
+        let mut from = 0;
+        while from < lines.len() && !closed {
+            let end = (from..lines.len())
+                .find(|&i| told[i])
+                .unwrap_or(lines.len());
+            let text = lines[from..end].iter();
+            // Excel keeps these lines for itself and does not show them.
+            let own = |line: &str| line.starts_with("Attribute VB_");
+            let shown: Vec<_> = text.skip_while(|line| own(line)).copied().collect();
+            let size = shown.iter().map(|line| line.len() + 1).sum::<usize>();
+            if shown.iter().any(|line| !line.trim().is_empty()) && size <= room {
+                room -= size;
+                let first = end - shown.len() + 1;
+                declarations.push(json!({
+                    "module": module.name, "lines": [first, end], "source": shown.join("\n")
+                }));
+            }
+            from = (end..lines.len())
+                .find(|&i| !told[i])
+                .unwrap_or(lines.len());
+        }
+    }
+    if hidden > 0 {
+        out.warn(format!(
+            "Left out the source code of {hidden} hidden sheet{}.",
+            if hidden == 1 { "" } else { "s" }
+        ));
+    }
+    declarations
 }
 
 fn named_ranges(

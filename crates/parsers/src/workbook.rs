@@ -110,7 +110,7 @@ impl Workbook {
 
 /// Writes the passages of a workbook that `spreadsheet::xlsx` has read.
 pub(crate) fn describe(
-    document: Document,
+    mut document: Document,
     book: Book,
     bytes: &[u8],
     size: usize,
@@ -157,6 +157,7 @@ pub(crate) fn describe(
     let mut package = package::Package::open(bytes);
     let parts = package.as_mut().map(parts::read).unwrap_or_default();
     let labels = labels::Labels::new(&book, &tables);
+    crate::workflows::name(&mut document.metadata.fields, Some(&labels));
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = &ids[sheet.name.as_str()];
         if let Some(package) = &mut package {

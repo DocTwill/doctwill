@@ -29,7 +29,7 @@ from ._native import (
 from ._row_units import separate_tables
 from ._title import lead, title
 from ._units import place
-from ._workflows import add_workflows
+from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
 from .layout import DocumentGraph, _native_graph, _pages, _slides
@@ -258,11 +258,12 @@ def _renamed(value, key=None):
 def _linked(doc, name, size, count):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
     flows = doc.metadata["workflows"]
-    if not (flows["procedures"] or flows["controls"]):
+    if not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
     graph = DocumentGraph(name.name, doc.metadata["sha256"])
     sheets = {name: graph.add("sheet", name, {"sheet": name}) for name in doc.metadata["sheet_names"]}
     add_workflows(graph, flows)
+    add_source(graph, flows, size, count_tokens)
     for block in graph.blocks:
         if block.kind != "procedure":
             continue
@@ -286,7 +287,7 @@ def _linked(doc, name, size, count):
                     sheet=sheet,
                     range=cells,
                 )
-    packets = _packets(doc, graph, size, frozenset({"procedure", "control"}))
+    packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}))
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
     budget = max(4096, size * 8)
@@ -331,7 +332,16 @@ def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
     )
 
 
-def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_calls=32):
+def _one(
+    name,
+    data,
+    size,
+    ocr,
+    video=None,
+    max_video_seconds=None,
+    max_video_calls=32,
+    include_macro_source=False,
+):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
     fmt, notice = route(path.name, data)
@@ -356,6 +366,7 @@ def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_ca
             video=video,
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
+            include_macro_source=include_macro_source,
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
         return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
@@ -429,6 +440,7 @@ def ingest(
     max_video_calls: int = 32,
     workers: int | None = None,
     max_batch_bytes: int | None = None,
+    include_macro_source: bool = False,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
 
@@ -436,6 +448,10 @@ def ingest(
     TAR or iterable of individual inputs. chunk_size bounds passage text in
     ordinary o200k tokens (minimum 4, default 4096). Metadata is separate.
     Use packet.units for search or records() for one index text per packet.
+
+    include_macro_source adds the VBA source of macro workbooks with its line
+    numbers, behind the description of each macro. Source code can hold
+    passwords, server names and paths, so it is off by default.
 
     OCR and video readings are off by default. The optional recording limits
     are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
@@ -449,7 +465,11 @@ def ingest(
         stream = _parsed(
             source,
             Loader(
-                ocr=ocr, video=video, max_video_seconds=max_video_seconds, max_video_calls=max_video_calls
+                ocr=ocr,
+                video=video,
+                max_video_seconds=max_video_seconds,
+                max_video_calls=max_video_calls,
+                include_macro_source=include_macro_source,
             ),
             workers,
             max_batch_bytes,

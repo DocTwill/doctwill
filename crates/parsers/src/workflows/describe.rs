@@ -2,9 +2,112 @@
 //! its callee's own actions once, never its callee's expanded passage.
 use super::{
     analysis::{Procedure, Step},
-    places::Context,
+    places::{CELL, Context, nearer, on_sheet},
 };
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
+
+/// What Excel hands to an event, by the name of its procedure.
+fn target(p: &Procedure) -> Option<&'static str> {
+    let name = p.name.to_lowercase();
+    Some(match name.split_once('_')?.1 {
+        "change" | "sheetchange" => "the cells that changed",
+        "selectionchange" | "sheetselectionchange" => "the cells that were selected",
+        "beforedoubleclick" | "sheetbeforedoubleclick" => "the cells that were double-clicked",
+        "beforerightclick" | "sheetbeforerightclick" => "the cells that were right-clicked",
+        _ => return None,
+    })
+}
+
+/// Which steps the description has. A value that no told step uses says nothing, and neither does
+/// a condition around steps that are left out. Other procedures see a variable that they share, and
+/// what a caller gets back.
+fn shown(p: &Procedure, linked: bool) -> Vec<bool> {
+    let steps = &p.steps;
+    let seen = |name: &String| {
+        let back = |(got, changes): &(String, bool)| *changes && got.to_lowercase() == *name;
+        let shared = p.shares.iter().any(|(key, _)| key == name);
+        shared || p.gets.iter().any(back) || linked && name == CELL
+    };
+    let mut parents = Vec::with_capacity(steps.len());
+    // The condition before this one, when this one only holds where that does not.
+    let mut before = vec![None; steps.len()];
+    let mut open: Vec<usize> = vec![];
+    let mut setters: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut last: HashMap<(Option<usize>, usize), usize> = HashMap::new();
+    for (i, step) in steps.iter().enumerate() {
+        open.truncate(step.depth);
+        let parent = open.last().copied();
+        parents.push(parent);
+        if step.opens() {
+            if step.text.starts_with("otherwise") {
+                before[i] = last.get(&(parent, step.depth)).copied();
+            }
+            last.insert((parent, step.depth), i);
+            open.push(i);
+        }
+        if let Some(name) = &step.sets {
+            setters.entry(name).or_default().push(i);
+        }
+    }
+    let mut shown = vec![false; steps.len()];
+    let mut work: Vec<usize> = (0..steps.len())
+        .filter(|&i| !steps[i].covered && !steps[i].opens())
+        .filter(|&i| steps[i].sets.as_ref().is_none_or(seen))
+        .collect();
+    while let Some(i) = work.pop() {
+        if std::mem::replace(&mut shown[i], true) {
+            continue;
+        }
+        work.extend(parents[i]);
+        work.extend(before[i]);
+        for name in &steps[i].uses {
+            work.extend(setters.remove(name.as_str()).into_iter().flatten());
+        }
+    }
+    shown
+}
+
+/// `a, b and c`.
+fn list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [all @ .., last] => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+/// What a procedure gets and shares, as far as its steps name it.
+fn gets(p: &Procedure, named: &HashSet<&str>) -> String {
+    let mut text = String::new();
+    let used = p
+        .gets
+        .iter()
+        .filter(|(name, _)| named.contains(name.to_lowercase().as_str()));
+    let used: Vec<_> = used.collect();
+    if let [(name, _), ..] = used[..]
+        && name.eq_ignore_ascii_case("target")
+        && let Some(what) = target(p)
+    {
+        return format!("\n{name} stands for {what}");
+    }
+    let names: Vec<_> = used.iter().map(|(name, _)| name.as_str()).collect();
+    if !names.is_empty() {
+        let _ = write!(text, "\nGets {}", list(&names));
+        let changes = used.iter().filter(|(_, changes)| *changes);
+        let changes: Vec<_> = changes.map(|(name, _)| name.as_str()).collect();
+        if !changes.is_empty() {
+            let _ = write!(text, ", and changes {} for its caller", list(&changes));
+        }
+    }
+    let shares: Vec<_> = p.shares.iter().map(|(_, name)| name.as_str()).collect();
+    if !shares.is_empty() {
+        let _ = write!(text, "\nShares {} with other procedures", list(&shares));
+    }
+    text
+}
 
 fn event(p: &Procedure, context: &Context) -> Option<String> {
     let owner = p.module.to_lowercase();
@@ -63,10 +166,10 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
 }
 
 fn words(s: &Step) -> String {
-    if s.condition.is_empty() {
+    if s.lead.is_empty() {
         s.text.clone()
     } else {
-        format!("{}, {}", s.condition, s.text)
+        format!("{}, {}", s.lead, s.text)
     }
 }
 
@@ -77,26 +180,71 @@ fn summary(p: &Procedure) -> String {
     if p.empty {
         return "Contains no executable statements.".into();
     }
-    let mut shown = HashSet::new();
+    let mut told = HashSet::new();
     let mut parts = vec![];
-    for s in &p.steps {
-        if !matches!(s.action, "read" | "activate" | "toggle_filter" | "exit")
-            && shown.insert(s.action)
+    // The condition on the line itself or right around it. All of them would hide the action.
+    let when = |i: usize| {
+        let s = &p.steps[i];
+        // Behind the action, `otherwise` would belong to something before it.
+        let behind = |text: &str| match text.strip_prefix("otherwise") {
+            Some(rest) => format!("in other cases{}", rest.trim_start_matches(',')),
+            None => text.to_owned(),
+        };
+        if !s.lead.is_empty() {
+            return format!("{} {}", s.text, behind(&s.lead));
+        }
+        let around = p.steps[..i]
+            .iter()
+            .rev()
+            .find(|b| b.opens() && b.depth < s.depth);
+        match around.filter(|_| s.depth > 0) {
+            Some(block) => format!("{} {}", s.text, behind(&block.text)),
+            None => s.text.clone(),
+        }
+    };
+    // All that a function can give belongs together.
+    const BACK: &str = "sets the return value to ";
+    let mut back: Vec<_> = (0..p.steps.len())
+        .filter(|&i| p.steps[i].text.starts_with(BACK))
+        .collect();
+    let more = back.len() > 3;
+    back.truncate(3);
+    for (i, s) in p.steps.iter().enumerate() {
+        if back.len() > 1 && back[0] == i && told.insert(s.action) {
+            let one = |&i: &usize| when(i)[BACK.len()..].to_owned();
+            let mut all: Vec<_> = back.iter().map(one).collect();
+            if more {
+                all.push("another value".into());
+            }
+            parts.push(format!("{BACK}{}", all.join(", or to ")));
+            if parts.len() == 3 {
+                break;
+            }
+            continue;
+        }
+        if !matches!(
+            s.action,
+            "read"
+                | "activate"
+                | "toggle_filter"
+                | "exit"
+                | "set"
+                | "flow"
+                | "if"
+                | "loop"
+                | "format"
+        ) && told.insert(s.action)
         {
-            parts.push(if s.condition.is_empty() {
-                s.text.clone()
-            } else {
-                format!("{} {}", s.text, s.condition)
-            });
+            parts.push(when(i));
             if parts.len() == 3 {
                 break;
             }
         }
     }
     if parts.is_empty()
-        && let Some(s) = p.steps.first()
+        && let Some(i) = p.steps.iter().position(|s| !s.opens() && !s.covered)
     {
-        parts.push(words(s))
+        parts.push(when(i))
     }
     if parts.is_empty() {
         return "No action could be determined.".into();
@@ -126,6 +274,20 @@ pub(super) fn describe(
     }
     for index in 0..procedures.len() {
         let p = &mut procedures[index];
+        for step in &mut p.steps {
+            if step.uses.iter().any(|name| name == CELL) {
+                for text in [&mut step.text, &mut step.lead, &mut step.condition] {
+                    *text = nearer(text);
+                }
+            }
+        }
+        if let [sheet] = &p.sheets[..] {
+            for step in p.steps.iter_mut().filter(|step| step.active) {
+                for text in [&mut step.text, &mut step.lead, &mut step.condition] {
+                    *text = on_sheet(text, sheet);
+                }
+            }
+        }
         if let Some(event) = event(p, context) {
             p.triggers.push(event);
         }
@@ -141,6 +303,25 @@ pub(super) fn describe(
             procedures[target].callers.insert(id.clone());
         }
     }
+    // Procedures that call each other and go on from the cell that the other one selected.
+    let goes = |p: &Procedure| {
+        p.steps
+            .iter()
+            .any(|s| s.uses.iter().any(|name| name == CELL))
+    };
+    let sets = |p: &Procedure| p.steps.iter().any(|s| s.sets.as_deref() == Some(CELL));
+    let moving: Vec<_> = procedures.iter().map(|p| (goes(p), sets(p))).collect();
+    let mut linked = vec![false; procedures.len()];
+    for (index, p) in procedures.iter().enumerate() {
+        let called = p.steps.iter().filter_map(|step| step.target);
+        for other in called.filter(|&other| other != index) {
+            let (a, b) = (moving[index], moving[other]);
+            if a.0 && b.1 || a.1 && b.0 {
+                linked[index] = true;
+                linked[other] = true;
+            }
+        }
+    }
     for index in 0..procedures.len() {
         let p = &procedures[index];
         let mut text = format!("Macro {} · {}", p.cite(), p.kind);
@@ -154,19 +335,59 @@ pub(super) fn describe(
                 p.callers.iter().cloned().collect::<Vec<_>>().join(", ")
             );
         }
-        if p.steps.is_empty() {
+        let shown = shown(p, linked[index]);
+        let named: HashSet<_> = p
+            .steps
+            .iter()
+            .zip(&shown)
+            .filter(|(_, shown)| **shown)
+            .flat_map(|(step, _)| step.uses.iter().chain(&step.sets).map(String::as_str))
+            .collect();
+        text.push_str(&gets(p, &named));
+        if !shown.contains(&true) {
             let _ = write!(text, "\n{}", p.summary);
         }
+        if p.steps
+            .iter()
+            .zip(&shown)
+            .any(|(step, shown)| step.active && *shown)
+        {
+            text.push_str("\nCells without a sheet belong to the active one");
+            if let [sheet] = &p.sheets[..] {
+                let _ = write!(text, ", which is {sheet} after a click there");
+            }
+        }
+        let compares = |step: &Step| step.opens() || !step.lead.is_empty();
+        if p.same_case
+            && p.steps
+                .iter()
+                .zip(&shown)
+                .any(|(step, shown)| *shown && compares(step))
+        {
+            text.push_str("\nCapitals and small letters are the same in its comparisons");
+        }
         let mut expanded = HashSet::new();
-        for step in &p.steps {
-            let _ = write!(text, "\n• {} (line {})", words(step), step.line);
+        // What a called procedure does stands behind the step that names it.
+        let mut helpers: Vec<usize> = vec![];
+        let told = shown.clone();
+        for (i, (step, shown)) in p.steps.iter().zip(shown).enumerate() {
+            let deep = "  ".repeat(step.depth);
+            if shown {
+                let end = if step.opens() { ":" } else { "" };
+                let _ = write!(text, "\n{deep}• {} (line {}){end}", words(step), step.line);
+            }
             if p.entry
                 && let Some(target) = step.target
                 && target != index
                 && expanded.insert(target)
             {
-                let other = &procedures[target];
-                let _ = write!(text, "\n  {}. {}", other.cite(), other.summary);
+                helpers.push(target);
+            }
+            if shown || p.steps.get(i + 1).is_none_or(|next| next.line != step.line) {
+                for target in helpers.drain(..) {
+                    let other = &procedures[target];
+                    let _ = write!(text, "\n{deep}  {}. {}", other.cite(), other.summary);
+                }
             }
             if text.len() > room {
                 return None;
@@ -177,8 +398,15 @@ pub(super) fn describe(
         } else if p.incomplete {
             text.push_str("\nThe procedure ends without a closing declaration.");
         }
-        if !p.dynamic_lines.is_empty() {
-            let lines: Vec<_> = p.dynamic_lines.iter().map(usize::to_string).collect();
+        let mut untold = p.untold.clone();
+        let steps = p.steps.iter().zip(&told);
+        untold.extend(
+            steps
+                .filter(|(s, told)| s.open && **told)
+                .map(|(s, _)| s.line),
+        );
+        if !untold.is_empty() {
+            let lines: Vec<_> = untold.iter().map(usize::to_string).collect();
             if let [line] = lines.as_slice() {
                 let _ = write!(
                     text,
@@ -193,7 +421,12 @@ pub(super) fn describe(
             }
         }
         room = room.checked_sub(text.len() + p.summary.len())?;
-        procedures[index].description = text;
+        let mut keep = told.into_iter();
+        let p = &mut procedures[index];
+        // Nothing needs the value of a variable that no step names.
+        p.steps
+            .retain(|step| keep.next().unwrap_or(true) || step.sets.is_none());
+        p.description = text;
     }
     Some(())
 }

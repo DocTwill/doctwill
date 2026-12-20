@@ -197,10 +197,9 @@ struct Point {
 impl Point {
     fn agrees(self, statement: &str) -> bool {
         let place = statement
-            .strip_prefix("writes to ")
-            .unwrap()
-            .split(" with value")
-            .next()
+            .strip_prefix("writes ")
+            .and_then(|rest| Some(rest.split_once(" to ")?.1))
+            .or_else(|| statement.strip_prefix("writes to "))
             .unwrap();
         let (area, book) = place.split_once(" in ").unwrap_or((place, "this workbook"));
         let (sheet, address) = area.split_once('!').unwrap_or(("", area));
@@ -361,12 +360,13 @@ fn named_locations_agree_with_every_visit() {
             form: false,
         };
         let (items, _) = analysis::procedures(&[module], &Context::default(), MAX_PART).unwrap();
-        let claims: HashMap<_, _> = items[0]
+        let texts: Vec<_> = items[0]
             .steps
             .iter()
             .filter(|s| s.action == "write")
-            .map(|s| (s.line, s.text.as_str()))
+            .map(|s| (s.line, places::named(&s.text, &mut |_, _, _| None)))
             .collect();
+        let claims: HashMap<_, _> = texts.iter().map(|(n, s)| (*n, s.as_str())).collect();
         checked += claims.len();
         let mut choices = Dice(d.0);
         if let Some(line) = (0..4).find_map(|_| simulate(&ops, &mut choices, &claims)) {

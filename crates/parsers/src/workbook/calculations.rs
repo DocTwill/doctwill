@@ -140,7 +140,7 @@ pub(super) fn span(first: Corner, last: Corner) -> (Position, Position) {
 }
 
 /// A name that could be read together with the signs of the formula stands between quotes.
-fn apart(name: String) -> String {
+pub(super) fn apart(name: String) -> String {
     let signs = [
         '+', '-', '−', '–', '*', '/', '=', '×', '÷', '(', '&', '<', '>',
     ];
