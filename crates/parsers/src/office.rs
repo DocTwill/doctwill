@@ -444,6 +444,10 @@ fn read(
     {
         bytes = padded.into();
     }
+    // Which metafiles the file crops or draws at no size is looked up when a picture first
+    // has words. Other formats cannot say, so their metafiles give no text.
+    session.cut = None;
+    session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
     let name = &out.doc.metadata.filename;

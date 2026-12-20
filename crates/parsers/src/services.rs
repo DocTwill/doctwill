@@ -649,6 +649,14 @@ pub(crate) struct Session<'a> {
     /// Runs of text left out of those pictures, the pictures that had such runs, and the
     /// pictures whose records broke off: told once for the document.
     pub(crate) drawn_left: (usize, usize, usize),
+    /// The digests of the metafiles that the file crops or draws at no size. `None`
+    /// until a picture first has words; then `Some(None)` when the file cannot say, and no
+    /// metafile gives its text.
+    pub(crate) cut: Option<Option<std::collections::HashSet<String>>>,
+    /// The package that `cut` is looked up in, until then.
+    pub(crate) package: Option<bytes::Bytes>,
+    /// The metafiles whose text is not read because parts of it may be hidden.
+    pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Repairs of a package are behind this pass. It reads what there is.
     pub settled: bool,
 }
@@ -673,6 +681,9 @@ impl<'a> Session<'a> {
             notes: None,
             drawn: HashMap::new(),
             drawn_left: (0, 0, 0),
+            cut: None,
+            package: None,
+            drawn_hidden: Default::default(),
             settled: false,
         }
     }

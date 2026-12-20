@@ -12,7 +12,7 @@ pub(crate) use words::Words;
 use super::{Page, le16, le32, vector};
 use doctwill_core::{Error, Limits, Result, invalid};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 use text::Font;
@@ -235,6 +235,12 @@ struct Drawing<'a> {
     inked: bool,
     /// The size of the drawing in its pixels.
     frame: Point,
+    /// Something may hide part of the text, so the drawing gives none.
+    hidden: bool,
+    /// Runs left out because they stand on their own colour.
+    withheld: usize,
+    /// The colours of the solid fills painted so far, to six bits a channel.
+    fills: HashSet<[u8; 3]>,
 }
 
 impl<'a> Drawing<'a> {
@@ -268,6 +274,9 @@ impl<'a> Drawing<'a> {
             unread: 0,
             inked: false,
             frame: Point::zero(),
+            hidden: false,
+            withheld: 0,
+            fills: HashSet::new(),
         }
     }
     fn begin(&mut self, size: Point, dpi: Option<u32>) -> Result<()> {
@@ -675,7 +684,73 @@ pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, enhanced: bool) -> Res
 /// Letters of the runs of one drawing that are kept for its words.
 const MAX_LETTERS: usize = 1 << 16;
 
+/// A colour to six bits a channel.
+fn level(c: Color) -> [u8; 3] {
+    let six = |v: f32| (v.clamp(0., 1.) * 63.).round() as u8;
+    [six(c.red()), six(c.green()), six(c.blue())]
+}
+
+/// Two colours that a reader cannot tell apart.
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1)
+}
+
 impl Drawing<'_> {
+    /// While the words are gathered, a clip to `rect` hides nothing only when it
+    /// holds the whole drawing. Any other clip, or one that cannot be placed, may
+    /// hide part of the text.
+    fn clipped(&mut self, rect: Option<Rect>, t: Option<Transform>) {
+        if self.pieces.is_some() && !self.covers(rect, t) {
+            self.hidden = true;
+        }
+    }
+    fn covers(&self, rect: Option<Rect>, t: Option<Transform>) -> bool {
+        let (Some(rect), Some(t)) = (rect, t) else {
+            return false;
+        };
+        if t.kx != 0. || t.ky != 0. {
+            return false;
+        }
+        let mut a = Point::from_xy(rect.left(), rect.top());
+        let mut b = Point::from_xy(rect.right(), rect.bottom());
+        t.map_point(&mut a);
+        t.map_point(&mut b);
+        let (sx, sy) = (1. + 0.01 * self.frame.x, 1. + 0.01 * self.frame.y);
+        a.x.min(b.x) <= sx
+            && a.y.min(b.y) <= sy
+            && a.x.max(b.x) >= self.frame.x - sx
+            && a.y.max(b.y) >= self.frame.y - sy
+    }
+    /// While the words are gathered, a solid fill in `color` was painted.
+    fn filled(&mut self, color: Option<Color>) {
+        if self.pieces.is_some()
+            && let Some(color) = color
+            && self.fills.len() < 4096
+        {
+            self.fills.insert(level(color));
+        }
+    }
+    /// Letters in this colour may stand on a fill of the same colour.
+    fn on_fill(&self, color: Color) -> bool {
+        if self.fills.len() >= 4096 {
+            return true;
+        }
+        let [r, g, b] = level(color);
+        let around = |v: u8| v.saturating_sub(1)..=v.saturating_add(1).min(63);
+        around(r).any(|r| around(g).any(|g| around(b).any(|b| self.fills.contains(&[r, g, b]))))
+    }
+    /// The colour of a brush, by its handle, when it is a solid one.
+    fn brush_color(&self, id: u32) -> Option<Color> {
+        if id & 0x8000_0000 != 0 {
+            let n = id & 0x7fff_ffff;
+            let v = *[255u8, 192, 128, 64, 0].get(n as usize)?;
+            return Some(Color::from_rgba8(v, v, v, 255));
+        }
+        match self.objects.get(&id) {
+            Some(Object::Brush(color)) => *color,
+            _ => None,
+        }
+    }
     /// Gather the runs of text while the records are walked once.
     fn gather(&mut self, size: Point) {
         self.pieces = Some(Vec::new());
@@ -696,6 +771,8 @@ impl Drawing<'_> {
             lines: words::lines(pieces),
             unread: self.unread,
             cut,
+            hidden: self.hidden,
+            withheld: self.withheld,
         })
     }
     /// A run of text and where it starts, when the words are gathered. The run
@@ -720,8 +797,19 @@ impl Drawing<'_> {
                 "metafile text exceeds the letters kept for its words",
             ));
         }
+        // Letters in the colour of a solid fill painted before them, white letters
+        // before anything was painted, and letters on a background of their own
+        // colour may not be seen. Where they stand is not known exactly, so the
+        // drawing gives no text at all.
+        let ink = self.dc.ink;
         let white = |c: Color| c.red() > 0.95 && c.green() > 0.95 && c.blue() > 0.95;
-        if white(self.dc.ink) && !self.inked {
+        let opaque = self.dc.opaque || text.flags & 2 != 0;
+        if self.on_fill(ink)
+            || (white(ink) && !self.inked)
+            || (opaque && near(level(self.dc.paper), level(ink)))
+        {
+            self.hidden = true;
+            self.withheld += 1;
             return Ok(());
         }
         if let Some(area) = text.area

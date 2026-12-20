@@ -126,7 +126,39 @@ impl Drawing<'_> {
         let id = self.vacant.pop_first().unwrap_or(self.objects.len() as u32);
         self.insert(id, obj)
     }
+    /// While the words are gathered: clips that may hide part of the text, and the
+    /// colours of solid fills.
+    fn watch_wmf(&mut self, k: u32, r: Record<'_>) {
+        match k {
+            0x0416 => {
+                let rect = r.reverse(0).and_then(|p| bounds(p, r.reverse(4)?)).ok();
+                self.clipped(rect, self.matrix().ok());
+            }
+            // Exclude, region and offset clips.
+            0x0415 | 0x012c | 0x0220 => self.hidden = true,
+            // Areas filled with the brush of the context.
+            0x0418 | 0x041b | 0x061c | 0x081a | 0x0830 | 0x0324 | 0x0538 | 0x012b | 0x0419
+            | 0x0548 => self.filled(self.dc.fill),
+            0x0228 => {
+                let brush = r
+                    .word(2)
+                    .ok()
+                    .and_then(|id| self.brush_color(u32::from(id)));
+                self.filled(brush);
+            }
+            0x061d => match r.dword(0).ok() {
+                Some(0x00F0_0021) => self.filled(self.dc.fill),
+                Some(0x0000_0042) => self.filled(Some(Color::BLACK)),
+                Some(0x00FF_0062) => self.filled(Some(Color::WHITE)),
+                _ => (),
+            },
+            _ => (),
+        }
+    }
     fn wmf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
+        if self.pieces.is_some() {
+            self.watch_wmf(k, r);
+        }
         match k {
             0 | 0x0035 | 0x0234 => (),
             0x001e => self.save()?,

@@ -6,6 +6,7 @@ and runs nobody could see, stay out.
 """
 
 import io
+import re
 import struct
 import zipfile
 
@@ -61,8 +62,9 @@ def ink(colour):
     return emr(24, pack("I", colour))
 
 
-def box(left, top, right, bottom):
-    return emr(37, pack("I", 0x80000004)) + emr(43, pack("4i", left, top, right, bottom))
+def box(left, top, right, bottom, brush=0x80000004):
+    """A rectangle filled with a stock brush: black, or white with 0x80000000."""
+    return emr(37, pack("I", brush)) + emr(43, pack("4i", left, top, right, bottom))
 
 
 def picture(width):
@@ -169,14 +171,14 @@ def only_pictures():
 def test_runs_that_do_not_say_their_letters_or_cannot_be_seen_stay_out():
     drawing = emf(
         font(1, 20),
-        ink(0xFFFFFF),
-        run(10, 20, "secret-white"),
         run(10, 50, "zz", options=0x10),
         run(2000, 60, "secret-outside"),
         font(2, 20, "Symbol", 2),
         run(10, 80, "abc"),
         font(3, 20),
         box(0, 100, 319, 159),
+        emr(18, pack("I", 1)),  # a transparent background: white letters on the black box
+        ink(0xFFFFFF),
         run(10, 120, "On black"),
     )
     doc = doctwill.load_bytes("plan.docx", word(("emf", drawing)))
@@ -275,3 +277,215 @@ def test_the_pdf_that_office_for_mac_keeps_in_a_metafile_is_its_text():
     assert "Records" in doc.content
     (reading,) = doc.to_dict()["readings"]
     assert reading["model"] == "EMF text records"
+
+
+HIDDEN = "The text of a picture is not read: parts of it may be hidden."
+
+
+def edited(package, part, pattern, replacement):
+    """The package with every match of `pattern` in one part replaced."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(package)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename == part:
+                data, n = re.subn(pattern.encode(), replacement.encode(), data)
+                assert n, pattern
+            new.writestr(item, data)
+    return out.getvalue()
+
+
+def clip(left, top, right, bottom):
+    return emr(30, pack("4i", left, top, right, bottom))
+
+
+def exclude(left, top, right, bottom):
+    return emr(29, pack("4i", left, top, right, bottom))
+
+
+def wtext(x, y, text):
+    return (0x0521, pack("H", len(text)) + text + bytes(len(text) % 2) + pack("hh", y, x))
+
+
+WFONT = [
+    (0x02FB, pack("5h8B", -20, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0) + b"Arial".ljust(32, b"\0")),
+    (0x012D, pack("H", 0)),
+]
+
+
+def silent(data, name="plan.docx"):
+    """The file gives none of the picture's text, and says why once."""
+    doc = doctwill.load_bytes(name, data)
+    assert "LEAK" not in doc.content and "SEEN" not in doc.content
+    assert doc.warnings.count(HIDDEN) == 1 and doc.metadata["incomplete"]
+    assert not doc.to_dict().get("readings")
+    return doc
+
+
+def test_a_cropped_picture_gives_no_text():
+    drawing = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcropped"))
+    doc = silent(
+        edited(word(("emf", drawing)), "word/document.xml", r"(<a:blip [^>]*/>)", r'\1<a:srcRect r="60000"/>')
+    )
+    assert "Before the drawing" in doc.content and "After the drawing" in doc.content
+
+
+def test_a_picture_drawn_at_no_size_gives_no_text():
+    drawing = emf(font(1, 20), run(20, 40, "LEAKnosize"))
+    silent(edited(word(("emf", drawing)), "word/document.xml", r'cx="\d+" cy="\d+"', 'cx="0" cy="0"'))
+
+
+def test_a_cropped_picture_on_a_slide_gives_no_text():
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    out = io.BytesIO()
+    deck.save(out)
+    data = swapped(out.getvalue(), [("emf", emf(font(1, 20), run(20, 40, "LEAKslide")))], "ppt")
+    silent(
+        edited(
+            data,
+            "ppt/slides/slide1.xml",
+            r'(<a:blip r:embed="[^"]+"\s*/>)',
+            r'\1<a:srcRect l="50000" r="50000"/>',
+        ),
+        "deck.pptx",
+    )
+
+
+def test_text_outside_the_clip_of_a_picture_gives_no_text():
+    inside = emf(font(1, 20), clip(0, 0, 100, 50), run(20, 40, "SEENin"), run(200, 100, "LEAKoutside"))
+    silent(word(("emf", inside)))
+
+
+def test_text_in_an_excluded_part_of_a_picture_gives_no_text():
+    excluded = emf(
+        font(1, 20), exclude(150, 75, 320, 160), run(20, 40, "SEENkept"), run(200, 100, "LEAKexcluded")
+    )
+    silent(word(("emf", excluded)))
+
+
+def test_text_under_a_saved_clip_gives_no_text():
+    saved = emf(
+        font(1, 20),
+        emr(33),
+        clip(0, 0, 10, 10),
+        run(200, 100, "LEAKsaved"),
+        emr(34, pack("i", -1)),
+        run(20, 40, "SEENafter"),
+    )
+    silent(word(("emf", saved)))
+
+
+def test_a_wmf_with_its_own_clip_gives_no_text():
+    drawing = wmf(
+        *WFONT, (0x0416, pack("4h", 25, 50, 0, 0)), wtext(10, 20, b"SEENin"), wtext(200, 100, b"LEAKwmf")
+    )
+    silent(word(("wmf", drawing)))
+
+
+def test_white_letters_on_a_white_fill_give_no_text():
+    white = emf(
+        font(1, 20),
+        box(0, 0, 320, 160, 0x80000000),
+        ink(0xFFFFFF),
+        run(20, 40, "LEAKwhite"),
+        ink(0),
+        run(20, 100, "SEENblack"),
+    )
+    silent(word(("emf", white)))
+
+
+def test_black_letters_on_a_black_fill_give_no_text():
+    black = emf(font(1, 20), box(0, 0, 320, 160), ink(0), run(20, 40, "LEAKblack"))
+    silent(word(("emf", black)))
+
+
+def test_white_letters_before_anything_is_painted_give_no_text():
+    unpainted = emf(font(1, 20), ink(0xFFFFFF), run(20, 40, "LEAKwhite"), ink(0), run(20, 100, "SEENblack"))
+    silent(word(("emf", unpainted)))
+
+
+def test_a_clip_of_the_whole_picture_and_letters_on_another_colour_are_read():
+    drawing = emf(
+        font(1, 20),
+        clip(0, 0, 320, 160),
+        emr(75, pack("II", 0, 5)),
+        box(0, 0, 320, 160, 0x80000000),
+        ink(0),
+        run(20, 40, "Black on white"),
+    )
+    doc = doctwill.load_bytes("plan.docx", word(("emf", drawing)))
+    assert "Black on white" in doc.content and HIDDEN not in doc.warnings
+    wmf_drawing = wmf(*WFONT, (0x0416, pack("4h", 160, 320, 0, 0)), wtext(10, 20, b"Whole"))
+    doc = doctwill.load_bytes("plan.docx", word(("wmf", wmf_drawing)))
+    assert "Whole" in doc.content and HIDDEN not in doc.warnings
+
+
+def test_a_vml_picture_drawn_at_no_size_gives_no_text():
+    drawing = emf(font(1, 20), run(20, 40, "LEAKvml"))
+    vml = (
+        r'<w:pict><v:shape id="s1" type="#_x0000_t75" style="width:0;height:0">'
+        r'<v:imagedata r:id="\1" o:title=""/></v:shape></w:pict>'
+    )
+    silent(
+        edited(
+            word(("emf", drawing)),
+            "word/document.xml",
+            r'(?s)<w:drawing>.*?r:embed="(rId\d+)".*?</w:drawing>',
+            vml,
+        )
+    )
+
+
+def test_a_cropped_picture_gives_none_of_the_text_of_its_pdf():
+    drawing = emf(multiformats(one_page_pdf("LEAK in the PDF")), box(10, 10, 300, 60))
+    silent(
+        edited(
+            word(("emf", drawing)),
+            "word/document.xml",
+            r"(<a:blip [^>]*/>)",
+            r'\1<a:srcRect l="50000" r="50000"/>',
+        )
+    )
+
+
+def test_a_picture_on_a_slide_whose_own_group_says_no_size_is_read():
+    # PowerPoint writes the group of the whole slide as 0 by 0; that hides nothing.
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    out = io.BytesIO()
+    deck.save(out)
+    data = swapped(out.getvalue(), [("emf", emf(font(1, 20), run(20, 40, "Slide picture")))], "ppt")
+    group = '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+    doc = doctwill.load_bytes("deck.pptx", edited(data, "ppt/slides/slide1.xml", r"<p:grpSpPr/>", group))
+    assert "Slide picture" in doc.content and HIDDEN not in doc.warnings
+
+
+def test_a_cropped_picture_without_text_says_nothing():
+    drawing = emf(box(10, 10, 100, 100))
+    doc = doctwill.load_bytes(
+        "plan.docx",
+        edited(
+            word(("emf", drawing)), "word/document.xml", r"(<a:blip [^>]*/>)", r'\1<a:srcRect r="60000"/>'
+        ),
+    )
+    assert doc.content == "Before the drawing\n\nAfter the drawing"
+    assert HIDDEN not in doc.warnings and not doc.metadata.get("incomplete")
+
+
+def test_a_vml_picture_whose_style_says_no_size_in_capitals_gives_no_text():
+    drawing = emf(font(1, 20), run(20, 40, "LEAKupper"))
+    vml = (
+        r'<w:pict><v:shape id="s1" type="#_x0000_t75" style="WIDTH:0;HEIGHT:0">'
+        r'<v:imagedata r:id="\1" o:title=""/></v:shape></w:pict>'
+    )
+    silent(
+        edited(
+            word(("emf", drawing)),
+            "word/document.xml",
+            r'(?s)<w:drawing>.*?r:embed="(rId\d+)".*?</w:drawing>',
+            vml,
+        )
+    )

@@ -176,7 +176,69 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
 }
 
 impl Drawing<'_> {
+    /// While the words are gathered: clips that may hide part of the text, and the
+    /// colours of solid fills.
+    fn watch_emf(&mut self, k: u32, r: Record<'_>) {
+        match k {
+            30 => {
+                let rect = r.pair(8).and_then(|p| bounds(p, r.pair(16)?)).ok();
+                self.clipped(rect, self.matrix().ok());
+            }
+            // Offset, exclude and path clips.
+            26 | 29 | 67 => self.hidden = true,
+            75 => {
+                let whole = || -> Option<bool> {
+                    let n = r.dword(8).ok()? as usize;
+                    let mode = r.dword(12).ok()?;
+                    if n == 0 {
+                        return Some(mode == 5);
+                    }
+                    let region = Record(r.slice(16, n).ok()?);
+                    if region.dword(8).ok()? != 1 || !matches!(mode, 1 | 2 | 5) {
+                        return Some(false);
+                    }
+                    let rect = bounds(region.pair(32).ok()?, region.pair(40).ok()?).ok();
+                    Some(self.covers(rect, Some(self.device)))
+                };
+                if whole() != Some(true) {
+                    self.hidden = true;
+                }
+            }
+            // Areas filled with the brush of the context.
+            3 | 8 | 42..=44 | 46 | 47 | 53 | 62 | 63 | 74 | 86 | 91 => self.filled(self.dc.fill),
+            71 => {
+                let brush = r.dword(28).ok().and_then(|id| self.brush_color(id));
+                self.filled(brush);
+            }
+            76 if r.dword(88).ok() == Some(0) => match r.dword(40).ok() {
+                Some(0x00F0_0021) => self.filled(self.dc.fill),
+                Some(0x0000_0042) => self.filled(Some(Color::BLACK)),
+                Some(0x00FF_0062) => self.filled(Some(Color::WHITE)),
+                _ => (),
+            },
+            70 => {
+                // EMF+ clips: SetClipRect, SetClipPath, SetClipRegion, OffsetClip.
+                let data = r.dword(8).ok().and_then(|n| r.slice(12, n as usize).ok());
+                if let Some(data) = data.filter(|d| d.starts_with(b"EMF+")) {
+                    let mut at = 4;
+                    while let (Some(kind), Some(size)) = (le16(data, at), le32(data, at + 4)) {
+                        if matches!(kind, 0x4032..=0x4035) {
+                            self.hidden = true;
+                        }
+                        if size < 12 {
+                            break;
+                        }
+                        at += size as usize;
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
     fn emf(&mut self, k: u32, r: Record<'_>, dual: bool) -> Result<()> {
+        if self.pieces.is_some() {
+            self.watch_emf(k, r);
+        }
         match k {
             1 | 14 => (),
             9 => self.dc.win_size = r.pair(8)?,

@@ -12,6 +12,7 @@ mod legacy_cad;
 mod odf;
 mod ods;
 mod office;
+mod office_cut;
 pub mod typed;
 mod visibility;
 mod workflows;
