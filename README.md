@@ -227,7 +227,7 @@ Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, 
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in order, tables, charts, grouped shapes; hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
 | XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, charts, text boxes; formulas and macros of XLSX and XLSM |
-| PBIX, PBIT, PBIP, BIM | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of a PBIX ([guide](docs/powerbi.md)) |
+| PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
 | HTML, XML, EML | Sections, tables, lists, links; mail with a list of its attachments |

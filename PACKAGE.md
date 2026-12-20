@@ -17,7 +17,7 @@ for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of f
     print(item.path, item.status, item.output)
 ~~~
 
-The passages of an XLSM workbook hold its cells, its formulas and its macros in words, without running anything. A Power BI report (PBIX) gives its pages, the fields of its visuals, its measures with their formulas and the rows of its tables. DWG and DXF drawings give their title block, texts, tables, dimensions and block attributes with layers and handles, without CAD software. [Workbooks](https://github.com/DocTwill/doctwill/blob/v0.3.0/docs/industry.md#excel-and-erp) · [Drawings](https://github.com/DocTwill/doctwill/blob/v0.3.0/docs/industry.md#cad)
+The passages of an XLSM workbook hold its cells, its formulas and its macros in words, without running anything. A Power BI report (PBIX) gives its pages, the fields of its visuals, its measures with their formulas and the stored rows of its visible columns; the numbers that its charts show are not in the file. DWG and DXF drawings give their title block, texts, tables, dimensions and block attributes with layers and handles, without CAD software. [Workbooks](https://github.com/DocTwill/doctwill/blob/v0.3.0/docs/industry.md#excel-and-erp) · [Drawings](https://github.com/DocTwill/doctwill/blob/v0.3.0/docs/industry.md#cad)
 
 A recognized file signature usually determines the reader. For text without a signature, a recognized text extension can select the reader. Give a chunk's `text` to the model and its `embed` texts to your encoder. Use `load`, `Loader` and `ingest` for the full document model, streaming and evidence packets.
 

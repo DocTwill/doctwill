@@ -1,5 +1,9 @@
 # Migrating to DocTwill
 
+## Changes since 0.2.2
+
+Power BI files and project folders become documents of their own ([guide](powerbi.md)). The other formats give the same output. An index that holds no Power BI files needs no rebuilding. Coming from 0.2.1 or older, also read [0.2.2 in the changelog](../CHANGELOG.md): some PDFs read differently, and more table rows have search units.
+
 ## Changes since 0.1.1
 
 **Rebuild indexes from the original files.** This version changes passage boundaries, IDs, offsets and citations. Keep the old output for replay. All 54 top-level Python names of 0.1.1 remain available. Coming from 0.1.0 on PyPI, read [the section for 0.1.0 users](#coming-from-010-on-pypi) as well.
