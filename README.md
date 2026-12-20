@@ -203,7 +203,8 @@ the results page also counts older formats and drawings.
 - The search used a small local encoder. With Gemini Embedding 2 every reader gives far more right answers, so the choice of the encoder
   matters more than the choice of the reader.
 - The numbers were measured with the frozen build of 0.2.0. 0.2.1 gives the same text and takes 1.4 % to 2.4 % more processor time on PDF.
-  0.2.2 reads about 7 % of PDFs differently ([changelog](CHANGELOG.md)) and was not measured again.
+  0.2.2 reads about 7 % of PDFs differently and gives search units to more table rows, mostly in CSV, XLS and ODS files
+  ([changelog](CHANGELOG.md)). It was not measured again.
 
 [All results](docs/results.md): more formats, every question set on its own, error ranges, and how everything was measured.
 

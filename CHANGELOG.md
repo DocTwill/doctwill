@@ -1,29 +1,29 @@
 # Changelog
 
-## 0.2.2 (21 December 2026)
+## 0.2.2 (20 December 2026)
 
 ### Fixed
 
-- PDF: a ruled table no longer turns the columns of text beside it into a table, and its rows are no longer printed a second time as text.
-- PDF: several records that share one ruled row, each with amounts of its own, are read as one row per record.
-- PDF: a heading over several columns now reaches every search unit of its table, as in `Range / 2025`. Later units held the values without their names. In Markdown the second header row of such a table is written with `<th>`; 0.2.1 wrote `<td>`.
+- PDF: a ruled table no longer turns the columns of text beside it into a table, and its rows no longer appear a second time as plain text.
+- PDF: records that share one ruled row, each with amounts of its own, can be read as one row per record. When the lines leave doubt, for example two amounts in a single column or a name that may go on in the next line, the row stays as in 0.2.1.
+- PDF: a heading over several columns now reaches every search unit of its table, as in `Sales / 2025`, the heading with the column name below it. Later units held the values without their names. In Markdown the second header row of such a table is written with `<th>`; 0.2.1 wrote `<td>`.
 - PDF: two parts of one table on a page are joined when the lower part starts with data in the same columns. 0.2.1 could take that row of data for the column names.
-- PDF: the end of a printed line stays with its start inside one tagged paragraph.
-- PDF: more page numbers and linked running lines go to `metadata["page_furniture"]`, when the page or its neighbours prove them. A value beside its label, a total and the only contact line of a letter stay in the text.
-- `ingest()`: rows of a long table that differ only in their amounts have search units again, above all in CSV, XLS and ODS files. They were dropped as repeats. The passages always held them.
+- PDF: in a tagged PDF, the end of a line is no longer separated from its start.
+- PDF: more page numbers, and running heads and feet that are links, go to `metadata["page_furniture"]` when the page or the pages next to it show what they are. A value beside its label at the foot of a page, a total above the page number, a counting heading such as `Question 6` above its own text, and the only contact line of a letterhead stay in the text.
+- `ingest()`: rows of a table that differ from other rows only in their amounts now have search units of their own, above all in CSV, XLS and ODS files. Before, they were dropped as repeats. When two short tables would get the same search text, each of their rows gets a unit with its amounts and column names. Passages and `records()` do not change.
 
 ### Compatibility
 
-- Text, tables and passages of some PDFs change. Of 6,000 public PDFs 437 read differently from 0.2.1. An AI model compared 100 of these with their pages: 91 were better, 1 was worse, 4 were equal and 4 were mixed. Rebuild an index to get the changes.
-- Other formats give the same text as 0.2.1.
+- Text, tables and passages of some PDFs change. Of 6,000 public PDFs, 437 read differently from 0.2.1. An AI model compared 100 of them, chosen by a fixed rule, with images of their pages: 91 were better, 1 was worse, 4 were equal and 4 were mixed. Rebuild an index to get these changes.
+- Other formats give the same text, tables and passages as 0.2.1. Their search units change only where table rows differ in nothing but their amounts. Rebuild an index made from `packet.units` to get these changes.
 
 ### Known limits
 
-- A label that wraps over two lines beside two amounts in each of two columns can still be read as two records.
+- PDF: in a ruled table, a label that wraps onto a second line beside two amounts in each of two columns can still be read as two records.
 
 ### Documentation
 
-- The notes of 0.2.1 did not say that text recovery does not read an encrypted PDF a second time.
+- 0.2.1 also stopped text recovery on encrypted PDFs: the main reader alone reads them. The notes of 0.2.1 did not say so.
 
 ## 0.2.1 (19 December 2026)
 
