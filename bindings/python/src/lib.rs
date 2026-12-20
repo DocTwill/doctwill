@@ -744,10 +744,27 @@ impl PyLoader {
             .map_err(exception)?;
         Ok(PyInputs(Mutex::new(Some(files))))
     }
-    /// Stream UTF-8 rows from a CSV or TSV path. The extension selects the format.
-    fn rows(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRows> {
-        let reader = py.detach(move || self.0.rows(path)).map_err(exception)?;
-        Ok(PyRows(Some(reader)))
+    /// Stream UTF-8 CSV/TSV rows or a visible Power BI table by name.
+    #[pyo3(signature=(path, *, table=None))]
+    fn rows(&self, py: Python<'_>, path: PathBuf, table: Option<String>) -> PyResult<PyRows> {
+        let reader = py
+            .detach(move || {
+                if table.is_some()
+                    || matches!(doctwill::Format::detect(&path), Ok(doctwill::Format::Pbix))
+                {
+                    self.0
+                        .model_rows(path, table.as_deref())
+                        .map(RowSource::Model)
+                } else {
+                    self.0.rows(path).map(RowSource::Text)
+                }
+            })
+            .map_err(exception)?;
+        let warnings = match &reader {
+            RowSource::Model(model) => model.warnings.clone(),
+            RowSource::Text(_) => Vec::new(),
+        };
+        Ok(PyRows(Some(reader), warnings))
     }
     /// Stream UTF-8 JSON Lines. A malformed line raises an error. Iteration can continue.
     fn records(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyRecords> {
@@ -790,16 +807,30 @@ impl PyLoader {
     }
 }
 
-/// Iterator of UTF-8 CSV or TSV rows as lists of strings, including the header.
+enum RowSource {
+    Text(Rows<Take<File>>),
+    Model(doctwill::ModelRows),
+}
+
+/// Rows including the header. Power BI nulls are None.
 #[pyclass(name = "Rows", module = "doctwill")]
-struct PyRows(Option<Rows<Take<File>>>);
+struct PyRows(Option<RowSource>, Vec<String>);
 #[pymethods]
 impl PyRows {
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Vec<String>>> {
-        let next = py.detach(|| self.0.as_mut().and_then(Iterator::next));
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.1.clone()
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Vec<Option<String>>>> {
+        let next = py.detach(|| match self.0.as_mut()? {
+            RowSource::Text(r) => r
+                .next()
+                .map(|v| v.map(|fields| fields.into_iter().map(Some).collect())),
+            RowSource::Model(r) => r.next(),
+        });
         if !matches!(next, Some(Ok(_))) {
             self.close();
         }

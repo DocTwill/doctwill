@@ -181,7 +181,10 @@ def _packets(doc, graph, size, kinds=None):
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
     # The title takes the first line of an index text, so each passage leaves room for it.
-    name = title(doc, graph)
+    # A page heading belongs to one report page. Joining adjacent pages,
+    # model entries or expressions would also give them a shared citation.
+    powerbi = meta.get("format") in {"pbix", "pbit", "pbip", "pbir", "bim", "tmdl"}
+    name = "" if powerbi else title(doc, graph)
     room = tokens(name) + 1 if name else 0
     if room > size // 4:
         name, room = "", 0
@@ -193,7 +196,7 @@ def _packets(doc, graph, size, kinds=None):
             max_text_size=size - room,
             measure=cost,
             graph_aided=True,
-            pack_neighbors=True,
+            pack_neighbors=not powerbi,
             _kinds=kinds,
         )
         if p["text"].strip()
@@ -202,6 +205,12 @@ def _packets(doc, graph, size, kinds=None):
     texts = {source._ids[b.id]: b.text for b in graph.blocks if b.text}
     for packet in packets:
         _finish(packet, name, texts, cost, size, budget)
+        # Index the table heading once. The citation and the packet shown
+        # to readers still identify the table on every continuation.
+        if powerbi and packet.get("kind") == "table" and packet.get("evidence"):
+            ref = packet["evidence"][0]
+            if ref.get("row", 0) > 2 and (index := packet.get("index_text")):
+                packet["index_text"] = index.removeprefix(f"Stored data · {ref.get('sheet')}\n")
     separate_tables(packets)
     return packets
 
@@ -330,7 +339,7 @@ def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_ca
     reader_name = path if keep else Path(path.parent, f"{path.stem or 'document'}.{fmt}")
     notices = [notice] if notice else []
     options = {
-        "include_table_cells": True,
+        "include_table_cells": fmt != "pbix",
         "include_formulas": True,
         "image_references": fmt == "pdf",
         "ocr": ocr,

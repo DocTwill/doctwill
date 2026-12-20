@@ -360,6 +360,22 @@ impl Services {
             .map(|(doc, _)| doc)
     }
 
+    /// A separate ingestion view, never stored under the full document's cache key.
+    #[doc(hidden)]
+    pub fn powerbi_passages(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        options: Options,
+    ) -> Result<Document> {
+        doctwill_core::reading("Power BI passages", || {
+            let mut out = Builder::new(path, doctwill_core::Format::Pbix, bytes, options.limits)?;
+            super::powerbi::parse(&mut out, bytes, options.location_markers, true)?;
+            super::without_text::file(&mut out);
+            Ok(out.doc)
+        })
+    }
+
     /// Return the recovered package as well when a layout reader needs a second pass.
     #[doc(hidden)]
     pub fn load_with_package(

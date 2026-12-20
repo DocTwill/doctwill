@@ -43,6 +43,9 @@ struct Args {
     /// Budget for inputs and results waiting in order (default 256 MiB).
     #[arg(long)]
     max_batch_bytes: Option<usize>,
+    /// Select a visible Power BI table for --format rows.
+    #[arg(long)]
+    table: Option<String>,
     /// Override CSV delimiter. TSV always uses tab.
     #[arg(long)]
     delimiter: Option<char>,
@@ -197,6 +200,22 @@ fn run(args: Args) -> Result<bool> {
                 let (line, value) = record?;
                 serde_json::to_writer(&mut out, &serde_json::json!({"line":line,"value":value}))
                     .map_err(io::Error::other)?;
+                writeln!(out)?;
+            }
+        }
+        Output::Rows
+            if args.table.is_some()
+                || matches!(
+                    doctwill::Format::detect(&args.path),
+                    Ok(doctwill::Format::Pbix)
+                ) =>
+        {
+            let rows = loader.model_rows(args.path, args.table.as_deref())?;
+            for warning in &rows.warnings {
+                eprintln!("{warning}");
+            }
+            for row in rows {
+                serde_json::to_writer(&mut out, &row?).map_err(io::Error::other)?;
                 writeln!(out)?;
             }
         }

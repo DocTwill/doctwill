@@ -476,7 +476,12 @@ def _read(
     if output == "chunks":
         from .ingestion import _ingested, _one
 
-        if parsed is None:
+        if parsed is None and path is not None and Path(path).suffix.lower() in {".pbip", ".pbir"}:
+            # The entry file alone cannot identify the contents of its
+            # report and model. Keep the real path in the native loader.
+            result = _ingested(name, Path(name), loader.load(path), None, None, size, ocr, [])
+            notice = None
+        elif parsed is None:
             if data is None:
                 data = Path(path).read_bytes()  # type: ignore[arg-type]
             result = _one(name, data, size, ocr, video, max_video_seconds, max_video_calls)

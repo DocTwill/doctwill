@@ -21,6 +21,14 @@ class DocumentFormat(Enum):
     XLSX = "xlsx"
     PPTX = "pptx"
 
+    # Power BI reports and semantic models
+    PBIX = "pbix"
+    PBIT = "pbit"
+    PBIP = "pbip"
+    PBIR = "pbir"
+    BIM = "bim"
+    TMDL = "tmdl"
+
     # Legacy formats
     DOC = "doc"
     XLS = "xls"

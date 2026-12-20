@@ -9,6 +9,7 @@ These features describe the repository version. The [validation report](../bench
 | Which lot was shipped from a plant? | A typed spreadsheet row, `pack_rows=False` | Sheet, order key, item, unit and quantity |
 | Which value belongs to an irregular report line? | `sheet_mode="physical"` | Stored row, column letters and sheet, including blanks between regions |
 | How does a workbook compute a value? | `include_workflows=True` and explicit relation traversal | Formula location, cached result, source cells and unresolved references |
+| What does a Power BI chart show? | [Report pages and semantic models](powerbi.md) | Page, visual kind and field roles, with DAX and source queries in separate passages |
 | What does an article or patent claim specify? | A section-scoped text chunk | Title, number or claim ID where declared, original document and block source |
 | What does this engineering callout refer to? | DXF insert or annotation | Layout, layer, entity handle, block and drawing units |
 

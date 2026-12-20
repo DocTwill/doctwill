@@ -86,11 +86,18 @@ impl Parsed {
         let is_book = matches!(routed.format, Format::Xlsx | Format::Xlsm);
         loader.options.include_formulas = true;
         loader.options.include_workflows = is_book;
-        loader.options.include_table_cells = !is_book;
+        // Stored model rows are flat, and each passage already retains
+        // the complete text. Avoid a second copy of millions of cells.
+        loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;
         loader.options.image_references = routed.format == Format::Pdf;
         let package = (routed.format == Format::Pptx).then(|| bytes.clone());
         let mut notes = Vec::new();
-        let (read, package) = if is_book {
+        let (read, package) = if routed.format == Format::Pbix && !convert {
+            let doc = loader
+                .services
+                .powerbi_passages(Path::new(&name), &bytes, loader.options)?;
+            (Read::Document(Box::new(doc)), None)
+        } else if is_book {
             let (book, package) = loader.services.workbook_with_package(
                 Path::new(&name),
                 bytes,

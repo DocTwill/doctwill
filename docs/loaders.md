@@ -42,7 +42,7 @@ Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit
 
 ## Streaming rows and records
 
-`Loader.rows(path)` yields lists of strings, including the first row. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`.
+`Loader.rows(path)` yields lists of strings for CSV or TSV, including the first row. For a PBIX report, [stream a visible model table](powerbi.md#stored-rows) with `Loader.rows(path, table="Orders")`. Power BI nulls are `None`. Use a CSV or TSV extension. CSV detects a comma, semicolon, tab or pipe unless you pass a delimiter. TSV uses tabs and keeps literal quotes. `Loader.records(path)` yields pairs of one-based physical line number and parsed value for JSON Lines, skipping blank lines. Use a `.jsonl` or `.ndjson` extension. An invalid record raises `DocumentError`, and the next call can continue with the following record. Both iterators require UTF-8 and support `close()`.
 
 ~~~python
 from contextlib import closing

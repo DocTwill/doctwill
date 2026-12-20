@@ -69,6 +69,11 @@ mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
 mod pictures;
+mod powerbi;
+#[doc(hidden)]
+pub use powerbi::{
+    ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
+};
 mod ppt_outline;
 mod ppt_pictures;
 mod properties;
@@ -185,6 +190,9 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
         bytes
     };
     match format {
+        Format::Pbix | Format::Pbit | Format::Pbip | Format::Pbir | Format::Bim | Format::Tmdl => {
+            powerbi::parse(out, &bytes, options.location_markers, false)?;
+        }
         Format::Dxf | Format::Dwg => {
             cad::parse(out, bytes, session.services.encoding.as_deref())?;
             if session.ocr() {

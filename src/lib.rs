@@ -17,7 +17,9 @@ pub use doctwill_core::{quietly, reading};
 #[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
-pub use doctwill_parsers::{Answer, Recognizer, Records, Route, Rows, Services, Tesseract, biff};
+pub use doctwill_parsers::{
+    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
+};
 pub use doctwill_renderers::{Output, render};
 use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
@@ -83,7 +85,9 @@ impl Loader {
         let limit = self.options.limits.max_input_bytes;
         let file = open_file(path, limit)?;
         // The content decides the reader, so an unknown or missing extension is read too.
-        self.load_bytes(path, read_bytes(file, limit)?)
+        let data =
+            doctwill_parsers::project_input(path, read_bytes(file, limit)?, self.options.limits)?;
+        self.load_bytes(path, data)
     }
 
     /// Read buffered input. A signature takes precedence over the name. A known text
@@ -103,6 +107,15 @@ impl Loader {
     ) -> Result<workbook::Workbook> {
         self.services
             .workbook(name.as_ref(), data, self.options, size, measure)
+    }
+
+    /// Read a visible Power BI table, including its header, with explicit
+    /// nulls. Omit the selector only for a single visible table.
+    pub fn model_rows(&self, path: impl AsRef<Path>, table: Option<&str>) -> Result<ModelRows> {
+        let path = path.as_ref();
+        let limit = self.options.limits.max_input_bytes;
+        let data = read_bytes(open_file(path, limit)?, limit)?;
+        ModelRows::open(&data, table, self.options.limits)
     }
 
     /// Streaming CSV and TSV, without constructing a Document or Markdown string.

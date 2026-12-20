@@ -1,10 +1,12 @@
 """Run the examples users copy from the guides, with only generated local files."""
 
+import json
 import os
 import re
 import shutil
 import sys
 import warnings
+import zipfile
 from pathlib import Path
 
 import doctwill
@@ -15,6 +17,8 @@ from test_media_files import movie_deck, recording, tone
 from test_ocr_reading import page as scan_page
 from test_ocr_reading import scanned
 from test_pdf_table_parts import make, site
+from test_powerbi import package as powerbi_package
+from test_powerbi import report as powerbi_report
 
 ROOT = Path(__file__).resolve().parents[3]
 # Identify only examples that contact a provider. Keep this list narrow so new examples run.
@@ -37,6 +41,17 @@ def examples():
 
 
 def inputs(folder):
+    (folder / "sales.pbix").write_bytes(powerbi_package())
+    (folder / "sales.pbip").write_text('{"version":"1.0","artifacts":[{"report":{"path":"Sales.Report"}}]}')
+    report = folder / "Sales.Report"
+    report.mkdir()
+    (report / "definition.pbir").write_text('{"version":"4.0","datasetReference":{"byConnection":{}}}')
+    layout = json.dumps(powerbi_report())
+    (report / "report.json").write_text(layout)
+    with zipfile.ZipFile(folder / "sales.pbit", "w") as template:
+        template.writestr("Version", "1.30".encode("utf-16le"))
+        template.writestr("Report/Layout", layout.encode("utf-16le"))
+        template.writestr("DataModelSchema", '{"model":{"tables":[{"name":"Store"}]}}'.encode("utf-16le"))
     (folder / "parts.csv").write_text("Part,Price\nMotor,45\n", encoding="utf-8")
     (folder / "events.jsonl").write_text('{"id":1}\n\n{"id":2}\n', encoding="utf-8")
     workbook(folder / "plant.xlsm")

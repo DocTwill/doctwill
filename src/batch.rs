@@ -391,6 +391,7 @@ impl Inputs {
         }
         let size = size as usize;
         let data = read_file(file, size, limit, |_, _| {})?;
+        let data = doctwill_parsers::project_input(&path, data, loader.options.limits)?;
         // The content decides whether the file is an archive. The name decides
         // only when the content shows neither an archive nor a document, as in
         // a damaged ZIP or an old TAR without its magic.
@@ -482,6 +483,17 @@ impl<T> Producer<'_, T> {
     fn path(&mut self, name: String, path: &Path) -> Result<()> {
         self.window.check()?;
         (self.start)()?;
+        if matches!(Format::detect(path), Ok(Format::Pbip | Format::Pbir)) {
+            let limits = self.loader.options.limits;
+            let read = || {
+                let file = open_file(path, limits.max_input_bytes)?;
+                let data = crate::read_bytes(file, limits.max_input_bytes)?;
+                doctwill_parsers::project_input(path, data, limits)
+            };
+            let result = reading("Power BI project", read);
+            let size = result.as_ref().map_or(0, Vec::len);
+            return self.window.submit(name, size, 0, || Input::Member(result));
+        }
         let limit = self.loader.options.limits.max_input_bytes;
         let open = || -> Result<_> {
             let file = open_file(path, limit)?;
@@ -519,6 +531,29 @@ impl<T> Producer<'_, T> {
         while let Some((path, depth)) = stack.pop() {
             self.window.check()?;
             if path.is_dir() {
+                if path.extension().is_some_and(|s| s == "Report")
+                    && path.join("definition.pbir").symlink_metadata().is_ok()
+                {
+                    let entry = path.join("definition.pbir");
+                    self.path(relative(root, &entry)?, &entry)?;
+                    continue;
+                }
+                if doctwill_parsers::is_model_dir(&path) {
+                    (self.start)()?;
+                    let data =
+                        doctwill_parsers::standalone_model(&path, self.loader.options.limits);
+                    let size = data.as_ref().map_or(0, Vec::len);
+                    let name = if path == root {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        relative(root, &path)?
+                    };
+                    self.window.submit(name, size, 0, || Input::Member(data))?;
+                    continue;
+                }
                 parents.truncate(depth);
                 let id = folder_id(&path);
                 if id.is_some() && parents.contains(&id) {
@@ -546,6 +581,21 @@ impl<T> Producer<'_, T> {
                         children.push(entry.path());
                     }
                 }
+                // Consume each referenced component exactly once. A Fabric
+                // checkout can contain reports without any .pbip entry.
+                let mut referenced = HashSet::new();
+                for child in &children {
+                    if child
+                        .extension()
+                        .is_some_and(|s| s == "Report" || s.eq_ignore_ascii_case("pbip"))
+                        && let Ok(sibling) =
+                            doctwill_parsers::referenced_sibling(child, self.loader.options.limits)
+                        && (!child.is_dir() || doctwill_parsers::is_model_dir(&sibling))
+                    {
+                        referenced.insert(sibling);
+                    }
+                }
+                children.retain(|p| !referenced.contains(p));
                 children.sort_unstable();
                 stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
             } else if self.all_files || Format::detect(&path).is_ok() {
@@ -606,10 +656,31 @@ impl<T> Producer<'_, T> {
         if archive.len() > limits.max_entries {
             return Err(Error::Limit("max_entries", limits.max_entries));
         }
+        let mut projects = doctwill_parsers::ArchiveProjects::scan(&mut archive, limits)?;
         let mut remaining = limits.max_archive_bytes as u64;
         let mut seen = HashSet::new();
         for i in 0..archive.len() {
             self.window.check()?;
+            if projects.internal(i) {
+                continue;
+            }
+            if let Some(result) = projects.package(&mut archive, i, limits) {
+                (self.start)()?;
+                let name = if let Some(model) = projects.model_name(i) {
+                    model.to_owned()
+                } else {
+                    archive
+                        .by_index_data(i)
+                        .map_err(invalid)?
+                        .name()
+                        .map_err(invalid)?
+                        .into_owned()
+                };
+                let size = result.as_ref().map_or(0, Vec::len);
+                self.window
+                    .submit(name, size, self.archive_bytes, || Input::Member(result))?;
+                continue;
+            }
             let mut entry = archive.by_index(i).map_err(invalid)?;
             if entry.is_dir() {
                 continue;

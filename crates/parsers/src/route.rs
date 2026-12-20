@@ -70,6 +70,17 @@ fn identify(
         .filter(|n| !n.is_empty());
     let mut package = None;
     let content = match signature(data, named) {
+        Content::Encrypted if matches!(named, Some(Format::Pbix | Format::Pbit)) => {
+            return Err(crate::powerbi::protected());
+        }
+        Content::Text
+            if matches!(
+                named,
+                Some(Format::Pbip | Format::Pbir | Format::Bim | Format::Tmdl)
+            ) =>
+        {
+            return Ok((plain(named), None));
+        }
         Content::Encrypted => {
             if let Some(clear) = crate::xls_package::open(data, limits)?
                 && clear.starts_with(b"PK\x03\x04")
@@ -163,7 +174,10 @@ fn textual(format: Format) -> bool {
 /// Formats stored as ZIP packages.
 fn packaged(format: Format) -> bool {
     use Format::*;
-    matches!(format, Docx | Pptx | Xlsx | Xlsm | Odt | Odp | Ods)
+    matches!(
+        format,
+        Docx | Pptx | Xlsx | Xlsm | Odt | Odp | Ods | Pbix | Pbit | Pbip
+    )
 }
 
 /// Formats that one reader takes, so the name may choose between them.
@@ -190,6 +204,12 @@ pub fn label(format: Format) -> &'static str {
         Pptx => "pptx",
         Xlsx => "xlsx",
         Xlsm => "xlsm",
+        Pbix => "pbix",
+        Pbit => "pbit",
+        Pbip => "pbip",
+        Pbir => "pbir",
+        Bim => "bim",
+        Tmdl => "tmdl",
         Doc => "doc",
         Ppt => "ppt",
         Pps => "pps",
@@ -243,6 +263,12 @@ pub fn describe(format: Format) -> &'static str {
         Pptx => "a PowerPoint presentation (PPTX)",
         Xlsx => "an Excel workbook (XLSX)",
         Xlsm => "an Excel workbook with macros (XLSM)",
+        Pbix => "a Power BI report (PBIX)",
+        Pbit => "a Power BI template (PBIT)",
+        Pbip => "a Power BI project (PBIP)",
+        Pbir => "a Power BI report definition (PBIR)",
+        Bim => "a tabular model (BIM)",
+        Tmdl => "a tabular model definition (TMDL)",
         Doc => "a Word 97-2003 document (DOC)",
         Ppt => "a PowerPoint 97-2003 presentation (PPT)",
         Pps => "a PowerPoint 97-2003 show (PPS)",
@@ -518,7 +544,9 @@ fn zip(data: &[u8], named: Option<Format>) -> Content {
     let (mut word, mut slides, mut book, mut macros, mut binary) =
         (false, false, false, false, false);
     let (mut types, mut mime, mut opendocument) = (false, None, false);
+    let mut power = crate::powerbi::Signature::default();
     entries(data, &dir, |name, local| {
+        power.part(name);
         // OPC part names compare without ASCII case. Some ZIP writers
         // leave a Windows separator in the directory. Recognize the whole
         // document here, before batch ingestion can open its parts as files.
@@ -556,6 +584,9 @@ fn zip(data: &[u8], named: Option<Format>) -> Content {
     }
     if binary {
         return Content::Foreign("an Excel binary workbook (XLSB)");
+    }
+    if let Some(format) = power.identify(types, data, dir.entries) {
+        return Content::Proven(format);
     }
     if let Some(mime) = mime {
         let mime = String::from_utf8_lossy(mime);
@@ -856,6 +887,8 @@ fn text_format(data: &[u8], named: Option<Format>, recover: bool) -> Option<Form
     let head = text.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
     Some(if head.is_empty() {
         Format::Txt
+    } else if let Some(format) = crate::powerbi::definition(head) {
+        format
     } else if dxf_text(head) {
         Format::Dxf
     } else if head.starts_with("{\\rtf") {
