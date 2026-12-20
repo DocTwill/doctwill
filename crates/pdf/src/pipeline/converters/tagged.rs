@@ -1,0 +1,303 @@
+//! The tree orders marked items. Within one item, a column cut before
+//! the tree walk can separate the beginning and end of a printed line.
+
+use crate::pipeline::{OrderedTextSpan, ReadingOrderSource};
+
+fn ordinary(s: &OrderedTextSpan) -> bool {
+    let run = &s.span;
+    s.order_info.source == ReadingOrderSource::StructureTree
+        && s.actualtext_replacement.is_none()
+        && s.link_uri.is_none()
+        && s.struct_role.is_none()
+        && !s.preformatted
+        && run.mcid.is_some()
+        && run.mcid_scope.is_some()
+        && run.artifact_type.is_none()
+        && run.text_rise == 0.0
+        && run.bbox.x.is_finite()
+        && run.bbox.right().is_finite()
+        && run.bbox.y.is_finite()
+        && run.bbox.width.is_finite()
+        && run.bbox.width > 0.0
+        && run.font_size.is_finite()
+        && run.font_size > 0.0
+}
+
+fn inline(left: &OrderedTextSpan, right: &OrderedTextSpan, justified: bool) -> bool {
+    let (a, b) = (&left.span, &right.span);
+    let em = a.font_size.min(b.font_size);
+    let gap = b.bbox.x - a.bbox.right();
+    // The assembler allows a kern or a justified word space within
+    // a paragraph. For an isolated pair use only a fixed-pitch space.
+    let close =
+        (-em / 8.0..=0.6 * em).contains(&gap) || justified && (-0.35 * em..0.8 * em).contains(&gap);
+    close
+        && b.bbox.x > a.bbox.x
+        && (a.font_size - b.font_size).abs() <= em / 8.0
+        && (a.bbox.y - b.bbox.y).abs() <= em / 8.0
+}
+
+// A changed type size or a baseline shift can mark the end of a word
+// set as a subscript or superscript. Never pull a touching run away
+// from its host when their vertical extents overlap.
+fn attached(left: &OrderedTextSpan, right: &OrderedTextSpan) -> bool {
+    let (a, b) = (&left.span, &right.span);
+    !a.text.ends_with(char::is_whitespace)
+        && !b.text.starts_with(char::is_whitespace)
+        && b.bbox.x > a.bbox.x
+        && (a.bbox.right() - b.bbox.x).abs() <= a.font_size.min(b.font_size) / 8.0
+        && a.bbox.y < b.bbox.y + b.bbox.height
+        && b.bbox.y < a.bbox.y + a.bbox.height
+}
+
+/// A cut that split one line can also have moved whole lines. Require
+/// a single descending stack with overlapping measures. A column
+/// restart or a second field on a baseline ends the proof.
+fn stack(spans: &[&OrderedTextSpan], group: &[(usize, usize)]) -> bool {
+    // Blanks at a line end carry no ink. They can travel with their
+    // line, but cannot establish or interrupt its horizontal extent.
+    let ink: Vec<_> = group
+        .iter()
+        .filter(|&&(i, _)| !spans[i].span.text.trim().is_empty())
+        .map(|&(i, _)| i)
+        .collect();
+    let Some(&first) = ink.first() else {
+        return false;
+    };
+    let mut left = spans[first].span.bbox.x;
+    let mut previous = None;
+    let mut torn = false;
+    for pair in ink.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        let (a, b) = (spans[i], spans[j]);
+        if inline(a, b, true) {
+            torn |= j != i + 1 && inline(a, b, false);
+            continue;
+        }
+        // Compare whole lines, including a short last piece.
+        let right = a.span.bbox.right();
+        if previous.is_some_and(|(x, end)| right <= x || left >= end) {
+            return false;
+        }
+        // As in the renderer, less than half an em is still the same
+        // line. A wider gap on it may be a field or a second column.
+        if a.span.bbox.y - b.span.bbox.y < a.span.font_size / 2.0 {
+            return false;
+        }
+        previous = Some((left, right));
+        left = b.span.bbox.x;
+    }
+    let right = spans[ink[ink.len() - 1]].span.bbox.right();
+    torn && previous.is_none_or(|(x, end)| right > x && left < end)
+}
+
+pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
+    // A cut must have displaced something within a single mark.
+    if !spans.windows(2).any(|w| {
+        w[0].span.sequence > w[1].span.sequence
+            && w[0].span.mcid == w[1].span.mcid
+            && ordinary(w[0])
+            && ordinary(w[1])
+    }) {
+        return;
+    }
+
+    // Only move runs within one uninterrupted marked item. MCIDs
+    // are local to a page or Form stream (ISO 32000-1, 14.7.4.2).
+    let mut pagination = std::collections::HashSet::new();
+    let mut paint = Vec::with_capacity(spans.len());
+    let mut start = 0;
+    for (i, s) in spans.iter().enumerate() {
+        let run = &s.span;
+        if run.wmode != 0
+            || run.rotation_degrees != 0.0
+            || run.mirrored
+            || crate::text::bidi::looks_rtl(&run.text)
+        {
+            return;
+        }
+        // If pagination and body share an identifier, that mark gives
+        // no paragraph boundary. Do not override the page-level reading.
+        if matches!(
+            run.artifact_type,
+            Some(crate::extractors::text::ArtifactType::Pagination(_))
+        ) {
+            pagination.insert((&run.mcid_scope, run.mcid));
+        }
+        if i != 0 {
+            let prev = spans[i - 1];
+            if run.mcid != prev.span.mcid
+                || run.mcid_scope != prev.span.mcid_scope
+                || !ordinary(s)
+                || !ordinary(prev)
+            {
+                start = i;
+            }
+        }
+        paint.push((i, start));
+    }
+
+    let valid = |i: usize| {
+        let run = &spans[i].span;
+        !pagination.contains(&(&run.mcid_scope, run.mcid))
+    };
+
+    // Group consecutive, physically adjoining pieces under the first
+    // piece's slot. All other pieces retain their relative order.
+    paint.sort_unstable_by_key(|&(i, _)| spans[i].span.sequence);
+    if paint
+        .windows(2)
+        .any(|w| spans[w[0].0].span.sequence == spans[w[1].0].span.sequence)
+    {
+        return;
+    }
+    let mut slot: Vec<_> = (0..spans.len()).collect();
+    let mut torn = false;
+    for group in paint.chunk_by(|a, b| a.1 == b.1) {
+        if group.len() < 2 || !valid(group[0].0) {
+            continue;
+        }
+        // Isolated signs outnumber longer runs in notation. A shared
+        // tag and adjacency alone do not show how to read those marks.
+        let mut signs = 0usize;
+        let mut words = 0usize;
+        for &(i, _) in group {
+            let mut chars = spans[i].span.text.trim().chars();
+            match (chars.next(), chars.next()) {
+                (_, Some(_)) => words += 1,
+                (Some(_), None) => signs += 1,
+                _ => (),
+            }
+        }
+        if signs > words {
+            continue;
+        }
+        let start = group.iter().fold(group[0].0, |lo, &(i, _)| lo.min(i));
+        let end = start + group.len();
+        // The item must be contiguous in both readings. An interrupted
+        // sequence cannot prove the order of the intervening lines.
+        if group.iter().all(|&(i, _)| i < end) && stack(spans, group) {
+            slot[start..end].fill(start);
+            torn = true;
+            continue;
+        }
+        // A shorter, strongly supported pair may have further words
+        // on its baseline. Include the rest of the printed line so
+        // reattaching one word does not leave its neighbours behind.
+        for line in group.chunk_by(|&(i, _), &(j, _)| {
+            !spans[i].span.text.trim().is_empty()
+                && !spans[j].span.text.trim().is_empty()
+                && (inline(spans[i], spans[j], true) || attached(spans[i], spans[j]))
+        }) {
+            let first = line[0].0;
+            if line.iter().any(|&(i, _)| i < first) {
+                continue;
+            }
+            if line
+                .windows(2)
+                .any(|w| w[1].0 != w[0].0 + 1 && inline(spans[w[0].0], spans[w[1].0], false))
+            {
+                for &(i, _) in line {
+                    slot[i] = first;
+                }
+                torn = true;
+            }
+        }
+    }
+    if !torn {
+        return;
+    }
+    // Stable sort retains the proved sequence within each chain. Use
+    // the inverse permutation to veto breaking an existing inline pair.
+    paint.sort_by_key(|&(i, _)| slot[i]);
+    for (pos, &(i, _)) in paint.iter().enumerate() {
+        slot[i] = pos;
+    }
+    if spans.windows(2).enumerate().any(|(i, pair)| {
+        slot[i] + 1 != slot[i + 1]
+            && !pair[0].span.text.trim().is_empty()
+            && !pair[1].span.text.trim().is_empty()
+            && (inline(pair[0], pair[1], false) || attached(pair[0], pair[1]))
+    }) {
+        return;
+    }
+    let original = spans.to_vec();
+    for (dest, (i, _)) in spans.iter_mut().zip(paint) {
+        *dest = original[i];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Rect;
+    use crate::layout::TextSpan;
+    use crate::pipeline::ReadingOrderInfo;
+    use crate::structure::McidScope;
+
+    fn run(sequence: usize, x: f32, y: f32) -> OrderedTextSpan {
+        OrderedTextSpan::with_info(
+            TextSpan {
+                text: "word".into(),
+                bbox: Rect::new(x, y, 20.0, 10.0),
+                font_size: 10.0,
+                mcid: Some(0),
+                mcid_scope: Some(McidScope::Page(0)),
+                sequence,
+                ..Default::default()
+            },
+            sequence,
+            ReadingOrderInfo::structure_tree(),
+        )
+    }
+
+    #[test]
+    fn the_line_stays_within_one_mark_and_never_crosses_a_replacement() {
+        let runs = [run(1, 10., 40.), run(3, 10., 25.), run(2, 30., 40.)];
+        let order = |items: &[OrderedTextSpan; 3]| {
+            let mut refs = items.each_ref();
+            keep_line_ends(&mut refs);
+            refs.map(|s| s.span.sequence)
+        };
+        assert_eq!(order(&runs), [1, 2, 3]);
+        let mut other = runs.clone();
+        other[2].span.mcid_scope = Some(McidScope::Form(crate::object::ObjectRef::new(7, 0)));
+        assert_eq!(order(&other), [1, 3, 2]);
+        let mut replaced = runs.clone();
+        replaced[1].actualtext_replacement = Some("a replacement".into());
+        assert_eq!(order(&replaced), [1, 3, 2]);
+        let mut ambiguous = runs;
+        ambiguous[2].span.sequence = 1;
+        assert_eq!(order(&ambiguous), [1, 3, 1]);
+    }
+
+    #[test]
+    fn a_new_pair_must_not_break_a_previous_one() {
+        let runs = [run(1, 10., 40.), run(3, 30., 40.), run(2, 30., 40.)];
+        let mut refs = runs.each_ref();
+        keep_line_ends(&mut refs);
+        assert_eq!(refs.map(|s| s.span.sequence), [1, 3, 2]);
+    }
+
+    #[test]
+    fn signs_in_a_diagram_are_not_a_paragraph() {
+        let mut marks = [run(1, 10., 40.), run(3, 10., 25.), run(2, 30., 40.)];
+        for (s, label) in marks.iter_mut().zip(["A", "B", "C"]) {
+            s.span.text = label.into();
+        }
+        let mut refs = marks.each_ref();
+        keep_line_ends(&mut refs);
+        assert_eq!(refs.map(|s| s.span.sequence), [1, 3, 2]);
+    }
+
+    #[test]
+    fn keep_a_touching_subscript_with_its_base() {
+        let mut sub = run(3, 50., 37.);
+        sub.span.font_size = 6.;
+        sub.span.bbox.height = 6.;
+        let runs = [run(1, 10., 40.), run(4, 10., 25.), run(2, 30., 40.), sub];
+        let mut refs = runs.each_ref();
+        keep_line_ends(&mut refs);
+        assert_eq!(refs.map(|s| s.span.sequence), [1, 2, 3, 4]);
+    }
+}

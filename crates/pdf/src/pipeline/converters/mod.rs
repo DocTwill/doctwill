@@ -10,6 +10,7 @@
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
 mod markdown;
+mod tagged;
 
 pub use markdown::MarkdownOutputConverter;
 

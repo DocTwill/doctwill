@@ -18618,6 +18618,15 @@ impl PdfDocument {
             }
         }
 
+        // A text-only grid may simply be a list of equally spaced records.
+        // Keep the original lines if they provide no distinct field gaps.
+        if text_fallback
+            && paths.is_empty()
+            && tables.len() == 1
+            && MarkdownOutputConverter::ordinary_lines(&tables[0], spans)
+        {
+            return Vec::new();
+        }
         tables
     }
 

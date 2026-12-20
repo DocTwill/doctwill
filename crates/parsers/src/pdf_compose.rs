@@ -6,6 +6,9 @@ use doctwill_pdf::{geometry::Rect, layout::TextSpan};
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[path = "pdf_regions.rs"]
+mod regions;
+
 pub(super) enum Body {
     Text(String),
     Heading(String, u8),
@@ -802,6 +805,7 @@ fn compose<'a>(
     for (i, _) in placed.iter().enumerate().filter(|(_, p)| !**p) {
         blocks.push((Some(i), Vec::new()));
     }
+    regions::split(&mut blocks, ctx.regions);
     let mut units = Vec::new();
     let mut slots: Vec<(Option<usize>, Option<Group>)> = Vec::new();
     let mut lines = Vec::new();

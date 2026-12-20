@@ -26,6 +26,75 @@ fn squash_whitespace(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// A source line may supply several cells. The detector receives separate
+/// word spans whose sequence numbers do not identify their source line.
+/// Only take ownership when every line has a complete row at its own
+/// position, and each row is consumed once. This preserves repeated values.
+fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
+    if lines.len() != table.rows.len() {
+        return false;
+    }
+    lines.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    table.rows.iter().zip(lines).all(|(row, line)| {
+        if row
+            .cells
+            .iter()
+            .filter(|c| !c.spans.is_empty())
+            .nth(1)
+            .is_none()
+        {
+            return false;
+        }
+        let words = row.cells.iter().flat_map(|c| &c.spans);
+        let b = line.bbox;
+        // Every word must be on this line and within its printed measure.
+        let mut glyphs = line.text.chars().filter(|c| !c.is_whitespace());
+        for word in words {
+            if !b.contains_point(&word.bbox.center()) {
+                return false;
+            }
+            for c in word.text.chars().filter(|c| !c.is_whitespace()) {
+                if glyphs.next() != Some(c) {
+                    return false;
+                }
+            }
+        }
+        glyphs.next().is_none()
+    })
+}
+
+#[test]
+fn the_same_label_elsewhere_cannot_supply_a_missing_row() {
+    use crate::geometry::Rect;
+    use crate::structure::table_extractor::{TableCell, TableRow};
+
+    let span = |x, y, text: &str| TextSpan {
+        bbox: Rect::new(x, y, 6. * text.len() as f32, 10.),
+        text: text.into(),
+        ..Default::default()
+    };
+    let mut table = Table::new();
+    for y in [80., 60.] {
+        let mut row = TableRow::new(false);
+        for (x, word) in [(40., "Cost"), (70., "22")] {
+            let mut cell = TableCell::new(word.into(), false);
+            cell.spans.push(span(x, y, word));
+            row.add_cell(cell);
+        }
+        table.add_row(row);
+    }
+    let line = |y, text| span(40., y, text);
+    let top = line(80., "Cost 22");
+    let bottom = line(60., "Cost 22");
+    assert!(complete_rows(&table, vec![&bottom, &top]));
+    assert!(!complete_rows(&table, vec![&top, &top]));
+    assert!(!complete_rows(
+        &table,
+        vec![&top, &line(60., "Cost 22 net")]
+    ));
+    assert!(!complete_rows(&table, vec![&top, &bottom, &bottom]));
+}
+
 /// Put `out` at the start of a line before a block-level marker is written
 /// into it.
 ///
@@ -441,6 +510,27 @@ pub struct MarkdownOutputConverter {
 }
 
 impl MarkdownOutputConverter {
+    /// When every printed line is one run and every proposed row has
+    /// words inside a cell separated just like those across cells, the
+    /// repeated word starts alone cannot establish where the columns are.
+    pub(crate) fn ordinary_lines(table: &Table, spans: &[TextSpan]) -> bool {
+        let lines: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+        lines.len() == table.rows.len()
+            && lines.iter().all(|s| {
+                let mut space = false;
+                s.text.trim().chars().all(|c| {
+                    let last = std::mem::replace(&mut space, c.is_whitespace());
+                    !space || c == ' ' && !last
+                })
+            })
+            && table.rows.iter().all(|row| {
+                row.cells
+                    .iter()
+                    .any(|cell| cell.text.split_whitespace().nth(1).is_some())
+            })
+            && complete_rows(table, lines)
+    }
+
     /// Create a new Markdown converter with default settings.
     pub fn new() -> Self {
         Self {
@@ -1138,6 +1228,9 @@ impl MarkdownOutputConverter {
         // Sort by reading order
         let mut sorted: Vec<_> = spans.iter().collect();
         sorted.sort_by_key(|s| s.reading_order);
+        if tables.is_empty() {
+            super::tagged::keep_line_ends(&mut sorted);
+        }
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -1960,7 +2053,12 @@ impl MarkdownOutputConverter {
                     !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
                 })
                 .collect();
-            if !orphans.is_empty() {
+            if !orphans.is_empty()
+                && !complete_rows(
+                    &tables[table_idx],
+                    skipped.iter().map(|s| &s.span).collect(),
+                )
+            {
                 orphans.sort_by_key(|s| s.reading_order);
                 for orphan in orphans {
                     if !result.ends_with(' ') && !result.ends_with('\n') {

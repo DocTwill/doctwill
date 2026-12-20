@@ -1,0 +1,124 @@
+"""A column cut must not detach the ends of lines within a tagged paragraph."""
+
+import doctwill
+import pytest
+from test_pdf_characters import array, codes, stream, to_unicode, write
+from test_pdf_mapping import composite
+from test_pdf_order import FONTS, key, t, width
+
+
+def tagged_page(path, data, order, fonts=FONTS):
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>/StructParents 0>>",
+        7: b"<</Type/StructTreeRoot/K[%s]>>" % b" ".join(b"%d 0 R" % (8 + k) for k in order),
+        **fonts,
+    }
+    for i in order:
+        objects[8 + i] = b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K %d>>" % i
+    objects[4] = stream(data)
+    return write(path, dict(sorted(objects.items())))
+
+
+def reports(path, *, count=13, gap=2.5):
+    # The type changes at a word space, in the same place on every line.
+    starts = [f"Le groupe de travail du secteur {i:02}" for i in range(count)]
+    ends = [f"a remis son rapport le {i + 1:02} septembre." for i in range(count)]
+    data = b"/P <</MCID 0>> BDC "
+    for i, (a, b) in enumerate(zip(starts, ends, strict=True)):
+        top = 80 + 14 * i
+        data += t(45, top, a, 10)
+        data += t(45 + width(a, 10) + gap, top, b, 10, b"F2")
+    data += b"EMC"
+    text = doctwill.load(tagged_page(path, data, [0])).content
+    return text, starts, ends
+
+
+@pytest.mark.parametrize("count", [13, 18])
+def test_a_single_tag_does_not_turn_line_ends_into_a_second_column(tmp_path, count):
+    text, starts, ends = reports(tmp_path / "reports.pdf", count=count)
+    expected = " ".join(a + " " + b for a, b in zip(starts, ends, strict=True))
+    assert key(text) == key(expected), text
+
+
+def test_a_real_gutter_inside_one_tag_keeps_the_columns_separate(tmp_path):
+    text, starts, ends = reports(tmp_path / "columns.pdf", gap=150)
+    assert key(text) == key(" ".join(starts + ends)), text
+
+
+@pytest.mark.parametrize("tags", [[0, 1], [1, 0, 3, 2]])
+def test_do_not_cross_distinct_tags_even_when_the_tree_omits_some(tmp_path, tags):
+    data = b""
+    left = ["Late morning rain", "Strong winds"]
+    right = ["arrived early", "blew all day"]
+    for i, (a, b) in enumerate(zip(left, right, strict=True)):
+        data += b"/P <</MCID %d>> BDC " % i + t(45, 85 + i * 20, a, 10) + b"EMC "
+        data += b"/P <</MCID %d>> BDC " % (i + 2)
+        data += t(45 + width(a + " ", 10), 85 + i * 20, b, 10, b"F2") + b"EMC "
+    path = tagged_page(tmp_path / "distinct.pdf", data, tags)
+    text = doctwill.load(path).content
+    rows = left + right
+    order = tags if len(tags) == 4 else range(4)
+    assert key(text) == key(" ".join(rows[i] for i in order)), text
+
+
+def test_the_rest_of_a_wrapped_note_must_not_be_left_behind(tmp_path):
+    a = t(45, 80, "Crossing times", 10)
+    first = t(45 + width("Crossing times ", 10), 80, "on the river", 10, b"F2")
+    rest = t(55, 94, "in spring", 10, b"F2")
+    b = t(45, 120, "Other notes", 10)
+    data = b"/P <</MCID 0>> BDC " + a + b"EMC " + first + rest
+    data += b"/P <</MCID 1>> BDC " + b + b"EMC "
+    path = tagged_page(tmp_path / "wrap.pdf", data, [0, 1])
+    text = doctwill.load(path).content
+    assert key(text) == key("Crossing times Other notes on the river in spring"), text
+
+
+@pytest.mark.parametrize("footer", [False, True])
+@pytest.mark.parametrize("leading", [14, 25])
+def test_a_number_inside_a_line_does_not_move_indented_lines_ahead_of_it(tmp_path, leading, footer):
+    text = (
+        "小河邊的樹林現在有了很多新的朋友每到春天就有遠方來的飛鳥在這裡休息"
+        "等到秋天又會一起往南邊的島嶼飛去他們沿著海岸一路找尋安全的地方"
+    )
+    alphabet = "".join(sorted(set(text)))
+    font = composite(extra=b"/ToUnicode 9 0 R").replace(b"/DW 600", b"/DW 1000")
+    fonts = {
+        5: b"<</Type/Font" + font + b">>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Courier>>",
+        9: stream(to_unicode(array(b" ", signs=alphabet, width=2), width=2)),
+    }
+
+    def piece(x, top, s):
+        code = codes(s, alphabet, width=2)
+        return b"BT /F1 12 Tf 1 0 0 1 %d %d Tm %s Tj ET\n" % (x, 792 - top, code)
+
+    data = b"/P <</MCID 0>> BDC "
+    if footer:
+        # Some files put the body and the pagination artifact inside
+        # the same marked item. Leave those to the page-level reader.
+        data += b"/Artifact <</Type /Pagination /Subtype /Footer>> BDC "
+        data += t(280, 745, "9842", 10, b"F2") + b"EMC "
+    expected = []
+    for i in range(18):
+        line = text[i : i + (19 if i % 4 == 1 else 28)]
+        x = 82 if i % 7 == 0 else 154 if i % 4 == 2 else 130
+        top = 65 + i * leading
+        if i % 3 == 0:
+            first, last = line[:14], line[14:]
+            number = str(10 + i)
+            mid = x + 12 * len(first) + 1
+            data += piece(x, top, first)
+            data += t(mid, top, number, 12, b"F2")
+            data += piece(mid + 15, top, last)
+            expected.append(first + number + last)
+        else:
+            data += piece(x, top, line)
+            expected.append(line)
+    path = tagged_page(tmp_path / "indents.pdf", data + b"EMC", [0], fonts)
+    doc = doctwill.load(path)
+    assert key(doc.content) == key("".join(expected))
+    if footer:
+        assert doc.metadata["page_furniture"] == [{"page": 1, "place": "footer", "text": "9842"}]
