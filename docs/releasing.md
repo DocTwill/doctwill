@@ -11,7 +11,7 @@ Python package to PyPI and the eight crates to crates.io side by side, and then 
 2. **A green dry run** of that commit: *Actions → Release → Run workflow* on `main` with *dry_run* checked, or
    `gh workflow run release.yml --ref main -f dry_run=true`. It runs everything up to the uploads: the gate, all tests,
    all builds, `cargo publish --dry-run` of the eight crates and the package checker on the six PyPI files.
-3. **The owner's word.**
+3. **Approval by the maintainer.**
 4. **Publish the release:** *Releases → Draft a new release*, tag `vX.Y.Z` on `main`, the notes, *Publish release*.
 
 The rest happens by itself in the run that the published release starts.

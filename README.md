@@ -2,13 +2,15 @@
 
 # DocTwill
 
-DocTwill turns PDF, Office, CAD and Power BI files into Markdown, and into chunks for search and RAG that each cite
-where they stand in the file (`plant.xlsm, Stock, A4:F7`). It explains Excel formulas and VBA macros in words, reads DWG
-and DXF drawings without CAD software, and reads Power BI reports with their model and stored rows without Power BI.
-Rust core, one `pip install`, no Java, PyTorch or model; nothing leaves your machine unless you ask for it.
+DocTwill turns PDF, Office, CAD and Power BI files into Markdown, and into chunks for search and RAG that cite the file
+they come from and, in most formats, the page, slide, cells, rows or items (`plant.xlsm, Stock, A4:F7`). It explains
+Excel formulas and VBA macros in words, reads DWG and DXF drawings without CAD software, and reads Power BI reports with
+their model and stored rows without Power BI. Rust core, one `pip install`, no Java, PyTorch or model; nothing leaves
+your machine unless you ask for it.
 
-It reads many more formats, from web pages and mail to images through OCR ([all formats](docs/convert.md#what-goes-in)),
-and no format needs settings. A command line program and a Rust crate come with it.
+It reads many more formats, from web pages and mail to images ([all formats](docs/convert.md#what-goes-in)). Images and
+scans need OCR, which you switch on with `ocr=`; the other formats need no settings. A command line program and a Rust
+crate come with it.
 
 Python 3.10 or newer, in a virtual environment:
 
@@ -74,7 +76,7 @@ a passage, and one that is too long is split between rows, between columns or wi
 ## Excel workbooks, with what they do
 
 The passages of an XLSX or XLSM file hold its cells, and also its formulas and its macros in words, without running
-anything. They stand in the passages, from `ingest()` or `convert(path, to="chunks")`, and not in the default Markdown of
+anything. They are in the passages, from `ingest()` or `convert(path, to="chunks")`, and not in the default Markdown of
 `convert()`, which shows the cells. Of the [example workbook](examples/make_examples.py),
 `for chunk in doctwill.convert("plant.xlsm", to="chunks"): print(chunk["text"])` prints, among its passages:
 
@@ -96,6 +98,7 @@ Starts when you click the button “Create order” at H3 on sheet Stock
 …
 • writes to Order!B2 (line 7)
 • shows a message “The order is ready. Check it before you send it.” (line 8)
+Line 5 has unresolved actions or runtime values.
 ~~~
 
 A macro's description says what the macro reads, writes and starts, and which button starts it; it does not yet say
@@ -122,6 +125,7 @@ TAG = V-101
 SIZE = DN80
 …
 Table drawn with lines: 4 rows, 3 columns.
+…
 | VALVE | SIZE | SERVES |
 | --- | --- | --- |
 | V-101 | DN80 | PUMP 1 SUCTION |
@@ -132,38 +136,43 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 ## How does it compare?
 
-Six document readers, the same public files: PDF, Word, PowerPoint and Excel. DocTwill has two columns, one for each
-call: `load()` gives the text of a file, and `ingest()` also cuts it into passages for search. Every table has the same
-columns, and a dash stands where something was not measured. In each row, bold marks the reader that leads; rows of
-right answers have no bold, because no second judge graded the answers and the rules allow no claim on them. PyMuPDF4LLM
-reads PDF only: its numbers are those of PDF files. DocTwill's numbers were measured with the frozen build of 0.2.0;
-what changed since stands under [Before you trust these numbers](#before-you-trust-these-numbers).
+Six document readers, the same public files: PDF, Word, PowerPoint and Excel. DocTwill has two columns: `load()`, whose
+text is also what `convert()` gives, and `ingest()`, whose passages are also what `convert(path, to="chunks")` gives.
+Every table has the same columns, and a dash means not measured. In each row, bold marks the highest share or the lowest
+time, memory or count as shown here, and equal values are all bold; rows of right answers have no bold, because no
+second judge graded the answers and the rules allow no claim on them. We ran PyMuPDF4LLM on PDF, the format it is made
+for: its numbers are those of PDF files. DocTwill's numbers were measured with the frozen build of 0.2.0; for what
+changed since, see [Before you trust these numbers](#before-you-trust-these-numbers).
 
 The other readers: [Apache Tika](https://tika.apache.org/) 3.3.1, the Java toolkit that extracts text and metadata from
-many file types; [Xberg](https://github.com/xberg-io/xberg) 1.5.5, formerly Kreuzberg, one Rust core with bindings for
-Python and other languages; [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, Microsoft's Python tool that
-converts files to Markdown; [Docling](https://github.com/docling-project/docling) 2.159.0, which reads the layout of PDF
-pages with trained models; [PyMuPDF4LLM](https://github.com/pymupdf/pymupdf4llm) 2.2, PyMuPDF's converter of PDF to
-Markdown, here with its layout model.
+many file types, here with its default settings and OCR off; [Xberg](https://github.com/xberg-io/xberg) 1.5.5, formerly
+Kreuzberg, one Rust core with bindings for Python and other languages, here with its default settings, OCR off;
+[MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, Microsoft's Python tool that converts files to Markdown;
+[Docling](https://github.com/docling-project/docling) 2.159.0, which reads the layout of PDF pages with trained models,
+here with OCR off; [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/) 2.2, PyMuPDF's converter of PDF
+to Markdown, here with its layout model.
 
 ### At a glance
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Time, same files | **1.0×** | 2.0× | 2.0× | 1.5× | 30× | 189× | 51× |
+| Time, same files, without a GPU | **1.0×** | 2.0× | 2.0× | 1.5× | 30× | 189× | 51× |
 | Memory, median MiB | **298** | 429 | 881 | 1,040 | 600 | 2,860 | 803 |
-| No text, per 10,000 files | **7** | – | 13 | 24 | 131 | 89 | 215 |
+| Failed, per 10,000 files | **7** | – | 13 | 24 | 131 | 89 | 215 |
+| Gave none of the visible words, per 10,000 files | 23 | – | **12** | 25 | 114 | 119 | 245 |
 | Right answers, all files | 33 % | 40 % | 38 % | 29 % | 29 % | 28 % | – |
 | Right answers, right file | 54 % | 55 % | 56 % | 50 % | 49 % | 43 % | – |
 | PDF layout, olmOCR-bench | 39.5 | – | 31.1 | 36.2 | 28.7 | **47.4** | 37.5 |
 | Reads DWG and DXF | yes | yes | no | DXF as text | DXF as text | no | no |
-| Trained model | no | no | no | no | no | yes | yes |
+| Layout model, as run here | no | no | no | no | no | yes | yes |
 
-`load()` is the quick call: on the same PDF and Office files it takes half the time of Tika and a third of its memory,
-and of every 10,000 files it gives no text for 7, Tika for 13. Searching all files, its text gives fewer right answers
-than Tika's (33 % against 38 %). `ingest()`, which also cuts the text into passages for search, is level with Tika in
-right answers and in time (both take 2.0× the time of `load()`). DocTwill is behind Docling on page layout and behind
-Tika on the words of a PDF. It is one package, without Java, PyTorch or a model.
+`load()` is the quick call: on the same PDF and Office files it takes half the time of Tika and a third of its memory.
+Of every 10,000 PDF and Office files of the new public files it fails on 7, Tika on 13 (an error, a time-out, a crash or
+a memory stop). But it gives none of a file's visible words more often than Tika: in 23 of every 10,000 PDF and Office
+files in which a person sees words, Tika in 12. With OCR off, a scan gives no text in any reader. Searching all files,
+its text gives fewer right answers than Tika's (33 % against 38 %). `ingest()`, which also cuts the text into passages
+for search, is level with Tika in right answers and in time (both take 2.0× the time of `load()`). DocTwill is behind
+Docling on page layout and behind Tika on the words of a PDF.
 Each number of these tables, with its counts: [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only).
 
 ### Right answers when used for search (RAG)
@@ -191,38 +200,43 @@ A language model got 1,934 questions about 692 files and had to answer them from
 | Excel with macros (512 questions) | 43 % | 45 % | 42 % | 29 % | 25 % | 21 % | – |
 | **Average** | 54 % | 55 % | 56 % | 50 % | 49 % | 43 % | – |
 
-The average counts each format once. The questions of all three question sets stand together here; each set on its own,
+The average counts each format once. The questions of all three question sets are together here; each set on its own,
 with error ranges, is on the [results page](docs/results.md#answers-to-questions). `load()`'s text is cut into the same
-fixed windows as the other readers' text, and `ingest()` cuts it into DocTwill's own passages; that is the only
-difference between the two DocTwill columns. With the same windows as the others, DocTwill's text gives fewer right
-answers than Tika's when searching all files, and the passages bring it level.
+fixed windows as the other readers' text. `ingest()` cuts it into DocTwill's own passages and adds what the text of
+`load()` does not hold: formulas and macros in words, an overview of a workbook, speaker notes, and the headings and
+column names around a hit. With the same windows as the others, the text of `load()` gives fewer right answers than
+Tika's when searching all files; `ingest()` is level with Tika.
 
 ### Text
 
-**Words found:** of the words that a person sees in the file, how many does the reader give?
+**Words found:** of the words that a person sees in a file, how many does the reader give? Average over the files.
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | 95 % | – | **98 %** | 96 % | 78 % | 84 % | 62 % |
-| Word | **100 %** | – | **100 %** | 99 % | 98 % | 98 % | – |
-| PowerPoint | **100 %** | – | **100 %** | 99 % | 98 % | 96 % | – |
-| Excel | **100 %** | – | 99 % | 22 % | 29 % | 51 % | – |
-| Excel with macros | **97 %** | – | 81 % | 29 % | 34 % | 55 % | – |
+| PDF | 96.6 % | – | **98.0 %** | 96.2 % | 95.2 % | 91.1 % | 95.1 % |
+| Word | **100.0 %** | – | 99.9 % | 98.0 % | 98.2 % | 97.8 % | – |
+| PowerPoint | **99.8 %** | – | 99.6 % | 99.1 % | 97.2 % | 96.0 % | – |
+| Excel | 99.0 % | – | **99.2 %** | 92.6 % | 92.5 % | 94.1 % | – |
+| Excel with macros | **98.3 %** | – | 98.2 % | 90.4 % | 89.9 % | 93.1 % | – |
 
-**Words that are really there:** of the words that the reader gives, how many does a person see in the file?
+**Words that are really there:** of the words that the reader gives, how many does a person see in the file? Average
+over the files for which the reader gave words.
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | **95 %** | – | 89 % | 94 % | 83 % | 94 % | **95 %** |
-| Word | **100 %** | – | 98 % | 97 % | 98 % | 82 % | – |
-| PowerPoint | **97 %** | – | 29 % | 90 % | 91 % | **97 %** | – |
-| Excel | **99 %** | – | 90 % | 89 % | 73 % | 87 % | – |
-| Excel with macros | **87 %** | – | 50 % | 52 % | 27 % | 44 % | – |
+| PDF | **96.8 %** | – | 93.2 % | 96.4 % | 93.9 % | 96.4 % | 96.0 % |
+| Word | **99.7 %** | – | 97.4 % | 97.8 % | 97.5 % | 93.2 % | – |
+| PowerPoint | **98.6 %** | – | 84.7 % | 87.1 % | 86.5 % | **98.6 %** | – |
+| Excel | **93.4 %** | – | 87.7 % | 87.2 % | 66.8 % | 75.1 % | – |
+| Excel with macros | **89.7 %** | – | 62.0 % | 62.9 % | 33.8 % | 53.9 % | – |
 
-Counted on 73,056 PDF and Office files of the 104,049 new public files. `ingest()` gives the text of `load()` in
-passages and was not counted on its own. Excel counts values the way the sheet shows them, so 12.5 % and not 0.125. In
-PDF, DocTwill leaves out page numbers and repeated page headers on purpose and lists them in
-`metadata["page_furniture"]`; that is part of its gap to Tika.
+Counted over all words together, a few very large files decide the result. Xberg, MarkItDown and Docling cut the largest
+workbooks short or do not read them, and give 22 %, 29 % and 51 % of all Excel words, DocTwill 100 % and Tika 99 %;
+these sums are on [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only). Tika ran with
+its default settings, which also print slide masters and speaker notes. Counted on the 73,056 PDF and Office files,
+among the 104,049 new public files, in which a person sees words. `ingest()` was not counted on its own. Excel counts
+values the way the sheet shows them, so 12.5 % and not 0.125. In PDF, DocTwill leaves out page numbers and repeated page
+headers on purpose and lists them in `metadata["page_furniture"]`; that is part of its gap to Tika.
 
 ### Speed
 
@@ -237,21 +251,24 @@ Time of each reader as a multiple of DocTwill's `load()`, on the files that ever
 | Excel with macros (133 files) | **1.0×** | 4.2× | 3.2× | 2.2× | 65× | 80× | – |
 | PDF and Office (1,454 files) | **1.0×** | 2.0× | 2.0× | 1.5× | 30× | 189× | – |
 
-Measured on AWS m7i.2xlarge machines, one file at a time, without a GPU. Docling and PyMuPDF4LLM run a layout model, and
-Docling would be quicker with a GPU. Seconds, the median time of a file and the memory of each reader and format are in
+Measured on AWS m7i.2xlarge machines, one file at a time, without a GPU. Docling and PyMuPDF4LLM run a layout model.
+Docling is made for a GPU: in our own trial on 20 PDFs, on another machine, a GPU took 67 s and the processor 1,978 s.
+`load()` reads a PDF of four or more pages on up to four threads, Tika on the calling thread ([how each reader was
+run](benchmarks/speed/README.md)). Seconds, the median time of a file and the memory of each reader and format are in
 [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only).
 
 ### Before you trust these numbers
 
 - We made this benchmark ourselves. The questions were written and checked by AI agents (Claude), not by people, and
   answered by one open model (Qwen3.8 Flash Next) from the first three search hits.
-- Not all files were new to us. Some were used to find faults, and earlier scores chose part of the last work. [How
-  often each set was read](docs/results.md#how-often-each-set-was-read)
+- Not all files were new to us: 54,133 of the 104,049 public files were also used to find and repair faults before the
+  build was frozen, the files of the speed test come from that half, and earlier scores chose part of the last work.
+  [How often each set was read](docs/results.md#how-often-each-set-was-read)
 - Of the three question sets, one is blind for these numbers: its 744 questions on 298 PDF and Office files of the new
   public files were written after the build was frozen and read once. There `ingest()` answers 49.3 % searching all
   files and 64.7 % given the right file, Tika 46.6 % and 68.2 %; both differences lie within the measuring error.
-- The search used a small local encoder. With Gemini Embedding 2 every reader gives far more right answers, so the
-  choice of the encoder matters more than the choice of the reader.
+- The search used a small local encoder. With Gemini Embedding 2, asked on two of the three sets, every reader gives far
+  more right answers: 25 to 34 points more when searching all files, where the readers lie 9 to 14 points apart.
 - The numbers were measured with the frozen build of 0.2.0. 0.2.1 gives the same text and takes 1.4 % to 2.4 % more
   processor time on PDF. 0.2.2 gives other text for 353 of the benchmark's 2,016 PDFs and for 437 of 6,000 other public
   PDFs, and more table rows get search units ([changelog](CHANGELOG.md)). It was not measured again. 0.3.0 adds Power BI
@@ -274,8 +291,8 @@ Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, 
 | --- | --- |
 | PDF | Text in reading order, headings, tables with and without lines, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
-| PPTX, PPT, PPS, ODP | Slides in order, tables, charts, grouped shapes; hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, charts, text boxes; formulas and macros of XLSX and XLSM |
+| PPTX, PPT, PPS, ODP | Slides in order, tables, grouped shapes; charts of PPTX as tables of the values that the file stores for them, while a chart in PPT and PPS stays an embedded object and one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
+| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas and macros of XLSX and XLSM |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
@@ -300,7 +317,7 @@ The command is a program of its own and no part of the Python package. The
 [0.3.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.0) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
-with the same tools as a [build from source](#build-from-source). Put your own scan and ZIP in the place of the two names;
+with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;
 `--ocr` needs Tesseract.
 
 ~~~sh
@@ -327,10 +344,8 @@ fn main() -> doctwill::Result<()> {
 [Loading, streams and batches](docs/loaders.md) · [Tables](docs/tables.md) · [Graph of a document](docs/graph-chunking.md) ·
 [Output for agents](docs/agent-output.md) · [From doc2mark or an older version](docs/migration.md) · [Roadmap](docs/roadmap.md)
 
-## Who maintains it, and what is stable
+## Releases and stability
 
-<!-- For the owner: who maintains DocTwill, and what you promise about stability, is yours to say. Confirm or replace the
-two sentences below; each is shown by the repository (.github/workflows/release.yml, pyproject.toml, docs/migration.md). -->
 Every version is published by one workflow, `.github/workflows/release.yml`: it tests and builds the tag of a published
 GitHub release, uploads it to PyPI and crates.io, and then installs it from outside; if a gate, a test or a build fails,
 nothing is uploaded.

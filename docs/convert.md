@@ -14,7 +14,7 @@ for item in doctwill.convert_all("inbox"):     # folder, ZIP, TAR or a list of f
     print(item.path, item.status, item.output)
 ~~~
 
-These examples describe the repository version. Follow the source build instructions to run them from this checkout. The converter needs no Python extras. Install Tesseract and language data for local OCR, or the appropriate Python extra for hosted OCR. [Build from source](../README.md#build-from-source) · [OCR providers](ocr.md#choose-one-provider)
+These examples run with `pip install doctwill`. The converter needs no Python extras. Install Tesseract and language data for local OCR, or the appropriate Python extra for hosted OCR. [OCR providers](ocr.md#choose-one-provider)
 
 ## What goes in
 

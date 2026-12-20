@@ -1,6 +1,6 @@
 # Retrieval from workbooks, drawings and structured documents
 
-These features describe the repository version. The [validation report](../benchmarks/domain/README.md) records coverage and errors for the version it measured.
+These features are in the published package. The [validation report](../benchmarks/domain/README.md) records coverage and errors for the version it measured.
 
 ## Choose the retrieval unit first
 

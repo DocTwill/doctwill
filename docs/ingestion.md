@@ -1,6 +1,6 @@
 # Ingestion for a vector index
 
-`doctwill.convert(path, to="chunks")` gives each passage as a plain dictionary. Embed each `embed[i]["text"]` and keep its `layer`. Show `text` to the model and cite it with `cite`. These examples use the repository version and need no Python extras. [Build from source](../README.md#build-from-source)
+`doctwill.convert(path, to="chunks")` gives each passage as a plain dictionary. Embed each `embed[i]["text"]` and keep its `layer`. Show `text` to the model and cite it with `cite`. These examples run with `pip install doctwill` and need no Python extras.
 
 ~~~python
 import doctwill

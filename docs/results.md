@@ -2,7 +2,7 @@
 
 DocTwill, as frozen for 0.2.0, and five other readers read the same files: [Apache Tika](https://tika.apache.org/) 3.3.1,
 [Xberg](https://github.com/xberg-io/xberg) 1.5.5 (formerly Kreuzberg), [MarkItDown](https://github.com/microsoft/markitdown)
-0.1.10, [Docling](https://github.com/docling-project/docling) 2.159.0 and [PyMuPDF4LLM](https://github.com/pymupdf/pymupdf4llm)
+0.1.10, [Docling](https://github.com/docling-project/docling) 2.159.0 and [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/)
 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules.
 The rules for every number and claim of this page were fixed before the first held-out score:
 [CONDITIONS.md](../benchmarks/claims/CONDITIONS.md).
@@ -10,11 +10,11 @@ The rules for every number and claim of this page were fixed before the first he
 ## The README's numbers: PDF and Office files only
 
 The README's tables, each number with the counts behind it, measured with the frozen build of 0.2.0. DocTwill `load()`
-is `doctwill` in the files of the benchmark, `ingest()` is `doctwill-ingest`. A dash stands where a way of reading was
-not measured.
+is `doctwill` in the files of the benchmark, `ingest()` is `doctwill-ingest`. A dash means not measured; PyMuPDF4LLM was
+run on PDF only.
 
-**Time.** Seconds over the files that every reader read, by format (PDF 478, Word 381, PowerPoint 177, Excel 284, Excel
-with macros 133, PDF and Office 1,454 files); PyMuPDF4LLM on the PDF files alone, which it reads:
+**Time.** Seconds over the PDF and Office files that every reader read, by format (PDF 478, Word 381, PowerPoint 177,
+Excel 284, Excel with macros 133, PDF and Office 1,454 files); PyMuPDF4LLM on the PDF files alone:
 
 | Seconds | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -36,7 +36,8 @@ Median time of a file:
 | Excel with macros | **12.8 ms** | 34.6 ms | 45.0 ms | 32.5 ms | 510.8 ms | 517.4 ms | – |
 | PDF and Office | **6.8 ms** | 11.8 ms | 15.9 ms | 7.9 ms | 128.4 ms | 671.9 ms | – |
 
-**Memory.** Resident memory of a warm process while it reads a file, median and largest, in MiB:
+**Memory.** Resident memory of a warm process while it reads a file, on the PDF and Office files that every reader read,
+median and largest, in MiB:
 
 | Memory MiB | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -56,33 +57,78 @@ Median time of a file:
 | Excel with macros | **760** | 1,210 | 3,834 | 1,265 | 2,730 | 6,773 | – |
 | PDF and Office | **1,181** | 1,668 | 3,834 | 1,273 | 8,764 | 7,290 | – |
 
-**Files without any text**, of the 81,852 PDF and Office files of the 104,049 new public files (30,000 PDFs for
-PyMuPDF4LLM, which reads PDF only; 594 of its 644 are time-outs). `ingest()` reads the text of `load()` and was not
-counted on its own:
+**Files that failed** (an error, a time-out, a crash or a memory stop), of the 81,852 PDF and Office files of the
+104,049 new public files (30,000 PDFs for PyMuPDF4LLM; 594 of its 644 are time-outs). A file that a reader finished
+without finding text, such as a scan without OCR, is not counted here. `ingest()` was not counted on its own:
+
+| Failed | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **33** | – | 43 | 44 | 243 | 131 | 644 |
+| Word | **1** | – | 40 | 76 | 51 | 79 | – |
+| PowerPoint | 11 | – | 9 | **5** | 34 | 35 | – |
+| Excel | **4** | – | 5 | 29 | 348 | 295 | – |
+| Excel with macros | **6** | – | 9 | 40 | 397 | 185 | – |
+| PDF and Office | **55** | – | 106 | 194 | 1,073 | 725 | 644 |
+| Per 10,000 PDF and Office files | **7** | – | 13 | 24 | 131 | 89 | 215 |
+
+**Gave none of the visible words:** of the 73,056 PDF and Office files in which a person sees words, the files for which
+a reader gave none of them, whether it failed or finished (26,351 PDFs for PyMuPDF4LLM). With OCR off, a scan gives no
+text in any reader:
+
+| Gave none | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 107 | – | **67** | 93 | 270 | 416 | 646 |
+| Word | **0** | – | 4 | 21 | 29 | 26 | – |
+| PowerPoint | **2** | – | 3 | 9 | 36 | 34 | – |
+| Excel | 57 | – | **2** | 24 | 277 | 246 | – |
+| Excel with macros | **2** | – | 9 | 38 | 223 | 149 | – |
+| PDF and Office | 168 | – | **85** | 185 | 835 | 871 | 646 |
+| Per 10,000 PDF and Office files | 23 | – | **12** | 25 | 114 | 119 | 245 |
+
+**Words found** (recall) and **words that are really there** (precision), counted on the 73,056 PDF and Office files of
+the new public files in which a person sees words (PDF 26,351, Word 19,818, PowerPoint 9,189, Excel 11,781, Excel with
+macros 5,917).
+
+Words found, average over the files:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Files without any text | **55** | – | 106 | 194 | 1,073 | 725 | 644 |
-| Per 10,000 files | **7** | – | 13 | 24 | 131 | 89 | 215 |
+| PDF | 96.6 % | – | **98.0 %** | 96.2 % | 95.2 % | 91.1 % | 95.1 % |
+| Word | **100.0 %** | – | 99.9 % | 98.0 % | 98.2 % | 97.8 % | – |
+| PowerPoint | **99.8 %** | – | 99.6 % | 99.1 % | 97.2 % | 96.0 % | – |
+| Excel | 99.0 % | – | **99.2 %** | 92.6 % | 92.5 % | 94.1 % | – |
+| Excel with macros | **98.3 %** | – | 98.2 % | 90.4 % | 89.9 % | 93.1 % | – |
 
-**Words found** (recall) and **words that are really there** (precision), counted on the 73,056 PDF and Office files of
-the new public files that have a reference of the words a person sees (PDF 26,351, Word 19,818, PowerPoint 9,189, Excel
-11,781, Excel with macros 5,917):
+Words that are really there, average over the files for which the reader gave words:
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **96.8 %** | – | 93.2 % | 96.4 % | 93.9 % | 96.4 % | 96.0 % |
+| Word | **99.7 %** | – | 97.4 % | 97.8 % | 97.5 % | 93.2 % | – |
+| PowerPoint | **98.6 %** | – | 84.7 % | 87.1 % | 86.5 % | **98.6 %** | – |
+| Excel | **93.4 %** | – | 87.7 % | 87.2 % | 66.8 % | 75.1 % | – |
+| Excel with macros | **89.7 %** | – | 62.0 % | 62.9 % | 33.8 % | 53.9 % | – |
+
+Counted over all words together, a few very large files decide the result; most of all where a reader cuts the largest
+workbooks short or does not read them, and in PowerPoint, where Tika with its default settings also prints slide masters
+and speaker notes. Words found, over all words:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | PDF | 95.4 % | – | **97.9 %** | 95.8 % | 78.5 % | 84.0 % | 61.8 % |
 | Word | **100.0 %** | – | 99.9 % | 98.9 % | 97.8 % | 97.9 % | – |
-| PowerPoint | **99.8 %** | – | 99.6 % | 99.4 % | 97.5 % | 96.5 % | – |
-| Excel | **99.8 %** | – | 98.9 % | 21.6 % | 29.4 % | 50.9 % | – |
-| Excel with macros | **97.0 %** | – | 80.7 % | 28.9 % | 33.7 % | 55.0 % | – |
+| PowerPoint | **99.7 %** | – | 99.6 % | 99.4 % | 97.5 % | 96.5 % | – |
+| Excel | **99.8 %** | – | 98.9 % | 21.7 % | 29.4 % | 50.9 % | – |
+| Excel with macros | **97.0 %** | – | 80.7 % | 28.9 % | 33.6 % | 55.0 % | – |
+
+Words that are really there, over all words:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | PDF | 94.8 % | – | 89.1 % | 94.2 % | 83.0 % | 93.8 % | **95.2 %** |
 | Word | **99.6 %** | – | 97.8 % | 96.5 % | 98.5 % | 82.2 % | – |
-| PowerPoint | 97.1 % | – | 28.5 % | 90.3 % | 90.5 % | **97.2 %** | – |
-| Excel | **98.6 %** | – | 89.7 % | 89.1 % | 72.9 % | 86.9 % | – |
+| PowerPoint | 97.1 % | – | 28.6 % | 90.3 % | 90.5 % | **97.2 %** | – |
+| Excel | **98.6 %** | – | 89.7 % | 89.1 % | 72.9 % | 86.8 % | – |
 | Excel with macros | **87.0 %** | – | 49.6 % | 51.8 % | 26.9 % | 44.2 % | – |
 
 **Right answers**, the questions of all question sets together, plain shares, each format once in the average. Searching
@@ -108,7 +154,7 @@ Given the right file:
 | Excel with macros, 512 questions | 42.6 % | 44.9 % | 42.0 % | 29.3 % | 25.4 % | 20.9 % | – |
 | Average | 54.3 % | 54.9 % | 56.4 % | 50.0 % | 49.3 % | 43.4 % | – |
 
-Each set on its own, with its error range and its difference to Tika, stands under [Answers to
+Each set on its own, with its error range and its difference to Tika, is under [Answers to
 questions](#answers-to-questions).
 
 **Layout of PDF pages** (olmOCR-bench; how it was run under [Layout of PDF pages](#layout-of-pdf-pages-olmocr-bench)):
@@ -207,7 +253,7 @@ made more than a fifth of its files, else by its questions. Beside each value st
 | Docling 2.159.0 † | 32.8 % (29.4 % to 36.3 %) | 22.3 % (16.2 % to 28.9 %) | 27.5 % (23.8 % to 31.2 %) | 27.5 % (23.8 % to 31.2 %) |
 | PyMuPDF4LLM 2.2 †, its PDF share ‡ | 51.3 % | 32.5 % (23.7 % to 41.8 %) | 35.8 % | 35.8 % |
 
-‡ PyMuPDF4LLM reads PDF only, so its row gives its share on PDF, not a mean of five formats that it mostly does not read.
+‡ We ran PyMuPDF4LLM on PDF, the format it is made for, so its row gives its share on PDF, not a mean of five formats.
 On PDF with the file known it answers 65.1 % on the new public files, third after Tika and `load()` with 67.1 % each (`ingest()`
 59.2 %); 54.4 % on the benchmark files, second after Tika's 55.9 %; and 43.3 % on the new documents, the
 most of all seven in both readings (DocTwill `ingest()` 38.3 % in both, `load()` 37.5 % in the last and 40.8 % in the first).
@@ -471,9 +517,10 @@ those above.
 | PyMuPDF4LLM 2.2 †, its PDF share | 43.3 % | 60.0 % | 35.8 % | 60.0 % |
 
 Every reader answers far more with Gemini Embedding 2: 8.6 to 16.6 points more with the file known and 25.4 to 34.4
-points more over the whole index, and more in each of the five formats; PyMuPDF4LLM, which reads only PDF, 10.4 to
+points more over the whole index, and more in each of the five formats; PyMuPDF4LLM, which we ran on PDF, 10.4 to
 24.2 points more on PDF. `ingest()` gains 14.4 to 32.8 points and Tika 9.8 to 27.9, while the
-two stay within 3.6 points of each other with either encoder: the encoder matters more than the reader. Paired on the
+two stay within 3.6 points of each other with either encoder: searching all files, the encoder matters more than the
+reader. Paired on the
 same questions, against Tika, with the local encoder and with Gemini:
 
 - Benchmark files, file known: `ingest()` -2.8 points (-7.4 to +1.9) and +1.8 points (-4.7 to +9.0); `load()` +0.8 points (-2.7 to +4.6) and +3.9 points (+0.01 to +7.6).
@@ -489,7 +536,8 @@ trails Tika over the whole index of the new documents, as above. As for every an
 
 Five readers read all 104,049 public files in ten formats, PyMuPDF4LLM the 30,000 PDFs among them. One half
 (54,133 files) was also used to find and repair faults before the freeze. The other half (49,916 files) was first
-opened for this reading. Files read gave text; a time-out counts only when it came again on a second reading. By half,
+opened for this reading. A file counts as read when the reader finished it, also when it found no text in it, as in a
+scan without OCR; a time-out counts only when it came again on a second reading. By half,
 the share of files read and the share of the PDF words that a person sees:
 
 | Reader | Files read, first half | Files read, second half | PDF words seen, first half | PDF words seen, second half |
@@ -498,14 +546,14 @@ the share of files read and the share of the PDF words that a person sees:
 | Apache Tika | 99.46 % of 54,133 | 99.45 % of 49,916 | 97.6 % | 98.3 % |
 | Xberg | 95.71 % of 54,133 | 95.10 % of 49,916 | 95.6 % | 96.0 % |
 | MarkItDown | 86.79 % of 54,133 | 85.66 % of 49,916 | 76.3 % | 81.5 % |
-| Docling † | 90.61 % of 54,133 | 89.60 % of 49,916 | 82.8 % | 85.7 % |
+| Docling † | 90.61 % of 54,133 | 89.60 % of 49,916 | 82.8 % | 85.6 % |
 | PyMuPDF4LLM †, PDF only | 97.85 % of 17,001 | 97.85 % of 12,999 | 60.5 % | 63.7 % |
 
 The first half was also used to find faults; the second was first opened for this reading. PDF words are counted on 14,940 and 11,411 PDFs. On the second half DocTwill is not measurably worse against the other readers: file by file the gaps on the two halves cannot be told apart (against Tika, the PDF words per file change by -0.12 points, -0.32 to +0.09), and the larger word-weighted PDF gap on the second half comes mostly from one large PDF on which DocTwill ran out of memory. This was measured with f017b3bd. Of its four hard stops, all on PDF, two read now: a file that took 300 s reads in 0.6 s since 0.2.0, with the same text, and that large PDF, a book of 24 MB, since 0.2.1. Neither release changed the output of the 6,605 benchmark files.
 
 Over all files:
 
-| Reader | Files read | Without text | Time-outs | Refused | Not supported | Crashes, memory stops |
+| Reader | Files read | Not read | Time-outs | Refused | Not supported | Crashes, memory stops |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | DocTwill | 103,983 of 104,049 | 66 | 3 | 55 | 7 | 1 |
 | Apache Tika | 103,480 of 104,049 | 569 | 0 | 568 | 0 | 1 |
@@ -523,6 +571,11 @@ Words of a file's own XML that a reader left out without a notice, per 1,000 wor
 | Xberg | 4.2 | 3.2 | 1.3 | 8.5 |
 | MarkItDown | 4.8 | 14 | 16 | 45 |
 | Docling † | 12 | 20 | 17 | 270 |
+
+One notice excuses every missing word of its file, and the readers give notices very differently: `load()` gives one on
+67 % of the XLSM files, Tika on 6 %, Xberg on 16 %, MarkItDown on 5 %, Docling on 12 %. On the files for which no reader
+gave a notice, `load()` still leaves out fewer words than every other reader, per 1,000 words: DOCX 0.20 against Tika's
+0.33, PPTX 0.40 against Tika's 0.63, XLSX 0.0041 against Tika's 0.75, XLSM 0.030 against Tika's 0.26.
 
 Of the words that a person sees in a PDF: the share that a reader gives (recall), and the share of its words that a person
 sees (precision):
@@ -569,7 +622,11 @@ used to find faults (no speed work was done on them), one at a time, on AWS m7i.
 nothing else on them): three for the fast readers, four for Docling on every fourth file, two for PyMuPDF4LLM on every
 second PDF. For the fast readers a file's time is the median of their three machines; Docling and PyMuPDF4LLM read each file
 once, and DocTwill `load()` read the same files beside them on the same machine. Docling and PyMuPDF4LLM
-ran on the CPU with their layout models; Docling is made for a GPU and would be quicker with one.
+ran on the CPU with their layout models.
+
+Docling is made for a GPU: in our own trial on 20 PDFs, on another machine, a GPU took 67 s and the processor 1,978 s.
+`load()` reads a PDF of four or more pages on up to four threads, Tika on the calling thread ([how each reader was
+run](../benchmarks/speed/README.md)).
 
 Seconds on the files that both read (the other reader's ÷ DocTwill `load()`'s):
 
@@ -582,7 +639,8 @@ Seconds on the files that both read (the other reader's ÷ DocTwill `load()`'s):
 | Docling † | 7,236.8 to 24.2 (299.37) | 343.4 to 2.7 (125.68) | 545.6 to 3.4 (160.66) | 306.1 to 10.8 (28.34) | 563.7 to 7.1 (79.81) | 9,606.6 to 49.9 (192.38) |
 | PyMuPDF4LLM †, PDF only | 1,740.2 to 36.4 (47.87) | | | | | 1,740.2 to 36.4 (47.87) |
 
-Each reader over all 2,000 files. Memory is the resident memory of a warm process while it reads a file, including what
+Each reader over all 2,000 files, also DOC, XLS, PPT and drawings, so the values differ from those of the README.
+Memory is the resident memory of a warm process while it reads a file, including what
 it still holds from the files before (median and largest); the first document is counted from the start of the process
 to the end of its first file, a five-page PDF:
 
