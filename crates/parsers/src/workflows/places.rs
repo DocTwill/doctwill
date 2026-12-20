@@ -393,6 +393,10 @@ impl Places {
     ) -> Option<Place> {
         match word {
             "sheets" | "worksheets" if base.workbook => {
+                // A number is the position of a sheet and says nothing about its name.
+                if self.values.number(args).is_some() {
+                    return None;
+                }
                 let name = self.values.text(args)?;
                 if !public(&name) || name.trim().is_empty() {
                     return None;

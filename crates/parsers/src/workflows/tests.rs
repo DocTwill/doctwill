@@ -443,6 +443,32 @@ fn form_events_require_a_designer_module() {
 }
 
 #[test]
+fn a_sheet_by_its_position_has_no_name() {
+    let p = read(
+        r#"Sub Second()
+Sheets(2).Range("A1").Value = 1
+n = 3
+Worksheets(n).Range("B2").ClearContents
+Sheets("2").Range("C3").ClearContents
+Sheets(1).PrintOut
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    assert!(
+        text.contains("clears the contents of 2!C3 (line 5)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Lines 2, 4, 6 have unresolved actions or runtime values."),
+        "{text}"
+    );
+    for wrong in ["2!A1", "3!B2", "sheet 1"] {
+        assert!(!text.contains(wrong), "{wrong} in {text}");
+    }
+}
+
+#[test]
 fn menu_and_key_assignments_are_not_calls() {
     let items = read(
         r#"Sub Setup()
