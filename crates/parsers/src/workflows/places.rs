@@ -438,7 +438,15 @@ impl Places {
                 }
             }
             "rows" | "columns" if base.is_sheet() => {
-                let axis = self.values.text(args)?;
+                let mut axis = self.values.text(args)?;
+                // A number counts columns here, while an address has their letters.
+                if word == "columns"
+                    && let Ok(n) = axis.parse::<u32>()
+                {
+                    let column = n.checked_sub(1).filter(|&c| c < 16_384)?;
+                    axis = address(0, column);
+                    axis.pop();
+                }
                 let axis = if axis.contains(':') {
                     axis
                 } else {

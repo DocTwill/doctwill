@@ -399,6 +399,32 @@ End Sub"#,
 }
 
 #[test]
+fn a_column_by_its_number_is_no_row() {
+    let p = read(
+        r#"Sub Tidy()
+Worksheets("Data").Columns(2).ClearContents
+Worksheets("Data").Rows(2).ClearContents
+Worksheets("Data").Columns(28).PrintOut
+Worksheets("Data").Columns("C:D").ClearContents
+Worksheets("Data").Columns(16385).ClearContents
+Worksheets("Data").Columns(0).ClearContents
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "clears the contents of Data!B:B (line 2)",
+        "clears the contents of Data!2:2 (line 3)",
+        "prints Data!AB:AB (line 4)",
+        "clears the contents of Data!C:D (line 5)",
+        "Lines 6, 7 have unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert_eq!(text.matches("2:2").count(), 1, "{text}");
+}
+
+#[test]
 fn form_events_require_a_designer_module() {
     let mut ctx = Context::default();
     ctx.forms.insert("orders".into());
