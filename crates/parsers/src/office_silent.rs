@@ -2,12 +2,17 @@
 //! The headers and footers of a .doc file are read only then: its reader
 //! cannot tell which of them a page shows.
 use super::{render, text::Writer};
+use crate::visibility::truth;
 use crate::{
     services::Session,
     without_text::{Shows, WithoutText, silent},
 };
 use doctwill_core::{Builder, Result, Source};
 use office_oxide::ir::{Element, HeaderFooter, Section};
+use roxmltree::Node;
+use std::collections::HashMap;
+use std::io::{Cursor, Read, Seek};
+use zip::ZipArchive;
 
 /// What the text of the document leaves out.
 #[derive(Default)]
@@ -52,6 +57,21 @@ impl Silent {
 
     pub(super) fn slide(&mut self, number: usize, shows: Shows) {
         self.slides.add(number, shows);
+    }
+
+    /// A slide whose shapes hold no picture can still show one, behind them:
+    /// see [`backdrops`]. Only decks with such slides open their layouts.
+    pub(super) fn backdrops(&mut self, package: &[u8]) {
+        let wanted = self.slides.of(Shows::NoPicture).to_vec();
+        if wanted.is_empty() {
+            return;
+        }
+        let Ok(mut zip) = ZipArchive::new(Cursor::new(package)) else {
+            return;
+        };
+        let shown = backdrops(&mut zip, &wanted);
+        self.slides
+            .recount(&shown, Shows::NoPicture, Shows::Pictures);
     }
 
     pub(super) fn report(
@@ -120,4 +140,211 @@ fn pictures(elements: &[Element]) -> bool {
         }
     }
     false
+}
+
+/// What a slide, layout or master shows by itself.
+#[derive(Clone)]
+struct Look {
+    /// Its own background, if it has one (`cSld/bg`); else it inherits one.
+    background: Option<Background>,
+    /// A picture, or a shape filled with one, that shows (see [`shows_picture`]).
+    pictures: bool,
+    /// `showMasterSp`: whether the shapes of the parts above show on it.
+    above: bool,
+    /// The part it inherits from: a slide's layout, a layout's master, a master's theme.
+    next: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Background {
+    Picture,
+    /// A style of the theme (`bgRef idx`).
+    Theme(usize),
+    Other,
+}
+
+/// Of the slides `wanted` (numbers in the order of the presentation), those
+/// that show a picture which is no shape of their own: a background picture,
+/// of the slide or of the layout or master it inherits its background from,
+/// and the pictures placed on its layout and master, which show unless the
+/// slide or the layout says `showMasterSp="0"` (ISO/IEC 29500-1 §19.3.1.1,
+/// §19.3.1.38). A placeholder of a layout or a master only prompts for
+/// content: it shows nothing on a slide. What cannot be read shows nothing.
+fn backdrops<R: Read + Seek>(zip: &mut ZipArchive<R>, wanted: &[usize]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let Some(order) = slide_parts(zip) else {
+        return found;
+    };
+    let mut looked = HashMap::new();
+    for &number in wanted {
+        let Some(part) = number.checked_sub(1).and_then(|i| order.get(i)) else {
+            continue;
+        };
+        let Some(slide) = look(zip, &mut looked, part, true) else {
+            continue;
+        };
+        let layout = slide
+            .next
+            .as_deref()
+            .and_then(|p| look(zip, &mut looked, p, false));
+        let master = layout
+            .as_ref()
+            .and_then(|l| l.next.as_deref())
+            .and_then(|p| look(zip, &mut looked, p, false));
+        let parts = [Some(&slide), layout.as_ref(), master.as_ref()];
+        let background = parts.iter().flatten().find_map(|look| look.background);
+        let theme = master.as_ref().and_then(|m| m.next.as_deref());
+        let backdrop = match background {
+            Some(Background::Picture) => true,
+            Some(Background::Theme(idx)) => theme.is_some_and(|t| theme_picture(zip, t, idx)),
+            _ => false,
+        };
+        let layout_shows = slide.above && layout.as_ref().is_some_and(|l| l.pictures);
+        let master_shows = slide.above
+            && layout.as_ref().is_some_and(|l| l.above)
+            && master.as_ref().is_some_and(|m| m.pictures);
+        if backdrop || slide.pictures || layout_shows || master_shows {
+            found.push(number);
+        }
+    }
+    found
+}
+
+/// The slide parts in the order of the presentation.
+fn slide_parts<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Option<Vec<String>> {
+    let part = "ppt/presentation.xml";
+    let links = crate::sheet_media::links(zip, part, "slide").ok()?;
+    let xml = crate::tree::text(zip, part).ok()?;
+    let doc = crate::tree::parse(&xml).ok()?;
+    let list = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "sldIdLst")?;
+    let ids = list.children().filter(|n| n.tag_name().name() == "sldId");
+    let parts = ids.map(|n| {
+        let id = crate::office::names::relationship(n, "id")?;
+        links.get(id).cloned()
+    });
+    parts.collect()
+}
+
+fn look<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    looked: &mut HashMap<String, Option<Look>>,
+    part: &str,
+    slide: bool,
+) -> Option<Look> {
+    if let Some(known) = looked.get(part) {
+        return known.clone();
+    }
+    let found = read_look(zip, part, slide);
+    looked.insert(part.to_owned(), found.clone());
+    found
+}
+
+fn read_look<R: Read + Seek>(zip: &mut ZipArchive<R>, part: &str, slide: bool) -> Option<Look> {
+    let xml = crate::tree::text(zip, part).ok()?;
+    let doc = crate::tree::parse(&xml).ok()?;
+    let root = doc.root_element();
+    let common = child(root, "cSld")?;
+    let background = child(common, "bg").map(|bg| {
+        if bg.descendants().any(picture_link) {
+            Background::Picture
+        } else if let Some(idx) = child(bg, "bgRef").and_then(|r| r.attribute("idx")?.parse().ok())
+        {
+            Background::Theme(idx)
+        } else {
+            Background::Other
+        }
+    });
+    let pictures = child(common, "spTree")
+        .is_some_and(|tree| tree.descendants().any(|shape| shows_picture(shape, slide)));
+    let above = root
+        .attribute("showMasterSp")
+        .is_none_or(|v| truth(v) != Some(false));
+    let next = match root.tag_name().name() {
+        "sld" => "slideLayout",
+        "sldLayout" => "slideMaster",
+        _ => "theme",
+    };
+    let next = crate::sheet_media::links(zip, part, next)
+        .ok()?
+        .into_values()
+        .next();
+    Some(Look {
+        background,
+        pictures,
+        above,
+        next,
+    })
+}
+
+/// A picture, or a shape filled with one, that is not hidden, by itself or by
+/// a group around it, and is not kept only for readers of older markup
+/// (`mc:Fallback`). Outside a slide a placeholder shows nothing.
+fn shows_picture(shape: Node<'_, '_>, slide: bool) -> bool {
+    let fill = match shape.tag_name().name() {
+        "pic" => child(shape, "blipFill"),
+        "sp" => child(shape, "spPr").and_then(|p| child(p, "blipFill")),
+        _ => None,
+    };
+    if !fill.is_some_and(|f| f.children().any(picture_link)) {
+        return false;
+    }
+    let mut around = shape
+        .ancestors()
+        .take_while(|a| a.tag_name().name() != "spTree");
+    let hidden = around.any(|a| {
+        a.tag_name().name() == "Fallback"
+            || non_visual(a)
+                .and_then(|nv| child(nv, "cNvPr"))
+                .and_then(|c| c.attribute("hidden"))
+                .is_some_and(|v| truth(v) == Some(true))
+    });
+    let placeholder = !slide
+        && non_visual(shape)
+            .and_then(|nv| child(nv, "nvPr"))
+            .is_some_and(|p| child(p, "ph").is_some());
+    !hidden && !placeholder
+}
+
+/// A picture that refers to its bytes (`a:blip r:embed` or `r:link`).
+fn picture_link(node: Node<'_, '_>) -> bool {
+    node.tag_name().name() == "blip"
+        && (crate::office::names::relationship(node, "embed").is_some()
+            || crate::office::names::relationship(node, "link").is_some())
+}
+
+/// Whether the theme's fill style that a background refers to is a picture
+/// (ISO/IEC 29500-1 §19.3.1.3: 1 to 999 count in the fill styles, from 1001
+/// in the background fill styles).
+fn theme_picture<R: Read + Seek>(zip: &mut ZipArchive<R>, theme: &str, idx: usize) -> bool {
+    let (list, at) = match idx {
+        1..=999 => ("fillStyleLst", idx - 1),
+        1001.. => ("bgFillStyleLst", idx - 1001),
+        _ => return false,
+    };
+    let Ok(xml) = crate::tree::text(zip, theme) else {
+        return false;
+    };
+    let Ok(doc) = crate::tree::parse(&xml) else {
+        return false;
+    };
+    doc.descendants()
+        .find(|n| n.tag_name().name() == list)
+        .and_then(|l| l.children().filter(Node::is_element).nth(at))
+        .is_some_and(|fill| {
+            fill.tag_name().name() == "blipFill" && fill.children().any(picture_link)
+        })
+}
+
+fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+    node.children().find(|n| n.tag_name().name() == name)
+}
+
+/// The non-visual properties of a shape (`nvPicPr`, `nvSpPr`, `nvGrpSpPr`, ...).
+fn non_visual<'a, 'input>(shape: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    shape.children().find(|n| {
+        let name = n.tag_name().name();
+        name.starts_with("nv") && name.ends_with("Pr")
+    })
 }

@@ -425,6 +425,7 @@ fn read(
     {
         bytes = padded.into();
     }
+    let deck = (kind == Office::Pptx).then(|| bytes.clone());
     let document = names::open(bytes, kind, &settings, &out.doc.metadata.filename)?;
     if let Some(doc) = document.as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
@@ -656,6 +657,9 @@ fn read(
         out.field("block_shapes", shape_ids);
     }
     crate::media::drawn_report(out, session);
+    if let Some(deck) = &deck {
+        silent.backdrops(deck);
+    }
     silent.report(out, session, &mut writer, slides)
 }
 

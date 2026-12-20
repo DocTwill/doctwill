@@ -30,6 +30,30 @@ impl WithoutText {
         self.0.entry(shows).or_default().push(number);
     }
 
+    /// The numbers counted as one kind.
+    pub(crate) fn of(&self, shows: Shows) -> &[usize] {
+        self.0.get(&shows).map_or(&[], Vec::as_slice)
+    }
+
+    /// Count these numbers as another kind.
+    pub(crate) fn recount(&mut self, numbers: &[usize], from: Shows, to: Shows) {
+        if numbers.is_empty() {
+            return;
+        }
+        let mut numbers = numbers.to_vec();
+        numbers.sort_unstable();
+        if let Some(list) = self.0.get_mut(&from) {
+            list.retain(|n| numbers.binary_search(n).is_err());
+            if list.is_empty() {
+                self.0.remove(&from);
+            }
+        }
+        let list = self.0.entry(to).or_default();
+        list.extend_from_slice(&numbers);
+        list.sort_unstable();
+        list.dedup();
+    }
+
     /// One warning for each kind, so a long scan does not fill the list of
     /// warnings. Blank pages are only worth one if the file has no text at all.
     /// `ocr` says whether the caller could still ask for OCR.

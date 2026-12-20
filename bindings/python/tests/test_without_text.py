@@ -142,6 +142,61 @@ def test_slides_without_text_say_what_they_show(tmp_path):
     ]
 
 
+NAMES = (
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+)
+
+
+def placed_picture(rid, hidden=False, placeholder=False):
+    """A picture shape as PowerPoint writes it."""
+    flag = ' hidden="1"' if hidden else ""
+    ph = '<p:ph type="pic" idx="20"/>' if placeholder else ""
+    return (
+        f'<p:pic {NAMES}><p:nvPicPr><p:cNvPr id="90" name="Logo"{flag}/><p:cNvPicPr/><p:nvPr>{ph}</p:nvPr>'
+        f'</p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+    )
+
+
+def test_slides_that_show_a_background_or_layout_picture_say_so(tmp_path):
+    pptx = pytest.importorskip("pptx")
+    from pptx.oxml import parse_xml
+
+    deck = pptx.Presentation()
+    layouts = deck.slide_layouts
+    # A picture placed on a layout shows behind the slides made from it; a hidden one or a
+    # placeholder, which only prompts for content, shows nothing.
+    for layout, kwargs in (
+        (layouts[5], {}),
+        (layouts[7], {"hidden": True}),
+        (layouts[8], {"placeholder": True}),
+    ):
+        _, rid = layout.part.get_or_add_image_part(picture())
+        layout.shapes._spTree.append(parse_xml(placed_picture(rid, **kwargs)))
+    plan = [layouts[6], layouts[5], layouts[5], layouts[6], layouts[7], layouts[8]]
+    slides = [deck.slides.add_slide(layout) for layout in plan]
+    for slide in slides:
+        for shape in list(slide.placeholders):
+            shape._element.getparent().remove(shape._element)
+    _, rid = slides[0].part.get_or_add_image_part(picture())
+    background = (
+        f'<p:bg {NAMES}><p:bgPr><a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch>'
+        "</a:blipFill><a:effectLst/></p:bgPr></p:bg>"
+    )
+    slides[0]._element.cSld.insert(0, parse_xml(background))
+    slides[2]._element.set("showMasterSp", "0")
+    slides[3].background.fill.solid()
+    deck.save(tmp_path / "backdrops.pptx")
+    doc = doctwill.load(tmp_path / "backdrops.pptx")
+    assert not doc.content and doc.warnings == [
+        "No text in slides 1-2: only pictures. OCR may be required.",
+        "No text or picture in slides 3-6.",
+    ]
+
+
 def pdf(path, pages, info="", catalog="", picture=(1, "x")):
     """Write one page for each content stream. The picture is square, grey, `side` pixels wide."""
     side, pixels = picture
