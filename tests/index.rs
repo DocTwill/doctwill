@@ -497,7 +497,7 @@ fn merged_cells_stand_below_the_names_of_their_columns() {
     // A cell that reaches down is in each of its rows, but read once for the index.
     assert_eq!(
         grid.text,
-        "Item | EUR | EUR\n| Pump | 1 \\| 2 | -3 &lt; x |\n| Pump | 4 |"
+        "Item | EUR | EUR\n| Pump | 1 \\| 2 | -3 < x |\n| Pump | 4 |"
     );
     assert_eq!(grid.index_text, "Site\nItem  EUR\nPump  1 | 2  -3 < x");
     // A long cell is cut. Each piece drops its own separators only.

@@ -7,8 +7,8 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from typing import Literal, TypedDict
 
-from ._index import passage, table
-from ._native import count_tokens, index_text
+from ._index import passage, projections, table
+from ._native import count_tokens
 from ._units import UNIT, counter, heads, units, widen
 
 LayerKind = Literal["content", "scope", "detail", "relation"]
@@ -173,7 +173,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     refs = packet.get("context_nodes") or []
     evidence = _unique(e.get("id") for e in packet.get("evidence", ()))
     scope, parents = _scope(packet, refs)
-    scope = index_text(scope)
+    scope = projections(packet)[0](scope)
     budget = min(256, getattr(packet, "_limit", 4096))
     layers: list[EmbeddingLayer] = []
     seen: dict[str, set] = {}

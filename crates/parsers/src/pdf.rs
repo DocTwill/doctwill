@@ -855,6 +855,7 @@ fn write(
     let mut review = Vec::new();
     let mut figure_text = Vec::new();
     let mut reflowed = Vec::new();
+    let mut converted = Vec::new();
     let mut row_pages = Vec::new();
     // The corner of each page that its boxes are measured from.
     let mut origins = Vec::new();
@@ -1261,6 +1262,7 @@ fn write(
                         Some(accented) => (accented, super::pdf_accents::key),
                         None => (view, clean_key),
                     };
+                    converted.push(page);
                     page_text(
                         out,
                         &spans,
@@ -1503,7 +1505,32 @@ fn write(
         out.field("unread_pages", unread);
     }
     super::pdf_ligatures::finish(&mut out.doc);
+    plain_bars(&mut out.doc, &converted);
     Ok(())
+}
+
+// The converter puts a backslash before a bar that begins a line, so that
+// no reader takes the line for a row of a table. `pages` are those it wrote.
+fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
+    for (i, block) in doc.blocks.iter().enumerate() {
+        let Source::Page { page } = block.source else {
+            continue;
+        };
+        let Some(text) = doc.content.get(block.start..block.end) else {
+            continue;
+        };
+        let bar = |line: &str| line.trim_start().starts_with("\\|");
+        if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
+        {
+            continue;
+        }
+        let lines = text.split('\n').map(|line| match bar(line) {
+            true => line.replacen('\\', "", 1),
+            false => line.to_owned(),
+        });
+        let text = lines.collect::<Vec<_>>().join("\n");
+        doc.unescaped.insert(i, text);
+    }
 }
 
 // A scanner can store one illustration as abutting image XObjects. Test

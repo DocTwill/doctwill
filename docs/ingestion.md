@@ -38,6 +38,8 @@ The input can be a path, bytes, a binary file, a directory, a ZIP, TAR, TGZ or T
 
 `records()` yields pairs of index text and evidence packet. The first string corresponds to the `content` layer. Use `packet["text"]` for quotations and numeric lookups. Index text can omit table rules, empty cells, emphasis marks and plain amounts. It can also add a title, heading or field label to make a passage easier to find.
 
+`packet["text"]` and every excerpt hold the words of the file: `R&D` and `< 5 mg`, not `R&amp;D` and `&lt; 5 mg`. Only the Markdown output has escapes. Marks that carry meaning stay, such as heading signs, emphasis, links and the bars between table cells. In a table row, `<br>` is a line break inside a cell, and a bar inside a cell is written `\|` so that the row keeps its columns. A star that touches a mark of emphasis keeps its backslash as well. Passages from a Markdown or text file are the author’s own lines. Spans count characters of this text.
+
 ~~~python
 from doctwill import index_text
 

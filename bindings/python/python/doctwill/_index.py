@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ._native import count_tokens, index_rows, index_text
+from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
 
 # Two spaces keep a cell boundary for encoders that read spacing, and cost the others nothing.
 GAP = "  "
@@ -28,23 +28,32 @@ def lettered(packet, text: str) -> str:
     return lettering if lettering is not None and text == packet.get("text") else text
 
 
+def projections(packet: dict):
+    """What drops the marks from the prose and from the table rows of a packet's text. The lines of a text file are
+    the author's own Markdown, escapes and all. Any other text stands in a packet as its file has it."""
+    if next(iter(packet.get("evidence") or ()), {}).get("type") == "lines":
+        return index_text, index_rows
+    return _plain_index_text, _plain_index_rows
+
+
 def project(packet: dict, text: str) -> str:
     """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
     text = lettered(packet, text)
+    prose, rows = projections(packet)
     kind = packet.get("kind")
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return text
     text = _labels(text)
     if kind not in _TABLE:
-        return index_text(text)
+        return prose(text)
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
             return _placed(text)
         if "slide" in next(iter(packet.get("evidence", ())), {}):
             return _slide(text) or text
-    return index_rows(text)
+    return rows(text)
 
 
 def passage(packet: dict) -> str:
@@ -103,5 +112,5 @@ def _slide(text):
     """Slide tables join raw cells with a pipe. Trust it only if every row has the same width."""
     rows = [line.split(" | ") for line in text.split("\n")]
     if len({len(row) for row in rows if len(row) > 1}) != 1 or sum(len(row) > 1 for row in rows) < 2:
-        return index_text(text)
+        return _plain_index_text(text)
     return "\n".join(filter(None, (GAP.join(cell for cell in row if cell.strip()) for row in rows)))

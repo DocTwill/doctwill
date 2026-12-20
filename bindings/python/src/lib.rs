@@ -331,7 +331,10 @@ impl PyDocument {
     /// The compatibility view represents each table as one element.
     /// Collapse rows before crossing the Python boundary, borrowing the
     /// original UTF-8 slice instead of encoding and slicing it in Python.
-    fn _compat_blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    /// With `plain`, each text stands as the file has it: passages are text,
+    /// and only Markdown needs escapes.
+    #[pyo3(signature=(*, plain=false))]
+    fn _compat_blocks(&self, py: Python<'_>, plain: bool) -> PyResult<Py<PyAny>> {
         let doc = &self.0;
         let mut tables = doc.tables.iter().peekable();
         let mut items = Vec::new();
@@ -348,10 +351,11 @@ impl PyDocument {
                 }
                 _ => (block.kind, i + 1),
             };
-            let text = doc
-                .content
-                .get(block.start..doc.blocks[end - 1].end)
-                .ok_or_else(|| DocumentError::new_err("invalid block offsets"))?;
+            let text = match plain {
+                true => doc.plain_range(i, end),
+                false => (doc.content.get(block.start..doc.blocks[end - 1].end)).map(Cow::from),
+            };
+            let text = text.ok_or_else(|| DocumentError::new_err("invalid block offsets"))?;
             let source = Located {
                 source: &block.source,
                 reading: block.reading,
@@ -1132,6 +1136,18 @@ fn index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>
     project(text, doctwill::index_rows)
 }
 
+/// `index_text` for the text of a passage, where `&lt;` is what the file says and no escape.
+#[pyfunction]
+fn _plain_index_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_index_text)
+}
+
+/// `index_rows` for the text of a passage.
+#[pyfunction]
+fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_index_rows)
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1193,6 +1209,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;

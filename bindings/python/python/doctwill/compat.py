@@ -53,7 +53,9 @@ class ProcessedDocument:
         }
 
 
-def as_document(doc, *, values=None):
+def as_document(doc, *, values=None, plain=False):
+    """The compatibility view of a native document. With `plain`, its items hold text without the escapes of
+    Markdown, as passages do."""
     if values is None:
         values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
@@ -88,7 +90,7 @@ def as_document(doc, *, values=None):
     }
     # Prose read from a picture keeps its earlier type here.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in values else ()
-    for i, kind, level, loc, text in doc._compat_blocks():
+    for i, kind, level, loc, text in doc._compat_blocks(plain=plain):
         if kind == "text" and i in read:
             kind = "ocr"
         page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)

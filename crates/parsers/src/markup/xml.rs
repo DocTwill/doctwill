@@ -6,6 +6,7 @@ use super::{Node, Plan, Words, citations, fenced, formula, html, numeral, paragr
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fmt,
 };
@@ -616,6 +617,24 @@ struct Fields {
     size: usize,
 }
 
+/// Stands for a backslash that only Markdown needs while the text of a block is put together. The
+/// text of XML itself has no escapes, that of HTML inside it has, and no XML holds this character.
+const ESCAPE: &str = "\u{2}";
+
+/// A line of HTML with its escapes told apart from the backslashes of its own.
+fn marked(line: Cow<'_, str>) -> String {
+    let line = line.into_owned();
+    if line.contains(ESCAPE) {
+        return line.replace(ESCAPE, "");
+    }
+    let escapes = doctwill_core::plain::escapes(&line);
+    let mut bytes = line.into_bytes();
+    for at in escapes {
+        bytes[at] = ESCAPE.as_bytes()[0];
+    }
+    String::from_utf8(bytes).expect("one ASCII sign in the place of another")
+}
+
 struct Walk<'a, 'o> {
     out: &'o mut Builder,
     source: &'a str,
@@ -632,9 +651,16 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn block(&mut self, text: &str, kind: Kind, level: Option<u8>) -> Result<()> {
-        let element = self.out.doc.blocks.len() + 1;
-        self.out
-            .block(text, kind, Source::Element { element }, level)
+        let index = self.out.doc.blocks.len();
+        let source = Source::Element { element: index + 1 };
+        if !text.contains(ESCAPE) {
+            return self.out.block(text, kind, source, level);
+        }
+        let markdown = text.replace(ESCAPE, "\\");
+        self.out.block(&markdown, kind, source, level)?;
+        let plain = text.replace(ESCAPE, "");
+        self.out.doc.unescaped.insert(index, plain);
+        Ok(())
     }
 
     /// Note identifiers inside of `node` at the block written next. Pending
@@ -1022,7 +1048,7 @@ impl<'a> Walk<'a, '_> {
         }
         if let Some(page) = self.page(node, &text)? {
             if let Some(line) = page.line() {
-                text = line.into_owned();
+                text = marked(line);
             } else {
                 self.flush(path, fields)?;
                 self.visit(node)?;
@@ -1277,7 +1303,7 @@ impl<'a> Walk<'a, '_> {
             let Some(line) = page.line() else {
                 return page.write(self.out);
             };
-            text = line.into_owned();
+            text = marked(line);
         }
         self.text(lead, &text)
     }
@@ -1286,7 +1312,7 @@ impl<'a> Walk<'a, '_> {
         // A paragraph is no heading, whatever sign it starts with.
         let marks = text.bytes().take_while(|c| *c == b'#').count();
         let escape = lead.is_empty() && (1..=6).contains(&marks) && text[marks..].starts_with(' ');
-        let escape = if escape { "\\" } else { "" };
+        let escape = if escape { ESCAPE } else { "" };
         self.block(&format!("{lead}{escape}{text}"), Kind::Text, None)
     }
 
@@ -1340,7 +1366,7 @@ impl<'a> Walk<'a, '_> {
     fn label(&mut self, node: Element<'a>) -> Result<String> {
         let mut text = Node::Xml(node).prose()?;
         if let Some(line) = self.page(node, &text)?.as_ref().and_then(html::Page::line) {
-            text = line.into_owned();
+            text = marked(line);
         }
         Ok(text.replace('\n', " "))
     }
@@ -1647,7 +1673,7 @@ fn write<'a>(
         // and walk its data in source order without recursive paths.
         out.doc.content.clear();
         out.doc.tables.clear();
-        out.doc.blocks.clear();
+        out.truncate_blocks(0);
         out.warn("Deeply nested XML was flattened to keep its text and attributes.".into());
         let mut through = 0;
         for node in root.descendants() {

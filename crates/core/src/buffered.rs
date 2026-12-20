@@ -71,6 +71,9 @@ impl Document {
         for block in &self.blocks {
             bytes += source(&block.source);
         }
+        for text in self.unescaped.values() {
+            bytes += size_of::<(usize, String)>() + text.capacity();
+        }
         for table in &self.tables {
             bytes += source(&table.source)
                 + strings(&table.headers)

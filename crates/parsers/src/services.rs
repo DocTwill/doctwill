@@ -280,6 +280,13 @@ pub struct Services {
 }
 pub(crate) use doctwill_core::sha256 as digest;
 
+/// A document in the cache, with the texts that its own JSON leaves out.
+#[derive(Serialize, Deserialize)]
+struct Kept<D> {
+    doc: D,
+    unescaped: std::collections::BTreeMap<usize, String>,
+}
+
 impl Services {
     /// For a second reader that has already failed to open a workbook or deck.
     #[doc(hidden)]
@@ -317,7 +324,7 @@ impl Services {
         };
         let key = serde_json::to_vec(&(
             env!("CARGO_PKG_VERSION"),
-            "v6",
+            "v7",
             kind,
             ocr,
             video,
@@ -460,7 +467,7 @@ impl Services {
         } else {
             self.cache("documents", (&out.doc.metadata, options, &self.encoding))
         };
-        if let Some(mut doc) = self.read::<Document>(&key)
+        if let Some(Kept { mut doc, unescaped }) = self.read::<Kept<Document>>(&key)
             && doc.metadata.sha256 == out.doc.metadata.sha256
             && doc.metadata.filename == out.doc.metadata.filename
             && doc.content.len() <= options.limits.max_output_bytes
@@ -479,13 +486,19 @@ impl Services {
                 }
             }
             fields.insert("cache_hit".into(), json!(true));
+            doc.unescaped = unescaped;
             return Ok((doc, None, Vec::new()));
         }
         let mut session = Session::new(self, options);
         session.notes = notes.then(Vec::new);
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
-        if !session.incomplete && Self::write(key, &out.doc).is_err() {
+        let unescaped = std::mem::take(&mut out.doc.unescaped);
+        let doc = &out.doc;
+        let kept = Kept { doc, unescaped };
+        let failed = !session.incomplete && Self::write(key, &kept).is_err();
+        out.doc.unescaped = kept.unescaped;
+        if failed {
             out.warn("Document cache write failed".into());
         }
         let notes = session.notes.take().unwrap_or_default();

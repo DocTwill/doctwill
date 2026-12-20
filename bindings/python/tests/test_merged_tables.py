@@ -81,7 +81,7 @@ def test_line_breaks_keep_words_apart(tmp_path):
     for text in (doc.content, doc.content.replace("<br> ", "<br>")):
         chunk = doctwill.split_table_text(text, max_size=500, measure=len, split_text=lambda s: [s])[-1]
         assert "R1C1:R1C3=Net sales" in chunk and "R2C1=North region" in chunk and "a<br>b" in chunk
-    assert any("| North region | 12 | a&lt;br>b |" in passage["text"] for passage in doc.passages(400))
+    assert any("| North region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
 
 
 def test_covered_expansion_respects_limits(tmp_path):

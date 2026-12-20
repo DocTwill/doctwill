@@ -715,6 +715,7 @@ fn render(
             kind
         };
         out.block(&text, kind, source.clone(), level)?;
+        out.escaped();
     }
     for chart in charts {
         session.charts.emit(chart, out, &source, None)?;

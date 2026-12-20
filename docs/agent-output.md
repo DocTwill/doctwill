@@ -25,7 +25,7 @@ For regular spreadsheets, the default `sheet_mode="tables"` infers headers. Use 
 | Field | Interpretation |
 |---|---|
 | document, metadata | Filename, format, original SHA-256 digest, source counters and format-specific metadata |
-| prose | Ordered items with source locations, levels and document-local block IDs |
+| prose | Ordered items with source locations, levels and document-local block IDs. Their text has no Markdown escapes. |
 | data | Tables, table rows, JSON or JSON Lines records and drawing annotations. Merged cells have a top-left anchor and spans. |
 | program | Formula inventory, static workflow inventory and code blocks. Null inventories were unavailable or unrequested. No program was run. |
 | drawing | CAD definitions, objects, styles, layers, layouts, diagnostics and placed occurrences. The native model can include invisible entities and unused definitions. |

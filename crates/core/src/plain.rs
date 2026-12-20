@@ -1,0 +1,274 @@
+//! The text of a block as the file shows it.
+//!
+//! `Document.content` is Markdown: a backslash or a character reference keeps its reader from taking
+//! text for markup. A model or a search is given text, and `R&amp;D` is not what the file says. Only a
+//! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
+//! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
+//! as its own words, and they stay.
+use crate::{Builder, Document, Kind};
+use std::{borrow::Cow, collections::HashMap};
+
+impl Builder {
+    /// Says that the last block was written with the escapes of Markdown.
+    pub fn escaped(&mut self) {
+        let doc = &mut self.doc;
+        let Some(text) = doc.blocks.last().and_then(|block| doc.block_text(block)) else {
+            return;
+        };
+        if let Some(text) = unescape(text) {
+            doc.unescaped.insert(doc.blocks.len() - 1, text);
+        }
+    }
+
+    /// Drops the blocks from `count` on.
+    pub fn truncate_blocks(&mut self, count: usize) {
+        self.doc.blocks.truncate(count);
+        self.doc.unescaped.split_off(&count);
+    }
+}
+
+impl Document {
+    /// The text of a block without the escapes that only Markdown needs. Marks that say something
+    /// stay: those of headings, lists, emphasis, links and code, and the bars of a table.
+    pub fn plain_text(&self, index: usize) -> Option<Cow<'_, str>> {
+        self.plain_range(index, index + 1)
+    }
+
+    /// The same for the blocks `[first, end)` of one table, or for one block.
+    #[doc(hidden)]
+    pub fn plain_range(&self, first: usize, end: usize) -> Option<Cow<'_, str>> {
+        let block = self.blocks.get(first)?;
+        if end == first + 1
+            && let Some(text) = self.unescaped.get(&first)
+        {
+            return Some(text.into());
+        }
+        let last = self.blocks.get(end.checked_sub(1)?)?;
+        let text = self.content.get(block.start..last.end)?;
+        Some(match block.kind {
+            Kind::TableHeader | Kind::TableRow => rows(text),
+            _ => text.into(),
+        })
+    }
+}
+
+/// Table rows that DocTwill wrote in Markdown, each cell as the file has it. Two marks that say
+/// something stay. A bar inside a cell keeps its backslash: without it the row would have one cell
+/// more. `<br>` is a line break of the cell. Rows in HTML, and the lines around them, stay as they are.
+pub fn rows(text: &str) -> Cow<'_, str> {
+    if !text.contains(['\\', '&', '<']) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match line.starts_with('|') {
+            true => row(line, &mut out),
+            false => out.push_str(line),
+        }
+    }
+    match out == text {
+        true => text.into(),
+        false => out.into(),
+    }
+}
+
+fn row(line: &str, out: &mut String) {
+    let mut rest = line;
+    while let Some(at) = rest.find(['\\', '&', '<']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        // What `cell` of the table writer put in.
+        let found = [
+            ("\\\\", "\\"),
+            ("\\|", "\\|"),
+            ("&lt;", "<"),
+            ("&amp;", "&"),
+        ];
+        if let Some((from, to)) = found.iter().find(|(from, _)| rest.starts_with(from)) {
+            out.push_str(to);
+            rest = &rest[from.len()..];
+        } else {
+            out.push_str(&rest[..1]);
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+}
+
+/// Text without its escapes, or None where it has none.
+fn unescape(text: &str) -> Option<String> {
+    let escapes = escapes(text);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for at in &escapes {
+        out.push_str(&text[from..*at]);
+        from = at + 1;
+    }
+    out.push_str(&text[from..]);
+    (!escapes.is_empty()).then_some(out)
+}
+
+/// Where the backslashes stand that Markdown needs in front of punctuation. In code and in the
+/// address of a link, a backslash is a sign of its own.
+pub fn escapes(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let escape = |at: usize| {
+        bytes[at] == b'\\'
+            && bytes
+                .get(at + 1)
+                .is_some_and(|next| next.is_ascii_punctuation())
+    };
+    if !(0..bytes.len()).any(escape) {
+        return found;
+    }
+    let mut code = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' if escape(at) => {
+                let sign = bytes[at + 1];
+                let first = at;
+                while at < bytes.len() && escape(at) && bytes[at + 1] == sign {
+                    at += 2;
+                }
+                // `**\*note**`: a star that touches a mark of stars would be taken for a part of it.
+                let touches = first.checked_sub(1).map(|before| bytes[before]) == Some(sign)
+                    || bytes.get(at) == Some(&sign);
+                if !(touches && matches!(sign, b'*' | b'_' | b'~' | b'`')) {
+                    found.extend((first..at).step_by(2));
+                }
+            }
+            b'`' => {
+                let ends = code.get_or_insert_with(|| spans(bytes));
+                // Without a closing run of the same length, the signs are text.
+                let length = bytes[at..].iter().take_while(|b| **b == b'`').count();
+                at = ends.get(&at).copied().unwrap_or(at + length);
+            }
+            b']' if bytes.get(at + 1) == Some(&b'(') => {
+                let address = bytes[at + 2..].iter();
+                at += 2 + address.take_while(|b| !matches!(b, b' ' | b')')).count();
+            }
+            _ => at += 1,
+        }
+    }
+    found
+}
+
+/// For each run of backticks that a later run of the same length closes, where that one ends.
+fn spans(bytes: &[u8]) -> HashMap<usize, usize> {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let length = bytes[at..].iter().take_while(|b| **b == b'`').count();
+        if length > 0 {
+            runs.push((at, length));
+        }
+        at += length.max(1);
+    }
+    let (mut ends, mut next) = (HashMap::new(), HashMap::new());
+    for (at, length) in runs.into_iter().rev() {
+        if let Some(end) = next.insert(length, at + length) {
+            ends.insert(at, end);
+        }
+    }
+    ends
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Format, Limits, Source};
+    use std::path::Path;
+
+    fn plain(text: &str) -> String {
+        unescape(text).unwrap_or_else(|| text.to_owned())
+    }
+
+    #[test]
+    fn only_escapes_go_and_code_and_addresses_keep_their_backslashes() {
+        for (markdown, text) in [
+            (r"\<draft> \*v2\* \[a\]", "<draft> *v2* [a]"),
+            // The writer escaped one backslash of `\\server` and left `\s`.
+            (
+                r"C:\temp and \\\server\share",
+                r"C:\temp and \\server\share",
+            ),
+            (r"written \&amp; so", "written &amp; so"),
+            (r"`a\*b` and ``c`\*`` \*", r"`a\*b` and ``c`\*`` *"),
+            (
+                r"one ` tick \* and ``` three \_",
+                "one ` tick * and ``` three _",
+            ),
+            (r"\`no\* code\`", "`no* code`"),
+            (
+                r#"[a \[1\]](file:///c:\_x\_y "see \*") \_"#,
+                r#"[a [1]](file:///c:\_x\_y "see *") _"#,
+            ),
+            (r"end\", r"end\"),
+            (r"line\ break", r"line\ break"),
+            // A sign that touches a mark of its kind keeps its backslash.
+            (r"**\*note** and \*", r"**\*note** and *"),
+            (r"**400 mg\*\*** \*\*p", r"**400 mg\*\*** **p"),
+            (r"~~\~5~~ \~6", r"~~\~5~~ ~6"),
+            ("plain text", "plain text"),
+        ] {
+            assert_eq!(plain(markdown), text);
+        }
+    }
+
+    #[test]
+    fn rows_give_each_cell_as_the_file_has_it() {
+        for (markdown, text) in [
+            (
+                r"| R&amp;D \| x | p &lt; 0.05 |",
+                r"| R&D \| x | p < 0.05 |",
+            ),
+            // What the file itself writes as `&amp;` and `\\` stays so.
+            (r"| AT&amp;amp;T | \\\\server |", r"| AT&amp;T | \\server |"),
+            (r"| a\\ | `c` *x* |", r"| a\ | `c` *x* |"),
+            (
+                "| one<br>two &lt; 3 | &lt;br> |",
+                "| one<br>two < 3 | <br> |",
+            ),
+            (
+                "| a | b |\n| --- | --- |\n| &lt;n/a> |  |",
+                "| a | b |\n| --- | --- |\n| <n/a> |  |",
+            ),
+            (
+                "<table>\n<tr><td>R&amp;D</td></tr>",
+                "<table>\n<tr><td>R&amp;D</td></tr>",
+            ),
+        ] {
+            assert_eq!(rows(markdown), text);
+        }
+    }
+
+    #[test]
+    fn many_runs_of_backticks_take_linear_time() {
+        let text: String = (1..1_500).map(|n| "`".repeat(n) + r" \* ").collect();
+        assert!(plain(&text).contains(" * "));
+        let text = r"`\*".repeat(200_001);
+        assert!(plain(&text).ends_with("`*"));
+    }
+
+    #[test]
+    fn a_block_that_is_dropped_takes_its_text_with_it() {
+        let mut out =
+            Builder::new(Path::new("a.html"), Format::Html, b"", Limits::default()).unwrap();
+        for text in [r"\*a", r"\*b"] {
+            out.block(text, Kind::Text, Source::Document, None).unwrap();
+            out.escaped();
+        }
+        assert_eq!(out.doc.plain_text(1).unwrap(), "*b");
+        out.truncate_blocks(1);
+        out.block(r"raw \*", Kind::Text, Source::Document, None)
+            .unwrap();
+        assert_eq!(out.doc.plain_text(0).unwrap(), "*a");
+        assert_eq!(out.doc.plain_text(1).unwrap(), r"raw \*");
+        assert_eq!(out.doc.plain_text(2), None);
+    }
+}

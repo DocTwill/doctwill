@@ -55,7 +55,7 @@ def by_slide(doc):
     ids = meta.get("block_shapes", ())
     tables = {table["start_block"]: table for table in doc.tables}
     slides = defaultdict(list)
-    blocks = doc._compat_blocks()
+    blocks = doc._compat_blocks(plain=True)
     i = 0
     while i < len(blocks):
         index, kind, _, source, text = blocks[i]

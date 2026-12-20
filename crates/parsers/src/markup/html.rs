@@ -958,7 +958,11 @@ fn write(out: &mut Builder, value: &str, kind: Kind, level: Option<u8>) -> Resul
     let source = Source::Element {
         element: out.doc.blocks.len() + 1,
     };
-    out.finish_block(start, kind, source, level)
+    out.finish_block(start, kind, source, level)?;
+    if kind != Kind::Code {
+        out.escaped();
+    }
+    Ok(())
 }
 
 pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {

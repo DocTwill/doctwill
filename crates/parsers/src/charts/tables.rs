@@ -412,18 +412,21 @@ impl Chart {
         if let Some(place) = place {
             let heading = format!("## {}", self.heading);
             out.block(&heading, Kind::Heading, source.clone(), Some(2))?;
+            out.escaped();
             let note = [place, &self.details, &self.sources];
             let note = note
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
             out.block(&note.join(" "), Kind::Text, source.clone(), None)?;
+            out.escaped();
         } else {
             let caption = match self.details.as_str() {
                 "" => self.heading.clone(),
                 details => format!("{} {details}", sentence(self.heading.clone())),
             };
             out.block(&caption, Kind::Caption, source.clone(), None)?;
+            out.escaped();
         }
         let first = out.doc.tables.len();
         for table in &self.tables {
@@ -440,6 +443,7 @@ impl Chart {
         }
         for note in &self.notes {
             out.block(&escape_text(note), Kind::Text, source.clone(), None)?;
+            out.escaped();
         }
         let mut record = json!({"kind": self.kinds, "title": self.title, "source": source, "tables": tables,
             "series": self.series.take()});

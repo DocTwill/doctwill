@@ -5,6 +5,8 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+#[doc(hidden)]
+pub mod plain;
 mod quiet;
 mod shown;
 pub use agent::AgentView;
@@ -394,6 +396,11 @@ pub struct Document {
     /// Every picture or page that OCR was asked to read, read or not. Empty without OCR.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readings: Vec<Reading>,
+    /// The texts of blocks that Markdown holds with escapes, without them, by block index. Read
+    /// them with [`Document::plain_text`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub unescaped: BTreeMap<usize, String>,
 }
 
 /// One picture or page given to OCR: where it is, what became of it, and who read it.
@@ -641,6 +648,7 @@ impl Builder {
                 tables: vec![],
                 cad: None,
                 readings: vec![],
+                unescaped: BTreeMap::new(),
             },
             limits,
             reading: None,

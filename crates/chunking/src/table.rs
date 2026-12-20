@@ -4,8 +4,8 @@ use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
 };
-use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number};
-use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
+use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number, plain};
+use std::{collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
 const LABEL: usize = 120;
@@ -48,6 +48,11 @@ impl Room<'_> {
             false => self.of(&text),
         };
         Line { text, index, size }
+    }
+
+    /// A line that is a row of Markdown. A passage gives its cells as the file has them.
+    fn row(&self, text: &str, index: String) -> Line {
+        self.line(plain::rows(text).into_owned(), index)
     }
 
     /// Where to cut a text to fit: between two cells or words if that leaves most of the room full.
@@ -431,7 +436,8 @@ impl<'a> Filler<'a> {
             true => {
                 let rule = " --- |".repeat(names.len());
                 let names: Vec<_> = names.iter().map(|name| index::escape(name)).collect();
-                format!("| {} |\n|{rule}", names.join(" | "))
+                let text = format!("| {} |\n|{rule}", names.join(" | "));
+                plain::rows(&text).into_owned()
             }
             false => names.join(" | "),
         };
@@ -506,7 +512,7 @@ impl<'a> Filler<'a> {
                 true if row.number == self.head.start => self.groups[0].names.index.clone(),
                 true => String::new(),
             };
-            let line = self.room.line(row.text.to_owned(), index);
+            let line = self.room.row(row.text, index);
             return self.put(row.block, &line, names, names);
         }
         let inside = |cell: &Cell| {
@@ -523,7 +529,7 @@ impl<'a> Filler<'a> {
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
                 [cell] if !names => index::plain(&cell.text),
-                _ => self.markdown(&cells, &(0..self.width)),
+                _ => plain::rows(&self.markdown(&cells, &(0..self.width))).into_owned(),
             };
             let mut index = self.index(row.filled());
             // Where a name is too long to be repeated, its row stands for itself above the first
@@ -623,8 +629,10 @@ impl<'a> Filler<'a> {
             }
             cells.splice(..0, if g == 0 { &labels } else { &brief });
             let text = match self.anew {
-                true => Cow::Owned(self.markdown(&cells, &columns)),
-                false => Cow::Borrowed(row.text),
+                true => plain::rows(&self.markdown(&cells, &columns))
+                    .into_owned()
+                    .into(),
+                false => plain::rows(row.text),
             };
             if cells.is_empty() {
                 continue;
@@ -715,7 +723,7 @@ impl<'a> Filler<'a> {
         let labels = self.section.iter().chain(label).map(|label| {
             let mut index = String::new();
             index::field(&mut index, label, true);
-            self.room.line(format!("| {label} |"), index)
+            self.room.row(&format!("| {label} |"), index)
         });
         let mut labels: Vec<_> = labels.collect();
         // The nearest one counts most.
@@ -849,7 +857,7 @@ impl<'a> Filler<'a> {
         }
         self.written += open.text.len();
         let index = match open.index.trim().is_empty() {
-            true => index::rows(&open.text),
+            true => index::plain_rows(&open.text),
             false => open.index,
         };
         let piece = Piece {
@@ -939,7 +947,7 @@ fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
         return (titles, start..start);
     };
     if block.kind == Kind::Caption
-        && let Some(text) = doc.block_text(block)
+        && let Some(text) = doc.plain_text(start - 1)
     {
         titles.push(shorten(text.trim(), LABEL));
         return (titles, start - usize::from(short(text.trim()))..start);

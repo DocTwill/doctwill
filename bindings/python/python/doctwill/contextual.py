@@ -719,7 +719,7 @@ def iter_native_sections(document, *, presentation: bool = False):
         from .compat import as_document
 
         presentation = presentation or document.metadata.get("format") in ("ppt", "pps", "pptx")
-        document = as_document(document)
+        document = as_document(document, plain=True)
     pages = {}
     for item in document.json_content or ():
         page, content = item.get("page"), item.get("content")

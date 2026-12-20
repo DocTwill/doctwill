@@ -3,7 +3,7 @@
 use crate::{Document, Format, Kind, Source, Table};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 #[derive(Serialize)]
 pub struct AgentView<'a> {
@@ -25,7 +25,7 @@ struct Item<'a> {
     kind: Kind,
     source: &'a Source,
     level: Option<u8>,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
 
 #[derive(Serialize)]
@@ -81,7 +81,7 @@ impl Document {
         let mut relations = vec![];
         let mut hierarchy: Vec<(u8, String)> = vec![];
         for (i, b) in self.blocks.iter().enumerate() {
-            let Some(text) = self.block_text(b) else {
+            let Some(text) = self.plain_text(i) else {
                 continue;
             };
             let id = format!("b{}", i + 1);
@@ -107,6 +107,7 @@ impl Document {
                 Kind::Code => program.code.push(item),
                 Kind::Table | Kind::TableRow | Kind::TableHeader => data.rows.push(item),
                 Kind::Record => {
+                    let text = &*item.text;
                     let raw = if meta.format == Format::Json {
                         text.strip_prefix("```json\n")
                             .and_then(|s| s.strip_suffix("\n```"))

@@ -4,11 +4,11 @@ mod input;
 pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
-#[doc(hidden)]
-pub use doctwill_chunking::table_values;
 pub use doctwill_chunking::{
     Chunk, Passage, Piece, Room, Style, chunks, index_rows, index_text, passages, table_pieces,
 };
+#[doc(hidden)]
+pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,

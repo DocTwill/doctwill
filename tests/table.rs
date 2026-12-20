@@ -395,7 +395,9 @@ fn any_size_shows_the_whole_table() {
     };
     for (name, text) in [("a.html", &html), ("a.csv", &csv), ("a.csv", &full)] {
         let doc = load(name, text);
-        let tags = doc.content.split('<');
+        // A passage holds the text of the file, not the references that the Markdown needs.
+        let content = doc.content.replace("&amp;", "&");
+        let tags = content.split('<');
         let plain: Vec<_> = tags.map(|part| part.rsplit('>').next().unwrap()).collect();
         let plain = plain.join(" ");
         for size in (1..=300).chain([1000, 5000]) {

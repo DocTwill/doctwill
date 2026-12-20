@@ -667,7 +667,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     graph._native, graph._ids = doc, {}
     tables = doc._table_layout()
     table_ids = []
-    blocks = doc._compat_blocks()
+    blocks = doc._compat_blocks(plain=True)
     fields = _field_runs(blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
@@ -784,14 +784,12 @@ def _pages(graph, path, ocr, native=None):
     from doctwill.compat import UnifiedDocumentLoader, as_document
 
     pdf = path.suffix.lower() == ".pdf"
-    if native is not None:
-        doc = as_document(native)
-    elif pdf and ocr is None:
-        doc = as_document(Loader(image_references=True).load(path))
-    else:
-        doc = UnifiedDocumentLoader(ocr_provider=ocr).load(
-            path, extract_images=True, ocr_images=ocr is not None
-        )
+    if native is None and pdf and ocr is None:
+        native = Loader(image_references=True).load(path)
+    elif native is None:
+        loader = UnifiedDocumentLoader(ocr_provider=ocr)
+        native = loader.load(path, extract_images=True, ocr_images=ocr is not None).native
+    doc = as_document(native, plain=True)
     if not pdf and doc.metadata.extra.get("incomplete"):
         graph.warnings.extend(doc.metadata.extra["warnings"])
     result = {"content": doc.json_content}

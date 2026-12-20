@@ -633,6 +633,7 @@ pub(super) fn emit(
         for line in &shape.lines {
             let text = escape_text(line).replace('\n', "  \n");
             out.block(&text, Kind::Text, source.clone(), None)?;
+            out.escaped();
         }
     }
     Ok(())

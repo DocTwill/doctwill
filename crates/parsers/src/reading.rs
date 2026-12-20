@@ -689,7 +689,7 @@ fn table(out: &mut Builder, html: &str, source: &Source) -> Result<()> {
         Err(error @ Error::Limit(..)) => Err(error),
         Err(_) => {
             // Not a table after all: keep the answer as it was written.
-            out.doc.blocks.truncate(blocks);
+            out.truncate_blocks(blocks);
             out.doc.tables.truncate(tables);
             out.doc.content.truncate(length);
             out.block(html, Kind::Text, source.clone(), None)

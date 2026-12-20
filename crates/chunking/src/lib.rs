@@ -1,12 +1,12 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
-use doctwill_core::{Document, Error, Kind, Result, Source};
+use doctwill_core::{Document, Error, Format, Kind, Result, Source};
 use serde::Serialize;
 mod grid;
 mod index;
 mod table;
 #[doc(hidden)]
 pub use index::table_values;
-pub use index::{index_rows, index_text};
+pub use index::{index_rows, index_text, plain_index_rows, plain_index_text};
 pub use table::{Piece, Room, Style, pieces as table_pieces};
 
 #[derive(Debug, Serialize)]
@@ -61,7 +61,7 @@ pub fn chunks(doc: &Document, max_chars: usize) -> Result<Vec<Chunk<'_>>> {
 #[derive(Debug, Serialize)]
 pub struct Passage<'a> {
     pub index: usize,
-    /// What to show and cite.
+    /// What to show and cite: the text of the file, without the escapes that only Markdown needs.
     pub text: String,
     /// What to embed. The heading path and the same passage without its layout marks,
     /// within the same limit.
@@ -125,6 +125,15 @@ fn place(source: &Source) -> Option<String> {
     })
 }
 
+/// The title of a heading block.
+fn heading(doc: &Document, index: usize) -> &str {
+    let text = match doc.unescaped.get(&index) {
+        Some(text) => text,
+        None => doc.block_text(&doc.blocks[index]).unwrap_or_default(),
+    };
+    text.trim_start_matches('#').trim()
+}
+
 pub fn passages(
     doc: &Document,
     max_chars: usize,
@@ -136,6 +145,11 @@ pub fn passages(
             "expected 0 < max_chars <= context_chars".into(),
         ));
     }
+    // The lines of a text file are the author's own Markdown. Any other passage is plain text.
+    let written = match doc.metadata.format {
+        Format::Md | Format::Txt => index::Written::Markdown,
+        _ => index::Written::Plain,
+    };
     let mut result: Vec<Passage> = Vec::new();
     let mut headings: Vec<(u8, &str)> = vec![];
     let mut boundary = 0usize;
@@ -146,8 +160,8 @@ pub fn passages(
     while let Some(block) = doc.blocks.get(next) {
         let i = next;
         next += 1;
-        let text = doc
-            .block_text(block)
+        let plain = doc
+            .plain_text(i)
             .ok_or_else(|| Error::Invalid("invalid block offsets".into()))?;
         if i > 0 && !same_area(&doc.blocks[i - 1].source, &block.source) {
             boundary += 1;
@@ -200,9 +214,9 @@ pub fn passages(
             while headings.last().is_some_and(|(n, _)| *n >= level) {
                 headings.pop();
             }
-            headings.push((level, text.trim_start_matches('#').trim()));
+            headings.push((level, heading(doc, i)));
         }
-        let mut text = text;
+        let mut text = &*plain;
         let placed;
         if let Some(place) = place(&block.source)
             && place.chars().count() < max_chars / 2
@@ -213,10 +227,10 @@ pub fn passages(
         let size = text.len();
         // Prose is read later, together with its neighbours.
         let read = |piece: &str| match block.kind {
-            Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::rows(piece)),
+            Kind::Table | Kind::TableHeader | Kind::TableRow => Some(index::plain_rows(piece)),
             Kind::Code | Kind::Record => Some(piece.into()),
             Kind::Heading if piece.len() == size => {
-                Some(index_text(piece.trim_start_matches('#').trim()).into())
+                Some(index::prose(piece.trim_start_matches('#').trim(), written).into())
             }
             _ => None,
         };
@@ -265,7 +279,8 @@ pub fn passages(
         }
     }
     for p in &mut result {
-        p.index_text = std::mem::take(&mut p.parts).finish(&p.text, &p.headings, max_chars);
+        let parts = std::mem::take(&mut p.parts);
+        p.index_text = parts.finish(&p.text, &p.headings, max_chars, written);
     }
     let sizes: Vec<_> = result.iter().map(|r| r.text.chars().count()).collect();
     for i in 0..result.len() {
