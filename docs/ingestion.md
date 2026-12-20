@@ -32,6 +32,8 @@ For one vector per packet, embed the passage from `records()`. For more specific
 
 The input can be a path, bytes, a binary file, a directory, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of individual inputs. A single document is read on the caller. Collections yield in input order. By default they use four native readers, or one when you supply a recognizer object or video callback. Archive members stay in memory and nested archives are never expanded. Use the lower-level row reader for streaming exports of very large tables.
 
+For macro workbooks, `include_macro_source=True` adds the VBA source of each macro behind its description. It is off by default because [source code can hold secrets](industry.md#the-source-code-of-macros).
+
 `workers` accepts 1 through 64. Use one for an OCR callback that requires serial access. `max_batch_bytes` defaults to 256 MiB for active inputs and queued results including workbook packets. Python builds layouts and evidence in delivery order. See [batch memory and closing](loaders.md#reading-many-files) for what can exceed this budget and how to stop early.
 
 ## Text to embed and text to cite

@@ -45,6 +45,47 @@ print(doc.warnings)
 
 The CLI equivalent is `doctwill plant.xlsm --format json --include-formulas --include-workflows`. The native reader records visible sheet code names, named A1 ranges and their scope, DrawingML/VML macro bindings, procedure names, line ranges, candidate calls and literal Range/Cells references. It does not execute VBA, recalculate formulas, run legacy macro sheets, refresh external data, verify signatures or reconstruct Power Query or Power Pivot models. The static view is intentionally partial. It cannot establish the branch actually taken at runtime. A parsed project can still contain dynamic, indirect or ambiguous references. Some source projects are unreadable. A missing relationship for a hidden sheet may be excluded from a private in-memory copy with an incomplete warning. A missing visible sheet remains an error.
 
+#### What a macro does, in words
+
+The passage of a macro tells its steps in the order of the code: what each condition tests, how far each loop counts, what is written and where. Every step names its line.
+
+~~~text
+• for each r from 4 to 7 (line 4):
+  • if To order (column F of sheet Stock, row r) is more than 0, calls AddLine with r (line 5)
+• writes today's date to Date (Order!B2) (line 7)
+~~~
+
+- A column has the name that the sheet gives it when one table covers the rows of the loop, or when all tables there agree. Otherwise only its letter stands there. The last line of the passage says in which rows the names of the columns stand.
+- A row stands as the code computes it: `row r`, `row n + 1`, `Plan!A4:C[n]`. A sheet or an area that only a variable names stands as that variable: `the sheet given by month`.
+- A variable that one statement in the project sets to a sheet stands as that sheet in every procedure. Otherwise the words name the variable: `the sheet in ws`.
+- Macros that go from cell to cell are told the same way: `selects Overtime!G6`, `selects the cell below the active cell`. Jumps and their labels have steps too: `if r is more than last, goes on at done`.
+- The code of a form names its fields as the form does: `if txtItem is empty`, `writes txtItem to Item (column A of sheet Orders, row n)`.
+- A filter and a sort name their columns, and a colour has a name beside its numbers: `fills row r of sheet Items with light red (RGB 255, 199, 206)`.
+- An empty cell counts as Excel counts it: `is 0 (or empty)`, `reads as a number (or is empty)`.
+- Nothing is guessed and no macro runs. When a part of an expression is not understood, the whole expression stays out: `if the condition holds`, `to a value that has no words here`. The passage lists the lines where that happens.
+- A step that only sets a variable is told when another step uses the variable, or when another procedure sees it.
+- What Excel does by itself when a macro has written something is not told, for example that the text `1/7` in a cell becomes a date.
+- Text in quotes is screened as before: paths, addresses and words that look like credentials stay out, also when the code puts them together from pieces. So do values of variables and parameters with names such as `password`, `pw` or `strPin`, and of variables that the macro uses to unlock a sheet.
+
+#### The source code of macros
+
+The source is off by default. Ask for it with `include_macro_source=True` in `ingest()`, `convert()` and `convert_all()` (for `chunks` and `json`), in `load()` and `Loader`, or with `--include-macro-source` on the command line:
+
+~~~python
+import doctwill
+
+for chunk in doctwill.convert("plant.xlsm", to="chunks", include_macro_source=True):
+    print(chunk["text"])
+~~~
+
+Behind its description, each procedure then has a passage with its lines and their numbers, so that a person or a program can check every step. Take both when a macro is to be rewritten in another language: the source says exactly what is done, and the description says in which column, under which heading and from which button. What a module declares outside of its procedures has a passage too. In the metadata of `load()` the text stands in `procedures[…]["source"]` and `declarations`.
+
+> **Source code can hold secrets.** Passwords, server names, user names and paths are often written into macros, and comments can name people. DocTwill does not look for them in the source. Decide who may search and read an index before you put source code into it.
+
+The source of a project that is locked for viewing stays out, and so does the code behind a hidden sheet. A warning says so.
+
+#### Links between cells, formulas and macros
+
 In the graph, inspect `depends_on`, `invokes`, `calls`, `read`, `write`, `reference` and `plots` links. Formula blocks separate cached outputs from dependencies. Check `dynamic_references` and `unresolved_references` on source row blocks. Named ranges resolve in the local sheet scope before workbook scope. No live Excel session is involved. Workflow inventory is opt-in because names and addresses can be sensitive. A workbook may contain hidden logic even when only visible cell values are indexed.
 
 ### Contracts, filings, research and engineering manuals

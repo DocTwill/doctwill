@@ -14,6 +14,7 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `table_style` | `"minimal_html"` | Choose `"minimal_html"`, `"styled_html"` or `"markdown_grid"` for rendered tables. |
 | `include_table_cells` | `False` | Keep sparse [table cell records](tables.md) and merge anchors. |
 | `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
+| `include_macro_source` | `False` | Add the source code of macros to the workflow information. It can hold [passwords, names and paths](industry.md#the-source-code-of-macros). |
 | `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
 | `extract_images` | `False` | Export supported images as base64 PNG data. For standalone images or whole PDF pages, [`to_png()`](ocr.md#any-image-as-png) returns PNG bytes. |
 | `image_references` | `False` | Request PDF image locations without exporting their pixels. |
