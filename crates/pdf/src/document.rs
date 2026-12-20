@@ -2455,27 +2455,16 @@ impl PdfDocument {
             return true;
         };
 
-        // Search for /Subtype in the buffer
-        // Look for "/Subtype" followed by a name like "/Form" or "/Image"
-        if let Some(pos) = data.windows(8).position(|w| w == b"/Subtype") {
-            let after = &data[pos + 8..];
-            // Skip whitespace
-            let trimmed = after
-                .iter()
-                .position(|&b| b != b' ' && b != b'\t' && b != b'\r' && b != b'\n');
-            if let Some(start) = trimmed {
-                let name_data = &after[start..];
-                if name_data.starts_with(b"/Form") {
-                    return true;
-                }
-                // Image, PS, or anything else — not a Form
+        match own_subtype(data) {
+            Some(b"Form") => true,
+            // Image, PS, or anything else — not a Form
+            Some(_) => {
                 self.image_xobject_cache.lock_or_recover().insert(obj_ref);
-                return false;
+                false
             }
+            // Not found in the first 1KB — conservative fallback
+            None => true,
         }
-
-        // /Subtype not found in first 1KB — conservative fallback
-        true
     }
 
     /// Load an uncompressed object (Type 1 xref entry).
@@ -19486,6 +19475,115 @@ impl PdfDocument {
     }
 }
 
+/// The name that the `/Subtype` key of the object's own dictionary gives, from
+/// the first bytes of an uncompressed object (`N G obj << ... `). The keys of
+/// dictionaries inside it do not count, nor strings and comments: Acrobat's
+/// Fill & Sign forms hold a dictionary with a `/Subtype` of its own before
+/// their `/Subtype /Form`. None where the bytes do not show it.
+fn own_subtype(data: &[u8]) -> Option<&[u8]> {
+    fn regular(b: u8) -> bool {
+        !b.is_ascii_whitespace()
+            && !matches!(
+                b,
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+            )
+    }
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < data.len() {
+        match data[i] {
+            b'%' => {
+                while i < data.len() && !matches!(data[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                let mut level = 0usize;
+                while i < data.len() {
+                    match data[i] {
+                        b'\\' => i += 1,
+                        b'(' => level += 1,
+                        b')' => {
+                            level -= 1;
+                            if level == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            b'<' if data.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 1;
+            }
+            b'<' => {
+                while i < data.len() && data[i] != b'>' {
+                    i += 1;
+                }
+            }
+            b'>' if data.get(i + 1) == Some(&b'>') => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b'/' if depth == 1
+                && data[i..].starts_with(b"/Subtype")
+                && !data.get(i + 8).copied().is_some_and(regular) =>
+            {
+                let mut j = i + 8;
+                while j < data.len() && data[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if data.get(j) != Some(&b'/') {
+                    return None;
+                }
+                let start = j + 1;
+                let end = start + data[start..].iter().take_while(|&&b| regular(b)).count();
+                return (end < data.len()).then(|| &data[start..end]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod own_subtype_tests {
+    use super::own_subtype;
+
+    #[test]
+    fn only_the_objects_own_subtype_counts() {
+        let of =
+            |s: &str| own_subtype(s.as_bytes()).map(|n| String::from_utf8_lossy(n).into_owned());
+        let form = |s: &str| of(s).as_deref() == Some("Form");
+        assert!(form("7 0 obj\n<</ADBE_FillSign<</Subtype/page>>/BBox[0 0 1 1]/Subtype/Form/Type/XObject>>stream"));
+        assert!(form(
+            "7 0 obj <</Info(/Subtype/Image \\) (x))/Subtype /Form>>"
+        ));
+        assert!(form(
+            "7 0 obj <</A[<</Subtype/Image>>]/H<2F53>%/Subtype/Image\n/Subtype/Form >>"
+        ));
+        assert_eq!(
+            of("7 0 obj <</PieceInfo<</Subtype/Form>>/Subtype/Image/Width 1>>").as_deref(),
+            Some("Image")
+        );
+        // Not shown, or cut short: the caller loads the object.
+        assert_eq!(of("7 0 obj <</A<</Subtype/Form>>>>"), None);
+        assert_eq!(of("7 0 obj <</Subtype 5>>"), None);
+        assert_eq!(of("7 0 obj <</Subtype/Fo"), None);
+        assert_eq!(of("7 0 obj >> <</Subtype/Form>>"), None);
+        assert_eq!(
+            of("7 0 obj <</Subtypes/Image/Subtype/Form>>").as_deref(),
+            Some("Form")
+        );
+    }
+}
+
 /// Extract the /Root reference from a trailer dictionary.
 fn get_root_ref_from_trailer(trailer: &Object) -> Option<ObjectRef> {
     trailer.as_dict()?.get("Root")?.as_reference()
@@ -20098,6 +20196,49 @@ pub(crate) mod tree_tests {
                 "object {id}"
             );
         }
+    }
+
+    #[test]
+    fn a_form_whose_dictionary_holds_another_subtype_first_is_read() {
+        // Acrobat Fill & Sign: forms in forms, each holding a dictionary with a
+        // /Subtype of its own before its /Subtype /Form.
+        let form = |head: &str, body: &str| {
+            format!(
+                "<<{head}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let pdf = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R\
+             /Resources<</XObject<</Fm0 5 0 R>>>>>>"
+                .into(),
+            form("", "/ADBE_FillSign BMC q /Fm0 Do Q EMC"),
+            form(
+                "/ADBE_FillSign<</Subtype/page/Type/FillSignData>>/BBox[224 460 280 520]\
+                 /Resources<</XObject<</Fm0 6 0 R>>>>/Subtype/Form/Type/XObject",
+                "q /Fm0 Do Q",
+            ),
+            form(
+                "/ADBE_FillSign<</Subtype/fields/Type/FillSignData>>/BBox[224 460 280 520]\
+                 /Resources<</XObject<</Fm0 7 0 R>>>>/Subtype/Form/Type/XObject",
+                "q q /Fm0 Do Q Q",
+            ),
+            form(
+                "/ADBE_FillSign<</Subtype/text/Type/FillSignData>>/BBox[0 -3 60 11]\
+                 /Matrix[1 0 0 1 227 480]/Resources<</Font<</F 8 0 R>>>>/Subtype/Form/Type/XObject",
+                "BT /F 10 Tf 1 0 0 1 0 0 Tm (4 May 2021)Tj ET",
+            ),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".into(),
+        ]);
+        let text: String = pdf
+            .extract_spans(0)
+            .unwrap()
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(text.trim(), "4 May 2021");
     }
 
     #[test]
