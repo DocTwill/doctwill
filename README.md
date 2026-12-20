@@ -24,7 +24,7 @@ python -m pip install doctwill
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.0) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -272,7 +272,8 @@ run](benchmarks/speed/README.md)). Seconds, the median time of a file and the me
 - The numbers were measured with the frozen build of 0.2.0. 0.2.1 gives the same text and takes 1.4 % to 2.4 % more
   processor time on PDF. 0.2.2 gives other text for 353 of the benchmark's 2,016 PDFs and for 437 of 6,000 other public
   PDFs, and more table rows get search units ([changelog](CHANGELOG.md)). It was not measured again. 0.3.0 adds Power BI
-  and leaves the other formats as they are.
+  and leaves the other formats as they are. 0.3.1 repairs faults that a trial found and reads some files differently
+  ([changelog](CHANGELOG.md)); it was not measured again.
 
 ## What happens with broken files?
 
@@ -314,7 +315,7 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.3.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.0) includes it for Linux (x86-64 and ARM64), macOS
+[0.3.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;

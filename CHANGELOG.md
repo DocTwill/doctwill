@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.1 (21 December 2026)
+
+Repairs of what a trial of 0.3.0 with files of its own found, and of what a look at the public files that 0.3.0 read without giving a word showed.
+
+### Fixed
+
+- **Passages hold the words of the file.** `R&D` reached the model as `R&amp;D`, `< 5 mg` as `&lt; 5 mg`: passages and excerpts were cut from the rendered Markdown. Now only the Markdown output escapes. Spans, citations and index texts count the plain characters.
+- **Rows, columns and sheets with an empty hidden flag are shown,** as Excel and LibreOffice show them. PHP_XLSXWriter 0.36 to 0.38 writes `hidden=""` on rows with a height or a style, and 0.3.0 read such workbooks as nearly empty. A flag that is neither true nor false still hides.
+- **One damaged part costs itself, not the file.** A damaged style sheet, numbering, theme, slide layout or master, relationship part or document properties of a Word, PowerPoint, Excel or OpenDocument file no longer fails the file; a warning names the part. What a lost style or number format could hide is left out.
+- **What slide layouts and masters hide stays hidden,** and so does the fixed text of layouts that only hidden slides use.
+- **OCR with Tesseract measures the lines of a scan by their letters, not by specks.** On 1,720 made-up scans the share of words read rises from 88.4 to 89.9 %; on 353 degraded scans in nine languages made by an independent review, from 79.7 to 85.9 %, where Tesseract alone reads about two points more. Chinese, Japanese and Korean are enlarged as in 0.3.0.
+- **PDF forms:** text in a form that a large page calls right after another operator, and in a form whose dictionary holds another `/Subtype` first (as Acrobat's Fill & Sign writes it), is read.
+- **Macros:** `Columns(2)` is told as column B, not as row 2; `Sheets(2)` counts as unresolved, since a position is no name.
+- **Messages:** a wrong path is named by every reader of a path, as `convert()` did. A folder given to the command line points to `--format batch`. A missing Tesseract is not called an invalid option. `rows(table=...)` with a name that selects no table lists the visible tables. A partial Power BI report names the visuals and definitions that were not read.
+- A slide with no text whose background or layout shows a picture says "only pictures. OCR may be required." instead of "No text or picture".
+
+### Added
+
+- **The text of EMF and WMF pictures in DOCX and PPTX files,** as a reading of the picture, so that citations mark where it comes from. A picture that may hide part of its text gives none of it and says so: when it is cropped, drawn at no size, clips its drawing, or writes in the colour of a fill below. For now that withholds most metafile text; pictures in DOC, PPT, XLSX and XLSM are not read this way.
+- **A workbook saved without calculated results** says how many formulas have none, and shows each formula beside its placeholder.
+
+### Compatibility
+
+- Passages and excerpts change wherever a file holds signs that Markdown escapes; the Markdown, text, HTML, XML and JSON outputs do not. Rebuild the passages of such files to get the repaired text.
+- `convert_all()` gives a workbook with formulas without results as `partial`, as `ingest()` did. Messages say more, so code that matches their wording may need a change; Python errors for a missing path carry `errno` and `filename`.
+- The document cache starts afresh.
+- Rust: `Document` has a new field, `unescaped`, the text of escaped blocks without their escapes, for passages. Code that builds a `Document` with a struct literal must add `unescaped: Default::default()`.
+
+### Known limits
+
+- A damaged slide still costs the deck, and a damaged sheet often the workbook.
+- Pictures in XLSX and XLSM are not read for their text this way yet.
+- Scans tilted by two degrees or more are read poorly by Tesseract; straighten them first.
+
 ## 0.3.0 (21 December 2026)
 
 ### Added

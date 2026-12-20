@@ -1,5 +1,9 @@
 # Migrating to DocTwill
 
+## Changes since 0.3.0
+
+Passages and excerpts hold the plain words of the file: where it holds `&`, `<`, `>` or other signs that Markdown escapes, they change, and an index of such files should be rebuilt to get the repaired text. The Markdown, text, HTML, XML and JSON outputs keep their escapes. Some files give more text than before (rows with an empty hidden flag, words drawn in EMF and WMF pictures, PDF forms), and a damaged supporting part no longer fails an Office file. Messages name more; code that matches their wording may need a change. Details: [0.3.1 in the changelog](../CHANGELOG.md#031-21-december-2026).
+
 ## Changes since 0.2.2
 
 Power BI files and project folders become documents of their own ([guide](powerbi.md)). The other formats give the same output. An index that holds no Power BI files needs no rebuilding. Coming from 0.2.1 or older, also read [0.2.2 in the changelog](../CHANGELOG.md): some PDFs read differently, and more table rows have search units.
