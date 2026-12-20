@@ -34,6 +34,8 @@ pub(super) mod columns;
 mod compose;
 #[path = "pdf_figure.rs"]
 mod figure;
+#[path = "pdf_fragments.rs"]
+mod fragments;
 #[path = "pdf_links.rs"]
 mod links;
 #[path = "pdf_paint.rs"]
@@ -1241,7 +1243,8 @@ fn write(
                         compose::ruled(&spans, &ctx, &first)
                     })
                     .flatten();
-                if let Some(parts) = painted {
+                if let Some(mut parts) = painted {
+                    fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
                     if reflowed.last() != Some(&page) {
                         reflowed.push(page);
                     }

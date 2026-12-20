@@ -325,6 +325,11 @@ pub fn grid(
         drawable(out, fields, width, merges)
     };
     let mut grid = Grid::new(out, source.clone(), fields.len(), width, merges, None)?;
+    if out.doc.metadata.format == doctwill_core::Format::Pdf && !grid.table.merges.is_empty() {
+        // The tiers are inferred from the same cells as the metadata.
+        // They are not a declaration by the file.
+        grid.header_rows = header::group_depth(fields, &grid.table.merges, width).unwrap_or(1);
+    }
     for row in fields {
         grid.row(out, row, source.clone())?;
     }

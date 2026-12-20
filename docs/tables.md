@@ -83,6 +83,12 @@ PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XL
 
 The Markdown splitter accepts the native flat HTML table syntax and pipe grids. Foreign markup and impossible budgets use the caller's prose path or signal an error. A line break in a cell of such an HTML table is `<br>` and a space, so that words stay apart when a reader only drops the tags. Structural comments are preserved in the original Markdown. A standalone location comment is attached to its following chunk when space permits and omitted from retrieval when it would create a marker-only chunk.
 
+## Tables on one PDF page
+
+When several names and their amounts line up inside one ruled row, `load()` can give each record its own row.
+It can join adjacent parts of a table when the lower part starts with data in the same columns.
+For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
+
 ## Tables over several PDF pages
 
 Each page of a PDF keeps its own table with its own row numbers. When a table goes on over a page break, `read_layout` adds a `continues` relation from the first block of the later part to the last block of the earlier part. With `graph_aided=True`, a passage of the later part carries the caption and the header of the table in `context_nodes`, next to the block and page they come from. Nothing is copied into the text. Where the earlier part has a Markdown header, the context node also carries `names`, its line of column names as the text writes it; the [search units](ingestion.md#search-units) of rows that name no columns of their own repeat that line.

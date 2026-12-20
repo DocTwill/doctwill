@@ -1,0 +1,200 @@
+"""Records that have their own baselines but share a ruled band."""
+
+import html
+from collections import Counter
+
+import doctwill
+import pytest
+from test_pdf_paint import canvas, rows
+
+
+def ruled(path, bands, *, scale=1, order="column", shift=None, groups=(), fraction=False):
+    """The rules enclose bands. Lines of a band need not be records."""
+    width = len(bands[0][0])
+    page = canvas(path, (scale * (96 + 132 * width), scale * 820))
+    page.scale(scale, scale)
+    xs = [48 + 132 * j for j in range(width + 1)]
+    y = 760
+    text = []
+    for n, band in enumerate(bands):
+        left = xs[1] if n in groups else xs[0]
+        page.line(left, y, xs[-1], y)
+        for i, line in enumerate(band):
+            for j, word in enumerate(line):
+                if word:
+                    offset = (shift or {}).get((n, i, j), 0)
+                    text.append((j, y - 13 + offset, word, n))
+            y -= 18
+    page.line(xs[0], y, xs[-1], y)
+    if fraction:
+        for x in xs[:-1]:
+            page.line(x + 44, y + 18, x + 88, y + 18)
+    for x in xs:
+        page.line(x, 760, x, y)
+    if order == "column":
+        text.sort(key=lambda p: p[0])
+    elif order == "backwards":
+        text.reverse()
+    for j, y, word, n in text:
+        page.setFont("Helvetica" if n else "Helvetica-Bold", 10)
+        page.drawCentredString(xs[j] + 66, y, word)
+    page.save()
+    return path
+
+
+HEAD = ["Havn", "Vægt", "Pris"]
+PORTS = [["Ribe", "4,12", "372"], ["Aarhus", "0,51", "63"], ["Helsingør", "7,99", "80"]]
+
+
+@pytest.mark.parametrize(("order", "scale"), [("column", 0.5), ("backwards", 2), ("row", 1)])
+def test_each_record_keeps_its_numbers_in_either_order(tmp_path, order, scale):
+    body = PORTS if order != "row" else PORTS[:2]
+    path = ruled(tmp_path / "ports.pdf", [[HEAD], body], scale=scale, order=order)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert rows(doc.content) == [HEAD, *body]
+    (table,) = doc.tables
+    assert table["rows"] == len(body) + 1
+    assert [(cell["row"], cell["column"], cell["text"]) for cell in table["cells"]] == [
+        (i, j, value) for i, row in enumerate([HEAD, *body], 1) for j, value in enumerate(row, 1)
+    ]
+    (item,) = doctwill.ingest(path)
+    (unit,) = [u for packet in item.chunks for u in packet.units if "Aarhus" in u["excerpt"]]
+    assert all(name in unit["text"] for name in HEAD)
+    assert "| Aarhus | 0,51 | 63 |" in unit["excerpt"]
+
+
+def test_a_merged_label_keeps_its_entire_group_and_the_next_starts_later(tmp_path):
+    head = ["Bassin", "Mesure", "Nord", "Sud"]
+    first = [["Aube", "Vitesse", "", ""], ["", "v", "8.12", "7.11"], ["", "Erreur", "< 2e-5", "4.2e-5"]]
+    second = [["", "Débit", "3", "13"], ["", "Marge", "1", "2"]]
+    last = [["Seine", "Vitesse", "9", "10"], ["", "Erreur", "1", "1.2"]]
+    path = ruled(
+        tmp_path / "water.pdf",
+        [[head], first, second, last],
+        groups=[2],
+        shift={(1, 0, 0): -36, (3, 0, 0): -9},
+    )
+    doc = doctwill.load(path, include_table_cells=True)
+    (table,) = doc.tables
+    assert table["merges"] == [
+        {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+        {"row": 6, "column": 1, "rowspan": 2, "colspan": 1},
+    ]
+    assert [list(map(html.unescape, row)) for row in rows(doc.content)] == [
+        head,
+        ["Aube", "Vitesse v", "8.12", "7.11"],
+        ["Erreur", "< 2e-5", "4.2e-5"],
+        ["Débit", "3", "13"],
+        ["Marge", "1", "2"],
+        ["Seine", "Vitesse", "9", "10"],
+        ["Erreur", "1", "1.2"],
+    ]
+    assert Counter(cell["text"] for cell in table["cells"]) == Counter(
+        html.unescape(v) for row in rows(doc.content) for v in row
+    )
+    (item,) = doctwill.ingest(path, chunk_size=110)
+    units = [u["excerpt"] for packet in item.chunks for u in packet.units]
+    assert any("Aube" in text and "Sud R5C4=2" in text for text in units)
+    assert any("Seine" in text and "Nord R7C3=1" in text for text in units)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [["Chemin", "7", "91"], ["du nord", "", ""]],
+        [["M. Petit", "Rue Voltaire", "2"], ["Bât. D", "Bordeaux", ""]],
+        [["- Est", "32", "20"], ["- Ouest", "14", "12"]],
+        [["Vitesses", "3 + 5", "2 + 4"], ["et écarts", "+ 9", "+ 12"]],
+        [["Choix", "6 (5,", "8 (1,"], ["de méthode", "12)", "22)"]],
+        [["Proportion de", "17.5%", "12.4%"], ["la population", "(345)", "(67)"]],
+        [["Volume des", "27", "42"], ["déchets", "9", "12"], ["industriels", "6", "28"]],
+        [["Anlage (", "3", "18"], ["West)", "4", "51"]],
+        [["Villes", "32", "30"], ["Villages", "15", ""]],
+    ],
+)
+def test_a_wrap_address_list_formula_or_interval_is_one_field(tmp_path, body):
+    path = ruled(tmp_path / "notes.pdf", [[HEAD], body])
+    (table,) = doctwill.load(path, include_table_cells=True).tables
+    assert table["rows"] == 2
+    assert table["cells"][3]["text"] == " ".join(r[0] for r in body)
+
+
+def test_displaced_baselines_are_not_records(tmp_path):
+    path = ruled(tmp_path / "offset.pdf", [[HEAD], PORTS], shift={(1, i, 1): 6 for i in range(3)})
+    assert doctwill.load(path).tables[0]["rows"] == 2
+
+
+def test_a_fraction_bar_does_not_need_to_touch_the_grid(tmp_path):
+    data = [["Valeur", "2", "4"], ["Bénéfice", "23", "41"], ["Capital", "11", "9"]]
+    path = ruled(tmp_path / "fraction.pdf", [[HEAD], data], fraction=True)
+    assert doctwill.load(path).tables[0]["rows"] == 2
+
+
+def test_a_split_must_fit_with_all_the_unsplit_rows(tmp_path):
+    path = ruled(tmp_path / "limited.pdf", [[HEAD], PORTS, [PORTS[0]]])
+    assert doctwill.load(path, max_cells=14).tables[0]["rows"] == 3
+    assert doctwill.load(path, max_cells=15).tables[0]["rows"] == 5
+
+
+@pytest.mark.parametrize(
+    ("font", "label", "tail", "values"),
+    [
+        ("Helvetica", "Erträge aus der Auflösung von", "Rückstellungen", ["1.234", "1.100"]),
+        ("STSong-Light", "归属于母公司所有者的", "净利润", ["1,234", "1,100"]),
+        ("MSung-Light", "歸屬於母公司業主之", "本期淨利", ["2,050", "1,930"]),
+    ],
+)
+def test_one_amount_column_cannot_disambiguate_a_wrapped_label(tmp_path, font, label, tail, values):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+    path = tmp_path / "statement.pdf"
+    page = canvas(path)
+    if font != "Helvetica":
+        pdfmetrics.registerFont(UnicodeCIDFont(font))
+    page.setFont(font, 10)
+    for y in [710, 692, 660, 642]:
+        page.line(48, y, 428, y)
+    for x in [48, 248, 348, 428]:
+        page.line(x, 710, x, 642)
+    for y, row in [
+        (699, ["Item", "EUR", "Note"]),
+        (681, [label, values[0], ""]),
+        (667, [tail, values[1], ""]),
+        (649, ["Total", "9800", "5"]),
+    ]:
+        for x, text in zip([52, 252, 352], row, strict=True):
+            page.drawString(x, y, text)
+    page.save()
+    doc = doctwill.load(path, include_table_cells=True)
+    (table,) = doc.tables
+    assert table["rows"] == 3
+    parts = [c["text"] for c in table["cells"] if c["row"] == 2]
+    assert parts == [label + (" " if font == "Helvetica" else "") + tail, " ".join(values)]
+    assert doc.content.count(label) == doc.content.count(tail) == 1
+
+
+def test_a_name_at_the_right_rule_can_continue_on_the_next_line(tmp_path):
+    path = tmp_path / "wide.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for y in [712, 692, 636]:
+        page.line(40, y, 490, y)
+    for x in [40, 230, 355, 490]:
+        page.line(x, 712, x, 636)
+    # Paint each column in turn so only the baseline proof is available.
+    records = [
+        (698, ["Article", "Brutto", "Netto"]),
+        (679, ["Posten", "845", "812"]),
+        (662, ["Aufwendungen für den", "722", "631"]),
+        (645, ["Betrieb", "590", "538"]),
+    ]
+    for y, row in records:
+        page.drawRightString(225 if y == 662 else 180, y, row[0])
+    for column, x in enumerate([240, 374], 1):
+        for y, row in records:
+            page.drawString(x, y, row[column])
+    page.save()
+    (table,) = doctwill.load(path, include_table_cells=True).tables
+    assert table["rows"] == 2
+    assert table["cells"][3]["text"] == "Posten Aufwendungen für den Betrieb"

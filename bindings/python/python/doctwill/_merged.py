@@ -161,17 +161,20 @@ def _pack_cells(cells, heading, limit, measure):
         yield pending
 
 
-def _labeled_rows(cells, depth, heading, limit, measure, labels=None):
+def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=False):
     """Repeat the right header path and any continuing group label on split rows. Given `labels`, the names of
     each column from the header of another part of the table, every row is data and no header is shown."""
     from itertools import groupby
 
+    from ._units import NAMES, UNIT
     from .layout import _split
 
     body = labels is not None
     labels = {} if labels is None else labels
     head = []
     groups = {}
+    compact = False
+    line_room = min(limit, UNIT) if tiered else limit
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
     for number, batch in groupby(cells, key=lambda c: c[0]):
         row = list(batch)
@@ -181,6 +184,12 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None):
             continue
         if not body:
             yield from _pack_cells(head, heading, limit, measure)
+            # When the names alone exceed a search unit's allowance, share
+            # a parent between adjacent children on one line. Each new
+            # line starts with its full path again.
+            compact = (
+                tiered and limit > UNIT and sum(measure(" / ".join(path)) for path in labels.values()) > NAMES
+            )
             body = True
         groups = {k: v for k, v in groups.items() if v[0] >= number}
         for r, c, h, w, value in row:
@@ -197,14 +206,18 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None):
         group = context(keys)
         identity = context([*keys, key])
         pending = ""
+        parent = ()
         for idx, (r, c, h, w, value) in enumerate(row):
             ref = reference(r, c, h, w) + "="
             # A value spanning several columns only inherits their common headings.
             path = [s for s in labels.get(c, []) if all(s in labels.get(k, []) for k in range(c + 1, c + w))]
-            label = " / ".join(dict.fromkeys(path))
+            path = tuple(dict.fromkeys(path))
+            label = " / ".join(path)
             field = (label + " " if label else "") + ref
-            if pending and measure(pending + " | " + field + value) <= limit:
-                pending += " | " + field + value
+            joined = path[-1] + " " + ref if compact and parent and parent == path[:-1] else field
+            parent = path[:-1]
+            if pending and measure(pending + " | " + joined + value) <= line_room:
+                pending += " | " + joined + value
                 continue
             if pending:
                 yield pending
@@ -298,7 +311,10 @@ def chunk_html(lines, heading, limit, measure, labels=None):
             return list(_labeled_rows(html_cells(rows), 0, heading, limit, measure, labels)) or None
         depth = _depth(rows)
         if depth and (depth > 1 or any('rowspan="' in line for line in rows[1:])):
-            return list(_labeled_rows(html_cells(rows), depth, heading, limit, measure)) or None
+            tiered = depth > 1 and "<th" in rows[1]
+            return (
+                list(_labeled_rows(html_cells(rows), depth, heading, limit, measure, tiered=tiered)) or None
+            )
         return list(pack(html_cells(rows), heading, limit, measure)) or None
     except ValueError:
         # Malformed markup or impossibly small budget. Preserve the source.

@@ -591,7 +591,12 @@ impl Composer<'_> {
             }
         }
         let fields = match grid {
-            columns::Grid::Table(fields) => fields,
+            columns::Grid::Table(mut body) => {
+                if let Body::Table(fields, merges) = &mut body {
+                    crate::ruled::subrows::painted(rows, fields, merges);
+                }
+                body
+            }
             // Plain text, as the fields of a table are.
             columns::Grid::Lines => {
                 for r in rows {

@@ -10,6 +10,93 @@ const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
 
+/// Only mark lower tiers when a named span divides into named children
+/// at every step. A title, a merged body row or an empty group cannot do so.
+pub(super) fn group_depth(rows: &[Vec<String>], merges: &[Merge], width: usize) -> Option<usize> {
+    let top = merges.iter().take_while(|m| m.row == 1);
+    // One merged label starting at the left, beside a code or a date,
+    // may be a title even when it stops short of the right edge.
+    if !top.clone().any(|m| m.colspan > 1 && m.column > 1)
+        || top.clone().any(|m| m.colspan == width)
+    {
+        return None;
+    }
+    let lines = Lines::new(&rows[..rows.len().min(SAMPLE)], merges);
+    let first = lines.cells.iter().position(|line| line.len() > 1)?;
+    let tiers = lines.header(first);
+    let depth = tiers.end;
+    if tiers.start != 0
+        || depth < 2
+        || depth >= rows.len()
+        || lines.cells[..depth].iter().any(Vec::is_empty)
+    {
+        return None;
+    }
+    // A two-row corner next to groups already identifies both tiers
+    // for a reader of the HTML. Keep that representation.
+    if depth == 2 {
+        if top.clone().any(|m| m.column == 1 && m.rowspan == 2) {
+            return None;
+        }
+        // A code, duration or price beside labels in another panel is
+        // still a record. A year can name a column of amounts.
+        if lines
+            .own(1)
+            .iter()
+            .any(|cell| cell.kind != Shown::Year && lines.text(cell).contains(char::is_numeric))
+        {
+            return None;
+        }
+    }
+    let mut divides = vec![false; depth - 1];
+    let mut parent = vec![None; width];
+    for (id, m) in merges.iter().take_while(|m| m.row <= depth).enumerate() {
+        let end = m.row + m.rowspan - 1;
+        if end > depth {
+            return None;
+        }
+        let left = m.column - 1;
+        // A child crossing between groups would acquire the wrong name.
+        let above = parent.get_mut(left..left + m.colspan)?;
+        if above.iter().any(|p| *p != above[0]) {
+            return None;
+        }
+        above.fill(Some(id));
+        if end < depth && m.colspan > 1 && !rows[m.row - 1].get(left)?.trim().is_empty() {
+            let children = rows[end].get(left..left + m.colspan)?;
+            // Without a deeper tier to distinguish the children, a
+            // repeated placeholder cannot name every column of a group.
+            if depth == 2 {
+                let mut names = children.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+                if let Some(first) = names.next()
+                    && names.next() == Some(first)
+                    && names.all(|s| s == first)
+                {
+                    return None;
+                }
+            }
+            if children
+                .iter()
+                .enumerate()
+                // With only one division, require a change of role in two
+                // sibling columns: labels over amounts, not fields like
+                // those below. More tiers already prove nested groups.
+                .filter(|(j, v)| {
+                    !v.trim().is_empty()
+                        && (depth > 2
+                            || lines.values[depth].get(left + j) == Some(&Some(Shown::Number)))
+                })
+                .take(2)
+                .count()
+                == 2
+            {
+                divides[end - 1] = true;
+            }
+        }
+    }
+    divides.into_iter().all(|v| v).then_some(depth)
+}
+
 #[derive(Clone, Copy)]
 struct Cell {
     column: usize,

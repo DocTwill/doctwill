@@ -9,6 +9,8 @@ use doctwill_pdf::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+pub(crate) mod subrows;
+
 #[derive(Clone, Copy)]
 struct Edge {
     axis: f32,
@@ -140,7 +142,7 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
         }
     }
     let mut components: BTreeMap<usize, (Vec<Edge>, Vec<Edge>)> = BTreeMap::new();
-    for (i, e) in h.into_iter().enumerate() {
+    for (i, e) in h.iter().copied().enumerate() {
         components
             .entry(root(&mut groups, i))
             .or_default()
@@ -159,7 +161,7 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
     let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
     let found = components
         .into_values()
-        .filter_map(|(h, v)| build(&h, &v, &texts, limit))
+        .filter_map(|(rules, v)| build(&rules, &v, &texts, limit, &h))
         .collect();
     enclosing(found, spans, &texts)
 }
@@ -250,7 +252,7 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
     sides
 }
 
-fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize) -> Option<Region> {
+fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) -> Option<Region> {
     let mut v = v.to_vec();
     v.extend(open_sides(h, &v, texts));
     let v = &v[..];
@@ -329,24 +331,76 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize) -> Option<Region>
         }
     });
     let mut shared = vec![false; nr];
+    let mut held = vec![false; nr * nc];
+    let mut wide = vec![false; nr];
     for m in &merges {
-        shared[m.row - 1..m.row - 1 + m.rowspan].fill(true);
+        let rows = m.row - 1..m.row - 1 + m.rowspan;
+        shared[rows.clone()].fill(true);
+        if m.colspan > 1 {
+            wide[rows].fill(true);
+        } else {
+            for r in rows {
+                held[r * nc + m.column - 1] = true;
+            }
+        }
     }
     let mut values: Vec<Vec<String>> = Vec::with_capacity(nr);
+    // A fraction bar need not touch any of the grid lines. Include the
+    // unattached strokes, in the rounded axis order used by join.
+    let bar = |r: usize| {
+        let low = page.partition_point(|e| e.axis.round() <= ys[r + 1].round());
+        let high = page.partition_point(|e| e.axis.round() < ys[r].round());
+        high - low > 200
+            || page[low..high]
+                .iter()
+                .any(|e| e.lo >= xs[0] && e.hi <= xs[nc])
+    };
+    // A full-width title or a continuation starting with stacked data
+    // cannot supply column names when a passage breaks between records.
+    let headed = !merges.iter().any(|m| m.row == 1 && m.colspan == nc)
+        && !fields[..nc]
+            .iter()
+            .any(|c| c.len() > 1 && c.iter().all(|l| subrows::amount(&l.text())));
     let mut fields = fields.into_iter();
-    for shared in shared {
+    let mut boundaries = vec![0];
+    let mut groups = Vec::new();
+    for (r, shared) in shared.into_iter().enumerate() {
         let lines: Vec<_> = fields.by_ref().take(nc).collect();
         let records = (!shared).then(|| columns::records(&lines, &xs)).flatten();
+        // Reserve a place for every remaining physical row.
+        let room = (limit.min(50_000) / nc).saturating_sub(values.len() + nr - r - 1);
         if let Some(rows) = records.filter(|v| (nr + values.len() + v.len()) * nc <= limit) {
-            // The rows below move down.
-            for m in merges.iter_mut().filter(|m| m.row > values.len() + 1) {
-                m.row += rows.len() - 1;
-            }
             values.extend(rows);
+        } else if r > 0
+            && headed
+            && !wide[r]
+            && room >= 2
+            && lines.iter().any(|c| c.len() >= 2)
+            && !bar(r)
+            && let Some(split) = subrows::drawn(&lines, &held[r * nc..(r + 1) * nc], &xs, room)
+        {
+            if let Some(c) = split.group {
+                groups.push(Merge {
+                    row: values.len() + 1,
+                    column: c + 1,
+                    rowspan: split.rows.len(),
+                    colspan: 1,
+                });
+            }
+            values.extend(split.rows);
         } else {
             values.push(lines.into_iter().map(paint::lines_text).collect());
         }
+        boundaries.push(values.len());
     }
+    // A span starts on a boundary of the original grid and ends on
+    // another, even if several rows within the span have expanded.
+    for m in &mut merges {
+        let start = m.row - 1;
+        m.rowspan = boundaries[start + m.rowspan] - boundaries[start];
+        m.row = boundaries[start] + 1;
+    }
+    merges.extend(groups);
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
     }
