@@ -269,3 +269,5 @@ if __name__ == "__main__":
     folder.mkdir(parents=True, exist_ok=True)
     workbook(folder / "plant.xlsm")
     drawing(folder / "pump-room.dxf")
+    for name in ("plant.xlsm", "pump-room.dxf"):
+        print("wrote", folder / name)

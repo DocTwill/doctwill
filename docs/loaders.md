@@ -15,7 +15,7 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `include_table_cells` | `False` | Keep sparse [table cell records](tables.md) and merge anchors. |
 | `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
 | `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
-| `extract_images` | `False` | Export supported images as base64 PNG data. For standalone pictures or whole PDF pages, [`to_png()`](ocr.md#any-picture-as-png) returns PNG bytes. |
+| `extract_images` | `False` | Export supported images as base64 PNG data. For standalone images or whole PDF pages, [`to_png()`](ocr.md#any-image-as-png) returns PNG bytes. |
 | `image_references` | `False` | Request PDF image locations without exporting their pixels. |
 | `estimate_ocr` | `False` | Estimate PDF OCR inputs without OCR or image extraction. |
 | `ocr`, `force_ocr` | `None`, `False` | Choose an [OCR provider](ocr.md). With a recognizer, forcing OCR broadens selection within its scope. |
@@ -36,7 +36,7 @@ To split saved Markdown with location markers, call `doctwill.split_table_text(t
 | `max_blocks` | 1,000,000 | Document blocks |
 | `max_cells` | 10,000,000 | Table and worksheet cell budgets |
 | `max_media_bytes` | 64 MiB | Media and image data |
-| `max_pixels` | 32,000,000 | Decoded picture or rendered PDF page, subject to format-specific limits |
+| `max_pixels` | 32,000,000 | Decoded image or rendered PDF page, subject to format-specific limits |
 
 Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit applies to the operation named above. Overall process memory and time can exceed these individual budgets. Complex PDF pages such as charts are read a second time to recover painted labels. That reading is left out, with a warning, when the object streams of the PDF would take more than 4 GiB of memory in it. Encrypted PDFs are not read a second time. A hostile PDF can still use much memory in the rest of the reading, and a process that runs out of memory stops without raising an error, so read untrusted PDFs in a process of their own with a memory cap. The typed reader has independent `WorkbookLimits` for sheets, rows, columns, cells, merges, annotations, value bytes, total bytes, media bytes and time. Pass them to `read_workbook(limits=...)`. A `WorkbookLimitError` names the exceeded limit and its allowed value.
 

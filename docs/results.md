@@ -1,10 +1,121 @@
 # Results against five other readers
 
-DocTwill, as frozen for 0.2.0, and five other readers read the same files: Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10,
-Docling 2.159.0 and PyMuPDF4LLM 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and
-MarkItDown read by rules.
+DocTwill, as frozen for 0.2.0, and five other readers read the same files: [Apache Tika](https://tika.apache.org/) 3.3.1,
+[Xberg](https://github.com/xberg-io/xberg) 1.5.5 (formerly Kreuzberg), [MarkItDown](https://github.com/microsoft/markitdown)
+0.1.10, [Docling](https://github.com/docling-project/docling) 2.159.0 and [PyMuPDF4LLM](https://github.com/pymupdf/pymupdf4llm)
+2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules.
 The rules for every number and claim of this page were fixed before the first held-out score:
 [CONDITIONS.md](../benchmarks/claims/CONDITIONS.md).
+
+## The README's numbers: PDF and Office files only
+
+The README's tables, each number with the counts behind it, measured with the frozen build of 0.2.0. DocTwill `load()`
+is `doctwill` in the files of the benchmark, `ingest()` is `doctwill-ingest`. A dash stands where a way of reading was
+not measured.
+
+**Time.** Seconds over the files that every reader read, by format (PDF 478, Word 381, PowerPoint 177, Excel 284, Excel
+with macros 133, PDF and Office 1,454 files); PyMuPDF4LLM on the PDF files alone, which it reads:
+
+| Seconds | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **23.8 s** | 29.3 s | 24.1 s | 36.1 s | 505.6 s | 7,208 s | 1,221 s |
+| Word | **2.6 s** | 4.8 s | 8.7 s | **2.6 s** | 110.5 s | 341.7 s | – |
+| PowerPoint | 3.3 s | 7.0 s | 14.7 s | **1.1 s** | 12.9 s | 542.3 s | – |
+| Excel | **10.7 s** | 23.1 s | 22.3 s | 16.9 s | 333.1 s | 303.0 s | – |
+| Excel with macros | **7.0 s** | 29.9 s | 22.8 s | 15.2 s | 458.2 s | 559.9 s | – |
+| PDF and Office | **47.5 s** | 94.1 s | 92.7 s | 71.9 s | 1,420 s | 8,956 s | – |
+
+Median time of a file:
+
+| Median ms | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **16.8 ms** | 21.2 ms | 17.9 ms | 24.6 ms | 327.3 ms | 3,728.7 ms | 697.8 ms |
+| Word | **3.4 ms** | 5.4 ms | 11.5 ms | 4.0 ms | 100.3 ms | 88.9 ms | – |
+| PowerPoint | 8.3 ms | 21.0 ms | 43.8 ms | **4.1 ms** | 35.6 ms | 576.9 ms | – |
+| Excel | **2.1 ms** | 4.2 ms | 6.9 ms | 5.4 ms | 52.5 ms | 44.1 ms | – |
+| Excel with macros | **12.8 ms** | 34.6 ms | 45.0 ms | 32.5 ms | 510.8 ms | 517.4 ms | – |
+| PDF and Office | **6.8 ms** | 11.8 ms | 15.9 ms | 7.9 ms | 128.4 ms | 671.9 ms | – |
+
+**Memory.** Resident memory of a warm process while it reads a file, median and largest, in MiB:
+
+| Memory MiB | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **299** | 429 | 854 | 1,040 | 631 | 3,030 | 803 |
+| Word | **297** | 425 | 889 | 1,040 | 566 | 2,840 | – |
+| PowerPoint | **304** | 450 | 899 | 1,040 | 717 | 2,811 | – |
+| Excel | **289** | 421 | 860 | 1,040 | 638 | 2,772 | – |
+| Excel with macros | **311** | 433 | 900 | 1,040 | 615 | 2,855 | – |
+| PDF and Office | **298** | 429 | 881 | 1,040 | 600 | 2,860 | – |
+
+| Largest MiB | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | **1,181** | 1,240 | 3,460 | 1,273 | 8,763 | 5,600 | 1,637 |
+| Word | **1,181** | 1,450 | 3,686 | 1,266 | 8,764 | 4,288 | – |
+| PowerPoint | **688** | 1,042 | 3,457 | 1,265 | 8,549 | 4,220 | – |
+| Excel | **760** | 1,668 | 3,657 | 1,265 | 8,567 | 7,290 | – |
+| Excel with macros | **760** | 1,210 | 3,834 | 1,265 | 2,730 | 6,773 | – |
+| PDF and Office | **1,181** | 1,668 | 3,834 | 1,273 | 8,764 | 7,290 | – |
+
+**Files without any text**, of the 81,852 PDF and Office files of the 104,049 new public files (30,000 PDFs for
+PyMuPDF4LLM, which reads PDF only; 594 of its 644 are time-outs). `ingest()` reads the text of `load()` and was not
+counted on its own:
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Files without any text | **55** | – | 106 | 194 | 1,073 | 725 | 644 |
+| Per 10,000 files | **7** | – | 13 | 24 | 131 | 89 | 215 |
+
+**Words found** (recall) and **words that are really there** (precision), counted on the 73,056 PDF and Office files of
+the new public files that have a reference of the words a person sees (PDF 26,351, Word 19,818, PowerPoint 9,189, Excel
+11,781, Excel with macros 5,917):
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 95.4 % | – | **97.9 %** | 95.8 % | 78.5 % | 84.0 % | 61.8 % |
+| Word | **100.0 %** | – | 99.9 % | 98.9 % | 97.8 % | 97.9 % | – |
+| PowerPoint | **99.8 %** | – | 99.6 % | 99.4 % | 97.5 % | 96.5 % | – |
+| Excel | **99.8 %** | – | 98.9 % | 21.6 % | 29.4 % | 50.9 % | – |
+| Excel with macros | **97.0 %** | – | 80.7 % | 28.9 % | 33.7 % | 55.0 % | – |
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF | 94.8 % | – | 89.1 % | 94.2 % | 83.0 % | 93.8 % | **95.2 %** |
+| Word | **99.6 %** | – | 97.8 % | 96.5 % | 98.5 % | 82.2 % | – |
+| PowerPoint | 97.1 % | – | 28.5 % | 90.3 % | 90.5 % | **97.2 %** | – |
+| Excel | **98.6 %** | – | 89.7 % | 89.1 % | 72.9 % | 86.9 % | – |
+| Excel with macros | **87.0 %** | – | 49.6 % | 51.8 % | 26.9 % | 44.2 % | – |
+
+**Right answers**, the questions of all question sets together, plain shares, each format once in the average. Searching
+all files:
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF, 479 questions | 35.9 % | 36.7 % | 38.4 % | 36.3 % | 35.3 % | 35.5 % | 36.7 % |
+| Word, 291 questions | 54.0 % | 51.2 % | 55.3 % | 50.9 % | 48.8 % | 45.4 % | – |
+| PowerPoint, 300 questions | 38.3 % | 51.0 % | 47.3 % | 33.7 % | 38.0 % | 38.7 % | – |
+| Excel, 352 questions | 19.0 % | 31.0 % | 24.1 % | 12.2 % | 12.2 % | 11.1 % | – |
+| Excel with macros, 512 questions | 19.5 % | 28.7 % | 23.0 % | 11.5 % | 10.9 % | 11.5 % | – |
+| Average | 33.4 % | 39.7 % | 37.7 % | 28.9 % | 29.0 % | 28.4 % | – |
+
+Given the right file:
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PDF, 479 questions | 47.0 % | 45.1 % | 49.5 % | 45.9 % | 44.7 % | 44.1 % | 48.6 % |
+| Word, 291 questions | 66.7 % | 62.5 % | 66.3 % | 67.0 % | 65.6 % | 58.1 % | – |
+| PowerPoint, 300 questions | 63.0 % | 66.0 % | 69.3 % | 60.0 % | 62.7 % | 60.7 % | – |
+| Excel, 352 questions | 52.3 % | 56.0 % | 54.8 % | 47.7 % | 48.0 % | 33.2 % | – |
+| Excel with macros, 512 questions | 42.6 % | 44.9 % | 42.0 % | 29.3 % | 25.4 % | 20.9 % | – |
+| Average | 54.3 % | 54.9 % | 56.4 % | 50.0 % | 49.3 % | 43.4 % | – |
+
+Each set on its own, with its error range and its difference to Tika, stands under [Answers to
+questions](#answers-to-questions).
+
+**Layout of PDF pages** (olmOCR-bench; how it was run under [Layout of PDF pages](#layout-of-pdf-pages-olmocr-bench)):
+
+|  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| olmOCR-bench, overall | 39.5 | – | 31.1 | 36.2 | 28.7 | **47.4** | 37.5 |
 
 ## Answers to questions
 
@@ -259,6 +370,9 @@ A block of its own, as the rules say: the questions about formulas, macros, cont
 | whole index | 41 makers | 8.5 | 4.1 | 7.1 | 4.1 | 2.9 | 3.3 | 2.1 |
 
 The newly collected documents hold 1 such question and the new public files 5, from 5 makers, too few for a claim. With the file known, Tika answers 4 of those 5, `ingest()` and `load()` 3 and 3.
+
+Tika ran as installed, with its extraction of macros off; switched on, it prints their source and names 261 of the 267
+procedures of the held-out workbooks, and `ingest()` names 253.
 
 ## Drawings, DWG and DXF
 

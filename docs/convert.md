@@ -34,8 +34,8 @@ For a damaged DOCX, PPTX, XLSX, XLSM or OpenDocument package, the reader can kee
 | Text, records, markup and mail | TXT, MD, CSV, TSV, JSON, JSONL, HTML, XML, EML |
 | Power BI | PBIX, PBIT, PBIP with its report and model folders, PBIR, BIM, TMDL ([guide](powerbi.md)) |
 | CAD drawings | DXF (text or binary), DWG |
-| Picture files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
-| Pictures with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
+| Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
+| Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
 
 Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` share a format name. The reader renders supported drawing commands with local fonts and reports skipped records or unavailable fonts. An uncompressed SVG document keeps its existing XML or plain text. OCR and PNG export render a [limited set of SVG elements](ocr.md#every-picture-like-object). An empty metafile or EPS file without a supported preview can return identifying metadata and a warning. A request for its pixels, including OCR or image export, can raise `UnsupportedFormatError`. Archives contain separate documents and have their own batch limits. [Reading pictures](ocr.md#every-picture-like-object) · [Batch limits](loaders.md#reading-many-files)
 
@@ -96,9 +96,9 @@ For one document, handle `FileNotFoundError` or `IsADirectoryError` for an inval
 
 DocTwill can read PDFs that only restrict printing or copying. It can open supported XLS files and Standard AES-128 XLSX or XLSM files that use Excel’s built-in default password. XLSX and XLSM files are subject to the [package limits](loaders.md#limits-for-office-and-opendocument-packages). For Agile encryption or files that require a password from you, supply an unlocked copy.
 
-## Text in pictures
+## Text in images
 
-OCR is off unless asked. For a standalone picture without OCR, `convert` suggests `ocr="tesseract"` and `convert_all` reports `needs_ocr`. `ocr` means what it means for `doctwill.Loader`, and is handed to it unchanged: `True` or `"tesseract"` (`"tesseract:eng+chi_tra"` for other languages) for local Tesseract, a hosted provider as `"name"` or `"name:model"` (`openai`, `openai-compatible`, `gemini`, `anthropic`, `vertex-gemini`, `vertex-anthropic`), `doctwill.OCR(...)` for every setting of one, an `OCRAgent`, or an object with a `recognize()` method. A setting that cannot work, such as an unknown provider, a missing extra or a missing key, raises `doctwill.OCRSettingError` before any file is read, also in `convert_all`. An API key in the environment never starts a provider by itself. A hosted provider receives the images it reads. [OCR](ocr.md) says more.
+OCR is off unless asked. For a standalone image file without OCR, `convert` suggests `ocr="tesseract"` and `convert_all` reports `needs_ocr`. `ocr` means what it means for `doctwill.Loader`, and is handed to it unchanged: `True` or `"tesseract"` (`"tesseract:eng+chi_tra"` for other languages) for local Tesseract, a hosted provider as `"name"` or `"name:model"` (`openai`, `openai-compatible`, `gemini`, `anthropic`, `vertex-gemini`, `vertex-anthropic`), `doctwill.OCR(...)` for every setting of one, an `OCRAgent`, or an object with a `recognize()` method. A setting that cannot work, such as an unknown provider, a missing extra or a missing key, raises `doctwill.OCRSettingError` before any file is read, also in `convert_all`. An API key in the environment never starts a provider by itself. A hosted provider receives the images it reads. [OCR](ocr.md) says more.
 
 All outputs include recognized text. Structured outputs also identify the source picture. The JSON lists picture readings under `readings` (where it stands, the provider and model, the status, the confidence, what was sent and why it was not read), and each block of its text has `reading`, the index of its entry. The XML writes the same entries as `<reading>` elements and gives each element of picture text a `reading` attribute. The HTML marks those elements with `data-reading` and lists the readings at the end of the page. A chunk names them in `source.readings`. Text read from pictures has the kinds of any other text: headings, paragraphs, tables and code.
 

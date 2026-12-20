@@ -1,4 +1,4 @@
-# Reading pictures
+# Reading images
 
 OCR is off by default. To read a scan locally, install Tesseract and select `ocr="tesseract"` or `ocr=True`.
 
@@ -58,7 +58,7 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 
 | Object | Read with OCR | Where its text goes |
 |---|---|---|
-| [Supported picture files](convert.md#what-goes-in), including the first frame of an animation | yes | the document |
+| [Supported image files](convert.md#what-goes-in), including the first frame of an animation | yes | the document |
 | TIFF with several pages | every page, up to `max_entries` | `page N` of the file |
 | Scanned PDF page (no usable text, garbled text or a page filled by a picture) | yes, rendered at the resolution its smallest text needs | the page |
 | Figures in a PDF page | yes, unless a cheap check finds no text | the page, after its text |
@@ -82,7 +82,7 @@ Drawings use the fonts installed on the machine. The reader targets 42 pixels pe
 
 An uncompressed SVG keeps its XML or plain text. With OCR enabled, the recognized text is added to that output, so the same words can appear twice. OCR and PNG export render paths, basic shapes, text, groups, transforms, gradients and bounded copies of elements in the same drawing. The renderer accepts simple inline presentation styles. It rejects stylesheets, scripts, embedded images, nested SVG, filters, masks, patterns, clips, markers, dashed strokes and recursive references. It never opens a file or network address named in a drawing. If the renderer rejects an SVG, OCR records a failed reading with the reason and sends no picture. An Office image that pairs an SVG with a PNG fallback yields just one reading.
 
-## Any picture as PNG
+## Any image as PNG
 
 `doctwill.to_png(source, *, dpi=None)` returns a list of PNG byte strings without running OCR. Pass a local path, `bytes` or an open binary file. The reader detects the format by content and writes the pixels without source metadata. A binary file is read from its current position and stays open. Each PDF or TIFF page gives one PNG in page order. An icon uses the image with the largest pixel area, breaking ties by color depth and then by file order. An animation gives its first frame. An animated PNG can fall back to its default still picture when the first frame is unreadable.
 
@@ -95,7 +95,7 @@ for number, png in enumerate(doctwill.to_png("scan.pdf"), start=1):
     Path(f"page-{number}.png").write_bytes(png)
 ~~~
 
-PDF pages use the OCR resolution described below. Pass a positive integer such as `dpi=200` to request a resolution. The pixel limit can reduce it. Picture files ignore the requested resolution. Use [document conversion](convert.md) for Office files.
+PDF pages use the OCR resolution described below. Pass a positive integer such as `dpi=200` to request a resolution. The pixel limit can reduce it. Image files ignore the requested resolution. Use [document conversion](convert.md) for Office files.
 
 When a drawing has missing commands or unavailable fonts, `to_png()` raises `DocumentError` with the reason. OCR can still use a partial metafile and records the omission. PNG export refuses a damaged SVG even when [document conversion](convert.md#what-goes-in) recovers its text.
 
@@ -105,7 +105,7 @@ If a JPEG ends before all rows can be read, `to_png()` raises `DocumentError`. A
 
 For PDFs, the error names the page when an image cannot be decoded or the page reaches its drawing limit. If DocTwill had to rebuild the cross-reference table, export also requires the content streams, images and forms used to draw the visible page. Unused resources and resources in layers that are off can be absent. OCR records missing drawing content in the document warnings.
 
-## One standard picture
+## One standard image
 
 The OCR pipeline normalizes orientation and converts to 8-bit RGB with transparency on white. It treats colors as sRGB without applying an embedded color profile. Your own recognizer on the default profile always receives PNG bytes. A provider that accepts JPEG can receive JPEG when required by its byte limit. Multi-page TIFF can supply several pictures. The reader checks dimensions against `max_pixels` and enforces additional decoder limits. For the first JPEG XL picture, the decoder rejects more than 500 supporting frames or patch work above 64 image areas plus an allowance based on the channel count.
 

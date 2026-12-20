@@ -1,6 +1,6 @@
 # Rule-based PDF extraction in DocTwill
 
-PDF extraction runs locally by default. Each stage uses evidence from the page to decide whether it needs a specialized reader. PDF OCR can use a local or hosted provider when requested. [Reading pictures](ocr.md)
+PDF extraction runs locally by default. Each stage uses evidence from the page to decide whether it needs a specialized reader. PDF OCR can use a local or hosted provider when requested. [Reading images](ocr.md)
 
 ## Research and implementation
 
