@@ -1,6 +1,10 @@
 mod window;
 
-use crate::{Document, Error, Format, Loader, Result, archive, open_file, reading, route};
+use crate::{
+    Document, Error, Format, Loader, Result, archive,
+    input::{named, open_file, read_bytes},
+    reading, route,
+};
 use doctwill_core::invalid;
 use std::{
     collections::HashSet,
@@ -487,7 +491,7 @@ impl<T> Producer<'_, T> {
             let limits = self.loader.options.limits;
             let read = || {
                 let file = open_file(path, limits.max_input_bytes)?;
-                let data = crate::read_bytes(file, limits.max_input_bytes)?;
+                let data = read_bytes(file, limits.max_input_bytes)?;
                 doctwill_parsers::project_input(path, data, limits)
             };
             let result = reading("Power BI project", read);
@@ -566,7 +570,7 @@ impl<T> Producer<'_, T> {
                 }
                 parents.push(id);
                 let mut children = Vec::new();
-                for entry in fs::read_dir(path)? {
+                for entry in fs::read_dir(&path).map_err(|error| named(&path, error))? {
                     self.window.check()?;
                     let entry = entry?;
                     let ty = entry.file_type()?;

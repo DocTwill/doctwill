@@ -425,7 +425,7 @@ def stored_report(
         db.execute("ALTER TABLE SegmentMapStorage ADD COLUMN Type INTEGER")
         db.execute("UPDATE SegmentMapStorage SET Type = CASE WHEN SegmentCount = 1 THEN 3 ELSE 1 END")
         if change:
-            db.execute(change)
+            db.executescript(change)
         db.executemany(
             "INSERT INTO SegmentStorage VALUES(?,?,?,?)", [(1, 1, len(segments), 2), (2, 2, len(segments), 5)]
         )
@@ -1053,3 +1053,155 @@ def test_masked_secret_does_not_expose_neighboring_literals_or_comments(extra):
     assert "Private" not in str(doc.to_dict())
     assert "Web.Contents" not in doc.content
     assert any("credentials" in w for w in doc.warnings)
+
+
+def test_a_wrong_table_name_gets_the_visible_names(tmp_path):
+    path = stored_report(
+        tmp_path,
+        change="""
+        INSERT INTO [Table] VALUES(2,'Withheld table',1), (3,'Order lines of the year',0), (4,'Cities',0);
+        INSERT INTO [Column](ID, TableID, ExplicitName, ExplicitDataType, IsHidden)
+            VALUES(4,2,'Withheld',2,0), (5,3,'Line',2,0), (6,4,'City',2,0);
+        """,
+    )
+    loader = doctwill.Loader()
+    with pytest.raises(doctwill.DocumentError) as wrong:
+        loader.rows(path, table="order")
+    # The names that resemble the wanted one come first, and nothing hidden is told.
+    assert str(wrong.value) == (
+        "No visible table is named 'order'. Visible tables: Orders, Order lines of the year, Cities."
+    )
+    with pytest.raises(doctwill.DocumentError) as hidden:
+        loader.rows(path, table="Withheld table")
+    assert str(hidden.value).startswith("No visible table is named 'Withheld table'. Visible tables: Orders,")
+    assert str(hidden.value).count("Withheld") == 1
+    with pytest.raises(doctwill.DocumentError) as several:
+        loader.rows(path)
+    assert str(several.value) == (
+        "Choose one of the visible tables by name. Visible tables: Orders, Order lines of the year, Cities."
+    )
+
+
+def test_the_list_of_visible_tables_is_bounded(tmp_path):
+    rows = ", ".join(f"({i},'Table {i} {'long ' * 60}',0)" for i in range(2, 60))
+    columns = ", ".join(f"({i + 10},{i},'Value',2,0)" for i in range(2, 60))
+    path = stored_report(
+        tmp_path,
+        change=f"""
+        INSERT INTO [Table] VALUES{rows};
+        INSERT INTO [Column](ID, TableID, ExplicitName, ExplicitDataType, IsHidden) VALUES{columns};
+        """,
+    )
+    with pytest.raises(doctwill.DocumentError) as wrong:
+        doctwill.Loader().rows(path, table="Fact " * 400)
+    message = str(wrong.value)
+    assert message.endswith(" and 39 more.") and len(message) < 2000
+
+
+def unread_layout():
+    def literal(text):
+        return {"expr": {"Literal": {"Value": f"'{text}'"}}}
+
+    measure = {
+        "expr": {
+            "Measure": {"Expression": {"SourceRef": {"Entity": "Withheld"}}, "Property": "Withheld title"}
+        }
+    }
+
+    def visual(kind, fields=(), title=None, text=None, **more):
+        single = {"visualType": kind, "projections": {"Values": list(fields)}, **more}
+        if title is not None:
+            single["vcObjects"] = {"title": [{"properties": {"text": title}}]}
+        if text is not None:
+            single["objects"] = {"general": [{"properties": {"paragraphs": [{"textRuns": text}]}}]}
+        return {"config": json.dumps({"name": f"{kind}{len(fields)}", "singleVisual": single})}
+
+    level = {"field": {"HierarchyLevel": {"Level": "Withheld level"}}}
+    return {
+        "sections": [
+            {
+                "displayName": "Sales\n overview",
+                "visualContainers": [
+                    visual("card", [{"queryRef": "Fact.Actual"}], measure),
+                    visual("tableEx", [{"queryRef": "Fact.Plan"}, level], literal("By region")),
+                    visual("textbox", text=[{"value": "Seen "}, {"value": {"expr": {}}}]),
+                    visual("card", [level], measure, display={"mode": "hidden"}),
+                    {"config": "{"},
+                    {"config": "{"},
+                ],
+            },
+            {
+                "displayName": "Withheld page",
+                "ordinal": 1,
+                "config": '{"visibility":1}',
+                "visualContainers": [visual("card", [level], measure), {"config": "{"}],
+            },
+            {"displayName": "Withheld name", "ordinal": 2, "config": "{"},
+            {
+                "ordinal": 3,
+                "visualContainers": [visual("card", [{"queryRef": f"Fact.C{i}"}], measure) for i in range(6)],
+            },
+        ]
+    }
+
+
+def unread_package():
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("Version", "1.28".encode("utf-16le"))
+        z.writestr("Report/Layout", json.dumps(unread_layout()).encode("utf-16le"))
+    return data.getvalue()
+
+
+def test_a_partial_report_says_what_it_could_not_read():
+    doc = doctwill.load_bytes("report.pbix", unread_package())
+    assert doc.metadata["incomplete"] is True
+    assert doc.warnings == [
+        # A page or visual without readable settings may be a hidden one: it is counted, not named.
+        (
+            "Power BI pages or visuals with unreadable settings were omitted: "
+            '2 visuals on page "Sales overview"; page 3.'
+        ),
+        (
+            "Some Power BI fields or dynamic text could not be read: "
+            'the title of the visual Card (Fact.Actual) on page "Sales overview"; '
+            'a field under Values of the visual Table — By region on page "Sales overview"; '
+            'a part of the text of the visual Text box on page "Sales overview"; '
+            "the title of the visual Card (Fact.C0) on page 4; "
+            "the title of the visual Card (Fact.C1) on page 4; and 4 more."
+        ),
+    ]
+    assert "Withheld" not in str(doc.to_dict())
+    (item,) = doctwill.ingest(unread_package())
+    assert item.status == "partial" and item.warnings[-2:] == doc.warnings
+
+
+def test_a_partial_model_says_which_definitions_are_missing():
+    model = {
+        "compatibilityLevel": 1567,
+        "model": {
+            "tables": [
+                {
+                    "name": "Sales",
+                    "columns": [{"name": "Net"}, {"dataType": "int64"}, {"isHidden": True}],
+                    "measures": [
+                        {"name": "Total"},
+                        {"name": "Share", "expression": {"bad": 1}},
+                        {"name": "Withheld", "isHidden": True},
+                        {"name": "Margin", "expression": "1"},
+                    ],
+                    "partitions": [{"source": {"type": "entity"}}],
+                },
+                {"name": "Withheld table", "isHidden": True, "columns": [{}], "partitions": [{"source": {}}]},
+            ]
+        },
+    }
+    doc = doctwill.load_bytes("sales.bim", json.dumps(model).encode())
+    assert doc.warnings == [
+        (
+            "Power BI model definitions were incomplete or unsupported: "
+            "a column of Sales; Measure Sales[Share]; the source of Sales."
+        ),
+        "Power BI measures have no saved formula: Sales[Total].",
+    ]
+    assert "Withheld" not in str(doc.to_dict())

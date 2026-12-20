@@ -28,7 +28,9 @@ pub enum Error {
     Invalid(String),
     #[error("exceeded {0} ({1})")]
     Limit(&'static str, usize),
-    #[error("invalid option: {0}")]
+    /// A setting that cannot be used, or a program or its data that it needs and that is missing.
+    /// The sentence stands alone: where Tesseract is not installed, no option is wrong.
+    #[error("{0}")]
     Option(String),
 }
 

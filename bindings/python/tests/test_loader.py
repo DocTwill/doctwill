@@ -1,5 +1,7 @@
+import errno
 import hashlib
 import io
+import os
 import tarfile
 import zipfile
 
@@ -179,3 +181,66 @@ def test_close_iterator(tmp_path):
     assert next(batch).document.content == "0"
     batch.close()
     assert list(batch) == []
+
+
+def every_reader(path):
+    """Each way to read one path, as a call that reads it."""
+    loader = doctwill.Loader()
+    return {
+        "load": lambda: doctwill.load(path),
+        "Loader.load": lambda: loader.load(path),
+        "rows": lambda: loader.rows(path),
+        "model rows": lambda: loader.rows(path, table="Sales"),
+        "records": lambda: loader.records(path),
+        "batch": lambda: list(loader.batch(path)),
+        "read_agent": lambda: doctwill.read_agent(path),
+    }
+
+
+@pytest.mark.parametrize("place", ["here", "absolute", "below a file"])
+def test_a_wrong_path_is_named_wherever_it_is_read(tmp_path, monkeypatch, place):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes.txt").write_text("words")
+    path = {
+        "here": "reports/q3-report.csv",
+        "absolute": str(tmp_path / "q3-report.csv"),
+        "below a file": "notes.txt/q3-report.csv",
+    }[place]
+    with pytest.raises(FileNotFoundError) as converted:
+        doctwill.convert(path)
+    for name, read in every_reader(path).items():
+        with pytest.raises(FileNotFoundError) as caught:
+            read()
+        error = caught.value
+        assert str(error) == str(converted.value), name
+        assert (error.errno, error.filename) == (errno.ENOENT, path), name
+    (item,) = doctwill.Loader().batch_files([path])
+    assert item.error == f"{converted.value.strerror}: {path}"
+    (item,) = doctwill.ingest(path)
+    assert (item.status, item.warnings) == ("failed", [str(converted.value)])
+    with pytest.raises(doctwill.DocumentError, match="No such file"):
+        doctwill.to_png(path)
+
+
+def test_a_folder_is_named_and_points_to_convert_all(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "reports.csv").mkdir()
+    for name, read in every_reader("reports.csv").items():
+        if name == "batch":
+            continue
+        with pytest.raises(doctwill.DocumentError) as caught:
+            read()
+        assert str(caught.value) == (
+            "A folder, not a file; doctwill.convert_all converts every file in it: reports.csv"
+        ), name
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a file that cannot be read")
+def test_a_file_without_permission_is_named(tmp_path):
+    path = tmp_path / "salaries.csv"
+    path.write_text("a,b\n")
+    path.chmod(0)
+    with pytest.raises(PermissionError) as caught:
+        doctwill.load(path)
+    assert (caught.value.errno, caught.value.filename) == (errno.EACCES, str(path))
+    assert str(caught.value) == f"[Errno 13] Permission denied: {str(path)!r}"

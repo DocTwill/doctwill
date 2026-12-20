@@ -248,12 +248,35 @@ fn exception(e: Error) -> PyErr {
                 pyo3::exceptions::PyKeyboardInterrupt::new_err(())
             }
         }
-        Error::Io(err) => err.into(),
+        Error::Io(err) => match err.get_ref().and_then(|e| e.downcast_ref()) {
+            Some(found) => path_error(err.kind(), found),
+            None => err.into(),
+        },
         Error::Unsupported(_) => UnsupportedFormatError::new_err(e.to_string()),
         Error::Limit(_, _) => LimitError::new_err(e.to_string()),
         Error::Option(_) => PyValueError::new_err(e.to_string()),
         _ => DocumentError::new_err(e.to_string()),
     }
+}
+
+/// A wrong path raises what `convert()` raises for it: the class of the system's error, the sentence
+/// and the path as it was given. A folder stays a DocumentError here, as callers know it.
+fn path_error(kind: std::io::ErrorKind, error: &doctwill::PathError) -> PyErr {
+    use std::io::ErrorKind;
+    // The numbers of ENOENT and EACCES are the same on every system that Python runs on.
+    let number = match kind {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => 2,
+        ErrorKind::PermissionDenied => 13,
+        ErrorKind::IsADirectory => {
+            return DocumentError::new_err(format!(
+                "A folder, not a file; doctwill.convert_all converts every file in it: {}",
+                error.path.display()
+            ));
+        }
+        _ => return PyOSError::new_err(error.to_string()),
+    };
+    let path = error.path.as_os_str().to_owned();
+    PyOSError::new_err((number, error.reason.clone(), path))
 }
 
 // Native passes made after parsing or by the typed workbook API. Keep
@@ -747,19 +770,20 @@ impl PyLoader {
     /// Stream UTF-8 CSV/TSV rows or a visible Power BI table by name.
     #[pyo3(signature=(path, *, table=None))]
     fn rows(&self, py: Python<'_>, path: PathBuf, table: Option<String>) -> PyResult<PyRows> {
-        let reader = py
-            .detach(move || {
-                if table.is_some()
-                    || matches!(doctwill::Format::detect(&path), Ok(doctwill::Format::Pbix))
-                {
-                    self.0
-                        .model_rows(path, table.as_deref())
-                        .map(RowSource::Model)
-                } else {
-                    self.0.rows(path).map(RowSource::Text)
-                }
-            })
-            .map_err(exception)?;
+        let reader = py.detach(move || {
+            if table.is_some()
+                || matches!(doctwill::Format::detect(&path), Ok(doctwill::Format::Pbix))
+            {
+                let rows = self.0.model_rows(path, table.as_deref());
+                // A name that selects no table keeps the class that it has had.
+                rows.map(RowSource::Model).map_err(|error| match error {
+                    Error::Option(sentence) => DocumentError::new_err(sentence),
+                    error => exception(error),
+                })
+            } else {
+                self.0.rows(path).map(RowSource::Text).map_err(exception)
+            }
+        })?;
         let warnings = match &reader {
             RowSource::Model(model) => model.warnings.clone(),
             RowSource::Text(_) => Vec::new(),

@@ -185,6 +185,58 @@ fn incomplete(out: &mut Builder, warning: &str) {
     }
 }
 
+/// A name from the file in a message: on one line and not longer than a line.
+fn brief(name: &str) -> String {
+    const LONGEST: usize = 80;
+    let mut line = String::new();
+    for (i, word) in name.split_whitespace().enumerate() {
+        if i > 0 {
+            line.push(' ');
+        }
+        line.push_str(word);
+        if let Some((end, _)) = line.char_indices().nth(LONGEST) {
+            line.truncate(end);
+            line.push('…');
+            break;
+        }
+    }
+    line
+}
+
+/// What was not read, for one sentence: the first places by name, the rest by number.
+#[derive(Default)]
+struct Places {
+    named: Vec<String>,
+    more: usize,
+}
+
+impl Places {
+    const NAMED: usize = 5;
+
+    fn add(&mut self, place: String) {
+        if self.named.contains(&place) {
+            return;
+        }
+        if self.named.len() < Self::NAMED {
+            self.named.push(place);
+        } else {
+            self.more += 1;
+        }
+    }
+
+    /// Reports the places after `what`, which ends without a full stop. Nothing if there are none.
+    fn report(self, out: &mut Builder, what: &str) {
+        if self.named.is_empty() {
+            return;
+        }
+        let more = match self.more {
+            0 => String::new(),
+            more => format!("; and {more} more"),
+        };
+        incomplete(out, &format!("{what}: {}{more}.", self.named.join("; ")));
+    }
+}
+
 fn decode(data: &[u8]) -> Result<String> {
     let enc = encoding_rs::Encoding::for_bom(data)
         .map(|(e, _)| e)

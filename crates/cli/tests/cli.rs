@@ -109,3 +109,96 @@ fn to_writes_every_text_output_whatever_the_file_is_named() {
     assert_eq!(wrong.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("markdown, text, html, xml or json"));
 }
+
+fn failed(command: &mut Command) -> String {
+    let result = command.output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    String::from_utf8(result.stderr).unwrap()
+}
+
+#[test]
+fn a_wrong_path_is_named_with_the_folder_it_was_looked_for_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let here = folder.path().canonicalize().unwrap();
+    for format in ["markdown", "json", "agent", "rows", "records", "batch"] {
+        let text = failed(
+            Command::new(env!("CARGO_BIN_EXE_doctwill"))
+                .args(["reports/nope.csv", "--format", format])
+                .current_dir(&here),
+        );
+        assert_eq!(
+            text,
+            format!(
+                "doctwill: No such file in the current folder {}: reports/nope.csv\n",
+                here.display()
+            ),
+            "{format}"
+        );
+    }
+    let path = here.join("nope.pdf");
+    let text = failed(Command::new(env!("CARGO_BIN_EXE_doctwill")).arg(&path));
+    assert_eq!(
+        text,
+        format!("doctwill: No such file: {}\n", path.display())
+    );
+}
+
+#[test]
+fn a_folder_without_the_batch_format_says_what_to_use() {
+    let folder = tempfile::tempdir().unwrap();
+    for arguments in [&[][..], &["--to", "text"], &["--format", "rows"]] {
+        let text = failed(
+            Command::new(env!("CARGO_BIN_EXE_doctwill"))
+                .arg(".")
+                .args(arguments)
+                .current_dir(folder.path()),
+        );
+        assert_eq!(
+            text,
+            "doctwill: . is a folder, not a file. Use --format batch (-f batch) to read every file in it.\n"
+        );
+    }
+}
+
+/// A picture with dark bars in rows, which the reader takes for lines of text.
+fn bars() -> Vec<u8> {
+    let (width, height) = (400usize, 160usize);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let line = y % 40 > 12 && y % 40 < 30 && x > 20 && x < 380;
+            let dark = line && (x / 4) % 2 == 0 && (x / 40) % 5 != 4;
+            pixels.extend([if dark { 0 } else { 255 }; 3]);
+        }
+    }
+    let size = 54 + pixels.len();
+    let mut data = b"BM".to_vec();
+    data.extend((size as u32).to_le_bytes());
+    data.extend([0; 4]);
+    data.extend(54u32.to_le_bytes());
+    data.extend(40u32.to_le_bytes());
+    data.extend((width as u32).to_le_bytes());
+    data.extend((height as u32).to_le_bytes());
+    data.extend([1, 0, 24, 0]);
+    data.extend([0; 24]);
+    data.extend(pixels);
+    data
+}
+
+#[test]
+fn a_missing_tesseract_is_not_called_a_wrong_option() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("scan.bmp");
+    fs::write(&path, bars()).unwrap();
+    let text = failed(
+        Command::new(env!("CARGO_BIN_EXE_doctwill"))
+            .arg(&path)
+            .arg("--ocr")
+            .env("PATH", folder.path()),
+    );
+    assert!(
+        text.starts_with("doctwill: Tesseract is not installed: install it"),
+        "{text}"
+    );
+}

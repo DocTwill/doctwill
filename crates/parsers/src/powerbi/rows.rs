@@ -117,6 +117,37 @@ fn write_column(
     Ok(values)
 }
 
+/// What to say when the name of a table selects none, or no name selects one of several. Only
+/// names of visible tables are told, those that resemble the wanted one first.
+fn choice(plan: &Plan, wanted: Option<&str>) -> String {
+    let readable = plan.tables.values().filter(|t| !t.columns.is_empty());
+    let mut names: Vec<&str> = readable.map(|t| t.name.as_str()).collect();
+    if let Some(wanted) = wanted {
+        let wanted = wanted.to_lowercase();
+        names.sort_by_key(|name| {
+            let name = name.to_lowercase();
+            !(name.contains(&wanted) || wanted.contains(&name))
+        });
+    }
+    let start = match wanted {
+        Some(wanted) => format!("No visible table is named '{}'.", brief(wanted)),
+        None if names.is_empty() => String::new(),
+        None => "Choose one of the visible tables by name.".into(),
+    };
+    let tables = match names.len() {
+        0 => "The model has no visible table with stored rows.".into(),
+        count => {
+            let shown: Vec<_> = names.iter().take(20).map(|name| brief(name)).collect();
+            let more = match count - shown.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!("Visible tables: {}{more}.", shown.join(", "))
+        }
+    };
+    [start, tables].join(" ").trim_start().to_owned()
+}
+
 /// Stored rows, with the header first and nulls represented explicitly.
 pub struct ModelRows {
     file: File,
@@ -221,12 +252,9 @@ impl ModelRows {
                 .tables
                 .values()
                 .filter(|t| !t.columns.is_empty() && table.is_none_or(|name| name == t.name));
-            let t = matches
-                .next()
-                .ok_or_else(|| invalid("no matching visible Power BI table"))?;
-            if matches.next().is_some() {
-                return Err(Error::Option("select one Power BI table by name".into()));
-            }
+            let (Some(t), None) = (matches.next(), matches.next()) else {
+                return Err(Error::Option(choice(&plan, table)));
+            };
             let map = t
                 .map
                 .ok_or_else(|| invalid("the Power BI table has no verified import partition"))?;

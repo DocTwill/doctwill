@@ -1,5 +1,6 @@
 //! Local document loading with a single Rust implementation for every binding.
 mod batch;
+mod input;
 pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
@@ -21,6 +22,8 @@ pub use doctwill_parsers::{
     Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
 };
 pub use doctwill_renderers::{Output, render};
+pub use input::PathError;
+use input::{open_file, read_bytes};
 use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
 // What OCR reads and the standard form of its pictures.
@@ -35,28 +38,6 @@ pub struct Loader {
     pub options: Options,
     /// Optional OCR, persistent caching and text encoding.
     pub services: Services,
-}
-
-fn open_file(path: &Path, max: usize) -> Result<File> {
-    if !path.metadata()?.is_file() {
-        return Err(Error::Invalid("expected a regular file".into()));
-    }
-    let file = File::open(path)?;
-    if file.metadata()?.len() > max as u64 {
-        return Err(Error::Limit("max_input_bytes", max));
-    }
-    Ok(file)
-}
-
-fn read_bytes(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    reader
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut data)?;
-    if data.len() > limit {
-        return Err(Error::Limit("max_input_bytes", limit));
-    }
-    Ok(data)
 }
 
 impl Loader {

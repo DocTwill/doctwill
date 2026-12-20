@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use doctwill::{Document, Error, Loader, Result};
+use doctwill::{Document, Error, Loader, PathError, Result};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -117,6 +117,20 @@ fn warn(doc: &Document, ocr: bool) {
     }
 }
 
+/// The sentence of an error. For a folder it says how to read the files in it.
+fn explain(error: &Error) -> String {
+    if let Error::Io(cause) = error
+        && cause.kind() == io::ErrorKind::IsADirectory
+        && let Some(PathError { path, .. }) = cause.get_ref().and_then(|e| e.downcast_ref())
+    {
+        let path = path.display();
+        return format!(
+            "{path} is a folder, not a file. Use --format batch (-f batch) to read every file in it."
+        );
+    }
+    error.to_string()
+}
+
 fn run(args: Args) -> Result<bool> {
     let mut loader = Loader::default();
     if args.ocr {
@@ -158,7 +172,9 @@ fn run(args: Args) -> Result<bool> {
     loader.options.strict_jsonl = args.strict_jsonl;
     if let Some(c) = args.delimiter {
         if !c.is_ascii() {
-            return Err(Error::Option("expected ASCII delimiter".into()));
+            return Err(Error::Option(
+                "--delimiter takes one ASCII character".into(),
+            ));
         }
         loader.options.delimiter = Some(c as u8);
     }
@@ -248,7 +264,7 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::from(1),
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("doctwill: {e}");
+            eprintln!("doctwill: {}", explain(&e));
             ExitCode::from(2)
         }
     }

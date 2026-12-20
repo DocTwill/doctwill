@@ -3,8 +3,8 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 const VALUES: &str = "Visual values are computed when Power BI displays the report. The file does not store those results.";
-const DAMAGED: &str = "A Power BI page or visual with unreadable settings was omitted.";
-const INCOMPLETE: &str = "Some Power BI fields or dynamic text could not be read.";
+const DAMAGED: &str = "Power BI pages or visuals with unreadable settings were omitted";
+const INCOMPLETE: &str = "Some Power BI fields or dynamic text could not be read";
 
 fn config(v: &Value) -> Result<Value> {
     match v.get("config") {
@@ -22,10 +22,11 @@ fn shown(page: &Value) -> bool {
             .is_none_or(|v| v.as_u64() == Some(0) || v == "AlwaysVisible")
 }
 
-fn visible_page(out: &mut Builder, p: &Value) -> Result<bool> {
+/// A page whose settings cannot be read may be a hidden one, so it is told by its number alone.
+fn visible_page(out: &mut Builder, p: &Value, number: usize, damaged: &mut Places) -> Result<bool> {
     let c = match config(p) {
         Err(Error::Invalid(ref reason)) if reason != PROTECTED => {
-            incomplete(out, DAMAGED);
+            damaged.add(format!("page {number}"));
             return Ok(false);
         }
         other => other?,
@@ -43,6 +44,10 @@ struct Report {
     pages: usize,
     visuals: usize,
     names: HashMap<String, String>,
+    /// Pages and visuals left out, which may be hidden ones: told without their names.
+    damaged: Places,
+    /// What shown visuals have and the file does not give in words.
+    unread: Places,
 }
 
 impl Report {
@@ -119,14 +124,20 @@ impl Report {
         }
     }
 
+    /// Writes a page. `lost` counts its visuals whose settings could not be read before.
     fn page(
         &mut self,
         out: &mut Builder,
         number: usize,
         name: &str,
         items: Vec<Visual>,
+        mut lost: usize,
     ) -> Result<()> {
         self.pages += 1;
+        let place = match name {
+            "" => format!("page {number}"),
+            name => format!("page \"{}\"", brief(name)),
+        };
         let source = Source::Page { page: number };
         let heading = if name.is_empty() {
             format!("# Page {number}")
@@ -177,7 +188,7 @@ impl Report {
                 continue;
             }
             if !parent.is_empty() {
-                incomplete(out, DAMAGED);
+                lost += 1;
                 continue;
             }
             placed.push((x, y, visual));
@@ -200,10 +211,13 @@ impl Report {
         }
         let mut decorations = 0;
         for (_, _, visual) in placed {
-            let Some(line) = visual.describe(out, self) else {
-                incomplete(out, DAMAGED);
+            let Some((line, unread)) = visual.describe(self) else {
+                lost += 1;
                 continue;
             };
+            for what in unread {
+                self.unread.add(format!("{what} on {place}"));
+            }
             self.visuals += 1;
             let kind = string(&visual.body["visualType"]);
             if matches!(kind, "image" | "basicShape" | "shape" | "actionButton")
@@ -223,10 +237,17 @@ impl Report {
                 None,
             )?;
         }
+        match lost {
+            0 => {}
+            1 => self.damaged.add(format!("a visual on {place}")),
+            _ => self.damaged.add(format!("{lost} visuals on {place}")),
+        }
         Ok(())
     }
 
     fn finish(self, out: &mut Builder) {
+        self.damaged.report(out, DAMAGED);
+        self.unread.report(out, INCOMPLETE);
         out.field("powerbi_pages", self.pages);
         out.field("powerbi_visuals", self.visuals);
     }
@@ -248,21 +269,23 @@ pub(super) fn legacy(
     pages.sort_by_key(|p| p["ordinal"].as_u64().unwrap_or(0));
     let mut report = Report::new(package);
     for (index, page) in pages.into_iter().enumerate() {
-        if !visible_page(out, page)? {
+        if !visible_page(out, page, index + 1, &mut report.damaged)? {
             continue;
         }
         let mut visuals = Vec::new();
+        let mut lost = 0;
         for v in list(&page["visualContainers"]) {
             match config(v) {
                 Ok(c) => visuals.push(Visual::new(v, &c)),
-                Err(Error::Invalid(ref reason)) if reason != PROTECTED => incomplete(out, DAMAGED),
+                Err(Error::Invalid(ref reason)) if reason != PROTECTED => lost += 1,
                 Err(e) => return Err(e),
             }
         }
         if markers {
             out.mark("page", index + 1);
         }
-        report.page(out, index + 1, string(&page["displayName"]), visuals)?;
+        let name = string(&page["displayName"]);
+        report.page(out, index + 1, name, visuals, lost)?;
     }
     report.finish(out);
     Ok(())
@@ -288,11 +311,11 @@ pub(super) fn split(
         let dir = format!("{prefix}{id}/");
         let name = format!("{dir}page.json");
         if !package.has(&name) {
-            incomplete(out, DAMAGED);
+            report.damaged.add(format!("page {}", index + 1));
             continue;
         }
         let page = package.json(&name)?;
-        if !visible_page(out, &page)? {
+        if !visible_page(out, &page, index + 1, &mut report.damaged)? {
             continue;
         }
         let root = format!("{dir}visuals/");
@@ -315,7 +338,8 @@ pub(super) fn split(
         if markers {
             out.mark("page", index + 1);
         }
-        report.page(out, index + 1, string(&page["displayName"]), visuals)?;
+        let name = string(&page["displayName"]);
+        report.page(out, index + 1, name, visuals, 0)?;
     }
     report.finish(out);
     Ok(())
@@ -361,13 +385,16 @@ impl Visual {
         }
     }
 
-    fn describe(&self, out: &mut Builder, report: &Report) -> Option<String> {
+    /// What the visual shows, and what it has beside that and the file does not give in words.
+    fn describe(&self, report: &Report) -> Option<(String, Vec<String>)> {
         let v = &self.body;
         let kind = string(&v["visualType"]);
         if kind.is_empty() {
             return None;
         }
         let mut lines = vec![report.kind(kind).to_owned()];
+        let mut titled = false;
+        let mut unread = Vec::new();
         let props = v.get("vcObjects").unwrap_or(&v["visualContainerObjects"]);
         for title in list(&props["title"]) {
             let t = &title["properties"];
@@ -377,9 +404,10 @@ impl Visual {
             if let Some(text) = literal(&t["text"]) {
                 lines[0].push_str(" — ");
                 lines[0].push_str(&text);
+                titled = true;
                 break;
             } else if t.get("text").is_some() {
-                incomplete(out, INCOMPLETE);
+                unread.push("the title".to_owned());
             }
         }
         if matches!(kind, "actionButton" | "shape" | "basicShape") {
@@ -410,7 +438,7 @@ impl Visual {
                         if let Some(s) = run["value"].as_str() {
                             line.push_str(s);
                         } else {
-                            incomplete(out, INCOMPLETE);
+                            unread.push("a part of the text".to_owned());
                         }
                     }
                     if !line.trim().is_empty() {
@@ -419,6 +447,7 @@ impl Visual {
                 }
             }
         }
+        let mut first = None;
         if let Some(roles) = v
             .get("projections")
             .unwrap_or(&v["query"]["queryState"])
@@ -431,9 +460,10 @@ impl Visual {
                         continue;
                     }
                     if let Some(name) = field_name(field) {
+                        first.get_or_insert_with(|| brief(&name));
                         fields.push(name);
                     } else {
-                        incomplete(out, INCOMPLETE);
+                        unread.push(format!("a field under {}", brief(role)));
                     }
                 }
                 if !fields.is_empty() {
@@ -448,7 +478,15 @@ impl Visual {
                 }
             }
         }
-        Some(lines.join("  \n"))
+        // A page often has several visuals of one kind. One without a title is told by a field of it.
+        let mut name = brief(&lines[0]);
+        if let Some(field) = first.filter(|_| !titled) {
+            name = format!("{name} ({field})");
+        }
+        let unread = unread
+            .iter()
+            .map(|what| format!("{what} of the visual {name}"));
+        Some((lines.join("  \n"), unread.collect()))
     }
 }
 

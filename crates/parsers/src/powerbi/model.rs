@@ -9,7 +9,8 @@ use std::{
 };
 
 const OMITTED: &str = "A Power BI expression was withheld because it may contain credentials.";
-const MISSING: &str = "A Power BI model definition was incomplete or unsupported.";
+const MISSING: &str = "Power BI model definitions were incomplete or unsupported";
+const UNSAVED: &str = "Power BI measures have no saved formula";
 
 // Spaces inside a stored identifier or number format are significant.
 fn exact(v: &Value) -> &str {
@@ -278,9 +279,14 @@ fn program(
     lang: &str,
     value: &Value,
     shared: Option<&mut Shared<'_>>,
+    missing: &mut Places,
 ) -> Result<Option<usize>> {
     let Some(body) = expression(value) else {
-        incomplete(out, MISSING);
+        // A name can itself be a secret, and then is not told.
+        missing.add(match sensitive(caption) {
+            true => "an expression".into(),
+            false => brief(caption),
+        });
         return Ok(None);
     };
     let body = body.as_str();
@@ -450,6 +456,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
     let mut measures = 0;
     let mut queries = Vec::new();
     let mut shared = Shared::new(list(&m["expressions"]));
+    // Only what is visible reaches these two.
+    let (mut missing, mut unsaved) = (Places::default(), Places::default());
     let mut withheld_sources = HashSet::new();
     let mut visible_sources = HashSet::new();
     for t in list(&m["tables"]) {
@@ -469,7 +477,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
         }
         let table = exact(&t["name"]);
         if table.is_empty() {
-            incomplete(out, MISSING);
+            missing.add("a table without a name".into());
             continue;
         }
         let note = description(out, t);
@@ -488,7 +496,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             }
             let name = exact(&c["name"]);
             if name.is_empty() {
-                incomplete(out, MISSING);
+                missing.add(format!("a column of {}", brief(table)));
                 continue;
             }
             let ty = string(&c["dataType"]);
@@ -511,6 +519,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                     "dax",
                     expr,
                     None,
+                    &mut missing,
                 )?
             {
                 entry["block"] = block.into();
@@ -524,12 +533,12 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             }
             let name = exact(&measure["name"]);
             if name.is_empty() {
-                incomplete(out, MISSING);
+                missing.add(format!("a measure of {}", brief(table)));
                 continue;
             }
             let note = description(out, measure);
             if measure["expression"].is_null() && !sensitive(name) {
-                incomplete(out, "A Power BI measure has no saved formula.");
+                unsaved.add(brief(&format!("{table}[{name}]")));
                 text(
                     out,
                     &format!("Measure {table}[{name}] (no saved formula){note}"),
@@ -544,7 +553,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                 title.push_str(&format!(" · format {fmt}"));
             }
             title.push_str(&note);
-            if let Some(block) = program(out, &title, "dax", &measure["expression"], None)? {
+            let formula = &measure["expression"];
+            if let Some(block) = program(out, &title, "dax", formula, None, &mut missing)? {
                 measures += 1;
                 programs.push(json!({"name":name,"block":block,"format":fmt,"data_type":string(&measure["dataType"])}));
             }
@@ -559,7 +569,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                 "calculated" => ("dax", &s["expression"]),
                 "query" | "" if s.get("query").is_some() => ("sql", &s["query"]),
                 _ => {
-                    incomplete(out, MISSING);
+                    missing.add(format!("the source of {}", brief(table)));
                     continue;
                 }
             };
@@ -568,7 +578,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             } else {
                 format!("Query for {table}")
             };
-            if let Some(block) = program(out, &caption, lang, body, Some(&mut shared))? {
+            let followed = Some(&mut shared);
+            if let Some(block) = program(out, &caption, lang, body, followed, &mut missing)? {
                 queries.push(json!({"table":table,"language":lang,"block":block}));
             }
         }
@@ -619,6 +630,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             "m",
             &expr["expression"],
             Some(&mut shared),
+            &mut missing,
         )? {
             queries.push(json!({"name":name,"language":"m","block":block}));
         }
@@ -629,6 +641,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             source(out, ds)?;
         }
     }
+    missing.report(out, MISSING);
+    unsaved.report(out, UNSAVED);
     out.field(
         "powerbi_model",
         json!({
