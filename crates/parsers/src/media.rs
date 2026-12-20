@@ -359,6 +359,182 @@ impl Known {
     }
 }
 
+/// Without OCR, the text that a picture in Windows metafile format draws itself, also
+/// where the picture is extracted:
+/// the PDF that Office for Mac keeps in it, read as a PDF, or its text records.
+/// It stands at the place of the picture as text read from it, and a reading
+/// names the file itself as its reader. An identical picture at another place
+/// has its text at the first one. A metafile that cannot be read stays a
+/// picture without text, as it was.
+pub(crate) fn drawn(
+    out: &mut Builder,
+    session: &mut Session,
+    source: Source,
+    bytes: &[u8],
+) -> Result<()> {
+    if session.ocr() || out.doc.readings.len() >= out.limits.max_entries {
+        return Ok(());
+    }
+    let key = doctwill_core::sha256(bytes);
+    if let Some(&first) = session.drawn.get(&key) {
+        let mut reading = out.doc.readings[first].clone();
+        reading.source = source;
+        reading.start_block = out.doc.blocks.len();
+        reading.end_block = reading.start_block;
+        reading.status = doctwill_core::ReadStatus::Repeat;
+        reading.same_as = Some(first);
+        out.doc.readings.push(reading);
+        return Ok(());
+    }
+    let (kind, said) = match pictures::said(bytes, &out.limits) {
+        Ok(Some(found)) => found,
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+            return Err(Error::Io(error));
+        }
+        Ok(None) | Err(_) => return Ok(()),
+    };
+    let index = out.doc.readings.len();
+    let start = out.doc.blocks.len();
+    out.reading = Some(index);
+    let (written, words) = match &said {
+        pictures::Said::Pdf(data, words) => (pdf_text(out, session.options, data, &source), words),
+        pictures::Said::Lines(words) => (Ok(()), words),
+    };
+    let written = written.and_then(|()| {
+        if out.doc.blocks.len() == start && !words.lines.is_empty() {
+            out.block(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
+            return Ok(true);
+        }
+        Ok(false)
+    });
+    out.reading = None;
+    let records = written?;
+    if records || matches!(said, pictures::Said::Lines(_)) {
+        if words.unread > 0 {
+            session.drawn_left.0 += words.unread;
+            session.drawn_left.1 += 1;
+        }
+        if words.cut && out.doc.blocks.len() > start {
+            session.drawn_left.2 += 1;
+        }
+    }
+    if out.doc.blocks.len() == start {
+        return Ok(());
+    }
+    let name = match (records, kind) {
+        (false, _) => "PDF in EMF",
+        (true, Format::Emf) => "EMF text records",
+        (true, _) => "WMF text records",
+    };
+    out.doc.readings.push(doctwill_core::Reading {
+        source,
+        object: "picture".into(),
+        start_block: start,
+        end_block: out.doc.blocks.len(),
+        status: doctwill_core::ReadStatus::Read,
+        provider: "file".into(),
+        model: name.into(),
+        confidence: None,
+        width: 0,
+        height: 0,
+        sha256: key.clone(),
+        sent: Vec::new(),
+        frame: None,
+        same_as: None,
+        reason: None,
+    });
+    session.drawn.insert(key, index);
+    Ok(())
+}
+
+/// What the metafile pictures of a document left out of their text, told once.
+pub(crate) fn drawn_report(out: &mut Builder, session: &mut Session) {
+    let (runs, pictures, cut) = std::mem::take(&mut session.drawn_left);
+    let some = |n: usize, one: &str, many: &str| match n {
+        1 => one.to_owned(),
+        n => format!("{n} {many}"),
+    };
+    if runs > 0 {
+        out.warn(format!(
+            "Left out {} of text in {}: a symbol font or glyph numbers do not say which characters they draw.",
+            some(runs, "1 run", "runs"),
+            some(pictures, "a picture", "pictures")
+        ));
+        session.incomplete = true;
+    }
+    if cut > 0 {
+        out.warn(format!(
+            "The text of {} ends early: the records could not be read to the end.",
+            some(cut, "a picture", "pictures")
+        ));
+        session.incomplete = true;
+    }
+}
+
+/// The text of the one page of a PDF inside a picture, as the PDF reader writes it,
+/// block by block at the place of the picture. The rows of a table stay together.
+fn pdf_text(
+    out: &mut Builder,
+    options: doctwill_core::Options,
+    data: &[u8],
+    source: &Source,
+) -> Result<()> {
+    let services = crate::Services::default();
+    let options = doctwill_core::Options {
+        location_markers: false,
+        ..options
+    };
+    let mut session = Session::new(&services, options);
+    let mut inner = Builder::new(
+        std::path::Path::new("picture.pdf"),
+        Format::Pdf,
+        data,
+        out.limits,
+    )?;
+    match crate::pdf::parse(&mut inner, data.to_vec(), &mut session) {
+        Ok(()) => (),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+            return Err(Error::Io(error));
+        }
+        Err(_) => return Ok(()),
+    }
+    if inner.doc.metadata.fields.get("page_count") != Some(&serde_json::Value::from(1u64)) {
+        return Ok(());
+    }
+    let doc = &inner.doc;
+    let mut table = String::new();
+    for block in &doc.blocks {
+        let text = doc
+            .content
+            .get(block.start..block.end)
+            .unwrap_or_default()
+            .trim();
+        let row = matches!(block.kind, Kind::Table | Kind::TableHeader | Kind::TableRow);
+        if row {
+            if !table.is_empty() {
+                table.push('\n');
+            }
+            table.push_str(text);
+            continue;
+        }
+        if !table.is_empty() {
+            out.block(
+                &std::mem::take(&mut table),
+                Kind::Table,
+                source.clone(),
+                None,
+            )?;
+        }
+        if !text.is_empty() {
+            out.block(text, block.kind, source.clone(), block.level)?;
+        }
+    }
+    if !table.is_empty() {
+        out.block(&table, Kind::Table, source.clone(), None)?;
+    }
+    Ok(())
+}
+
 /// Why a picture could not be read, in words for its place.
 fn why(error: &Error) -> String {
     match error {

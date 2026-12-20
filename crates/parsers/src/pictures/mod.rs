@@ -10,6 +10,7 @@ pub(crate) mod png;
 mod svg;
 mod tiff;
 mod vector;
+pub(crate) use gdi::Words;
 pub(crate) use identify::identify;
 
 use crate::{picture::check, route};
@@ -103,6 +104,56 @@ pub(crate) fn decode_at<'a>(
         work: tiff::Work::new(limits),
         more,
     })
+}
+
+/// Whether the bytes are a Windows metafile, compressed or not.
+pub(crate) fn is_metafile(bytes: &[u8]) -> bool {
+    matches!(identify(bytes), Some(Format::Emf | Format::Wmf))
+}
+
+/// What a picture in Windows metafile format says itself.
+pub(crate) enum Said {
+    /// The PDF that a Mac version of Office keeps beside the drawing commands, and
+    /// the lines of the records for a PDF that cannot be read.
+    Pdf(Vec<u8>, Words),
+    /// The lines of its text records.
+    Lines(Words),
+}
+
+/// The text that a picture holds itself, for a reader without OCR: only an EMF
+/// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
+/// metafile that only wraps a bitmap.
+pub(crate) fn said(bytes: &[u8], limits: &Limits) -> Result<Option<(Format, Said)>> {
+    use std::io::Read;
+    if bytes.len() > limits.max_media_bytes {
+        return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
+    }
+    let mut decoded = Vec::new();
+    let data = if bytes.starts_with(&[0x1f, 0x8b, 8]) {
+        flate2::read::GzDecoder::new(bytes)
+            .take((limits.max_media_bytes as u64).saturating_add(1))
+            .read_to_end(&mut decoded)
+            .map_err(invalid)?;
+        if decoded.len() > limits.max_media_bytes {
+            return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
+        }
+        decoded.as_slice()
+    } else {
+        bytes
+    };
+    let kind = match identify(data) {
+        Some(kind @ (Format::Emf | Format::Wmf)) if bitmap_in_emf(data).is_none() => kind,
+        _ => return Ok(None),
+    };
+    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf))
+        .unwrap_or_else(|_| Err(invalid("the metafile reader panicked")))?;
+    Ok(Some((
+        kind,
+        match drawn {
+            gdi::Drawn::Pdf(data, words) => Said::Pdf(data.to_vec(), words),
+            gdi::Drawn::Records(words) => Said::Lines(words),
+        },
+    )))
 }
 
 impl ExactSizeIterator for Pages<'_> {}

@@ -4,7 +4,79 @@
 use super::*;
 use super::{bitmap::Transfer, text::Text};
 
+/// The records of an EMF and the frame they draw in.
+struct Opened<'a> {
+    records: Vec<(u32, Record<'a>)>,
+    size: Point,
+    device: Transform,
+    units: f32,
+    dual: bool,
+    inconsistent: bool,
+    ends: bool,
+}
+
 pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
+    let opened = open(bytes, limits)?;
+    let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
+    // Dual metafiles explicitly carry alternative drawing commands in
+    // ordinary EMF. Painting both streams would darken or duplicate text.
+    for paint in [false, true] {
+        if paint {
+            drawing.begin(opened.size, dpi)?;
+            if opened.inconsistent {
+                drawing.miss(1);
+            }
+            if !opened.ends {
+                drawing.miss(14);
+            }
+        }
+        for &(k, record) in &opened.records {
+            drawing.emf(k, record, opened.dual)?;
+        }
+    }
+    drawing.finish()
+}
+
+/// [MS-EMF] 2.3.3.4.3: an EMR_COMMENT_MULTIFORMATS holds the same picture in
+/// other formats. Office for Mac puts a PDF there, signed `PDF `.
+fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
+    const PDF: u32 = 0x5044_4620;
+    records.iter().find_map(|&(k, r)| {
+        if k != 70 || r.0.get(12..16) != Some(b"GDIC") || r.dword(16).ok()? != 0x4000_0004 {
+            return None;
+        }
+        let count = (r.dword(36).ok()? as usize).min(16);
+        (0..count).find_map(|i| {
+            let at = 40 + 16 * i;
+            if r.dword(at).ok()? != PDF {
+                return None;
+            }
+            let (size, offset) = (
+                r.dword(at + 8).ok()? as usize,
+                r.dword(at + 12).ok()? as usize,
+            );
+            let data = r.slice(12usize.checked_add(offset)?, size).ok()?;
+            data.starts_with(b"%PDF-").then_some(data)
+        })
+    })
+}
+
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Drawn<'a>> {
+    let opened = open(bytes, limits)?;
+    let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
+    drawing.gather(opened.size);
+    let walked = opened
+        .records
+        .iter()
+        .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
+    let words = drawing.words(walked)?;
+    Ok(match pdf(&opened.records) {
+        Some(data) => Drawn::Pdf(data, words),
+        None => Drawn::Records(words),
+    })
+}
+
+fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     let head = Record(bytes);
     if bytes.len() < 88 || head.dword(0)? != 1 || head.dword(4)? < 88 {
         return Err(invalid("invalid EMF header"));
@@ -91,25 +163,16 @@ pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<
         )
     };
     let device = Transform::from_scale(sx, sy).post_translate(-origin.x, -origin.y);
-    let mut drawing = Drawing::new("EMF", units, device, limits);
-    // Dual metafiles explicitly carry alternative drawing commands in
-    // ordinary EMF. Painting both streams would darken or duplicate text.
     let dual = plus::dual(&records)?;
-    for paint in [false, true] {
-        if paint {
-            drawing.begin(size, dpi)?;
-            if inconsistent {
-                drawing.miss(1);
-            }
-            if !ends {
-                drawing.miss(14);
-            }
-        }
-        for &(k, record) in &records {
-            drawing.emf(k, record, dual)?;
-        }
-    }
-    drawing.finish()
+    Ok(Opened {
+        records,
+        size,
+        device,
+        units,
+        dual,
+        inconsistent,
+        ends,
+    })
 }
 
 impl Drawing<'_> {
@@ -320,7 +383,7 @@ impl Drawing<'_> {
                 };
                 let dx = r.dword(72)? as usize;
                 let mut advances = Vec::new();
-                if dx != 0 && self.canvas.is_some() {
+                if dx != 0 && (self.canvas.is_some() || self.pieces.is_some()) {
                     for i in 0..n {
                         advances.push(if flags & 0x2000 != 0 {
                             r.pair(dx + 8 * i)?
@@ -343,7 +406,11 @@ impl Drawing<'_> {
             }
             115 if r.dword(8)? == 0 => (), // LAYOUT_LTR
             98 if r.dword(8)? == 1 => (),  // ICM_OFF
-            _ if self.canvas.is_none() => (),
+            _ if self.canvas.is_none() => {
+                // Records that paint lines, areas or pictures.
+                self.inked |=
+                    matches!(k, 2..=8 | 15 | 42..=47 | 55 | 62..=64 | 76..=81 | 85..=91 | 114);
+            }
             2..=8 | 85..=91 => self.poly(k, r)?,
             15 => {
                 let p = r.pair(8)?;

@@ -6,6 +6,8 @@ mod emf;
 mod plus;
 mod text;
 mod wmf;
+mod words;
+pub(crate) use words::Words;
 
 use super::{Page, le16, le32, vector};
 use doctwill_core::{Error, Limits, Result, invalid};
@@ -225,6 +227,14 @@ struct Drawing<'a> {
     intersection: Option<Intersection>,
     last_region: Option<(Vec<u8>, FillRule, Arc<Mask>)>,
     path: Option<PathBuilder>,
+    /// The runs of text, when the words of the drawing are wanted.
+    pieces: Option<Vec<words::Piece>>,
+    /// Runs that do not say which characters they draw.
+    unread: usize,
+    /// Something has been painted, so a white letter can stand on it.
+    inked: bool,
+    /// The size of the drawing in its pixels.
+    frame: Point,
 }
 
 impl<'a> Drawing<'a> {
@@ -254,6 +264,10 @@ impl<'a> Drawing<'a> {
             intersection: None,
             last_region: None,
             path: None,
+            pieces: None,
+            unread: 0,
+            inked: false,
+            frame: Point::zero(),
         }
     }
     fn begin(&mut self, size: Point, dpi: Option<u32>) -> Result<()> {
@@ -636,5 +650,172 @@ pub(super) fn render(
         emf::render(bytes, limits, dpi)
     } else {
         wmf::render(bytes, limits, dpi)
+    }
+}
+
+/// What a metafile says in its own words.
+pub(crate) enum Drawn<'a> {
+    /// The PDF that a Mac version of Office keeps beside the drawing commands. It
+    /// holds the text that the commands draw as outlines. The records' own words
+    /// stand in for a PDF that cannot be read.
+    Pdf(&'a [u8], Words),
+    Records(Words),
+}
+
+/// The text of a metafile without painting it: the PDF it carries, or the lines
+/// of its text records.
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, enhanced: bool) -> Result<Drawn<'a>> {
+    if enhanced {
+        emf::words(bytes, limits)
+    } else {
+        wmf::words(bytes, limits).map(Drawn::Records)
+    }
+}
+
+/// Letters of the runs of one drawing that are kept for its words.
+const MAX_LETTERS: usize = 1 << 16;
+
+impl Drawing<'_> {
+    /// Gather the runs of text while the records are walked once.
+    fn gather(&mut self, size: Point) {
+        self.pieces = Some(Vec::new());
+        self.frame = size;
+    }
+    /// The words that the walk gathered. A record that could not be read ends
+    /// the drawing there, and the words before it are kept.
+    fn words(mut self, walked: Result<()>) -> Result<Words> {
+        let cut = match walked {
+            Ok(()) => false,
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
+                return Err(Error::Io(error));
+            }
+            Err(_) => true,
+        };
+        let pieces = self.pieces.take().unwrap_or_default();
+        Ok(Words {
+            lines: words::lines(pieces),
+            unread: self.unread,
+            cut,
+        })
+    }
+    /// A run of text and where it starts, when the words are gathered. The run
+    /// counts only when it says which characters it draws and could be seen:
+    /// it starts on the drawing, its clip is not empty, and its letters are
+    /// not white on a drawing where nothing was painted yet.
+    fn keep(&mut self, text: &text::Text<'_>, letters: String) -> Result<()> {
+        if self.pieces.is_none() {
+            return Ok(());
+        }
+        let font = Arc::clone(&self.dc.font);
+        if text.flags & 0x10 != 0 || font.charset == 2 {
+            self.unread += 1;
+            return Ok(());
+        }
+        if letters.trim().is_empty() {
+            return Ok(());
+        }
+        self.letters = self.letters.saturating_add(letters.len());
+        if self.letters > MAX_LETTERS {
+            return Err(invalid(
+                "metafile text exceeds the letters kept for its words",
+            ));
+        }
+        let white = |c: Color| c.red() > 0.95 && c.green() > 0.95 && c.blue() > 0.95;
+        if white(self.dc.ink) && !self.inked {
+            return Ok(());
+        }
+        if let Some(area) = text.area
+            && text.flags & 4 != 0
+            && (area.width() < 1. || area.height() < 1.)
+        {
+            return Ok(());
+        }
+        let t = self.matrix()?;
+        let height = if font.height == 0. {
+            12.
+        } else {
+            font.height.abs()
+        };
+        let advance: f32 = if text.advances.is_empty() {
+            // Without the advances of its letters, a wide letter is as wide as it is high.
+            letters
+                .chars()
+                .map(|c| {
+                    if c as u32 >= 0x2E80 {
+                        height
+                    } else {
+                        0.55 * height
+                    }
+                })
+                .sum()
+        } else {
+            text.advances.iter().map(|a| a.x).sum()
+        };
+        let turn = Transform::from_rotate(font.angle).post_concat(t);
+        let measure = |dx: f32, dy: f32| {
+            let mut v = Point::from_xy(dx, dy);
+            Transform::from_row(turn.sx, turn.ky, turn.kx, turn.sy, 0., 0.).map_point(&mut v);
+            v
+        };
+        let run = measure(advance, 0.);
+        let length = run.x.hypot(run.y);
+        let up = measure(0., height);
+        let size = up.x.hypot(up.y);
+        if !(length.is_finite() && size.is_finite()) || size == 0. {
+            return Ok(());
+        }
+        let along = if length > 0. {
+            Point::from_xy(run.x / length, run.y / length)
+        } else {
+            let unit = measure(1., 0.);
+            let n = unit.x.hypot(unit.y).max(f32::MIN_POSITIVE);
+            Point::from_xy(unit.x / n, unit.y / n)
+        };
+        let anchor = if self.dc.align & 1 != 0 {
+            self.dc.current
+        } else {
+            text.at
+        };
+        if self.dc.align & 1 != 0 {
+            let mut end = Point::from_xy(advance, 0.);
+            Transform::from_rotate(font.angle).map_point(&mut end);
+            self.dc.current = Point::from_xy(anchor.x + end.x, anchor.y + end.y);
+        }
+        let mut at = anchor;
+        t.map_point(&mut at);
+        let shift = match self.dc.align & 6 {
+            2 => -length,
+            6 => -length / 2.,
+            _ => 0.,
+        };
+        // Across the baseline, towards the foot of the letters.
+        let down = Point::from_xy(-along.y, along.x);
+        let lower = match self.dc.align & 24 {
+            24 => 0.,
+            8 => -0.2 * size,
+            _ => 0.8 * size,
+        };
+        let start = Point::from_xy(
+            at.x + along.x * shift + down.x * lower,
+            at.y + along.y * shift + down.y * lower,
+        );
+        let edge = size;
+        if start.x < -edge
+            || start.y < -edge
+            || start.x > self.frame.x + edge
+            || start.y > self.frame.y + edge
+        {
+            return Ok(());
+        }
+        if let Some(pieces) = self.pieces.as_mut() {
+            pieces.push(words::Piece {
+                text: letters,
+                start,
+                along,
+                length,
+                height: size,
+            });
+        }
+        Ok(())
     }
 }

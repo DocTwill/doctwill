@@ -3,7 +3,44 @@
 use super::*;
 use super::{bitmap::Transfer, text::Text};
 
+/// The records of a WMF and the frame they draw in.
+struct Opened<'a> {
+    records: Vec<(u32, Record<'a>)>,
+    first: Point,
+    rect: Rect,
+    size: Point,
+    device: Transform,
+    units: f32,
+}
+
 pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<Page> {
+    let opened = open(bytes, limits)?;
+    let mut drawing = Drawing::new("WMF", opened.units, opened.device, limits);
+    for paint in [false, true] {
+        if paint {
+            drawing.begin(opened.size, dpi)?;
+        }
+        drawing.frame_view(&opened);
+        for &(k, record) in &opened.records {
+            drawing.wmf(k, record)?;
+        }
+    }
+    drawing.finish()
+}
+
+pub(super) fn words(bytes: &[u8], limits: &Limits) -> Result<Words> {
+    let opened = open(bytes, limits)?;
+    let mut drawing = Drawing::new("WMF", opened.units, opened.device, limits);
+    drawing.gather(opened.size);
+    drawing.frame_view(&opened);
+    let walked = opened
+        .records
+        .iter()
+        .try_for_each(|&(k, record)| drawing.wmf(k, record));
+    drawing.words(walked)
+}
+
+fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     let file = Record(bytes);
     let placeable = file.dword(0)? == 0x9ac6cdd7;
     let start = if placeable { 22 } else { 0 };
@@ -66,24 +103,24 @@ pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<
     let scale = 96. / units;
     let device = Transform::from_translate(-rect.x(), -rect.y()).post_scale(scale, scale);
     let size = Point::from_xy(rect.width() * scale, rect.height() * scale);
-    let mut drawing = Drawing::new("WMF", units, device, limits);
-    for paint in [false, true] {
-        if paint {
-            drawing.begin(size, dpi)?;
-        }
-        // The placeable rectangle is also the default viewport.
-        drawing.dc.viewport = first;
-        drawing.dc.window = first;
-        drawing.dc.view_size = Point::from_xy(rect.width(), rect.height());
-        drawing.dc.win_size = drawing.dc.view_size;
-        for &(k, record) in &records {
-            drawing.wmf(k, record)?;
-        }
-    }
-    drawing.finish()
+    Ok(Opened {
+        records,
+        first,
+        rect,
+        size,
+        device,
+        units,
+    })
 }
 
 impl Drawing<'_> {
+    /// The placeable rectangle is also the default viewport.
+    fn frame_view(&mut self, opened: &Opened<'_>) {
+        self.dc.viewport = opened.first;
+        self.dc.window = opened.first;
+        self.dc.view_size = Point::from_xy(opened.rect.width(), opened.rect.height());
+        self.dc.win_size = self.dc.view_size;
+    }
     fn create(&mut self, obj: Object) -> Result<()> {
         // WMF assigns the lowest empty slot, reusing a deleted object.
         let id = self.vacant.pop_first().unwrap_or(self.objects.len() as u32);
@@ -199,7 +236,28 @@ impl Drawing<'_> {
                     k,
                 )?;
             }
-            _ if self.canvas.is_none() => (),
+            _ if self.canvas.is_none() => {
+                // Records that paint lines, areas or pictures.
+                self.inked |= matches!(
+                    k,
+                    0x0228
+                        | 0x0418
+                        | 0x0419
+                        | 0x041b
+                        | 0x061c
+                        | 0x0817
+                        | 0x081a
+                        | 0x0830
+                        | 0x0324
+                        | 0x0325
+                        | 0x0538
+                        | 0x0922
+                        | 0x0940
+                        | 0x0b23
+                        | 0x0b41
+                        | 0x0f43
+                );
+            }
             0x0415 | 0x0416 | 0x0418 | 0x041b => {
                 let rect = bounds(r.reverse(0)?, r.reverse(4)?)?;
                 let path = if k == 0x0418 {

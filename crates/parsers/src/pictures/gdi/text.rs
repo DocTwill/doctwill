@@ -254,6 +254,10 @@ impl Drawing<'_> {
         if text.value.len().div_ceil(if text.wide { 2 } else { 1 }) > self.limits.max_blocks {
             return Err(Error::Limit("max_blocks", self.limits.max_blocks));
         }
+        if self.pieces.is_some() {
+            let letters = text.letters(font.charset);
+            return self.keep(&text, letters);
+        }
         let t = self.matrix()?;
         let height = if font.height == 0. {
             12.

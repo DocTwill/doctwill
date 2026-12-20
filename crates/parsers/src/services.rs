@@ -615,6 +615,12 @@ pub(crate) struct Session<'a> {
     pub book: Option<crate::workbook::Book>,
     /// Takes the speaker notes of each shown slide of a PPT deck that is read for passages.
     pub notes: Option<Vec<(usize, String)>>,
+    /// The text that metafile pictures say themselves: the first reading of each, by the
+    /// digest of its bytes.
+    pub(crate) drawn: HashMap<String, usize>,
+    /// Runs of text left out of those pictures, the pictures that had such runs, and the
+    /// pictures whose records broke off: told once for the document.
+    pub(crate) drawn_left: (usize, usize, usize),
 }
 impl<'a> Session<'a> {
     pub(crate) fn new(services: &'a Services, options: Options) -> Self {
@@ -635,6 +641,8 @@ impl<'a> Session<'a> {
             charts: Default::default(),
             book: None,
             notes: None,
+            drawn: HashMap::new(),
+            drawn_left: (0, 0, 0),
         }
     }
     pub fn ocr(&self) -> bool {

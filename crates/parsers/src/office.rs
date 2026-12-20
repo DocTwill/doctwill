@@ -655,6 +655,7 @@ fn read(
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
     }
+    crate::media::drawn_report(out, session);
     silent.report(out, session, &mut writer, slides)
 }
 
@@ -665,6 +666,7 @@ fn render(
     mut item: Element,
     source: Source,
 ) -> Result<()> {
+    let mut drawing = None;
     let (kind, level) = match &mut item {
         Element::TextBox(frame) => {
             pictures::describe(&mut frame.content, false);
@@ -678,9 +680,19 @@ fn render(
         }
         Element::Image(im) if session.media() => {
             if let Some(data) = &im.data {
-                return crate::media::embedded(out, session, source, data);
+                crate::media::embedded(out, session, source.clone(), data)?;
+                return crate::media::drawn(out, session, source, data);
             }
             (Kind::Image, None)
+        }
+        Element::Image(im) => {
+            // The writer takes the element, so a metafile keeps its bytes for its own text.
+            drawing = im
+                .data
+                .as_ref()
+                .filter(|d| crate::pictures::is_metafile(d))
+                .cloned();
+            (Kind::Text, None)
         }
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
@@ -702,6 +714,10 @@ fn render(
     }
     for chart in charts {
         session.charts.emit(chart, out, &source, None)?;
+    }
+    // The picture's own text follows its description.
+    if let Some(data) = drawing {
+        crate::media::drawn(out, session, source, &data)?;
     }
     Ok(())
 }
@@ -753,13 +769,14 @@ fn render_table(
                 occupied.resize(occupied.len().max(end), 0);
                 occupied[column..end].fill(r + rowspan);
             }
-            if session.media() {
-                for el in &cell.content {
-                    if let Element::Image(image) = el
-                        && let Some(data) = &image.data
-                    {
+            for el in &cell.content {
+                if let Element::Image(image) = el
+                    && let Some(data) = &image.data
+                {
+                    if session.media() {
                         crate::media::embedded(out, session, source.clone(), data)?;
                     }
+                    crate::media::drawn(out, session, source.clone(), data)?;
                 }
             }
             pictures::describe(&mut cell.content, false);
