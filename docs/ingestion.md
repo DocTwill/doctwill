@@ -48,6 +48,8 @@ assert index_text(command) == command
 ~~~
 
 - Plain amounts in table cells can be omitted from search text, including their signs, currencies and percentages. Years, dates, codes, measurements and whole numbers at the start of a row normally remain. An order or part number in another position can look like an amount.
+- When two short tables in a document would have the same index text despite different amounts, `packet.units` can give each row its own vector input with the amounts and column names. This requires regular rows with a header and a single source block. If the extra index text across all such tables would exceed the larger of 4,096 tokens and the document’s original search index, all of them keep their compact form. The whole-passage index from `records()` stays unchanged.
+- In a long table, groups of rows that would share one index text can keep their displayed amounts so each group has a searchable span. Identical copies can still share a single search result.
 - For a keyword search over numbers and codes, use `packet["text"]`.
 - Quote and verify answers against the passage and its source.
 - Code and program expressions keep their original syntax. When a packet does not identify its kind, the index avoids treating arbitrary text as table markup.
@@ -140,7 +142,7 @@ Each `doctwill.layers.v1` record holds **one** unchanged `doctwill.chunk.v1` pac
 |---|---|---|
 | `content` | Index text of the whole passage, as yielded by `records()` | Every nonempty chunk |
 | `scope` | Source heading path, sheet and row identity, field names or drawing scope | Grounded labels that fit |
-| `detail` | The [search units](#search-units) of the passage, each with its `span` and its own `source_ids` | Passages longer than one unit or showing several slides |
+| `detail` | The [search units](#search-units) of the passage, each with its `span` and its own `source_ids` | Long passages, multiple slides or tables that need their values to tell them apart |
 | `relation` | Explicit references and their cited destinations, including already-resolved values | Relationships surviving the packet's scope and budget checks |
 
 The primary text retains the configured limit. A `detail` layer holds at most `doctwill.layers.UNIT` tokens. A `scope` or `relation` view is bounded by the smaller of 256 ordinary o200k tokens and the ingestion limit. Blank and whitespace-equivalent duplicate views within a packet are skipped. A standalone fragment can have only one view. The optional projections do not consume the compact JSON packet's evidence budget. `source_ids` identify supporting blocks within the same document. A `content` or `detail` layer also has a `span`: the character offsets [start, end) of the stretch of `packet["text"]` that it stands for.

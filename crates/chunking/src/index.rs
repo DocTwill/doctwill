@@ -47,6 +47,43 @@ pub fn index_rows(text: &str) -> Cow<'_, str> {
     unless_blank(rows(text), text)
 }
 
+/// The column names and complete rows of a single table, keeping the amounts that distinguish
+/// otherwise identical indexes. A loose line, an incomplete row or a second table is ambiguous.
+#[doc(hidden)]
+pub fn table_values(text: &str) -> Option<(String, Vec<String>)> {
+    let lines: Vec<_> = text.split('\n').collect();
+    let rule = lines.iter().position(|line| Pipes::new(line).rule)?;
+    let head = *lines.get(rule.checked_sub(1)?)?;
+    let header = Pipes::new(head);
+    if !header.framed() || header.count != Pipes::new(lines[rule]).count {
+        return None;
+    }
+    let mut names = String::new();
+    row(&mut names, head, Keep::All);
+    if names.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut amounts = false;
+    for line in &lines[rule + 1..] {
+        let pipes = Pipes::new(line);
+        if !pipes.framed() || pipes.rule || pipes.count != header.count {
+            return None;
+        }
+        let mut full = String::new();
+        row(&mut full, line, Keep::All);
+        if full.is_empty() {
+            return None;
+        }
+        amounts |= cells(line).skip(1).enumerate().any(|(i, text)| {
+            let value = plain(text);
+            is_amount(&value, i == 0) && value.chars().any(char::is_numeric)
+        });
+        rows.push(full);
+    }
+    (amounts && rows.len() > 1).then_some((names, rows))
+}
+
 /// The same, but empty where no cell is filled.
 pub(super) fn rows(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();

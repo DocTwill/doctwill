@@ -4,6 +4,8 @@ use serde::Serialize;
 mod grid;
 mod index;
 mod table;
+#[doc(hidden)]
+pub use index::table_values;
 pub use index::{index_rows, index_text};
 pub use table::{Piece, Room, Style, pieces as table_pieces};
 

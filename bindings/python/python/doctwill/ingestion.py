@@ -26,6 +26,7 @@ from ._native import (
     route,
     token_ends,
 )
+from ._row_units import separate_tables
 from ._title import lead, title
 from ._units import place
 from ._workflows import add_workflows
@@ -201,6 +202,7 @@ def _packets(doc, graph, size, kinds=None):
     texts = {source._ids[b.id]: b.text for b in graph.blocks if b.text}
     for packet in packets:
         _finish(packet, name, texts, cost, size, budget)
+    separate_tables(packets)
     return packets
 
 

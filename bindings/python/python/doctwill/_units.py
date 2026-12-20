@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections import defaultdict
 
 from ._index import passage, project, table
 from ._native import _TokenCounter, count_tokens, token_ends
@@ -284,7 +285,33 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if context[i] and i not in marks:
             above = text[a:b]
     flush()
+    if len(result) > 1 and (headers or packet.get("kind") == "table"):
+        _distinguish(result, primary, lettering, size, tokens)
     return result
+
+
+def _distinguish(pieces, primary, lettering, size, tokens):
+    """Keep different runs of rows when their words alone would be merged by the layer builder."""
+    groups = defaultdict(list)
+    for i, (index, *_) in enumerate(pieces):
+        groups[" ".join(index.split())].append(i)
+    whole = " ".join(primary.split())
+    for key, group in groups.items():
+        if len(group) == 1 and key != whole:
+            continue
+        # Identical copies need no new index text. Only different source rows can disambiguate a tie.
+        bodies = [lettering[slice(*pieces[i][1:3])] for i in group]
+        if key != whole and len(set(bodies)) == 1:
+            continue
+        for i, body in zip(group, bodies, strict=True):
+            if "|" not in body or not any(c.isdigit() for c in body):
+                continue
+            _, a, b, cited, names = pieces[i]
+            # Keep the pipes here because dropping empty cells can make amounts in different columns tie again.
+            index = f"{names}\n{body}" if names else body
+            # Each source stretch already fits the token budget. A long display header can exceed
+            # the index allowance, in which case it still stays with the excerpt.
+            pieces[i] = (index if tokens(index) <= size else body, a, b, cited, names)
 
 
 def heads(pieces, text):

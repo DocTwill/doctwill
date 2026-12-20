@@ -567,3 +567,22 @@ fn line_breaks_in_a_cell_are_one_space_and_no_cell_boundary() {
     assert!(doc.content.contains("Grand<br> Total"), "{}", doc.content);
     assert_eq!(index_text(&doc.content), "Year\nGrand Total  7 m");
 }
+
+#[test]
+fn row_values_keep_amounts_and_escapes_only_for_complete_tables() {
+    let head = "Messungen\n| Ort | Wert |\n| --- | ---: |\n";
+    let values = |body: &str| doctwill::table_values(&format!("{head}{body}"));
+    let (names, rows) = values("| A \\| B | 1,20 |\n| Süd | ３４％ |").unwrap();
+    assert_eq!(names, "Ort  Wert");
+    assert_eq!(rows, ["A | B  1,20", "Süd  ３４％"]);
+    for body in [
+        "| A | 1 |",
+        "| A | 1 |\n| B |",
+        "| A | 1 |\n| B | 2 |\nNotes",
+        "| A | 1 |\n| B | 2 |\n| --- | --- |",
+        "| A-1 | - |\n| B-2 | — |",
+        "| A | 2024 |\n| B | 2025 |",
+    ] {
+        assert!(values(body).is_none(), "{body}");
+    }
+}

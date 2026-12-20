@@ -1077,6 +1077,11 @@ fn index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>
     project(text, doctwill::index_rows)
 }
 
+#[pyfunction]
+fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
+    doctwill::table_values(text)
+}
+
 /// The places of the words that the index form of a lettering block of a
 /// drawing in capitals writes in lower case, as [start, end) in code points of
 /// the text, in order.
@@ -1133,6 +1138,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;
     m.add_class::<PyInputs>()?;
