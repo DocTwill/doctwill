@@ -337,6 +337,10 @@ def test_a_letter_keeps_its_letterhead(tmp_path):
         {n: (60, [(56, f"Table {n + 1}. Population by district and year")]) for n in (2, 3)},
         # A source whose year changes, in the same place on every page.
         {n: (60, [(56, f"Source: Statistics Office, survey of {2020 + n}.")]) for n in (1, 2, 3)},
+        # A numbered heading, even at body size and increasing with the pages.
+        {n: (800, [(56, f"Question {n + 4}")]) for n in (1, 2, 3)},
+        # The count happens to equal the page number, which is printed below it.
+        {2: (60, [(56, "Districts counted"), (500, "2")])},
     ],
 )
 def test_lines_of_content_in_the_margins_stay(tmp_path, lines):
@@ -373,3 +377,224 @@ def test_a_note_repeated_under_each_page_is_said_once(tmp_path):
     doc = doctwill.load(path)
     assert doc.content.count(note) == 1
     assert furniture(doc) == [(n, "footer", note) for n in (2, 3)]
+
+
+@pytest.mark.parametrize("printed", ["Page 92", "Strana 37", "Página 16"])
+def test_named_counter_does_not_take_a_title_with_it(tmp_path, printed):
+    path = tmp_path / "manual.pdf"
+    page = canvas(path)
+    text(page, 1)
+    page.setFont("Helvetica-Bold", 9)
+    page.drawString(72, 37, "Travel destinations")
+    page.drawRightString(540, 37, printed)
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Travel destinations" in doc.content and printed not in doc.content
+    assert furniture(doc) == [(1, "footer", printed)]
+    (i,) = [
+        i
+        for i, block in enumerate(doc.blocks)
+        if b"Travel destinations" in doc.content.encode()[block["start"] : block["end"]]
+    ]
+    assert doc.metadata["block_boxes"][str(i)][2] < 200
+
+
+@pytest.mark.parametrize("label", [43, 61, None])
+def test_page_label_next_to_sparse_title(tmp_path, label):
+    from reportlab.pdfbase.pdfdoc import PDFPageLabel
+
+    path = tmp_path / "folio.pdf"
+    page = canvas(path)
+    if label:
+        page.addPageLabel(0, style=PDFPageLabel.ARABIC, start=label)
+    page.setFont("Helvetica-Bold", 13)
+    page.drawString(66, 746, "Notes sur le voyage")
+    page.setFont("Helvetica", 9)
+    page.drawRightString(550, 746, "43")
+    page.drawString(60, 540, "Le silence de la gare laissait entendre les bruits de la rue.")
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Notes sur le voyage" in doc.content
+    assert ("43" in doc.content) == (label != 43)
+    assert furniture(doc) == ([(1, "header", "43")] if label == 43 else [])
+
+
+def test_a_footnote_stays_beside_an_isolated_folio(tmp_path):
+    path = tmp_path / "decree.pdf"
+    page = canvas(path)
+    text(page, 1, count=24)
+    page.setFont("Helvetica", 8)
+    page.drawString(50, 84, "1   Liability for damage remains with the operator.")
+    page.drawString(50, 74, "2   The earlier decree also applies to public land.")
+    page.setFont("Helvetica", 10)
+    page.drawRightString(570, 74, "1")
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "earlier decree" in doc.content
+    assert "Liability for damage" in doc.content
+    assert furniture(doc) == [(1, "footer", "1")]
+
+
+@pytest.mark.parametrize("first_label", [None, 19, 20])
+def test_a_value_beside_its_label_is_not_a_separate_folio(tmp_path, first_label):
+    from reportlab.pdfbase.pdfdoc import PDFPageLabel
+
+    path = tmp_path / "attendance.pdf"
+    page = canvas(path)
+    if first_label:
+        page.addPageLabel(0, style=PDFPageLabel.ARABIC, start=first_label)
+    for n in range(3):
+        text(page, n + 1)
+        page.setFont("Helvetica", 10)
+        page.drawString(72, 43, "Members in attendance")
+        page.drawRightString(516, 43, str(20 + n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Members in attendance 20" in " ".join(doc.content.split())
+    assert (1, "footer", "20") not in furniture(doc)
+
+
+def test_a_counter_can_run_on_from_a_page_where_it_stood_alone(tmp_path):
+    path = tmp_path / "chapters.pdf"
+    page = canvas(path)
+    for n in range(3):
+        text(page, n + 1)
+        page.setFont("Helvetica", 9)
+        if n:
+            page.drawString(72, 43, "Notes from the voyage")
+        page.drawRightString(516, 43, str(35 + n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Notes from the voyage" in doc.content
+    assert (2, "footer", "36") in furniture(doc)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_sparse_sheets_need_advancing_folios(tmp_path, direction):
+    path = tmp_path / "sheets.pdf"
+    page = canvas(path)
+    seq = [70 + direction * i for i in range(3)]
+    titles = ["Au port", "Le voyage", "Les quais"]
+    for title, n in zip(titles, seq, strict=True):
+        page.setFont("Helvetica", 9)
+        page.drawString(55, 752, title)
+        page.drawRightString(552, 752, str(n))
+        page.drawString(90, 418, "La mer était calme pendant trois jours.")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(title in doc.content for title in titles)
+    expected = [(i, "header", str(n)) for i, n in enumerate(seq, 1)]
+    assert furniture(doc) == (expected if direction > 0 else [])
+
+
+def test_a_lone_count_does_not_take_its_paragraph(tmp_path):
+    path = tmp_path / "leaflet.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    page.drawString(55, 425, "Information on registration")
+    page.drawRightString(552, 34, "1 / 1")
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Information on registration" in doc.content
+    assert furniture(doc) == [(1, "footer", "1 / 1")]
+    assert doc.metadata["block_boxes"]["0"][3] < 400
+
+
+def test_the_heading_uses_its_own_box_when_repeated_in_the_header(tmp_path):
+    path = tmp_path / "chapter.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Oblique", 8)
+    page.drawString(440, 756, "Village life")
+    page.drawString(555, 756, "1")
+    page.setFont("Helvetica-Bold", 22)
+    page.drawString(50, 695, "VILLAGE LIFE")
+    text(page, 1, top=650)
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "VILLAGE LIFE" in doc.content
+    assert doc.metadata["block_boxes"]["0"][0] == pytest.approx(50)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [b"0 <</S/D/St 43>> 1", b"-1 <</S/D/St 42>>", b"0 <</S/D/St 43/P(A-)>>", b"0 6 0 R"],
+)
+def test_incomplete_or_prefixed_label_is_no_evidence(tmp_path, pairs):
+    from test_pdf_words import page, text
+
+    data = text(72, 750, b"Notes") + text(550, 750, b"43") + text(72, 600, b"Voyage details")
+    path = page(
+        tmp_path / "labels.pdf",
+        data,
+        {1: b"<</Type/Catalog/Pages 2 0 R/PageLabels 6 0 R>>", 6: b"<</Nums[" + pairs + b"]>>"},
+    )
+    doc = doctwill.load(path)
+    assert "43" in doc.content and "Notes" in doc.content
+    assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("fmt", ["A:{:02}", "Partie 4–{}", "Pg. – {}", "Vol. III | {}"])
+def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
+    path = tmp_path / "book.pdf"
+    page = canvas(path)
+    for n in range(1, 4):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(70, 45, fmt.format(n + 10))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert fmt.format(11) in doc.content
+    for n in (2, 3):
+        assert fmt.format(n + 10) not in doc.content
+        assert (n, "footer", fmt.format(n + 10)) in furniture(doc)
+
+
+def test_running_title_above_numbered_body_heading(tmp_path):
+    path = tmp_path / "exercises.pdf"
+    page = canvas(path)
+    for n in range(1, 4):
+        text(page, n, top=680)
+        page.setFont("Helvetica", 10)
+        page.drawString(72, 760, "Guide du voyageur")
+        page.drawString(72, 718, f"Exercice {n + 4}")
+        page.drawCentredString(306, 36, f"Page {n} of 3")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Guide du voyageur") == 1
+    assert all(f"Exercice {n}" in doc.content for n in (5, 6, 7))
+    assert all("Exercice" not in line for _, _, line in furniture(doc))
+
+
+def test_a_folio_cannot_change_the_order_of_an_inserted_graphic(tmp_path):
+    from test_pdf_words import page, text
+
+    def column(x, name):
+        return b"".join(
+            text(x, 640 - 18 * i, f"{name} paragraph {i} describes the surface winds.".encode(), 10)
+            for i in range(14)
+        )
+
+    def sequence(label):
+        graphic = (
+            b"/PlacedPDF BMC\n"
+            + text(38, 222, b"Graph of winds")
+            + text(374, 211, b"Annual observations")
+            + b"EMC\n"
+        )
+        footer = text(42, 68, label) + text(530, 68, b"Boreal")
+        data = text(52, 707, b"Navigation handbook", 16) + column(42, "West") + footer + column(320, "East")
+        doc = doctwill.load(page(tmp_path / "chart.pdf", data + graphic))
+        assert doc.metadata["figure_text"]
+        return sorted(["West", "East", "Graph of winds"], key=doc.content.index)
+
+    assert sequence(b"Page 12") == sequence(b"Part 12")

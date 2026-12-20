@@ -10,8 +10,9 @@
 //! set apart from the text by space, and shows what such lines show: it is a
 //! page number, or it says again what a page before says in the same place,
 //! the same but for a page number that counts on, or it ends with the number
-//! of its page. A smaller size alone shows nothing: a letter, an invoice or a
-//! form sets its letterhead, its bank details or its legal note small at an
+//! of its page. A separate folio can distinguish a numbered heading or a
+//! final total from such a line. A smaller size alone shows nothing. A letter,
+//! invoice or form sets its letterhead, bank details or legal note small at an
 //! edge of its one page, and they are its content. Nor does a number at the
 //! start of a line: a note, an item of a list and a heading open with one.
 //! The first copy of a line that pages repeat stays in the text, so that the
@@ -31,6 +32,10 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+
+#[path = "pdf_folios.rs"]
+mod folios;
+pub(super) use folios::Labels;
 
 /// The margins of a page: the top and the bottom 12 % of its height, a
 /// little more than the usual margin of an inch.
@@ -252,6 +257,21 @@ impl<'a> Row<'a> {
                 )
             }
         }
+    }
+
+    // A short numbered heading ("Question 6") introduces a block of text
+    // under the same left margin. A label printed apart from a number or
+    // a named folio is not such a heading.
+    fn introduces(&self, next: &Row) -> bool {
+        self.text.split_once(' ').is_some_and(|(word, n)| {
+            word.chars().all(char::is_alphabetic)
+                && n.parse::<usize>().is_ok()
+                && !FOLIO.is_match(&self.text)
+                && self.numbered(false).is_none()
+                && self.rect.x <= next.rect.x + PLACE
+                && next.rect.x < self.rect.right()
+                && next.rect.right() > self.rect.right()
+        })
     }
 
     fn bold(&self) -> bool {
@@ -504,7 +524,7 @@ fn same_words(a: &[String], b: &[String], distance: usize) -> bool {
 /// The lines in the margins of a page that a page close by repeats in the
 /// same place, the same but for a page number that counts on, and whether a
 /// page before repeats them.
-fn repeated(bands: &[Vec<(Rect, String)>], page: usize) -> Vec<(Mark, bool)> {
+fn repeated(bands: &[Vec<(Rect, String)>], page: usize, headings: &[&Row]) -> Vec<(Mark, bool)> {
     let Some(own) = bands.get(page) else {
         return Vec::new();
     };
@@ -517,9 +537,11 @@ fn repeated(bands: &[Vec<(Rect, String)>], page: usize) -> Vec<(Mark, bool)> {
         .filter_map(|j| Some((j, marks(bands.get(j)?))))
         .collect();
     let copy = |m: &Mark, (j, other): &(usize, Vec<Mark>)| {
+        let heading = headings.iter().any(|r| m.under(r));
         other.iter().any(|o| {
             (o.y - m.y).abs() <= PLACE
                 && o.aligned(m)
+                && (!heading || m.key == o.key)
                 && (same_running(&o.key, &m.key, page.abs_diff(*j))
                     || same_words(&o.words, &m.words, page.abs_diff(*j)))
         })
@@ -538,6 +560,7 @@ struct Line {
     rect: Rect,
     key: String,
     header: bool,
+    repeated: bool,
     used: bool,
 }
 
@@ -638,6 +661,9 @@ fn plain(text: &str) -> String {
 #[derive(Default)]
 pub(super) struct Furniture {
     lines: Vec<Line>,
+    printed: Vec<folios::Printed>,
+    placed: bool,
+    titles: HashMap<String, Option<Rect>>,
     /// The page that a reader sees.
     visible: Option<Rect>,
     /// What was taken out of the text: the place, and the words.
@@ -645,19 +671,33 @@ pub(super) struct Furniture {
 }
 
 impl Furniture {
-    /// Find the furniture of a page from its runs. `visible` is the part of
-    /// the page that a reader sees; `bands` the runs in the margins of every
-    /// page, and `text` the size of the text of the document, from the running
-    /// header pass of the library.
-    pub fn of(
+    #[cfg(test)]
+    fn of(
         spans: &[TextSpan],
         page: usize,
         visible: Rect,
         bands: Option<&[Vec<(Rect, String)>]>,
         text: Option<f32>,
     ) -> Self {
+        Self::find(spans, page, visible, bands, text, &Labels::default(), false)
+    }
+
+    /// Find the furniture of a page from its runs. `visible` is the part of
+    /// the page that a reader sees; `bands` the runs in the margins of every
+    /// page, and `text` the size of the text of the document, from the running
+    /// header pass of the library.
+    pub fn find(
+        spans: &[TextSpan],
+        page: usize,
+        visible: Rect,
+        bands: Option<&[Vec<(Rect, String)>]>,
+        text: Option<f32>,
+        labels: &Labels,
+        placed: bool,
+    ) -> Self {
         let mut found = Self {
             visible: Some(visible),
+            placed,
             ..Self::default()
         };
         let height = visible.height;
@@ -672,16 +712,53 @@ impl Furniture {
         // Lines that the file marks as its headers and footers.
         let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
         for row in tagged.iter().take(MAX_TAGGED) {
-            found.add(row, row.y > middle);
+            found.add(row, row.y > middle, &[]);
         }
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
             return found;
         };
+        let pitch = pitch(&rows, body);
+        // A printed counter is independent of the other words on the line,
+        // even on a page too sparse to tell a running title from a heading.
+        // Placed graphics are inserted at the first lower block in
+        // reading order. A footer may be that block between two columns.
+        // Keep the original margin and position decisions on such pages.
+        if !placed {
+            found.printed = [true, false]
+                .into_iter()
+                .filter_map(|header| {
+                    folios::Printed::find(
+                        &rows,
+                        visible,
+                        pitch,
+                        page,
+                        labels,
+                        bands.unwrap_or_default(),
+                        header,
+                    )
+                })
+                .collect();
+        }
         if rows.len() < MIN_ROWS {
             return found;
         }
-        let pitch = pitch(&rows, body);
-        let again = bands.map(|b| repeated(b, page)).unwrap_or_default();
+        // The sheet already has a folio at its foot. A changing heading
+        // above its own text and a value above that footer are independent
+        // of the sheet number. Leave ordinary running lines alone.
+        let last = &rows[rows.len() - 1];
+        let numbered = !placed
+            && last.y - visible.y <= BAND * height
+            && FOLIO.is_match(&last.text)
+            && value(&last.text) == Some(page + 1);
+        let headings: Vec<_> = rows
+            .windows(2)
+            .take(MAX_LINES)
+            .filter(|pair| numbered && pair[0].introduces(&pair[1]))
+            .map(|pair| &pair[0])
+            .collect();
+        let again = bands
+            .map(|b| repeated(b, page, &headings))
+            .unwrap_or_default();
         // Larger than the text means larger than the text of the page and of
         // the document: a page of references in small print keeps the size of
         // the running lines of the other pages.
@@ -703,21 +780,52 @@ impl Furniture {
             return found;
         }
         for &i in &head {
-            found.add(&rows[i], true);
+            found.add(&rows[i], true, &again);
         }
         for &i in foot.iter().rev() {
-            found.add(&rows[i], false);
+            if numbered
+                && i + 1 < rows.len()
+                && !rows[i].marked()
+                && rows[i].numbered(false) == Some((true, Some(page + 1)))
+                && !again.iter().any(|(m, _)| m.under(&rows[i]))
+            {
+                continue;
+            }
+            found.add(&rows[i], false, &again);
+        }
+        // A distant small copy of a large title may have supplied its
+        // position. Keep the actual title box for this ambiguity only.
+        if !placed && !found.lines.is_empty() {
+            for row in rows
+                .iter()
+                .filter(|r| r.size > NOT_LARGER * wide && r.short())
+            {
+                let key = squeeze(&row.text);
+                if !key.is_empty()
+                    && found.lines.iter().any(|l| {
+                        l.key.len() > key.len()
+                            && (l.key.starts_with(&key) || l.key.ends_with(&key))
+                    })
+                {
+                    found
+                        .titles
+                        .entry(key)
+                        .and_modify(|r| *r = None)
+                        .or_insert(Some(row.rect));
+                }
+            }
         }
         found
     }
 
-    fn add(&mut self, row: &Row, header: bool) {
+    fn add(&mut self, row: &Row, header: bool, again: &[(Mark, bool)]) {
         let key = squeeze(&row.text);
         if !key.is_empty() {
             self.lines.push(Line {
                 rect: row.rect,
                 key,
                 header,
+                repeated: again.iter().any(|(m, before)| *before && m.under(row)),
                 used: false,
             });
         }
@@ -735,7 +843,25 @@ impl Furniture {
     /// `rect`, if known. Returns the rest of the paragraph, which can be
     /// empty, or nothing when the paragraph holds no furniture.
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
-        if self.lines.is_empty() || text.trim_start().starts_with(['|', '<']) {
+        if text.trim_start().starts_with(['|', '<']) {
+            return None;
+        }
+        if let Some(rest) = self.take_line(text, rect) {
+            return Some(rest);
+        }
+        let at = rect?;
+        for (i, p) in self.printed.iter().enumerate() {
+            if let Some(rest) = p.cut(text, at) {
+                let taken = self.printed.remove(i);
+                self.keep(taken.header, &taken.text);
+                return Some(rest);
+            }
+        }
+        None
+    }
+
+    fn take_line(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
+        if self.lines.is_empty() {
             return None;
         }
         let key = squeeze(text);
@@ -749,7 +875,23 @@ impl Furniture {
                 let Some(area) = lines().map(|l| l.rect).reduce(|a, b| a.union(&b)) else {
                     continue;
                 };
-                if holds(&area, &r) && within(&key, lines().map(|l| l.key.as_str())) {
+                if !holds(&area, &r) {
+                    continue;
+                }
+                // Contact links can be the only address on a letterhead.
+                if !self.placed
+                    && text.contains("](")
+                    && !text.contains('@')
+                    && !text.contains("](tel:")
+                    && let Some(range) = self.linked(header, &plain(text))
+                {
+                    for line in &mut self.lines[range] {
+                        line.used = true;
+                    }
+                    self.keep(header, text);
+                    return Some(String::new());
+                }
+                if within(&key, lines().map(|l| l.key.as_str())) {
                     for line in self.lines.iter_mut().filter(|l| l.header == header) {
                         line.used |= line.key == key;
                     }
@@ -811,6 +953,35 @@ impl Furniture {
         None
     }
 
+    /// The link destination is not painted. A linked paragraph can cover
+    /// several lines, but all its visible text must match consecutive,
+    /// unused lines at this edge. The number of lines is bounded per page.
+    fn linked(&self, header: bool, shown: &str) -> Option<std::ops::RangeInclusive<usize>> {
+        // A single tagged line can be a letterhead or an accessibility
+        // notice. Keep a copy unless a separate folio closes the group.
+        let key = squeeze(shown);
+        for start in 0..self.lines.len() {
+            let mut rest = key.as_str();
+            let mut repeated = true;
+            for (offset, line) in self.lines[start..].iter().enumerate() {
+                if line.header != header || line.used {
+                    break;
+                }
+                repeated &= line.repeated;
+                let Some(tail) = rest.strip_prefix(&line.key) else {
+                    break;
+                };
+                if tail.is_empty() {
+                    return (repeated
+                        || offset > 0 && line.key.bytes().all(|c| c.is_ascii_digit()))
+                    .then_some(start..=start + offset);
+                }
+                rest = tail;
+            }
+        }
+        None
+    }
+
     /// Keep the words of furniture that the text showed.
     fn keep(&mut self, header: bool, text: &str) {
         let text = plain(text);
@@ -830,6 +1001,44 @@ pub(super) struct Desk {
 }
 
 impl Desk {
+    pub fn placed(&self) -> bool {
+        self.page.placed
+    }
+
+    /// If the rendering already has both copies, leave the header copy at
+    /// its printed position. Only a single displaced heading needs help.
+    pub fn headings(&mut self, markdown: &str) {
+        if self.page.titles.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for text in markdown
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|s| s.starts_with('#'))
+        {
+            let key = squeeze(text);
+            if self.page.titles.contains_key(&key) && !seen.insert(key.clone()) {
+                self.page.titles.remove(&key);
+            }
+        }
+    }
+
+    pub fn title_box(&self, text: &str, at: Option<Rect>) -> Option<Rect> {
+        let at = at?;
+        if self.page.titles.is_empty() {
+            return None;
+        }
+        // The body heading must be below the header, with clear space
+        // between the two. Overprinted titles can be a single heading.
+        let title = (*self.page.titles.get(&squeeze(text))?)?;
+        self.page
+            .lines
+            .iter()
+            .any(|l| l.header && title.y + title.height < l.rect.y && holds(&l.rect, &at))
+            .then_some(title)
+    }
+
     /// Begin a page with what was found of its furniture.
     pub fn start(&mut self, page: Furniture) {
         self.page = page;
@@ -1372,6 +1581,7 @@ mod tests {
                 rect: run(72., y, 8., words).bbox,
                 key: squeeze(words),
                 header: *header,
+                repeated: false,
                 used: false,
             });
         }
@@ -1415,6 +1625,79 @@ mod tests {
         let at = Some(run(72., 760., 8., "ZIRCON WOPENKA").bbox);
         assert_eq!(page.take("ZIRCON, WOPENKA ET AL.", at).as_deref(), Some(""));
         assert_eq!(page.take("ZIRCON, WOPENKA ET AL. and more", at), None);
+    }
+
+    #[test]
+    fn a_link_target_is_not_part_of_a_printed_footer() {
+        let mut page = desk(&[("Journal", false), ("ISSN 2021", false), ("83", false)]);
+        let at = Some(run(72., 40., 8., "83").bbox);
+        let link = "[Journal](https://example.org/journal) [ISSN 2021](https://example.org) 83";
+        assert_eq!(page.take(link, at).as_deref(), Some(""));
+        assert_eq!(page.taken, [(false, "Journal ISSN 2021 83".to_owned())]);
+        let mut page = desk(&[("Journal", false), ("ISSN 2021", false), ("83", false)]);
+        assert_eq!(page.take(&format!("{link} 2021 Research"), at), None);
+        assert_eq!(page.take(link, Some(run(72., 350., 8., "83").bbox)), None);
+        let mut page = desk(&[("mail@example.org", false)]);
+        assert!(
+            page.take("[mail@example.org](mailto:mail@example.org)", at)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_single_contact_line_can_be_a_linked_letterhead() {
+        let address = "15 Quarry Road, Portland • 555 0134 • Harbour Trust";
+        let mut page = desk(&[(address, true)]);
+        let at = Some(page.lines[0].rect);
+        let text = address.replace("Harbour Trust", "[Harbour Trust](https://example.org)");
+        assert_eq!(page.take(&text, at), None);
+        page.lines[0].repeated = true;
+        assert_eq!(page.take(&text, at).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_link_in_a_long_notice_does_not_make_it_a_running_line() {
+        let notice = "For assistance with this service, please contact our accessibility staff. We can provide reasonable accommodations, alternate formats or translations upon request.";
+        let mut page = desk(&[(notice, false)]);
+        let at = Some(run(72., 40., 8., notice).bbox);
+        let text = notice.replace(
+            "accessibility",
+            "[accessibility](https://example.org/access)",
+        );
+        assert_eq!(page.take(&text, at), None);
+    }
+
+    #[test]
+    fn a_second_rendered_heading_is_not_a_missing_title() {
+        let mut page = desk(&[("Coastal birds 1", true)]);
+        let at = page.lines[0].rect;
+        page.titles.insert(
+            "coastalbirds".into(),
+            Some(run(72., 640., 20., "Coastal birds").bbox),
+        );
+        let mut desk = Desk::default();
+        desk.start(page);
+        desk.headings("## Coastal birds\n\n# COASTAL BIRDS\n\nThe bay");
+        assert!(desk.title_box("## Coastal birds", Some(at)).is_none());
+    }
+
+    #[test]
+    fn an_overprinted_title_is_not_a_second_heading() {
+        let mut page = desk(&[("Atlas of birds 1", true)]);
+        let at = page.lines[0].rect;
+        page.titles
+            .insert("birds".into(), Some(run(72., 750., 20., "Birds").bbox));
+        let mut desk = Desk::default();
+        desk.start(page);
+        assert!(desk.title_box("# Birds", Some(at)).is_none());
+    }
+
+    #[test]
+    fn a_fragment_of_a_running_title_can_be_styled_as_a_heading() {
+        let mut page = desk(&[("Travel Notes 1", true)]);
+        let at = Some(run(72., 760., 8., "Travel Notes").bbox);
+        assert_eq!(page.take("# TRAVEL NOTES", at).as_deref(), Some(""));
+        assert_eq!(page.take("Travel Notes 1", at).as_deref(), Some(""));
     }
 
     #[test]

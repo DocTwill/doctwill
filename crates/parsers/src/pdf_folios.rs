@@ -1,0 +1,229 @@
+//! A folio in a run of its own. Never infer that the title beside it is
+//! furniture too. Match the printed number before looking at the Markdown.
+use super::{APART, BAND, END, FOLIO, PLACE, QUAD, Row, holds, label, plain, repeated};
+use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
+
+/// ISO 32000-1 §12.4.2. Use only explicit decimal ranges without prefixes.
+/// Unsupported ranges stop the preceding one. An invalid tree supplies no
+/// evidence. Only handle a flat number tree, without following child links.
+#[derive(Default)]
+pub(crate) struct Labels {
+    pages: usize,
+    ranges: Vec<(usize, Option<usize>)>,
+}
+
+impl Labels {
+    pub fn new(pdf: &PdfDocument, pages: usize) -> Self {
+        let mut labels = Self {
+            pages,
+            ranges: Vec::new(),
+        };
+        let _ = labels.read(pdf);
+        labels
+    }
+
+    fn read(&mut self, pdf: &PdfDocument) -> Option<()> {
+        let root = pdf.catalog().ok()?;
+        let tree = pdf
+            .resolve_object(root.as_dict()?.get("PageLabels")?)
+            .ok()?;
+        let tree = tree.as_dict()?;
+        let nums = tree.get("Nums")?.as_array()?;
+        let (pairs, tail) = nums.as_chunks::<2>();
+        if tree.contains_key("Kids") || !tail.is_empty() || pairs.len() > self.pages {
+            return None;
+        }
+        let mut ranges = Vec::new();
+        for [key, entry] in pairs {
+            let index = usize::try_from(key.as_integer()?).ok()?;
+            if index >= self.pages || ranges.last().map_or(index != 0, |&(i, _)| index <= i) {
+                return None;
+            }
+            let value = pdf.resolve_object(entry).ok()?;
+            let dict = value.as_dict()?;
+            let start = if dict.get("S").and_then(|s| s.as_name()) == Some("D")
+                && dict.get("P").is_none_or(|p| p.as_string() == Some(b""))
+            {
+                match dict.get("St") {
+                    Some(v) => usize::try_from(v.as_integer()?).ok().filter(|&i| i > 0),
+                    None => Some(1),
+                }
+            } else {
+                None
+            };
+            ranges.push((index, start));
+        }
+        self.ranges = ranges;
+        Some(())
+    }
+
+    fn number(&self, page: usize) -> Option<usize> {
+        let end = self.ranges.partition_point(|&(i, _)| i <= page);
+        let &(index, start) = self.ranges.get(end.checked_sub(1)?)?;
+        start?.checked_add(page - index)
+    }
+}
+
+/// Just the number, and where its printed run stands. A bare number that
+/// is common in the body is never cut from a larger block by text alone.
+pub(super) struct Printed {
+    pub header: bool,
+    pub text: String,
+    rect: Rect,
+    row: Option<String>,
+    count: bool,
+}
+
+fn advancing(bands: &[Vec<(Rect, String)>], page: usize, run: &TextSpan, n: usize) -> bool {
+    let b = run.bbox;
+    [
+        page.checked_sub(1).zip(n.checked_sub(1)),
+        page.checked_add(1).zip(n.checked_add(1)),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|(j, next)| {
+        let Some(other) = bands.get(j) else {
+            return false;
+        };
+        other.iter().any(|(r, text)| {
+            (r.y - b.y).abs() <= PLACE
+                && ((r.x - b.x).abs() <= PLACE || (r.x + r.width - b.x - b.width).abs() <= PLACE)
+                && text.parse::<usize>() == Ok(next)
+        })
+    })
+}
+
+impl Printed {
+    pub fn find(
+        rows: &[Row],
+        visible: Rect,
+        pitch: f32,
+        page: usize,
+        labels: &Labels,
+        bands: &[Vec<(Rect, String)>],
+        header: bool,
+    ) -> Option<Self> {
+        let (row, next) = match rows {
+            [first, second, ..] if header => (first, second),
+            [.., second, first] => (first, second),
+            _ => return None,
+        };
+        let distance = if header {
+            visible.y + visible.height - row.y
+        } else {
+            row.y - visible.y
+        };
+        if !(0.0..=BAND * visible.height).contains(&distance)
+            || !row.short()
+            || label(&row.text).is_some()
+        {
+            return None;
+        }
+        let apart = (row.y - next.y).abs() > APART * pitch;
+        let first = *row.spans.first()?;
+        let last = *row.spans.last()?;
+        for run in [last, first] {
+            let text = run.text.trim();
+            if !text.bytes().any(|b| b.is_ascii_digit()) || !END.is_match(text) {
+                continue;
+            }
+            let end = std::ptr::eq(run, last);
+            if let [a, b, ..] = row.spans.as_slice() {
+                let (a, b) = if end {
+                    (row.spans[row.spans.len() - 2], last)
+                } else {
+                    (*a, *b)
+                };
+                if b.bbox.x - a.bbox.x - a.bbox.width < QUAD * row.size {
+                    continue;
+                }
+            }
+            // Abbreviations can also introduce a source or a note. A full
+            // page word or an exact index / page count is stronger evidence.
+            let named = text
+                .split_once(char::is_whitespace)
+                .is_some_and(|(word, _)| word.chars().all(char::is_alphabetic));
+            let count = text.split_once('/').is_some_and(|(a, b)| {
+                a.trim().parse::<usize>() == Ok(page + 1)
+                    && b.trim().parse::<usize>() == Ok(labels.pages)
+            });
+            let numeric = text.parse::<usize>().ok().filter(|&n| n > 0);
+            let established = end
+                && numeric.is_some_and(|n| {
+                    labels.number(page) == Some(n) || advancing(bands, page, run, n)
+                });
+            // An ordinal alone beside notes needs its own outside column.
+            // It must also be a separate paragraph when the text is emitted.
+            let corner = !header
+                && end
+                && numeric == Some(page + 1)
+                && run.bbox.x >= visible.x + (1. - BAND) * visible.width
+                && rows
+                    .iter()
+                    .filter(|r| r.y - visible.y <= BAND * visible.height)
+                    .all(|r| {
+                        r.spans.iter().all(|s| {
+                            std::ptr::eq(*s, run)
+                                || s.bbox.x + s.bbox.width + QUAD * row.size < run.bbox.x
+                        })
+                    });
+            if corner || (apart && (named || count || established)) {
+                // A value after a label can count on too. Only split a
+                // running footer, keeping its first copy intact unless the
+                // counter already ran before these words appeared.
+                let running = || {
+                    let prior = bands.get(..page).unwrap_or_default();
+                    let continued = numeric.is_some_and(|n| advancing(prior, page, run, n));
+                    repeated(bands, page, &[])
+                        .iter()
+                        .any(|(m, before)| m.under(row) && (*before || continued))
+                };
+                let split = named
+                    || established
+                        && (header
+                            || row.spans.len() == 1
+                            || row.marked()
+                            || FOLIO.is_match(&row.text)
+                            || running());
+                return Some(Self {
+                    header,
+                    text: text.to_owned(),
+                    rect: run.bbox,
+                    row: split.then(|| row.text.clone()),
+                    count,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn cut(&self, text: &str, at: Rect) -> Option<String> {
+        if !holds(&at, &self.rect) {
+            return None;
+        }
+        let shown = plain(text);
+        if shown == self.text {
+            return Some(String::new());
+        }
+        if !self.count && self.row.as_ref() != Some(&shown) {
+            return None;
+        }
+        // Consume a whole, possibly emphasized token. Do not split a
+        // reference, link, larger number, or the markup of a title.
+        for wrap in ["", "*", "**"] {
+            let token = format!("{wrap}{}{wrap}", self.text);
+            if let Some(left) = text.strip_suffix(&token)
+                && left.ends_with(char::is_whitespace)
+            {
+                return Some(left.trim_end().to_owned());
+            }
+            if let Some(right) = text.strip_prefix(&token)
+                && right.starts_with(char::is_whitespace)
+            {
+                return Some(right.trim_start().to_owned());
+            }
+        }
+        None
+    }
+}

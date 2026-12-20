@@ -1,6 +1,6 @@
 use super::{
     media, pdf_evidence,
-    pdf_furniture::{Desk, Furniture},
+    pdf_furniture::{Desk, Furniture, Labels},
     pdf_numbers,
     pdf_sheet::Sheet,
     picture, ruled,
@@ -139,6 +139,7 @@ struct Positions<'a> {
     // labels with the same initial must not rescan every previous label.
     prefixes: HashMap<String, std::collections::VecDeque<usize>>,
     lengths: HashMap<char, Vec<usize>>,
+    matched: Vec<usize>,
 }
 impl<'a> Positions<'a> {
     fn new(spans: &'a [TextSpan], key: fn(&str) -> String) -> Self {
@@ -161,9 +162,11 @@ impl<'a> Positions<'a> {
             spans,
             prefixes,
             lengths,
+            matched: Vec::new(),
         }
     }
     fn locate(&mut self, text: &str) -> Option<Rect> {
+        self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
         let mut bounds: Option<Rect> = None;
@@ -180,11 +183,34 @@ impl<'a> Positions<'a> {
                 break;
             };
             self.prefixes.get_mut(&self.keys[i])?.pop_front();
+            self.matched.push(i);
             let rect = self.spans[i].bbox;
             bounds = Some(bounds.map_or(rect, |b| b.union(&rect)));
             rest = &rest[self.keys[i].len()..];
         }
         bounds
+    }
+
+    /// After taking a counter from one end, the other runs can locate
+    /// the retained words exactly, without consuming them a second time.
+    fn retained(&self, text: &str) -> Option<Rect> {
+        let [_, tail @ ..] = &self.matched[..] else {
+            return None;
+        };
+        let key = (self.key)(text);
+        for indices in [&self.matched[..tail.len()], tail] {
+            if indices
+                .iter()
+                .flat_map(|&i| self.keys[i].bytes())
+                .eq(key.bytes())
+            {
+                return indices
+                    .iter()
+                    .map(|&i| self.spans[i].bbox)
+                    .reduce(|a, b| a.union(&b));
+            }
+        }
+        None
     }
 }
 
@@ -291,13 +317,23 @@ fn page_text(
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
     let mut positions = Positions::new(spans, key);
+    desk.headings(md);
     for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-        let location = positions.locate(paragraph);
+        let mut location = positions.locate(paragraph);
+        // Correct a match against the small copy before filtering text.
+        if paragraph.starts_with('#') {
+            location = desk.title_box(paragraph, location).or(location);
+        }
         let rest = desk.take(paragraph, location);
         let paragraph = match rest.as_deref().map(str::trim) {
             None => paragraph,
             Some("") => continue,
-            Some(rest) => rest,
+            Some(rest) => {
+                if !desk.placed() {
+                    location = positions.retained(rest).or(location);
+                }
+                rest
+            }
         };
         let title = paragraph.trim_start_matches('#');
         let depth = paragraph.len() - title.len();
@@ -804,6 +840,7 @@ fn write(
     let untagged = super::pdf_tags::Untagged::of(pdf, pages);
     let notes = links::Annotations::of(pdf);
     let mut desk = Desk::default();
+    let labels = Labels::new(pdf, pages);
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
@@ -1105,7 +1142,15 @@ fn write(
                 let bands = pdf.band_runs();
                 let shown = Rect::from_points(vx, vy, vx2, vy2);
                 let bands = bands.as_deref().map(Vec::as_slice);
-                desk.start(Furniture::of(&spans, i, shown, bands, pdf.text_size()));
+                desk.start(Furniture::find(
+                    &spans,
+                    i,
+                    shown,
+                    bands,
+                    pdf.text_size(),
+                    &labels,
+                    !drawings.is_empty(),
+                ));
             }
             wrapped.read(&spans);
             let mut regions = early_regions.unwrap_or_else(|| {
