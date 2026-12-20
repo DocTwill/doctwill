@@ -25,13 +25,13 @@ Repairs of what a trial of 0.3.0 with files of its own found, and of what a look
 
 - Passages and excerpts change wherever a file holds signs that Markdown escapes; the Markdown, text, HTML, XML and JSON outputs do not. Rebuild the passages of such files to get the repaired text.
 - `convert_all()` gives a workbook with formulas without results as `partial`, as `ingest()` did. Messages say more, so code that matches their wording may need a change; Python errors for a missing path carry `errno` and `filename`.
+- Some errors have another kind: in Rust a folder now gives `Error::Io` (`IsADirectory`) instead of `Error::Invalid`, and a wrong Power BI table name `Error::Option` instead of `Error::Invalid`; in Python, `rows()` of a Power BI file with several tables and no `table=` raises `DocumentError` (a `ValueError`).
 - The document cache starts afresh.
 - Rust: `Document` has a new field, `unescaped`, the text of escaped blocks without their escapes, for passages. Code that builds a `Document` with a struct literal must add `unescaped: Default::default()`.
 
 ### Known limits
 
 - A damaged slide still costs the deck, and a damaged sheet often the workbook.
-- Pictures in XLSX and XLSM are not read for their text this way yet.
 - Scans tilted by two degrees or more are read poorly by Tesseract; straighten them first.
 
 ## 0.3.0 (21 December 2026)
