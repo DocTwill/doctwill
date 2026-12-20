@@ -1305,23 +1305,24 @@ fn find_preceding_marked_content(data: &[u8], pos: usize) -> usize {
 /// preceding token is not a name, so a malformed stream cannot widen a region
 /// arbitrarily.
 fn find_name_operand_start(data: &[u8], pos: usize) -> usize {
+    // A name begins at its solidus, which also ends the token before it
+    // (ISO 32000-1 §7.2.2): Adobe writes `0 TL/Fm0 Do`.
     fn is_regular(b: u8) -> bool {
         !b.is_ascii_whitespace()
             && !matches!(
                 b,
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%'
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
             )
     }
     let mut i = pos;
     while i > 0 && data[i - 1].is_ascii_whitespace() {
         i -= 1;
     }
-    let token_end = i;
     while i > 0 && is_regular(data[i - 1]) {
         i -= 1;
     }
-    if i < token_end && data[i] == b'/' {
-        i
+    if i > 0 && data[i - 1] == b'/' {
+        i - 1
     } else {
         pos
     }
