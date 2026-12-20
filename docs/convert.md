@@ -28,6 +28,8 @@ For some truncated or malformed XML, the reader can resume at an intact tag or k
 
 For a damaged DOCX, PPTX, XLSX, XLSM or OpenDocument package, the reader can keep parts with verifiable boundaries, including complete cells in a cut worksheet. In converted JSON, check `metadata.get("incomplete")` and `warnings`. The additional [package recovery flag](loaders.md#limits-for-office-and-opendocument-packages) can be absent when the ZIP directory is intact but a worksheet ends early.
 
+A part that the text can do without costs only what it held, with a warning that names it: styles, list numbering, a theme, a slide layout or master, document properties. Some of these parts also decide what shows. Text in a Word or OpenDocument style whose definition is lost is left out, because a style can hide its text. So is the value of an Excel cell whose number format is lost, unless the formats that can still be read show that this workbook hides nothing. The warning says so, names the styles and says how to get them back: open the file in Word, Excel or LibreOffice, save it and read that copy. Styles that Word or LibreOffice itself defines, such as headings and lists, count as shown.
+
 | Input | Format names |
 | --- | --- |
 | Documents and spreadsheets | PDF, DOCX, DOC, PPTX, PPT, PPS, XLSX, XLSM, XLS, ODT, ODP, ODS, RTF |

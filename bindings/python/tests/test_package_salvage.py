@@ -173,14 +173,19 @@ def test_sheet_visibility_is_never_reconstructed_from_filenames():
 
 
 def test_a_missing_style_table_cannot_reveal_a_hidden_value():
-    files = parts(book())
+    rows = (
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Visible</t></is></c><c r="B1" s="2"><v>4711</v></c></row>'
+    )
+    files = parts(book(rows=rows))
     files["xl/_rels/workbook.xml.rels"] = files["xl/_rels/workbook.xml.rels"].replace(
         b"</Relationships>",
         b'<Relationship Id="style" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
         b'relationships/styles" Target="styles.xml"/></Relationships>',
     )
-    with pytest.raises(doctwill.DocumentError):
-        doctwill.load_bytes("book.xlsx", damaged(pack(files), "directory", SHEET))
+    doc = doctwill.load_bytes("book.xlsx", damaged(pack(files), "directory", SHEET))
+    assert "Visible" in doc.content and "4711" not in doc.content
+    assert "missing xl/styles.xml" in str(doc.warnings)
+    assert doc.metadata["incomplete"] and doc.metadata["hidden_content"] == {"cells": 1}
 
 
 def test_corrupt_optional_picture_does_not_cost_the_document_body():

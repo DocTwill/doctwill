@@ -294,10 +294,7 @@ pub(super) fn open(
     if !order && !styles && !fixed {
         return document;
     }
-    let mut package = Package {
-        zip: ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?,
-        transcode: false,
-    };
+    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
     let names: Vec<_> = package
         .file_names()
         .flatten()

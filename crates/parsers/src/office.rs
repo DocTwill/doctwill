@@ -14,6 +14,8 @@ pub(crate) mod main;
 mod margins;
 #[path = "office_marks.rs"]
 mod marks;
+#[path = "office_mend.rs"]
+mod mend;
 #[path = "office_names.rs"]
 pub(crate) mod names;
 #[path = "office_nesting.rs"]
@@ -73,8 +75,10 @@ pub(super) fn package_limit(limits: &doctwill_core::Limits) -> usize {
 
 pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
     if !bytes.starts_with(b"PK\x03\x04") {
+        session.settled = true;
         return read(out, bytes.into(), session, true);
     }
+    session.settled = false;
     let bytes = bytes::Bytes::from(bytes);
     let before = out.doc.warnings.len();
     match read(out, bytes.clone(), session, true) {
@@ -97,6 +101,7 @@ fn read(
     }
     let format = out.doc.metadata.format;
     let mut aligned = None;
+    let mut styled = false;
     let mut marks = notes::Marks::default();
     let mut even = false;
     let mut media = crate::media_files::Inventory::new(session);
@@ -110,10 +115,8 @@ fn read(
             | Format::Odp
             | Format::Ods
     ) {
-        let mut package = package::Package {
-            zip: ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?,
-            transcode: false,
-        };
+        let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+        let mut package = package::Package::new(zip);
         if crate::route::embedded(&bytes, package.offset()) {
             return Err(invalid("missing outer ZIP directory"));
         }
@@ -201,6 +204,10 @@ fn read(
         if office && (check || session.book.is_some()) {
             recover!();
         }
+        // Without its styles, a file would show what they hide.
+        if !session.settled && mend::unstyled(&mut package, format) {
+            return Err(invalid(mend::UNSTYLED));
+        }
         if matches!(format, Format::Xlsx | Format::Xlsm) {
             let index = crate::visibility::index(package.zip.clone());
             if index.is_err() {
@@ -243,6 +250,7 @@ fn read(
             return result;
         }
         let mut skipped = Vec::new();
+        styled = format == Format::Docx && package.index_for_name("word/styles.xml").is_some();
         if format == Format::Docx {
             let mut found = word::Found::default();
             aligned = word::prepare(
@@ -258,6 +266,10 @@ fn read(
                 recover!();
             }
             skipped.append(&mut found.skipped);
+            for name in found.lost {
+                skipped.push(format!("Left out {name}: it is missing or cannot be read."));
+                out.field("incomplete", true);
+            }
             marks = found.marks;
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
@@ -288,10 +300,8 @@ fn read(
                     // Stored media still refers to offsets in the original
                     // members. Append before sharing any slices with readers.
                     bytes = package::append(bytes.into(), &parts, names)?.into();
-                    package = package::Package {
-                        zip: ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?,
-                        transcode: false,
-                    };
+                    let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+                    package = package::Package::new(zip);
                 } else {
                     aligned = Some(package::replace(&mut package, &parts)?);
                 }
@@ -301,6 +311,9 @@ fn read(
             if hidden.guessed {
                 out.field("incomplete", true);
             }
+        }
+        if package.broken && !session.settled && salvage::fresh(out, session) {
+            return Err(invalid(mend::SKIPPED));
         }
         for warning in skipped {
             out.warn(warning);
@@ -331,6 +344,12 @@ fn read(
                     recover!();
                 }
                 match result {
+                    // The rest of a part that breaks off could hide something.
+                    Ok(text)
+                        if !session.settled && !text.trim_end().ends_with("document-styles>") =>
+                    {
+                        return Err(invalid(mend::UNSTYLED));
+                    }
                     Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
@@ -427,10 +446,24 @@ fn read(
     }
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
     let document = names::open(bytes, kind, &settings, &out.doc.metadata.filename)?;
+    // A style can hide its text. Text whose styles are there and say nothing is not told before
+    // they have been looked for.
+    if styled
+        && !session.settled
+        && let Some(doc) = document.as_docx()
+        && (doc.styles.as_ref()).is_none_or(|s| s.styles.is_empty() && s.doc_defaults.is_none())
+    {
+        return Err(invalid(mend::UNSTYLED));
+    }
     if let Some(doc) = document.as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = document.to_ir();
+    // The shared reader goes on without a part that it cannot read. More of it may be left.
+    let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
+    if skipped && !session.settled && salvage::fresh(out, session) {
+        return Err(invalid(mend::SKIPPED));
+    }
     if let Some(labels) = labels {
         labels.apply(&mut ir, out);
     }

@@ -156,6 +156,7 @@ type Cuts = Vec<(Range<usize>, String)>;
 pub(crate) fn notes<R: Read + Seek>(
     package: &mut ZipArchive<R>,
     count: &mut usize,
+    lost: &mut Vec<String>,
 ) -> Vec<(String, String, Cuts)> {
     const KINDS: [&str; 3] = ["/footnotes", "/endnotes", "/comments"];
     let Ok(links) = crate::tree::text(package, "word/_rels/document.xml.rels") else {
@@ -181,8 +182,14 @@ pub(crate) fn notes<R: Read + Seek>(
         .collect();
     let mut parts = Vec::new();
     for name in names {
-        let Ok(xml) = crate::tree::text(package, &name) else {
-            continue;
+        let xml = match crate::tree::text(package, &name) {
+            Ok(xml) => xml,
+            Err(error) => {
+                if !crate::tree::exceeded(&error) && !lost.contains(&name) {
+                    lost.push(name);
+                }
+                continue;
+            }
         };
         let edits = hidden(package, &xml, count);
         parts.push((name, xml, edits));

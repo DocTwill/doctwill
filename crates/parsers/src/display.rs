@@ -245,6 +245,34 @@ impl Style {
         }
     }
 
+    /// Which values the format keeps to itself, as [`masks`] tells it of one value: those above
+    /// zero, those below it, zero, and text.
+    pub fn hides(&self) -> [bool; 4] {
+        let Self::Sections { numbers, text } = self else {
+            return [false; 4];
+        };
+        let mut hides = [false, false, false, matches!(text, Label::Instead(_))];
+        for (i, section) in numbers.iter().enumerate() {
+            let words = !section.marks.is_empty();
+            let of_one = matches!(section.condition, Some(Condition::Equal(_)));
+            if !matches!(section.rule, Rule::Literal) || words && of_one {
+                continue;
+            }
+            let kinds = match (&section.condition, i, numbers.len()) {
+                (Some(_), ..) | (None, _, 1) => [true, true, true],
+                (None, 0, 2) => [true, false, true],
+                (None, 0, _) => [true, false, false],
+                (None, 1, _) => [false, true, false],
+                (None, ..) => [false, false, true],
+            };
+            hides[0] |= kinds[0];
+            hides[1] |= kinds[1];
+            // Other words in the place of a zero tell it.
+            hides[2] |= kinds[2] && !words;
+        }
+        hides
+    }
+
     fn parse(code: &str) -> Option<Self> {
         let mut sections = split(code);
         sections.truncate(4);
@@ -1119,6 +1147,32 @@ mod tests {
         assert_eq!(label(";;;"), "");
         assert_eq!(label("0;-0;0;\"n/a\""), "n/a");
         assert_eq!(label("\"No. \"@"), "No.  Total");
+    }
+
+    #[test]
+    fn a_format_says_which_values_it_hides() {
+        // Positive and negative numbers, zero and text
+        for (code, hidden) in [
+            ("General", ""),
+            ("0.00", ""),
+            ("yyyy-mm-dd", ""),
+            ("@", ""),
+            (";;;", "pnzt"),
+            (";;", "pnz"),
+            ("0;-0;;@", "z"),
+            ("0;;", "nz"),
+            ("#,##0;(#,##0);\"-\";@", ""),
+            ("\"***\";\"***\";0;@", "pn"),
+            ("0;-0;0;\"text\"", "t"),
+            ("[=1]\"Yes\";[=0]\"No\";0", ""),
+            ("[>100]\"\";0", "pnz"),
+            ("General;-General;;@", "z"),
+            ("General;-General;General;", "t"),
+        ] {
+            let kinds = "pnzt".chars().zip(Style::new(code, None).hides());
+            let told: String = kinds.filter(|kind| kind.1).map(|kind| kind.0).collect();
+            assert_eq!(told, hidden, "{code}");
+        }
     }
 
     #[test]

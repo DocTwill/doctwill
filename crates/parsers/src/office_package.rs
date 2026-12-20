@@ -13,6 +13,17 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 pub(super) struct Package<'a> {
     pub zip: ZipArchive<Cursor<&'a [u8]>>,
     pub transcode: bool,
+    /// A part that is there cannot be read.
+    pub broken: bool,
+}
+impl<'a> Package<'a> {
+    pub fn new(zip: ZipArchive<Cursor<&'a [u8]>>) -> Self {
+        Self {
+            zip,
+            transcode: false,
+            broken: false,
+        }
+    }
 }
 impl<'a> Deref for Package<'a> {
     type Target = ZipArchive<Cursor<&'a [u8]>>;
@@ -77,7 +88,9 @@ pub(super) fn align_times(package: &mut Package<'_>, bytes: &[u8]) -> Result<Opt
 ///
 /// [`Error::Limit`]: doctwill_core::Error::Limit
 pub(super) fn text(package: &mut Package<'_>, name: &str) -> Result<Option<String>> {
-    let Ok(part) = package.by_name(name) else {
+    let missing = package.index_for_name(name).is_none();
+    let Ok(part) = package.zip.by_name(name) else {
+        package.broken |= !missing;
         return Ok(None);
     };
     let expected = crate::tree::check(&part)?;
@@ -92,6 +105,7 @@ pub(super) fn text(package: &mut Package<'_>, name: &str) -> Result<Option<Strin
         return Ok(None);
     }
     let Ok(mut text) = String::from_utf8(raw) else {
+        package.broken = true;
         return Ok(None);
     };
     // Positions count from the markup on.
@@ -350,10 +364,7 @@ mod tests {
         let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
         let image = archive.by_index_raw(1).unwrap().data_start().unwrap() as usize;
         bytes[image] ^= 1;
-        let mut package = Package {
-            zip: ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap(),
-            transcode: false,
-        };
+        let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap());
         let parts = HashMap::from([("ppt/slides/slide1.xml".into(), "<slide>合計</slide>".into())]);
         let names = editable(&mut package, &parts).unwrap();
         let updated = append(bytes, &parts, names).unwrap();
@@ -373,10 +384,7 @@ mod tests {
     #[test]
     fn a_small_package_keeps_the_original_rewrite_and_text_limit() {
         let bytes = deck(20);
-        let mut package = Package {
-            zip: ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap(),
-            transcode: false,
-        };
+        let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap());
         let parts = HashMap::from([("ppt/slides/slide1.xml".into(), "<slide/>".into())]);
         assert!(editable(&mut package, &parts).is_none());
     }

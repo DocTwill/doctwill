@@ -1325,31 +1325,40 @@ fn an_unreadable_word_chart_is_reported_and_the_text_stays() {
         drawing(CHART, 1),
         drawing(CHART, 2)
     );
-    let broken = simple("Broken").replace("</c:chartSpace>", "");
-    let doc = word(&body, &[("chart", broken), ("chart", simple("Whole"))])
-        .edit(
-            "word/document.xml",
-            "<w:document",
-            "\u{feff}<?xml version=\"1.0\"?>\r\n<w:document",
-        )
-        .load("broken.docx");
-    assert!(
-        doc.content.starts_with("Title: 0; kept\n\n"),
-        "{}",
-        doc.content
-    );
-    assert!(
-        doc.content
-            .contains("Column chart: Whole\n\n| Category | Output |")
-    );
-    assert!(
-        doc.warnings
-            .iter()
-            .any(|w| w.starts_with("word/charts/chart1.xml skipped: ")),
-        "{:?}",
-        doc.warnings
-    );
-    assert!(!doc.content.contains(&doc.metadata.sha256));
+    let chart = simple("Broken");
+    // Nothing but the last end tag is missing. Then the chart ends in the middle.
+    let cases = [
+        (chart.replace("</c:chartSpace>", ""), true),
+        (chart[..chart.len() / 2].to_owned(), false),
+    ];
+    for (broken, told) in cases {
+        let doc = word(&body, &[("chart", broken), ("chart", simple("Whole"))])
+            .edit(
+                "word/document.xml",
+                "<w:document",
+                "\u{feff}<?xml version=\"1.0\"?>\r\n<w:document",
+            )
+            .load("broken.docx");
+        assert!(
+            doc.content.starts_with("Title: 0; kept\n\n"),
+            "{}",
+            doc.content
+        );
+        let shows = |name: &str| {
+            let chart = format!("Column chart: {name}\n\n| Category | Output |");
+            doc.content.contains(&chart)
+        };
+        assert!(shows("Whole"));
+        assert_eq!(shows("Broken"), told);
+        assert!(
+            doc.warnings
+                .iter()
+                .any(|w| w.contains("word/charts/chart1.xml")),
+            "{:?}",
+            doc.warnings
+        );
+        assert!(!doc.content.contains(&doc.metadata.sha256));
+    }
     // A run that never ends cannot get a table, so the chart keeps its plain listing.
     let open = format!(
         "<w:p><w:r><w:t>kept</w:t></w:r></w:p><w:p><w:r>{}<w:document><w:body>",

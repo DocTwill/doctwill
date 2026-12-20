@@ -24,10 +24,14 @@ use office_oxide::ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Se
 use quick_xml::events::{BytesStart, Event};
 use std::collections::{HashMap, HashSet};
 
+/// Headers and footers by name, with their new text, or none for one that has none.
+type Parts = Vec<(String, Option<String>)>;
+
 /// The parts of the document that some page shows, ready for the shared
 /// reader: the text and pictures that Word hides there are taken out and
 /// counted, and lines that only number their page are taken out. Returns
-/// whether even pages have parts of their own, and each part that changed.
+/// whether even pages have parts of their own, and each part that changed, or
+/// that is missing or cannot be read and so has no text.
 pub(super) fn prepare(
     package: &mut Package<'_>,
     document: &str,
@@ -36,7 +40,7 @@ pub(super) fn prepare(
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
     content: &mut super::containers::Content,
-) -> Result<(bool, Vec<(String, String)>)> {
+) -> Result<(bool, Parts)> {
     if !document.contains("headerReference") && !document.contains("footerReference") {
         return Ok((false, Vec::new()));
     }
@@ -47,8 +51,13 @@ pub(super) fn prepare(
         .is_some_and(|settings| even_pages(&settings));
     let mut changed = Vec::new();
     for (name, source) in shown(document, &links, even) {
-        let Ok(Some(xml)) = package::text(package, &name) else {
-            continue;
+        let xml = match package::text(package, &name) {
+            Ok(Some(xml)) => xml,
+            Ok(None) => {
+                changed.push((name, None));
+                continue;
+            }
+            Err(_) => continue,
         };
         media.word(package, limits, &name, &xml, Some(source));
         let normal = super::names::canonical(&xml);
@@ -71,7 +80,7 @@ pub(super) fn prepare(
             edited = true;
         }
         if edited {
-            changed.push((name, xml));
+            changed.push((name, Some(xml)));
         }
     }
     Ok((even, changed))

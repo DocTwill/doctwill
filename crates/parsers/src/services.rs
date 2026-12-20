@@ -634,6 +634,8 @@ pub(crate) struct Session<'a> {
     /// Runs of text left out of those pictures, the pictures that had such runs, and the
     /// pictures whose records broke off: told once for the document.
     pub(crate) drawn_left: (usize, usize, usize),
+    /// Repairs of a package are behind this pass. It reads what there is.
+    pub settled: bool,
 }
 impl<'a> Session<'a> {
     pub(crate) fn new(services: &'a Services, options: Options) -> Self {
@@ -656,6 +658,7 @@ impl<'a> Session<'a> {
             notes: None,
             drawn: HashMap::new(),
             drawn_left: (0, 0, 0),
+            settled: false,
         }
     }
     pub fn ocr(&self) -> bool {

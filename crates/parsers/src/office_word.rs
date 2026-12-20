@@ -26,6 +26,8 @@ pub(super) struct Found {
     pub pictures: usize,
     /// Even pages have headers and footers of their own.
     pub even: bool,
+    /// Parts with text that the package names and does not have, or that hold no text at all.
+    pub lost: Vec<String>,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -88,7 +90,7 @@ pub(super) fn prepare(
     let joined = super::marks::join(&xml, &mut found.hidden);
     rewritten |= joined.is_some();
     let xml = joined.unwrap_or(xml);
-    let notes = crate::word_pictures::notes(package, &mut found.pictures);
+    let notes = crate::word_pictures::notes(package, &mut found.pictures, &mut found.lost);
     let mut parts = HashMap::new();
     for (name, xml, cut) in notes {
         let edited = !cut.is_empty();
@@ -126,7 +128,12 @@ pub(super) fn prepare(
         &mut content,
     )?;
     found.even = even;
-    parts.extend(margins);
+    for (name, xml) in margins {
+        match xml {
+            Some(xml) => parts.extend([(name, xml)]),
+            None => found.lost.push(name),
+        }
+    }
     let available = content.left;
     let exceeded = || Error::Limit("max_archive_bytes", max_archive);
     let (mut edits, mut used) = (Edits::new(), 0);

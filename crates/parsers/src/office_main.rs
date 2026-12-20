@@ -78,10 +78,7 @@ fn declared(zip: &mut Package<'_>) -> Option<(Format, String)> {
 /// Routing precedes user limits. Bound the two directory parts by the
 /// unconditional XML tree allowance and never inflate a body here.
 pub(crate) fn identify(data: &[u8]) -> Option<Format> {
-    let mut zip = Package {
-        zip: ZipArchive::new(Cursor::new(data)).ok()?,
-        transcode: false,
-    };
+    let mut zip = Package::new(ZipArchive::new(Cursor::new(data)).ok()?);
     for name in [ROOT, TYPES] {
         if zip.by_index_data(zip.index_for_name(name)?).ok()?.size() > 4 << 20 {
             return None;

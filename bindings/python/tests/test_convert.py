@@ -10,12 +10,14 @@ import tarfile
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from contextlib import redirect_stdout
 from itertools import pairwise
 from pathlib import Path
 
 import doctwill
 import pytest
+from doctwill import ingestion
 from doctwill._native import count_tokens
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -598,17 +600,12 @@ def _deck(body, layout=None, damage=None):
 
 
 def _bad_decks():
-    title = '<p:ph idx="7"/>'
-    layout = f"<p:sldLayout {_PML}>{_tree(_shape('x ' * 400, placeholder=title))}</p:sldLayout>"
     nested = "".join(
         f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{i + 10}" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
         "<p:grpSpPr/>"
         for i in range(5000)
     )
     return {
-        "damaged-layout.pptx": _deck(
-            _shape("Pump", offset="", placeholder=title), layout, "ppt/slideLayouts/l1.xml"
-        ),
         "infinite-offset.pptx": _deck(_shape("Pump", offset='<a:off x="infin" y="1"/>')),
         "nested-groups.pptx": _deck(nested + _shape("deep") + "</p:grpSp>" * 5000),
     }
@@ -645,8 +642,6 @@ def test_one_bad_file_never_ends_convert_all(tmp_path, to):
             assert any(w.startswith("Layout unavailable, using native evidence: ") for w in item.warnings), (
                 item
             )
-        # A class that is not built in is named with its module.
-        assert "Layout unavailable, using native evidence: zlib.error" in items[0].warnings, items[0]
 
 
 def test_one_bad_file_never_ends_ingest(tmp_path):
@@ -663,6 +658,25 @@ def test_one_bad_file_never_ends_ingest(tmp_path):
             assert any(w.startswith("Layout unavailable, using native evidence: ") for w in item.warnings), (
                 item
             )
+
+
+def test_a_damaged_layout_costs_a_deck_only_its_layout():
+    title = '<p:ph idx="7"/>'
+    layout = f"<p:sldLayout {_PML}>{_tree(_shape('x ' * 400, placeholder=title))}</p:sldLayout>"
+    deck = _deck(_shape("Pump", offset="", placeholder=title), layout, "ppt/slideLayouts/l1.xml")
+    (item,) = doctwill.convert_all([io.BytesIO(deck)], to="chunks")
+    assert item.status == "partial" and "Pump" in item.output[0]["text"]
+    assert item.warnings == ["Damaged package: lost ppt/slideLayouts/l1.xml. Parts or text may be missing."]
+
+
+def test_a_failure_of_the_layout_step_names_a_class_with_its_module(monkeypatch):
+    def broken(*args):
+        raise zlib.error("invalid block type")
+
+    monkeypatch.setattr(ingestion, "_graph", broken)
+    (item,) = doctwill.convert_all([io.BytesIO(GOOD_DECK)], to="chunks")
+    assert item.status == "partial" and "Pump runs at 5 bar" in item.output[0]["text"]
+    assert "Layout unavailable, using native evidence: zlib.error" in item.warnings
 
 
 def test_an_unexpected_failure_is_one_item_that_names_its_class(monkeypatch, tmp_path):
