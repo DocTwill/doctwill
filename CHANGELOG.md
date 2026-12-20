@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 (21 December 2026)
+
+### Added
+
+- **Power BI files:** reports (`.pbix`), templates (`.pbit`), projects (`.pbip`, with their report and model folders) and tabular models (`.bim`, TMDL). `load()`, `convert()`, `ingest()` and the command line read them like any other document. [Guide](docs/powerbi.md)
+  - The report: its pages in order, the title, kind and fields of each visual, and the texts.
+  - The model: tables, columns, descriptions, measures with their DAX formulas, relationships and source queries. For a `.pbix` they come out of the binary data model in the file.
+  - The data: the stored rows of the visible tables of a `.pbix`. `load()` and `convert()` give them up to the limits of the loader, `ingest()` at most 1,000 rows of a table.
+  - The numbers that a chart shows are computed by Power BI when the report is opened. They are not in the file, so the output says so and gives none.
+  - Hidden pages, visuals, tables, columns and measures stay out and are counted. Recognized credentials are withheld. Nothing is evaluated, refreshed or opened.
+- `Loader.rows(path, table="Sales")` and `doctwill report.pbix --format rows --table Sales` stream one table of a `.pbix` in full. A missing value is `None`, and `warnings` names what was left out.
+
+### Compatibility
+
+- All other formats give the same output as 0.2.2.
+- In a folder or ZIP, a Power BI project is one document. Its JSON and TMDL parts no longer appear as documents of their own.
+- Rust: `Format` has six more variants, so an exhaustive `match` needs them.
+
+### Known limits
+
+- Rows of a table with more than one import partition, as incremental refresh makes them, are left out with a warning. DirectQuery tables and live connections hold no rows.
+- Power BI keeps one spelling for values that differ only in case, so a text can differ in case from its source.
+- Paginated reports (`.rdl`) are not read as reports yet.
+
 ## 0.2.2 (20 December 2026)
 
 ### Fixed

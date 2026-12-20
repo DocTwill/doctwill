@@ -11,7 +11,7 @@ package and a command line tool.
 python -m pip install doctwill
 ~~~
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.2.2) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.0) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -204,7 +204,7 @@ the results page also counts older formats and drawings.
   matters more than the choice of the reader.
 - The numbers were measured with the frozen build of 0.2.0. 0.2.1 gives the same text and takes 1.4 % to 2.4 % more processor time on PDF.
   0.2.2 gives other text for 353 of the benchmark's 2,016 PDFs and for 437 of 6,000 other public PDFs, and more table rows
-  get search units ([changelog](CHANGELOG.md)). It was not measured again.
+  get search units ([changelog](CHANGELOG.md)). It was not measured again. 0.3.0 adds Power BI and leaves the other formats as they are.
 
 [All results](docs/results.md): more formats, every question set on its own, error ranges, and how everything was measured.
 
@@ -227,6 +227,7 @@ Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, 
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in order, tables, charts, grouped shapes; hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
 | XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, charts, text boxes; formulas and macros of XLSX and XLSM |
+| PBIX, PBIT, PBIP, BIM | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
 | HTML, XML, EML | Sections, tables, lists, links; mail with a list of its attachments |
@@ -247,7 +248,7 @@ that you choose or by a function of your own. [Films and sound](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.2.2 release](https://github.com/DocTwill/doctwill/releases/tag/v0.2.2) includes CLI binaries for Linux (x86-64 and ARM64),
+[0.3.0 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.0) includes CLI binaries for Linux (x86-64 and ARM64),
 macOS (Apple silicon and Intel) and Windows x64. For source builds, see the [toolchain requirements](#build-from-source).
 `cargo install doctwill-cli --locked` builds it from crates.io. Put your own scan and ZIP in the place of the two names; `--ocr`
 needs Tesseract.
