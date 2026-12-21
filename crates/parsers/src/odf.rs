@@ -257,12 +257,91 @@ pub(super) struct Styles<'a> {
     data: HashMap<&'a str, &'a str>,
     /// Layers of drawings that do not show (`draw:display="none"`)
     layers: HashSet<&'a str>,
+    /// Graphic styles whose `fo:clip` crops their picture.
+    cropped: HashSet<&'a str>,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
+    /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
+    pub metafiles: bool,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
     pub unseen: std::cell::Cell<usize>,
+}
+
+/// Whether an ODF `fo:clip` attribute crops a picture (any non-zero inset in `rect(...)`).
+fn is_cropped_clip(clip: &str) -> bool {
+    let clip = clip.trim();
+    if clip.eq_ignore_ascii_case("auto") {
+        return false;
+    }
+    let Some(inner) = clip
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("rect("))
+        .and_then(|_| clip[5..].strip_suffix(')'))
+    else {
+        return true;
+    };
+    let parts: Vec<&str> = if inner.contains(',') {
+        inner.split(',').collect()
+    } else {
+        inner.split_whitespace().collect()
+    };
+    if parts.is_empty() || parts.len() > 4 {
+        return true;
+    }
+    parts.into_iter().any(|part| {
+        let part = part.trim();
+        if part.eq_ignore_ascii_case("auto") {
+            return false;
+        }
+        let end = part
+            .bytes()
+            .take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
+            .count();
+        match part[..end].parse::<f64>() {
+            Ok(v) if v.is_finite() => v.abs() > 1e-6,
+            _ => true,
+        }
+    })
+}
+
+/// Whether an ODF length attribute (`svg:width` / `svg:height`) specifies zero or negative size.
+fn zero_length(value: &str) -> bool {
+    let value = value.trim();
+    let end = value
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
+        .count();
+    value[..end].parse::<f64>().is_ok_and(|v| v <= 0.0)
+}
+
+fn is_metafile_href(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".emf")
+        || lower.ends_with(".wmf")
+        || lower.ends_with(".emz")
+        || lower.ends_with(".wmz")
+}
+
+/// Whether a `<draw:image>` stands inside a cropped or zero-sized `<draw:frame>`.
+fn frame_is_cut(node: Element<'_>, styles: &Styles<'_>) -> bool {
+    for ancestor in node.ancestors() {
+        let kind = tag(ancestor);
+        if matches!(kind, "body" | "page") {
+            break;
+        }
+        if kind == "frame"
+            && (attr(ancestor, "width").is_some_and(zero_length)
+                || attr(ancestor, "height").is_some_and(zero_length)
+                || ancestor
+                    .attributes()
+                    .any(|a| a.name() == "style-name" && styles.cropped.contains(a.value())))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl<'a> Styles<'a> {
@@ -273,6 +352,7 @@ impl<'a> Styles<'a> {
             hidden: Option<bool>,
             bold: Option<bool>,
             secret: Option<bool>,
+            cropped: Option<bool>,
             data: Option<&'a str>,
         }
         let mut all: HashMap<_, Style<'a>> = HashMap::new();
@@ -317,6 +397,12 @@ impl<'a> Styles<'a> {
                                 .map(|v| v == "bold" || v.parse().is_ok_and(|n: u16| n >= 600));
                             attr(set, "display").map(|v| v == "none")
                         }
+                        "graphic-properties" => {
+                            if let Some(clip) = attr(set, "clip") {
+                                own.cropped = Some(is_cropped_clip(clip));
+                            }
+                            None
+                        }
                         _ => None,
                     };
                     own.hidden = own.hidden.or(hidden);
@@ -343,7 +429,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
-            let (mut secret, mut data) = (None, None);
+            let (mut secret, mut cropped, mut data) = (None, None, None);
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -352,6 +438,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 secret = secret.or(style.secret);
+                cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
                 next = style.parent;
             }
@@ -360,6 +447,9 @@ impl<'a> Styles<'a> {
                     .secret
                     .extend(secret.filter(|&secret| secret).map(|_| name));
                 styles.data.extend(data.map(|data| (name, data)));
+            }
+            if matches!(family, "graphic" | "presentation") && cropped == Some(true) {
+                styles.cropped.insert(name);
             }
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
@@ -473,7 +563,7 @@ impl<'a> Styles<'a> {
                 "tab" | "tab-stop" => line.push('\t', 1),
                 "line-break" => line.push('\n', 1),
                 "p" | "h" | "list" | "table" | "note" | "annotation" => aside.push(child),
-                "image" if self.pictures => aside.push(child),
+                "image" if self.pictures || self.metafiles => aside.push(child),
                 "span" if self.hides("text", child) => {
                     self.hide(line);
                     self.unseen(child);
@@ -812,8 +902,11 @@ pub(super) fn parse(
     let format = out.doc.metadata.format;
     // Of the body nothing is left to read beyond the bounds. The common styles are left out.
     let tree = crate::tree::parse(content)?;
+    let want_metafiles = matches!(format, Format::Odt | Format::Odp)
+        && pictures.as_ref().is_some_and(|p| !p.session.ocr());
     let needed = format == Format::Odp
         || (format == Format::Odt && has_margins(common))
+        || (want_metafiles && common.contains("clip"))
         || can_hide(common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
@@ -837,6 +930,24 @@ pub(super) fn parse(
         shared.as_ref().map(|tree| tree.root_element()),
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
+    styles.metafiles = want_metafiles;
+    let mut cut_hrefs: HashSet<String> = HashSet::new();
+    if want_metafiles {
+        for root in std::iter::once(body).chain(shared.as_ref().map(|t| t.root_element())) {
+            for img in root
+                .descendants()
+                .filter(|n| tag(*n) == "image" && is_drawing(*n))
+            {
+                if let Some(href) = attr(img, "href")
+                    .map(|h| h.trim_start_matches("./"))
+                    .filter(|h| is_metafile_href(h))
+                    && frame_is_cut(img, &styles)
+                {
+                    cut_hrefs.insert(href.to_owned());
+                }
+            }
+        }
+    }
     if format == Format::Ods {
         super::ods::parse(out, body, &styles, common, markers, pictures)?;
         crate::visibility::left_out(out, "text", styles.concealed.get());
@@ -853,7 +964,11 @@ pub(super) fn parse(
         slide: 0,
         element: 0,
         margin: None,
+        cut_hrefs,
     };
+    if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
+        pictures.session.cut = Some(Some(HashSet::new()));
+    }
     if let Some(shared) = shared.as_ref().filter(|_| format == Format::Odp) {
         for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
             if let Some(name) = attr(master, "name") {
@@ -875,6 +990,7 @@ pub(super) fn parse(
             let ms = (!masters.is_empty()).then(|| {
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
+                s.metafiles = reader.styles.metafiles;
                 s
             });
             (masters, ms)
@@ -904,6 +1020,9 @@ pub(super) fn parse(
     }
     if reader.slide > 0 {
         out.field("slide_count", reader.slide);
+    }
+    if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
+        crate::media::drawn_report(out, pictures.session);
     }
     crate::visibility::left_out(out, "text", reader.styles.concealed.get());
     crate::visibility::left_out(out, "pictures", reader.styles.unseen.get());
@@ -994,6 +1113,7 @@ struct Reader<'a, 's, 'v, 'p> {
     slide: usize,
     element: usize,
     margin: Option<Source>,
+    cut_hrefs: HashSet<String>,
 }
 
 impl<'a> Reader<'a, '_, '_, '_> {
@@ -1092,7 +1212,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "annotation" => return self.comment(out, node, depth),
             // The number of a note is in its paragraph, and deleted text is not in the document.
             "notes" | "note-citation" | "tracked-changes" | "object" => return Ok(()),
-            "image" if self.styles.pictures => return self.picture(out, node),
+            "image" if self.styles.pictures || self.styles.metafiles => {
+                return self.picture(out, node);
+            }
             "page" => {
                 self.slide += 1;
                 if out.doc.metadata.format == Format::Odp && has_notes(node) {
@@ -1144,6 +1266,36 @@ impl<'a> Reader<'a, '_, '_, '_> {
 
     /// A picture, by the part of the package that holds it or written in.
     fn picture(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        if !self.styles.pictures {
+            if !self.styles.metafiles {
+                return Ok(());
+            }
+            let Some(raw) = attr(node, "href").filter(|h| !h.is_empty()) else {
+                return Ok(());
+            };
+            if raw.contains(':') || raw.starts_with('/') || raw.contains("..") {
+                return Ok(());
+            }
+            let name = raw.trim_start_matches("./");
+            if !is_metafile_href(name) {
+                return Ok(());
+            }
+            let is_cut = self.cut_hrefs.contains(name) || frame_is_cut(node, &self.styles);
+            let source = self.source(out);
+            let Some(pictures) = self.pictures.as_mut() else {
+                return Ok(());
+            };
+            let Ok(bytes) = (pictures.parts)(name) else {
+                return Ok(());
+            };
+            if !crate::pictures::is_metafile(&bytes) {
+                return Ok(());
+            }
+            if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
+                cut.insert(doctwill_core::sha256(&bytes));
+            }
+            return crate::media::drawn(out, pictures.session, source, &bytes);
+        }
         let source = self.source(out);
         let Some(pictures) = self.pictures.as_mut() else {
             return Ok(());

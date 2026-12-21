@@ -489,3 +489,82 @@ def test_a_vml_picture_whose_style_says_no_size_in_capitals_gives_no_text():
             vml,
         )
     )
+
+
+def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
+    ns = (
+        'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+        'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    )
+
+    def pack_odf(fmt, body, files, styles=""):
+        kind = {"odt": "text", "odp": "presentation"}[fmt]
+        mime = f"application/vnd.oasis.opendocument.{kind}"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", mime, zipfile.ZIP_STORED)
+            z.writestr(
+                "content.xml",
+                f"<office:document-content {ns}><office:automatic-styles>{styles}</office:automatic-styles>"
+                f"<office:body><office:{kind}>{body}</office:{kind}></office:body></office:document-content>",
+            )
+            for name, raw in files.items():
+                z.writestr(name, raw)
+        return buf.getvalue()
+
+    shown = emf(font(1, 20), run(20, 40, "DiagramLabel"))
+    cropped = emf(font(1, 20), run(20, 40, "LEAKcropped"))
+    zero = emf(font(1, 20), run(20, 40, "LEAKzero"))
+    hidden = emf(font(1, 20), run(20, 40, "LEAKhidden"))
+
+    styles = (
+        '<style:style style:name="fr_ok" style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(0cm, 0cm, 0cm, 0cm)"/></style:style>'
+        '<style:style style:name="fr_cut" style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(1cm, 0cm, 0cm, 0cm)"/></style:style>'
+    )
+    odt_body = (
+        "<text:p>Intro"
+        '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/ok.emf"/></draw:frame>'
+        '<draw:frame draw:display="none" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/hid.emf"/></draw:frame></text:p>'
+    )
+    doc = doctwill.load_bytes(
+        "diagram.odt",
+        pack_odf("odt", odt_body, {"Pictures/ok.emf": shown, "Pictures/hid.emf": hidden}, styles),
+    )
+    assert "DiagramLabel" in doc.content and "LEAKhidden" not in doc.content
+    assert doc.metadata["hidden_content"] == {"pictures": 1}
+    assert HIDDEN not in doc.warnings
+
+    # Cropped frame and zero-sized frame both withhold text and emit the standard hidden-picture warning.
+    cut_body = (
+        '<text:p><draw:frame draw:style-name="fr_cut" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/cut.emf"/></draw:frame></text:p>'
+    )
+    silent(pack_odf("odt", cut_body, {"Pictures/cut.emf": cropped}, styles), "cut.odt")
+
+    zero_body = (
+        '<text:p><draw:frame draw:style-name="fr_ok" svg:width="0cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/zero.emf"/></draw:frame></text:p>'
+    )
+    silent(pack_odf("odt", zero_body, {"Pictures/zero.emf": zero}, styles), "zero.odt")
+
+    # ODP slide keeps slide source on metafile text.
+    odp_body = (
+        '<draw:page draw:name="s1">'
+        '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/ok.emf"/></draw:frame></draw:page>'
+    )
+    deck = doctwill.load_bytes(
+        "deck.odp",
+        pack_odf("odp", odp_body, {"Pictures/ok.emf": shown}, styles),
+    )
+    assert "DiagramLabel" in deck.content and HIDDEN not in deck.warnings
+    assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}

@@ -361,7 +361,21 @@ fn read(
                 media.odp(&mut package, &out.limits, &xml, &styles);
                 media.report(out, session, &bytes);
             }
-            if !session.ocr() && !(format == Format::Odp && session.services.video.is_some()) {
+            let metafiles = matches!(format, Format::Odt | Format::Odp)
+                && (0..package.len()).any(|i| {
+                    package.by_index_data(i).is_ok_and(|part| {
+                        let name = part.name_raw();
+                        name.len() >= 4
+                            && matches!(
+                                name[name.len() - 4..].to_ascii_lowercase().as_slice(),
+                                b".emf" | b".wmf" | b".emz" | b".wmz"
+                            )
+                    })
+                });
+            if !session.ocr()
+                && !metafiles
+                && !(format == Format::Odp && session.services.video.is_some())
+            {
                 return crate::odf::parse(
                     out,
                     None,
