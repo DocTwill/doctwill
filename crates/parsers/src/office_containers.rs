@@ -26,6 +26,28 @@ const WP_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordp
 const WP_DRAWING_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const DECORATIVE: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
+
+/// Whether a `<wp:docPr>` or `<p:cNvPr>` / `<pic:cNvPr>` carries Office 2019+
+/// `<adec:decorative val="1"/>` marking the drawing purely decorative.
+pub(super) fn is_decorative_props(node: Node<'_, '_>) -> bool {
+    node.descendants().skip(1).any(|d| {
+        d.is_element()
+            && d.tag_name().namespace() == Some(DECORATIVE)
+            && d.tag_name().name() == "decorative"
+            && d.attribute("val")
+                .is_some_and(|v| crate::visibility::truth(v) == Some(true))
+    })
+}
+
+/// Blank `descr` and `title` attribute values on a decorative drawing's property element.
+pub(super) fn blank_description_attrs(node: Node<'_, '_>, edits: &mut Edits) {
+    for attr in node.attributes() {
+        if matches!(attr.name(), "descr" | "title") && !attr.value().is_empty() {
+            edits.push((attr.range_value(), String::new()));
+        }
+    }
+}
 
 fn word(node: Node<'_, '_>) -> bool {
     matches!(node.tag_name().namespace(), Some(WORD | STRICT))
@@ -74,6 +96,7 @@ impl Content {
         let canvas = has_canvas(xml);
         let hmerge = memmem::find(xml.as_bytes(), b"hMerge").is_some();
         let del_row = has_deleted_row(xml);
+        let decorative = has_element_tag(xml, b"decorative");
         let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
             || memmem::find(xml.as_bytes(), b"instrText").is_some())
             && super::fields::has_utf8_keyword(xml);
@@ -83,6 +106,7 @@ impl Content {
             && !canvas
             && !hmerge
             && !del_row
+            && !decorative
             && !fields
             && !misplaced
             && !needs_alternate_resolution(xml)
@@ -130,6 +154,22 @@ impl Content {
                 }
                 "tr" if hmerge && word(node) => {
                     self.hmerge_row(node, &mut edits)?;
+                }
+                "docPr" if decorative && is_decorative_props(node) => {
+                    blank_description_attrs(node, &mut edits);
+                    if let Some(holder) = node
+                        .parent_element()
+                        .filter(|p| matches!(p.tag_name().name(), "inline" | "anchor"))
+                    {
+                        for d in holder.descendants().filter(Node::is_element) {
+                            if d.tag_name().name() == "cNvPr" {
+                                blank_description_attrs(d, &mut edits);
+                            }
+                        }
+                    }
+                }
+                "cNvPr" if decorative && is_decorative_props(node) => {
+                    blank_description_attrs(node, &mut edits);
                 }
                 "ruby" if word(node) => {
                     let Some(run) = node
@@ -636,7 +676,7 @@ fn has_canvas(xml: &str) -> bool {
 
 /// True only when `name` appears as an XML opening element local name (not an
 /// `xmlns:prefix="..."` declaration or `uri="...name"` attribute value).
-fn has_element_tag(xml: &str, name: &[u8]) -> bool {
+pub(super) fn has_element_tag(xml: &str, name: &[u8]) -> bool {
     let bytes = xml.as_bytes();
     memmem::find_iter(bytes, name).any(|at| {
         if at == 0 {

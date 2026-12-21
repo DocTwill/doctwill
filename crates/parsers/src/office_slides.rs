@@ -439,6 +439,7 @@ fn has_enrichment_candidate(xml: &str) -> bool {
     let bytes = xml.as_bytes();
     memmem::find(bytes, b"oMath").is_some()
         || memmem::find(bytes, b"hlinkClick").is_some()
+        || super::containers::has_element_tag(xml, b"decorative")
         || memmem::find(bytes, b":tab/").is_some()
         || memmem::find(bytes, b":tab>").is_some()
         || memmem::find(bytes, b"<tab/").is_some()
@@ -526,6 +527,10 @@ fn enrich_slide_xml(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<
             continue;
         }
         let name = node.tag_name().name();
+        if name == "cNvPr" && super::containers::is_decorative_props(node) {
+            super::containers::blank_description_attrs(node, &mut edits);
+            continue;
+        }
         if matches!(name, "oMathPara" | "oMath") && super::math::is_math(node) {
             let Some(para) = node
                 .ancestors()

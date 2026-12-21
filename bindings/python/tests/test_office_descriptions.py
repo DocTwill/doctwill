@@ -185,3 +185,42 @@ def test_a_described_shape_does_not_rename_its_button(tmp_path):
     doc = doctwill.load(path, include_workflows=True)
     assert doc.metadata["workflows"]["controls"][0]["label"] == "Visible Button"
     assert "Click here to run" in doc.content
+
+
+@pytest.mark.parametrize("ext", ["docx", "pptx"])
+def test_decorative_office_pictures_omit_alt_text(tmp_path, ext):
+    def adec(val):
+        return (
+            '<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">'
+            f'<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="{val}"/>'
+            "</a:ext></a:extLst>"
+        )
+
+    path = tmp_path / f"decor.{ext}"
+    if ext == "pptx":
+        decor_pic = picture("DECOR_OMIT").replace(
+            'descr="DECOR_OMIT"/>', f'descr="DECOR_OMIT">{adec("1")}</p:cNvPr>'
+        )
+        non_decor_pic = picture("EXPLICIT_KEEP").replace(
+            'descr="EXPLICIT_KEEP"/>', f'descr="EXPLICIT_KEEP">{adec("0")}</p:cNvPr>'
+        )
+        plain_pic = picture("REGULAR_KEEP")
+        data = deck(shape("Slide prose") + decor_pic + non_decor_pic + plain_pic)
+    else:
+        d1 = drawing(1, "DECOR_OMIT").replace(
+            'descr="DECOR_OMIT"/>', f'descr="DECOR_OMIT">{adec("1")}</wp:docPr>'
+        )
+        d2 = drawing(2, "EXPLICIT_KEEP").replace(
+            'descr="EXPLICIT_KEEP"/>', f'descr="EXPLICIT_KEEP">{adec("0")}</wp:docPr>'
+        )
+        d3 = drawing(3, "REGULAR_KEEP")
+        data = word(
+            [para(run(d1)), para(run(d2)), para(run(d3))],
+            {1: png().getvalue(), 2: png().getvalue(), 3: png().getvalue()},
+        )
+    path.write_bytes(data)
+    (item,) = doctwill.ingest(path)
+    for text in (doctwill.load(path).content, "\n".join(p["text"] for p in item.chunks)):
+        assert "DECOR_OMIT" not in text
+        assert "EXPLICIT_KEEP" in text
+        assert "REGULAR_KEEP" in text
