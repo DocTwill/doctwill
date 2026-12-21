@@ -12269,7 +12269,13 @@ impl PdfDocument {
             for (k, &g) in glyphs.iter().enumerate() {
                 let mut j = li;
                 let mut steps = 0;
-                while j < line.len() && steps < 6 {
+                // A synthetic word-boundary space inserted by span merging has
+                // no corresponding glyph at `li`. Never skip past non-space
+                // glyphs to steal a later real space (e.g. matching the space
+                // after "this" for a synthetic space before "this"), which
+                // scrambles `char_x_offsets` backwards and marks the line unsure.
+                let max_steps = if g == ' ' { 1 } else { 6 };
+                while j < line.len() && steps < max_steps {
                     if line[j].char == g {
                         assigned[k] = Some(line[j].origin_x);
                         li = j + 1;
@@ -21493,5 +21499,65 @@ mod header_pass_tests {
         // Right column follows, with 7pt `panic` before 8pt `148, 140`.
         assert_eq!(&texts[24..26], &["panic", "148, 140"]);
         assert_eq!(&texts[26..28], &["panic", "148, 141"]);
+    }
+
+    #[test]
+    fn stamp_char_x_offsets_does_not_steal_later_space_for_synthetic_gap() {
+        // `(large,) Tj` followed by a word-space `Td` move and `(this could) Tj`:
+        // span merging inserts a synthetic space between `,` and `t`, while
+        // `extract_chars` has no space glyph there and has a real space 4 glyphs
+        // later after `this`. Stamping must keep `char_x_offsets` monotonic and
+        // never steal the real space after `this` for the synthetic space before it.
+        let stream = b"BT /F1 10 Tf 72 700 Td (large,) Tj 28 0 Td (this could) Tj ET";
+        let objects = [
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>".to_vec(),
+            format!("<</Length {}>>\nstream\n{}\nendstream", stream.len(), std::str::from_utf8(stream).unwrap()).into_bytes(),
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_vec(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for o in &offs {
+            out.extend_from_slice(format!("{:010} 00000 n \n", o).as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{}\n%%EOF\n",
+                objects.len() + 1,
+                xref
+            )
+            .as_bytes(),
+        );
+        let doc = PdfDocument::from_bytes(out).unwrap();
+        let (spans, _) = doc.layout_spans(0).unwrap();
+        let merged = spans
+            .iter()
+            .find(|s| s.text == "large, this could")
+            .unwrap_or_else(|| panic!("expected merged span, got {:?}", spans));
+        assert_eq!(merged.char_x_offsets.len(), merged.text.chars().count());
+        for pair in merged.char_x_offsets.windows(2) {
+            assert!(
+                pair[1] > pair[0],
+                "char_x_offsets jumped backwards: {:?}",
+                merged.char_x_offsets
+            );
+        }
+        // Index 7 is `'t'` of `"this"`, placed at `72 + 28 = 100.0`.
+        assert!(
+            (merged.char_x_offsets[7] - 100.0).abs() < 0.1,
+            "expected 't' at ~100.0, got {:?}",
+            merged.char_x_offsets
+        );
     }
 }
