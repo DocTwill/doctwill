@@ -113,6 +113,8 @@ impl Labels {
             &mut doc,
             &table,
             &data,
+            self.even,
+            &self.title_pages,
             &mut anchors,
             |kind, story, props, visible, hidden| {
                 if !numbered || *available == 0 {
@@ -160,6 +162,9 @@ impl Labels {
         );
         if let Some((count, conflict)) = complete {
             self.pictures = anchors.resolve(&doc, &table, &data);
+            if conflict {
+                self.pictures.fail_closed();
+            }
             self.conflict = conflict;
             self.text = (count > 0 || expanded).then_some((doc, count));
         } else {

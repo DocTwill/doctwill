@@ -491,6 +491,7 @@ struct Stories<'a> {
     index: usize,
     start: usize,
     story: usize,
+    popped: usize,
 }
 
 impl<'a> Stories<'a> {
@@ -526,20 +527,37 @@ impl<'a> Stories<'a> {
             index: 0,
             start: 0,
             story: 0,
+            popped: 0,
         })
     }
 
-    fn at(&mut self, cp: usize) -> Option<(Part, usize)> {
+    fn at(&mut self, cp: usize) -> Option<(Part, usize, usize)> {
         while cp >= self.parts.get(self.index)?.1 {
             self.start = self.parts[self.index].1;
             self.index += 1;
             self.story = self.start;
+            self.popped = 0;
         }
         let (kind, _, starts) = &mut self.parts[self.index];
         while starts.len() >= 4 && long(starts, 0)? as usize <= cp - self.start {
             self.story = self.start + long(take(starts, 4)?, 0)? as usize;
+            self.popped += 1;
         }
-        Some((*kind, self.story))
+        Some((*kind, self.story, self.popped.saturating_sub(1)))
+    }
+}
+
+/// Whether a `PlcfHdd` sub-story ([MS-DOC] §2.4.6.2) is inactive for the
+/// document's `fFacingPages` (`even`) and per-section `fTitlePage` flags.
+fn inactive_header_story(slot: usize, even: bool, title_pages: &[bool]) -> bool {
+    if slot < 6 {
+        return true;
+    }
+    let sec = (slot - 6) / 6;
+    match (slot - 6) % 6 {
+        0 | 2 => !even,
+        4 | 5 => !title_pages.get(sec).copied().unwrap_or(false),
+        _ => false,
     }
 }
 
@@ -565,6 +583,8 @@ pub(super) fn paragraphs(
     doc: &mut [u8],
     table: &[u8],
     data: &[u8],
+    even: bool,
+    title_pages: &[bool],
     pictures: &mut super::pictures::Anchors,
     mut emit: impl FnMut(Part, usize, Props, bool, bool) -> Option<()>,
 ) -> Option<(usize, bool)> {
@@ -642,10 +662,12 @@ pub(super) fn paragraphs(
             if matches!(unit, 1 | 8) {
                 let result = chars.at(fc).resolve(extra, Props::default(), &styles);
                 if result.special == Some(true) && result.binary != Some(true) {
+                    let (kind, _, slot) = stories.at(cp - 1)?;
+                    let story_hidden =
+                        kind == Part::Header && inactive_header_story(slot, even, title_pages);
                     let anchor = if unit == 1 {
                         result.location.map(super::pictures::Anchor::Inline)
                     } else {
-                        let (kind, _) = stories.at(cp - 1)?;
                         Some(super::pictures::Anchor::Floating(
                             kind,
                             cp - 1 - stories.start,
@@ -654,7 +676,7 @@ pub(super) fn paragraphs(
                     if let Some(anchor) = anchor {
                         budget =
                             budget.checked_sub(size_of::<(super::pictures::Anchor, Props)>())?;
-                        pending.push((anchor, fc, extra));
+                        pending.push((anchor, fc, extra, story_hidden));
                     }
                 }
             }
@@ -670,9 +692,9 @@ pub(super) fn paragraphs(
                 if let Some(base) = styles.get(style as usize) {
                     props.inherit(*base);
                 }
-                for (anchor, pos, piece) in pending.drain(..) {
+                for (anchor, pos, piece, story_hidden) in pending.drain(..) {
                     let run = chars.at(pos).resolve(piece, props, &styles);
-                    pictures.add(anchor, run.hidden());
+                    pictures.add(anchor, run.hidden() || story_hidden);
                 }
                 let mut stretch = false;
                 for (range, size, piece) in spans.drain(..) {
@@ -727,7 +749,7 @@ pub(super) fn paragraphs(
                 // of its text and the mark hidden, never enters the list.
                 props.removed =
                     mark.deleted == Some(true) || (!visible && hidden_text && mark.hidden());
-                let (kind, story) = stories.at(cp - 1)?;
+                let (kind, story, _) = stories.at(cp - 1)?;
                 emit(
                     kind,
                     story,

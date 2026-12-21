@@ -87,7 +87,7 @@ impl Anchors {
                 result.ranges.push(range);
             }
         }
-        if self.floating.iter().any(|part| !part.is_empty()) {
+        if self.floating.iter().any(|part| !part.is_empty()) || long(doc, 0x22e).unwrap_or(0) != 0 {
             floating(doc, table, &self.floating, data, &protected, &mut result);
         }
         let floating_ok = floating_cut(
@@ -174,10 +174,15 @@ fn picture(data: &[u8], at: usize, next: usize) -> Option<(Range<usize>, bool, b
     let crop_top = word(raw, 38)? as i16;
     let crop_right = word(raw, 40)? as i16;
     let crop_bottom = word(raw, 42)? as i16;
+    // Rendered size under 1 pt (20 twips) is invisible / clamped 0x0 (e.g. LibreOffice export).
+    let width_twips = (i64::from(dxa_goal) * i64::from(mx)) / 1000;
+    let height_twips = (i64::from(dya_goal) * i64::from(my)) / 1000;
     let mut clipped = dxa_goal <= 0
         || dya_goal <= 0
         || mx == 0
         || my == 0
+        || width_twips < 20
+        || height_twips < 20
         || crop_left > 0
         || crop_top > 0
         || crop_right > 0
@@ -218,7 +223,7 @@ fn fspa_bounds(plc: &[u8]) -> HashMap<u32, bool> {
             long(plc, base + 12).map(|v| v as i32),
             long(plc, base + 16).map(|v| v as i32),
         ) {
-            let z = right <= left || bottom <= top;
+            let z = right.saturating_sub(left) < 20 || bottom.saturating_sub(top) < 20;
             zero.entry(id).and_modify(|prev| *prev |= z).or_insert(z);
         }
     }
@@ -287,8 +292,8 @@ fn floating_cut(
         let plc = part(doc, table, 0x1da + kind as usize * 8).unwrap_or_default();
         let fspa = fspa_bounds(plc);
         let hidden_ids = placements(plc, &anchors[kind as usize]);
-        let mut stack = vec![(dg_body, 0usize, false)];
-        while let Some((buf, depth, parent_zero)) = stack.pop() {
+        let mut stack = vec![(dg_body, 0usize, false, false)];
+        while let Some((buf, depth, parent_zero, parent_hidden)) = stack.pop() {
             if !escher_complete(buf) {
                 return false;
             }
@@ -296,6 +301,7 @@ fn floating_cut(
                 match tag {
                     0xf003 => {
                         let mut zero = parent_zero;
+                        let mut hidden = parent_hidden;
                         if depth >= 1
                             && let Some(head) = records(body).find(|r| r.2 == 0xf004)
                         {
@@ -304,6 +310,7 @@ fn floating_cut(
                                 .and_then(|r| r.3.get(4).copied())
                                 .is_some_and(|flags| flags & 0x04 != 0);
                             if !patriarch {
+                                hidden |= shape(head.3).1;
                                 zero |= shape_zero_size(head.3);
                                 if depth == 1 {
                                     let id = records(head.3)
@@ -312,10 +319,14 @@ fn floating_cut(
                                     if id.and_then(|id| fspa.get(&id).copied()).unwrap_or(true) {
                                         zero = true;
                                     }
+                                    if id.and_then(|id| hidden_ids.get(&id).copied()) != Some(false)
+                                    {
+                                        hidden = true;
+                                    }
                                 }
                             }
                         }
-                        stack.push((body, depth + 1, zero));
+                        stack.push((body, depth + 1, zero, hidden));
                     }
                     0xf004 => {
                         let (images, own, _) = shape(body);
@@ -325,14 +336,18 @@ fn floating_cut(
                         let id = records(body)
                             .find(|r| r.2 == 0xf00a)
                             .and_then(|r| long(r.3, 0));
-                        let anchor_hidden =
-                            id.and_then(|id| hidden_ids.get(&id).copied()) == Some(true);
+                        let anchor_hidden = if depth <= 1 {
+                            id.and_then(|id| hidden_ids.get(&id).copied()) != Some(false)
+                        } else {
+                            false
+                        };
                         let anchor_zero = if depth <= 1 {
                             id.and_then(|id| fspa.get(&id).copied()).unwrap_or(true)
                         } else {
                             !records(body).any(|r| r.2 == 0xf00f) || shape_zero_size(body)
                         };
                         let clipped = parent_zero
+                            || parent_hidden
                             || own
                             || anchor_hidden
                             || shape_cropped(body)
@@ -511,6 +526,11 @@ fn floating(
 }
 
 impl Hidden {
+    pub fn fail_closed(&mut self) {
+        self.cut_complete = false;
+        self.safe_digests.clear();
+    }
+
     /// Digests of DOC EMF/WMF metafiles that are cropped, drawn at zero size, or not backed by
     /// a verified visible placement. `None` when drawing records could not be verified completely.
     pub fn cut(&self, doc: Option<&DocDocument>) -> Option<HashSet<String>> {
