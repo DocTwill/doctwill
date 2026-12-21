@@ -281,16 +281,22 @@ impl Reader<'_, '_> {
     }
 }
 
-/// Delivery reports include structured text, then either the original
-/// message or its headers (RFC 3462, RFC 3464 and RFC 6533), and iMIP
-/// invitations carry `text/calendar` events (RFC 5545 and RFC 6047).
+/// Delivery and disposition reports include structured text (RFC 3462,
+/// RFC 3464, RFC 3798 and RFC 6533), iMIP invitations carry `text/calendar`
+/// events (RFC 5545 and RFC 6047), and plain-text formats such as CSV, TSV
+/// and Markdown read directly.
 fn readable(part: &MessagePart) -> bool {
     is(part, "text", "plain")
         || is(part, "text", "html")
         || is(part, "text", "calendar")
+        || is(part, "text", "csv")
+        || is(part, "text", "tab-separated-values")
+        || is(part, "text", "markdown")
         || is(part, "text", "rfc822-headers")
         || is(part, "message", "delivery-status")
         || is(part, "message", "global-delivery-status")
+        || is(part, "message", "disposition-notification")
+        || is(part, "message", "global-disposition-notification")
         || is(part, "message", "global-headers")
 }
 
@@ -503,14 +509,16 @@ fn exists(date: &DateTime) -> bool {
     date.is_valid() && date.day <= days
 }
 
-/// Whether a part has the given type, where no type means plain text.
+/// Whether a part has the given type, where no type or bare `text` without a
+/// subtype means plain text (RFC 2045 §5.2).
 fn is(part: &MessagePart, kind: &str, subtype: &str) -> bool {
     match part.content_type() {
         Some(found) => {
             found.ctype().eq_ignore_ascii_case(kind)
-                && found
-                    .subtype()
-                    .is_some_and(|found| found.eq_ignore_ascii_case(subtype))
+                && match found.subtype() {
+                    Some(sub) => sub.eq_ignore_ascii_case(subtype),
+                    None => kind == "text" && subtype == "plain",
+                }
         }
         None => kind == "text" && subtype == "plain",
     }

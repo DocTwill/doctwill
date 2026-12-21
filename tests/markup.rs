@@ -1732,6 +1732,50 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
 }
 
 #[test]
+fn mail_reads_bare_text_subtype_mdn_and_text_attachments() {
+    // Bare `Content-Type: text` without a subtype defaults to text/plain (RFC 2045 §5.2).
+    let bare = read(
+        "bare.eml",
+        "Subject: Legacy\r\nContent-Type: text; charset=us-ascii\r\n\r\nBare text body.\r\n",
+    );
+    assert!(bare.content.contains("Bare text body."), "{}", bare.content);
+    assert!(bare.warnings.is_empty(), "{:?}", bare.warnings);
+
+    // MDN read receipts and CSV/TSV/Markdown text attachments are read under their headings.
+    let raw = concat!(
+        "Subject: Receipt\r\n",
+        "Content-Type: multipart/mixed; boundary=m\r\n\r\n",
+        "--m\r\nContent-Type: text/plain\r\n\r\nBody line\r\n",
+        "--m\r\nContent-Type: message/disposition-notification\r\n\r\n",
+        "Disposition: manual-action/MDN-sent-manually; displayed\r\n",
+        "--m\r\nContent-Type: text/csv; name=data.csv\r\n",
+        "Content-Disposition: attachment; filename=data.csv\r\n\r\n",
+        "Metric,Value\r\nFlow,42\r\n",
+        "--m\r\nContent-Type: text/markdown; name=note.md\r\n",
+        "Content-Disposition: attachment; filename=note.md\r\n\r\n",
+        "# Summary\r\nDone\r\n",
+        "--m--\r\n",
+    );
+    let doc = read("mdn.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "Body line",
+        "## message/disposition-notification",
+        "MDN-sent-manually; displayed",
+        "## data.csv",
+        "Flow,42",
+        "## note.md",
+        "# Summary\nDone",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+}
+
+#[test]
 fn decoded_bytes_are_shared_across_attached_messages() {
     let mut loader = Loader::default();
     loader.options.limits.max_archive_bytes = 9;

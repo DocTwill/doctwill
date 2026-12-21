@@ -128,6 +128,8 @@ impl Parts {
         } else if kind.is_none_or(|kind| kind.ctype() == "text")
             || is(&part, "message", "delivery-status")
             || is(&part, "message", "global-delivery-status")
+            || is(&part, "message", "disposition-notification")
+            || is(&part, "message", "global-disposition-notification")
             || is(&part, "message", "global-headers")
         {
             let decoder = kind
