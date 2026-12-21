@@ -91,6 +91,9 @@ _SOURCE_ZH = (
 _SOURCE_DE = r"(?:dokument|text|abschnitt|auszug|auszüge|passage|quelle|tabelle|unterlagen|angaben|informationen|daten)\w*"
 _SOURCE_FR = r"(?:document|texte|passage|extrait|source|tableau|information|donnée|donnee)s?"
 _SOURCE_ES = r"(?:documento|texto|pasaje|fragmento|fuente|tabla|información|informacion|dato)s?"
+_SOURCE_PT = r"(?:documento|texto|trecho|passagem|passagens|excerto|fonte|tabela|informação|informacao|informações|informacoes|dados?)s?"
+_SOURCE_IT = r"(?:documento|documenti|testo|testi|brano|brani|passaggio|passaggi|estratto|estratti|fonte|fonti|tabella|tabelle|informazione|informazioni|dati)"
+_SOURCE_NL = r"(?:document|tekst|passage|fragment|bron|tabel|gegevens|informatie)\w*"
 _NOT_GIVEN = re.compile(
     "|".join(
         [
@@ -178,14 +181,254 @@ _NOT_GIVEN = re.compile(
                 r"\b(?:no\s+es\s+posible|imposible|no\s+se\s+puede|no\s+puede)\s+(?:\w+\s+)?(?:determinar|saber|precisar"
                 r"|establecer|identificar|responder)(?:se)?\b"
             ),
+            # Japanese (ja)
+            r"(?:判断|判定|特定|確認|回答)(?:でき(?:ません|ない|かねます)|不能|不可)",
+            r"(?:分から|わから)(?:ない|ません)",
+            (
+                r"(?:情報|証拠|記載|データ)(?:が|は)?(?:不足|あり(?:ません|ない)|見当たり(?:ません|ない)"
+                r"|含まれてい(?:ません|ない)|記載されてい(?:ません|ない))"
+            ),
+            (
+                r"(?:記載|記述|言及|明記|明示|示さ|書か)(?:されてい(?:ません|ない)|られてい(?:ません|ない)|なし|がなく|がない)"
+                r"|(?:載ってい|含まれてい|見つかり)(?:ません|ない)"
+            ),
+            # Korean (ko)
+            r"(?:판단|판정|확인|특정|파악|알|답변)(?:할\s*수\s*없|하기\s*어렵|불가|불가능)",
+            r"(?:정보|근거|내용|자료|데이터)(?:가|는)?\s*(?:부족|없(?:습니다|음|다)|충분하지\s*않)",
+            r"(?:언급|명시|기재|표시|제공|포함|나와|적혀|서술)(?:되어\s*있지\s*않|되지\s*않|돼\s*있지\s*않|없(?:습니다|음|다))",
+            # Portuguese (pt)
+            (
+                r"\bn[ãa]o\s+(?:se\s+)?(?:indica|indicam|menciona|mencionam|especifica|especificam|informa|informam"
+                r"|diz|dizem|declara|declaram|esclarece|esclarecem|detalha|detalham|consta|constam)\b"
+            ),
+            (
+                rf"\b{_SOURCE_PT}\b[^.;!?]{{0,60}}?\bn[ãa]o\s+(?:fornece|fornecem|cont[ée]m|cont[êe]m|inclui|incluem"
+                r"|mostra|mostram|apresenta|apresentam|d[áa]|d[ãa]o|traz|trazem)\b"
+            ),
+            (
+                r"\bn[ãa]o\s+(?:est[áa]|est[ãa]o|foi|foram|[ée]|s[ãa]o|aparece|aparecem|consta|figura)\s+(?:\w+\s+)?"
+                r"(?:especificad[oa]s?|indicad[oa]s?|mencionad[oa]s?|informad[oa]s?|fornecid[oa]s?|dispon[íi]ve(?:l|is)"
+                r"|clar[oa]s?|presentes?)\b"
+            ),
+            (
+                r"\b(?:n[ãa]o\s+[ée]\s+poss[íi]vel|imposs[íi]vel|n[ãa]o\s+se\s+pode|n[ãa]o\s+pode|incapaz\s+de)\s+"
+                r"(?:\w+\s+)?(?:determinar|saber|responder|identificar|estabelecer|confirmar|precisar)\b"
+            ),
+            (
+                r"\b(?:sem|nenhuma|n[ãa]o\s+h[áa]|insuficientes?)\s+(?:informa[çc][ãa]o|informa[çc][õo]es|dados"
+                r"|evid[êe]ncias?|indica[çc][ãa]o)\b|\b(?:informa[çc][õo]es|dados|evid[êe]ncias?)\s+insuficientes\b"
+            ),
+            # Italian (it)
+            (
+                r"\bnon\s+(?:indica|indicano|menziona|menzionano|specifica|specificano|riporta|riportano|dice|dicono"
+                r"|precisa|precisano|chiarisce|chiariscono)\b"
+            ),
+            (
+                rf"\b{_SOURCE_IT}\b[^.;!?]{{0,60}}?\bnon\s+(?:fornisce|forniscono|contiene|contengono|include|includono"
+                r"|mostra|mostrano|presenta|presentano|d[àa]|danno)\b"
+            ),
+            (
+                r"\bnon\s+(?:[èe]|sono|risulta|risultano|viene|vengono)\s+(?:\w+\s+)?(?:specificat[oaie]|indicat[oaie]"
+                r"|menzionat[oaie]|riportat[oaie]|fornit[oaie]|disponibil[ei]|present[ei]|determinabil[ei])\b"
+            ),
+            (
+                r"\b(?:non\s+[èe]\s+possibile|impossibile|non\s+si\s+pu[òo])\s+(?:\w+\s+)?(?:determinare|sapere"
+                r"|stabilire|identificare|rispondere|confermare)\b"
+            ),
+            (
+                r"\b(?:nessuna|senza|non\s+ci\s+sono|mancano|insufficient[ei])\s+(?:informazion[ei]|dati|indicazion[ei]"
+                r"|menzion[ei]|prove)\b|\b(?:informazioni|dati|prove)\s+insufficienti\b"
+            ),
+            # Dutch (nl)
+            (
+                rf"\b{_SOURCE_NL}\b[^.;!?]{{0,60}}?\b(?:vermeldt|vermelden|noemt|noemen|bevat|bevatten|geeft|geven"
+                r"|toont|tonen|specificeert|zegt|zeggen)\b[^.;!?]{0,40}?\b(?:niet|geen)\b"
+            ),
+            (
+                r"\bniet\s+(?:\w+\s+)?(?:vermeld|genoemd|aangegeven|gespecificeerd|opgenomen|beschikbaar|bepaalbaar"
+                r"|vast\s+te\s+stellen|te\s+bepalen|te\s+achterhalen)\b"
+            ),
+            (
+                r"\b(?:kan|is)\s+(?:\w+\s+)?niet\s+(?:\w+\s+)?(?:worden\s+)?(?:bepaald|vastgesteld|beantwoord"
+                r"|bepalen|vaststellen)\b|\bonmogelijk\s+(?:om\s+)?(?:te\s+)?(?:bepalen|vast\s+te\s+stellen|beantwoorden)\b"
+            ),
+            r"\b(?:geen|onvoldoende)\s+(?:informatie|gegevens|bewijs|aanwijzingen|vermelding)\b",
+            # Arabic (ar)
+            r"(?:لا\s+يمكن|يتعذر|يستحيل|غير\s+ممكن)\s+(?:تحديد|معرفة|الجزم|الإجابة|الاجابة|التأكد|التاكد|الاستنتاج|التحقق)",
+            (
+                r"(?:لا\s+(?:يذكر|تذكر|يوضح|توضح|يحتوي|تحتوي|يتضمن|تتضمن|يشير|تشير|يبين|تبين|يوجد|توجد)"
+                r"|لم\s+(?:يذكر|تذكر|يرد|ترد|يتم\s+ذكر|يوضح|توضح))"
+            ),
+            (
+                r"(?:غير\s+(?:مذكور|محدد|موضح|متوفر|متاح|وارد|معروف|كاف(?:ية|ٍ)?)|لا\s+توجد\s+معلومات"
+                r"|معلومات\s+غير\s+كافية|أدلة\s+غير\s+كافية|ادلة\s+غير\s+كافية)"
+            ),
+            # Hebrew (he)
+            r"(?:לא\s+ניתן|אי\s+אפשר|בלתי\s+אפשרי)\s+(?:לקבוע|לדעת|לענות|לזהות|לאשר|להסיק)",
+            (
+                r"(?:לא\s+(?:מצוין|מצוינת|מצוינים|מוזכר|מוזכרת|מפורט|מופיע|מופיעה|כולל|כוללת|מספק|מספקת)"
+                r"|אין\s+(?:מידע|נתונים|אזכור|ראיות|פרטים)|מידע\s+לא\s+מספיק)"
+            ),
+            # Persian (fa)
+            (
+                r"(?:نمی[‌\s]?توان|امکان\s+(?:تعیین|پاسخ|تشخیص)\s+وجود\s+ندارد|قابل\s+(?:تعیین|تشخیص|قضاوت)\s+نیست"
+                r"|ذکر\s+نشده|بیان\s+نشده|مشخص\s+نشده|اشاره(?:ای)?\s+نشده"
+                r"|اطلاعات\s+کافی\s+(?:[^.;!?،]{0,30})?(?:نیست|وجود\s+ندارد)|اطلاعاتی\s+(?:وجود\s+ندارد|موجود\s+نیست))"
+            ),
+            # Russian (ru), Ukrainian (uk), Bulgarian (bg), Serbian Cyrillic (sr), Kazakh (kk), Mongolian (mn)
+            (
+                r"\b(?:невозможно|нельзя|не\s+уда[её]тся|не\s+может\s+быть)\s+(?:определить|установить|узнать"
+                r"|ответить|подтвердить|выяснить)\b"
+            ),
+            (
+                r"\bне\s+(?:указан[оаы]?|упомянут[оаы]?|упоминает(?:ся)?|содержит(?:ся)?|приведен[оаы]?|привед[её]н[оаы]?"
+                r"|представлен[оаы]?|уточняет(?:ся)?|сообщает(?:ся)?|назван[оаы]?|определен[оаы]?|известн[оаы]?)\b"
+            ),
+            r"\b(?:нет|недостаточно|отсутству(?:ет|ют))\s+(?:информации|данных|сведений|доказательств|упоминани[яй])\b",
+            (
+                r"\b(?:неможливо|не\s+можна)\s+(?:визначити|встановити|дізнатися|відповісти|підтвердити)\b"
+                r"|\bне\s+(?:вказан[оаі]?|зазначен[оаі]?|згаду[єе]ться|згадан[оаі]?|містить(?:ся)?|наведен[оаі]?|повідомля[єе]ться)\b"
+                r"|\b(?:немає|недостатньо|відсутн[яі])\s+(?:інформації|даних|відомостей|доказів)\b"
+            ),
+            (
+                r"\b(?:не\s+може\s+да\s+се|невъзможно\s+е\s+да\s+се)\s+(?:определи|установи|каже|отговори)\b"
+                r"|\bне\s+(?:е\s+)?(?:посочен[оаи]?|споменат[оаи]?|указан[оаи]?|предоставен[оаи]?|съдържа)\b"
+                r"|\b(?:няма|недостатъчн[оаи])\s+(?:информация|данни|сведения)\b"
+            ),
+            (
+                r"\b(?:није\s+могуће|не\s+може\s+се)\s+(?:утврдити|одредити|знати|одговорити)\b"
+                r"|\bније\s+(?:наведен[оаи]?|поменут[оаи]?|назначен[оаи]?)\b"
+                r"|\b(?:нема|недовољно)\s+(?:информација|података)\b"
+            ),
+            (
+                r"анықтау\s+мүмкін\s+емес|ақпарат\s+(?:жоқ|жеткіліксіз)|көрсетілмеген"
+                r"|тодорхойлох\s+боломжгүй|мэдээлэл\s+(?:байхгүй|хангалтгүй)|дурдаагүй"
+            ),
+            # Polish (pl), Czech (cs), Slovak (sk), Croatian/Serbian Latin (hr/sr), Slovenian (sl)
+            (
+                r"\b(?:nie\s+mo[żz]na|nie\s+da\s+si[ęe]|niemo[żz]liwe)\s+(?:jest\s+)?(?:okre[śs]li[ćc]|ustali[ćc]"
+                r"|stwierdzi[ćc]|odpowiedzie[ćc]|wywnioskowa[ćc])\b"
+                r"|\bnie\s+(?:podano|wskazano|wspomniano|okre[śs]lono|zawiera|podaje|wskazuje|wspomina|okre[śs]la"
+                r"|jest\s+(?:podan[eay]|wskazan[eay]|okre[śs]lon[eay]|wspomnian[eay]|dost[ęe]pn[eay]))\b"
+                r"|\b(?:brak|niewystarczaj[ąa]c[ey])\s+(?:informacji|danych|dowod[óo]w|wzmianki)\b"
+            ),
+            (
+                r"\b(?:nelze|nen[íi]\s+mo[žz]n[ée]|nie\s+je\s+mo[žz]n[ée]|ned[áa]\s+sa)\s+(?:ur[čc]i[tť]|stanovi[tť]"
+                r"|zjistit|zisti[tť]|odpov[ěe]d[ěe]t|odpoveda[tť]|rozhodnout|rozhodn[úu][tť])\b"
+                r"|\b(?:nen[íi]|nejsou|nie\s+je|nie\s+s[úu])\s+(?:\w+\s+)?(?:uveden[oayáéí]?|zm[íi]n[ěe]n[oay]?|zmienen[oéá]?"
+                r"|specifikov[áa]n[oay]?|[šs]pecifikovan[oéá]?|k\s+dispozic[ii]|k\s+dispoz[íi]cii)\b"
+                r"|\b(?:neuv[áa]d[íi]|neuv[áa]dza|neobsahuje|nezmi[ňn]uje|nespom[íi]na)\b"
+                r"|\b(?:[žz][áa]dn[ée]|[žz]iadne|nedostatek|nedostatok|nedostate[čc]n[ée]|nedostato[čc]n[ée]|chyb[íi]|ch[ýy]ba)"
+                r"\s+(?:informac[eíi]|inform[áa]ci[eí]|inform[áa]ci[íi]|[úu]daj[eůov]*|data|d[áa]ta|d[ůu]kazy|d[ôo]kazy)\b"
+            ),
+            (
+                r"\b(?:nije\s+mogu[ćc]e|ne\s+mo[žz]e\s+se|ni\s+mogo[čc]e|ne\s+moremo)\s+(?:utvrditi|odrediti|znati"
+                r"|odgovoriti|zaklju[čc]iti|ugotoviti|dolo[čc]iti)\b"
+                r"|\b(?:nije|ni)\s+(?:\w+\s+)?(?:naveden[oa]?|spomenut[oa]?|pomenut[oa]?|nazna[čc]en[oa]?|preciziran[oa]?"
+                r"|dostupn[oa]?|omenjen[oa]?|dolo[čc]en[oa]?)\b"
+                r"|\b(?:ne\s+navodi|ne\s+sadr[žz]i|ne\s+spominje|ne\s+navaja|ne\s+vsebuje|ne\s+omenja)\b"
+                r"|\b(?:nema|nedovoljno|ni|nezadostn[eio])\s+(?:informacija|podataka|dokaza|informacij|podatkov)\b"
+            ),
+            # Danish (da), Norwegian (no/nn), Swedish (sv), Finnish (fi), Estonian (et)
+            (
+                r"\b(?:kan\s+(?:\w+\s+)?ikke|ikke\s+mulig(?:t)?\s+(?:at|å)|umulig(?:t)?\s+(?:at|å))\s+(?:afg[øo]res?"
+                r"|bestemmes?|fastsl[åa]s?|avgj[øo]res?|svares?|vite|vide|identifiseres?)\b"
+                r"|\b(?:ikke|ej)\s+(?:\w+\s+)?(?:angivet|oplyst|n[æa]vnt|oppgitt|nevnt|spesifisert|specificeret"
+                r"|tilg[æa]ngelig|tilgjengelig|indeholdt)\b"
+                r"|\b(?:ingen|utilstr[æa]kkelig\w*|manglende)\s+(?:oplysninger|information\w*|data|bevis\w*)\b"
+            ),
+            (
+                r"\b(?:kan\s+(?:\w+\s+)?inte|g[åa]r\s+(?:\w+\s+)?inte\s+att|om[öo]jligt\s+att)\s+(?:avg[öo]ras?"
+                r"|best[äa]mmas?|fastst[äa]llas?|veta|svaras?|identifieras?)\b"
+                r"|\b(?:inte|ej)\s+(?:\w+\s+)?(?:angiven|angivet|angivna|n[äa]mnd|n[äa]mnt|specificerad|specificerat"
+                r"|tillg[äa]nglig\w*|redovisad\w*)\b"
+                r"|\b(?:ingen|inga|otillr[äa]cklig\w*)\s+(?:information|uppgifter|data|bevis)\b"
+            ),
+            (
+                r"\bei\s+(?:voida|ole\s+mahdollista)\s+(?:m[äa][äa]ritt[äa][äa]|p[äa][äa]tell[äa]|tiet[äa][äa]|vastata|vahvistaa)\b"
+                r"|\bei\s+(?:mainita|ilmoiteta|kerrota|sis[äa]ll[äa]|ole\s+(?:\w+\s+)?(?:mainittu|ilmoitettu|saatavilla|m[äa][äa]ritelty))\b"
+                r"|\b(?:ei\s+(?:riitt[äa]v[äa]sti\s+)?tietoa|puutteelliset\s+tiedot)\b"
+            ),
+            (
+                r"\bei\s+saa\s+(?:m[äa][äa]rata|otsustada|kindlaks\s+teha|vastata)\b"
+                r"|\bei\s+(?:ole\s+(?:\w+\s+)?(?:m[äa]rgitud|mainitud|esitatud|saadaval)|sisalda|maini|nimeta)\b"
+                r"|\b(?:puudub\s+teave|ebapiisav\s+(?:teave|info))\b"
+            ),
+            # Greek (el), Turkish (tr), Romanian (ro), Hungarian (hu), Latvian (lv), Lithuanian (lt), Catalan (ca)
+            (
+                r"(?:δεν\s+μπορεί\s+να|αδύνατον?\s+να|δεν\s+είναι\s+δυνατόν?\s+να)\s+"
+                r"(?:προσδιοριστεί|καθοριστεί|κριθεί|απαντηθεί|επιβεβαιωθεί)"
+                r"|δεν\s+(?:αναφέρεται|αναφέρονται|διευκρινίζεται|προσδιορίζεται|παρέχεται|παρέχονται|περιέχει"
+                r"|περιλαμβάνει|υπάρχουν\s+(?:πληροφορίες|στοιχεία|δεδομένα))"
+                r"|(?:ανεπαρκή|καμία|δεν\s+υπάρχει)\s+(?:πληροφορί(?:α|ες)|στοιχεία|δεδομένα)"
+            ),
+            (
+                r"\b(?:belirlenemez|tespit\s+edilemez|bilinemez|yan[ıi]tlanamaz|cevaplanamaz|karar\s+verilemez"
+                r"|[çc][ıi]kar[ıi]lamaz|anla[şs][ıi]lamaz)\b"
+                r"|\b(?:belirtilmemi[şs](?:tir)?|bahsedilmemi[şs](?:tir)?|yer\s+almamakta(?:d[ıi]r)?|yer\s+alm[ıi]yor"
+                r"|verilmemi[şs](?:tir)?|bulunmamakta(?:d[ıi]r)?|bulunmuyor|i[çc]ermiyor|i[çc]ermemektedir)\b"
+                r"|\b(?:yetersiz|eksik)\s+(?:bilgi|veri|kan[ıi]t)\b"
+                r"|\bbilgi\s+(?:yok(?:tur)?|bulunmamakta(?:d[ıi]r)?|verilmemi[şs](?:tir)?|yetersiz(?:dir)?)\b"
+            ),
+            (
+                r"\b(?:nu\s+se\s+poate|imposibil\s+de|nu\s+este\s+posibil\s+s[ăa])\s+(?:determina|stabili|r[ăa]spunde"
+                r"|identifica|preciza|confirma)\b"
+                r"|\bnu\s+(?:este|sunt|se)\s+(?:\w+\s+)?(?:men[țt]ionat[ăae]?|specificat[ăae]?|indicat[ăae]?|precizat[ăae]?"
+                r"|furnizat[ăae]?|disponibil[ăae]?|men[țt]ioneaz[ăa]|specific[ăa]|indic[ăa]|precizeaz[ăa]|con[țt]ine)\b"
+                r"|\b(?:f[ăa]r[ăa]|nicio|nu\s+exist[ăa]|insuficiente)\s+(?:informa[țt]ii|date|dovezi)\b"
+            ),
+            (
+                r"\b(?:nem\s+(?:[áa]llap[íi]that[óo]|hat[áa]rozhat[óo]|d[öo]nthet[őo])\s+meg"
+                r"|nem\s+lehet\s+(?:meg[áa]llap[íi]tani|meghat[áa]rozni|eld[öo]nteni|megv[áa]laszolni))\b"
+                r"|\b(?:nem\s+(?:szerepel|eml[íi]ti|tartalmazza|adja\s+meg|der[üu]l\s+ki)"
+                r"|nincs\s+(?:megadva|felt[üu]ntetve|eml[íi]tve|inform[áa]ci[óo]|adat|el[ée]g\s+inform[áa]ci[óo])"
+                r"|el[ée]gtelen\s+(?:inform[áa]ci[óo]|adat))\b"
+            ),
+            (
+                r"\b(?:nevar|nav\s+iesp[ēe]jams)\s+(?:noteikt|noskaidrot|atbild[ēe]t|secin[āa]t)\b"
+                r"|\bnav\s+(?:nor[āa]d[īi]ts|min[ēe]ts|sniegts|pieejams|ietverts|inform[āa]cijas|datu)\b"
+                r"|\bnepietiekam\w*\s+(?:inform[āa]cij\w*|dat\w*|pier[āa]d[īi]jum\w*)\b"
+            ),
+            (
+                r"\b(?:ne[įi]manoma|negali(?:ma)?)\s+(?:nustatyti|atsakyti|pasakyti)\b"
+                r"|\bn[ėe]ra\s+(?:nurodyta|pamin[ėe]ta|informacijos|duomen[ųu])\b"
+                r"|\b(?:nenurodyta|nepamin[ėe]ta|nepakanka\s+(?:informacijos|duomen[ųu]))\b"
+            ),
+            (
+                r"\bno\s+(?:es\s+pot|[ée]s\s+possible)\s+(?:determinar|saber|establir|respondre)\b"
+                r"|\bno\s+(?:s['’])?(?:indica|esmenta|especifica|proporciona|cont[ée]|consta)\b"
+                r"|\b(?:sense|cap|insuficient)\s+(?:informaci[óo]|dades)\b"
+            ),
+            # Indonesian (id), Vietnamese (vi), Thai (th), Welsh (cy), Scottish Gaelic (gd), Khmer (km), Marathi (mr), Georgian (ka)
+            (
+                r"\b(?:tidak\s+dapat|tak\s+dapat|tidak\s+bisa|mustahil)\s+(?:ditentukan|dipastikan|diketahui|dijawab"
+                r"|diidentifikasi|disimpulkan)\b"
+                r"|\b(?:tidak|tak)\s+(?:disebutkan|dicantumkan|dinyatakan|dijelaskan|tersedia|terdapat|menyatakan"
+                r"|menyebutkan|mencantumkan|memberikan\s+informasi)\b"
+                r"|\b(?:informasi|data|bukti)\s+(?:tidak\s+cukup|tidak\s+tersedia|kurang)\b"
+            ),
+            (
+                r"\b(?:kh[ôo]ng\s+th[ểe])\s+(?:x[áa]c\s+[đd][ịi]nh|k[ếe]t\s+lu[ậa]n|tr[ảa]\s+l[ờo]i|bi[ếe]t)\b"
+                r"|\b(?:kh[ôo]ng)\s+(?:[đd][ềe]\s+c[ậa]p|n[êe]u|ghi|cung\s+c[ấa]p|ch[ứu]a"
+                r"|c[óo]\s+(?:[đd][ủu]\s+)?(?:th[ôo]ng\s+tin|d[ữz]\s+li[ệe]u|b[ằa]ng\s+ch[ứu]ng))\b"
+                r"|\b(?:thi[ếe]u|kh[ôo]ng\s+[đd][ủu])\s+(?:th[ôo]ng\s+tin|d[ữz]\s+li[ệe]u|b[ằa]ng\s+ch[ứu]ng)\b"
+            ),
+            r"ไม่สามารถ(?:ระบุ|ตัดสิน|สรุป|ตอบ|ยืนยัน|ทราบ)ได้|ไม่(?:ได้)?(?:ระบุ|กล่าวถึง|ปรากฏ|มีข้อมูล|เพียงพอ)|ข้อมูลไม่เพียงพอ",
+            r"\b(?:ni\s+ellir|yn\s+amhosibl)\s+(?:penderfynu|dweud|gwybod|ateb)\b|\b(?:dim\s+gwybodaeth|heb\s+ei\s+nodi|ddim\s+yn\s+nodi)\b",
+            r"\b(?:chan\s+urrainn|do-dh[èe]anta)\s+(?:a\s+dhearbhadh|innse|freagairt)\b|\b(?:gun\s+fhiosrachadh|gun\s+iomradh|chan\s+eil\s+fiosrachadh)\b",
+            r"មិនអាច(?:កំណត់|បញ្ជាក់|ឆ្លើយ|ដឹង)បាន|មិន(?:បាន)?(?:បញ្ជាក់|លើកឡើង|មានព័ត៌មាន)|ព័ត៌មានមិនគ្រប់គ្រាន់",
+            r"(?:निर्धारित|निश्चित|सांगता)\s+(?:करता\s+येत\s+नाही|येत\s+नाही)|(?:उल्लेख|नमूद|माहिती)\s+(?:नाही|केलेला\s+नाही|अपुरी\s+आहे)",
+            r"(?:შეუძლებელია|ვერ\s+დადგინდება|არ\s+არის\s+(?:მითითებული|ნახსენები|მოცემული|საკმარისი\s+ინფორმაცია)|ინფორმაცია\s+(?:არ\s+არის|არასაკმარისია))",
         ]
     ),
     re.IGNORECASE,
 )
 # A reply is cut into clauses at punctuation and at words such as "but"; a clause of these words alone says nothing.
 _CLAUSES = re.compile(
-    r"[.。!?！？;；\n,，、:：()（）\[\]]|\b(?:but|however|although|though|whereas|aber|jedoch|mais|cependant|toutefois"
-    r"|pero|aunque)\b|sin\s+embargo|但是|但|不過|不过|然而|可是",
+    r"[.。!?！？;；؛\n,，、،:：()（）\[\]]|\b(?:but|however|although|though|whereas|aber|jedoch|mais|cependant|toutefois"
+    r"|pero|aunque|por[ée]m|contudo|entretanto|tuttavia|per[òo]|maar|echter|но|однако|але|проте|обаче|jednak"
+    r"|vendar|mutta|kuid|fakat|ancak|însă|viszont|tetapi|namun|nhưng|αλλά|όμως)\b"
+    r"|sin\s+embargo|但是|但|不過|不过|然而|可是|しかし|ただし|ですが|けれど(?:も)?|하지만|그러나|다만|لكن|ولكن|אבל|אך|אולם",
     re.IGNORECASE,
 )
 _FILLER = frozenset(
@@ -304,10 +547,97 @@ _FILLER = frozenset(
         "documentos",
         "texto",
         "del",
+        # Portuguese / Italian / Dutch / Slavic / Nordic / Arabic / Turkish / Korean filler words
+        "infelizmente",
+        "segundo",
+        "com",
+        "base",
+        "nos",
+        "nas",
+        "trechos",
+        "fornecidos",
+        "purtroppo",
+        "secondo",
+        "nei",
+        "nel",
+        "testo",
+        "brani",
+        "forniti",
+        "helaas",
+        "volgens",
+        "de",
+        "het",
+        "op",
+        "basis",
+        "van",
+        "verstrekte",
+        "fragmenten",
+        "к",
+        "сожалению",
+        "на",
+        "основе",
+        "предоставленных",
+        "фрагментов",
+        "на",
+        "жаль",
+        "niestety",
+        "na",
+        "podstawie",
+        "podanych",
+        "fragmentów",
+        "bohužel",
+        "bohuzel",
+        "na",
+        "základě",
+        "nažalost",
+        "nazalost",
+        "prema",
+        "dostavljenim",
+        "ulomcima",
+        "desværre",
+        "desvaerre",
+        "tyvärr",
+        "tyvarr",
+        "dessverre",
+        "valitettavasti",
+        "kahjuks",
+        "δυστυχώς",
+        "δυστυχως",
+        "δυστυχώσ",
+        "δυστυχωσ",
+        "maalesef",
+        "din",
+        "păcate",
+        "pacate",
+        "sajnos",
+        "diemžēl",
+        "diemzel",
+        "deja",
+        "sayangnya",
+        "rất",
+        "rat",
+        "tiếc",
+        "tiec",
+        "fragmentow",
+        "zaklade",
+        "للأسف",
+        "للاسف",
+        "بناء",
+        "على",
+        "المقتطفات",
+        "למרבה",
+        "הצער",
+        "متأسفانه",
+        "죄송하지만",
+        "제공된",
+        "발췌문에",
+        "따르면",
+        "문서에",
     ]
 )
 _FILLER_CJK = frozenset(
     "根據据依照按基於于所提供的上述以中片段落資资料文件內内容訊讯信息抱歉很遺遗憾對对不起因此故"
+    "文書抜粋資料テキスト断片情報よれば基づく限り申し訳ありません残念ですががにのてをへはも"
 )
 
 

@@ -500,9 +500,10 @@ line. Nothing that runs, is sent or is counted changes. The pins move with them:
 On 21 December 2026 (benchmark audit, U1/T2), `panel.py` switched its default `--index` from `plain` to `cleaned` so
 every windowed reader (`doctwill` `load()`, `tika`, `xberg`, `docling`, `markitdown`, `pymupdf4llm`, on both corpus
 and `--fresh` files) encodes its 256-word windows through `benchmarks/chunking/rag/projection.py` (`project`), removing
-Markdown table punctuation from the index vectors while keeping the passage windows handed to the model unchanged
-(`doctwill-ingest` is unchanged; `--index plain` reproduces the earlier unprojected index). The pin of `panel.py` moves
-to `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
+the marks that are not words (the rules of a table and the bars between its cells, the asterisks of bold text, quotation
+marks, brackets, braces and backticks) from the index vectors while keeping the passage windows handed to the model
+unchanged (`doctwill-ingest` is unchanged; `--index plain` reproduces the earlier unprojected index). The pin of
+`panel.py` moves to `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
 
 On 21 December 2026 (benchmark audit, E1), answer aggregation in `grade.py` (`groups`, `summarise`, `answers.md`) and
 `benchmarks/claims/build.py` (`five_groups`, `unanswerable_measures`) changed so every main answer number (`all`,
@@ -511,8 +512,14 @@ in `graded.csv`), keeping the mean-over-makers rule unchanged. Unanswerable ques
 `graded.csv`) are reported separately as "refused when the file does not hold the answer" (rightly declined: reader
 supplied passages with `passages > 0`, `rule != "no passage"` and `outcome == "correct"`; a silent/no-passage reader
 gets no credit) and "answered although the file does not hold the answer" (`outcome == "wrong"`). Graded rows in
-`graded.csv` are never edited. The grader's
-hash is now `fd9cd81c74b41d5af0c752b16e2e7cdf3b56ea2103595b574606be3166b07ec8`.
+`graded.csv` are never edited.
+
+On 21 December 2026 (benchmark audit, E2), `grade.py` added refusal patterns (`_NOT_GIVEN`, `_CLAUSES`, `_FILLER`,
+`_FILLER_CJK`) for the other languages present in Sets A–D (Japanese, Korean, Portuguese, Italian, Dutch, Arabic,
+Hebrew, Persian, Russian, Ukrainian, Bulgarian, Serbian, Kazakh, Mongolian, Polish, Czech, Slovak, Croatian, Slovenian,
+Danish, Norwegian, Swedish, Finnish, Estonian, Greek, Turkish, Romanian, Hungarian, Latvian, Lithuanian, Catalan,
+Indonesian, Vietnamese, Thai, Welsh, Scottish Gaelic, Khmer, Marathi, Georgian). The grader's
+hash is now `926ac8c386d1c4fd64343ac37a504d3a73210d49247c52929de99bbc099496bb`.
 
 ## The text a person sees: references of the held-out files, made before the frozen head (decided on 17 December 2026, before any score)
 

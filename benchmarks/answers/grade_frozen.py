@@ -46,7 +46,7 @@ if str(HERE) not in sys.path:
 import grade
 import judge
 
-FROZEN = "fd9cd81c74b41d5af0c752b16e2e7cdf3b56ea2103595b574606be3166b07ec8"  # benchmarks/claims/CONDITIONS.md
+FROZEN = "926ac8c386d1c4fd64343ac37a504d3a73210d49247c52929de99bbc099496bb"  # benchmarks/claims/CONDITIONS.md
 MAKERS_ROWS = (
     "22a1624f2dccf49142b91087cb94a0515af69e6b7b659857e960352082b6bbbe"  # makers.jsonl, CONDITIONS.md
 )
