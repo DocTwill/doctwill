@@ -33,6 +33,10 @@ the last entry says which commit the release became.
    files.
 7. **Everything is published, better or worse,** beside the numbers of 0.2.0, each with the version it was measured
    with. A fall is said in the first sentence that names the number.
+   *Changed on 21 December, after the release of 0.3.1, at the owner's word:* the README, the web page and the body of
+   the report give each number with the version that measured it, and not how it moved between versions; the moves,
+   falls first, are on the [results page](../../docs/results.md), in the report's appendix A and in the
+   [changelog](../../CHANGELOG.md).
 8. Held-out and closed files appear in totals only. Rented machines get only public files, never questions, never the
    benchmark's own files.
 

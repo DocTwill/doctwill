@@ -108,11 +108,11 @@ hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, on 120 questions of the blind set about the formulas and macros of workbooks, from 53 makers, Tika
 with its extraction of macros switched on answers more of them, within the measuring error, and `ingest()` is ahead of
-Tika as installed beyond it: given the right file Tika with macros on answered 18.4 %, `ingest()` 12.1 % (0.3.0: 12.7 %)
-and Tika as installed 0.9 %; searching all files `ingest()` answered 7.2 % and Tika as installed 0.9 %. No second judge
-graded these answers, so we claim no advantage from that lead. In every other measurement Tika ran as installed, with
-its extraction of macros off; switched on, it prints their source and names 261 of the 267 procedures of the held-out
-workbooks, and `ingest()` names 253.
+Tika as installed beyond it: given the right file Tika with macros on answered 18.4 %, `ingest()` 12.1 % and Tika as
+installed 0.9 %; searching all files `ingest()` answered 7.2 % and Tika as installed 0.9 %. No second judge graded these
+answers, so we claim no advantage from that lead. In every other measurement Tika ran as installed, with its extraction
+of macros off; switched on, it prints their source and names 261 of the 267 procedures of the held-out workbooks, and
+`ingest()` names 253.
 
 ## CAD drawings, without CAD software
 
@@ -286,13 +286,11 @@ in [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-fil
 - The search used a small local encoder. With Gemini Embedding 2, asked on two of the four sets, every reader gives far
   more right answers: 25 to 34 points more when searching all files, where the readers lie 9 to 14 points apart;
   DocTwill's text in that trial came from the frozen build of 0.2.0.
-- The answers and the page layout were measured with 0.3.1, the version that `pip install` gives, and in the same way
-  with 0.3.0; 0.3.1 repairs faults of 0.3.0 ([changelog](CHANGELOG.md)). The time and the memory, in the rows marked
-  0.3.0, were measured with 0.3.0 on nine rented machines; on one ARM machine, on all 6,605 benchmark files, the time of
-  `load()` changed by +0.7 % from 0.3.0 to 0.3.1 and that of `ingest()` by +0.4 %, and Tika's, which did not change, by
-  +0.1 % between the same two runs. Rows marked 0.2.0 come from the frozen build of 0.2.0: its reading of the 104,049
-  new public files was not repeated, and 0.2.2 gives other text for 353 of the benchmark's 2,016 PDFs and for 437 of
-  6,000 other public PDFs.
+- The answers and the page layout were measured with 0.3.1, the version that `pip install` gives; 0.3.1 repairs faults
+  of 0.3.0 ([changelog](CHANGELOG.md)). The time and the memory, in the rows marked 0.3.0, were measured with 0.3.0 on
+  nine rented machines. Rows marked 0.2.0 come from the frozen build of 0.2.0: its reading of the 104,049 new public
+  files was not repeated, and 0.2.2 gives other text for 353 of the benchmark's 2,016 PDFs and for 437 of 6,000 other
+  public PDFs.
 
 ## What happens with broken files?
 
