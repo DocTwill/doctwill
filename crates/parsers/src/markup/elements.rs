@@ -33,6 +33,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["ol"], ordered)
         .add_handler(vec!["li"], entry)
         .add_handler(vec!["a"], link)
+        .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
 }
@@ -228,6 +229,36 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     // Blocks inside of a link stay blocks.
     let body = handlers.walk_children_content(el.node, el.context);
     linked(el, body)
+}
+
+/// Image-map hotspot labels, linked when they point to a destination.
+fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if !announced(el) {
+        return None;
+    }
+    let label = attribute(el.node, "alt")
+        .or_else(|| attribute(el.node, "aria-label"))
+        .or_else(|| attribute(el.node, "title"))?;
+    let url = el
+        .node
+        .attr("href")
+        .and_then(|href| target(&href))
+        .filter(|_| !el.context.literal);
+    let words = literal(&label);
+    let text = match url {
+        Some(url) => {
+            let escaped = words.replace('[', "\\[").replace(']', "\\]");
+            let title = title(el, &label);
+            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == label;
+            if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
+                words
+            } else {
+                format!("[{escaped}]({url}{title})")
+            }
+        }
+        None => words,
+    };
+    Some(format!(" {text} ").into())
 }
 
 pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {

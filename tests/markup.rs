@@ -539,6 +539,41 @@ fn html_links_name_their_target_once() {
 }
 
 #[test]
+fn html_image_map_areas_emit_accessible_links_and_skip_hidden_or_decorative_ones() {
+    let doc = read(
+        "map.html",
+        "<p>Overview</p>\
+         <img src=\"campus.png\" usemap=\"#zones\" alt=\"Campus map\">\
+         <map name=\"zones\">\
+           <area shape=\"rect\" coords=\"0,0,50,50\" href=\"https://example.org/north\" alt=\"North Wing\">\
+           <area shape=\"rect\" coords=\"50,0,100,50\" href=\"https://example.org/south\" alt=\"South [B]\">\
+           <area shape=\"rect\" coords=\"0,50,50,100\" href=\"https://example.org/secret\" alt=\"Hidden Wing\" hidden>\
+           <area shape=\"rect\" coords=\"50,50,100,100\" href=\"https://example.org/decor\" alt=\"Decor\" aria-hidden=\"true\">\
+           <area shape=\"rect\" coords=\"100,0,150,50\" href=\"javascript:void(0)\" alt=\"Scripted\">\
+         </map>\
+         <table><thead><tr><th>Zone</th><th>Map</th></tr></thead><tbody>\
+         <tr><td>Main</td><td><map name=\"t\"><area href=\"https://example.org/cell\" alt=\"CellHotspot\"></map></td></tr>\
+         </tbody></table>",
+    );
+    assert!(
+        doc.content
+            .contains("[North Wing](https://example.org/north)"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("South [B]") && doc.content.contains("https://example.org/south"),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("Scripted"), "{}", doc.content);
+    assert!(doc.content.contains("CellHotspot"), "{}", doc.content);
+    assert!(!doc.content.contains("Hidden Wing"), "{}", doc.content);
+    assert!(!doc.content.contains("Decor"), "{}", doc.content);
+    assert!(!doc.content.contains("javascript:"), "{}", doc.content);
+}
+
+#[test]
 fn html_aria_hidden_hides_nothing_from_the_eye_and_a_formula_is_read_once() {
     // Screen readers skip what `aria-hidden` marks; a person who looks at the page sees it.
     assert_eq!(

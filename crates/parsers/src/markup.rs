@@ -395,6 +395,19 @@ impl<'a> Node<'a> {
             }
             return Ok(());
         }
+        if tag == "area" && matches!(self, Self::Html(_)) {
+            if self.attr("aria-hidden").as_deref() != Some("true")
+                && !matches!(self.attr("role").as_deref(), Some("presentation" | "none"))
+                && let Some(label) = self
+                    .attr("alt")
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| self.attr("aria-label").filter(|v| !v.trim().is_empty()))
+                    .or_else(|| self.attr("title").filter(|v| !v.trim().is_empty()))
+            {
+                words.text.push_str(&format!(" {label} "));
+            }
+            return Ok(());
+        }
         if tag == "math"
             && let Some(alt) = self.attr("alttext")
         {
