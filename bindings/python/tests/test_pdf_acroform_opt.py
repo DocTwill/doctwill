@@ -60,3 +60,38 @@ def test_choice_field_inherits_opt_and_value_from_parent(tmp_path):
     widget = b"<</Type/Annot/Subtype/Widget/Parent 20 0 R/F 4/Rect[72 640 240 660]/DA(/Helv 12 Tf 0 g)>>"
     doc = doctwill.load(build_form(tmp_path / "inherited.pdf", [widget], extra={20: parent}))
     assert "Approved Final" in doc.content and "s_ok" not in doc.content, doc.content
+
+
+def test_widget_does_not_duplicate_identical_page_text_at_same_rect(tmp_path):
+    """A Pushbutton widget whose /MK /CA (or /AP /N) matches text already painted
+    in the page stream inside the same /Rect must not produce 'SubmitSubmit'."""
+    content = b"BT /F 10 Tf 155 603 Td (Submit) Tj ET"
+    ap_stream = stream(
+        b"BT /F 10 Tf 2 4 Td (Submit) Tj ET",
+        b"/Type/XObject/Subtype/Form/BBox[0 0 40 16]/Resources<</Font<</F 5 0 R>>>>",
+    )
+    dup_btn = (
+        b"<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65540/T(Submit)/F 4"
+        b"/Rect[153 598 193 614]/MK<</CA(Submit)>>/AP<</N 20 0 R>>>>"
+    )
+    unique_btn = (
+        b"<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65540/T(Reset)/F 4"
+        b"/Rect[220 598 270 614]/MK<</CA(Reset Form)>>>>"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R 11 0 R]>>>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Annots[10 0 R 11 0 R]/Resources<</Font<</F 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: dup_btn,
+        11: unique_btn,
+        20: ap_stream,
+    }
+    doc = doctwill.load(write(tmp_path / "dup_btn.pdf", dict(sorted(objects.items()))))
+    assert "SubmitSubmit" not in doc.content, doc.content
+    assert doc.content.count("Submit") == 1, doc.content
+    assert "Reset Form" in doc.content, doc.content

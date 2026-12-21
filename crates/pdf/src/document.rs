@@ -5171,7 +5171,7 @@ impl PdfDocument {
         };
 
         let mut all_spans = base_spans;
-        all_spans.extend(widget_spans);
+        Self::append_dedup_widget_spans(&mut all_spans, widget_spans);
 
         if all_spans.is_empty() {
             let page = self.get_page(page_index)?;
@@ -8360,6 +8360,51 @@ impl PdfDocument {
             }
         }
         spans
+    }
+
+    /// Append widget spans while skipping any widget whose text duplicates text
+    /// already painted by the page content stream inside the same widget `/Rect`
+    /// (e.g. pdflatex/Acrobat pushbuttons whose caption is both drawn in the page
+    /// stream and stored in `/MK /CA` or `/AP /N`).
+    fn append_dedup_widget_spans(spans: &mut Vec<TextSpan>, widget_spans: Vec<TextSpan>) {
+        if widget_spans.is_empty() {
+            return;
+        }
+        let norm = |s: &str| -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let base_len = spans.len();
+        for w in widget_spans {
+            let w_norm = norm(&w.text);
+            if w_norm.is_empty() {
+                continue;
+            }
+            let wx0 = w.bbox.x - 2.0;
+            let wx1 = w.bbox.x + w.bbox.width + 2.0;
+            let wy0 = w.bbox.y - 2.0;
+            let wy1 = w.bbox.y + w.bbox.height + 2.0;
+            let mut overlapping: Vec<&TextSpan> = spans[..base_len]
+                .iter()
+                .filter(|s| {
+                    !s.text.trim().is_empty()
+                        && s.bbox.x < wx1
+                        && s.bbox.x + s.bbox.width > wx0
+                        && s.bbox.y < wy1
+                        && s.bbox.y + s.bbox.height > wy0
+                })
+                .collect();
+            let already_painted = overlapping.iter().any(|s| norm(&s.text) == w_norm)
+                || (overlapping.len() >= 2 && {
+                    overlapping.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
+                    let parts: Vec<&str> = overlapping
+                        .iter()
+                        .map(|s| s.text.trim())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    norm(&parts.join(" ")) == w_norm || norm(&parts.join("")) == w_norm
+                });
+            if !already_painted {
+                spans.push(w);
+            }
+        }
     }
 
     fn extract_widget_spans(&self, page_index: usize) -> Vec<TextSpan> {
@@ -19096,7 +19141,10 @@ impl PdfDocument {
 
         let mut spans = base_spans;
         if options.include_form_fields {
-            spans.extend(self.widget_spans_in_frame(page_index, reading_frame));
+            Self::append_dedup_widget_spans(
+                &mut spans,
+                self.widget_spans_in_frame(page_index, reading_frame),
+            );
         }
 
         // B1: stitch a full-width line that the producer drew as adjacent
