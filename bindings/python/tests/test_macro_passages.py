@@ -721,3 +721,44 @@ def test_legacy_xls_vba_macros_in_load_and_ingest(tmp_path):
     assert "Payroll" in procs["Auto_Open"]["text"]
     code_chunks = [p for p in doc.chunks if p["kind"] == "code"]
     assert any("Commission = amount * 0.15" in p["text"] for p in code_chunks)
+
+
+def test_long_macro_search_units_keep_enclosing_loop_and_condition(tmp_path):
+    body = [
+        "Sub ApplyTiers()",
+        "    Dim r As Long, tag As String",
+        "    For r = 2 To 50",
+        '        tag = Worksheets("Report").Cells(r, 1).Value',
+        '        If tag = "ALPHA" Then',
+    ]
+    for i in range(1, 46):
+        body.append(f'            Worksheets("Report").Cells(r, {i + 1}).Value = "TIER-STEP-{i:02d}"')
+    body.extend(
+        [
+            '        ElseIf tag = "OMEGA" Then',
+            '            Worksheets("Report").Cells(r, 2).Value = "FINAL-FLAG"',
+            "        End If",
+            "    Next r",
+            "End Sub",
+        ]
+    )
+    path = tmp_path / "split_scope.xlsm"
+    path.write_bytes(
+        macro_book(
+            project("\r\n".join(body), module="Tiers"),
+            controls=vml(control("Button", "Apply Tiers", macro="[0]!ApplyTiers")),
+        )
+    )
+    (doc,) = doctwill.ingest(path)
+    (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
+    assert len(proc.units) >= 2
+    # Every split unit retains the macro preamble and active loop/branch context.
+    for unit in proc.units[1:]:
+        assert "Macro Tiers.ApplyTiers" in unit["text"]
+        assert "Apply Tiers" in unit["text"]
+        assert "for each r from 2 to 50" in unit["text"]
+    # The unit holding TIER-STEP-45 is still nested inside the ALPHA branch, and no unit ends on a dangling opener.
+    step45 = next(u for u in proc.units if "TIER-STEP-45" in u["text"])
+    assert "if tag is “ALPHA”" in step45["text"]
+    for unit in proc.units:
+        assert not unit["text"].rstrip().endswith(":")
