@@ -1035,3 +1035,27 @@ def test_a_slide_that_does_not_say_whether_it_shows_is_hidden(tmp_path, value, s
     for warnings in (doc.warnings, graph.warnings):
         assert any("whether it shows" in warning for warning in warnings) is (shows is None)
     assert read.status == ("partial" if shows is None else "ok")
+
+
+def test_pptx_omml_math_formats_structure_and_omits_hidden_runs():
+    math_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    mc_ns = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    a14_ns = "http://schemas.microsoft.com/office/drawing/2010/main"
+    word_ns = WORD
+    eq = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}">'
+        '<mc:Choice Requires="a14">'
+        '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Eq"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p><a14:m>"
+        f'<m:oMathPara xmlns:m="{math_ns}" xmlns:w="{word_ns}"><m:oMath>'
+        "<m:f><m:num><m:r><m:t>E</m:t></m:r></m:num>"
+        "<m:den><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:den></m:f>"
+        "<m:r><m:t>=</m:t></m:r>"
+        "<m:rad><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>"
+        "<m:r><w:rPr><w:vanish/></w:rPr><m:t>SECRET</m:t></m:r>"
+        "</m:oMath></m:oMathPara></a14:m></a:p></p:txBody></p:sp>"
+        "</mc:Choice></mc:AlternateContent>"
+    )
+    doc = read(deck(eq), "math.pptx")
+    assert "E/c^{2}=√(x)" in doc.content
+    assert "SECRET" not in doc.content

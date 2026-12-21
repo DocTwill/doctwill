@@ -10,10 +10,13 @@ use super::package::{self, Edits, Package};
 use super::xml::Tags;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
+use memchr::memmem;
 use quick_xml::{
     Reader,
+    escape::escape,
     events::{BytesStart, Event},
 };
+use roxmltree::Node;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
@@ -75,23 +78,59 @@ pub(super) fn arrange(
             xml => xml?,
         };
         if !name.starts_with("ppt/slides/") && !diagram {
-            if let Some(updated) = xml.as_deref().and_then(super::names::canonical) {
-                parts.insert(name, updated);
+            if let Some(mut text) = xml {
+                let mut changed = false;
+                if let Some(updated) = super::names::canonical(&text) {
+                    text = updated;
+                    changed = true;
+                }
+                if let Some(updated) = rewrite_math(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
+                if changed {
+                    parts.insert(name, text);
+                }
             }
             continue;
         }
         if diagram {
-            if let Some(updated) = xml.as_deref().and_then(diagram_breaks) {
-                parts.insert(name, updated);
+            if let Some(mut text) = xml {
+                let mut changed = false;
+                if let Some(updated) = diagram_breaks(&text) {
+                    text = updated;
+                    changed = true;
+                }
+                if let Some(updated) = rewrite_math(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
+                if changed {
+                    parts.insert(name, text);
+                }
             }
             continue;
         }
         if let Some(text) = &xml {
             media.slide(package, limits, &name, text);
         }
-        if let Some(Ok(updated)) = xml.map(|xml| prepare(xml, &name, skipped, hidden)) {
-            parts.extend(updated.map(|xml| (name, xml)));
-            continue;
+        if let Some(text) = xml {
+            let has_math = memmem::find(text.as_bytes(), b"oMath").is_some();
+            let backup = has_math.then(|| text.clone());
+            if let Ok(updated) = prepare(text, &name, skipped, hidden) {
+                let mut changed = updated.is_some();
+                let mut body = updated.or(backup);
+                if let Some(ref current) = body
+                    && let Some(with_math) = rewrite_math(current, limits)?
+                {
+                    body = Some(with_math);
+                    changed = true;
+                }
+                if changed && let Some(body) = body {
+                    parts.insert(name, body);
+                }
+                continue;
+            }
         }
         // A slide that cannot be followed stays as stored, for the shared reader to judge. That
         // one would tell what the slide hides.
@@ -172,6 +211,101 @@ fn prepare(
         hidden.guessed = true;
     }
     Ok(updated.or((renamed || quiet.is_some()).then_some(xml)))
+}
+
+const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+
+fn drawing_node(node: Node<'_, '_>) -> bool {
+    matches!(
+        node.tag_name().namespace(),
+        Some(DRAWING_NS | DRAWING_STRICT_NS)
+    )
+}
+
+fn math_run_hidden(run: Node<'_, '_>) -> bool {
+    run.children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "rPr")
+        .flat_map(|rpr| rpr.children())
+        .any(|p| {
+            p.is_element()
+                && p.tag_name().name() == "vanish"
+                && p.attribute("val")
+                    .or_else(|| {
+                        p.attributes()
+                            .find(|a| a.name() == "val")
+                            .map(|a| a.value())
+                    })
+                    .is_none_or(|v| truth(v) != Some(false))
+        })
+}
+
+/// Format OMML equations (`<a14:m><m:oMathPara>`/`<m:oMath>`) inside PPTX slides, diagrams,
+/// and notes using `office_math` so operators, fractions, scripts, radicals and delimiters
+/// survive and vanished runs stay out.
+fn rewrite_math(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
+    if memmem::find(xml.as_bytes(), b"oMath").is_none() {
+        return Ok(None);
+    }
+    let doc = match crate::tree::parse(xml) {
+        Ok(doc) => doc,
+        Err(error @ Error::Limit(..)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let mut edits = Edits::new();
+    let mut through = 0usize;
+    let mut extra = 0usize;
+    for node in doc.descendants().filter(Node::is_element) {
+        if node.range().start < through {
+            continue;
+        }
+        if !matches!(node.tag_name().name(), "oMathPara" | "oMath") || !super::math::is_math(node) {
+            continue;
+        }
+        let Some(para) = node
+            .ancestors()
+            .skip(1)
+            .find(|n| drawing_node(*n) && n.tag_name().name() == "p")
+        else {
+            continue;
+        };
+        let prefix = package::prefix(para);
+        let target = node
+            .parent_element()
+            .filter(|p| {
+                p.tag_name().name() == "m"
+                    && p.children()
+                        .filter(Node::is_element)
+                        .all(|c| super::math::is_math(c))
+            })
+            .unwrap_or(node);
+        let formatted = if target == node {
+            super::math::format(node, &math_run_hidden)
+        } else {
+            let parts: Vec<String> = target
+                .children()
+                .filter(|c| c.is_element() && super::math::is_math(*c))
+                .map(|c| super::math::format(c, &math_run_hidden))
+                .filter(|s| !s.is_empty())
+                .collect();
+            parts.join(" ")
+        };
+        let replacement = if formatted.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<{prefix}r><{prefix}t>{}</{prefix}t></{prefix}r>",
+                escape(&formatted)
+            )
+        };
+        extra = extra.saturating_add(replacement.len().saturating_sub(target.range().len()));
+        if xml.len().saturating_add(extra) > limits.max_archive_bytes {
+            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+        }
+        through = target.range().end;
+        edits.push((target.range(), replacement));
+    }
+    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
 }
 
 /// Whether a slide says that it or a shape on it does not show. This looks at the bytes alone, so
