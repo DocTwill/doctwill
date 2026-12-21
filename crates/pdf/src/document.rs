@@ -13959,14 +13959,45 @@ impl PdfDocument {
     /// block position, so a mid-body heading is NOT split across the gutter.
     fn reorder_column_major_with_bands(spans: &mut Vec<crate::layout::TextSpan>, gutter_x: f32) {
         use crate::layout::TextSpan;
+        let ink_left = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_start().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.x + s.bbox.width;
+            }
+            let lead = all - trimmed;
+            if lead == 0 {
+                return s.bbox.x;
+            }
+            if s.char_x_offsets.len() == all {
+                s.char_x_offsets[lead].clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+            } else {
+                s.bbox.x + s.bbox.width * (lead as f32 / all as f32)
+            }
+        };
+        let ink_right = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_end().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.x;
+            }
+            let raw_right = if trimmed == all {
+                s.bbox.x + s.bbox.width
+            } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
+                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
+                    .clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+            } else {
+                s.bbox.x + s.bbox.width * (trimmed as f32 / all as f32)
+            };
+            let max_ink = s.bbox.x + trimmed as f32 * (s.font_size * 0.70).max(3.5);
+            raw_right.min(max_ink)
+        };
         // A genuine full-width BAND (title/heading/footer that spans both
         // columns) extends meaningfully on BOTH sides of the gutter. Require an
         // 8pt overhang each side so a column item whose bbox merely *clips* the
         // gutter by a few points — e.g. a hanging reference number ("42.") at the
         // right column's left edge, or a wrapped line reaching just past the
         // gutter — is NOT mistaken for a band and pulled out of its column.
-        let crosses =
-            |s: &TextSpan| s.bbox.x < gutter_x - 8.0 && s.bbox.x + s.bbox.width > gutter_x + 8.0;
         let mut src = std::mem::take(spans);
         // Top→bottom, then left→right within a row. Quantize Y to the row band
         // (`row_aware_span_cmp`) so sub-point baseline jitter between spans on
@@ -14047,17 +14078,68 @@ impl PdfDocument {
         };
         let mut i = 0;
         while i < src.len() {
-            let y0 = src[i].bbox.y;
+            let mut y0 = src[i].bbox.y;
+            let mut h0 = src[i].bbox.height.abs().max(src[i].font_size).max(1.0);
+            let mut y1 = y0 + h0;
+            let mut row_fs = src[i].font_size.max(1.0);
             let mut row: Vec<TextSpan> = Vec::new();
-            while i < src.len() && (src[i].bbox.y - y0).abs() <= 3.0 {
+            while i < src.len() {
+                let s = &src[i];
+                let dy = (s.bbox.y - y0).abs();
+                let sh = s.bbox.height.abs().max(s.font_size).max(1.0);
+                let sy0 = s.bbox.y;
+                let sy1 = sy0 + sh;
+                let overlap = y1.min(sy1) - y0.max(sy0);
+                let small_script = s.font_size < row_fs * 0.85 || row_fs < s.font_size * 0.85;
+                let same_row = dy <= 3.0
+                    || (small_script
+                        && dy <= 0.55 * row_fs.max(s.font_size)
+                        && overlap >= 0.45 * h0.min(sh));
+                if !same_row {
+                    break;
+                }
+                if s.font_size > row_fs {
+                    y0 = sy0;
+                    h0 = sh;
+                    y1 = sy1;
+                    row_fs = s.font_size;
+                }
                 row.push(src[i].clone());
                 i += 1;
             }
-            if row.iter().any(crosses) {
+            row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
+            let non_blank: Vec<&TextSpan> =
+                row.iter().filter(|s| !s.text.trim().is_empty()).collect();
+            let mut is_band = false;
+            if let Some(&first) = non_blank.first() {
+                let mut run_l = ink_left(first);
+                let mut run_r = ink_right(first);
+                let mut run_fs = first.font_size;
+                for &s in &non_blank[1..] {
+                    let sl = ink_left(s);
+                    let sr = ink_right(s);
+                    let max_word_gap = 0.50 * run_fs.min(s.font_size).clamp(6.0, 18.0);
+                    if sl - run_r <= max_word_gap {
+                        run_r = run_r.max(sr);
+                        run_fs = run_fs.max(s.font_size);
+                    } else {
+                        if run_l < gutter_x - 8.0 && run_r > gutter_x + 8.0 {
+                            is_band = true;
+                            break;
+                        }
+                        run_l = sl;
+                        run_r = sr;
+                        run_fs = s.font_size;
+                    }
+                }
+                if run_l < gutter_x - 8.0 && run_r > gutter_x + 8.0 {
+                    is_band = true;
+                }
+            }
+            if is_band {
                 // Full-width band row: flush the columns above it, then emit the
                 // band whole (left→right), keeping it out of the column stream.
                 flush(&mut col_buf, &mut out);
-                row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
                 out.append(&mut row);
             } else {
                 col_buf.append(&mut row);

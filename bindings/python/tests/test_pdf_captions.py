@@ -148,7 +148,8 @@ def figure(page, lines, size=8.5):
 def test_pieces_that_a_font_change_scattered_come_together(tmp_path):
     result = read(tmp_path / "scattered.pdf", lambda page: figure(page, TRIAL))
     assert result.complete()
-    assert result.doc.metadata["reflowed_pages"] == [1]
+    # Band-aware two-column splitting keeps the full-width caption intact on the
+    # first pass without tearing it across the inline italic font switch.
     caption = (
         "**Figure 2.** Height of the plants in the second week of the trial (*p* < 0.05) and in the last week"
         " (*p* < 0.01) for both groups, with the range in each week."

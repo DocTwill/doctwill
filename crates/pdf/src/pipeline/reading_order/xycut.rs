@@ -519,6 +519,11 @@ impl XYCutStrategy {
                 result.extend(self.partition_indexed_depth(all_spans, &below, depth + 1));
                 return result;
             }
+            if let Some(result) =
+                self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
+            {
+                return result;
+            }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
                 .copied()
@@ -539,14 +544,18 @@ impl XYCutStrategy {
         // Narrow-gutter prose detector — second pass for layouts
         // where the line-start cluster shape is masked by outlier
         // singletons (title / caption / equation rows scattering
-        // extra clusters that block the primary detector). Cuts
-        // directly at the gap-cluster centre WITHOUT peeling a
-        // Y-band first: for these pages `find_vertical_split`
-        // tends to fire on mid-body paragraph gaps and bisect
-        // the body across the peel — both halves then lose
-        // enough gutter signal that the column cut never reaches
-        // them on recursion.
+        // extra clusters that block the primary detector). Separate
+        // full-width / centered band rows that cross or bridge the
+        // gutter before cutting columns at `gutter_x` so titles,
+        // authors, affiliations, emails, and footers stay intact in
+        // their vertical band (§14.8.3) while body columns stay
+        // unbisected by mid-body paragraph gaps.
         if let Some(gutter_x) = self.detect_narrow_gutter_prose(all_spans, indices, region_kind) {
+            if let Some(result) =
+                self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
+            {
+                return result;
+            }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
                 .copied()
@@ -574,36 +583,251 @@ impl XYCutStrategy {
             return vec![self.sort_indices(all_spans, indices)];
         }
 
-        let split_h =
-            |s: &Self, sp: &[TextSpan], idx: &[usize]| s.find_horizontal_split_indexed(sp, idx);
-        let split_v =
-            |s: &Self, sp: &[TextSpan], idx: &[usize]| s.find_vertical_split_indexed(sp, idx);
-
-        let first_split = if self.prefer_horizontal {
-            split_h
-        } else {
-            split_v
-        };
-        let second_split = if self.prefer_horizontal {
-            split_v
-        } else {
-            split_h
-        };
-
-        if let Some((a, b)) = first_split(self, all_spans, indices) {
+        let try_h = || -> Option<Vec<Vec<usize>>> {
+            let (split_x, a, b) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            if depth == 0 && region_kind == RegionKind::Prose {
+                if let Some(banded) =
+                    self.split_two_column_with_bands(all_spans, indices, split_x, depth)
+                {
+                    return Some(banded);
+                }
+            }
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
-            return result;
-        }
-
-        if let Some((a, b)) = second_split(self, all_spans, indices) {
+            Some(result)
+        };
+        let try_v = || -> Option<Vec<Vec<usize>>> {
+            let (a, b) = self.find_vertical_split_indexed(all_spans, indices)?;
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
+            Some(result)
+        };
+
+        if self.prefer_horizontal {
+            if let Some(result) = try_h().or_else(try_v) {
+                return result;
+            }
+        } else if let Some(result) = try_v().or_else(try_h) {
             return result;
         }
 
         // No split found, return as single group
         vec![self.sort_indices(all_spans, indices)]
+    }
+
+    /// Separate full-width / centered band rows (titles, authors, affiliations,
+    /// emails, mid-body headings, footers) from two-column body blocks around
+    /// `gutter_x` per ISO 32000-1 §14.8.3.
+    ///
+    /// Returns `None` when no visual row crosses or word-bridges `gutter_x` (so
+    /// pure two-column regions fall through to the caller's plain `(left, right)`
+    /// split unchanged) or when separating bands would leave no genuine
+    /// two-column block.
+    fn split_two_column_with_bands(
+        &self,
+        all_spans: &[TextSpan],
+        indices: &[usize],
+        gutter_x: f32,
+        depth: u32,
+    ) -> Option<Vec<Vec<usize>>> {
+        if indices.len() < 4 {
+            return None;
+        }
+        let mut x_min = f32::MAX;
+        let mut x_max = f32::MIN;
+        for &idx in indices {
+            x_min = x_min.min(all_spans[idx].bbox.left());
+            x_max = x_max.max(all_spans[idx].bbox.right());
+        }
+        let region_w = x_max - x_min;
+        if region_w < 100.0 {
+            return None;
+        }
+        // Only apply two-column band separation around a roughly centered
+        // two-column gutter (excludes 3-column 1/3 cuts and narrow sidebars).
+        let gutter_frac = (gutter_x - x_min) / region_w;
+        if !(0.40..=0.60).contains(&gutter_frac) {
+            return None;
+        }
+        let ink_left = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_start().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.right();
+            }
+            let lead = all - trimmed;
+            if lead == 0 {
+                return s.bbox.left();
+            }
+            if s.char_x_offsets.len() == all {
+                s.char_x_offsets[lead].clamp(s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (lead as f32 / all as f32)
+            }
+        };
+        let ink_right = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_end().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.left();
+            }
+            let raw_right = if trimmed == all {
+                s.bbox.right()
+            } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
+                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
+                    .clamp(s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
+            };
+            // Cap against inflated advance widths so a left-column line cannot
+            // falsely reach across a narrow gutter into the right column.
+            let max_ink = s.bbox.left() + trimmed as f32 * (s.font_size * 0.70).max(3.5);
+            raw_right.min(max_ink)
+        };
+
+        let mut sorted: Vec<usize> = indices.to_vec();
+        sorted.sort_by(|&a, &b| {
+            crate::utils::safe_float_cmp(all_spans[b].bbox.y, all_spans[a].bbox.y).then_with(|| {
+                crate::utils::safe_float_cmp(all_spans[a].bbox.left(), all_spans[b].bbox.left())
+            })
+        });
+
+        // Group into visual rows. Allow a smaller raised/lowered superscript or
+        // subscript (e.g. author affiliation marks) that vertically overlaps the
+        // row to stay on its host row without merging equal-size adjacent lines.
+        let mut rows: Vec<(Vec<usize>, bool)> = Vec::new();
+        let mut i = 0;
+        while i < sorted.len() {
+            let anchor = &all_spans[sorted[i]];
+            let mut y0 = anchor.bbox.y;
+            let mut h0 = anchor.bbox.height.abs().max(anchor.font_size).max(1.0);
+            let mut y1 = y0 + h0;
+            let mut row_fs = anchor.font_size.max(1.0);
+            let mut row = vec![sorted[i]];
+            i += 1;
+            while i < sorted.len() {
+                let s = &all_spans[sorted[i]];
+                let dy = (s.bbox.y - y0).abs();
+                let sh = s.bbox.height.abs().max(s.font_size).max(1.0);
+                let sy0 = s.bbox.y;
+                let sy1 = sy0 + sh;
+                let overlap = y1.min(sy1) - y0.max(sy0);
+                let small_script = s.font_size < row_fs * 0.85 || row_fs < s.font_size * 0.85;
+                let same_row = dy <= 3.0
+                    || (small_script
+                        && dy <= 0.55 * row_fs.max(s.font_size)
+                        && overlap >= 0.45 * h0.min(sh));
+                if !same_row {
+                    break;
+                }
+                if s.font_size > row_fs {
+                    y0 = sy0;
+                    h0 = sh;
+                    y1 = sy1;
+                    row_fs = s.font_size;
+                }
+                row.push(sorted[i]);
+                i += 1;
+            }
+            row.sort_by(|&a, &b| {
+                crate::utils::safe_float_cmp(all_spans[a].bbox.left(), all_spans[b].bbox.left())
+            });
+            let non_blank: Vec<usize> = row
+                .iter()
+                .copied()
+                .filter(|&idx| !all_spans[idx].text.trim().is_empty())
+                .collect();
+            let mut is_band = false;
+            if let Some(&first) = non_blank.first() {
+                let mut run_l = ink_left(&all_spans[first]);
+                let mut run_r = ink_right(&all_spans[first]);
+                let mut run_fs = all_spans[first].font_size;
+                for &idx in &non_blank[1..] {
+                    let s = &all_spans[idx];
+                    let sl = ink_left(s);
+                    let sr = ink_right(s);
+                    let max_word_gap = 0.50 * run_fs.min(s.font_size).clamp(6.0, 18.0);
+                    if sl - run_r <= max_word_gap {
+                        run_r = run_r.max(sr);
+                        run_fs = run_fs.max(s.font_size);
+                    } else {
+                        if run_l < gutter_x - 8.0 && run_r > gutter_x + 8.0 {
+                            is_band = true;
+                            break;
+                        }
+                        run_l = sl;
+                        run_r = sr;
+                        run_fs = s.font_size;
+                    }
+                }
+                if run_l < gutter_x - 8.0 && run_r > gutter_x + 8.0 {
+                    is_band = true;
+                }
+            }
+            rows.push((row, is_band));
+        }
+
+        let band_rows = rows.iter().filter(|(_, is_band)| *is_band).count();
+        // Require a genuine multi-row body (>= 12 rows), at least one band row,
+        // and ensure band rows remain a minority (< 1/3) of the region (guards
+        // against single-column pages, short math/form sub-regions, and 3-column
+        // pages whose middle column crosses `gutter_x` on most rows).
+        if rows.len() < 12 || band_rows == 0 || band_rows * 3 >= rows.len() {
+            return None;
+        }
+        let mut col_left = 0usize;
+        let mut col_right = 0usize;
+        for (r, is_band) in &rows {
+            if !is_band {
+                for &idx in r {
+                    if all_spans[idx].bbox.left() < gutter_x {
+                        col_left += 1;
+                    } else {
+                        col_right += 1;
+                    }
+                }
+            }
+        }
+        let col_total = col_left + col_right;
+        if col_total == 0 || col_left * 4 < col_total || col_right * 4 < col_total {
+            return None;
+        }
+
+        let mut result: Vec<Vec<usize>> = Vec::new();
+        let mut band_buf: Vec<usize> = Vec::new();
+        let mut col_buf: Vec<usize> = Vec::new();
+
+        let flush_cols = |col_buf: &mut Vec<usize>, result: &mut Vec<Vec<usize>>| {
+            if col_buf.is_empty() {
+                return;
+            }
+            let (left, right): (Vec<usize>, Vec<usize>) = std::mem::take(col_buf)
+                .into_iter()
+                .partition(|&idx| all_spans[idx].bbox.left() < gutter_x);
+            if !left.is_empty() {
+                result.extend(self.partition_indexed_depth(all_spans, &left, depth + 1));
+            }
+            if !right.is_empty() {
+                result.extend(self.partition_indexed_depth(all_spans, &right, depth + 1));
+            }
+        };
+
+        for (mut row, is_band) in rows {
+            if is_band {
+                flush_cols(&mut col_buf, &mut result);
+                band_buf.append(&mut row);
+            } else {
+                if !band_buf.is_empty() {
+                    result.push(std::mem::take(&mut band_buf));
+                }
+                col_buf.append(&mut row);
+            }
+        }
+        if !band_buf.is_empty() {
+            result.push(band_buf);
+        }
+        flush_cols(&mut col_buf, &mut result);
+        Some(result)
     }
 
     /// Classifier verdict for a region — used to gate the tight-gutter
@@ -1469,6 +1693,15 @@ impl XYCutStrategy {
         all_spans: &[TextSpan],
         indices: &[usize],
     ) -> Option<(Vec<usize>, Vec<usize>)> {
+        let (_, left, right) = self.find_horizontal_split_with_x(all_spans, indices)?;
+        Some((left, right))
+    }
+
+    fn find_horizontal_split_with_x(
+        &self,
+        all_spans: &[TextSpan],
+        indices: &[usize],
+    ) -> Option<(f32, Vec<usize>, Vec<usize>)> {
         let profile = self.horizontal_projection_indexed(all_spans, indices)?;
 
         // The corridor the cut is taken through: the profile's valley where
@@ -1917,7 +2150,7 @@ impl XYCutStrategy {
             return None;
         }
 
-        Some((left, right))
+        Some((split_x, left, right))
     }
 
     /// Fallback column split: find the deepest trough between the two

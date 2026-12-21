@@ -464,3 +464,62 @@ def test_numbers_of_a_table_that_stand_evenly_stay_in_their_columns(tmp_path):
     text = doctwill.load(page(tmp_path / "evenly.pdf", content)).content
     table = [line for line in text.splitlines() if line.startswith("|") and "---" not in line]
     assert [[c.strip() for c in line.strip("|").split("|")] for line in table] == [list(r) for r in rows]
+
+
+def test_two_column_paper_full_width_title_and_authors_stay_together(tmp_path):
+    """A full-width centered title, author line with superscript affiliation marks,
+    and email line drawn as multiple word spans above a two-column academic body
+    must stay intact in reading order above both columns, not be sliced across the
+    body gutter."""
+    content = b""
+    # Full-width centered title drawn as separate TJ/Tj word spans bridging x=306.
+    x = 80.0
+    for word in ("Trace-based", "Just-in-Time", "Type", "Specialization", "for", "Dynamic"):
+        content += t(x, 76, word, 16, b"F2")
+        x += width(word, 16) + 5.0
+    content += t(265, 98, "Languages", 16, b"F2")
+
+    # Author line with raised affiliation marks bridging x=306.
+    x = 82.0
+    authors = [
+        ("Alice North", "*"),
+        (", Bob South", "*"),
+        (", Carol East", "+"),
+        (", Dave West", "*"),
+        (", Eve Center", "+"),
+    ]
+    for name, mark in authors:
+        content += t(x, 134, name, 11)
+        x += width(name, 11)
+        content += t(x + 0.5, 130.5, mark, 7)
+        x += width(mark, 7) + 1.0
+
+    # Centered email line bridging x=306.
+    content += t(105, 158, "{alice,bob,carol,dave,eve}", 9)
+    content += t(105 + width("{alice,bob,carol,dave,eve}", 9) + 1.0, 158, "@example.org", 9)
+
+    # Dense two-column body below (left col x=54..262, right col x=320..528, gutter=291).
+    left_lines = [f"Left column line {n:02d} explains loop tracing." for n in range(1, 26)]
+    right_lines = [f"Right column line {n:02d} reports speedups well." for n in range(1, 26)]
+    for n, (l_txt, r_txt) in enumerate(zip(left_lines, right_lines, strict=True)):
+        y = 220 + n * 14
+        content += t(54, y, l_txt, 8.5)
+        content += t(320, y, r_txt, 8.5)
+
+    text, _ = read(tmp_path / "two_col_paper.pdf", content)
+    flat = key(text)
+    title_key = key("Trace-based Just-in-Time Type Specialization for Dynamic Languages")
+    authors_key = key("Alice North Bob South Carol East Dave West Eve Center")
+    email_key = key("alice bob carol dave eve example org")
+    left_key = key(" ".join(left_lines))
+    right_key = key(" ".join(right_lines))
+    assert title_key in flat, f"title split in:\n{text[:800]}"
+    assert authors_key in flat, f"authors split in:\n{text[:800]}"
+    assert email_key in flat, f"email split in:\n{text[:800]}"
+    assert (
+        flat.index(title_key)
+        < flat.index(authors_key)
+        < flat.index(email_key)
+        < flat.index(left_key)
+        < flat.index(right_key)
+    ), text[:1000]
