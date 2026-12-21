@@ -66,7 +66,16 @@ impl Parts {
             let mut retry = MessageStream::new(&with_nl);
             let retry_complete = retry.parse_headers(&self.parser, &mut retry_headers);
             if !retry_headers.is_empty() {
-                part.headers = retry_headers.into_iter().map(|h| h.into_owned()).collect();
+                let cap = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+                part.headers = retry_headers
+                    .into_iter()
+                    .map(|mut h| {
+                        h.offset_field = h.offset_field.min(cap);
+                        h.offset_start = h.offset_start.min(cap);
+                        h.offset_end = h.offset_end.min(cap);
+                        h.into_owned()
+                    })
+                    .collect();
                 complete = retry_complete;
             }
         }
