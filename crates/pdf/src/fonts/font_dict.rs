@@ -3596,11 +3596,137 @@ impl FontInfo {
             return Some(600.0); // Monospace
         }
         let is_times = std14.is_times;
-        let code = char_code as u8;
-        if let Some(w) = self.winansi_punctuation_width(std14, is_times, is_bold, code) {
-            return Some(w);
+        if char_code > 255 {
+            return None;
         }
-        self.std14_width(std14, is_times, is_bold, code)
+        let code = char_code as u8;
+        match &self.encoding {
+            Encoding::Custom(mappings) => {
+                if let Some(&ch) = mappings.get(&code) {
+                    return self.std14_unicode_width(std14, is_times, is_bold, ch);
+                }
+                self.std14_width(std14, is_times, is_bold, code)
+            }
+            Encoding::Standard(name) => {
+                if (32..=126).contains(&code) {
+                    return self.std14_width(std14, is_times, is_bold, code);
+                }
+                if let Some(w) = self.winansi_punctuation_width(std14, is_times, is_bold, code) {
+                    return Some(w);
+                }
+                let ch = standard_encoding_lookup(name, code).and_then(|s| s.chars().next())?;
+                self.std14_unicode_width(std14, is_times, is_bold, ch)
+            }
+            Encoding::Identity => self.std14_width(std14, is_times, is_bold, code),
+        }
+    }
+
+    /// Adobe Core-14 AFM widths for any Unicode character reachable via
+    /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
+    /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
+    fn std14_unicode_width(
+        &self,
+        std14: Std14Flags,
+        is_times: bool,
+        is_bold: bool,
+        ch: char,
+    ) -> Option<f32> {
+        if ch.is_ascii() {
+            return self.std14_width(std14, is_times, is_bold, ch as u8);
+        }
+        // In Adobe Core-14 AFM, all accented Latin letters share their ASCII
+        // base letter's exact width except lowercase accented `i` (`ì í î ï`),
+        // which are 278 in all 8 proportional faces (even Helvetica regular
+        // where plain `i` is 222).
+        let base_ascii = match ch {
+            '\u{00A0}' => Some(b' '),
+            '\u{00AD}' => Some(b'-'),
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some(b'A'),
+            'Ç' => Some(b'C'),
+            'È' | 'É' | 'Ê' | 'Ë' => Some(b'E'),
+            'Ì' | 'Í' | 'Î' | 'Ï' => Some(b'I'),
+            'Ñ' => Some(b'N'),
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => Some(b'O'),
+            'Š' => Some(b'S'),
+            'Ù' | 'Ú' | 'Û' | 'Ü' => Some(b'U'),
+            'Ý' | 'Ÿ' => Some(b'Y'),
+            'Ž' => Some(b'Z'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => Some(b'a'),
+            'ç' => Some(b'c'),
+            'è' | 'é' | 'ê' | 'ë' => Some(b'e'),
+            'ì' | 'í' | 'î' | 'ï' | 'ı' => return Some(278.0),
+            'ñ' => Some(b'n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => Some(b'o'),
+            'š' => Some(b's'),
+            'ù' | 'ú' | 'û' | 'ü' => Some(b'u'),
+            'ý' | 'ÿ' => Some(b'y'),
+            'ž' => Some(b'z'),
+            _ => None,
+        };
+        if let Some(ascii) = base_ascii {
+            return self.std14_width(std14, is_times, is_bold, ascii);
+        }
+        // Non-decomposable Adobe Core-14 AFM widths:
+        // (Times-Roman, Times-Bold, Times-Italic, Times-BoldItalic, Helvetica, Helvetica-Bold)
+        let (t_ro, t_bo, t_it, t_bi, h_reg, h_bo) = match ch {
+            '¡' => (333.0, 333.0, 389.0, 389.0, 333.0, 333.0),
+            '¢' | '£' | '¤' | '¥' | '§' | '«' | '»' | 'ƒ' | '†' | '‡' | '€' | '–' => {
+                (500.0, 500.0, 500.0, 500.0, 556.0, 556.0)
+            }
+            '¦' => (200.0, 220.0, 275.0, 220.0, 260.0, 280.0),
+            '¨' | '¯' | '´' | '¸' | 'ˆ' | 'ˇ' | '˘' | '˙' | '˚' | '˛' | '˜' | '˝' | '‹' | '›' => {
+                (333.0, 333.0, 333.0, 333.0, 333.0, 333.0)
+            }
+            '©' | '®' => (760.0, 747.0, 760.0, 747.0, 737.0, 737.0),
+            'ª' => (276.0, 300.0, 276.0, 266.0, 370.0, 370.0),
+            '¬' => (564.0, 570.0, 675.0, 606.0, 584.0, 584.0),
+            '°' => (400.0, 400.0, 400.0, 400.0, 400.0, 400.0),
+            '±' | '×' | '÷' => (564.0, 570.0, 675.0, 570.0, 584.0, 584.0),
+            '¹' | '²' | '³' => (300.0, 300.0, 300.0, 300.0, 333.0, 333.0),
+            'µ' => (500.0, 556.0, 500.0, 576.0, 556.0, 611.0),
+            '¶' => (453.0, 540.0, 523.0, 500.0, 537.0, 556.0),
+            '·' => (250.0, 250.0, 250.0, 250.0, 278.0, 278.0),
+            'º' => (310.0, 330.0, 310.0, 300.0, 365.0, 365.0),
+            '¼' | '½' | '¾' => (750.0, 750.0, 750.0, 750.0, 834.0, 834.0),
+            '¿' => (444.0, 500.0, 500.0, 500.0, 611.0, 611.0),
+            'Æ' => (889.0, 1000.0, 889.0, 944.0, 1000.0, 1000.0),
+            'Ð' => (722.0, 722.0, 722.0, 722.0, 722.0, 722.0),
+            'Ø' => (722.0, 778.0, 722.0, 722.0, 778.0, 778.0),
+            'Þ' => (556.0, 611.0, 611.0, 611.0, 667.0, 667.0),
+            'ß' => (500.0, 556.0, 500.0, 500.0, 611.0, 611.0),
+            'æ' => (667.0, 722.0, 667.0, 722.0, 889.0, 889.0),
+            'ð' => (500.0, 500.0, 500.0, 500.0, 556.0, 611.0),
+            'ø' => (500.0, 500.0, 500.0, 500.0, 611.0, 611.0),
+            'þ' => (500.0, 556.0, 500.0, 500.0, 556.0, 611.0),
+            'Ł' => (611.0, 667.0, 556.0, 611.0, 556.0, 611.0),
+            'ł' => (278.0, 278.0, 278.0, 278.0, 222.0, 278.0),
+            'Œ' => (889.0, 1000.0, 944.0, 944.0, 1000.0, 1000.0),
+            'œ' => (722.0, 722.0, 667.0, 722.0, 944.0, 944.0),
+            '—' | '…' => (1000.0, 1000.0, 889.0, 1000.0, 1000.0, 1000.0),
+            '‘' | '’' | '‚' => (333.0, 333.0, 333.0, 333.0, 222.0, 278.0),
+            '“' | '”' | '„' => (444.0, 500.0, 556.0, 500.0, 333.0, 500.0),
+            '•' => (350.0, 350.0, 350.0, 350.0, 350.0, 350.0),
+            '‰' => (1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0),
+            '⁄' => (167.0, 167.0, 167.0, 167.0, 278.0, 278.0),
+            '™' => (980.0, 1000.0, 980.0, 1000.0, 1000.0, 1000.0),
+            'ﬁ' | 'ﬂ' => (556.0, 556.0, 500.0, 556.0, 500.0, 611.0),
+            _ => return None,
+        };
+        if is_times {
+            Some(if std14.is_bold_italic {
+                t_bi
+            } else if is_bold {
+                t_bo
+            } else if std14.is_italic {
+                t_it
+            } else {
+                t_ro
+            })
+        } else if std14.is_helvetica {
+            Some(if is_bold { h_bo } else { h_reg })
+        } else {
+            None
+        }
     }
 
     /// Standard-14 widths for the WinAnsi punctuation above ASCII.

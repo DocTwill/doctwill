@@ -387,3 +387,29 @@ def test_points_that_the_page_draws_stay(tmp_path):
     words = content(path)
     assert words.count("Rate 4.76 percent") == 2
     assert re.search(r"123 ?\. ?45", words)
+
+
+def test_standard14_non_ascii_and_differences_use_afm_widths(tmp_path):
+    """Standard-14 fonts omitting /Widths must resolve Adobe Core-14 AFM widths
+    for non-ASCII WinAnsi/MacRoman/Standard and /Differences glyphs (such as
+    /ellipsis, /Eacute, /Ntilde, /eacute, /iacute, /oacute) so same-line Td
+    continuations neither insert spaces nor split words."""
+    times_diff_enc = (
+        b"<</Type/Encoding/Differences[133/ellipsis 201/Eacute 209/Ntilde 233/eacute 237/iacute 243/oacute]>>"
+    )
+    times_font = b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding 7 0 R>>"
+    lines = (
+        b"BT /F2 10 Tf 50 700 Td (\x85\x85\x85\x85\x85\x85 domicili) Tj 95.84 0 Td (o actual) Tj ET\n"
+        b"BT /F2 10 Tf 50 670 Td (B\xc9JAR PE\xd1ARANDA DE BRAC) Tj 139.17 0 Td (AMONTE) Tj ET\n"
+        b"BT /F2 10 Tf 50 640 Td (t\xedtulo est\xe9 a disp) Tj 65.28 0 Td (osici\xf3n) Tj ET\n"
+    )
+    path = page(
+        tmp_path / "std14_diff_widths.pdf",
+        lines,
+        {6: times_font, 7: times_diff_enc},
+        fonts=b"/F2 6 0 R",
+    )
+    out = doctwill.load(path).content
+    assert "domicilio actual" in out, out
+    assert "BRACAMONTE" in out, out
+    assert "disposición" in out, out
