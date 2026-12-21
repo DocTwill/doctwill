@@ -46,7 +46,8 @@ impl Content {
     ) -> Result<Option<String>> {
         let ruby = memmem::find(xml.as_bytes(), b"ruby").is_some();
         let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
-        if !ruby && !math && !misplaced && !textual_branch(xml) && !loose_break(xml) {
+        let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
+        if !ruby && !math && !ptab && !misplaced && !textual_branch(xml) && !loose_break(xml) {
             return Ok(None);
         }
         if (ruby || math) && self.styles.is_none() {
@@ -98,6 +99,13 @@ impl Content {
                         .any(|n| word(n) && n.has_tag_name("p"));
                     let formatted = super::math::format(node, &|run| self.hidden(run));
                     let replacement = math_xml(&prefix, &formatted, in_para);
+                    self.charge(replacement.len().saturating_sub(node.range().len()))?;
+                    through = node.range().end;
+                    edits.push((node.range(), replacement));
+                }
+                "ptab" if word(node) => {
+                    let prefix = package::prefix(node);
+                    let replacement = format!("<{prefix}tab/>");
                     self.charge(replacement.len().saturating_sub(node.range().len()))?;
                     through = node.range().end;
                     edits.push((node.range(), replacement));
@@ -158,7 +166,7 @@ impl Content {
                             for item in inner.children().filter(|n| word(*n)) {
                                 match item.tag_name().name() {
                                     "t" => out.push_str(item.text().unwrap_or_default()),
-                                    "tab" => out.push('\t'),
+                                    "tab" | "ptab" => out.push('\t'),
                                     "cr" | "br" => out.push('\n'),
                                     "noBreakHyphen" => out.push('\u{2011}'),
                                     _ => {}

@@ -558,3 +558,11 @@ def test_the_reading_of_a_header_picture_fits_the_published_schema(tmp_path):
     xml = etree.fromstring(doctwill.convert(path, to="xml", ocr=Logo()).encode())
     assert schema.validate(xml), schema.error_log.last_error
     assert xml.find(".//reading/source").attrib == {"type": "header", "section": "1"}
+
+
+def test_positional_tabs_separate_columns_in_headers_footers_and_body(tmp_path):
+    ptab = '<w:r><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/></w:r>'
+    footer = p(runs=run("Footer Left") + ptab + run("Footer Middle") + ptab + run("Footer Right"))
+    body = p(runs=run("Col A") + ptab + run("Col B")) + sect(("footer", "default", "f1"), last=True)
+    doc = doctwill.load(docx(tmp_path / "ptab.docx", body, {"f1": ("footer", footer)}))
+    assert doc.content == "Col A\tCol B\n\nFooter Left\tFooter Middle\tFooter Right"
