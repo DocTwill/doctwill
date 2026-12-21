@@ -2164,10 +2164,90 @@ def test_what_the_model_answers_without_a_document_is_counted_and_the_main_table
     assert "5 of the 20 questions that have an answer (25.0%)" in lines[0]
     beyond = build.answers_beyond(panel, known, out)
     pdf = {m.key: m for m in beyond}["beyond_no_document_answers_known_pdf_correct"]
-    assert pdf.cells["doctwill"]["whole"] == 4 and pdf.cells["tika"]["value"] == 0
+    assert pdf.cells["doctwill"]["whole"] == 3 and pdf.cells["tika"]["value"] == 0
     assert pdf.label.endswith("without the 5 questions answered right without a document")
     assert str(out) in pdf.source and (out / "answers-beyond-no-document/graded.csv").exists()
     assert {m.key for m in beyond}.isdisjoint(m.key for m in build.answer_measures(panel)["five"])
+
+
+def test_e1_main_answers_count_answerable_only_and_unanswerable_stand_apart(tmp_path):
+    """E1 (21 December 2026): main answer rows count only answerable=1 questions; unanswerable=0 questions are
+    reported apart as rightly declined (never crediting silent/no-passage readers) and wrongly answered."""
+    panel = tmp_path / "panel"
+    panel.mkdir()
+    _summary(panel / "summary.csv", {("all", "all"): ("questions", {"doctwill": (5, ""), "pymupdf4llm": (1, "")})})
+    verdicts = ("correct", "correct_cited")
+    graded = []
+    for fmt in build.FIVE:
+        # 2 answerable questions + 1 unanswerable question per format
+        for i in range(2):
+            q = {"question_id": f"{fmt}-a{i}", "file": f"{fmt}-{i}", "format": fmt, "maker": f"m{i}"}
+            q |= {"lane": "x", "type": "direct fact", "needs": "", "answerable": 1}
+            graded.append(
+                q | {"arm": "doctwill", "scope": "known", "outcome": "correct", "rule": "exact", "passages": 3}
+                | dict.fromkeys(verdicts, 1)
+            )
+            pdf_ok = int(fmt == "pdf")
+            graded.append(
+                q
+                | {
+                    "arm": "pymupdf4llm",
+                    "scope": "known",
+                    "outcome": "correct" if pdf_ok else "refused",
+                    "rule": "exact" if pdf_ok else "no passage",
+                    "passages": 3 if pdf_ok else 0,
+                }
+                | dict.fromkeys(verdicts, pdf_ok)
+            )
+        uq = {"question_id": f"{fmt}-u0", "file": f"{fmt}-u0", "format": fmt, "maker": "mu"}
+        uq |= {"lane": "x", "type": "direct fact", "needs": "", "answerable": 0}
+        # DocTwill supplied passages: declined on 4 formats, wrongly answered on 1 (docx)
+        dt_wrong = fmt == "docx"
+        graded.append(
+            uq
+            | {
+                "arm": "doctwill",
+                "scope": "known",
+                "outcome": "wrong" if dt_wrong else "correct",
+                "rule": "no answer",
+                "passages": 3,
+            }
+            | dict.fromkeys(verdicts, int(not dt_wrong))
+        )
+        # PyMuPDF4LLM supplied passages only on pdf (declined); on 4 Office formats it sent no passage yet graded.csv
+        # still carries outcome='correct', rule='no passage', correct=1 (graded rows are never edited).
+        is_pdf = fmt == "pdf"
+        graded.append(
+            uq
+            | {
+                "arm": "pymupdf4llm",
+                "scope": "known",
+                "outcome": "correct",
+                "rule": "no answer" if is_pdf else "no passage",
+                "passages": 3 if is_pdf else 0,
+            }
+            | dict.fromkeys(verdicts, 1)
+        )
+    _graded(panel / "graded.csv", graded)
+    measures = build.answer_measures(panel)
+    five = {m.key: m for m in measures["five"]}
+    mean = {m.key: m for m in measures["five mean"]}
+    unans = {m.key: m for m in measures["unanswerable"]}
+
+    # Main format rows and five mean count ONLY answerable questions (2 per format, 10 total).
+    assert five["answers_known_docx_correct"].cells["doctwill"]["whole"] == 2
+    assert five["answers_known_docx_correct"].cells["pymupdf4llm"]["value"] == 0.0
+    assert mean["answers_known_five_correct"].cells["doctwill"]["value"] == pytest.approx(1.0)
+    assert mean["answers_known_five_correct"].cells["pymupdf4llm"]["value"] == pytest.approx(0.2)
+
+    # Unanswerable questions stand apart: silent/no-passage readers get NO credit for rightly declined.
+    dec = unans["answers_known_unanswerable_declined"]
+    ans = unans["answers_known_unanswerable_answered"]
+    assert not dec.ranked and not ans.ranked
+    assert dec.cells["doctwill"]["part"] == 4 and dec.cells["doctwill"]["whole"] == 5
+    assert ans.cells["doctwill"]["part"] == 1 and ans.cells["doctwill"]["whole"] == 5
+    assert dec.cells["pymupdf4llm"]["part"] == 1 and dec.cells["pymupdf4llm"]["whole"] == 5
+    assert ans.cells["pymupdf4llm"]["part"] == 0 and ans.cells["pymupdf4llm"]["whole"] == 5
 
 
 def test_the_page_says_how_docling_ran_and_lists_every_file_that_ended_at_the_time_limit(tmp_path):

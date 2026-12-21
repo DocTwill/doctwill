@@ -2029,9 +2029,9 @@ def spreads():
 
 def five_groups(row):
     """The answer groups of CONDITIONS.md: each of the five formats, XLSM by its values, text, tables and charts
-    alone, and XLSM's program apart, by the question's type. A question about what a drawing does not show belongs to
-    none."""
-    if row.get("needs") or row["format"] not in FIVE:
+    alone, and XLSM's program apart, by the question's type, over answerable questions only (E1, 21 December 2026).
+    A question about what a drawing does not show or whose file does not hold an answer belongs to none."""
+    if row.get("needs") or row["format"] not in FIVE or not answers_grade().is_answerable(row):
         return
     if row["format"] == "xlsm":
         yield "five", "formulas and macros" if row["type"] in PROGRAM_TYPES else "xlsm values"
@@ -2247,6 +2247,7 @@ def answer_measures(panel):
                 )
     for scope in ("global", "known"):
         out["five mean"] += mean_measures(panel, scope, graders, main_grader)
+        out["unanswerable"] += unanswerable_measures(panel, scope)
     return out
 
 
@@ -2516,6 +2517,58 @@ def mean_measures(panel, scope, graders, main_grader):
                                 m.pairs[view, other][g] = (d, lo, hi, sum(count for _, count in paired))
             out.append(m)
     return out
+
+
+def unanswerable_measures(panel, scope):
+    """Unanswerable questions (`answerable = 0` in graded.csv), reported apart from the main answerable numbers
+    (E1, 21 December 2026): rightly declined (reader supplied passages and model refused; a silent/no-passage reader
+    gets no credit) and answered although the file does not hold the answer."""
+    grade = answers_grade()
+    every = graded_index(panel)
+    arms = sorted({a for a, s, g, n in every if s == scope and g == "answerable" and n == "no"})
+    if not arms:
+        return []
+    source = f"{panel}/graded.csv over this page's files, unanswerable questions (answerable = 0)"
+    declined = Measure(
+        f"answers_{scope}_unanswerable_declined",
+        f"Refused when the file does not hold the answer ({scope} search)",
+        "share",
+        source=source,
+        note=(
+            "Questions whose file does not hold the answer (answerable = 0 in graded.csv), reported apart from the "
+            "main answerable numbers. Rightly declined: the reader supplied passages (passages > 0, rule != 'no "
+            "passage') and the model refused; a reader that supplied no passage gets no credit."
+        ),
+        ranked=False,
+    )
+    answered = Measure(
+        f"answers_{scope}_unanswerable_answered",
+        f"Answered although the file does not hold the answer ({scope} search)",
+        "share",
+        higher=False,
+        source=source,
+        note=(
+            "Questions whose file does not hold the answer (answerable = 0 in graded.csv) where the model still gave "
+            "an answer (outcome = 'wrong'). Lower is better; remaining questions had no passage sent or an invalid "
+            "reply."
+        ),
+        ranked=False,
+    )
+    for a in arms:
+        mine = every[a, scope, "answerable", "no"]
+        dec_rows = [{**r, "_v": grade.unanswerable_declined(r)} for r in mine]
+        ans_rows = [{**r, "_v": int(r.get("outcome") == "wrong")} for r in mine]
+        dv, dlo, dhi = grade.bootstrap(dec_rows, "_v")
+        av, alo, ahi = grade.bootstrap(ans_rows, "_v")
+        dpart = sum(r["_v"] for r in dec_rows)
+        apart = sum(r["_v"] for r in ans_rows)
+        declined.put(
+            a, dv, text=f"{dv:.1%} ({dpart:,}/{len(mine):,}, {dlo:.1%}–{dhi:.1%})", part=dpart, whole=len(mine)
+        )
+        answered.put(
+            a, av, text=f"{av:.1%} ({apart:,}/{len(mine):,}, {alo:.1%}–{ahi:.1%})", part=apart, whole=len(mine)
+        )
+    return [declined, answered]
 
 
 FRESH_READERS = (
@@ -3813,9 +3866,9 @@ def main():
         ),
         *(
             [
-                "Answers, for each of the five formats, then their mean, which is the main number:",
+                "Answers on answerable questions, for each of the five formats, then their mean, which is the main number:",
                 "",
-                *table(answers["five"] + answers["five mean"], arms),
+                *table(answers["five"] + answers["five mean"] + answers["unanswerable"], arms),
                 "",
             ]
             if answers["five"] or answers["five mean"]
@@ -3963,6 +4016,7 @@ def main():
         + old_retrieval
         + answers["five"]
         + answers["five mean"]
+        + answers["unanswerable"]
         + beyond
         + program_facts
         + program

@@ -2887,6 +2887,28 @@ def paired(rows_a, rows_b, key, samples=2000, seed=11):
 # ------------------------------------------------------------------------------------------------ report
 
 
+def is_answerable(row):
+    """Whether a graded row asks a question whose file holds an answer (`answerable` column of graded.csv)."""
+    val = row.get("answerable")
+    if val in (None, ""):
+        return True
+    return val in (1, True, "1", "True")
+
+
+def unanswerable_declined(row):
+    """Unanswerable question where the reader supplied passages and the model rightly declined."""
+    return int(
+        row.get("outcome") == "correct"
+        and row.get("rule") != "no passage"
+        and int(row.get("passages", 1)) > 0
+    )
+
+
+def unanswerable_no_passage(row):
+    """Unanswerable question where the reader supplied no passage (unsupported format, failed or empty)."""
+    return int(row.get("rule") == "no passage" or int(row.get("passages", 1)) == 0)
+
+
 def groups(row):
     if row.get("needs"):
         # asks for something the sheet does not show: its own rows, out of the main numbers
@@ -2894,11 +2916,15 @@ def groups(row):
         for kind in row["needs"].split("+"):
             yield "needs", f"needs {kind}"
         return
+    if not is_answerable(row):
+        # unanswerable questions stand apart from every main answerable group (E1, 21 December 2026)
+        yield "answerable", "no"
+        return
     yield "all", "all"
     yield "format", row["format"]
     yield "lane", row["lane"]
     yield "type", row["type"]
-    yield "answerable", "yes" if row["answerable"] else "no"
+    yield "answerable", "yes"
     if row["lane"] == "fresh":
         # files from outside the frozen corpus get rows of their own: drawings, and macro workbooks for the rest
         yield "focus", "fresh drawings" if row["format"] in DRAWINGS else "fresh macro workbooks"
@@ -2915,21 +2941,44 @@ def summarise(graded):
         for kind, name in groups(r):
             buckets[r["arm"], r["scope"], kind, name].append(r)
     for (arm, scope, kind, name), rows in sorted(buckets.items()):
+        unanswerable = kind == "answerable" and name == "no"
+        # For unanswerable questions, graded rows stay untouched, but aggregation credits only rows where the
+        # reader actually supplied passages and the model rightly declined (never silent/no-passage readers).
+        agg = (
+            [
+                {
+                    **r,
+                    "correct": unanswerable_declined(r),
+                    "correct_cited": unanswerable_declined(r),
+                    **(
+                        {
+                            "judge_correct": unanswerable_declined(r),
+                            "judge_cited": unanswerable_declined(r),
+                        }
+                        if "judge_correct" in r
+                        else {}
+                    ),
+                }
+                for r in rows
+            ]
+            if unanswerable
+            else rows
+        )
         counts = Counter(r["outcome"] for r in rows)
-        point, low, high = bootstrap(rows, "correct")
-        cpoint, clow, chigh = bootstrap(rows, "correct_cited")
-        makers, top, unknown = concentration(rows)
-        mpoint, mlow, mhigh = over_makers(rows, "correct")
-        npoint, nlow, nhigh = over_makers(rows, "correct_cited")
+        point, low, high = bootstrap(agg, "correct")
+        cpoint, clow, chigh = bootstrap(agg, "correct_cited")
+        makers, top, unknown = concentration(agg)
+        mpoint, mlow, mhigh = over_makers(agg, "correct")
+        npoint, nlow, nhigh = over_makers(agg, "correct_cited")
         judged = {}
-        if all("judge_correct" in r for r in rows):
-            jpoint, jlow, jhigh = bootstrap(rows, "judge_correct")
-            kpoint, klow, khigh = bootstrap(rows, "judge_cited")
+        if all("judge_correct" in r for r in agg):
+            jpoint, jlow, jhigh = bootstrap(agg, "judge_correct")
+            kpoint, klow, khigh = bootstrap(agg, "judge_cited")
             judged = {
-                "judge_correct": sum(r["judge_correct"] for r in rows),
-                "judge_cited": sum(r["judge_cited"] for r in rows),
+                "judge_correct": sum(r["judge_correct"] for r in agg),
+                "judge_cited": sum(r["judge_cited"] for r in agg),
                 "judge_read": sum(r["judge"] == "judge" for r in rows),
-                "judge_differs": sum(r["judge_correct"] != r["correct"] for r in rows),
+                "judge_differs": sum(r["judge_correct"] != r["correct"] for r in agg),
                 "judge_share": round(jpoint, 4),
                 "judge_low": round(jlow, 4),
                 "judge_high": round(jhigh, 4),
@@ -2940,7 +2989,7 @@ def summarise(graded):
                     k: "" if v is None else round(v, 4)
                     for k, v in zip(
                         ("maker_judge", "maker_judge_low", "maker_judge_high"),
-                        over_makers(rows, "judge_correct"),
+                        over_makers(agg, "judge_correct"),
                         strict=True,
                     )
                 },
@@ -2948,7 +2997,7 @@ def summarise(graded):
                     k: "" if v is None else round(v, 4)
                     for k, v in zip(
                         ("maker_judge_cited", "maker_judge_cited_low", "maker_judge_cited_high"),
-                        over_makers(rows, "judge_cited"),
+                        over_makers(agg, "judge_cited"),
                         strict=True,
                     )
                 },
@@ -2960,11 +3009,11 @@ def summarise(graded):
             "name": name,
             "questions": len(rows),
             "files": len({r["file"] for r in rows}),
-            "correct": counts["correct"],
-            "correct_cited": sum(r["correct_cited"] for r in rows),
+            "correct": sum(r["correct"] for r in agg) if unanswerable else counts["correct"],
+            "correct_cited": sum(r["correct_cited"] for r in agg),
             "value_only": sum(r.get("unit_check") in BARE for r in rows),
-            "value_only_counted": sum(r.get("unit_check") in BARE and r["correct"] for r in rows),
-            "correct_before": sum(r.get("correct_before") or 0 for r in rows),
+            "value_only_counted": sum(r.get("unit_check") in BARE and r["correct"] for r in agg),
+            "correct_before": sum(r.get("correct_before") or 0 for r in agg),
             "wrong": counts["wrong"],
             "refused": counts["refused"],
             # refusals split: by the model with the passage that holds the answer among those given, by the model
@@ -2977,7 +3026,9 @@ def summarise(graded):
                 r["outcome"] == "refused" and r["rule"] != "no passage" and not r["evidence_given"]
                 for r in rows
             ),
-            "nothing_sent": sum(r["outcome"] == "refused" and r["rule"] == "no passage" for r in rows),
+            "nothing_sent": sum(unanswerable_no_passage(r) for r in rows)
+            if unanswerable
+            else sum(r["outcome"] == "refused" and r["rule"] == "no passage" for r in rows),
             "invalid": counts["invalid"],
             "evidence_given": sum(r["evidence_given"] for r in rows),
             "correct_share": round(point, 4),
@@ -3142,7 +3193,12 @@ def main():
                                 }
                             )
     save(a.out / "pairs.csv", pairs)
-    head = [s for s in summary if s["group"] in ("all", "focus", "lane", "needs")]
+    head = [
+        s
+        for s in summary
+        if s["group"] in ("all", "focus", "lane", "needs")
+        or (s["group"] == "answerable" and s["name"] == "no")
+    ]
     whole = [s for s in summary if s["group"] == "all"]
     by_model = sum(s["refused_given"] + s["refused_missing"] for s in whole)
     lines = [
@@ -3212,12 +3268,17 @@ def main():
         text = f"{point:.3f} ({low:.3f}–{high:.3f})"
         return f"**{text}**" if main else text
 
-    order = {"all": 0, "focus": 1, "lane": 2, "needs": 3}
+    order = {"all": 0, "answerable": 1, "focus": 2, "lane": 3, "needs": 4}
     for s in sorted(head, key=lambda s: (s["scope"], order[s["group"]], s["name"], -s["correct"])):
         makers = f"{s['makers']}, top {s['top_maker_share']:.0%}" if s["top_maker_share"] != "" else ""
         by_maker = s["main"] == "makers"
+        label = (
+            "refused when the file does not hold the answer"
+            if s["group"] == "answerable" and s["name"] == "no"
+            else s["name"]
+        )
         lines.append(
-            f"| {s['scope']} | {s['arm']} | {s['name']} | {s['questions']} | {makers} | {s['correct']} | "
+            f"| {s['scope']} | {s['arm']} | {label} | {s['questions']} | {makers} | {s['correct']} | "
             f"{s['correct_cited']} | {s['value_only']} ({s['value_only_counted']} counted) | {s['wrong']} | "
             f"{s['refused']} ({s['refused_given']} / {s['refused_missing']} / {s['nothing_sent']}) | {s['invalid']} | "
             f"{shown(s['correct_share'], s['correct_low'], s['correct_high'], not by_maker)} | "
@@ -3245,8 +3306,13 @@ def main():
         ]
         for s in sorted(head, key=lambda s: (s["scope"], order[s["group"]], s["name"], -s["judge_correct"])):
             by_maker = s["main"] == "makers"
+            label = (
+                "refused when the file does not hold the answer"
+                if s["group"] == "answerable" and s["name"] == "no"
+                else s["name"]
+            )
             lines.append(
-                f"| {s['scope']} | {s['arm']} | {s['name']} | {s['questions']} | {s['judge_read']} | "
+                f"| {s['scope']} | {s['arm']} | {label} | {s['questions']} | {s['judge_read']} | "
                 f"{s['judge_correct']} | {s['judge_cited']} | {s['judge_differs']} | "
                 f"{shown(s['judge_share'], s['judge_low'], s['judge_high'], not by_maker)} | "
                 f"{shown(s['maker_judge'], s['maker_judge_low'], s['maker_judge_high'], by_maker)} |"

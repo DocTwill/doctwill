@@ -504,6 +504,16 @@ Markdown table punctuation from the index vectors while keeping the passage wind
 (`doctwill-ingest` is unchanged; `--index plain` reproduces the earlier unprojected index). The pin of `panel.py` moves
 to `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
 
+On 21 December 2026 (benchmark audit, E1), answer aggregation in `grade.py` (`groups`, `summarise`, `answers.md`) and
+`benchmarks/claims/build.py` (`five_groups`, `unanswerable_measures`) changed so every main answer number (`all`,
+`format`, `lane`, `focus`, `five`, `five mean`, `program`, `other`) counts only answerable questions (`answerable = 1`
+in `graded.csv`), keeping the mean-over-makers rule unchanged. Unanswerable questions (`answerable = 0` in
+`graded.csv`) are reported separately as "refused when the file does not hold the answer" (rightly declined: reader
+supplied passages with `passages > 0`, `rule != "no passage"` and `outcome == "correct"`; a silent/no-passage reader
+gets no credit) and "answered although the file does not hold the answer" (`outcome == "wrong"`). Graded rows in
+`graded.csv` are never edited. The grader's
+hash is now `fd9cd81c74b41d5af0c752b16e2e7cdf3b56ea2103595b574606be3166b07ec8`.
+
 ## The text a person sees: references of the held-out files, made before the frozen head (decided on 17 December 2026, before any score)
 
 **Why.** The references of the text a person sees (`claims/seen.py refs`) took hours per format group on the

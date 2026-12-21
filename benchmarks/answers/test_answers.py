@@ -1270,3 +1270,61 @@ def test_panel_main_uses_cleaned_index_by_default_for_all_windowed_arms(tmp_path
     assert json.loads((out_plain / "build.json").read_text())["window_index"] == "plain"
     assert windows_calls == [("xberg", "plain")]
     assert embed_calls == [[md], [md]]
+
+
+def test_e1_grade_aggregation_counts_answerable_only_and_never_credits_silent_unanswerable():
+    """E1 (21 December 2026): grade.groups() keeps unanswerable questions out of all/format/lane/focus groups,
+    and grade.summarise() credits only unanswerable rows where passages were actually supplied."""
+    ans_ok = {
+        **_row("q1", "a.pdf", "M1", 1, arm="doctwill"),
+        "format": "pdf",
+        "rule": "exact",
+        "passages": 3,
+    }
+    ans_miss = {
+        **_row("q2", "b.docx", "M2", 0, arm="pymupdf4llm"),
+        "format": "docx",
+        "outcome": "refused",
+        "rule": "no passage",
+        "passages": 0,
+    }
+    unans_declined = {
+        **_row("q3", "a.pdf", "M1", 1, arm="doctwill"),
+        "format": "pdf",
+        "answerable": 0,
+        "outcome": "correct",
+        "rule": "no answer",
+        "passages": 3,
+    }
+    unans_wrong = {
+        **_row("q4", "c.pdf", "M3", 0, arm="doctwill"),
+        "format": "pdf",
+        "answerable": 0,
+        "outcome": "wrong",
+        "rule": "no answer",
+        "passages": 3,
+    }
+    unans_silent = {
+        **_row("q3", "b.docx", "M2", 1, arm="pymupdf4llm"),
+        "format": "docx",
+        "answerable": 0,
+        "outcome": "correct",
+        "rule": "no passage",
+        "passages": 0,
+    }
+    assert set(grade.groups(unans_declined)) == {("answerable", "no")}
+    assert ("all", "all") in set(grade.groups(ans_ok))
+
+    summary = {(s["arm"], s["group"], s["name"]): s for s in grade.summarise([ans_ok, ans_miss, unans_declined, unans_wrong, unans_silent])}
+    assert summary["doctwill", "all", "all"]["questions"] == 1
+    assert summary["doctwill", "all", "all"]["correct"] == 1
+    assert summary["pymupdf4llm", "all", "all"]["questions"] == 1
+    assert summary["pymupdf4llm", "all", "all"]["correct"] == 0
+
+    # Unanswerable summary: DocTwill declined 1/2, wrongly answered 1/2; silent PyMuPDF4LLM gets 0/1 declined and 1 nothing_sent.
+    dt_u = summary["doctwill", "answerable", "no"]
+    assert (dt_u["questions"], dt_u["correct"], dt_u["wrong"], dt_u["nothing_sent"]) == (2, 1, 1, 0)
+    pm_u = summary["pymupdf4llm", "answerable", "no"]
+    assert (pm_u["questions"], pm_u["correct"], pm_u["wrong"], pm_u["nothing_sent"]) == (1, 0, 0, 1)
+    # Input graded rows were not mutated.
+    assert unans_silent["correct"] == 1
