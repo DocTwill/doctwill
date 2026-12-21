@@ -257,3 +257,62 @@ def test_small_caps_across_distinct_mcids_does_not_duplicate_tail(tmp_path):
     doc = doctwill.load(write(tmp_path / "small_caps_mcid.pdf", objects))
     assert "ClassRoom" in doc.content, doc.content
     assert "ClassRoomRoom" not in doc.content, doc.content
+
+
+def test_stale_struct_tree_nodes_for_deleted_pages_do_not_alias_onto_page_one(tmp_path):
+    """When a single page is extracted from a multi-page tagged PDF, the retained
+    `/StructTreeRoot` often still holds `<Table>` / `<TD>` / `<MCR>` elements
+    whose `/Pg` points to deleted page objects absent from `/Pages`. Those stale
+    nodes must never default to page 0 and duplicate page 1's MCIDs into phantom
+    tables."""
+    content = (
+        b"/P<</MCID 0>>BDC BT /F 12 Tf 72 720 Td (Quarterly Summary) Tj ET EMC\n"
+        b"/TD<</MCID 1>>BDC BT /F 10 Tf 72 680 Td (Segment) Tj ET EMC\n"
+        b"/TD<</MCID 2>>BDC BT /F 10 Tf 220 680 Td (Revenue) Tj ET EMC\n"
+        b"/TD<</MCID 3>>BDC BT /F 10 Tf 72 660 Td (North) Tj ET EMC\n"
+        b"/TD<</MCID 4>>BDC BT /F 10 Tf 220 660 Td (420) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        # Stale page object 99 is NOT in /Pages /Kids (simulates a deleted page from a split PDF).
+        99: b"<</Type/Page/MediaBox[0 0 612 792]>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 20 0 R 30 0 R 40 0 R]>>",
+        # Real page 1 heading + table (Pg = 3 0 R):
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 0>>",
+        20: b"<</Type/StructElem/S/Table/P 11 0 R/K[21 0 R 22 0 R]>>",
+        21: b"<</Type/StructElem/S/TR/P 20 0 R/K[23 0 R 24 0 R]>>",
+        22: b"<</Type/StructElem/S/TR/P 20 0 R/K[25 0 R 26 0 R]>>",
+        23: b"<</Type/StructElem/S/TH/P 21 0 R/Pg 3 0 R/K 1>>",
+        24: b"<</Type/StructElem/S/TH/P 21 0 R/Pg 3 0 R/K 2>>",
+        25: b"<</Type/StructElem/S/TD/P 22 0 R/Pg 3 0 R/K 3>>",
+        26: b"<</Type/StructElem/S/TD/P 22 0 R/Pg 3 0 R/K 4>>",
+        # Stale deleted-page table #1 with direct /Pg 99 0 R on TD/TH colliding with MCIDs 1..4:
+        30: b"<</Type/StructElem/S/Table/P 11 0 R/K[31 0 R 32 0 R]>>",
+        31: b"<</Type/StructElem/S/TR/P 30 0 R/K[33 0 R 34 0 R]>>",
+        32: b"<</Type/StructElem/S/TR/P 30 0 R/K[35 0 R 36 0 R]>>",
+        33: b"<</Type/StructElem/S/TH/P 31 0 R/Pg 99 0 R/K 4>>",
+        34: b"<</Type/StructElem/S/TH/P 31 0 R/Pg 99 0 R/K 3>>",
+        35: b"<</Type/StructElem/S/TD/P 32 0 R/Pg 99 0 R/K 2>>",
+        36: b"<</Type/StructElem/S/TD/P 32 0 R/Pg 99 0 R/K 1>>",
+        # Stale deleted-page table #2 with /Pg 99 0 R on Table + /MCR dict referencing /Pg 99 0 R:
+        40: b"<</Type/StructElem/S/Table/P 11 0 R/Pg 99 0 R/K[41 0 R 42 0 R]>>",
+        41: b"<</Type/StructElem/S/TR/P 40 0 R/K[43 0 R 44 0 R]>>",
+        42: b"<</Type/StructElem/S/TR/P 40 0 R/K[45 0 R 46 0 R]>>",
+        43: b"<</Type/StructElem/S/TH/P 41 0 R/K 2>>",
+        44: b"<</Type/StructElem/S/TH/P 41 0 R/K 1>>",
+        45: b"<</Type/StructElem/S/TD/P 42 0 R/K <</Type/MCR/Pg 99 0 R/MCID 4>>>>",
+        46: b"<</Type/StructElem/S/TD/P 42 0 R/K <</Type/MCR/Pg 99 0 R/MCID 3>>>>",
+    }
+    doc = doctwill.load(write(tmp_path / "stale_pg.pdf", objects))
+    assert doc.content.count("Revenue") == 1, doc.content
+    assert doc.content.count("North") == 1, doc.content
+    assert doc.content.count("420") == 1, doc.content
+    assert "Quarterly Summary" in doc.content, doc.content
