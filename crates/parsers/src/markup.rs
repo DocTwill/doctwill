@@ -519,6 +519,49 @@ struct Plan {
     spans: Vec<Merge>,
     nested: Vec<(usize, usize, Plan)>,
     repaired: bool,
+    hidden_cols: usize,
+}
+
+/// Columns hidden by `<col>` or `<colgroup>` via `visibility:collapse`,
+/// `display:none`, or `hidden` (CSS 2.1 §17.5.5).
+fn hidden_columns(table: &Node) -> Vec<bool> {
+    let Node::Html(_) = table else {
+        return vec![];
+    };
+    let is_hidden = |node: &Node| match node {
+        Node::Html(dom) => unseen::column_hidden(dom),
+        Node::Xml(_) => false,
+    };
+    let mut hidden = vec![];
+    for child in table.children() {
+        match child.tag() {
+            "col" => {
+                let span = child.number("span").unwrap_or(1).clamp(1, 1000);
+                let take = span.min(16384usize.saturating_sub(hidden.len()));
+                hidden.extend(std::iter::repeat_n(is_hidden(&child), take));
+            }
+            "colgroup" => {
+                let group_hidden = is_hidden(&child);
+                let mut had_col = false;
+                for col in child.children().filter(|n| n.tag() == "col") {
+                    had_col = true;
+                    let span = col.number("span").unwrap_or(1).clamp(1, 1000);
+                    let take = span.min(16384usize.saturating_sub(hidden.len()));
+                    hidden.extend(std::iter::repeat_n(group_hidden || is_hidden(&col), take));
+                }
+                if !had_col {
+                    let span = child.number("span").unwrap_or(1).clamp(1, 1000);
+                    let take = span.min(16384usize.saturating_sub(hidden.len()));
+                    hidden.extend(std::iter::repeat_n(group_hidden, take));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !hidden.iter().any(|&h| h) {
+        hidden.clear();
+    }
+    hidden
 }
 
 fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
@@ -595,6 +638,25 @@ impl Plan {
         if count > limits.max_blocks {
             return Err(Error::Limit("max_blocks", limits.max_blocks));
         }
+        let hidden_cols = hidden_columns(table);
+        let mut hidden_prefix = Vec::with_capacity(hidden_cols.len() + 1);
+        if !hidden_cols.is_empty() {
+            hidden_prefix.push(0usize);
+            let mut acc = 0usize;
+            for &h in &hidden_cols {
+                acc += usize::from(h);
+                hidden_prefix.push(acc);
+            }
+        }
+        let hidden_before = |col: usize| -> usize {
+            if hidden_prefix.is_empty() {
+                0
+            } else {
+                hidden_prefix[col.min(hidden_cols.len())]
+            }
+        };
+        let col_is_hidden = |col: usize| hidden_cols.get(col).copied().unwrap_or(false);
+        let mut hidden_had_data = vec![false; hidden_cols.len()];
         let mut active = vec![];
         for rows in groups {
             let end = plan.rows.len() + rows.len();
@@ -666,32 +728,72 @@ impl Plan {
                         active[c..right].fill(r + h);
                         break;
                     }
-                    if h > 1 || w > 1 {
-                        plan.spans.push(Merge {
-                            row: r + 1,
-                            column: c + 1,
-                            rowspan: h,
-                            colspan: w,
-                        });
-                    }
-                    let mut nested = vec![];
-                    let value = cell.value(&mut nested)?;
-                    for child in nested {
-                        plan.nested.push((
-                            r + 1,
-                            c + 1,
-                            Self::build(&child, left, limits, depth + 1)?,
-                        ));
-                    }
-                    if !value.is_empty() {
-                        values.push((c, value))
+                    if hidden_cols.is_empty() {
+                        if h > 1 || w > 1 {
+                            plan.spans.push(Merge {
+                                row: r + 1,
+                                column: c + 1,
+                                rowspan: h,
+                                colspan: w,
+                            });
+                        }
+                        let mut nested = vec![];
+                        let value = cell.value(&mut nested)?;
+                        for child in nested {
+                            plan.nested.push((
+                                r + 1,
+                                c + 1,
+                                Self::build(&child, left, limits, depth + 1)?,
+                            ));
+                        }
+                        if !value.is_empty() {
+                            values.push((c, value))
+                        }
+                    } else {
+                        let first_vis = (c..c + w).find(|&col| !col_is_hidden(col));
+                        let vis_w = (c..c + w).filter(|&col| !col_is_hidden(col)).count();
+                        if let Some(first_vis) = first_vis {
+                            let new_c = first_vis - hidden_before(first_vis);
+                            if h > 1 || vis_w > 1 {
+                                plan.spans.push(Merge {
+                                    row: r + 1,
+                                    column: new_c + 1,
+                                    rowspan: h,
+                                    colspan: vis_w,
+                                });
+                            }
+                            let mut nested = vec![];
+                            let value = cell.value(&mut nested)?;
+                            for child in nested {
+                                plan.nested.push((
+                                    r + 1,
+                                    new_c + 1,
+                                    Self::build(&child, left, limits, depth + 1)?,
+                                ));
+                            }
+                            if !value.is_empty() {
+                                values.push((new_c, value));
+                            }
+                            plan.columns = plan.columns.max(new_c + vis_w);
+                        } else {
+                            let mut nested = vec![];
+                            let value = cell.value(&mut nested)?;
+                            if !value.is_empty() || !nested.is_empty() {
+                                for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
+                                    *had = true;
+                                }
+                            }
+                        }
                     }
                     c += w;
                 }
-                plan.columns = plan.columns.max(c);
+                if hidden_cols.is_empty() {
+                    plan.columns = plan.columns.max(c);
+                }
                 plan.rows.push(values);
             }
         }
+        plan.hidden_cols = hidden_had_data.into_iter().filter(|&had| had).count();
         *left = left
             .checked_sub(plan.columns.saturating_mul(count))
             .ok_or(Error::Limit("max_cells", limits.max_cells))?;
@@ -699,6 +801,7 @@ impl Plan {
     }
 
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {
+        html::note_hidden(out, &[("columns", self.hidden_cols)]);
         let index = out.doc.tables.len();
         let source = Source::Element {
             element: out.doc.blocks.len() + 1,

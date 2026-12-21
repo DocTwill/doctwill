@@ -2046,6 +2046,41 @@ fn html_visibility_collapse_hides_rows_and_blocks_while_allowing_visible_descend
 }
 
 #[test]
+fn html_hidden_table_columns_are_left_out_and_counted() {
+    let doc = read(
+        "cols.html",
+        "<table>\
+           <colgroup><col><col style=\"visibility:collapse\"><col style=\"visibility:hidden\"><col></colgroup>\
+           <thead><tr><th colspan=\"4\">Summary Banner</th></tr>\
+           <tr><th>Name</th><th>SecretCol</th><th>VisHiddenKept</th><th>City</th></tr></thead>\
+           <tbody>\
+           <tr><td rowspan=\"2\">Alice</td><td rowspan=\"2\">HiddenVal1</td><td>Kept1</td><td>Paris</td></tr>\
+           <tr><td>Kept2</td><td>Lyon</td></tr>\
+           </tbody>\
+         </table>",
+    );
+    for shown in [
+        "Summary Banner",
+        "Name",
+        "VisHiddenKept",
+        "City",
+        "Alice",
+        "Kept1",
+        "Paris",
+        "Kept2",
+        "Lyon",
+    ] {
+        assert!(doc.content.contains(shown), "{shown}: {}", doc.content);
+    }
+    for hidden in ["SecretCol", "HiddenVal1"] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(doc.tables[0].columns, 3);
+    assert_eq!(unseen(&doc), r#"{"columns":1}"#);
+}
+
+#[test]
 fn html_css_comments_in_style_do_not_hide_visible_or_leak_hidden_text() {
     let doc = read(
         "page.html",

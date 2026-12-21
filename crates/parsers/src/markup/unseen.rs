@@ -178,6 +178,36 @@ pub(super) fn visibility(style: Option<&str>) -> Option<bool> {
     rules(style).1
 }
 
+/// Whether a `<col>` or `<colgroup>` hides its column(s): via `hidden`
+/// (except `until-found`), `display:none`, or `visibility:collapse` (CSS 2.1 §17.5.5;
+/// plain `visibility:hidden` does not hide table columns per CSS 2.1 §17.3).
+pub(super) fn column_hidden(node: &Dom) -> bool {
+    if !left_out(node) {
+        return false;
+    }
+    if node
+        .attr("hidden")
+        .is_some_and(|v| !v.trim().eq_ignore_ascii_case("until-found"))
+    {
+        return true;
+    }
+    let style = node.attr("style");
+    let clean = uncomment(style.as_deref().unwrap_or_default());
+    let (mut none, mut collapsed) = (false, false);
+    for rule in clean.split(';') {
+        let Some((key, value)) = rule.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.split('!').next().unwrap_or("").trim());
+        if key.eq_ignore_ascii_case("display") {
+            none = value.eq_ignore_ascii_case("none");
+        } else if key.eq_ignore_ascii_case("visibility") {
+            collapsed = value.eq_ignore_ascii_case("collapse");
+        }
+    }
+    none || collapsed
+}
+
 /// Whether the page being read leaves out a node, by itself or by an element around it.
 pub(super) fn within(node: &Dom) -> bool {
     // An element that says `visibility:visible` shows through an element that only
