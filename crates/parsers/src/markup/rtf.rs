@@ -201,10 +201,22 @@ struct Field {
     link: Option<Option<usize>>,
 }
 
+#[derive(Default)]
+struct PictureBuf {
+    bytes: Vec<u8>,
+    half: Option<u8>,
+    metafile: bool,
+    cut: bool,
+}
+
 enum Block {
     Table(Plan),
-    /// With OCR, a picture to read after the paragraph that holds it.
-    Picture(Vec<u8>),
+    /// With OCR (or without OCR for embedded EMF/WMF metafiles), a picture to
+    /// read after the paragraph that holds it.
+    Picture {
+        bytes: Vec<u8>,
+        cut: bool,
+    },
     Text {
         text: String,
         level: Option<u8>,
@@ -274,11 +286,13 @@ struct Reader<'a> {
     margins: Vec<Block>,
     title: String,
     problem: Option<String>,
-    /// With OCR, the picture being read: its bytes so far, and half a byte.
-    picture: Option<(Vec<u8>, Option<u8>)>,
+    /// The picture being read (with OCR, or EMF/WMF metafiles without OCR).
+    picture: Option<PictureBuf>,
     /// The name and value of the shape property being read.
     property: (String, String),
     reading: bool,
+    /// Without OCR, collect embedded EMF/WMF metafiles to extract vector text.
+    metafiles: bool,
     /// The document holds a picture.
     pictures: bool,
 }
@@ -343,6 +357,9 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         picture: None,
         property: (String::new(), String::new()),
         reading: session.ocr(),
+        metafiles: !session.ocr()
+            && (memchr::memmem::find(bytes, b"emfblip").is_some()
+                || memchr::memmem::find(bytes, b"wmetafile").is_some()),
         pictures: false,
     };
     if !reader.read()? {
@@ -383,18 +400,38 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     let mut seen = HashSet::new();
     reader.margins.retain(|block| match block {
         Block::Text { text, .. } => seen.insert(text.clone()),
-        Block::Table(_) | Block::Picture(_) => true,
+        Block::Table(_) | Block::Picture { .. } => true,
     });
-    for part in [
+    let parts = [
         body.unwrap_or_default(),
         reader.notes,
         reader.comments,
         reader.margins,
-    ] {
+    ];
+    if reader.metafiles {
+        let mut cut = HashSet::new();
+        for part in &parts {
+            for block in part {
+                if let Block::Picture { bytes, cut: true } = block {
+                    cut.insert(doctwill_core::sha256(bytes));
+                }
+            }
+        }
+        session.cut = Some(Some(cut));
+    }
+    for part in parts {
         write(out, session, part)?;
     }
+    let had_hidden = !session.drawn_hidden.is_empty();
+    if reader.metafiles {
+        crate::media::drawn_report(out, session);
+    }
     // With OCR its pictures were read, and their readings say what they gave.
-    if reader.pictures && !reader.reading && crate::without_text::silent(&out.doc.content) {
+    if reader.pictures
+        && !reader.reading
+        && !had_hidden
+        && crate::without_text::silent(&out.doc.content)
+    {
         crate::without_text::pictures(out, "the document");
     }
     Ok(())
@@ -410,11 +447,15 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
                 above = None;
                 continue;
             }
-            Block::Picture(bytes) => {
+            Block::Picture { bytes, .. } => {
                 let source = Source::Element {
                     element: out.doc.blocks.len() + 1,
                 };
-                crate::media::embedded(out, session, source, &bytes)?;
+                if session.ocr() {
+                    crate::media::embedded(out, session, source, &bytes)?;
+                } else {
+                    crate::media::drawn(out, session, source, &bytes)?;
+                }
                 above = None;
                 continue;
             }
@@ -522,8 +563,13 @@ impl Reader<'_> {
             End::Field => self.field(),
             End::Flow(part) => self.leave(part)?,
             End::Picture => {
-                if let Some((bytes, _)) = self.picture.take().filter(|(b, _)| !b.is_empty()) {
-                    self.flow().frames.push(Block::Picture(bytes));
+                if let Some(pic) = self.picture.take().filter(|p| !p.bytes.is_empty())
+                    && (self.reading || pic.metafile && crate::pictures::is_metafile(&pic.bytes))
+                {
+                    self.flow().frames.push(Block::Picture {
+                        bytes: pic.bytes,
+                        cut: pic.cut,
+                    });
                 }
             }
         }
@@ -628,13 +674,16 @@ impl Reader<'_> {
         if self.state.place == Place::Picture {
             // Two hexadecimal digits a byte, up to the media limit.
             let room = self.limits.max_media_bytes;
-            if let (Some((bytes, half)), Some(digit)) =
-                (self.picture.as_mut(), (byte as char).to_digit(16))
+            if let Some(pic) = self.picture.as_mut()
+                && (self.reading || pic.metafile)
+                && let Some(digit) = (byte as char).to_digit(16)
             {
-                match half.take() {
-                    Some(high) if bytes.len() < room => bytes.push(high << 4 | digit as u8),
+                match pic.half.take() {
+                    Some(high) if pic.bytes.len() < room => {
+                        pic.bytes.push(high << 4 | digit as u8);
+                    }
                     Some(_) => {}
-                    None => *half = Some(digit as u8),
+                    None => pic.half = Some(digit as u8),
                 }
             }
             return;
@@ -864,9 +913,12 @@ impl Reader<'_> {
                     && !self.flat.concealed()
                 {
                     let room = self.limits.max_media_bytes;
-                    if let Some((bytes, _)) = self.picture.as_mut() {
-                        let take = (end - self.at).min(room.saturating_sub(bytes.len()));
-                        bytes.extend_from_slice(&self.bytes[self.at..self.at + take]);
+                    if let Some(pic) = self.picture.as_mut()
+                        && (self.reading || pic.metafile)
+                    {
+                        let take = (end - self.at).min(room.saturating_sub(pic.bytes.len()));
+                        pic.bytes
+                            .extend_from_slice(&self.bytes[self.at..self.at + take]);
                     }
                 }
                 self.at = end;
@@ -943,6 +995,24 @@ impl Reader<'_> {
             (_, "deff") => {
                 self.font = value;
                 self.state.font = value;
+            }
+            (Place::Picture, "emfblip" | "wmetafile") => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.metafile = true;
+                }
+            }
+            (Place::Picture, "piccropt" | "piccropb" | "piccropl" | "piccropr") if value != 0 => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.cut = true;
+                }
+            }
+            (
+                Place::Picture,
+                "picw" | "pich" | "picwgoal" | "pichgoal" | "picscalex" | "picscaley",
+            ) if value <= 0 => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.cut = true;
+                }
             }
             (Place::Fonts, "f") => self.entry.0 = value,
             (Place::Fonts, "fcharset") => {
@@ -1091,15 +1161,15 @@ impl Reader<'_> {
             // With OCR, a picture in the text is read. Its copy for old
             // readers, in `nonshppict`, is left out below, and so is a
             // picture in hidden (`\v`) or deleted text.
-            "shppict" if self.reading => return true,
+            "shppict" if self.reading || self.metafiles => return true,
             "pict"
-                if self.reading
+                if (self.reading || self.metafiles)
                     && matches!(place, Place::Body | Place::Shape)
                     && !self.state.look.hidden
                     && !self.state.look.deleted =>
             {
                 self.state.end = End::Picture;
-                self.picture = Some((Vec::new(), None));
+                self.picture = Some(PictureBuf::default());
                 Place::Picture
             }
             "sp" if place == Place::Shape => {
@@ -1559,7 +1629,7 @@ impl Reader<'_> {
                     Block::Text { text, .. } => lines.push(text),
                     Block::Table(plan) => cell.nested.push(plan),
                     // A picture in a cell is read before its table.
-                    picture @ Block::Picture(_) => pictures.push(picture),
+                    picture @ Block::Picture { .. } => pictures.push(picture),
                 }
             }
             flow.blocks.extend(pictures);

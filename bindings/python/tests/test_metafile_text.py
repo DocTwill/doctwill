@@ -568,3 +568,34 @@ def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
     )
     assert "DiagramLabel" in deck.content and HIDDEN not in deck.warnings
     assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+
+def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
+    shown = emf(font(1, 20), run(20, 40, "RtfDiagramLabel")).hex()
+    cropped = emf(font(1, 20), run(20, 40, "LEAKcropped")).hex()
+    zero = emf(font(1, 20), run(20, 40, "LEAKzero")).hex()
+    hidden = emf(font(1, 20), run(20, 40, "LEAKhidden")).hex()
+    fallback = emf(font(1, 20), run(20, 40, "LEAKfallback")).hex()
+
+    ok_rtf = (
+        r"{\rtf1\ansi\pard Intro {\*\shppict{\pict\emfblip\picwgoal4000\pichgoal2000 "
+        + shown
+        + r"}}{\nonshppict{\pict\emfblip "
+        + fallback
+        + r"}}{\v{\pict\emfblip "
+        + hidden
+        + r"}}\par}"
+    ).encode("ascii")
+    doc = doctwill.load_bytes("diagram.rtf", ok_rtf)
+    assert "RtfDiagramLabel" in doc.content
+    for bad in ("LEAKhidden", "LEAKfallback"):
+        assert bad not in doc.content
+    assert HIDDEN not in doc.warnings
+
+    cut_rtf = (
+        r"{\rtf1\ansi\pard{\pict\emfblip\piccropr600\picwgoal4000\pichgoal2000 " + cropped + r"}\par}"
+    ).encode("ascii")
+    silent(cut_rtf, "cut.rtf")
+
+    zero_rtf = (r"{\rtf1\ansi\pard{\pict\emfblip\picwgoal0\pichgoal2000 " + zero + r"}\par}").encode("ascii")
+    silent(zero_rtf, "zero.rtf")
