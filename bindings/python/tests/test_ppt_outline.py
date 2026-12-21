@@ -230,3 +230,74 @@ def test_ppt_escher_wordart_gtextunicode_is_extracted_and_respects_hidden():
     assert "Launch Banner" in doc.content
     for banned in ("HIDDEN_SHAPE_ART", "DISABLED_ART", "HIDDEN_GROUP_ART"):
         assert banned not in doc.content
+
+
+def ppt95_rec(kind, payload, *, version=0, inst=0):
+    return struct.pack("<IIII", kind, version, len(payload), inst) + payload
+
+
+def ppt95_container(kind, *children, inst=0):
+    return ppt95_rec(kind, b"".join(children), version=0xFFFF, inst=inst)
+
+
+def ppt95_textbox(text_type, text):
+    fa3 = ppt95_rec(0x0FA3, struct.pack("<I", text_type) + bytes(32))
+    text_atom = ppt95_rec(0x07EE, text.encode("cp1252"), version=0, inst=53)
+    fe0 = ppt95_container(0x0FE0, text_atom)
+    fa2 = ppt95_container(0x0FA2, fa3, fe0)
+    fa1 = ppt95_container(0x0FA1, fa2, inst=30)
+    return ppt95_container(0x0BC2, fa1, inst=19)
+
+
+def test_ppt95_16byte_records_extract_titles_body_and_notes():
+    slide1 = ppt95_container(
+        0x03EE,
+        ppt95_container(
+            0x03F0, ppt95_container(0x0BB8, ppt95_textbox(2, "Speaker note for slide one")), inst=37
+        ),
+        ppt95_container(
+            0x0BB8,
+            ppt95_textbox(6, "PowerPoint 95 Deck"),
+            ppt95_textbox(5, "Subtitle line one\rSubtitle line two"),
+            inst=20,
+        ),
+        inst=16,
+    )
+    slide2 = ppt95_container(
+        0x03EE,
+        ppt95_container(
+            0x0BB8,
+            ppt95_textbox(0, "Overview"),
+            ppt95_textbox(1, "Café summary – item…"),
+            inst=20,
+        ),
+        inst=16,
+    )
+    master = ppt95_container(
+        0x03EE,
+        ppt95_container(0x0BB8, ppt95_textbox(0, "Click to edit Master title style"), inst=20),
+        inst=16,
+    )
+    doc_container = ppt95_container(
+        0x03E8,
+        ppt95_container(0x07D0, slide1, slide2, inst=10),
+        ppt95_container(0x07D0, master, inst=11),
+    )
+    root = ppt95_container(0x0003, doc_container)
+    header_stream = b"Microsoft (R) PowerPoint (R) Windows  \x00\x07\x01\x00\x00"
+    raw = compound_file(
+        {
+            "Header": header_stream,
+            "PersistentStorage Directory": b"\x07\x00\x22\x04" + bytes(24),
+            "PowerPoint Document": root,
+        }
+    )
+    doc = doctwill.load_bytes("legacy95.ppt", raw)
+    assert "# PowerPoint 95 Deck" in doc.content
+    assert "Subtitle line one" in doc.content and "Subtitle line two" in doc.content
+    assert "# Overview" in doc.content
+    assert "Café summary – item…" in doc.content
+    assert "Click to edit Master title style" not in doc.content
+    assert "Speaker note for slide one" not in doc.content
+    assert doc.metadata["slide_count"] == 2
+    assert doc.metadata["hidden_content"] == {"notes": 1}

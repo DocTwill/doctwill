@@ -439,6 +439,9 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
+    if kind == Office::Ppt && crate::ppt95::try_parse(out, &bytes, session)? {
+        return Ok(());
+    }
     let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
