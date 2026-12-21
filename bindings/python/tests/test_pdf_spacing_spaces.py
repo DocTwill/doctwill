@@ -128,3 +128,23 @@ def test_spacing_inside_a_word_parts_nothing(tmp_path, tc):
     content = pieces(line, 715) + pieces(justified(first, spaced))
     text = read(tmp_path, content)
     assert "The office was open today." in text, text
+
+
+def test_negative_word_spacing_space_as_kern_does_not_split_words(tmp_path):
+    """Distiller/Ghostscript/Troff PDFs compress intra-word kerning by setting a
+    negative `Tw` that cancels almost all of ASCII 0x20's advance (e.g.
+    `space=3.0pt, Tw=-2.7pt -> net=0.30pt = 0.025em`) and emitting `(pi l) Tj`
+    or `(gu ag) Tj`. Such collapsed 0x20 bytes are micro-kerns, not word spaces,
+    while normal/tight word spaces (`Tw=0` or `Tw=-0.5`) remain spaces."""
+    line = [
+        (b"Go ", 0, 0),
+        (b"is a ", 0, -0.5),
+        (b"com", 0, 0),
+        (b"pi l", 0, -2.7),
+        (b"ed lan", 0, 0),
+        (b"gu ag", 0, -2.95),
+        (b"e ", 0, 0),
+        (b"func tion", 0, -2.6),
+    ]
+    text = read(tmp_path, pieces(line, 700))
+    assert text == "Go is a compiled language function", text

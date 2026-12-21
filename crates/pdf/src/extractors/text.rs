@@ -2225,6 +2225,24 @@ fn run_is_mirrored(combined: &Matrix) -> bool {
     combined.a * combined.d - combined.b * combined.c < 0.0
 }
 
+/// True when a negative `Tw` (ISO 32000-1 §9.3.3) collapses ASCII 0x20's
+/// rendered advance to a tiny intra-word kerning adjustment (`< 0.08 em` and
+/// `< 35%` of the font's nominal space width), as emitted by Adobe Distiller /
+/// Ghostscript / Troff (`-1.98 Tw (pi l) Tj`). Such bytes advance the pen as
+/// kerning rather than separating words.
+fn is_collapsed_tw_space(
+    word_space_scaled: f32,
+    space_glyph_adv: f32,
+    net_space_adv: f32,
+    font_size_scaled: f32,
+) -> bool {
+    word_space_scaled < 0.0
+        && space_glyph_adv > 0.0
+        && font_size_scaled > 0.0
+        && net_space_adv > -0.20 * font_size_scaled
+        && net_space_adv < (0.08 * font_size_scaled).min(space_glyph_adv * 0.35)
+}
+
 impl TjBuffer {
     /// Create a new empty buffer with current state.
     fn new(state: &crate::content::graphics_state::GraphicsState, mcid: Option<u32>) -> Self {
@@ -2611,13 +2629,30 @@ impl TjBuffer {
             return width;
         }
         let table = font.get_byte_to_char_table();
+        let space_glyph_adv = widths[32] * scale.0 * scale.1;
+        let space_is_kern = is_collapsed_tw_space(
+            word,
+            space_glyph_adv,
+            space_glyph_adv + spacing + word,
+            self.font_size * scale.1.abs(),
+        ) && (table[32] == ' '
+            || (table[32] == '\0' && font.char_to_unicode(32).as_deref() == Some(" ")));
         let mut total = 0.;
+        let mut leading_kern = 0.0f32;
         let start_of_show = self.unicode.len();
         for &byte in bytes {
-            let start = self.unicode.len();
-            append_byte(&mut self.unicode, font, byte, table);
             let width = advance(byte);
             total += width;
+            if byte == 32 && space_is_kern {
+                if let Some(last_w) = self.char_widths.last_mut() {
+                    *last_w = (*last_w + width).max(0.0);
+                } else {
+                    leading_kern += width;
+                }
+                continue;
+            }
+            let start = self.unicode.len();
+            append_byte(&mut self.unicode, font, byte, table);
             let n = self.unicode[start..].chars().count();
             if n > 1 {
                 Self::record_destination(
@@ -2628,8 +2663,15 @@ impl TjBuffer {
                 );
             }
             if n > 0 {
+                let eff_w = if leading_kern != 0.0 {
+                    let w = (width + leading_kern).max(0.0);
+                    leading_kern = 0.0;
+                    w
+                } else {
+                    width
+                };
                 self.char_widths
-                    .extend(std::iter::repeat_n(width / n as f32, n));
+                    .extend(std::iter::repeat_n(eff_w / n as f32, n));
             }
         }
         if font.to_unicode.is_some()
@@ -11003,6 +11045,19 @@ impl<'doc> TextExtractor<'doc> {
                     .unwrap_or(crate::fonts::VerticalMetrics::SPEC_DEFAULT.w1y);
                 w1y * fs_factor + char_space + if ws_applies { word_space } else { 0.0 }
             };
+            if ws_applies
+                && wmode == 0
+                && unicode_string == " "
+                && is_collapsed_tw_space(
+                    word_space * hs_factor,
+                    glyph_width_user_space,
+                    tx,
+                    font_size * hs_factor.abs(),
+                )
+            {
+                self.state_stack.current_mut().advance_text_matrix(tx);
+                continue;
+            }
 
             // For TextChar, we use the device-space width
             let glyph_width_device_space = glyph_width_user_space * combined_char.a.abs();
