@@ -251,6 +251,37 @@ def test_excel_95_hides_the_same(tmp_path):
     assert old.warnings == [] and old.metadata["hidden_content"] == new.metadata["hidden_content"]
 
 
+def test_biff5_without_xf_or_format_records_reads_general_cells():
+    def label(row, col, xf, text):
+        raw = text.encode("cp1252")
+        return (0x0204, struct.pack("<HHHH", row, col, xf, len(raw)) + raw)
+
+    def num(row, col, xf, val):
+        return (0x0203, struct.pack("<HHHd", row, col, xf, val))
+
+    bof_book = (BOF, struct.pack("<HHHH", 0x0500, 0x0005, 0, 0))
+    bof_sheet = (BOF, struct.pack("<HHHH", 0x0500, 0x0010, 0, 0))
+    sheet_entry = (DIRECTORY, struct.pack("<IHB", 0, 0, 4) + b"Data")
+    body = [
+        bof_sheet,
+        label(0, 0, 15, "Client"),
+        label(0, 1, 15, "Revenue"),
+        label(1, 0, 15, "Acme"),
+        num(1, 1, 15, 420.5),
+        (EOF, b""),
+    ]
+    clean = workbook([bof_book, sheet_entry, (EOF, b""), *body], name="Book")
+    doc = doctwill.load_bytes("minimal.xls", clean)
+    assert not doc.warnings
+    assert "Client" in doc.content and "Acme" in doc.content and "420.5" in doc.content
+
+    # If a custom FORMAT is declared without XF records, cells are still withheld safely.
+    hiding_fmt = (FORMAT, struct.pack("<HB", 164, 3) + b";;;")
+    masked = workbook([bof_book, hiding_fmt, sheet_entry, (EOF, b""), *body], name="Book")
+    doc_masked = doctwill.load_bytes("masked.xls", masked)
+    assert "Acme" not in doc_masked.content and doc_masked.metadata["incomplete"]
+
+
 def before_excel_5(version, *, flat=(), narrow=(), formats=()):
     """One sheet without a container. The rows of `flat` have no height, the columns of `narrow` no
     width."""

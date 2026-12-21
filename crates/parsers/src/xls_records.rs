@@ -860,9 +860,11 @@ impl Records {
             let font = if font >= 4 { font - 1 } else { font };
             fonts.get(usize::from(font)).copied().unwrap_or(false)
         };
-        let looks = looks.into_iter();
-        let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
-        self.looks = Some(looks.collect());
+        if !looks.is_empty() || !self.codes.is_empty() {
+            let looks = looks.into_iter();
+            let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
+            self.looks = Some(looks.collect());
+        }
         let (mut starts, mut sheets, mut whole_file) = (0, Vec::new(), true);
         loop {
             let start = at;
