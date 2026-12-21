@@ -2361,12 +2361,18 @@ impl TjBuffer {
     /// Resolve one painted buffer before sorting destroys the order
     /// of the advances (§9.4.4). Widths were adjusted for TJ offsets.
     /// An OCR layer and an explicit replacement already supply text.
+    ///
+    /// Returns `(text, rtl_draw_logical, still_visual_reversed)` where
+    /// `still_visual_reversed` is true when the buffer was painted inside a
+    /// `/ReversedChars` marked-content sequence (ISO 32000-1 §14.8.2.3.2) and
+    /// has not yet been reversed to logical order.
     fn take_text(
         &mut self,
         candidates: &mut HashMap<usize, bool>,
         proofs: &mut HashSet<usize>,
         sequence: usize,
-    ) -> (String, bool) {
+        in_reversed_chars: bool,
+    ) -> (String, bool, bool) {
         use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
         let text = std::mem::take(&mut self.unicode);
         let mut numeric_or_mark = false;
@@ -2382,9 +2388,13 @@ impl TjBuffer {
             // evidence for the new run pass. Retain the numeric path.
             if numeric_or_mark && self.accumulated_width > 0.0 && !matches!(self.render_mode, 3 | 7)
             {
-                return (crate::text::bidi::reverse_rtl_keep_numbers(&text), false);
+                return (
+                    crate::text::bidi::reverse_rtl_keep_numbers(&text),
+                    false,
+                    false,
+                );
             }
-            return (text, false);
+            return (text, false, in_reversed_chars);
         }
         let resolved = letters.next().is_some();
         // A composite font paints shaped glyphs in visual order when its
@@ -2406,13 +2416,29 @@ impl TjBuffer {
             || self.mirrored
             || self.replacement
         {
+            // Inside `/ReversedChars BMC ... EMC` (§14.8.2.3.2), Chrome/Skia
+            // emits per-glyph `/Span<</ActualText ...>>` (including 2-char
+            // logical Lam-Alef ligatures like `لأ`) in visual LTR order. Keep
+            // a multi-char ligature cluster indivisible (`rtl_draw_logical = true`)
+            // without setting `keep_order = true`, which would lock the entire
+            // enclosing `/ReversedChars` line backwards.
+            if in_reversed_chars
+                && !matches!(self.render_mode, 3 | 7)
+                && self.wmode == 0
+                && !self.mirrored
+                && (!resolved || self.replacement)
+            {
+                self.keep_order = false;
+                return (text, resolved, true);
+            }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
 
         // With unshaped Arabic at increasing x the file may have supplied
         // the original logical text. Without evidence of contextual
-        // shaping do not infer its direction from the advance alone.
+        // shaping do not infer its direction from the advance alone —
+        // unless `/ReversedChars` explicitly declares visual LTR order.
         let needs_position = !self.shaped
             && !text.chars().any(presentation)
             && text
@@ -2423,6 +2449,10 @@ impl TjBuffer {
             .as_ref()
             .is_some_and(|font| font.subtype == "Type0");
         if needs_position && self.origins.is_empty() {
+            if in_reversed_chars {
+                self.keep_order = false;
+                return (text, false, true);
+            }
             // A later show at this size can establish the direction for
             // this page. Keep only visible, strictly advancing simple runs.
             // The marks of a composite font advance by nothing; its letters
@@ -2453,7 +2483,7 @@ impl TjBuffer {
                 candidates.insert(sequence, self.joining_forms);
             }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
         let mut x = self.user_pos_x;
         let mut widths = self.char_widths.iter();
@@ -2476,8 +2506,12 @@ impl TjBuffer {
                 if needs_position && rtl_letter(c) {
                     if previous_letter && explicit.is_none() {
                         if !composite {
+                            if in_reversed_chars {
+                                self.keep_order = false;
+                                return (text, false, true);
+                            }
                             self.keep_order = resolved;
-                            return (text, resolved);
+                            return (text, resolved, false);
                         }
                         deferred = true;
                     }
@@ -2488,18 +2522,22 @@ impl TjBuffer {
             if !inside || !composite {
                 let Some(w) = widths.next() else {
                     self.keep_order = resolved;
-                    return (text, resolved);
+                    return (text, resolved, false);
                 };
                 x += w * self.user_h_scale;
             }
         }
         if deferred {
+            if in_reversed_chars {
+                self.keep_order = false;
+                return (text, false, true);
+            }
             if self.clusters.is_empty() && widths.as_slice().is_empty() && visual_order(&positions)
             {
                 candidates.insert(sequence, false);
             }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
         if plain
             && positions.len() >= 2
@@ -2508,7 +2546,7 @@ impl TjBuffer {
         {
             // Keep plain Hebrew in the existing path. Its page pass uses
             // measured glyphs to stamp each origin and check word order.
-            return (text.chars().rev().collect(), false);
+            return (text.chars().rev().collect(), false, false);
         }
         if widths.next().is_none() && (visual_order(&positions) || lone_word(&positions)) {
             // Shaped Arabic in visual order also decides for the other runs
@@ -2526,11 +2564,11 @@ impl TjBuffer {
             {
                 crate::text::bidi::attach_marks(&mut positions);
                 let grouped: String = positions.iter().map(|&(c, _)| c).collect();
-                return (logical_run(&grouped, &[]), true);
+                return (logical_run(&grouped, &[]), true, false);
             }
-            return (logical_run(&text, &self.clusters), true);
+            return (logical_run(&text, &self.clusters), true, false);
         }
-        (text, resolved)
+        (text, resolved, in_reversed_chars && !resolved)
     }
 
     fn append_replacement(&mut self, text: &str) {
@@ -3212,6 +3250,9 @@ pub struct TextExtractor<'doc> {
     /// word spaces between cursively-adjacent Arabic letters (which would shatter
     /// words, e.g. `إسبريسو` → `إس بر يسو`).
     saw_reversed_chars: bool,
+    /// Span sequences emitted inside `/ReversedChars BMC ... EMC`
+    /// (ISO 32000-1 §14.8.2.3.2) whose text is still in visual LTR order.
+    reversed_chars_runs: HashSet<usize>,
     /// Whether we're currently inside an /Artifact marked content context
     ///
     /// Per PDF Spec Section 14.6, artifact content should be excluded from text extraction.
@@ -3364,6 +3405,7 @@ impl<'doc> TextExtractor<'doc> {
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
             saw_reversed_chars: false,
+            reversed_chars_runs: HashSet::new(),
             inside_artifact: false, // Track artifact state
             excluded_layers: HashSet::new(),
             inside_excluded_layer: false,
@@ -4231,6 +4273,7 @@ impl<'doc> TextExtractor<'doc> {
         self.span_fonts.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
+        self.reversed_chars_runs.clear();
         self.placements.clear();
 
         self.run_content_stream(content_stream)?;
@@ -5797,12 +5840,21 @@ impl<'doc> TextExtractor<'doc> {
                 prev = None;
                 continue;
             }
+            if self.reversed_chars_runs.contains(&self.spans[i].sequence) {
+                prev = None;
+                continue;
+            }
             if let Some(p) = prev {
                 let same_line = (self.spans[i].bbox.y - self.spans[p].bbox.y).abs()
                     < self.spans[p].font_size.max(1.0) * 0.6;
                 // The incoming glyph sits to the LEFT of the previous one on the
                 // same baseline ⇒ right-to-left placement ⇒ logical storage.
-                if same_line && self.spans[i].bbox.x < self.spans[p].bbox.x - 0.5 {
+                // Require the same MCID so separate RTL table cells painted
+                // right-to-left across a row are never mistaken for one word.
+                if same_line
+                    && self.spans[i].mcid == self.spans[p].mcid
+                    && self.spans[i].bbox.x < self.spans[p].bbox.x - 0.5
+                {
                     self.spans[i].rtl_draw_logical = true;
                     self.spans[p].rtl_draw_logical = true;
                 }
@@ -6113,7 +6165,9 @@ impl<'doc> TextExtractor<'doc> {
                 words.push(start..end);
             }
         };
-        let finish = |mut span: TextSpan, words: &mut Vec<std::ops::Range<usize>>| {
+        let finish = |mut span: TextSpan,
+                      words: &mut Vec<std::ops::Range<usize>>,
+                      reversed: bool| {
             // One resolved word can share the line with an unresolved
             // amount or name. Keep the word indivisible in that case too.
             let mixed = match words.as_slice() {
@@ -6124,9 +6178,16 @@ impl<'doc> TextExtractor<'doc> {
                     .any(char::is_alphanumeric),
                 _ => true,
             };
+            // A span merged from `/ReversedChars BMC ... EMC` (§14.8.2.3.2) is
+            // explicitly in visual LTR order (unless it was a single indivisible
+            // logical ligature that never merged with any visual neighbour).
+            let has_visual_reversed = reversed
+                && !(words.is_empty() && span.rtl_draw_logical)
+                && span.text.chars().any(crate::text::bidi::rtl_letter);
             if !span.rtl_keep_order
-                && mixed
-                && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))
+                && (has_visual_reversed
+                    || (mixed
+                        && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))))
             {
                 span.text = crate::text::bidi::logical_run(&span.text, words);
                 span.rtl_draw_logical = true;
@@ -6139,10 +6200,12 @@ impl<'doc> TextExtractor<'doc> {
             span
         };
         let mut current_span: Option<TextSpan> = None;
+        let mut current_reversed = false;
 
         for (span_idx, span) in spans.into_iter().enumerate() {
             if current_span.is_none() {
                 // First span — move, no clone needed
+                current_reversed = self.reversed_chars_runs.contains(&span.sequence);
                 current_span = Some(span);
                 continue;
             }
@@ -6430,19 +6493,27 @@ impl<'doc> TextExtractor<'doc> {
 
             // The line is put together from left to right. A resolved
             // right-to-left word has its last blank at its left end there.
-            let ordered = |s: &str, logical| {
+            // A visual `/ReversedChars` run whose `rtl_draw_logical` is false
+            // has NOT been reversed yet and must not be marked ordered.
+            let span_reversed = self.reversed_chars_runs.contains(&span.sequence);
+            let ordered = |s: &str, logical: bool, is_visual_reversed: bool| {
                 logical
-                    || (has_rtl && s.chars().nth(1).is_some() && crate::text::bidi::plain_hebrew(s))
+                    || (!is_visual_reversed
+                        && has_rtl
+                        && s.chars().nth(1).is_some()
+                        && crate::text::bidi::plain_hebrew(s))
             };
             let mut span = span;
             if (decimal_merge || should_merge || cross_font_word_glue)
                 && !current.rtl_keep_order
                 && !span.rtl_keep_order
             {
-                if words.is_empty() && ordered(&current.text, current.rtl_draw_logical) {
+                if words.is_empty()
+                    && ordered(&current.text, current.rtl_draw_logical, current_reversed)
+                {
                     crate::text::bidi::turn_blanks(&mut current.text);
                 }
-                if ordered(&span.text, span.rtl_draw_logical) {
+                if ordered(&span.text, span.rtl_draw_logical, span_reversed) {
                     crate::text::bidi::turn_blanks(&mut span.text);
                 }
             }
@@ -6639,13 +6710,20 @@ impl<'doc> TextExtractor<'doc> {
 
             if decimal_merge || should_merge || cross_font_word_glue {
                 if words.is_empty()
-                    && ordered(&current.text[..original_len], current.rtl_draw_logical)
+                    && ordered(
+                        &current.text[..original_len],
+                        current.rtl_draw_logical,
+                        current_reversed,
+                    )
                 {
                     remember(&mut words, 0, &current.text[..original_len]);
                 }
-                if current.bbox.x < span.bbox.x && ordered(&span.text, span.rtl_draw_logical) {
+                if current.bbox.x < span.bbox.x
+                    && ordered(&span.text, span.rtl_draw_logical, span_reversed)
+                {
                     remember(&mut words, current.text.len() - span.text.len(), &span.text);
                 }
+                current_reversed |= span_reversed;
                 current.rtl_draw_logical |= span.rtl_draw_logical;
                 current.rtl_keep_order |= span.rtl_keep_order;
                 // Extend bounding box to include both spans
@@ -6807,14 +6885,15 @@ impl<'doc> TextExtractor<'doc> {
                         );
                     }
                 }
-                merged.push(finish(current, &mut words));
+                merged.push(finish(current, &mut words, current_reversed));
+                current_reversed = span_reversed;
                 current_span = Some(span);
             }
         }
 
         // Don't forget the last span
         if let Some(last) = current_span {
-            merged.push(finish(last, &mut words));
+            merged.push(finish(last, &mut words, current_reversed));
         }
 
         log::debug!(
@@ -8948,6 +9027,7 @@ impl<'doc> TextExtractor<'doc> {
                 let fonts_before = self.span_fonts.len();
                 let spans_before = self.spans.len();
                 let arabic_before = self.arabic_runs.len();
+                let reversed_before = self.reversed_chars_runs.len();
                 let chars_before = self.chars.len();
 
                 // A form inherits a copy of the caller's state (§8.10.1).
@@ -9111,6 +9191,7 @@ impl<'doc> TextExtractor<'doc> {
                     && cacheable
                     && self.placements.len() == placements_before
                     && self.arabic_runs.len() == arabic_before
+                    && self.reversed_chars_runs.len() == reversed_before
                     && self.font_fallbacks == fallbacks_before
                     // Replaying a clipped placement would close holes
                     // in the paint sequence of the enclosing page.
@@ -9230,11 +9311,20 @@ impl<'doc> TextExtractor<'doc> {
             .take()
             .unwrap_or_else(|| "Unknown".to_string());
 
-        let (text, rtl_draw_logical) = buffer.take_text(
+        let seq = self.span_fonts.len();
+        let in_reversed_chars = self
+            .marked_content_stack
+            .iter()
+            .any(|ctx| ctx.tag == "ReversedChars");
+        let (text, rtl_draw_logical, still_visual) = buffer.take_text(
             &mut self.arabic_runs,
             &mut self.arabic_proofs,
-            self.span_fonts.len(),
+            seq,
+            in_reversed_chars,
         );
+        if still_visual {
+            self.reversed_chars_runs.insert(seq);
+        }
         let span = TextSpan {
             provenance: None,
             text,
@@ -9307,6 +9397,7 @@ impl<'doc> TextExtractor<'doc> {
         } else {
             self.arabic_runs.remove(&span.sequence);
             self.arabic_proofs.remove(&span.sequence);
+            self.reversed_chars_runs.remove(&span.sequence);
         }
     }
 
@@ -10888,11 +10979,20 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
 
-                let (text, rtl_draw_logical) = buffer.take_text(
+                let seq = self.span_fonts.len();
+                let in_reversed_chars = self
+                    .marked_content_stack
+                    .iter()
+                    .any(|ctx| ctx.tag == "ReversedChars");
+                let (text, rtl_draw_logical, still_visual) = buffer.take_text(
                     &mut self.arabic_runs,
                     &mut self.arabic_proofs,
-                    self.span_fonts.len(),
+                    seq,
+                    in_reversed_chars,
                 );
+                if still_visual {
+                    self.reversed_chars_runs.insert(seq);
+                }
                 let span = TextSpan {
                     provenance: None,
                     text,
