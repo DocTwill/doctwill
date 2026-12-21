@@ -95,19 +95,10 @@ pub(super) fn arrange(
             continue;
         }
         if diagram {
-            if let Some(mut text) = xml {
-                let mut changed = false;
-                if let Some(updated) = diagram_breaks(&text) {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = enrich_slide_xml(&text, limits)? {
-                    text = updated;
-                    changed = true;
-                }
-                if changed {
-                    parts.insert(name, text);
-                }
+            if let Some(text) = xml
+                && let Some(updated) = prepare_diagram(&text, limits, false)?
+            {
+                parts.insert(name, updated);
             }
             continue;
         }
@@ -143,6 +134,218 @@ pub(super) fn arrange(
         }
     }
     Ok(parts)
+}
+
+/// Prepare a SmartArt data part (`word/diagrams/data*.xml` or `ppt/diagrams/data*.xml`):
+/// reorder `<dgm:pt>` points into `<dgm:cxnLst>` `parOf` reading order, separate runs
+/// across `<a:br/>` line breaks, apply slide XML enrichment (math, tabs, fields), and
+/// for Word SmartArt flatten each `<a:p>` into its own `<dgm:t>` because
+/// `office_oxide::docx::diagram_text_lines` matches `<dgm:t>` with `trim_text(true)`
+/// and would otherwise glue runs and paragraphs together.
+pub(super) fn prepare_diagram(
+    xml: &str,
+    limits: &doctwill_core::Limits,
+    word: bool,
+) -> Result<Option<String>> {
+    let mut text = None;
+    if let Some(updated) = diagram_order(xml) {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if !word && let Some(updated) = diagram_breaks(current) {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if let Some(updated) = enrich_slide_xml(current, limits)? {
+        text = Some(updated);
+    }
+    if word {
+        let current = text.as_deref().unwrap_or(xml);
+        if let Some(updated) = flatten_word_diagram_text(current) {
+            text = Some(updated);
+        }
+    }
+    Ok(text)
+}
+
+/// Flatten each `<dgm:t>` in a Word SmartArt data part into one `<dgm:t>` per
+/// non-empty `<a:p>` paragraph with exact run spacing, `<a:br/>` -> space, and
+/// `<a:tab/>` -> tab preserved before `office_oxide::docx::diagram_text_lines`
+/// runs with `trim_text(true)`.
+fn flatten_word_diagram_text(xml: &str) -> Option<String> {
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "dataModel" {
+        return None;
+    }
+    let mut edits = Edits::new();
+    for node in root.descendants().filter(Node::is_element) {
+        if node.tag_name().name() != "t"
+            || !node
+                .parent_element()
+                .is_some_and(|p| p.tag_name().name() == "pt")
+        {
+            continue;
+        }
+        let mut paras: Vec<String> = Vec::new();
+        for p in node
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "p")
+        {
+            let mut line = String::new();
+            for ch in p.children().filter(Node::is_element) {
+                match ch.tag_name().name() {
+                    "r" | "fld" => {
+                        for item in ch.children().filter(Node::is_element) {
+                            match item.tag_name().name() {
+                                "t" => line.push_str(item.text().unwrap_or_default()),
+                                "tab" => line.push('\t'),
+                                "br" => line.push(' '),
+                                _ => {}
+                            }
+                        }
+                    }
+                    "br" if !line.is_empty() && !line.ends_with([' ', '\t']) => line.push(' '),
+                    "tab" => line.push('\t'),
+                    _ => {}
+                }
+            }
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                paras.push(trimmed.to_owned());
+            }
+        }
+        if paras.is_empty() {
+            continue;
+        }
+        let pfx = package::prefix(node);
+        let mut replacement = String::new();
+        for para in &paras {
+            replacement.push('<');
+            replacement.push_str(&pfx);
+            replacement.push_str("t>");
+            replacement.push_str(&escape(para));
+            replacement.push_str("</");
+            replacement.push_str(&pfx);
+            replacement.push_str("t>");
+        }
+        edits.push((node.range(), replacement));
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// Reorder `<dgm:pt>` elements inside `<dgm:ptLst>` into depth-first pre-order
+/// following `<dgm:cxnLst>` `parOf` parent-child connections sorted by `srcOrd`
+/// (ECMA-376 Part 1 §21.4.3). Pure permutation of existing point slices: never
+/// grows the XML and never drops any point.
+fn diagram_order(xml: &str) -> Option<String> {
+    if memmem::find(xml.as_bytes(), b"cxnLst").is_none()
+        || memmem::find(xml.as_bytes(), b"ptLst").is_none()
+    {
+        return None;
+    }
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "dataModel" {
+        return None;
+    }
+    let pt_lst = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "ptLst")?;
+    let cxn_lst = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "cxnLst")?;
+    let mut pts = Vec::new();
+    for ch in pt_lst.children().filter(Node::is_element) {
+        if ch.tag_name().name() != "pt" {
+            return None;
+        }
+        pts.push(ch);
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(pts.len());
+    for (i, pt) in pts.iter().enumerate() {
+        if let Some(id) = pt.attribute("modelId") {
+            by_id.entry(id).or_insert(i);
+        }
+    }
+    let mut children: HashMap<usize, Vec<(u32, usize, usize)>> = HashMap::new();
+    let mut has_parent = vec![false; pts.len()];
+    for (cxn_idx, cxn) in cxn_lst
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "cxn")
+        .enumerate()
+    {
+        if !matches!(cxn.attribute("type"), None | Some("parOf")) {
+            continue;
+        }
+        let (Some(src), Some(dest)) = (cxn.attribute("srcId"), cxn.attribute("destId")) else {
+            continue;
+        };
+        let (Some(&s), Some(&d)) = (by_id.get(src), by_id.get(dest)) else {
+            continue;
+        };
+        let ord = cxn
+            .attribute("srcOrd")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        children.entry(s).or_default().push((ord, cxn_idx, d));
+        has_parent[d] = true;
+    }
+    if children.is_empty() {
+        return None;
+    }
+    for kids in children.values_mut() {
+        kids.sort_unstable_by_key(|&(ord, cxn_idx, _)| (ord, cxn_idx));
+    }
+    let mut visited = vec![false; pts.len()];
+    let mut order = Vec::with_capacity(pts.len());
+    let dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
+        let mut stack = vec![start];
+        while let Some(u) = stack.pop() {
+            if visited[u] {
+                continue;
+            }
+            visited[u] = true;
+            order.push(u);
+            if let Some(kids) = children.get(&u) {
+                for &(_, _, v) in kids.iter().rev() {
+                    if !visited[v] {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+    };
+    for (i, pt) in pts.iter().enumerate() {
+        if pt.attribute("type") == Some("doc") && !visited[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    for i in 0..pts.len() {
+        if !visited[i] && !has_parent[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    for i in 0..pts.len() {
+        if !visited[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    if order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
+        return None;
+    }
+    let span_start = pts[0].range().start;
+    let span_end = pts[pts.len() - 1].range().end;
+    let mut out = String::with_capacity(xml.len());
+    out.push_str(&xml[..span_start]);
+    for idx in order {
+        out.push_str(&xml[pts[idx].range()]);
+    }
+    out.push_str(&xml[span_end..]);
+    Some(out)
 }
 
 /// A SmartArt point is a DrawingML text body. The shared reader joins all

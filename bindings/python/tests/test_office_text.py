@@ -1663,3 +1663,132 @@ def test_docx_tracked_deleted_table_rows_are_omitted():
         (2, 1, 1, "KEPT_CONTINUATION"),
         (2, 2, 1, "KEPT_RIGHT"),
     ]
+
+
+def test_smartart_reorders_points_by_cxnlst_hierarchy_in_docx_and_pptx():
+    dgm_ns = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+
+    def pt(mid, text, ptype=None):
+        t_attr = f' type="{ptype}"' if ptype else ""
+        return (
+            f'<dgm:pt modelId="{mid}"{t_attr}><dgm:prSet/><dgm:spPr/>'
+            f"<dgm:t><a:bodyPr/><a:lstStyle/><a:p>{text}</a:p></dgm:t></dgm:pt>"
+        )
+
+    docx_dgm = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{a_ns}"><dgm:ptLst>'
+        + pt("{0}", "", "doc")
+        + pt("{3}", "<a:r><a:t>SMA_CHILD_TWO</a:t></a:r>")
+        + pt("{1}", "<a:r><a:t>SMA_ROOT </a:t></a:r><a:r><a:t>TITLE</a:t></a:r>")
+        + pt(
+            "{2}",
+            "<a:r><a:t>SMA_LINE_A</a:t></a:r><a:br/><a:r><a:t>SMA_LINE_B</a:t></a:r></a:p><a:p><a:r><a:t>SMA_PARA_2</a:t></a:r>",
+        )
+        + "</dgm:ptLst><dgm:cxnLst>"
+        + '<dgm:cxn modelId="{10}" srcId="{0}" destId="{1}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{12}" srcId="{1}" destId="{3}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{11}" srcId="{1}" destId="{2}" srcOrd="0" destOrd="0"/>'
+        + "</dgm:cxnLst></dgm:dataModel>"
+    )
+    body = (
+        "<w:p><w:r><w:drawing>"
+        f'<wp:inline xmlns:wp="{wp_ns}" xmlns:a="{a_ns}">'
+        '<wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Diagram 1"/>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm"/>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+    docx_raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/diagrams/data1.xml": docx_dgm,
+        },
+        {"word/document.xml": [("rDgm", "diagramData", "diagrams/data1.xml")]},
+    )
+    docx_raw = replaced(
+        docx_raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(docx_raw, "smartart_order.docx")
+    assert "SMA_ROOT TITLE" in doc.content
+    assert "SMA_LINE_A SMA_LINE_B" in doc.content
+    assert "SMA_PARA_2" in doc.content
+    assert "SMA_LINE_BSMA_PARA_2" not in doc.content
+    assert (
+        doc.content.index("SMA_ROOT TITLE")
+        < doc.content.index("SMA_LINE_A SMA_LINE_B")
+        < doc.content.index("SMA_PARA_2")
+        < doc.content.index("SMA_CHILD_TWO")
+    )
+
+    pptx_dgm = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{a_ns}"><dgm:ptLst>'
+        + pt("{0}", "", "doc")
+        + pt("{1}", "<a:r><a:t>SUBJ_ONE</a:t></a:r>")
+        + pt("{2}", "<a:r><a:t>SUBJ_TWO</a:t></a:r>")
+        + pt("{3}", "<a:r><a:t>PT_1B</a:t></a:r>")
+        + pt("{4}", "<a:r><a:t>PT_2A</a:t></a:r>")
+        + pt("{5}", "<a:r><a:t>PT_1A</a:t></a:r>")
+        + "</dgm:ptLst><dgm:cxnLst>"
+        + '<dgm:cxn modelId="{10}" srcId="{0}" destId="{1}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{11}" srcId="{0}" destId="{2}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{12}" srcId="{1}" destId="{3}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{13}" srcId="{1}" destId="{5}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{14}" srcId="{2}" destId="{4}" srcOrd="0" destOrd="0"/>'
+        + "</dgm:cxnLst></dgm:dataModel>"
+    )
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="SmartArt"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm"/>'
+        "</a:graphicData></a:graphic></p:graphicFrame>"
+        "</p:spTree></p:cSld></p:sld>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    pptx_raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": slide,
+            "ppt/diagrams/data1.xml": pptx_dgm,
+        },
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rDgm", "diagramData", "../diagrams/data1.xml")],
+        },
+    )
+    pptx_raw = replaced(
+        pptx_raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            '<Override PartName="/ppt/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>'
+            "</Types>",
+        ),
+    )
+    deck = read(pptx_raw, "smartart_order.pptx")
+    assert (
+        deck.content.index("SUBJ_ONE")
+        < deck.content.index("PT_1A")
+        < deck.content.index("PT_1B")
+        < deck.content.index("SUBJ_TWO")
+        < deck.content.index("PT_2A")
+    )

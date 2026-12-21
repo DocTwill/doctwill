@@ -182,6 +182,22 @@ pub(super) fn prepare(
         &xml,
         &mut found.pictures,
     ));
+    // Reorder Word SmartArt diagram points into hierarchy reading order and
+    // preserve explicit line breaks / equations inside diagram text bodies.
+    let diagram_names: Vec<String> = package
+        .file_names()
+        .flatten()
+        .filter(|n| n.starts_with("word/diagrams/") && n.ends_with(".xml"))
+        .map(|n| n.into_owned())
+        .collect();
+    for name in diagram_names {
+        let Ok(Some(dxml)) = package::text(package, &name) else {
+            continue;
+        };
+        if let Some(updated) = super::slides::prepare_diagram(&dxml, limits, true)? {
+            parts.insert(name, updated);
+        }
+    }
     if edits.is_empty() && !rewritten && parts.is_empty() {
         return Ok(None);
     }
