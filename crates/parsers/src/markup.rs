@@ -6,6 +6,7 @@ mod html;
 mod mail;
 mod rtf;
 mod shallow;
+mod spreadsheetml;
 mod unseen;
 mod xhtml;
 pub(crate) mod xml;

@@ -2069,3 +2069,86 @@ fn html_one_rule_for_what_is_hidden_in_listings_options_and_drawings() {
     }
     assert_eq!(unseen(&doc), r#"{"text":4}"#);
 }
+
+#[test]
+fn xml_spreadsheetml_2003_reads_sheets_formats_merges_and_hides_styles() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:o="urn:schemas-microsoft-com:office:office"
+          xmlns:x="urn:schemas-microsoft-com:office:excel"
+          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+    <Author>Reporting Bot</Author>
+    <Title>Quarterly Summary</Title>
+  </DocumentProperties>
+  <Styles>
+    <Style ss:ID="Default"><Font ss:FontName="Arial" ss:Size="10"/></Style>
+    <Style ss:ID="pct" ss:Parent="Default"><NumberFormat ss:Format="0.0%"/></Style>
+    <Style ss:ID="masked"><NumberFormat ss:Format=";;;"/></Style>
+  </Styles>
+  <Worksheet ss:Name="Summary">
+    <Table>
+      <Column ss:Index="4" ss:Hidden="1"/>
+      <Row>
+        <Cell ss:MergeAcross="2"><Data ss:Type="String">Quarterly Banner</Data></Cell>
+      </Row>
+      <Row>
+        <Cell><Data ss:Type="String">Item</Data></Cell>
+        <Cell><Data ss:Type="String">Share</Data></Cell>
+        <Cell><Data ss:Type="String">Date</Data></Cell>
+        <Cell><Data ss:Type="String">SecretCol</Data></Cell>
+      </Row>
+      <Row>
+        <Cell><Data ss:Type="String">Turbine</Data><Comment><ss:Data>Check bearing</ss:Data></Comment></Cell>
+        <Cell ss:StyleID="pct"><Data ss:Type="Number">0.125</Data></Cell>
+        <Cell><Data ss:Type="DateTime">2026-07-15T00:00:00.000</Data></Cell>
+        <Cell><Data ss:Type="String">HiddenColVal</Data></Cell>
+        <Cell ss:Index="5" ss:StyleID="masked"><Data ss:Type="Number">99999</Data></Cell>
+      </Row>
+      <Row ss:Hidden="1">
+        <Cell><Data ss:Type="String">HiddenRowVal</Data></Cell>
+      </Row>
+    </Table>
+  </Worksheet>
+  <Worksheet ss:Name="Vault">
+    <Table>
+      <Row><Cell><Data ss:Type="String">HiddenSheetVal</Data></Cell></Row>
+    </Table>
+    <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+      <Visible>SheetHidden</Visible>
+    </WorksheetOptions>
+  </Worksheet>
+</Workbook>"#;
+    let doc = read("export.xls", xml);
+    assert!(doc.content.contains("# Summary"), "{}", doc.content);
+    assert!(doc.content.contains("Quarterly Banner"), "{}", doc.content);
+    assert!(doc.content.contains("12.5%"), "{}", doc.content);
+    assert!(doc.content.contains("2026-07-15"), "{}", doc.content);
+    assert_eq!(doc.tables.len(), 1, "{}", doc.content);
+    assert_eq!(doc.tables[0].merges.len(), 1);
+    for absent in [
+        "FontName",
+        "Styles",
+        "SecretCol",
+        "HiddenColVal",
+        "HiddenRowVal",
+        "HiddenSheetVal",
+        "99999",
+        "Check bearing",
+    ] {
+        assert!(!doc.content.contains(absent), "{absent}: {}", doc.content);
+    }
+    assert_eq!(
+        doc.metadata
+            .fields
+            .get("sheet_names")
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(r#"["Summary"]"#)
+    );
+    assert_eq!(
+        unseen(&doc),
+        r#"{"sheets":1,"rows":1,"columns":1,"cells":1,"notes":1}"#
+    );
+}

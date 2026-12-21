@@ -1656,6 +1656,9 @@ fn write<'a>(
     if tag.eq_ignore_ascii_case("html") {
         return html::html(out, text).map(drop);
     }
+    if tag == "Workbook" && root.tag_name().namespace() == Some(super::spreadsheetml::NAMESPACE) {
+        return super::spreadsheetml::parse(out, root);
+    }
     let mut walk = Walk {
         links: citations::Xml::new(text, out.limits.max_blocks),
         left: out.limits.max_cells,
