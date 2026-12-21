@@ -1677,6 +1677,61 @@ fn mail_reads_status_and_returned_message_and_counts_the_unread_parts() {
 }
 
 #[test]
+fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
+    let raw = concat!(
+        "Subject: Design Review\r\n",
+        "From: host@example.org\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=cal\r\n\r\n",
+        "--cal\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "First line\r\nSecond line\r\n",
+        "--cal\r\n",
+        "Content-Type: message/delivery-status\r\n\r\n",
+        "Reporting-MTA: dns; mx.example\r\nAction: delivered\r\n",
+        "--cal\r\n",
+        "Content-Type: text/calendar; charset=utf-8; method=REQUEST; name=invite.ics\r\n\r\n",
+        "BEGIN:VCALENDAR\r\n",
+        "BEGIN:VTIMEZONE\r\nTZID:Asia/Taipei\r\nEND:VTIMEZONE\r\n",
+        "BEGIN:VEVENT\r\n",
+        "SUMMARY:Quarterly Turbine\\, Valve \r\n Review\r\n",
+        "DTSTART;TZID=Asia/Taipei:20261222T093000\r\n",
+        "DTEND;TZID=Asia/Taipei:20261222T103000\r\n",
+        "LOCATION:Room 4B\\; Building 2\r\n",
+        "ORGANIZER;CN=\"Alice Lin\":mailto:alice@example.org\r\n",
+        "ATTENDEE;CN=Bob Wu:mailto:bob@example.org\r\n",
+        "DESCRIPTION:Bring notes\\nCheck specs\r\n",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:AlarmNoise\r\nEND:VALARM\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+        "--cal--\r\n",
+    );
+    let doc = read("invite.eml", raw);
+    assert!(!doc.content.contains('\r'), "{:?}", doc.content);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "First line\nSecond line",
+        "Reporting-MTA: dns; mx.example\nAction: delivered",
+        "## invite.ics",
+        "Summary: Quarterly Turbine, Valve Review",
+        "Start: 20261222T093000 (Asia/Taipei)",
+        "End: 20261222T103000 (Asia/Taipei)",
+        "Location: Room 4B; Building 2",
+        "Organizer: Alice Lin <alice@example.org>",
+        "Attendees: Bob Wu <bob@example.org>",
+        "Description: Bring notes\nCheck specs",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+    assert!(!doc.content.contains("AlarmNoise"));
+    assert!(!doc.content.contains("VTIMEZONE"));
+}
+
+#[test]
 fn decoded_bytes_are_shared_across_attached_messages() {
     let mut loader = Loader::default();
     loader.options.limits.max_archive_bytes = 9;
