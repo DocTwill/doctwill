@@ -69,6 +69,7 @@ impl Content {
         let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
         let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
         let canvas = has_canvas(xml);
+        let hmerge = memmem::find(xml.as_bytes(), b"hMerge").is_some();
         let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
             || memmem::find(xml.as_bytes(), b"instrText").is_some())
             && super::fields::has_utf8_keyword(xml);
@@ -76,6 +77,7 @@ impl Content {
             && !math
             && !ptab
             && !canvas
+            && !hmerge
             && !fields
             && !misplaced
             && !textual_branch(xml)
@@ -120,6 +122,9 @@ impl Content {
                 }
                 "p" if fields && word(node) => {
                     self.complex_fields(node, &mut edits)?;
+                }
+                "tr" if hmerge && word(node) => {
+                    self.hmerge_row(node, &mut edits)?;
                 }
                 "ruby" if word(node) => {
                     let Some(run) = node
@@ -526,6 +531,80 @@ impl Content {
         }
         Ok(())
     }
+
+    /// Fold ECMA-376 §17.4.22 legacy `<w:hMerge w:val="restart"/>` + `<w:hMerge/>`
+    /// horizontal cell merges in one `<w:tr>` into standard `<w:gridSpan>`.
+    fn hmerge_row(&mut self, row: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+        let cells: Vec<Node<'_, '_>> = row
+            .children()
+            .filter(|n| word(*n) && n.has_tag_name("tc"))
+            .collect();
+        if cells.len() < 2 {
+            return Ok(());
+        }
+        let mut i = 0;
+        while i < cells.len() {
+            let (base_span, grid_node, hm_node, hm_kind) = cell_hmerge_info(cells[i]);
+            let Some(hm_node) = hm_node.filter(|_| hm_kind == Some("restart")) else {
+                i += 1;
+                continue;
+            };
+            let mut total = base_span;
+            let mut j = i + 1;
+            while j < cells.len() {
+                let (cspan, _, _, chm) = cell_hmerge_info(cells[j]);
+                if !matches!(chm, Some(v) if v != "restart") {
+                    break;
+                }
+                let has_content = cells[j].descendants().any(|n| {
+                    word(n)
+                        && ((n.has_tag_name("t")
+                            && !n.text().unwrap_or_default().trim().is_empty())
+                            || matches!(n.tag_name().name(), "tbl" | "drawing" | "pict"))
+                });
+                if has_content {
+                    break;
+                }
+                total = total.saturating_add(cspan).min(63);
+                edits.push((cells[j].range(), String::new()));
+                j += 1;
+            }
+            if j > i + 1 {
+                let prefix = package::prefix(hm_node);
+                let replacement = format!("<{prefix}gridSpan {prefix}val=\"{total}\"/>");
+                self.charge(replacement.len().saturating_sub(hm_node.range().len()))?;
+                if let Some(gn) = grid_node {
+                    edits.push((gn.range(), String::new()));
+                }
+                edits.push((hm_node.range(), replacement));
+            }
+            i = j;
+        }
+        Ok(())
+    }
+}
+
+fn cell_hmerge_info<'a, 'i>(
+    tc: Node<'a, 'i>,
+) -> (
+    u32,
+    Option<Node<'a, 'i>>,
+    Option<Node<'a, 'i>>,
+    Option<&'a str>,
+) {
+    let tcpr = tc.children().find(|n| word(*n) && n.has_tag_name("tcPr"));
+    let grid_node = tcpr.and_then(|p| {
+        p.children()
+            .find(|n| word(*n) && n.has_tag_name("gridSpan"))
+    });
+    let span = grid_node
+        .and_then(|n| package::attribute(n, "val"))
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(1)
+        .clamp(1, 63);
+    let hm_node = tcpr.and_then(|p| p.children().find(|n| word(*n) && n.has_tag_name("hMerge")));
+    let hm_kind = hm_node.map(|n| package::attribute(n, "val").unwrap_or("continue"));
+    (span, grid_node, hm_node, hm_kind)
 }
 
 fn collect_para_runs<'a, 'i>(container: Node<'a, 'i>, out: &mut Vec<Node<'a, 'i>>, depth: usize) {

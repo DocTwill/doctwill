@@ -1336,3 +1336,36 @@ def test_docx_altchunk_mht_html_rtf_and_text_preserve_structure():
     for banned in ("MHT_HIDDEN", "RTF_HIDDEN", "Ignored Mail Subject", "HiddenTitle", "HtmlHeadTitle"):
         assert banned not in doc.content
     assert doc.content.index("BeforeAll") < doc.content.index("MHT paragraph") < doc.content.index("AfterAll")
+
+
+def test_docx_legacy_hmerge_table_cells_produce_colspan():
+    tbl = (
+        "<w:tbl>"
+        "<w:tr>"
+        '<w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>SpanThree</w:t></w:r></w:p></w:tc>'
+        "<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"
+        '<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>'
+        "</w:tr>"
+        "<w:tr>"
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>LeftTall</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>RightTwo</w:t></w:r></w:p></w:tc>'
+        "<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Mid</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>End</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "</w:tbl>"
+    )
+    doc = read(word(tbl), "hmerge.docx")
+    assert len(doc.tables) == 1
+    assert 'colspan="3"' in doc.content
+    assert 'colspan="2"' in doc.content
+    assert 'rowspan="2"' in doc.content
+    assert (
+        "SpanThree" in doc.content
+        and "RightTwo" in doc.content
+        and "Mid" in doc.content
+        and "End" in doc.content
+    )
