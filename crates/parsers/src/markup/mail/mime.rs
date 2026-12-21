@@ -57,7 +57,19 @@ impl Parts {
         // entries. Never abandon the following siblings at the depth cap.
         let mut part = MessagePart::default();
         let mut stream = MessageStream::new(bytes);
-        let complete = stream.parse_headers(&self.parser, &mut part.headers);
+        let mut complete = stream.parse_headers(&self.parser, &mut part.headers);
+        if stream.offset() == bytes.len() && !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            let mut with_nl = Vec::with_capacity(bytes.len() + 1);
+            with_nl.extend_from_slice(bytes);
+            with_nl.push(b'\n');
+            let mut retry_headers = Vec::new();
+            let mut retry = MessageStream::new(&with_nl);
+            let retry_complete = retry.parse_headers(&self.parser, &mut retry_headers);
+            if !retry_headers.is_empty() {
+                part.headers = retry_headers.into_iter().map(|h| h.into_owned()).collect();
+                complete = retry_complete;
+            }
+        }
         if !complete && part.headers.is_empty() && depth == 0 {
             return Err(invalid("invalid email"));
         }

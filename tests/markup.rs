@@ -2033,6 +2033,12 @@ Y2Fmw6kgdGV4dA==
     let doc = read("note.eml", "Subject: x\r\nFrom: a@example.com\r\n");
     assert_eq!(doc.content, "# x\n\nFrom: a@example.com");
     assert!(doc.warnings.is_empty());
+    let no_nl = read("hdr.eml", "Subject: last");
+    assert_eq!(no_nl.content, "# last");
+    assert!(no_nl.warnings.is_empty());
+    let multi_no_nl = read("hdr2.eml", "From: a@example.com\nSubject: first\n second");
+    assert_eq!(multi_no_nl.content, "# first second\n\nFrom: a@example.com");
+    assert!(multi_no_nl.warnings.is_empty());
     let deep: String = (0..10)
         .map(|i| format!("Subject: level {i}\nContent-Type: message/rfc822\n\n"))
         .collect();
