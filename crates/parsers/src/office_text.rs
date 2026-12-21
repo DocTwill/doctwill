@@ -214,6 +214,12 @@ impl Writer {
         if note.author.is_none() && !kind.starts_with("Comment") {
             return body;
         }
+        if kind.eq_ignore_ascii_case("comment") || kind.starts_with("Comment (") {
+            return format!(
+                "{} {body}",
+                comment_marker(note.author.as_deref().unwrap_or_default())
+            );
+        }
         format!("{} {body}", note_marker(kind))
     }
 
@@ -817,5 +823,41 @@ mod tests {
                 "{raw:?} {between:?} {bits:b}"
             );
         }
+    }
+
+    #[test]
+    fn comment_notes_normalize_author_and_case() {
+        let mut writer = Writer::new(true, notes::Marks::default());
+        let make = |marker: &str, author: Option<&str>, text: &str| {
+            Element::Endnote(Note {
+                id: 1,
+                marker: Some(marker.to_owned()),
+                author: author.map(str::to_owned),
+                content: vec![Element::Paragraph(office_oxide::ir::Paragraph {
+                    content: vec![InlineContent::Text(TextSpan::plain(text))],
+                    ..Default::default()
+                })],
+            })
+        };
+        assert_eq!(
+            writer.markdown(&mut make("Comment ()", Some(""), "empty")),
+            "**Comment:** empty"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some("Alice"), "doc signed")),
+            "**Comment (Alice):** doc signed"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some(""), "doc empty author")),
+            "**Comment:** doc empty author"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", None, "doc merged")),
+            "doc merged"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("footnote", None, "doc footnote")),
+            "doc footnote"
+        );
     }
 }

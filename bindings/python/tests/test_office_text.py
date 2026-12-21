@@ -564,6 +564,26 @@ def test_a_link_inside_a_link_of_a_note_or_comment_keeps_its_text():
     assert doc.content.count("Beyond Clinical Care") == 3
 
 
+def test_comments_omit_empty_authors_and_keep_real_ones():
+    comment = '<w:comment w:id="{0}"{1}>{2}</w:comment>'.format
+    body = paragraph(
+        run("Draft")
+        + '<w:r><w:commentReference w:id="1"/></w:r>'
+        + '<w:r><w:commentReference w:id="2"/></w:r>'
+        + '<w:r><w:commentReference w:id="3"/></w:r>'
+    )
+    comments = (
+        comment(1, ' w:author=""', paragraph("Unattributed note"))
+        + comment(2, ' w:author="  "', paragraph("Blank author note"))
+        + comment(3, ' w:author="Alice  Smith"', paragraph("Signed note"))
+    )
+    lines = read(word(body, comments=comments)).content.splitlines()
+    assert "**Comment:** Unattributed note" in lines
+    assert "**Comment:** Blank author note" in lines
+    assert "**Comment (Alice Smith):** Signed note" in lines
+    assert "Comment ()" not in "\n".join(lines)
+
+
 def test_long_runs_of_markup_take_linear_time():
     plain = "&gt; " * 100_000 + "*" * 200_000
     letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))
