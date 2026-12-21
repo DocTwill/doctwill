@@ -491,11 +491,11 @@ def test_a_vml_picture_whose_style_says_no_size_in_capitals_gives_no_text():
     )
 
 
-def ppt_emf_blip(raw):
+def ppt_emf_blip(raw, uid=bytes(16)):
     from test_hidden_pictures import ppt_record
 
     header = pack("I4i2iIBB", len(raw), 0, 0, 320, 160, 320, 160, len(raw), 0xFE, 0xFE)
-    return ppt_record(0xF01A, bytes(16) + header + raw, instance=0x3D4)
+    return ppt_record(0xF01A, uid + header + raw, instance=0x3D4)
 
 
 def ppt_picture_shape(pib, crop=None, anchor=(10, 10, 400, 300)):
@@ -547,3 +547,43 @@ def test_binary_ppt_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size
         }
     )
     silent(deck_zero, "zero.ppt")
+
+
+def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():
+    from test_hidden_pictures import compound_file, padded, ppt_holder, ppt_record, ppt_slide
+
+    cropped_blip = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKfbse")), uid=b"\x01" * 16)
+    clean_blip = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENfbse")), uid=b"\x02" * 16)
+
+    def fbse(uid, size, fo_delay):
+        body = bytearray(36)
+        body[0] = 2 if size else 0
+        body[2:18] = uid
+        struct.pack_into("<III", body, 20, size, 1 if size else 0, fo_delay)
+        return ppt_record(0xF007, bytes(body), instance=2 if size else 0, version=2)
+
+    # FBSE #0 is an empty/deleted slot; FBSE #1 (pib=2) points to Pictures[0] (cropped);
+    # FBSE #2 (pib=3) points to Pictures[1] (uncropped).
+    uid0 = cropped_blip[8:24]
+    uid1 = clean_blip[8:24]
+    bstore = ppt_holder(
+        0xF001,
+        fbse(bytes(16), 0, 0),
+        fbse(uid0, len(cropped_blip), 0),
+        fbse(uid1, len(clean_blip), len(cropped_blip)),
+    )
+    doc_container = ppt_holder(0x03E8, ppt_holder(0x040B, ppt_holder(0xF000, bstore)))
+    slide = ppt_slide(
+        "Intro",
+        ppt_picture_shape(2, crop=(0x0103, 6554)),
+        ppt_picture_shape(3),
+    )
+    deck = compound_file(
+        {
+            "PowerPoint Document": padded(doc_container + slide),
+            "Pictures": padded(cropped_blip + clean_blip),
+        }
+    )
+    doc = doctwill.load_bytes("fbse.ppt", deck)
+    assert "SEENfbse" in doc.content and "LEAKfbse" not in doc.content
+    assert HIDDEN in doc.warnings

@@ -13,8 +13,10 @@ use std::{
 
 const SLIDE: u16 = 0x03EE;
 const SLIDE_SHOW_INFO: u16 = 0x03F9;
+const BSTORE: u16 = 0xF001;
 const GROUP: u16 = 0xF003;
 const SHAPE: u16 = 0xF004;
+const FBSE: u16 = 0xF007;
 const FSP: u16 = 0xF00A;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_ANCHOR: u16 = 0xF010;
@@ -58,14 +60,17 @@ pub(crate) struct Shapes {
     named: HashSet<usize>,
     shown: HashSet<usize>,
     cropped: HashSet<usize>,
+    bstore_live: HashMap<usize, usize>,
+    bstore_all: HashMap<usize, Vec<usize>>,
+    has_bstore: bool,
     drawing_complete: bool,
 }
 
 impl Shapes {
     /// The shapes of a deck. A file whose main stream cannot be read hides nothing that this can tell.
     pub(crate) fn read(deck: bool, bytes: &[u8]) -> Self {
-        match deck.then(|| stream(bytes)).flatten() {
-            Some(stream) => walk(&stream),
+        match deck.then(|| streams(bytes)).flatten() {
+            Some((main, pics)) => walk_with_pictures(&main, &picture_slots(&pics)),
             None => Self::default(),
         }
     }
@@ -78,8 +83,25 @@ impl Shapes {
         }
         let deck = deck?;
         let mut digests = HashSet::new();
-        for (index, image) in deck.images().iter().enumerate() {
-            if self.cropped.contains(&index) || !self.named.contains(&index) {
+        let (named_slots, cropped_slots) = if self.has_bstore {
+            let mut named = HashSet::new();
+            for &fbse_idx in &self.named {
+                if let Some(&slot) = self.bstore_live.get(&fbse_idx) {
+                    named.insert(slot);
+                }
+            }
+            let mut cropped = HashSet::new();
+            for &fbse_idx in &self.cropped {
+                if let Some(slots) = self.bstore_all.get(&fbse_idx) {
+                    cropped.extend(slots.iter().copied());
+                }
+            }
+            (named, cropped)
+        } else {
+            (self.named.clone(), self.cropped.clone())
+        };
+        for image in deck.images() {
+            if cropped_slots.contains(&image.index) || !named_slots.contains(&image.index) {
                 digests.insert(doctwill_core::sha256(&image.data));
             }
         }
@@ -220,12 +242,56 @@ impl Unseen {
     }
 }
 
-/// The main stream of the deck, as office_oxide reads it.
-fn stream(bytes: &[u8]) -> Option<Vec<u8>> {
+/// The main stream and optional Pictures stream of the deck, as office_oxide reads them.
+fn streams(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
-    file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document")
-        .or_else(|_| file.open_stream("PowerPoint Document"))
-        .ok()
+    let (main, pics) =
+        if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
+            let pics = file
+                .open_stream_by_path("PP97_DUALSTORAGE/Pictures")
+                .or_else(|_| file.open_stream("Pictures"))
+                .unwrap_or_default();
+            (main, pics)
+        } else {
+            let main = file.open_stream("PowerPoint Document").ok()?;
+            let pics = file.open_stream("Pictures").unwrap_or_default();
+            (main, pics)
+        };
+    Some((main, pics))
+}
+
+/// Map each BLIP byte offset in the `Pictures` stream to its 0-based `BlipImage::index`,
+/// matching `office_oxide::cfb::blip::extract_blip_images`.
+fn picture_slots(pics: &[u8]) -> HashMap<u32, usize> {
+    let mut offsets = HashMap::new();
+    let mut pos = 0usize;
+    let mut slot = 0usize;
+    while pos + 8 <= pics.len() {
+        let ver_inst = u16::from_le_bytes([pics[pos], pics[pos + 1]]);
+        let rec_type = u16::from_le_bytes([pics[pos + 2], pics[pos + 3]]);
+        let rec_len =
+            u32::from_le_bytes([pics[pos + 4], pics[pos + 5], pics[pos + 6], pics[pos + 7]])
+                as usize;
+        let ver = ver_inst & 0x0F;
+        let data_start = pos + 8;
+        let data_end = data_start.saturating_add(rec_len).min(pics.len());
+        if rec_type == FBSE {
+            slot += 1;
+            pos = data_end;
+        } else if matches!(rec_type, 0xF01A..=0xF01F | 0xF029 | 0xF02A) {
+            if let Ok(off) = u32::try_from(pos) {
+                offsets.insert(off, slot);
+            }
+            slot += 1;
+            pos = data_end;
+        } else if ver == 0x0F {
+            pos = data_start;
+        } else {
+            slot += 1;
+            pos = data_end;
+        }
+    }
+    offsets
 }
 
 /// A record: its version, instance, type and body, and where the next one begins. A body that
@@ -376,7 +442,12 @@ struct Frame<'a> {
 
 /// Each record is read once, however deep it stands. Slides, groups and shapes are known by their
 /// type, and other records are opened when they hold records, as office_oxide walks them.
+#[cfg(test)]
 fn walk(stream: &[u8]) -> Shapes {
+    walk_with_pictures(stream, &HashMap::new())
+}
+
+fn walk_with_pictures(stream: &[u8], pic_slots: &HashMap<u32, usize>) -> Shapes {
     let mut shapes = Shapes {
         drawing_complete: true,
         ..Shapes::default()
@@ -416,6 +487,46 @@ fn walk(stream: &[u8]) -> Shapes {
         let (hidden, slide, zero_size, drawing) =
             (top.hidden, top.slide, top.zero_size, top.drawing);
         let (hidden, slide, zero_size, drawing) = match kind {
+            BSTORE => {
+                shapes.has_bstore = true;
+                let mut live = HashMap::new();
+                let mut at = 0usize;
+                let mut fbse_idx = 0usize;
+                while at < body.len() {
+                    let Some(head) = body.get(at..at + 8) else {
+                        shapes.drawing_complete = false;
+                        break;
+                    };
+                    let rec_type = u16::from_le_bytes([head[2], head[3]]);
+                    let rec_len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+                    let Some(end) = (at + 8)
+                        .checked_add(rec_len)
+                        .filter(|&end| end <= body.len())
+                    else {
+                        shapes.drawing_complete = false;
+                        break;
+                    };
+                    let entry = &body[at + 8..end];
+                    if rec_type == FBSE {
+                        if entry.len() >= 36 {
+                            let size =
+                                u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
+                            let fo_delay =
+                                u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
+                            if size > 0
+                                && let Some(&slot) = pic_slots.get(&fo_delay)
+                            {
+                                live.insert(fbse_idx, slot);
+                                shapes.bstore_all.entry(fbse_idx).or_default().push(slot);
+                            }
+                        }
+                        fbse_idx += 1;
+                    }
+                    at = end;
+                }
+                shapes.bstore_live = live;
+                continue;
+            }
             SLIDE => {
                 shapes.slides.push(Vec::new());
                 let hides = slide_hidden(body).then_some(SLIDE_HIDES);
