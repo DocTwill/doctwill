@@ -18,6 +18,9 @@ the last entry says which commit the release became.
    closed half, the next files in the same fixed order (benchmarks/harvest/draw.py: ranks 91 to 180 of PDF, DOCX, PPTX,
    XLSX, XLSM, ranks 31 to 60 of DOC, XLS, PPT, DWG, DXF). Nobody who builds DocTwill has opened a file of the closed
    half. Written and checked by two AI sessions that have not worked on the reader.
+   *Correction, made when this copy was published:* that sentence is not right as it stands. Sessions that build
+   DocTwill did open the few files of the closed half on which the reading of 0.2.0 stopped hard, from 18 December on,
+   to repair those stops; none of the files named in those repairs is among the files drawn for the fourth set.
 4. **What is blind:** for 0.3.0 only the fourth set. 0.2.2 and 0.3.0 were made after the scores of the first three were
    known, though no file of the third set was opened; the page says so.
 5. **The main number** of each set stays the mean of the five formats, file known and whole index, for `ingest()` and
