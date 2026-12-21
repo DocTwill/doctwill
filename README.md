@@ -109,9 +109,10 @@ hold something. [Workbooks](docs/industry.md#excel-and-erp)
 In the measurement, on 120 questions of the blind set about the formulas and macros of workbooks, from 53 makers, Tika
 with its extraction of macros switched on answers more of them, within the measuring error, and `ingest()` is ahead of
 Tika as installed beyond it: given the right file Tika with macros on answered 18.4 %, `ingest()` 12.1 % (0.3.0: 12.7 %)
-and Tika as installed 0.9 %; searching all files `ingest()` answered 7.2 % and Tika as installed 0.9 %. In every other
-measurement Tika ran as installed, with its extraction of macros off; switched on, it prints their source and names 261
-of the 267 procedures of the held-out workbooks, and `ingest()` names 253.
+and Tika as installed 0.9 %; searching all files `ingest()` answered 7.2 % and Tika as installed 0.9 %. No second judge
+graded these answers, so we claim no advantage from that lead. In every other measurement Tika ran as installed, with
+its extraction of macros off; switched on, it prints their source and names 261 of the 267 procedures of the held-out
+workbooks, and `ingest()` names 253.
 
 ## CAD drawings, without CAD software
 

@@ -189,15 +189,16 @@ Given the right file:
 | Newly collected documents | 599 | 49.2 % | 50.0 % | 50.5 % | −1.3 (−4.3 to +1.8) | −0.5 (−4.0 to +3.0) |
 | New public files, first draw | 744 | 65.6 % | 64.5 % | 68.2 % | −2.7 (−6.2 to +0.7) | −3.7 (−7.7 to +0.04) |
 
-Against 0.2.0 two of these means fell: `ingest()` on the first draw with the file known, from 64.7 to 64.5 %, and
-`load()` on the newly collected documents searching all files, from 30.6 to 30.4 %; the others stayed or rose, by 0.6
-points at most. Against 0.3.0 only the blind set's block on formulas and macros fell, for `ingest()` from 12.7 to 12.1
-%.
+Against 0.2.0 two of these means fell: `ingest()` on the first draw with the file known, from 64.7 to 64.5 %, and
+`load()` on the newly collected documents searching all files, from 30.6 to 30.4 %; the others stayed or rose, by 0.6
+points at most. Against 0.3.0 none of these means fell; two numbers on this page did: the blind set's block on formulas
+and macros, for `ingest()` from 12.7 to 12.1 %, and `load()`'s share on Excel given the right file, four sets together,
+from 56.1 to 55.9 % (marked in the table above).
 
 **Formulas and macros of workbooks**, the blind set's own block: 120 questions from 53 makers, with Tika as installed
 and Tika with its extraction of macros switched on. `ingest()` minus Tika as installed: +11.2 (+5.2 to +17.9) given the
 right file, +6.3 (+0.9 to +12.6) searching all files; minus Tika with macros on, given the right file: −6.3 (−17.1 to
-+5.5).
++5.5). No second judge graded these answers, so we claim no advantage from that lead.
 
 | Scope | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on |
 | --- | ---: | ---: | ---: | ---: |
