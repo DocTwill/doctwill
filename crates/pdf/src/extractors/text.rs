@@ -8841,6 +8841,31 @@ impl<'doc> TextExtractor<'doc> {
 
                         // Start new buffer with current state
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+                    } else if *offset > 0.0 && !buffer.is_empty() && {
+                        // A large positive TJ offset that pushes the last
+                        // glyph's net advance well past negative one em (after
+                        // accounting for Tc/Tw already included in `last_w`,
+                        // which some PDF writers cancel with a matching positive
+                        // TJ offset) is a backward reposition, not kerning or
+                        // diacritic placement. Folding it into
+                        // `char_widths`/`accumulated_width` would turn the last
+                        // glyph's width negative and scramble digit order in
+                        // layout. Flush the run intact, move the matrix, and
+                        // start a fresh buffer without inserting a space.
+                        let state = self.state_stack.current();
+                        let em = if state.text_wmode == 0 {
+                            (state.font_size * state.horizontal_scaling / 100.0).abs()
+                        } else {
+                            state.font_size.abs()
+                        };
+                        let adv = -*offset / 1000.0 * em;
+                        let last_w = buffer.char_widths.last().copied().unwrap_or(0.0);
+                        last_w + adv < -em
+                    } {
+                        gaps.push(idx);
+                        self.flush_tj_buffer(buffer)?;
+                        self.advance_position_for_offset(*offset)?;
+                        buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else {
                         // Sub-threshold offset: matrix advances but the
                         // current buffer keeps accumulating, so apply
