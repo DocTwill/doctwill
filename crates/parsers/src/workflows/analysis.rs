@@ -1871,6 +1871,9 @@ impl Line<'_> {
                 self.covers(told.is_some(), &t[1..]);
                 self.opens(false, told);
             }
+            ("end", "") => {
+                self.add("exit", "stops all running macros".into());
+            }
             ("end", "if" | "select") => {
                 self.state.leave();
                 self.state.branches = self.state.branches.saturating_sub(1);
@@ -2119,6 +2122,19 @@ impl Line<'_> {
                     || rhs.key(0) == "new" && rhs.key(1) == "adodb" && rhs.key(3) == "connection"
                 {
                     self.state.database(key);
+                } else if rhs.len() == 4
+                    && rhs.key(0) == "createobject"
+                    && rhs.key(1) == "("
+                    && rhs.key(3) == ")"
+                    && let Some(prog) = self
+                        .state
+                        .places
+                        .values
+                        .text(&rhs[2..3])
+                        .filter(|s| public(s) && !s.trim().is_empty())
+                {
+                    self.state.change(Update::Variable(key));
+                    self.add("object", format!("creates a {prog} object in {}", t.raw(0)));
                 } else {
                     self.state.change(Update::Variable(key));
                     // A variable that holds nothing names no other place.
@@ -2163,6 +2179,44 @@ impl Line<'_> {
                 }
             }
             return;
+        }
+        if !is_set
+            && t.key(1) == "."
+            && t.key(3) == "="
+            && identifier(t.raw(0))
+            && identifier(t.raw(2))
+        {
+            let qualified = format!("{}.{}", t.key(0), t.key(2));
+            if self.state.places.qualified.contains(&qualified) {
+                let display = format!("{}.{}", t.raw(0), t.raw(2));
+                let rhs = &t[4..];
+                let hidden =
+                    values::private(t.key(2)) || self.state.places.secrets.contains(t.key(2));
+                let (text, uses, known) = if hidden {
+                    self.proc.untold.insert(self.number);
+                    (
+                        format!("sets {display} to a value that is not shown"),
+                        vec![],
+                        false,
+                    )
+                } else {
+                    let told = self.gains(&display, &t[..3], rhs);
+                    self.covers(told.is_some(), rhs);
+                    match told {
+                        Some((text, uses)) => (text, uses, true),
+                        None => (
+                            format!("sets {display} to a value that has no words here"),
+                            vec![],
+                            false,
+                        ),
+                    }
+                };
+                self.tell("set", text, uses);
+                if !known {
+                    self.proc.untold.insert(self.number);
+                }
+                return;
+            }
         }
         if self.sorting(t) {
             return;
@@ -2534,6 +2588,23 @@ impl Line<'_> {
                     self.place("paste", "pastes into", p, "")
                 }
             }
+            "autofill" => {
+                let dest = args.arg("destination", 0);
+                let to = self
+                    .state
+                    .places
+                    .path(dest, self.context)
+                    .filter(|(_, n)| *n == dest.len())
+                    .map(|(s, _)| s);
+                match to {
+                    Some(to) => self.place("write", "fills", &to, &format!(" from {}", p.words())),
+                    None => {
+                        self.dynamic();
+                        self.place("write", "fills from", p, "")
+                    }
+                }
+            }
+            "calculate" => self.place("calculate", "recalculates", p, ""),
             "protect" => self.place("protect", "protects", p, ""),
             "unprotect" => self.place("unprotect", "removes protection from", p, ""),
             "printout" => self.place("print", "prints", p, ""),
@@ -2547,11 +2618,26 @@ impl Line<'_> {
                 } else {
                     "saves"
                 };
+                let format_arg = if method == "exportasfixedformat" {
+                    args.arg("type", 0)
+                } else {
+                    args.arg("fileformat", 1)
+                };
+                let fmt = match format_arg.key(0) {
+                    "xlcsv" | "xlcsvutf8" | "xlcsvwindows" | "xlcsvmsdos" | "xlcsvmac" => " as CSV",
+                    "xltypepdf" | "0" if method == "exportasfixedformat" => " as PDF",
+                    "xltypexps" => " as XPS",
+                    "xlopenxmlworkbook" | "xlworkbookdefault" => " as XLSX",
+                    "xlopenxmlworkbookmacroenabled" => " as XLSM",
+                    "xlexcel8" | "xlnormal" => " as XLS",
+                    "xltextwindows" | "xlunicodetext" | "xltextmsdos" => " as text",
+                    _ => "",
+                };
                 let detail = match self.state.places.path_text(dest) {
-                    Some(s) => format!(" to {s}"),
+                    Some(s) => format!(" to {s}{fmt}"),
                     None => {
                         self.dynamic();
-                        String::new()
+                        fmt.to_owned()
                     }
                 };
                 self.place("output", verb, p, &detail)
@@ -2632,6 +2718,19 @@ impl Line<'_> {
         } else {
             t
         };
+        if app.len() == 1
+            && matches!(
+                app.key(0),
+                "calculate" | "calculatefull" | "calculatefullrebuild"
+            )
+        {
+            self.add("calculate", "recalculates open workbooks".into());
+            return true;
+        }
+        if t.key(0) == "application" && t.key(1) == "." && t.key(2) == "quit" {
+            self.add("quit", "closes Excel".into());
+            return true;
+        }
         if app.key(0) == "workbooks" && app.key(1) == "." && app.key(2) == "add" {
             self.state.switch(Book::New);
             self.add("workbook", "creates a new workbook".into());

@@ -1108,6 +1108,19 @@ impl Places {
                 }
             }
             "range" if base.is_sheet() => base = self.range(base, args, context)?,
+            "range"
+                if !base.is_sheet()
+                    && !base.workbook
+                    && base.facet.is_none()
+                    && self
+                        .values
+                        .text(args)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("A1")) =>
+            {
+                if let Some(a) = base.address.as_deref().and_then(area) {
+                    base = base.fixed(address(a.start.0, a.start.1));
+                }
+            }
             "bracket" if base.is_sheet() => {
                 address_or_name(&mut base, &raw[1..raw.len() - 1], context)?
             }

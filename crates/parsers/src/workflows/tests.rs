@@ -1976,3 +1976,58 @@ End Sub"#
         );
     }
 }
+
+#[test]
+fn handles_calculate_quit_end_autofill_createobject_save_format_and_qualified_writes() {
+    let modules = vec![
+        project::Module {
+            name: "SharedState".into(),
+            standard: true,
+            form: false,
+            code: "Public ready As Boolean\nPublic apiKey As String\n".into(),
+        },
+        project::Module {
+            name: "Main".into(),
+            standard: true,
+            form: false,
+            code: r#"Sub RunExport()
+    Dim xmlDoc As Object
+    Set xmlDoc = CreateObject("Microsoft.XMLDOM")
+    SharedState.ready = True
+    SharedState.apiKey = "secret123"
+    Worksheets("Data").Range("B2").AutoFill Destination:=Worksheets("Data").Range("B2:B20")
+    Worksheets("Data").Range("A1").Offset(0, 1).Range("A1").Select
+    Selection.ClearContents
+    Calculate
+    Worksheets("Data").Calculate
+    ActiveWorkbook.SaveAs Filename:="out.csv", FileFormat:=xlCSV
+    Application.Quit
+    End
+End Sub"#
+                .into(),
+        },
+    ];
+    let (mut items, _) = analysis::procedures(&modules, &Context::default(), MAX_PART).unwrap();
+    describe::describe(&mut items, &Context::default(), MAX_PART).unwrap();
+    let desc = places::named(&items[0].description, &mut |_, _, _| None);
+    assert!(
+        desc.contains("creates a Microsoft.XMLDOM object in xmlDoc"),
+        "{desc}"
+    );
+    assert!(desc.contains("sets SharedState.ready to true"), "{desc}");
+    assert!(
+        desc.contains("sets SharedState.apiKey to a value that is not shown"),
+        "{desc}"
+    );
+    assert!(!desc.contains("secret123"), "{desc}");
+    assert!(desc.contains("fills Data!B2:B20 from Data!B2"), "{desc}");
+    assert!(desc.contains("clears the contents of Data!B1"), "{desc}");
+    assert!(desc.contains("recalculates open workbooks"), "{desc}");
+    assert!(desc.contains("recalculates sheet Data"), "{desc}");
+    assert!(
+        desc.contains("saves this workbook to out.csv as CSV"),
+        "{desc}"
+    );
+    assert!(desc.contains("closes Excel"), "{desc}");
+    assert!(desc.contains("stops all running macros"), "{desc}");
+}
