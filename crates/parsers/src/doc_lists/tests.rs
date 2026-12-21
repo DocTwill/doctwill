@@ -595,3 +595,102 @@ fn an_unwritable_doc_reports_the_hidden_text_and_preserves_the_words() {
         1
     );
 }
+
+#[test]
+fn doc_headers_and_footers_respect_facing_pages_and_title_page() {
+    let build = |even: bool, title: bool| {
+        // Body followed by 6 fixed separator stories and 6 section stories:
+        // even header, odd/default header, even footer, odd/default footer,
+        // first-page header, first-page footer ([MS-DOC] "Plcfhdd").
+        let stories = [
+            "Body text.",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Even header",
+            "Default header",
+            "Even footer",
+            "Default footer",
+            "First header",
+            "First footer",
+        ];
+        let rows: Vec<_> = stories.iter().map(|&s| (s, 0, 0, false)).collect();
+        load(make_with(&rows, vec![], &[], |doc, table| {
+            doc[0x2e2..0x2f2].fill(0);
+            let body_len = stories[0].encode_utf16().count() + 1;
+            let mut hdd_cps = Vec::with_capacity(stories.len());
+            let mut cp = 0usize;
+            for story in &stories[1..] {
+                hdd_cps.push(cp);
+                cp += story.encode_utf16().count() + 1;
+            }
+            hdd_cps.push(cp);
+            // Trailing guard CP of PlcfHdd ([MS-DOC] "Plcfhdd": 14 CPs = 56 bytes for 1 section).
+            hdd_cps.push(cp);
+            put(doc, 0x4c, body_len);
+            put(doc, 0x54, cp);
+
+            let mut plcf_hdd = Vec::with_capacity(hdd_cps.len() * 4);
+            for pos in hdd_cps {
+                plcf_hdd.extend((pos as u32).to_le_bytes());
+            }
+            append(doc, table, 0xf2, &plcf_hdd);
+
+            let mut dop = [0u8; 84];
+            dop[0] = u8::from(even);
+            append(doc, table, 0x192, &dop);
+
+            // Single section in PlcfSed pointing at a Sepx with sprmSFTitlePage (0x300A).
+            let sepx_at = 1900usize;
+            doc[sepx_at..sepx_at + 5].copy_from_slice(&[3, 0, 0x0a, 0x30, u8::from(title)]);
+            let mut sed = [0u8; 20];
+            put(&mut sed, 0, 0);
+            put(&mut sed, 4, body_len);
+            put(&mut sed, 10, sepx_at);
+            append(doc, table, 0xca, &sed);
+        }))
+    };
+
+    let plain = build(false, false);
+    assert_eq!(
+        lines(&plain),
+        ["Default header", "Body text.", "Default footer"]
+    );
+    assert_eq!(
+        plain.blocks.first().map(|b| &b.source),
+        Some(&doctwill_core::Source::Header { section: 1 })
+    );
+    assert_eq!(
+        plain.blocks.last().map(|b| &b.source),
+        Some(&doctwill_core::Source::Footer { section: 1 })
+    );
+
+    let facing = build(true, false);
+    assert_eq!(
+        lines(&facing),
+        [
+            "Default header",
+            "Even header",
+            "Body text.",
+            "Default footer",
+            "Even footer",
+        ]
+    );
+
+    let both = build(true, true);
+    assert_eq!(
+        lines(&both),
+        [
+            "First header",
+            "Default header",
+            "Even header",
+            "Body text.",
+            "First footer",
+            "Default footer",
+            "Even footer",
+        ]
+    );
+}

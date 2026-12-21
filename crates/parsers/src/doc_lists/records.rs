@@ -40,6 +40,7 @@ pub(super) struct Props {
     pub table: bool,
     pub outline: Option<u8>,
     pub removed: bool,
+    pub title_page: bool,
 }
 
 impl Props {
@@ -121,10 +122,39 @@ pub(super) fn properties(mut data: &[u8]) -> Option<Props> {
             0x0806 => props.binary = Some(value[0] != 0),
             0x6a03 => props.location = long(value, 0),
             0x4a30 => props.character_style = word(value, 0),
+            0x300a => props.title_page = value[0] != 0,
             _ => {}
         }
     }
     Some(props)
+}
+
+/// Document-level `fFacingPages` ([MS-DOC] §2.7.2 DopBase) and per-section
+/// `fTitlePage` (`sprmSFTitlePage` = 0x300A in each section's `Sepx`).
+pub(super) fn margins(doc: &[u8], table: &[u8]) -> (bool, Vec<bool>) {
+    let even = part(doc, table, 0x192)
+        .and_then(|dop| dop.first())
+        .is_some_and(|b| b & 1 != 0);
+    let mut title_pages = Vec::new();
+    if let Some(sed) = part(doc, table, 0xca)
+        && sed.len() >= 20
+        && (sed.len() - 4).is_multiple_of(16)
+    {
+        let n = (sed.len() - 4) / 16;
+        let base = (n + 1) * 4;
+        for i in 0..n {
+            let fc = long(sed, base + i * 12 + 2).unwrap_or(u32::MAX) as i32;
+            let title = usize::try_from(fc)
+                .ok()
+                .and_then(|at| {
+                    let cb = usize::from(word(doc, at)?);
+                    properties(doc.get(at + 2..at.checked_add(2 + cb)?)?)
+                })
+                .is_some_and(|p| p.title_page);
+            title_pages.push(title);
+        }
+    }
+    (even, title_pages)
 }
 
 /// [MS-DOC] §2.4.6.5: in a paragraph style, the first LPUpx after

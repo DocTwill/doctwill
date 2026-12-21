@@ -479,6 +479,7 @@ fn read(
         return Err(invalid(mend::SKIPPED));
     }
     if let Some(labels) = labels {
+        even = labels.even();
         labels.apply(&mut ir, out);
     }
     reports::remove(&document, &mut ir);
@@ -593,7 +594,7 @@ fn read(
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
     let mut silent = silent::Silent::default();
-    let mut margins = margins::Margins::new(kind == Office::Docx, even);
+    let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         let shows = silent.note(&mut section, index + 1, slides);

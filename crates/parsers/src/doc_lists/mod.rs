@@ -26,6 +26,8 @@ pub(super) struct Labels {
     pages: dense::Pages,
     text: Option<(Vec<u8>, usize)>,
     conflict: bool,
+    even: bool,
+    title_pages: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -46,11 +48,17 @@ impl Labels {
             return Self {
                 pages: labels.pages,
                 conflict: labels.conflict,
+                even: labels.even,
+                title_pages: labels.title_pages,
                 skipped: true,
                 ..Self::default()
             };
         }
         labels
+    }
+
+    pub(super) fn even(&self) -> bool {
+        self.even
     }
 
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
@@ -72,6 +80,7 @@ impl Labels {
             return None;
         };
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
+        (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
         if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
         {
@@ -178,7 +187,11 @@ impl Labels {
     pub(super) fn apply(self, ir: &mut DocumentIR, out: &mut Builder) {
         self.pictures.strip(ir, out);
         let mut slots: [Slots<'_>; 7] = Default::default();
-        for section in &mut ir.sections {
+        for (index, section) in ir.sections.iter_mut().enumerate() {
+            if !self.title_pages.get(index).copied().unwrap_or(false) {
+                section.first_page_header = None;
+                section.first_page_footer = None;
+            }
             for element in &mut section.elements {
                 match element {
                     Element::Footnote(n) => slots[Part::Footnote as usize].visit(&mut n.content),
