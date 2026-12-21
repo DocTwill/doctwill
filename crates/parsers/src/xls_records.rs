@@ -515,10 +515,26 @@ impl Hiding for Shown {
     }
 }
 
+/// Number formats, fonts and XF records collected from a single-sheet BIFF2–4 stream.
+#[derive(Default)]
+struct SingleStyles {
+    date1904: bool,
+    fonts: Vec<bool>,
+    looks: Vec<Option<(u16, u16)>>,
+    codes: Codes,
+    hides_any: bool,
+}
+
 impl Shown {
     /// Reads the records of a sheet up to its end, or nothing if they do not come to one. In a file
     /// from before Excel 5 the number formats stand among them.
-    fn read(stream: &[u8], at: &mut usize, biff: Biff, chart: bool) -> Option<Self> {
+    fn read(
+        stream: &[u8],
+        at: &mut usize,
+        biff: Biff,
+        chart: bool,
+        mut single: Option<&mut SingleStyles>,
+    ) -> Option<Self> {
         let mut sheet = Self::default();
         // Charts drawn on the sheet are records of their own between a BOF and an EOF.
         let mut depth = 0usize;
@@ -602,15 +618,45 @@ impl Shown {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
                     sheet.hide_columns(end(0), end(1), word(data, 2).map(|width| width == 0));
                 }
+                // DATEMODE, FONT, XF and FORMAT in single-sheet BIFF2–4 streams.
+                0x0022 if biff == Biff::Single => {
+                    if let Some(styles) = single.as_deref_mut() {
+                        styles.date1904 = word(data, 0) == Some(1);
+                    }
+                }
+                0x0231 if biff == Biff::Single => {
+                    if let Some(styles) = single.as_deref_mut() {
+                        styles
+                            .fonts
+                            .push(word(data, 2).is_some_and(|flags| flags & 1 != 0));
+                    }
+                }
+                0x0243 | 0x0443 if biff == Biff::Single => {
+                    if let Some(styles) = single.as_deref_mut() {
+                        styles.looks.push(
+                            data.first()
+                                .zip(data.get(1))
+                                .map(|(&font, &fmt)| (u16::from(font), u16::from(fmt))),
+                        );
+                    }
+                }
                 // CODEPAGE
                 0x0042 if biff == Biff::Single => page = word(data, 0),
-                // FORMAT. Which cell has which is not known in these files. The first one is
-                // General, by its name in the language of the program. Cells name 256 at most.
+                // FORMAT. Sequential 0-based index in BIFF2–4; offset past OWN (164) so BIFF3/4
+                // indices never collide with BIFF5/8 built-in format numbers (e.g. 14, 22).
                 0x001e | 0x041e if biff == Biff::Single => {
                     let at = if tag == 0x001e { 0 } else { 2 };
-                    let code = data.get(at);
-                    let code = code.and_then(|&count| legacy(&data[at + 1..], count.into(), page));
-                    if (1..256).contains(&formats) && code.is_none_or(|code| hides(&code)) {
+                    let code = data
+                        .get(at)
+                        .and_then(|&count| legacy(&data[at + 1..], count.into(), page));
+                    let hides_code =
+                        (1..256).contains(&formats) && code.as_deref().is_none_or(hides);
+                    if let Some(styles) = single.as_deref_mut() {
+                        styles.hides_any |= hides_code;
+                        if formats < 256 {
+                            styles.codes.insert(164 + formats as u16, code);
+                        }
+                    } else if hides_code {
                         sheet.unclear.get_or_insert("values");
                     }
                     formats += 1;
@@ -751,7 +797,7 @@ impl Records {
         let mut records = Self::default();
         // Before Excel 5 a file is one sheet and nothing else.
         if let (Some(0x0009 | 0x0209 | 0x0409), Some(..=16)) = (word(bytes, 0), word(bytes, 2)) {
-            records.sheets.extend(Self::single(bytes));
+            records.single(bytes);
             return (records, None);
         }
         let stream = CfbReader::new(Cursor::new(bytes))
@@ -774,17 +820,52 @@ impl Records {
     }
 
     /// The one sheet of a file from before Excel 5.
-    fn single(bytes: &[u8]) -> Option<Shown> {
+    fn single(&mut self, bytes: &[u8]) {
         let mut at = 0;
-        let (_, head) = record(bytes, &mut at)?;
+        let Some((_, head)) = record(bytes, &mut at) else {
+            return;
+        };
         // A worksheet or a macro sheet. Excel 4 can also bind several sheets together.
-        if !matches!(word(head, 2)?, 0x0010 | 0x0040) {
-            return None;
+        if !matches!(word(head, 2), Some(0x0010 | 0x0040)) {
+            return;
         }
-        Some(Shown {
-            open: Some(true),
-            ..Shown::read(bytes, &mut at, Biff::Single, false)?
-        })
+        let mut styles = SingleStyles::default();
+        let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
+        else {
+            return;
+        };
+        self.date1904 = styles.date1904;
+        if !styles.looks.is_empty() {
+            let bold = |font: u16| {
+                let font = if font >= 4 { font - 1 } else { font };
+                styles
+                    .fonts
+                    .get(usize::from(font))
+                    .copied()
+                    .unwrap_or(false)
+            };
+            let zero_is_custom = styles
+                .codes
+                .get(&164)
+                .and_then(Option::as_deref)
+                .is_some_and(|code| code.contains(';'));
+            let looks = styles.looks.into_iter().map(|look| {
+                look.map(|(font, fmt)| {
+                    let id = if fmt == 0 && !zero_is_custom {
+                        0
+                    } else {
+                        164 + fmt
+                    };
+                    (id, bold(font))
+                })
+            });
+            self.codes = styles.codes;
+            self.looks = Some(looks.collect());
+        } else if styles.hides_any {
+            sheet.unclear.get_or_insert("values");
+        }
+        sheet.open = Some(true);
+        self.sheets.push(sheet);
     }
 
     /// Nothing when the records end early.
@@ -860,9 +941,11 @@ impl Records {
             let font = if font >= 4 { font - 1 } else { font };
             fonts.get(usize::from(font)).copied().unwrap_or(false)
         };
-        let looks = looks.into_iter();
-        let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
-        self.looks = Some(looks.collect());
+        if !looks.is_empty() || !self.codes.is_empty() {
+            let looks = looks.into_iter();
+            let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
+            self.looks = Some(looks.collect());
+        }
         let (mut starts, mut sheets, mut whole_file) = (0, Vec::new(), true);
         loop {
             let start = at;
@@ -874,7 +957,7 @@ impl Records {
             }
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
-            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020)) else {
+            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020), None) else {
                 whole_file = false;
                 break;
             };
@@ -1040,7 +1123,7 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, version, false)
+            Shown::read(&stream, &mut at, version, false, None)
                 .unwrap()
                 .short_cells
         };

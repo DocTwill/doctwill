@@ -33,3 +33,24 @@ def test_a_sound_style_sheet_tells_nothing():
     )
     assert not told(doc)
     assert "Titel" in doc.content and "Inhalt des Absatzes" in doc.content
+
+
+def test_hidden_stylesheet_styles_and_inheritance_hide_text_unless_overridden():
+    doc = read(
+        r"{\stylesheet"
+        r"{\s0 Normal;}"
+        r"{\s1\v HiddenPara;}"
+        r"{\s2\sbasedon1 InheritedHiddenPara;}"
+        r"{\s3\sbasedon1\v0 ShownOverridePara;}"
+        r"{\*\cs10\v HiddenChar;}"
+        r"{\*\cs11\sbasedon10 InheritedHiddenChar;}"
+        r"}"
+        r"\pard SEENlead {\cs10 LEAKchar} {\cs11 LEAKcharinh} {\cs10\v0 SEENcharover}\par"
+        r"\pard\s1 LEAKpara \plain LEAKparaplain {\v0 SEENparaover}\par"
+        r"\pard\s2 LEAKparainh\par"
+        r"\pard\s3 SEENoverride\par"
+        r"\pard SEENtail\par"
+    )
+    for seen in ("SEENlead", "SEENcharover", "SEENparaover", "SEENoverride", "SEENtail"):
+        assert seen in doc.content
+    assert "LEAK" not in doc.content

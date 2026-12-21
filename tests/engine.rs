@@ -35,6 +35,37 @@ fn csv_tracks_the_widest_record_without_inventing_fields() {
 }
 
 #[test]
+fn csv_honors_and_strips_excel_sep_directive_lines() {
+    let doc = Loader::default()
+        .load_bytes("export.csv", b"sep=;\r\nCode;Qty\r\n007;42\r\n".to_vec())
+        .unwrap();
+    assert_eq!(doc.content, "| Code | Qty |\n| --- | --- |\n| 007 | 42 |");
+    assert_eq!(doc.metadata.fields["delimiter"], ";");
+    assert_eq!(doc.metadata.fields["row_count"], 2);
+
+    let quoted = Loader::default()
+        .load_bytes(
+            "quoted.csv",
+            b"\xef\xbb\xbf\"sep=:\"\nKey:Val\nA:B\n".to_vec(),
+        )
+        .unwrap();
+    assert_eq!(quoted.content, "| Key | Val |\n| --- | --- |\n| A | B |");
+    assert_eq!(quoted.metadata.fields["delimiter"], ":");
+    assert_eq!(quoted.metadata.fields["row_count"], 2);
+
+    // Streaming rows() honors sep= too.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.csv");
+    fs::write(&path, "SEP=|\nItem|Count\nBolt|9\n").unwrap();
+    let rows = Loader::default()
+        .rows(path)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows, vec![vec!["Item", "Count"], vec!["Bolt", "9"]]);
+}
+
+#[test]
 fn tsv_does_not_consume_quotes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("quoted.tsv");
@@ -84,6 +115,35 @@ fn jsonl_isolates_malformed_records() {
     assert_eq!(doc.blocks[2].source, Source::Lines { first: 4, last: 4 });
     loader.options.strict_jsonl = true;
     assert!(loader.load_bytes("data.jsonl", input.to_vec()).is_err());
+}
+
+#[test]
+fn jsonl_decodes_unicode_escapes_without_altering_numbers_or_syntax() {
+    let input = concat!(
+        r#"{"title":"\u65e5\u672c\u8a9e \u20ac10 \uD83D\uDE80","literal":"\\u65e5","quote":"\u0022\u005c\u000a","big":1234567890123456789012345,"exact":1.00000000000000001}"#,
+        "\n",
+        "{broken\n",
+        r#"{"city":"Caf\u00e9"}"#,
+        "\n",
+    );
+    let mut loader = Loader::default();
+    let doc = loader
+        .load_bytes("events.jsonl", input.as_bytes().to_vec())
+        .unwrap();
+    let first = doc.block_text(&doc.blocks[0]).unwrap();
+    assert!(first.contains("日本語 €10 🚀"), "{first}");
+    assert!(first.contains(r#""literal":"\\u65e5""#), "{first}");
+    assert!(first.contains(r#""quote":"\u0022\u005c\u000a""#), "{first}");
+    assert!(first.contains("1234567890123456789012345"), "{first}");
+    assert!(first.contains("1.00000000000000001"), "{first}");
+    // Emitted line stays valid strict JSON.
+    loader.options.strict_jsonl = true;
+    assert!(
+        loader
+            .load_bytes("roundtrip.jsonl", first.as_bytes().to_vec())
+            .is_ok()
+    );
+    assert_eq!(doc.block_text(&doc.blocks[2]), Some(r#"{"city":"Café"}"#));
 }
 
 #[test]

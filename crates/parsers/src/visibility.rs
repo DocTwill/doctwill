@@ -76,6 +76,10 @@ pub(crate) struct Hidden {
     /// after the cells could not be parsed to the end of the root.
     pub unfinished: bool,
     pub uses_strings: bool,
+    /// Whether the sheet's relationships declare a notes or threaded comments part.
+    pub has_notes: bool,
+    /// Whether inline rich text (`<is><r><t>`) has boundary whitespace without `xml:space`.
+    pub rich_spaces: bool,
 }
 impl Hidden {
     /// Hidden rows and hidden columns, each in ascending order.
@@ -446,6 +450,231 @@ impl Value {
     }
 }
 
+/// Tracks multi-run rich text (`<is>` or `<si>` containing two or more `<r>` runs) whose
+/// `<r><t>` elements start or end with whitespace without an explicit `xml:space` attribute.
+/// Calamine trims `<t>` text unless `xml:space="preserve"` is present, which glues words across
+/// adjacent rich-text runs when writers omit the attribute.
+struct RichSpaces {
+    container: &'static str,
+    in_item: bool,
+    item_depth: u32,
+    runs: u32,
+    in_run: bool,
+    run_depth: u32,
+    in_text: bool,
+    pending_insert: Option<usize>,
+    first_ws: Option<bool>,
+    last_ws: bool,
+    item_needs: bool,
+    item_inserts: Vec<usize>,
+    inserts: Vec<usize>,
+    found: bool,
+}
+
+impl RichSpaces {
+    fn new(container: &'static str) -> Self {
+        Self {
+            container,
+            in_item: false,
+            item_depth: 0,
+            runs: 0,
+            in_run: false,
+            run_depth: 0,
+            in_text: false,
+            pending_insert: None,
+            first_ws: None,
+            last_ws: false,
+            item_needs: false,
+            item_inserts: Vec::new(),
+            inserts: Vec::new(),
+            found: false,
+        }
+    }
+
+    fn start(&mut self, name: &str, empty: bool, tag: &BytesStart<'_>, tag_end: Option<usize>) {
+        if !self.in_item {
+            if !empty && name == self.container {
+                self.in_item = true;
+                self.item_depth = 0;
+                self.runs = 0;
+                self.in_run = false;
+                self.run_depth = 0;
+                self.in_text = false;
+                self.pending_insert = None;
+                self.item_needs = false;
+                self.item_inserts.clear();
+            }
+            return;
+        }
+        if !self.in_run {
+            if self.item_depth == 0 && name == "r" {
+                self.runs = self.runs.saturating_add(1);
+                if !empty {
+                    self.in_run = true;
+                    self.run_depth = 0;
+                }
+            } else if !empty {
+                self.item_depth += 1;
+            }
+            return;
+        }
+        if !empty {
+            self.run_depth += 1;
+            if self.run_depth == 1 && name == "t" {
+                let has_space = tag.try_get_attribute("xml:space").ok().flatten().is_some();
+                if !has_space {
+                    self.in_text = true;
+                    self.pending_insert = tag_end;
+                    self.first_ws = None;
+                    self.last_ws = false;
+                }
+            }
+        }
+    }
+
+    fn note_slice(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let first = text.as_bytes()[0].is_ascii_whitespace();
+        let last = text.as_bytes()[text.len() - 1].is_ascii_whitespace();
+        self.first_ws.get_or_insert(first);
+        self.last_ws = last;
+    }
+
+    fn content(&mut self, event: &Event<'_>) {
+        if !self.in_text {
+            return;
+        }
+        match event {
+            Event::Text(text) => self.note_slice(text.as_ref()),
+            Event::CData(text) => self.note_slice(text.as_ref()),
+            Event::GeneralRef(name) => {
+                if let Ok(decoded) = quick_xml::escape::unescape(&format!("&{};", name.as_ref())) {
+                    self.note_slice(&decoded);
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn end(&mut self, name: &str) {
+        if !self.in_item {
+            return;
+        }
+        if self.in_run {
+            if self.run_depth == 0 {
+                if name == "r" {
+                    self.in_run = false;
+                    self.in_text = false;
+                    self.pending_insert = None;
+                }
+                return;
+            }
+            if self.in_text && self.run_depth == 1 && name == "t" {
+                if self.first_ws == Some(true) || self.last_ws {
+                    self.item_needs = true;
+                    if let Some(pos) = self.pending_insert {
+                        self.item_inserts.push(pos);
+                    }
+                }
+                self.in_text = false;
+                self.pending_insert = None;
+            }
+            self.run_depth -= 1;
+            return;
+        }
+        if self.item_depth > 0 {
+            self.item_depth -= 1;
+            return;
+        }
+        if name == self.container {
+            if self.runs >= 2 && self.item_needs {
+                self.found = true;
+                self.inserts.extend_from_slice(&self.item_inserts);
+            }
+            self.in_item = false;
+            self.runs = 0;
+            self.item_needs = false;
+            self.item_inserts.clear();
+        }
+    }
+}
+
+fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -> bool {
+    let Ok(file) = archive.by_name(part) else {
+        return false;
+    };
+    let size = file.size();
+    if size > crate::tree::allowed(0) {
+        return false;
+    }
+    let mut raw = Vec::new();
+    if file
+        .take(size.saturating_add(1))
+        .read_to_end(&mut raw)
+        .is_err()
+        || raw.len() as u64 != size
+        || crate::office::encoding::needs_conversion(&raw)
+    {
+        return false;
+    }
+    let has_run_tag = memchr::memmem::find(&raw, b"<r>").is_some()
+        || memchr::memmem::find(&raw, b"<r ").is_some()
+        || memchr::memmem::find(&raw, b":r>").is_some()
+        || memchr::memmem::find(&raw, b":r ").is_some();
+    if !has_run_tag {
+        return false;
+    }
+    let mut xml = Reader::from_reader(raw.as_slice());
+    let mut buf = Vec::new();
+    let mut rich = RichSpaces::new("si");
+    loop {
+        buf.clear();
+        match xml.read_event_into(&mut buf) {
+            Ok(Event::Start(tag)) => rich.start(local(tag.name().as_ref()), false, &tag, None),
+            Ok(Event::Empty(tag)) => rich.start(local(tag.name().as_ref()), true, &tag, None),
+            Ok(Event::End(tag)) => rich.end(local(tag.name().as_ref())),
+            Ok(Event::Eof) | Err(_) => return rich.found,
+            Ok(event) => rich.content(&event),
+        }
+        if rich.found {
+            return true;
+        }
+    }
+}
+
+fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> {
+    let mut reader = Reader::from_str(&xml);
+    let mut rich = RichSpaces::new(container);
+    loop {
+        match reader.read_event().map_err(invalid)? {
+            Event::Start(tag) => {
+                let end = (reader.buffer_position() as usize).checked_sub(1);
+                rich.start(local(tag.name().as_ref()), false, &tag, end);
+            }
+            Event::Empty(tag) => rich.start(local(tag.name().as_ref()), true, &tag, None),
+            Event::End(tag) => rich.end(local(tag.name().as_ref())),
+            Event::Eof => break,
+            event => rich.content(&event),
+        }
+    }
+    if rich.inserts.is_empty() {
+        return Ok(xml);
+    }
+    let mut out = String::with_capacity(xml.len() + rich.inserts.len() * 21);
+    let mut pos = 0;
+    for at in rich.inserts {
+        if at >= pos && xml.as_bytes().get(at) == Some(&b'>') {
+            out.push_str(&xml[pos..at]);
+            out.push_str(" xml:space=\"preserve\"");
+            pos = at;
+        }
+    }
+    out.push_str(&xml[pos..]);
+    Ok(out)
+}
+
 pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut input = BufReader::new(input);
     if crate::office::encoding::needs_conversion(input.fill_buf()?) {
@@ -457,6 +686,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut row = 0u32;
     let mut inside = false;
     let mut value = Value::default();
+    let mut rich = RichSpaces::new("is");
     let mut sheet_data = false;
     loop {
         buf.clear();
@@ -477,14 +707,27 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 sheet_data = true;
                 break;
             }
+            Event::End(tag) => {
+                if rich.in_item {
+                    rich.end(local(tag.name().as_ref()));
+                }
+                continue;
+            }
             Event::Eof => break,
             event => {
+                if rich.in_text {
+                    rich.content(&event);
+                }
                 hidden.odd |= value.open && value.inside(&event);
                 continue;
             }
         };
         let name = tag.name();
-        match local(name.as_ref()) {
+        let kind = local(name.as_ref());
+        if rich.in_item || kind == "is" {
+            rich.start(kind, empty, &tag, None);
+        }
+        match kind {
             "f" => {
                 hidden.odd |= value.element("f", empty);
                 if let Some(kind) = tag.try_get_attribute("t").map_err(invalid)? {
@@ -586,6 +829,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
         }
     }
     hidden.odd |= hidden.vague;
+    hidden.rich_spaces = rich.found;
     // Nothing after the cells hides a row or a column.
     let (mut rest, more) = (Vec::new(), REST as u64 + 1);
     xml.into_inner().take(more).read_to_end(&mut rest)?;
@@ -646,6 +890,8 @@ pub(super) struct WorksheetIndex {
     /// Visible sheets whose complete stream did not match the directory.
     pub damaged: Vec<String>,
     pub repaired: Option<Vec<u8>>,
+    /// Whether workbook sheet visibility flags or worksheet dimensions were normalized.
+    pub metadata_repaired: bool,
     /// The sheets that the workbook hides.
     pub hidden: usize,
     /// A sheet counts as hidden, because the workbook does not say whether it shows.
@@ -774,6 +1020,17 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
         if let Some(span) = info.dimension.take() {
             dimensions.insert(part.clone(), span);
         }
+        drop(stream);
+        info.has_notes = part
+            .rsplit_once('/')
+            .map(|(folder, name)| format!("{folder}/_rels/{name}.rels"))
+            .filter(|rels_part| crate::sheet_media::find(&archive, rels_part).is_some())
+            .is_some_and(
+                |rels_part| match crate::tree::text(&mut archive, &rels_part) {
+                    Ok(xml) => xml.contains("/comments") || xml.contains("/threadedComment"),
+                    Err(_) => info.cut || info.rest.contains("legacyDrawing"),
+                },
+            );
         info.part = part;
         info.objects = objects;
         result.insert(name.to_owned(), info);
@@ -783,38 +1040,67 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
             "no visible worksheet passed its ZIP checksum and length checks",
         ));
     }
-    let repaired = if state_edits.is_empty() && dimensions.is_empty() {
+    let mut rich_parts: HashSet<String> = result
+        .values()
+        .filter(|info| info.rich_spaces)
+        .map(|info| info.part.clone())
+        .collect();
+    if result.values().any(|info| info.uses_strings)
+        && let Some(ref shared) = shared_part
+        && shared_has_rich_spaces(&mut archive, shared)
+    {
+        rich_parts.insert(shared.clone());
+    }
+    let metadata_repaired = !state_edits.is_empty() || !dimensions.is_empty();
+    let repaired = if !metadata_repaired && rich_parts.is_empty() {
         None
     } else {
-        let mut xml = String::new();
-        let mut pos = 0;
-        for (span, state) in state_edits {
-            xml.push_str(&workbook[pos..span.start]);
-            xml.push_str(state);
-            pos = span.end;
-        }
-        xml.push_str(&workbook[pos..]);
-        let bounds = |part: &str, mut xml: String| {
-            let span = dimensions[part].clone();
-            let tag = xml.get(span.clone()).unwrap_or_default();
-            let name = tag.trim_start_matches('<');
-            let name = &name[..name.find([' ', '\t', '\r', '\n', '/', '>']).unwrap_or(0)];
-            if !name.ends_with("dimension") {
-                return Err(invalid("invalid worksheet dimension offset"));
+        let wb_xml = if state_edits.is_empty() {
+            None
+        } else {
+            let mut xml = String::new();
+            let mut pos = 0;
+            for (span, state) in state_edits {
+                xml.push_str(&workbook[pos..span.start]);
+                xml.push_str(state);
+                pos = span.end;
             }
-            let end = if tag.ends_with("/>") { "/>" } else { ">" };
-            let plain = format!("<{name} ref=\"A1\"{end}");
-            xml.replace_range(span, &plain);
+            xml.push_str(&workbook[pos..]);
+            Some(xml)
+        };
+        let shared_name = shared_part.clone();
+        let edit = |part: &str, mut xml: String| {
+            if let Some(span) = dimensions.get(part) {
+                let tag = xml.get(span.clone()).unwrap_or_default();
+                let name = tag.trim_start_matches('<');
+                let name = &name[..name.find([' ', '\t', '\r', '\n', '/', '>']).unwrap_or(0)];
+                if !name.ends_with("dimension") {
+                    return Err(invalid("invalid worksheet dimension offset"));
+                }
+                let end = if tag.ends_with("/>") { "/>" } else { ">" };
+                let plain = format!("<{name} ref=\"A1\"{end}");
+                xml.replace_range(span.clone(), &plain);
+            }
+            if rich_parts.contains(part) {
+                let container = if shared_name.as_deref() == Some(part) {
+                    "si"
+                } else {
+                    "is"
+                };
+                xml = preserve_rich_spaces(xml, container)?;
+            }
             Ok(xml)
         };
-        let parts = dimensions.keys().cloned().collect();
-        Some(rewrite(archive, Some(&xml), &parts, bounds)?)
+        let mut parts: HashSet<String> = dimensions.keys().cloned().collect();
+        parts.extend(rich_parts.iter().cloned());
+        Some(rewrite(archive, wb_xml.as_deref(), &parts, edit)?)
     };
     Ok(WorksheetIndex {
         sheets: result,
         shared_part,
         damaged,
         repaired,
+        metadata_repaired,
         hidden,
         guessed,
         unsure: !sure,

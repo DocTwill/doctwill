@@ -1,5 +1,6 @@
 //! What of a page nobody can bring to the screen. An element that hides itself, by the `hidden`
-//! attribute or by a style `display:none` or `visibility:hidden` written on it, is left out with
+//! attribute or by a style `display:none`, `visibility:hidden`, or `visibility:collapse` written
+//! on it, is left out with
 //! all it holds, unless the page says how a person shows it: a control that shows names it from
 //! outside of it (`aria-controls`, `href="#…"`, `data-target`, `data-bs-target`, `popovertarget`
 //! or `commandfor`), or the page's own program names its id as a quoted word (`'more'`,
@@ -80,11 +81,64 @@ pub(super) enum Hiding {
     Visible,
 }
 
+/// Strip CSS `/* ... */` comments outside quoted strings from an inline `style`
+/// value, replacing each comment with a space so adjacent tokens stay separated
+/// per CSS Syntax §4.3.2.
+fn uncomment(style: &str) -> std::borrow::Cow<'_, str> {
+    if !style.contains("/*") {
+        return std::borrow::Cow::Borrowed(style);
+    }
+    let bytes = style.as_bytes();
+    let mut out = String::with_capacity(style.len());
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                out.push_str(&style[copy_from..i]);
+                out.push(' ');
+                i += 2;
+                let mut closed = false;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return std::borrow::Cow::Owned(out);
+                }
+                copy_from = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&style[copy_from..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// What a style written on an element says: whether it is not displayed, and its visibility if
 /// it gives one. The last rule of each counts, as in a browser.
 fn rules(style: Option<&str>) -> (bool, Option<bool>) {
     let (mut none, mut visible) = (false, None);
-    for rule in style.unwrap_or_default().split(';') {
+    let clean = uncomment(style.unwrap_or_default());
+    for rule in clean.split(';') {
         let Some((key, value)) = rule.split_once(':') else {
             continue;
         };
@@ -93,7 +147,11 @@ fn rules(style: Option<&str>) -> (bool, Option<bool>) {
             none = value.eq_ignore_ascii_case("none");
         } else if key.eq_ignore_ascii_case("visibility") {
             visible = match value {
-                _ if value.eq_ignore_ascii_case("hidden") => Some(false),
+                _ if value.eq_ignore_ascii_case("hidden")
+                    || value.eq_ignore_ascii_case("collapse") =>
+                {
+                    Some(false)
+                }
                 _ if value.eq_ignore_ascii_case("visible") => Some(true),
                 _ => None,
             };
@@ -116,8 +174,38 @@ pub(super) fn hiding(hidden: Option<&str>, style: Option<&str>) -> Option<Hiding
 }
 
 /// The visibility that a style gives an element, if it gives one.
-fn visibility(style: Option<&str>) -> Option<bool> {
+pub(super) fn visibility(style: Option<&str>) -> Option<bool> {
     rules(style).1
+}
+
+/// Whether a `<col>` or `<colgroup>` hides its column(s): via `hidden`
+/// (except `until-found`), `display:none`, or `visibility:collapse` (CSS 2.1 §17.5.5;
+/// plain `visibility:hidden` does not hide table columns per CSS 2.1 §17.3).
+pub(super) fn column_hidden(node: &Dom) -> bool {
+    if !left_out(node) {
+        return false;
+    }
+    if node
+        .attr("hidden")
+        .is_some_and(|v| !v.trim().eq_ignore_ascii_case("until-found"))
+    {
+        return true;
+    }
+    let style = node.attr("style");
+    let clean = uncomment(style.as_deref().unwrap_or_default());
+    let (mut none, mut collapsed) = (false, false);
+    for rule in clean.split(';') {
+        let Some((key, value)) = rule.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.split('!').next().unwrap_or("").trim());
+        if key.eq_ignore_ascii_case("display") {
+            none = value.eq_ignore_ascii_case("none");
+        } else if key.eq_ignore_ascii_case("visibility") {
+            collapsed = value.eq_ignore_ascii_case("collapse");
+        }
+    }
+    none || collapsed
 }
 
 /// Whether the page being read leaves out a node, by itself or by an element around it.

@@ -732,3 +732,280 @@ def test_what_a_file_hides_is_counted_without_names_or_values():
     for fmt, body in (("ods", table(row("a"))), ("odt", p("a")), ("odp", slide.format("dp1", p("a")))):
         doc = load(fmt, body, styles)
         assert "hidden_content" not in doc.metadata and "secret" not in doc.content and not doc.warnings
+
+
+def test_odt_master_page_headers_and_footers():
+    common = (
+        '<office:automatic-styles><style:style style:name="MT1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style></office:automatic-styles>'
+        "<office:master-styles>"
+        '<style:master-page style:name="First_20_Page" style:next-style-name="Standard">'
+        '<style:header><text:h text:outline-level="1">Title Banner</text:h></style:header>'
+        "<style:footer><text:p>First Footer</text:p></style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Standard">'
+        "<style:header>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + '<text:p>Shown<text:span text:style-name="MT1"> HiddenHeader</text:span></text:p>'
+        + "</style:header>"
+        # Duplicate text in header-left is read once; display="false" is skipped
+        "<style:header-left>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + "<text:p>Shown</text:p>"
+        + "</style:header-left>"
+        '<style:header-first style:display="false"><text:p>DisabledFirstHeader</text:p></style:header-first>'
+        "<style:footer>"
+        "<text:p>Page <text:page-number>1</text:page-number> of <text:page-count>2</text:page-count></text:p>"
+        "<text:p>FooterNotice</text:p>"
+        "</style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Unused_20_Page">'
+        "<style:header><text:p>UnusedHeader</text:p></style:header>"
+        "<style:footer><text:p>UnusedFooter</text:p></style:footer>"
+        "</style:master-page>"
+        "</office:master-styles>"
+    )
+    styles = '<style:style style:name="P1" style:family="paragraph" style:master-page-name="First_20_Page"/>'
+    body = '<text:p text:style-name="P1">Body paragraph.</text:p>'
+    doc = load("odt", body, styles=styles, common=common)
+    # Active headers appear before body; active footers appear after body; headings in headers become plain text
+    assert "Title Banner" in doc.content and "# Title Banner" not in doc.content
+    assert "HeaderLeft" in doc.content and doc.content.count("HeaderLeft") == 1
+    assert "Shown" in doc.content and doc.content.count("Shown") == 1
+    assert "First Footer" in doc.content and "FooterNotice" in doc.content
+    assert doc.content.index("Title Banner") < doc.content.index("Body paragraph.")
+    assert doc.content.index("Body paragraph.") < doc.content.index("First Footer")
+    # Excluded: unused master page, display="false", hidden span, page-number-only line
+    for absent in ("UnusedHeader", "UnusedFooter", "DisabledFirstHeader", "HiddenHeader", "Page 1 of 2"):
+        assert absent not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+    assert any(b["source"]["type"] == "header" for b in doc.blocks)
+    assert any(b["source"]["type"] == "footer" for b in doc.blocks)
+
+
+def test_odf_prose_hyperlinks_render_external_targets():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    styles = (
+        '<style:style style:name="H1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+    )
+    body = (
+        p(
+            f'Read <text:a {xlink} xlink:href="https://example.org/spec (v1)">the [spec]</text:a> '
+            f'or <text:a {xlink} xlink:href="mailto:help@example.org">Email support</text:a>.'
+        )
+        + p(
+            f'Raw <text:a {xlink} xlink:href="https://example.org/same/">https://example.org/same</text:a> '
+            f'and <text:a {xlink} xlink:href="mailto:a@b.org">a@b.org</text:a>.'
+        )
+        + p(
+            f'Skip <text:a {xlink} xlink:href="#sec1">Jump</text:a>, '
+            f'<text:a {xlink} xlink:href="javascript:alert(1)">Script</text:a>, '
+            f'<text:a {xlink} xlink:href="../local.odt">Relative</text:a>, '
+            f'<text:a {xlink} xlink:href="https://example.org/hid">'
+            '<text:span text:style-name="H1">Secret</text:span></text:a>.'
+        )
+    )
+    doc = load("odt", body, styles=styles)
+    assert "[the \\[spec\\]](https://example.org/spec%20%28v1%29)" in doc.content
+    assert "[Email support](mailto:help@example.org)" in doc.content
+    assert "Raw https://example.org/same and a@b.org." in doc.content
+    assert "Skip Jump, Script, Relative, ." in doc.content
+    assert (
+        "#sec1" not in doc.content and "javascript:" not in doc.content and "../local.odt" not in doc.content
+    )
+    assert "Secret" not in doc.content and "https://example.org/hid" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+    slide = (
+        '<draw:page draw:name="s1"><draw:frame><draw:text-box>'
+        + p(f'<text:a {xlink} xlink:href="https://example.org/deck">Deck link</text:a>')
+        + "</draw:text-box></draw:frame></draw:page>"
+    )
+    deck = load("odp", slide)
+    assert "[Deck link](https://example.org/deck)" in deck.content
+
+
+def test_ods_cell_annotations_are_counted_as_hidden_notes():
+    styles = (
+        '<style:style style:name="ta_hid" style:family="table">'
+        '<style:table-properties table:display="false"/></style:style>'
+    )
+
+    def note(body):
+        return f"<office:annotation><dc:creator>Kim</dc:creator>{p(body)}</office:annotation>"
+
+    empty_note = "<office:annotation><dc:creator>Kim</dc:creator><text:p/></office:annotation>"
+    shown = table(
+        tag("table-column"),
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        row("Name", "Value", "HiddenCol"),
+        row(
+            tag("table-cell", note("Visible note") + p("Pump")),
+            tag("table-cell", note("Blank cell note")),
+            tag("table-cell", note("Hidden col note") + p("SecretCol")),
+        ),
+        row(tag("table-cell", empty_note + p("Plain"))),
+        row(tag("table-cell", note("Hidden row note") + p("SecretRow")), visibility="collapse"),
+    )
+    hidden_sheet = table(
+        row(tag("table-cell", note("Hidden sheet note") + p("Away"))),
+        name="Secret",
+        style_name="ta_hid",
+    )
+    doc = load("ods", shown + hidden_sheet, styles=styles)
+    assert doc.metadata["hidden_content"]["notes"] == 4
+    assert doc.metadata["hidden_content"]["sheets"] == 1
+    assert "note" not in doc.content.lower() and "Pump" in doc.content and "Plain" in doc.content
+
+
+def test_odf_embedded_mathml_formulas_are_read_and_hidden_ones_stay_out():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    math_emc = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow>"
+        '<annotation encoding="StarMath 5.0">E = m c^2</annotation></semantics></math>'
+    )
+    math_frac = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mfrac><mi>a</mi><mi>b</mi></mfrac>"
+        '<annotation encoding="StarMath 5.0">a over b</annotation></semantics></math>'
+    )
+    math_hid = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mi>SecretFormula</mi></semantics></math>"
+    )
+
+    def pack(fmt, body, extra):
+        root = "office:document-content"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(
+                "content.xml",
+                f"<{root} {SPACES} {xlink}><office:body>"
+                f"<office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
+            )
+            for name, xml in extra.items():
+                z.writestr(name, xml)
+        return doctwill.load_bytes(f"math.{fmt}", buf.getvalue())
+
+    odt_body = p(
+        'Energy <draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>.'
+        '<draw:frame draw:display="none"><draw:object xlink:href="./Object 2"/></draw:frame>'
+    )
+    doc = pack("odt", odt_body, {"Object 1/content.xml": math_emc, "Object 2/content.xml": math_hid})
+    assert "Energy E=mc^{2}." in doc.content
+    assert "SecretFormula" not in doc.content and not doc.warnings
+
+    odp_body = (
+        '<draw:page draw:name="s1"><draw:frame>'
+        '<draw:object xlink:href="Formula-1/"/></draw:frame></draw:page>'
+    )
+    deck = pack("odp", odp_body, {"Formula-1/content.xml": math_frac})
+    assert "(a)/(b)" in deck.content and not deck.warnings
+    assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+
+def test_odp_slide_footer_declarations_and_static_master_frames():
+    common = (
+        "<office:master-styles>"
+        '<style:master-page style:name="Corp">'
+        '<draw:frame presentation:class="header"><draw:text-box>'
+        "<text:p>MasterHeader</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="date-time"><draw:text-box>'
+        "<text:p>FOSDEM 2026</text:p></draw:text-box></draw:frame>"
+        "<draw:frame><draw:text-box><text:p>StaticBrandBanner</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="title"><draw:text-box>'
+        "<text:p>Click to edit Master title style</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="footer" presentation:placeholder="true"><draw:text-box>'
+        "<text:p>PlaceholderFooter</text:p></draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    styles = (
+        '<style:style style:name="dp_show" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-header="true" '
+        'presentation:display-footer="true" presentation:display-date-time="true"/></style:style>'
+        '<style:style style:name="dp_noftr" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-footer="false" '
+        'presentation:display-date-time="false"/></style:style>'
+        '<style:style style:name="dp_nobg" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/></style:style>'
+    )
+    body = (
+        '<presentation:footer-decl presentation:name="ftr1">Confidential Deck</presentation:footer-decl>'
+        '<presentation:date-time-decl presentation:name="dtd1" presentation:source="fixed">'
+        "Q4 Review</presentation:date-time-decl>"
+        '<draw:page draw:name="s1" draw:style-name="dp_show" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideOne</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_noftr" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideTwo</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s3" draw:style-name="dp_nobg" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1">'
+        "<draw:frame><draw:text-box><text:p>SlideThree</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, styles=styles, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2, 3)
+    }
+    assert "Confidential Deck" in by_slide[1] and "Q4 Review" in by_slide[1]
+    assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
+    assert "StaticBrandBanner" in by_slide[1]
+    assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
+    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    assert by_slide[3] == ["SlideThree"]
+    assert "Click to edit Master title style" not in doc.content
+    assert "PlaceholderFooter" not in doc.content
+
+
+def test_odp_master_page_respects_hidden_layers_styles_and_sections():
+    common = (
+        "<office:automatic-styles>"
+        '<style:style style:name="MP_Hid" style:family="paragraph">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="MT_Hid" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="dp_nobg_shared" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/>'
+        "</style:style>"
+        "</office:automatic-styles>"
+        "<office:master-styles>"
+        "<draw:layer-set>"
+        '<draw:layer draw:name="layout"/>'
+        '<draw:layer draw:name="SecretLayer" draw:display="none"/>'
+        "</draw:layer-set>"
+        '<style:master-page style:name="M1">'
+        '<draw:frame draw:layer="SecretLayer"><draw:text-box>'
+        "<text:p>LEAKmasterlayer</text:p></draw:text-box></draw:frame>"
+        '<draw:frame draw:layer="layout"><draw:text-box>'
+        '<text:p text:style-name="MP_Hid">LEAKmasterpara</text:p>'
+        '<text:p>SEENmaster <text:span text:style-name="MT_Hid">LEAKmasterspan</text:span></text:p>'
+        '<text:section text:display="none"><text:p>LEAKmastersec</text:p></text:section>'
+        "</draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    body = (
+        '<draw:page draw:name="s1" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide1</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_nobg_shared" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide2</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2)
+    }
+    assert "SEENslide1" in by_slide[1] and "SEENmaster" in by_slide[1]
+    assert by_slide[2] == ["SEENslide2"]
+    assert "LEAK" not in doc.content

@@ -148,6 +148,8 @@ enum End {
     Text(&'static str),
     Picture,
     Property,
+    Object(usize, usize),
+    Styles,
 }
 
 /// Text apart from the one around it.
@@ -168,6 +170,8 @@ struct State {
     /// The place of the two versions of a text, of which only one is read.
     both: Place,
     look: Look,
+    /// Explicit direct or character-style `\v` / `\v0` override on this group.
+    char_hidden: Option<bool>,
     font: i32,
     /// Characters that stand for a Unicode character in old readers.
     skip: usize,
@@ -176,6 +180,8 @@ struct State {
     nested: bool,
     // The parent shape already has a modern representation, even if hidden.
     has_shape: bool,
+    in_object: bool,
+    cut_picture: bool,
     single_byte: bool,
     end: End,
 }
@@ -186,6 +192,29 @@ struct Math {
     child: &'static str,
     marks: [Option<char>; 3],
     started: bool,
+}
+
+#[derive(Default)]
+struct ShapeProps {
+    depth: usize,
+    flow_idx: usize,
+    frames_start: usize,
+    hidden: bool,
+    cropped: bool,
+    left: Option<i32>,
+    right: Option<i32>,
+    top: Option<i32>,
+    bottom: Option<i32>,
+    gtext: Option<String>,
+    gtext_off: bool,
+    has_textbox: bool,
+}
+
+impl ShapeProps {
+    fn zero_box(&self) -> bool {
+        matches!((self.left, self.right), (Some(l), Some(r)) if r <= l)
+            || matches!((self.top, self.bottom), (Some(t), Some(b)) if b <= t)
+    }
 }
 
 #[derive(Default)]
@@ -201,10 +230,23 @@ struct Field {
     link: Option<Option<usize>>,
 }
 
+#[derive(Default)]
+struct PictureBuf {
+    bytes: Vec<u8>,
+    half: Option<u8>,
+    metafile: bool,
+    cut: bool,
+    hidden: bool,
+}
+
 enum Block {
     Table(Plan),
-    /// With OCR, a picture to read after the paragraph that holds it.
-    Picture(Vec<u8>),
+    /// With OCR (or without OCR for embedded EMF/WMF metafiles), a picture to
+    /// read after the paragraph that holds it.
+    Picture {
+        bytes: Vec<u8>,
+        cut: bool,
+    },
     Text {
         text: String,
         level: Option<u8>,
@@ -224,6 +266,23 @@ struct Flow {
     frames: Vec<Block>,
     /// The indents and levels of the list entries that hold the next one.
     nest: Vec<(i32, usize)>,
+}
+
+#[derive(Default)]
+struct TableEntry {
+    id: i32,
+    name: String,
+    outline: Option<i32>,
+    based_on: Option<i32>,
+    hidden: Option<bool>,
+    is_char: bool,
+    seen: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct StyleDef {
+    based_on: Option<i32>,
+    hidden: Option<bool>,
 }
 
 struct Reader<'a> {
@@ -249,8 +308,11 @@ struct Reader<'a> {
     font: i32,
     fonts: std::collections::HashMap<i32, Font>,
     /// The entry of the font or style table being read.
-    entry: (i32, String, Option<i32>),
+    entry: TableEntry,
     styles: std::collections::HashMap<i32, i32>,
+    style_defs: std::collections::HashMap<(bool, i32), StyleDef>,
+    hidden_styles: HashSet<(bool, i32)>,
+    visible_styles: HashSet<(bool, i32)>,
     fields: Vec<Field>,
     links: Vec<String>,
     flows: Vec<Flow>,
@@ -274,11 +336,15 @@ struct Reader<'a> {
     margins: Vec<Block>,
     title: String,
     problem: Option<String>,
-    /// With OCR, the picture being read: its bytes so far, and half a byte.
-    picture: Option<(Vec<u8>, Option<u8>)>,
+    /// The picture being read (with OCR, or EMF/WMF metafiles without OCR).
+    picture: Option<PictureBuf>,
     /// The name and value of the shape property being read.
     property: (String, String),
+    /// Active shape property scopes (for WordArt/Watermark `gtextUNICODE` & `fHidden`).
+    shape_props: Vec<ShapeProps>,
     reading: bool,
+    /// Without OCR, collect embedded EMF/WMF metafiles to extract vector text.
+    metafiles: bool,
     /// The document holds a picture.
     pictures: bool,
 }
@@ -301,11 +367,14 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
             place: Place::Body,
             both: Place::Body,
             look: Look::default(),
+            char_hidden: None,
             font: -1,
             skip: 1,
             paragraph: Paragraph::default(),
             nested: false,
             has_shape: false,
+            in_object: false,
+            cut_picture: false,
             single_byte: false,
             end: End::Nothing,
         },
@@ -318,8 +387,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         page: 1252,
         font: -1,
         fonts: Default::default(),
-        entry: (0, String::new(), None),
+        entry: TableEntry::default(),
         styles: Default::default(),
+        style_defs: Default::default(),
+        hidden_styles: Default::default(),
+        visible_styles: Default::default(),
         fields: vec![],
         links: vec![],
         flows: vec![Flow::default()],
@@ -342,7 +414,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         problem: None,
         picture: None,
         property: (String::new(), String::new()),
+        shape_props: vec![],
         reading: session.ocr(),
+        metafiles: !session.ocr()
+            && (memchr::memmem::find(bytes, b"emfblip").is_some()
+                || memchr::memmem::find(bytes, b"wmetafile").is_some()),
         pictures: false,
     };
     if !reader.read()? {
@@ -383,18 +459,38 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     let mut seen = HashSet::new();
     reader.margins.retain(|block| match block {
         Block::Text { text, .. } => seen.insert(text.clone()),
-        Block::Table(_) | Block::Picture(_) => true,
+        Block::Table(_) | Block::Picture { .. } => true,
     });
-    for part in [
+    let parts = [
         body.unwrap_or_default(),
         reader.notes,
         reader.comments,
         reader.margins,
-    ] {
+    ];
+    if reader.metafiles {
+        let mut cut = HashSet::new();
+        for part in &parts {
+            for block in part {
+                if let Block::Picture { bytes, cut: true } = block {
+                    cut.insert(doctwill_core::sha256(bytes));
+                }
+            }
+        }
+        session.cut = Some(Some(cut));
+    }
+    for part in parts {
         write(out, session, part)?;
     }
+    let had_hidden = !session.drawn_hidden.is_empty();
+    if reader.metafiles {
+        crate::media::drawn_report(out, session);
+    }
     // With OCR its pictures were read, and their readings say what they gave.
-    if reader.pictures && !reader.reading && crate::without_text::silent(&out.doc.content) {
+    if reader.pictures
+        && !reader.reading
+        && !had_hidden
+        && crate::without_text::silent(&out.doc.content)
+    {
         crate::without_text::pictures(out, "the document");
     }
     Ok(())
@@ -410,11 +506,15 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
                 above = None;
                 continue;
             }
-            Block::Picture(bytes) => {
+            Block::Picture { bytes, .. } => {
                 let source = Source::Element {
                     element: out.doc.blocks.len() + 1,
                 };
-                crate::media::embedded(out, session, source, &bytes)?;
+                if session.ocr() {
+                    crate::media::embedded(out, session, source, &bytes)?;
+                } else {
+                    crate::media::drawn(out, session, source, &bytes)?;
+                }
                 above = None;
                 continue;
             }
@@ -492,6 +592,58 @@ impl Reader<'_> {
             self.flat.close();
             return Ok(());
         }
+        if self
+            .shape_props
+            .last()
+            .is_some_and(|shape| shape.depth == self.stack.len())
+            && let Some(shape) = self.shape_props.pop()
+        {
+            let hidden = shape.hidden
+                || self.state.place == Place::Concealed
+                || self.state.look.hidden
+                || self.state.look.deleted;
+            let mut dropped_frames = false;
+            if let Some(flow) = self.flows.get_mut(shape.flow_idx) {
+                let start = shape.frames_start.min(flow.frames.len());
+                if hidden {
+                    if flow.frames.len() > start {
+                        flow.frames.truncate(start);
+                        dropped_frames = true;
+                    }
+                } else if shape.cropped || shape.zero_box() {
+                    for block in &mut flow.frames[start..] {
+                        if let Block::Picture { cut, .. } = block {
+                            *cut = true;
+                        }
+                    }
+                }
+            }
+            if let Some(text) = shape.gtext {
+                if hidden {
+                    if matches!(self.state.end, End::Concealed) {
+                        self.omitted_text = true;
+                    } else {
+                        self.hidden += 1;
+                    }
+                } else if !shape.gtext_off && !shape.has_textbox {
+                    self.room = self.room.checked_sub(text.len()).ok_or(Error::Limit(
+                        "max_output_bytes",
+                        self.limits.max_output_bytes,
+                    ))?;
+                    self.flow().frames.push(Block::Text {
+                        text,
+                        level: None,
+                        entry: None,
+                    });
+                }
+            } else if dropped_frames {
+                if matches!(self.state.end, End::Concealed) {
+                    self.omitted_text = true;
+                } else {
+                    self.hidden += 1;
+                }
+            }
+        }
         let mut hides = false;
         match self.state.end {
             End::Nothing => {}
@@ -507,8 +659,43 @@ impl Reader<'_> {
             End::Property => {
                 // A shape with this property is neither displayed nor printed.
                 let (name, value) = std::mem::take(&mut self.property);
-                hides = name.trim() == "fHidden"
-                    && value.trim().parse::<i64>().is_ok_and(|value| value != 0);
+                let name = name.trim();
+                let val = value.trim();
+                let is_crop = matches!(
+                    name,
+                    "cropFromTop" | "cropFromBottom" | "cropFromLeft" | "cropFromRight"
+                );
+                if let Some(pic) = self.picture.as_mut() {
+                    if name == "fHidden" {
+                        hides = val.parse::<i64>().is_ok_and(|value| value != 0);
+                        if hides {
+                            pic.hidden = true;
+                        }
+                    } else if is_crop && val.parse::<i64>() != Ok(0) {
+                        pic.cut = true;
+                    }
+                } else if name == "fHidden" {
+                    hides = val.parse::<i64>().is_ok_and(|value| value != 0);
+                    if hides && let Some(shape) = self.shape_props.last_mut() {
+                        shape.hidden = true;
+                    }
+                } else if is_crop && val.parse::<i64>() != Ok(0) {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.cropped = true;
+                    }
+                } else if name == "fGtext" {
+                    if val.parse::<i64>().is_ok_and(|value| value == 0)
+                        && let Some(shape) = self.shape_props.last_mut()
+                    {
+                        shape.gtext_off = true;
+                    }
+                } else if name == "gtextUNICODE"
+                    && !val.is_empty()
+                    && !val.starts_with('\0')
+                    && let Some(shape) = self.shape_props.last_mut()
+                {
+                    shape.gtext = Some(val.to_owned());
+                }
             }
             End::Math => {
                 if let Some(math) = self.math.pop()
@@ -522,19 +709,54 @@ impl Reader<'_> {
             End::Field => self.field(),
             End::Flow(part) => self.leave(part)?,
             End::Picture => {
-                if let Some((bytes, _)) = self.picture.take().filter(|(b, _)| !b.is_empty()) {
-                    self.flow().frames.push(Block::Picture(bytes));
+                if let Some(pic) = self.picture.take().filter(|p| !p.bytes.is_empty())
+                    && !pic.hidden
+                    && !self.state.look.hidden
+                    && !self.state.look.deleted
+                    && (self.reading || pic.metafile && crate::pictures::is_metafile(&pic.bytes))
+                {
+                    self.flow().frames.push(Block::Picture {
+                        bytes: pic.bytes,
+                        cut: pic.cut,
+                    });
                 }
             }
+            End::Object(flow_idx, frames_start) => {
+                if self.state.cut_picture
+                    && let Some(flow) = self.flows.get_mut(flow_idx)
+                {
+                    let start = frames_start.min(flow.frames.len());
+                    for block in &mut flow.frames[start..] {
+                        if let Block::Picture { cut, .. } = block {
+                            *cut = true;
+                        }
+                    }
+                }
+            }
+            End::Styles => {
+                if !self.entry.name.trim().is_empty() || self.entry.seen {
+                    self.define();
+                }
+                self.resolve_hidden_styles();
+            }
         }
+        let ended_styles = matches!(self.state.end, End::Styles);
         if self.state.place == Place::Fonts || self.state.place == Place::Styles {
             // An entry can end with its group instead of a semicolon.
-            if !self.entry.1.trim().is_empty() {
+            if !self.entry.name.trim().is_empty() || self.entry.seen {
                 self.define();
             }
         }
         if let Some(state) = self.stack.pop() {
             self.state = state;
+        }
+        if ended_styles
+            && self.state.char_hidden.is_none()
+            && self
+                .hidden_styles
+                .contains(&(false, self.state.paragraph.style))
+        {
+            self.state.look.hidden = true;
         }
         // Nothing that follows in a hidden shape shows: its text box neither.
         if hides {
@@ -628,13 +850,16 @@ impl Reader<'_> {
         if self.state.place == Place::Picture {
             // Two hexadecimal digits a byte, up to the media limit.
             let room = self.limits.max_media_bytes;
-            if let (Some((bytes, half)), Some(digit)) =
-                (self.picture.as_mut(), (byte as char).to_digit(16))
+            if let Some(pic) = self.picture.as_mut()
+                && (self.reading || pic.metafile)
+                && let Some(digit) = (byte as char).to_digit(16)
             {
-                match half.take() {
-                    Some(high) if bytes.len() < room => bytes.push(high << 4 | digit as u8),
+                match pic.half.take() {
+                    Some(high) if pic.bytes.len() < room => {
+                        pic.bytes.push(high << 4 | digit as u8);
+                    }
                     Some(_) => {}
-                    None => *half = Some(digit as u8),
+                    None => pic.half = Some(digit as u8),
                 }
             }
             return;
@@ -665,7 +890,7 @@ impl Reader<'_> {
         let raw = std::mem::take(&mut self.raw);
         self.high = None;
         let font = match self.state.place {
-            Place::Fonts => self.fonts.get(&self.entry.0),
+            Place::Fonts => self.fonts.get(&self.entry.id),
             _ => self.fonts.get(&self.state.font),
         };
         if matches!(self.state.place, Place::Body | Place::Label)
@@ -759,19 +984,26 @@ impl Reader<'_> {
                     self.misplaced.count(text);
                 }
                 let mut parts = text.split(';');
-                self.entry.1.push_str(parts.next().unwrap_or_default());
+                self.entry.name.push_str(parts.next().unwrap_or_default());
                 for part in parts {
                     self.define();
-                    self.entry.1.push_str(part);
+                    self.entry.name.push_str(part);
                 }
             }
             // Writers put the properties of a shape before its text box.
             Place::Name | Place::Value => {
-                let kept = match self.state.place {
-                    Place::Name => &mut self.property.0,
-                    _ => &mut self.property.1,
+                let (kept, limit) = match self.state.place {
+                    Place::Name => (&mut self.property.0, 32),
+                    _ => {
+                        let limit = if self.property.0.trim() == "gtextUNICODE" {
+                            4096
+                        } else {
+                            32
+                        };
+                        (&mut self.property.1, limit)
+                    }
                 };
-                if kept.len() + text.len() > 32 {
+                if kept.len() + text.len() > limit {
                     // Longer than a name or value that hides a shape: it
                     // matches none.
                     kept.clear();
@@ -791,17 +1023,72 @@ impl Reader<'_> {
 
     /// End an entry of the font or style table.
     fn define(&mut self) {
-        let (id, name, outline) = std::mem::take(&mut self.entry);
+        let entry = std::mem::take(&mut self.entry);
         if self.state.place == Place::Fonts {
-            self.fonts.entry(id).or_default().name = name.trim().to_owned();
+            self.fonts.entry(entry.id).or_default().name = entry.name.trim().to_owned();
             return;
         }
-        let name = name.trim().to_ascii_lowercase();
+        let name = entry.name.trim().to_ascii_lowercase();
+        if entry.seen || !name.is_empty() {
+            self.style_defs.insert(
+                (entry.is_char, entry.id),
+                StyleDef {
+                    based_on: entry.based_on,
+                    hidden: entry.hidden,
+                },
+            );
+        }
+        if entry.is_char {
+            return;
+        }
         let level = name
             .strip_prefix("heading ")
             .and_then(|n| n.split([' ', ',']).next()?.parse::<i32>().ok());
-        if let Some(level) = level.map(|n| n - 1).or(outline) {
-            self.styles.insert(id, level);
+        if let Some(level) = level.map(|n| n - 1).or(entry.outline) {
+            self.styles.insert(entry.id, level);
+        }
+    }
+
+    /// Resolve `\v` / `\v0` across `\sbasedon` style chains after `\stylesheet` closes.
+    fn resolve_hidden_styles(&mut self) {
+        self.hidden_styles.clear();
+        self.visible_styles.clear();
+        for &(is_char, id) in self.style_defs.keys() {
+            let mut next = Some((is_char, id));
+            let mut hidden = None;
+            for _ in 0..32 {
+                let Some((kind, key)) = next else {
+                    break;
+                };
+                let Some((resolved_kind, def)) = self
+                    .style_defs
+                    .get(&(kind, key))
+                    .map(|d| (kind, d))
+                    .or_else(|| {
+                        kind.then(|| self.style_defs.get(&(false, key)).map(|d| (false, d)))
+                            .flatten()
+                    })
+                else {
+                    break;
+                };
+                if def.hidden.is_some() {
+                    hidden = def.hidden;
+                    break;
+                }
+                next = def
+                    .based_on
+                    .filter(|&parent| parent != key)
+                    .map(|parent| (resolved_kind, parent));
+            }
+            match hidden {
+                Some(true) => {
+                    self.hidden_styles.insert((is_char, id));
+                }
+                Some(false) => {
+                    self.visible_styles.insert((is_char, id));
+                }
+                None => {}
+            }
         }
     }
 
@@ -864,9 +1151,12 @@ impl Reader<'_> {
                     && !self.flat.concealed()
                 {
                     let room = self.limits.max_media_bytes;
-                    if let Some((bytes, _)) = self.picture.as_mut() {
-                        let take = (end - self.at).min(room.saturating_sub(bytes.len()));
-                        bytes.extend_from_slice(&self.bytes[self.at..self.at + take]);
+                    if let Some(pic) = self.picture.as_mut()
+                        && (self.reading || pic.metafile)
+                    {
+                        let take = (end - self.at).min(room.saturating_sub(pic.bytes.len()));
+                        pic.bytes
+                            .extend_from_slice(&self.bytes[self.at..self.at + take]);
                     }
                 }
                 self.at = end;
@@ -897,6 +1187,14 @@ impl Reader<'_> {
             return Ok(());
         }
         if matches!(self.state.place, Place::Omitted | Place::Concealed) {
+            if word == "sp"
+                && self.state.place == Place::Concealed
+                && self.shape_props.last().is_some_and(|shape| shape.hidden)
+            {
+                self.state.end = End::Property;
+                self.state.place = Place::Property;
+                return Ok(());
+            }
             if matches!(
                 word,
                 "pict" | "objdata" | "nonshppict" | "shppict" | "sp" | "shprslt"
@@ -925,6 +1223,12 @@ impl Reader<'_> {
         if self.destination(word) {
             return Ok(());
         }
+        if self.state.place == Place::Styles && word == "cs" {
+            self.entry.id = value;
+            self.entry.is_char = true;
+            self.entry.seen = true;
+            return Ok(());
+        }
         if starred {
             if self.state.place == Place::Body && !destinations::known(word) {
                 self.omit(self.state.look.deleted || self.state.look.hidden);
@@ -944,14 +1248,69 @@ impl Reader<'_> {
                 self.font = value;
                 self.state.font = value;
             }
-            (Place::Fonts, "f") => self.entry.0 = value,
+            (Place::Picture, "emfblip" | "wmetafile") => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.metafile = true;
+                }
+            }
+            (Place::Picture, "piccropt" | "piccropb" | "piccropl" | "piccropr") if value != 0 => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.cut = true;
+                }
+            }
+            (
+                Place::Picture,
+                "picw" | "pich" | "picwgoal" | "pichgoal" | "picscalex" | "picscaley",
+            ) if value <= 0 => {
+                if let Some(pic) = self.picture.as_mut() {
+                    pic.cut = true;
+                }
+            }
+            (Place::Body, "objcropt" | "objcropb" | "objcropl" | "objcropr")
+                if self.state.in_object && value != 0 =>
+            {
+                self.state.cut_picture = true;
+            }
+            (Place::Body, "objw" | "objh" | "objscalex" | "objscaley")
+                if self.state.in_object && value <= 0 =>
+            {
+                self.state.cut_picture = true;
+            }
+            (Place::Shape | Place::Body, "shpleft" | "shpright" | "shptop" | "shpbottom") => {
+                if let Some(shape) = self.shape_props.last_mut()
+                    && (place == Place::Shape || shape.depth == self.stack.len())
+                {
+                    match word {
+                        "shpleft" => shape.left = Some(value),
+                        "shpright" => shape.right = Some(value),
+                        "shptop" => shape.top = Some(value),
+                        _ => shape.bottom = Some(value),
+                    }
+                }
+            }
+            (Place::Fonts, "f") => self.entry.id = value,
             (Place::Fonts, "fcharset") => {
-                self.fonts.entry(self.entry.0).or_default().page = charset(value);
+                self.fonts.entry(self.entry.id).or_default().page = charset(value);
             }
             (Place::Fonts, "cpg") if value > 0 => {
-                self.fonts.entry(self.entry.0).or_default().page = Some(value.min(65535) as u16);
+                self.fonts.entry(self.entry.id).or_default().page = Some(value.min(65535) as u16);
             }
-            (Place::Styles, "s") => self.entry.0 = value,
+            (Place::Styles, "s") => {
+                self.entry.id = value;
+                self.entry.is_char = false;
+                self.entry.seen = true;
+            }
+            (Place::Styles, "sbasedon") => {
+                self.entry.based_on = number;
+                self.entry.seen = true;
+            }
+            (Place::Styles, "v") => {
+                self.entry.hidden = Some(on);
+                self.entry.seen = true;
+            }
+            (Place::Styles, "plain") => {
+                self.entry.hidden = None;
+            }
             // A style sheet holds the formatting and the name of each style (RTF 1.9.1, Style
             // Sheet), never a paragraph mark: from one on, its text is the body of a damaged file,
             // left out with the entry that the mark ends.
@@ -959,12 +1318,15 @@ impl Reader<'_> {
                 if !self.misplaced.open {
                     self.misplaced.open = true;
                     self.misplaced.blank = true;
-                    let entry = std::mem::take(&mut self.entry.1);
+                    let entry = std::mem::take(&mut self.entry.name);
                     self.misplaced.count(&entry);
                 }
                 self.misplaced.blank = true;
             }
-            (Place::Styles, "outlinelevel") => self.entry.2 = number,
+            (Place::Styles, "outlinelevel") => {
+                self.entry.outline = number;
+                self.entry.seen = true;
+            }
             (Place::Form, "ffres") => {
                 if let Some(field) = self.fields.last_mut() {
                     field.chosen = number.filter(|n| *n != 25);
@@ -981,15 +1343,31 @@ impl Reader<'_> {
             (_, "b") => self.state.look.bold = on,
             (_, "i") => self.state.look.italic = on,
             (_, "strike" | "striked") => self.state.look.strike = on,
-            (_, "v") => self.state.look.hidden = on,
+            (_, "v") => {
+                self.state.char_hidden = Some(on);
+                self.state.look.hidden = on;
+            }
+            (_, "cs") => {
+                if self.hidden_styles.contains(&(true, value)) {
+                    self.state.char_hidden = Some(true);
+                    self.state.look.hidden = true;
+                } else if self.visible_styles.contains(&(true, value)) {
+                    self.state.char_hidden = Some(false);
+                    self.state.look.hidden = false;
+                }
+            }
             (_, "deleted") => self.state.look.deleted = on,
             (_, "super") => self.state.look.script = if on { Script::Raised } else { Script::Base },
             (_, "sub") => self.state.look.script = if on { Script::Lowered } else { Script::Base },
             (_, "nosupersub") => self.state.look.script = Script::Base,
             (_, "plain") => {
                 // The link of a field result is no character format.
+                self.state.char_hidden = None;
                 self.state.look = Look {
                     link: self.state.look.link,
+                    hidden: self
+                        .hidden_styles
+                        .contains(&(false, self.state.paragraph.style)),
                     ..Look::default()
                 };
                 self.state.font = self.font;
@@ -1004,15 +1382,34 @@ impl Reader<'_> {
     /// Words about paragraphs and tables, which only text of the body has.
     fn body(&mut self, word: &str, number: Option<i32>) -> Result<()> {
         let value = number.unwrap_or(0);
-        let paragraph = &mut self.state.paragraph;
         match word {
-            "pard" => *paragraph = Paragraph::default(),
-            "s" => paragraph.style = value,
-            "outlinelevel" => paragraph.outline = number,
-            "ilvl" => paragraph.level = value.clamp(0, 8) as usize,
-            "li" => paragraph.indent = value,
-            "intbl" => paragraph.table = true,
-            "itap" => paragraph.nest = value.clamp(0, MAX_TABLES as i32) as usize,
+            "pard" => {
+                self.state.paragraph = Paragraph::default();
+                if self.state.char_hidden.is_none() {
+                    self.state.look.hidden = self.hidden_styles.contains(&(false, 0));
+                }
+            }
+            "s" => {
+                self.state.paragraph.style = value;
+                if self.state.char_hidden.is_none() {
+                    self.state.look.hidden = self.hidden_styles.contains(&(false, value));
+                }
+            }
+            "outlinelevel" => self.state.paragraph.outline = number,
+            "ilvl" => self.state.paragraph.level = value.clamp(0, 8) as usize,
+            "li" => self.state.paragraph.indent = value,
+            "intbl" => self.state.paragraph.table = true,
+            "itap" => {
+                let next = value.clamp(0, MAX_TABLES as i32) as usize;
+                let before = self.depth();
+                let after = next
+                    .max(usize::from(self.state.paragraph.table))
+                    .min(MAX_TABLES);
+                if before > 0 && after != before && !self.flow().runs.is_empty() {
+                    self.paragraph(before)?;
+                }
+                self.state.paragraph.nest = next;
+            }
             "par" | "sect" | "page" => {
                 if self.flows.len() == 1 {
                     self.author.clear();
@@ -1082,17 +1479,22 @@ impl Reader<'_> {
             // With OCR, a picture in the text is read. Its copy for old
             // readers, in `nonshppict`, is left out below, and so is a
             // picture in hidden (`\v`) or deleted text.
-            "shppict" if self.reading => return true,
+            "shppict" if self.reading || self.metafiles => return true,
             "pict"
-                if self.reading
+                if (self.reading || self.metafiles)
+                    && self.picture.is_none()
                     && matches!(place, Place::Body | Place::Shape)
                     && !self.state.look.hidden
                     && !self.state.look.deleted =>
             {
                 self.state.end = End::Picture;
-                self.picture = Some((Vec::new(), None));
+                self.picture = Some(PictureBuf {
+                    cut: self.state.cut_picture,
+                    ..PictureBuf::default()
+                });
                 Place::Picture
             }
+            "picprop" if place == Place::Picture => Place::Shape,
             "sp" if place == Place::Shape => {
                 self.state.end = End::Property;
                 Place::Property
@@ -1130,12 +1532,31 @@ impl Reader<'_> {
             // The object payload stays opaque. The cached result is
             // ordinary RTF. A background contains a shape, whose text
             // and pictures take the usual visibility checks.
-            "object" | "result" | "background" if body => place,
+            "object" if body => {
+                self.state.in_object = true;
+                self.state.end = End::Object(self.flows.len() - 1, self.flow().frames.len());
+                place
+            }
+            "result" | "background" if body => place,
             "objclass" | "objname" | "objalias" | "objsect" | "objtime" | "tcn" | "shppict" => {
                 Place::Skip
             }
             "shp" if body || place == Place::Shape => {
                 self.state.has_shape = false;
+                if self
+                    .shape_props
+                    .last()
+                    .is_none_or(|shape| shape.depth < self.stack.len())
+                {
+                    let flow_idx = self.flows.len() - 1;
+                    let frames_start = self.flows[flow_idx].frames.len();
+                    self.shape_props.push(ShapeProps {
+                        depth: self.stack.len(),
+                        flow_idx,
+                        frames_start,
+                        ..ShapeProps::default()
+                    });
+                }
                 place
             }
             "shprslt" if body && !self.state.has_shape => {
@@ -1149,7 +1570,10 @@ impl Reader<'_> {
                 return true;
             }
             "fonttbl" => Place::Fonts,
-            "stylesheet" => Place::Styles,
+            "stylesheet" => {
+                self.state.end = End::Styles;
+                Place::Styles
+            }
             "info" => Place::Info,
             "title" if place == Place::Info => Place::Title,
             "colortbl" | "filetbl" | "revtbl" | "pict" | "nonshppict" | "nonesttables"
@@ -1169,10 +1593,27 @@ impl Reader<'_> {
                 {
                     shape.has_shape = true;
                 }
+                if self
+                    .shape_props
+                    .last()
+                    .is_none_or(|shape| shape.depth < self.stack.len())
+                {
+                    let flow_idx = self.flows.len() - 1;
+                    let frames_start = self.flows[flow_idx].frames.len();
+                    self.shape_props.push(ShapeProps {
+                        depth: self.stack.len(),
+                        flow_idx,
+                        frames_start,
+                        ..ShapeProps::default()
+                    });
+                }
                 Place::Shape
             }
             "shptxt" | "dptxbxtext" => {
                 if place == Place::Shape {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.has_textbox = true;
+                    }
                     if self.state.look.hidden || self.state.look.deleted {
                         self.omit(self.state.look.deleted || self.state.look.hidden);
                     } else {
@@ -1337,9 +1778,14 @@ impl Reader<'_> {
     /// Start text apart from the one around it.
     fn enter(&mut self, part: Part) {
         self.state.place = Place::Body;
-        self.state.look = Look::default();
+        self.state.look = Look {
+            hidden: self.hidden_styles.contains(&(false, 0)),
+            ..Look::default()
+        };
+        self.state.char_hidden = None;
         self.state.paragraph = Paragraph::default();
         self.state.nested = false;
+        self.state.in_object = false;
         self.state.end = End::Flow(part);
         self.flows.push(Flow::default());
     }
@@ -1550,7 +1996,7 @@ impl Reader<'_> {
                     Block::Text { text, .. } => lines.push(text),
                     Block::Table(plan) => cell.nested.push(plan),
                     // A picture in a cell is read before its table.
-                    picture @ Block::Picture(_) => pictures.push(picture),
+                    picture @ Block::Picture { .. } => pictures.push(picture),
                 }
             }
             flow.blocks.extend(pictures);

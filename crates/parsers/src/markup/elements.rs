@@ -33,6 +33,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["ol"], ordered)
         .add_handler(vec!["li"], entry)
         .add_handler(vec!["a"], link)
+        .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
 }
@@ -230,6 +231,36 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     linked(el, body)
 }
 
+/// Image-map hotspot labels, linked when they point to a destination.
+fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if !announced(el) {
+        return None;
+    }
+    let label = attribute(el.node, "alt")
+        .or_else(|| attribute(el.node, "aria-label"))
+        .or_else(|| attribute(el.node, "title"))?;
+    let url = el
+        .node
+        .attr("href")
+        .and_then(|href| target(&href))
+        .filter(|_| !el.context.literal);
+    let words = literal(&label);
+    let text = match url {
+        Some(url) => {
+            let escaped = words.replace('[', "\\[").replace(']', "\\]");
+            let title = title(el, &label);
+            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == label;
+            if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
+                words
+            } else {
+                format!("[{escaped}]({url}{title})")
+            }
+        }
+        None => words,
+    };
+    Some(format!(" {text} ").into())
+}
+
 pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     let url = el.node.attr("href").and_then(|href| target(&href));
     let Some(url) = url.filter(|_| !el.context.literal) else {
@@ -336,10 +367,17 @@ pub(super) fn shown(node: &Node) -> Result<Option<String>> {
             Some(options.join(" / "))
         }
         "svg" => {
+            if svg_display_none(node) {
+                return Ok(Some(String::new()));
+            }
+            let visible = svg_visible(node, true);
             let mut words = Words::default();
-            labels(node, "text", &mut words)?;
-            if words.text.is_empty() && node.attr("aria-hidden").as_deref() != Some("true") {
-                labels(node, "title", &mut words)?;
+            labels(node, "text", visible, &mut words, 1)?;
+            if words.text.is_empty()
+                && visible
+                && node.attr("aria-hidden").as_deref() != Some("true")
+            {
+                labels(node, "title", true, &mut words, 1)?;
             }
             Some(words.finish())
         }
@@ -370,13 +408,81 @@ fn choices(node: &Node, options: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn labels<'a>(node: &Node<'a>, tag: &str, words: &mut Words<'a>) -> Result<()> {
+/// Whether an SVG element is removed from rendering by a `display="none"`
+/// presentation attribute (which descendants cannot undo, unlike `visibility`).
+fn svg_display_none(node: &Node) -> bool {
+    node.attr("display")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+}
+
+/// Effective SVG visibility from inline CSS `style` (higher precedence) or the
+/// SVG `visibility` presentation attribute, inheriting from the parent when unset.
+fn svg_visible(node: &Node, inherited: bool) -> bool {
+    if let Some(v) = super::unseen::visibility(node.attr("style").as_deref()) {
+        return v;
+    }
+    match node.attr("visibility").as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
+        Some(v) if v.eq_ignore_ascii_case("visible") => true,
+        _ => inherited,
+    }
+}
+
+fn svg_text<'a>(node: &Node<'a>, visible: bool, words: &mut Words<'a>, depth: usize) -> Result<()> {
+    if depth > 160 {
+        return Err(doctwill_core::Error::Limit("markup_depth", 160));
+    }
+    for child in node.children() {
+        match &child {
+            Node::Html(n) if n.text().is_some() => {
+                if visible && let Some(text) = n.text() {
+                    words.flow(&text, false);
+                }
+            }
+            Node::Xml(n) if n.is_text() => {
+                if visible {
+                    words.flow(n.text().unwrap_or_default(), true);
+                }
+            }
+            _ if child.tag().is_empty() => {}
+            _ => {
+                if child.hidden()
+                    || svg_display_none(&child)
+                    || super::xml::svg_definition(child.tag())
+                {
+                    continue;
+                }
+                let child_visible = svg_visible(&child, visible);
+                svg_text(&child, child_visible, words, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn labels<'a>(
+    node: &Node<'a>,
+    tag: &str,
+    visible: bool,
+    words: &mut Words<'a>,
+    depth: usize,
+) -> Result<()> {
+    if depth > 160 {
+        return Err(doctwill_core::Error::Limit("markup_depth", 160));
+    }
     for child in node.children().filter(|n| !n.hidden()) {
+        if child.tag().is_empty() || svg_display_none(&child) {
+            continue;
+        }
+        let child_visible = svg_visible(&child, visible);
         if child.tag() == tag {
-            child.text(words, 1)?;
-            words.text.push(' ');
-        } else {
-            labels(&child, tag, words)?;
+            let before = words.text.len();
+            svg_text(&child, child_visible, words, depth + 1)?;
+            if words.text.len() > before {
+                words.text.push(' ');
+            }
+        } else if !super::xml::svg_definition(child.tag()) {
+            labels(&child, tag, child_visible, words, depth + 1)?;
         }
     }
     Ok(())

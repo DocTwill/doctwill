@@ -170,22 +170,38 @@ fn collect<'a>(
     Ok(())
 }
 
+/// Whether a cell annotation holds note text (beyond creator/date metadata).
+fn annotation_has_text(node: Element<'_>) -> bool {
+    node.children()
+        .filter(|n| n.is_element() && !matches!(tag(*n), "creator" | "date" | "date-string"))
+        .any(|n| {
+            n.descendants()
+                .any(|d| d.is_text() && d.text().is_some_and(|t| !t.trim().is_empty()))
+        })
+}
+
 /// What a cell shows, if the file says it. Drawings float over the sheet, so they go to `shapes`.
 fn content<'a>(
     styles: &Styles<'a>,
     cell: Element<'a>,
     shapes: &mut Vec<Element<'a>>,
+    notes: &mut usize,
 ) -> Result<Option<String>> {
     let mut lines = Vec::new();
+    let mut has_note = false;
     for child in cell.children().filter(|n| n.is_element()) {
         match tag(child) {
             "p" | "h" | "list" | "section" | "numbered-paragraph" | "table" => {
                 collect(styles, &[child], &mut lines, 0)?;
             }
-            // Comments are not part of the sheet itself
-            "annotation" | "detective" | "cell-range-source" | "title" | "desc" => (),
+            // Cell notes are left out of the sheet text and counted, like Excel notes.
+            "annotation" => has_note |= annotation_has_text(child),
+            "detective" | "cell-range-source" | "title" | "desc" => (),
             _ => shapes.push(child),
         }
+    }
+    if has_note {
+        *notes = notes.saturating_add(1);
     }
     Ok(match lines.len() {
         0 => None,
@@ -340,6 +356,7 @@ fn sheet<'a, 's: 'f, 'f>(
         }
     };
     let mut concealed = 0usize;
+    let mut notes = 0usize;
     let mut bands = Bands::default();
     let mut rows: Vec<Row<'a>> = Vec::new();
     let mut shapes: Vec<(Option<usize>, Element<'a>)> = table
@@ -373,7 +390,7 @@ fn sheet<'a, 's: 'f, 'f>(
                 .ok_or(Error::Limit("ODS row cells", MAX_COLUMNS as usize))?;
             let mut floating = Vec::new();
             let (before, pictures) = (styles.concealed.get(), styles.unseen.get());
-            let text = content(styles, cell, &mut floating)?;
+            let text = content(styles, cell, &mut floating, &mut notes)?;
             let (mut text, silent) = read(text, cell, first, node);
             // A formula that has been calculated has a result of some type, also an empty one.
             if text.trim().is_empty()
@@ -575,6 +592,7 @@ fn sheet<'a, 's: 'f, 'f>(
         }
     }
     crate::visibility::left_out(out, "cells", concealed);
+    crate::visibility::left_out(out, "notes", notes);
     unseen.report(out, name, true);
     // With OCR, the pictures of the shapes, for the caller to read.
     let mut images = Vec::new();

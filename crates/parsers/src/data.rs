@@ -2,7 +2,10 @@ use crate::salvage;
 use csv::{ReaderBuilder, StringRecord};
 use doctwill_core::{Builder, Error, Format, Kind, Options, Result, Source, invalid};
 use doctwill_renderers::{Header, table_row};
-use std::io::{BufRead, BufReader, Read};
+use std::{
+    borrow::Cow,
+    io::{BufRead, BufReader, Read},
+};
 
 fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
     ReaderBuilder::new()
@@ -11,6 +14,30 @@ fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
         .delimiter(delimiter)
         .quoting(!tsv)
         .from_reader(source)
+}
+
+/// Excel writes a leading `sep=<char>` (or `"sep=<char>"`) line on CSV exports
+/// to declare the single-byte ASCII delimiter. Returns `(delimiter, bytes_to_skip)`.
+fn sep_directive(sample: &[u8]) -> Option<(u8, usize)> {
+    let line_end = sample.iter().position(|&b| b == b'\n' || b == b'\r')?;
+    let mut skip = line_end + 1;
+    if sample[line_end] == b'\r' && sample.get(line_end + 1) == Some(&b'\n') {
+        skip += 1;
+    }
+    let mut line = &sample[..line_end];
+    if line.starts_with(b"\xef\xbb\xbf") {
+        line = &line[3..];
+    }
+    if line.len() >= 2 && line.first() == Some(&b'"') && line.last() == Some(&b'"') {
+        line = &line[1..line.len() - 1];
+    }
+    if line.len() == 5 && line[..4].eq_ignore_ascii_case(b"sep=") {
+        let sep = line[4];
+        if sep.is_ascii() && !matches!(sep, 0 | b'\n' | b'\r' | b'"') {
+            return Some((sep, skip));
+        }
+    }
+    None
 }
 
 // Score consistency across complete records, keeping quoted separators out of the count.
@@ -69,7 +96,13 @@ impl<R: Read> Rows<R> {
             }
             d
         } else {
-            detect(input.fill_buf()?)
+            let sample = input.fill_buf()?;
+            if let Some((sep, skip)) = sep_directive(sample) {
+                input.consume(skip);
+                sep
+            } else {
+                detect(sample)
+            }
         };
         Ok(Self {
             input: reader(input, delimiter, tsv),
@@ -183,6 +216,16 @@ fn dimensions(
 
 pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool) -> Result<()> {
     let format = out.doc.metadata.format;
+    let mut options = options;
+    let bytes = if format == Format::Csv
+        && options.delimiter.is_none()
+        && let Some((sep, skip)) = sep_directive(bytes)
+    {
+        options.delimiter = Some(sep);
+        &bytes[skip..]
+    } else {
+        bytes
+    };
     // The whole document is already guarded. Streaming readers instead
     // enter the guard on each independent read.
     let mut rows = Rows::open(bytes, format, options)?;
@@ -252,6 +295,97 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
         salvage::csv(out, bytes, start, delimiter, infer)?;
     }
     Ok(())
+}
+
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    let chunk: &[u8; 4] = bytes.get(..4)?.try_into().ok()?;
+    let mut value = 0u16;
+    for &b in chunk {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        value = (value << 4) | u16::from(digit);
+    }
+    Some(value)
+}
+
+/// Decode printable `\uXXXX` (and UTF-16 surrogate pair) escapes inside string
+/// literals of a validated JSON line without constructing a DOM or changing
+/// numbers, whitespace, or JSON validity.
+fn decode_json_unicode(line: &str) -> Cow<'_, str> {
+    if !line.contains("\\u") {
+        return Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_string {
+            if b == b'"' {
+                in_string = true;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            if bytes.get(i + 1) == Some(&b'u')
+                && let Some(code) = hex4(&bytes[i + 2..])
+            {
+                if (0xD800..=0xDBFF).contains(&code)
+                    && bytes.get(i + 6..i + 8) == Some(b"\\u")
+                    && let Some(low) = hex4(&bytes[i + 8..])
+                    && (0xDC00..=0xDFFF).contains(&low)
+                {
+                    let scalar =
+                        0x10000 + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                    if let Some(ch) = char::from_u32(scalar) {
+                        if out.is_empty() {
+                            out.reserve(line.len());
+                        }
+                        out.push_str(&line[copy_from..i]);
+                        out.push(ch);
+                        i += 12;
+                        copy_from = i;
+                        continue;
+                    }
+                } else if !(0xD800..=0xDFFF).contains(&code)
+                    && code >= 0x20
+                    && !matches!(code, 0x22 | 0x5C | 0x7F)
+                    && let Some(ch) = char::from_u32(u32::from(code))
+                {
+                    if out.is_empty() {
+                        out.reserve(line.len());
+                    }
+                    out.push_str(&line[copy_from..i]);
+                    out.push(ch);
+                    i += 6;
+                    copy_from = i;
+                    continue;
+                }
+                i += 6;
+                continue;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        i += 1;
+    }
+    if copy_from == 0 {
+        return Cow::Borrowed(line);
+    }
+    out.push_str(&line[copy_from..]);
+    Cow::Owned(out)
 }
 
 pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> Result<()> {
@@ -342,8 +476,9 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                 continue;
             }
             let first = i + 1;
+            let decoded = decode_json_unicode(line);
             out.block(
-                line,
+                &decoded,
                 Kind::Record,
                 Source::Lines { first, last: first },
                 None,

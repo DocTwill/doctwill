@@ -489,3 +489,251 @@ def test_a_vml_picture_whose_style_says_no_size_in_capitals_gives_no_text():
             vml,
         )
     )
+
+
+def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
+    ns = (
+        'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+        'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    )
+
+    def pack_odf(fmt, body, files, styles=""):
+        kind = {"odt": "text", "odp": "presentation"}[fmt]
+        mime = f"application/vnd.oasis.opendocument.{kind}"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("mimetype", mime, zipfile.ZIP_STORED)
+            z.writestr(
+                "content.xml",
+                f"<office:document-content {ns}><office:automatic-styles>{styles}</office:automatic-styles>"
+                f"<office:body><office:{kind}>{body}</office:{kind}></office:body></office:document-content>",
+            )
+            for name, raw in files.items():
+                z.writestr(name, raw)
+        return buf.getvalue()
+
+    shown = emf(font(1, 20), run(20, 40, "DiagramLabel"))
+    cropped = emf(font(1, 20), run(20, 40, "LEAKcropped"))
+    zero = emf(font(1, 20), run(20, 40, "LEAKzero"))
+    hidden = emf(font(1, 20), run(20, 40, "LEAKhidden"))
+
+    styles = (
+        '<style:style style:name="fr_ok" style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(0cm, 0cm, 0cm, 0cm)"/></style:style>'
+        '<style:style style:name="fr_cut" style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(1cm, 0cm, 0cm, 0cm)"/></style:style>'
+    )
+    odt_body = (
+        "<text:p>Intro"
+        '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/ok.emf"/></draw:frame>'
+        '<draw:frame draw:display="none" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/hid.emf"/></draw:frame></text:p>'
+    )
+    doc = doctwill.load_bytes(
+        "diagram.odt",
+        pack_odf("odt", odt_body, {"Pictures/ok.emf": shown, "Pictures/hid.emf": hidden}, styles),
+    )
+    assert "DiagramLabel" in doc.content and "LEAKhidden" not in doc.content
+    assert doc.metadata["hidden_content"] == {"pictures": 1}
+    assert HIDDEN not in doc.warnings
+
+    # Cropped frame and zero-sized frame both withhold text and emit the standard hidden-picture warning.
+    cut_body = (
+        '<text:p><draw:frame draw:style-name="fr_cut" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/cut.emf"/></draw:frame></text:p>'
+    )
+    silent(pack_odf("odt", cut_body, {"Pictures/cut.emf": cropped}, styles), "cut.odt")
+
+    zero_body = (
+        '<text:p><draw:frame draw:style-name="fr_ok" svg:width="0cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/zero.emf"/></draw:frame></text:p>'
+    )
+    silent(pack_odf("odt", zero_body, {"Pictures/zero.emf": zero}, styles), "zero.odt")
+
+    # Fail-closed ODF gates: unparseable/missing/rel-zero size, default-style crop, unreadable styles.xml.
+    for tag, frame_xml in [
+        ("badw", '<draw:frame draw:style-name="fr_ok" svg:width="notanum" svg:height="4cm">'),
+        ("nodim", '<draw:frame draw:style-name="fr_ok">'),
+        (
+            "rel0",
+            '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm" style:rel-width="0%">',
+        ),
+    ]:
+        pic = emf(font(1, 20), run(20, 40, f"LEAK{tag}"))
+        body = f'<text:p>{frame_xml}<draw:image xlink:href="Pictures/{tag}.emf"/></draw:frame></text:p>'
+        silent(pack_odf("odt", body, {f"Pictures/{tag}.emf": pic}, styles), f"{tag}.odt")
+
+    def_crop_styles = (
+        '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">'
+        '<office:styles><style:default-style style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(0cm, 3cm, 0cm, 0cm)"/>'
+        "</style:default-style></office:styles></office:document-styles>"
+    )
+    def_pic = emf(font(1, 20), run(20, 40, "LEAKdefcrop"))
+    def_body = (
+        '<text:p><draw:frame svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/d.emf"/></draw:frame></text:p>'
+    )
+    silent(
+        pack_odf("odt", def_body, {"Pictures/d.emf": def_pic, "styles.xml": def_crop_styles}),
+        "defcrop.odt",
+    )
+
+    broken_pic = emf(font(1, 20), run(20, 40, "LEAKbrokenstyles"))
+    broken_body = (
+        '<text:p>VisibleLead <draw:frame draw:style-name="S" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/b.emf"/></draw:frame></text:p>'
+    )
+    broken_doc = doctwill.load_bytes(
+        "broken.odt",
+        pack_odf(
+            "odt",
+            broken_body,
+            {"Pictures/b.emf": broken_pic, "styles.xml": "<office:document-styles><broken"},
+        ),
+    )
+    assert "VisibleLead" in broken_doc.content and "LEAKbrokenstyles" not in broken_doc.content
+    assert HIDDEN in broken_doc.warnings
+
+    # ODP slide keeps slide source on metafile text.
+    odp_body = (
+        '<draw:page draw:name="s1">'
+        '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/ok.emf"/></draw:frame></draw:page>'
+    )
+    deck = doctwill.load_bytes(
+        "deck.odp",
+        pack_odf("odp", odp_body, {"Pictures/ok.emf": shown}, styles),
+    )
+    assert "DiagramLabel" in deck.content and HIDDEN not in deck.warnings
+    assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+    # Visible table cell EMF reads while hidden row/column/image-display-none EMFs stay withheld.
+    cell_seen = emf(font(1, 20), run(20, 40, "SEENcell"))
+    cell_hid_col = emf(font(1, 20), run(20, 40, "LEAKhidcol"))
+    cell_hid_row = emf(font(1, 20), run(20, 40, "LEAKhidrow"))
+    img_disp_none = emf(font(1, 20), run(20, 40, "LEAKimgdisp"))
+    tbl_body = (
+        '<table:table table:name="T">'
+        '<table:table-column/><table:table-column table:visibility="collapse"/>'
+        "<table:table-row>"
+        '<table:table-cell><text:p>VisibleCell <draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/seen.emf"/></draw:frame></text:p></table:table-cell>'
+        '<table:table-cell><text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/hcol.emf"/></draw:frame></text:p></table:table-cell>'
+        "</table:table-row>"
+        '<table:table-row table:visibility="collapse">'
+        '<table:table-cell><text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/hrow.emf"/></draw:frame></text:p></table:table-cell>'
+        "<table:table-cell/>"
+        "</table:table-row>"
+        "</table:table>"
+        '<text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image draw:display="none" xlink:href="Pictures/idisp.emf"/></draw:frame></text:p>'
+    )
+    tbl_doc = doctwill.load_bytes(
+        "tbl.odt",
+        pack_odf(
+            "odt",
+            tbl_body,
+            {
+                "Pictures/seen.emf": cell_seen,
+                "Pictures/hcol.emf": cell_hid_col,
+                "Pictures/hrow.emf": cell_hid_row,
+                "Pictures/idisp.emf": img_disp_none,
+            },
+        ),
+    )
+    assert "VisibleCell" in tbl_doc.content and "SEENcell" in tbl_doc.content
+    assert "LEAK" not in tbl_doc.content
+
+
+def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
+    shown = emf(font(1, 20), run(20, 40, "RtfDiagramLabel")).hex()
+    cropped = emf(font(1, 20), run(20, 40, "LEAKcropped")).hex()
+    zero = emf(font(1, 20), run(20, 40, "LEAKzero")).hex()
+    hidden = emf(font(1, 20), run(20, 40, "LEAKhidden")).hex()
+    fallback = emf(font(1, 20), run(20, 40, "LEAKfallback")).hex()
+
+    ok_rtf = (
+        r"{\rtf1\ansi\pard Intro {\*\shppict{\pict\emfblip\picwgoal4000\pichgoal2000 "
+        + shown
+        + r"}}{\nonshppict{\pict\emfblip "
+        + fallback
+        + r"}}{\v{\pict\emfblip "
+        + hidden
+        + r"}}\par}"
+    ).encode("ascii")
+    doc = doctwill.load_bytes("diagram.rtf", ok_rtf)
+    assert "RtfDiagramLabel" in doc.content
+    for bad in ("LEAKhidden", "LEAKfallback"):
+        assert bad not in doc.content
+    assert HIDDEN not in doc.warnings
+
+    cut_rtf = (
+        r"{\rtf1\ansi\pard{\pict\emfblip\piccropr600\picwgoal4000\pichgoal2000 " + cropped + r"}\par}"
+    ).encode("ascii")
+    silent(cut_rtf, "cut.rtf")
+
+    zero_rtf = (r"{\rtf1\ansi\pard{\pict\emfblip\picwgoal0\pichgoal2000 " + zero + r"}\par}").encode("ascii")
+    silent(zero_rtf, "zero.rtf")
+
+    # Shape fHidden after shptxt, picprop fHidden, and \v inside \pict stay silent.
+    hid_rtf = (
+        r"{\rtf1\ansi\pard Keep "
+        r"{\shp{\*\shpinst{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 "
+        + hidden
+        + r"}\par}{\sp{\sn fHidden}{\sv 1}}}}"
+        r"{\pict{\*\picprop{\sp{\sn fHidden}{\sv 1}}}\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}"
+        r"{\pict\v\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}\par}"
+    ).encode("ascii")
+    hid_doc = doctwill.load_bytes("hid.rtf", hid_rtf)
+    assert "Keep" in hid_doc.content and "LEAKhidden" not in hid_doc.content
+
+    # Zero-sized shape, shape/picprop cropFrom*, and OLE \object zero/crop withhold metafiles.
+    for name, body in [
+        (
+            "shp_zero.rtf",
+            r"{\shp{\*\shpinst\shpleft100\shptop100\shpright100\shpbottom500"
+            r"{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 " + zero + r"}\par}}}",
+        ),
+        (
+            "shp_crop.rtf",
+            r"{\shp{\*\shpinst{\sp{\sn cropFromRight}{\sv 39321}}"
+            r"{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}\par}}}",
+        ),
+        (
+            "picprop_crop.rtf",
+            r"{\pict{\*\picprop{\sp{\sn cropFromLeft}{\sv 16384}}}"
+            r"\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}",
+        ),
+        (
+            "ole_w0.rtf",
+            r"{\object\objemb\objw0\objh2000{\*\objdata 00}"
+            r"{\result{\pict\emfblip\picwgoal4000\pichgoal2000 " + zero + r"}}}",
+        ),
+        (
+            "ole_crop.rtf",
+            r"{\object\objemb\objw2000\objh2000\objcropr400{\*\objdata 00}"
+            r"{\result{\pict\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}}}",
+        ),
+    ]:
+        silent((r"{\rtf1\ansi\pard " + body + r"\par}").encode("ascii"), name)
+
+    # Hidden paragraph and character styles in \stylesheet suppress metafiles too.
+    sty_rtf = (
+        r"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1\v HidPara;}{\*\cs2\v HidChar;}}"
+        r"\pard Keep {\cs2 {\pict\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}}\par"
+        r"\pard\s1 {\pict\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}\par}"
+    ).encode("ascii")
+    sty_doc = doctwill.load_bytes("sty.rtf", sty_rtf)
+    assert "Keep" in sty_doc.content and "LEAKhidden" not in sty_doc.content

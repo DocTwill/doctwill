@@ -257,12 +257,254 @@ pub(super) struct Styles<'a> {
     data: HashMap<&'a str, &'a str>,
     /// Layers of drawings that do not show (`draw:display="none"`)
     layers: HashSet<&'a str>,
+    /// Graphic styles whose `fo:clip` crops their picture.
+    cropped: HashSet<&'a str>,
+    /// Graphic styles whose `fo:clip` explicitly leaves their picture uncropped.
+    uncropped: HashSet<&'a str>,
+    /// Whether a `<style:default-style>` for graphic/presentation crops pictures by default.
+    default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
+    /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
+    pub metafiles: bool,
+    /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
+    pub formulas: Option<&'a HashMap<String, String>>,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
     pub unseen: std::cell::Cell<usize>,
+}
+
+/// Parse a leading finite floating-point number (including optional scientific
+/// notation) from an ODF CSS length or percentage such as `"0.5cm"`, `"-1e-3in"`,
+/// or `"0%"`. Returns `None` when malformed.
+fn parse_leading_number(s: &str) -> Option<f64> {
+    let bytes = s.trim().as_bytes();
+    let mut i = 0;
+    if bytes.get(i).is_some_and(|b| matches!(b, b'+' | b'-')) {
+        i += 1;
+    }
+    let start_digits = i;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    let mut has_digits = i > start_digits;
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        has_digits |= i > frac_start;
+    }
+    if !has_digits {
+        return None;
+    }
+    if bytes.get(i).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        let mut j = i + 1;
+        if bytes.get(j).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            j += 1;
+        }
+        let exp_start = j;
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        if j > exp_start {
+            i = j;
+        }
+    }
+    s.trim()[..i].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Whether an ODF `fo:clip` attribute crops a picture (any non-zero inset in `rect(...)`,
+/// or any unparseable clip value — fail closed).
+fn is_cropped_clip(clip: &str) -> bool {
+    let clip = clip.trim();
+    if clip.eq_ignore_ascii_case("auto") {
+        return false;
+    }
+    let Some(inner) = clip
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("rect("))
+        .and_then(|_| clip[5..].strip_suffix(')'))
+    else {
+        return true;
+    };
+    let parts: Vec<&str> = if inner.contains(',') {
+        inner.split(',').collect()
+    } else {
+        inner.split_whitespace().collect()
+    };
+    if parts.is_empty() || parts.len() > 4 {
+        return true;
+    }
+    parts.into_iter().any(|part| {
+        let part = part.trim();
+        if part.eq_ignore_ascii_case("auto") {
+            return false;
+        }
+        match parse_leading_number(part) {
+            Some(v) => v.abs() > 1e-6,
+            None => true,
+        }
+    })
+}
+
+/// Whether an ODF length attribute (`svg:width` / `svg:height`) specifies zero,
+/// negative, or unparseable size (fail closed).
+fn bad_or_zero_length(value: &str) -> bool {
+    !matches!(parse_leading_number(value), Some(v) if v > 0.0)
+}
+
+fn is_scale_rel(value: &str) -> bool {
+    let v = value.trim();
+    v.eq_ignore_ascii_case("scale") || v.eq_ignore_ascii_case("scale-min")
+}
+
+/// Whether an ODF relative length attribute (`style:rel-width` / `style:rel-height`)
+/// specifies zero, negative, or unparseable size (`"scale"` / `"scale-min"` keep the
+/// other axis's ratio per ODF 1.3 §19.512).
+fn bad_or_zero_rel(value: &str) -> bool {
+    !is_scale_rel(value) && bad_or_zero_length(value)
+}
+
+fn is_metafile_href(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".emf")
+        || lower.ends_with(".wmf")
+        || lower.ends_with(".emz")
+        || lower.ends_with(".wmz")
+}
+
+/// Whether a `<draw:image>` stands inside a cropped, zero-sized, unparseably-sized,
+/// or dimension-less `<draw:frame>` (fail closed).
+fn frame_is_cut(node: Element<'_>, styles: &Styles<'_>) -> bool {
+    let mut saw_frame = false;
+    for ancestor in node.ancestors() {
+        let kind = tag(ancestor);
+        if matches!(kind, "body" | "page") {
+            break;
+        }
+        if kind == "frame" {
+            saw_frame = true;
+            let width = attr(ancestor, "width");
+            let rel_width = attr(ancestor, "rel-width");
+            let height = attr(ancestor, "height");
+            let rel_height = attr(ancestor, "rel-height");
+            let bad_w = match (width, rel_width) {
+                (None, None) => true,
+                (w, rw) => w.is_some_and(bad_or_zero_length) || rw.is_some_and(bad_or_zero_rel),
+            };
+            let bad_h = match (height, rel_height) {
+                (None, None) => true,
+                (h, rh) => h.is_some_and(bad_or_zero_length) || rh.is_some_and(bad_or_zero_rel),
+            };
+            if bad_w
+                || bad_h
+                || (width.is_none()
+                    && height.is_none()
+                    && rel_width.is_some_and(is_scale_rel)
+                    && rel_height.is_some_and(is_scale_rel))
+            {
+                return true;
+            }
+            let mut explicit_uncropped = false;
+            for a in ancestor.attributes().filter(|a| a.name() == "style-name") {
+                if styles.cropped.contains(a.value()) {
+                    return true;
+                }
+                if styles.uncropped.contains(a.value()) {
+                    explicit_uncropped = true;
+                }
+            }
+            if styles.default_cropped && !explicit_uncropped {
+                return true;
+            }
+        }
+    }
+    !saw_frame
+}
+
+/// Resolve an embedded MathML formula from `<draw:object xlink:href="...">` or an inline `<math>`.
+fn object_formula<'a>(
+    node: Element<'a>,
+    formulas: Option<&'a HashMap<String, String>>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if let Some(href) = attr(node, "href")
+        && let Some(map) = formulas
+    {
+        let key = href.trim_start_matches("./").trim_end_matches('/');
+        if let Some(text) = map.get(key) {
+            return Some(std::borrow::Cow::Borrowed(text.as_str()));
+        }
+    }
+    let math = node.children().find(|n| {
+        tag(*n) == "math"
+            && n.tag_name()
+                .namespace()
+                .is_some_and(|ns| ns.contains("MathML"))
+    })?;
+    crate::markup::mathml_node(math).map(std::borrow::Cow::Owned)
+}
+
+/// External hyperlink targets that remain meaningful outside an OpenDocument package.
+fn link_target(href: &str) -> Option<String> {
+    let url: String = href.trim().chars().filter(|c| !c.is_control()).collect();
+    let (scheme, rest) = url.split_once(':')?;
+    let allowed = [
+        "http", "https", "mailto", "tel", "ftp", "ftps", "sms", "callto",
+    ]
+    .iter()
+    .any(|s| scheme.eq_ignore_ascii_case(s));
+    if !allowed || rest.is_empty() || rest == "//" {
+        return None;
+    }
+    Some(url)
+}
+
+/// Whether the visible link text already states the address.
+fn shown_is_target(shown: &str, target: &str) -> bool {
+    if let Some(address) = target.strip_prefix("mailto:") {
+        return address.eq_ignore_ascii_case(shown.strip_prefix("mailto:").unwrap_or(shown));
+    }
+    let shown = shown.strip_suffix('/').unwrap_or(shown);
+    let target = target.strip_suffix('/').unwrap_or(target);
+    shown == target
+        || shown.starts_with("www.")
+            && ["http://", "https://"]
+                .iter()
+                .any(|scheme| target.strip_prefix(scheme) == Some(shown))
+}
+
+fn push_link(out: &mut String, label: &str, target: &str) {
+    let shown = label.trim();
+    if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
+        out.push_str(label);
+        return;
+    }
+    let lead = label.len() - label.trim_start().len();
+    let trail = label.len() - label.trim_end().len();
+    out.push_str(&label[..lead]);
+    out.push('[');
+    for c in shown.chars() {
+        if matches!(c, '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push_str("](");
+    for c in target.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            c => out.push(c),
+        }
+    }
+    out.push(')');
+    out.push_str(&label[label.len() - trail..]);
 }
 
 impl<'a> Styles<'a> {
@@ -273,6 +515,7 @@ impl<'a> Styles<'a> {
             hidden: Option<bool>,
             bold: Option<bool>,
             secret: Option<bool>,
+            cropped: Option<bool>,
             data: Option<&'a str>,
         }
         let mut all: HashMap<_, Style<'a>> = HashMap::new();
@@ -288,6 +531,16 @@ impl<'a> Styles<'a> {
                 .filter(|n| tag(*n) == group)
                 .flat_map(|n| n.children())
             {
+                if tag(style) == "default-style"
+                    && matches!(attr(style, "family"), Some("graphic" | "presentation"))
+                {
+                    for set in style.children().filter(|n| tag(*n) == "graphic-properties") {
+                        if let Some(clip) = attr(set, "clip") {
+                            styles.default_cropped |= is_cropped_clip(clip);
+                        }
+                    }
+                    continue;
+                }
                 let Some(name) = attr(style, "name") else {
                     continue;
                 };
@@ -317,6 +570,12 @@ impl<'a> Styles<'a> {
                                 .map(|v| v == "bold" || v.parse().is_ok_and(|n: u16| n >= 600));
                             attr(set, "display").map(|v| v == "none")
                         }
+                        "graphic-properties" => {
+                            if let Some(clip) = attr(set, "clip") {
+                                own.cropped = Some(is_cropped_clip(clip));
+                            }
+                            None
+                        }
                         _ => None,
                     };
                     own.hidden = own.hidden.or(hidden);
@@ -343,7 +602,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
-            let (mut secret, mut data) = (None, None);
+            let (mut secret, mut cropped, mut data) = (None, None, None);
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -352,6 +611,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 secret = secret.or(style.secret);
+                cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
                 next = style.parent;
             }
@@ -360,6 +620,13 @@ impl<'a> Styles<'a> {
                     .secret
                     .extend(secret.filter(|&secret| secret).map(|_| name));
                 styles.data.extend(data.map(|data| (name, data)));
+            }
+            if matches!(family, "graphic" | "presentation") {
+                if cropped == Some(true) {
+                    styles.cropped.insert(name);
+                } else if cropped == Some(false) {
+                    styles.uncropped.insert(name);
+                }
             }
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
@@ -451,6 +718,7 @@ impl<'a> Styles<'a> {
         line: &mut Line,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<()> {
         nested(depth)?;
         for child in node.children() {
@@ -473,12 +741,17 @@ impl<'a> Styles<'a> {
                 "tab" | "tab-stop" => line.push('\t', 1),
                 "line-break" => line.push('\n', 1),
                 "p" | "h" | "list" | "table" | "note" | "annotation" => aside.push(child),
-                "image" if self.pictures => aside.push(child),
+                "image" if self.pictures || self.metafiles => aside.push(child),
                 "span" if self.hides("text", child) => {
                     self.hide(line);
                     self.unseen(child);
                 }
-                "script" | "object" | "object-ole" | "binary-data" => (),
+                "object" => {
+                    if let Some(formula) = object_formula(child, self.formulas) {
+                        line.write(&formula);
+                    }
+                }
+                "script" | "object-ole" | "binary-data" => (),
                 // The name of a picture. The field with the title of the document shows.
                 "title" | "desc"
                     if child
@@ -492,12 +765,33 @@ impl<'a> Styles<'a> {
                 }
                 "ruby-text" => {
                     line.push('(', 1);
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, false)?;
                     line.push(')', 1);
+                }
+                "a" if links
+                    && child
+                        .tag_name()
+                        .namespace()
+                        .is_none_or(|n| n.contains("text")) =>
+                {
+                    if let Some(target) = attr(child, "href").and_then(link_target) {
+                        let mut inner = Line {
+                            open: line.open,
+                            concealing: line.concealing,
+                            ..Line::default()
+                        };
+                        self.inline(child, &mut inner, aside, depth + 1, false)?;
+                        line.hidden |= inner.hidden;
+                        line.concealing = inner.concealing;
+                        line.open = inner.open;
+                        push_link(&mut line.text, &inner.text, &target);
+                    } else {
+                        self.inline(child, line, aside, depth + 1, false)?;
+                    }
                 }
                 // The label of a numbered heading
                 "number" => {
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, false)?;
                     if std::mem::take(&mut line.open) {
                         line.text.push(' ');
                     }
@@ -506,7 +800,7 @@ impl<'a> Styles<'a> {
                     if name == "sequence" {
                         line.counter.get_or_insert(line.text.len());
                     }
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, links)?;
                 }
             }
         }
@@ -520,6 +814,7 @@ impl<'a> Styles<'a> {
         node: Element<'a>,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<Line> {
         let mut line = Line::default();
         if self.hides("paragraph", node) {
@@ -529,7 +824,7 @@ impl<'a> Styles<'a> {
         }
         let (known, before) = (aside.len(), self.concealed.get());
         let pictures = self.unseen.get();
-        self.inline(node, &mut line, aside, depth)?;
+        self.inline(node, &mut line, aside, depth, links)?;
         if line.hidden {
             // The paragraph counts once, whatever text it holds, and its pictures with it.
             self.concealed.set(before.saturating_add(1));
@@ -554,13 +849,14 @@ impl<'a> Styles<'a> {
         match tag(node) {
             "p" | "h" => {
                 let mut inside = Vec::new();
-                lines.push(self.paragraph(node, &mut inside, depth + 1)?.text);
+                lines.push(self.paragraph(node, &mut inside, depth + 1, false)?.text);
                 for node in inside {
                     self.lines(node, lines, aside, depth + 1)?;
                 }
             }
             "table" | "note" | "annotation" => aside.push(node),
             _ if self.gone(node) => (),
+            "image" if self.pictures || self.metafiles => aside.push(node),
             "title" | "desc" => {
                 if let Some(text) = description(node) {
                     lines.push(text.to_owned());
@@ -592,41 +888,296 @@ fn can_hide(styles: &str) -> bool {
     })
 }
 
+/// Whether `styles.xml` defines any non-empty header or footer element
+/// (excluding `<style:header-style>` / `<style:footer-style>` layout properties
+/// and empty self-closing `<style:header/>` tags).
+fn has_margins(styles: &str) -> bool {
+    styles.contains("header>")
+        || styles.contains("header-left>")
+        || styles.contains("header-first>")
+        || styles.contains("footer>")
+        || styles.contains("footer-left>")
+        || styles.contains("footer-first>")
+}
+
+/// Master pages actually used by an OpenDocument text document (ODF 1.3 §16.9),
+/// in first-seen order, including pages reached through `style:next-style-name`.
+fn active_master_pages<'a>(
+    content: Element<'a>,
+    body: Element<'a>,
+    shared: Element<'a>,
+) -> Vec<Element<'a>> {
+    let mut masters: Vec<(&'a str, Element<'a>)> = Vec::new();
+    let mut by_name: HashMap<&'a str, Element<'a>> = HashMap::new();
+    for group in shared.children().filter(|n| tag(*n) == "master-styles") {
+        for master in group.children().filter(|n| tag(*n) == "master-page") {
+            if let Some(name) = attr(master, "name") {
+                masters.push((name, master));
+                by_name.entry(name).or_insert(master);
+            }
+        }
+    }
+    if masters.is_empty() {
+        return Vec::new();
+    }
+    let mut style_master: HashMap<&'a str, &'a str> = HashMap::new();
+    let mut style_parent: HashMap<&'a str, &'a str> = HashMap::new();
+    for (root, group) in [
+        (shared, "styles"),
+        (content, "styles"),
+        (content, "automatic-styles"),
+    ] {
+        for set in root.children().filter(|n| tag(*n) == group) {
+            for style in set.children().filter(|n| tag(*n) == "style") {
+                let Some(name) = attr(style, "name") else {
+                    continue;
+                };
+                if let Some(mp) = attr(style, "master-page-name").filter(|v| !v.is_empty()) {
+                    style_master.insert(name, mp);
+                }
+                if let Some(parent) = attr(style, "parent-style-name").filter(|v| !v.is_empty()) {
+                    style_parent.insert(name, parent);
+                }
+            }
+        }
+    }
+    let resolve_master = |start: &'a str| -> Option<&'a str> {
+        let mut cur = Some(start);
+        for _ in 0..32 {
+            let name = cur?;
+            if let Some(&mp) = style_master.get(name) {
+                return Some(mp);
+            }
+            cur = style_parent.get(name).copied();
+        }
+        None
+    };
+
+    let mut referenced: Vec<&'a str> = Vec::new();
+    let mut first_seen = false;
+    let mut first_has_master = false;
+    for node in body.descendants() {
+        if !matches!(tag(node), "p" | "h" | "table") {
+            continue;
+        }
+        let mp = attr(node, "style-name").and_then(resolve_master);
+        if !first_seen {
+            first_seen = true;
+            first_has_master = mp.is_some();
+        }
+        if let Some(name) = mp
+            && !referenced.contains(&name)
+        {
+            referenced.push(name);
+        }
+    }
+
+    let mut seeds: Vec<&'a str> = Vec::new();
+    if !first_has_master || referenced.is_empty() {
+        let default = if by_name.contains_key("Standard") {
+            "Standard"
+        } else {
+            masters[0].0
+        };
+        seeds.push(default);
+    }
+    for name in referenced {
+        if !seeds.contains(&name) {
+            seeds.push(name);
+        }
+    }
+
+    let mut active = Vec::new();
+    let mut visited = HashSet::new();
+    for seed in seeds {
+        let mut cur = Some(seed);
+        for _ in 0..32 {
+            let Some(name) = cur else {
+                break;
+            };
+            if !visited.insert(name) {
+                break;
+            }
+            let Some(&master) = by_name.get(name) else {
+                break;
+            };
+            active.push(master);
+            cur = attr(master, "next-style-name").filter(|v| !v.is_empty());
+        }
+    }
+    active
+}
+
+/// Whether a header/footer paragraph only displays a page number or page count.
+fn is_page_number_line(node: Element<'_>) -> bool {
+    const AROUND: &str = "page pages p pg of seite s side sida strana str página pág pagina pag стр страница 第 页 頁 sur de von z из di af av van";
+    let mut has_field = false;
+    let mut outside = String::new();
+    let mut stack: Vec<(Element<'_>, bool)> = vec![(node, false)];
+    while let Some((cur, inside_field)) = stack.pop() {
+        if cur.is_text() {
+            if !inside_field && let Some(text) = cur.text() {
+                outside.push_str(text);
+                outside.push(' ');
+            }
+            continue;
+        }
+        if !cur.is_element() {
+            continue;
+        }
+        let name = tag(cur);
+        if matches!(name, "note" | "annotation" | "frame" | "table") {
+            return false;
+        }
+        let is_field = inside_field || matches!(name, "page-number" | "page-count");
+        if matches!(name, "page-number" | "page-count") {
+            has_field = true;
+        }
+        for child in cur.children().rev() {
+            stack.push((child, is_field));
+        }
+    }
+    if !has_field {
+        return false;
+    }
+    outside
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()))
+        .all(|w| {
+            let lower = w.to_lowercase();
+            AROUND.split(' ').any(|a| a == lower)
+        })
+}
+
+/// Normalized visible text signature of an ODT header or footer part, for deduplication.
+fn margin_signature(part: Element<'_>, styles: &Styles<'_>) -> String {
+    let mut words = String::new();
+    let mut stack: Vec<Element<'_>> = part.children().rev().filter(|n| n.is_element()).collect();
+    while let Some(node) = stack.pop() {
+        if styles.gone(node) {
+            continue;
+        }
+        match tag(node) {
+            "p" | "h" => {
+                if styles.hides("paragraph", node) || is_page_number_line(node) {
+                    continue;
+                }
+                let mut aside = Vec::new();
+                let before_c = styles.concealed.get();
+                let before_u = styles.unseen.get();
+                if let Ok(line) = styles.paragraph(node, &mut aside, 0, false)
+                    && !line.text.trim().is_empty()
+                {
+                    words.push_str(line.text.trim());
+                    words.push(' ');
+                }
+                styles.concealed.set(before_c);
+                styles.unseen.set(before_u);
+                for extra in aside.into_iter().rev() {
+                    stack.push(extra);
+                }
+            }
+            "table" if styles.hides("table", node) => continue,
+            "table-row" if matches!(attr(node, "visibility"), Some(v) if v != "visible") => {
+                continue;
+            }
+            "image" => {
+                if let Some(href) = attr(node, "href") {
+                    words.push_str("img:");
+                    words.push_str(href);
+                    words.push(' ');
+                }
+            }
+            "notes" | "note-citation" | "tracked-changes" | "object" => continue,
+            _ => {
+                stack.extend(node.children().rev().filter(|n| n.is_element()));
+            }
+        }
+    }
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Reads the body of any OpenDocument file. `common` is its part with the shared styles.
+/// Parse a Flat OpenDocument XML document (`.fodt`, `.fods`, `.fodp`), where
+/// styles, master pages, and body live in a single XML tree.
+pub(crate) fn parse_flat(out: &mut Builder, format: Format, xml: &str) -> Result<()> {
+    let original = out.doc.metadata.format;
+    out.doc.metadata.format = format;
+    let empty = HashMap::new();
+    let result = parse(out, None, xml, xml, &empty, false);
+    out.doc.metadata.format = original;
+    result
+}
+
 pub(super) fn parse(
     out: &mut Builder,
     pictures: Option<Pictures<'_, '_, '_>>,
     content: &str,
     common: &str,
+    formulas: &HashMap<String, String>,
     markers: bool,
 ) -> Result<()> {
     let format = out.doc.metadata.format;
     // Of the body nothing is left to read beyond the bounds. The common styles are left out.
     let tree = crate::tree::parse(content)?;
+    let same = std::ptr::eq(content.as_ptr(), common.as_ptr()) && content.len() == common.len();
+    let want_metafiles = matches!(format, Format::Odt | Format::Odp)
+        && pictures.as_ref().is_some_and(|p| !p.session.ocr());
     let needed = format == Format::Odp
+        || (format == Format::Odt && has_margins(common))
+        || (want_metafiles && !common.is_empty())
         || can_hide(common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
-    if needed {
+    let mut styles_broken = false;
+    if needed && !same && !common.is_empty() {
         match crate::tree::parse(common) {
             Ok(tree) => shared = Some(tree),
             Err(error) if crate::tree::exceeded(&error) => {
                 out.warn(format!("styles.xml skipped: {error}"));
                 common = "";
+                styles_broken = true;
             }
-            Err(_) => {}
+            Err(_) => {
+                styles_broken = true;
+            }
         }
     }
+    let shared_tree = if same { Some(&tree) } else { shared.as_ref() };
     let body = tree
         .descendants()
         .find(|n| tag(*n) == "body")
         .ok_or_else(|| invalid("missing ODF body"))?;
     let mut styles = Styles::new(
         tree.root_element(),
-        shared.as_ref().map(|tree| tree.root_element()),
+        shared_tree.map(|tree| tree.root_element()),
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
+    styles.metafiles = want_metafiles;
+    styles.formulas = (!formulas.is_empty()).then_some(formulas);
+    let mut cut_hrefs: HashSet<String> = HashSet::new();
+    if want_metafiles {
+        let mut scan = |root: Element<'_>, st: &Styles<'_>| {
+            for img in root
+                .descendants()
+                .filter(|n| tag(*n) == "image" && is_drawing(*n))
+            {
+                if let Some(href) = attr(img, "href")
+                    .map(|h| h.trim_start_matches("./"))
+                    .filter(|h| is_metafile_href(h))
+                    && frame_is_cut(img, st)
+                {
+                    cut_hrefs.insert(href.to_owned());
+                }
+            }
+        };
+        scan(body, &styles);
+        if let Some(shared) = shared_tree {
+            let shared_styles = Styles::new(shared.root_element(), None);
+            scan(shared.root_element(), &shared_styles);
+        }
+    }
     if format == Format::Ods {
         super::ods::parse(out, body, &styles, common, markers, pictures)?;
         crate::visibility::left_out(out, "text", styles.concealed.get());
@@ -636,17 +1187,39 @@ pub(super) fn parse(
     let mut reader = Reader {
         pictures,
         styles,
+        master_styles: None,
         markers: markers && format == Format::Odp,
         comments: format == Format::Odt,
         masters: HashMap::new(),
         pages: HashMap::new(),
+        decls: HashMap::new(),
         slide: 0,
         element: 0,
+        margin: None,
+        cut_hrefs,
     };
-    if let Some(shared) = shared.as_ref().filter(|_| format == Format::Odp) {
-        for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
-            if let Some(name) = attr(master, "name") {
-                reader.masters.insert(name, master);
+    if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
+        if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
+            pictures.session.cut = Some(None);
+        } else {
+            pictures.session.cut = Some(Some(HashSet::new()));
+        }
+    }
+    if format == Format::Odp {
+        if let Some(shared) = shared_tree {
+            reader.master_styles = Some(Styles::new(shared.root_element(), None));
+            for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
+                if let Some(name) = attr(master, "name") {
+                    reader.masters.insert(name, master);
+                }
+            }
+            for page in shared
+                .descendants()
+                .filter(|n| tag(*n) == "drawing-page-properties")
+            {
+                if let Some(name) = page.parent().and_then(|style| attr(style, "name")) {
+                    reader.pages.insert(name, page);
+                }
             }
         }
         for page in tree
@@ -657,12 +1230,61 @@ pub(super) fn parse(
                 reader.pages.insert(name, page);
             }
         }
+        for node in body.descendants().filter(|n| n.is_element()) {
+            let kind = match tag(node) {
+                "header-decl" => "header",
+                "footer-decl" => "footer",
+                "date-time-decl" => "date-time",
+                _ => continue,
+            };
+            if let Some(name) = attr(node, "name") {
+                let text = node.text().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    reader.decls.insert((kind, name), text);
+                }
+            }
+        }
+    }
+    let (odt_masters, mut margin_styles) =
+        if let Some(shared) = shared_tree.filter(|_| format == Format::Odt) {
+            let masters = active_master_pages(tree.root_element(), body, shared.root_element());
+            let ms = (!masters.is_empty()).then(|| {
+                let mut s = Styles::new(shared.root_element(), None);
+                s.pictures = reader.styles.pictures;
+                s.metafiles = reader.styles.metafiles;
+                s.formulas = reader.styles.formulas;
+                s
+            });
+            (masters, ms)
+        } else {
+            (Vec::new(), None)
+        };
+    let mut seen_margins: HashSet<String> = HashSet::new();
+    if let Some(ms) = margin_styles.as_mut() {
+        reader.emit_odt_margins(out, ms, &odt_masters, true, &mut seen_margins)?;
     }
     for node in body.children() {
         reader.block(out, node, 0)?;
     }
+    if let Some(ms) = margin_styles.as_mut() {
+        reader.emit_odt_margins(out, ms, &odt_masters, false, &mut seen_margins)?;
+        reader.styles.concealed.set(
+            reader
+                .styles
+                .concealed
+                .get()
+                .saturating_add(ms.concealed.get()),
+        );
+        reader
+            .styles
+            .unseen
+            .set(reader.styles.unseen.get().saturating_add(ms.unseen.get()));
+    }
     if reader.slide > 0 {
         out.field("slide_count", reader.slide);
+    }
+    if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
+        crate::media::drawn_report(out, pictures.session);
     }
     crate::visibility::left_out(out, "text", reader.styles.concealed.get());
     crate::visibility::left_out(out, "pictures", reader.styles.unseen.get());
@@ -746,16 +1368,23 @@ struct Reader<'a, 's, 'v, 'p> {
     /// With OCR, what reads the pictures at their place.
     pictures: Option<Pictures<'s, 'v, 'p>>,
     styles: Styles<'a>,
+    master_styles: Option<Styles<'a>>,
     markers: bool,
     comments: bool,
     masters: HashMap<&'a str, Element<'a>>,
     pages: HashMap<&'a str, Element<'a>>,
+    decls: HashMap<(&'static str, &'a str), &'a str>,
     slide: usize,
     element: usize,
+    margin: Option<Source>,
+    cut_hrefs: HashSet<String>,
 }
 
 impl<'a> Reader<'a, '_, '_, '_> {
     fn source(&mut self, out: &Builder) -> Source {
+        if let Some(margin) = &self.margin {
+            return margin.clone();
+        }
         self.element += 1;
         match out.doc.metadata.format {
             Format::Odp if self.slide > 0 => Source::Slide { slide: self.slide },
@@ -763,6 +1392,50 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 element: self.element,
             },
         }
+    }
+
+    fn emit_odt_margins(
+        &mut self,
+        out: &mut Builder,
+        margin_styles: &mut Styles<'a>,
+        masters: &[Element<'a>],
+        is_header: bool,
+        seen: &mut HashSet<String>,
+    ) -> Result<()> {
+        let tags: &[&str] = if is_header {
+            &["header-first", "header", "header-left"]
+        } else {
+            &["footer-first", "footer", "footer-left"]
+        };
+        std::mem::swap(&mut self.styles, margin_styles);
+        let result = (|| -> Result<()> {
+            for (index, &master) in masters.iter().enumerate() {
+                let section = index + 1;
+                self.margin = Some(if is_header {
+                    Source::Header { section }
+                } else {
+                    Source::Footer { section }
+                });
+                for &want in tags {
+                    for part in master.children().filter(|n| tag(*n) == want) {
+                        if attr(part, "display") == Some("false") {
+                            continue;
+                        }
+                        let sig = margin_signature(part, &self.styles);
+                        if !sig.is_empty() && !seen.insert(sig) {
+                            continue;
+                        }
+                        for child in part.children().filter(|n| n.is_element()) {
+                            self.block(out, child, 0)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.margin = None;
+        std::mem::swap(&mut self.styles, margin_styles);
+        result
     }
 
     fn block(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
@@ -802,8 +1475,19 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "table" => return self.table(out, node, None, depth),
             "annotation" => return self.comment(out, node, depth),
             // The number of a note is in its paragraph, and deleted text is not in the document.
-            "notes" | "note-citation" | "tracked-changes" | "object" => return Ok(()),
-            "image" if self.styles.pictures => return self.picture(out, node),
+            "notes" | "note-citation" | "tracked-changes" => return Ok(()),
+            "object" => {
+                if let Some(formula) = object_formula(node, self.styles.formulas) {
+                    let source = self.source(out);
+                    out.block(&formula, Kind::Text, source, None)?;
+                }
+                return Ok(());
+            }
+            "image"
+                if !self.styles.gone(node) && (self.styles.pictures || self.styles.metafiles) =>
+            {
+                return self.picture(out, node);
+            }
             "page" => {
                 self.slide += 1;
                 if out.doc.metadata.format == Format::Odp && has_notes(node) {
@@ -855,6 +1539,36 @@ impl<'a> Reader<'a, '_, '_, '_> {
 
     /// A picture, by the part of the package that holds it or written in.
     fn picture(&mut self, out: &mut Builder, node: Element<'a>) -> Result<()> {
+        if !self.styles.pictures {
+            if !self.styles.metafiles {
+                return Ok(());
+            }
+            let Some(raw) = attr(node, "href").filter(|h| !h.is_empty()) else {
+                return Ok(());
+            };
+            if raw.contains(':') || raw.starts_with('/') || raw.contains("..") {
+                return Ok(());
+            }
+            let name = raw.trim_start_matches("./");
+            if !is_metafile_href(name) {
+                return Ok(());
+            }
+            let is_cut = self.cut_hrefs.contains(name) || frame_is_cut(node, &self.styles);
+            let source = self.source(out);
+            let Some(pictures) = self.pictures.as_mut() else {
+                return Ok(());
+            };
+            let Ok(bytes) = (pictures.parts)(name) else {
+                return Ok(());
+            };
+            if !crate::pictures::is_metafile(&bytes) {
+                return Ok(());
+            }
+            if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
+                cut.insert(doctwill_core::sha256(&bytes));
+            }
+            return crate::media::drawn(out, pictures.session, source, &bytes);
+        }
         let source = self.source(out);
         let Some(pictures) = self.pictures.as_mut() else {
             return Ok(());
@@ -875,12 +1589,15 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 
     fn paragraph(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+        if self.margin.is_some() && is_page_number_line(node) {
+            return Ok(());
+        }
         let mut aside = Vec::new();
-        let line = self.styles.paragraph(node, &mut aside, depth)?;
+        let line = self.styles.paragraph(node, &mut aside, depth, true)?;
         let text = line.text.trim();
         if !text.is_empty() {
             let source = self.source(out);
-            if tag(node) == "h" {
+            if tag(node) == "h" && self.margin.is_none() {
                 let level = attr(node, "outline-level")
                     .and_then(|s| s.parse::<u8>().ok())
                     .unwrap_or(1)
@@ -893,7 +1610,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     Some(level),
                 )?;
             } else {
-                let kind = if line.is_caption() {
+                let kind = if self.margin.is_none() && line.is_caption() {
                     Kind::Caption
                 } else {
                     Kind::Text
@@ -937,34 +1654,78 @@ impl<'a> Reader<'a, '_, '_, '_> {
         Ok(())
     }
 
-    /// Only the static content of the slide's active master. The notes master and the placeholder
-    /// examples beside it are not slide evidence.
+    /// Active slide header/footer/date-time declarations and static non-placeholder content of the
+    /// slide's active master. The notes master and placeholder templates are not slide evidence.
     fn master(&mut self, out: &mut Builder, page: Element<'a>) -> Result<()> {
-        let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
-        else {
-            return Ok(());
-        };
         let style = attr(page, "style-name").and_then(|key| self.pages.get(key));
         let disabled = |key| style.and_then(|p| attr(*p, key)) == Some("false");
         if disabled("background-objects-visible") {
             return Ok(());
         }
-        // Styles of the slides can have the same names.
-        let styles = Styles::default();
+        let mut seen: HashSet<String> = HashSet::new();
+        let slide = self.slide;
+        for (kind, use_attr, switch) in [
+            ("header", "use-header-name", "display-header"),
+            ("footer", "use-footer-name", "display-footer"),
+            ("date-time", "use-date-time-name", "display-date-time"),
+        ] {
+            if !disabled(switch)
+                && let Some(name) = attr(page, use_attr)
+                && let Some(&text) = self.decls.get(&(kind, name))
+                && seen.insert(text.to_owned())
+            {
+                out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+            }
+        }
+        let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
+        else {
+            return Ok(());
+        };
+        let fallback = Styles::default();
+        let styles = self.master_styles.as_ref().unwrap_or(&fallback);
         for frame in master.children().filter(|n| tag(*n) == "frame") {
-            let switch = match attr(frame, "class") {
-                Some("header") => "display-header",
-                Some("footer") => "display-footer",
-                _ => continue,
-            };
-            if disabled(switch) || attr(frame, "placeholder") == Some("true") {
+            if styles.gone(frame) || attr(frame, "placeholder") == Some("true") {
                 continue;
             }
-            for p in frame.descendants().filter(|n| tag(*n) == "p") {
-                let text = styles.paragraph(p, &mut Vec::new(), 0)?.text;
-                if !text.trim().is_empty() {
-                    let slide = self.slide;
-                    out.block(text.trim(), Kind::Text, Source::Slide { slide }, None)?;
+            let allow = match attr(frame, "class") {
+                Some("header") => !disabled("display-header"),
+                Some("footer") => !disabled("display-footer"),
+                Some("date-time") => !disabled("display-date-time"),
+                None => true,
+                Some(_) => false,
+            };
+            if !allow {
+                continue;
+            }
+            let untyped = attr(frame, "class").is_none();
+            let mut stack: Vec<Element<'a>> =
+                frame.children().rev().filter(|n| n.is_element()).collect();
+            while let Some(node) = stack.pop() {
+                if styles.gone(node)
+                    || matches!(
+                        tag(node),
+                        "notes" | "note-citation" | "tracked-changes" | "annotation"
+                    )
+                {
+                    continue;
+                }
+                if matches!(tag(node), "p" | "h") {
+                    if untyped && is_page_number_line(node) {
+                        continue;
+                    }
+                    let text = styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
+                    let trimmed = text.trim();
+                    let is_field_stub = trimmed.starts_with('<')
+                        && trimmed.ends_with('>')
+                        && !trimmed.contains(char::is_whitespace);
+                    if !trimmed.is_empty()
+                        && !(untyped && is_field_stub)
+                        && seen.insert(trimmed.into())
+                    {
+                        out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
+                    }
+                } else {
+                    stack.extend(node.children().rev().filter(|n| n.is_element()));
                 }
             }
         }
