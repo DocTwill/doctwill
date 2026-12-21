@@ -573,6 +573,9 @@ fn read(
             .collect(),
         _ => Vec::new(),
     };
+    if kind == Office::Ppt {
+        session.cut = Some(shapes.cut(document.as_ppt()));
+    }
     let unseen = shapes.place(document.as_ppt());
     // Only legacy worksheets are read again. The rest is freed before writing.
     let document = records.is_some().then_some(document);

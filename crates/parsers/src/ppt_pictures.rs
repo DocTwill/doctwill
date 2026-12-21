@@ -16,14 +16,23 @@ const SLIDE_SHOW_INFO: u16 = 0x03F9;
 const GROUP: u16 = 0xF003;
 const SHAPE: u16 = 0xF004;
 const FSP: u16 = 0xF00A;
+const CHILD_ANCHOR: u16 = 0xF00F;
+const CLIENT_ANCHOR: u16 = 0xF010;
+const DRAWING: u16 = 0x040C;
+const DG_CONTAINER: u16 = 0xF002;
 /// The property tables of a shape: primary, secondary and tertiary.
 const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+/// Crop properties ([MS-ODRAW] §2.3.23.1–4): top, bottom, left, right (16.16 fixed point).
+const CROP_TOP: u16 = 0x0100;
+const CROP_RIGHT: u16 = 0x0103;
 /// The picture of a shape and the picture that fills it ([MS-ODRAW] `pib`, `fillBlip`).
 const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
 /// The flags of a group or shape, and `fHidden` together with the bit that says it is set.
 const FLAGS: u16 = 0x03BF;
 const HIDDEN: u32 = 0x0002_0002;
+/// `OfficeArtFSP.grfPersistent` bit 2 (`fPatriarch`, [MS-ODRAW] §2.2.40).
+const PATRIARCH: u8 = 0x04;
 /// What hides the shapes of a hidden slide, which the Office reader leaves out whole.
 const SLIDE_HIDES: usize = usize::MAX;
 
@@ -48,6 +57,8 @@ pub(crate) struct Shapes {
     slides: Vec<Vec<(usize, Option<usize>)>>,
     named: HashSet<usize>,
     shown: HashSet<usize>,
+    cropped: HashSet<usize>,
+    drawing_complete: bool,
 }
 
 impl Shapes {
@@ -57,6 +68,22 @@ impl Shapes {
             Some(stream) => walk(&stream),
             None => Self::default(),
         }
+    }
+
+    /// Digests of pictures that some shape crops or draws at zero size, or that no walked shape
+    /// names. `None` when a drawing container was truncated so cropping cannot be ruled out.
+    pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<HashSet<String>> {
+        if !self.drawing_complete {
+            return None;
+        }
+        let deck = deck?;
+        let mut digests = HashSet::new();
+        for (index, image) in deck.images().iter().enumerate() {
+            if self.cropped.contains(&index) || !self.named.contains(&index) {
+                digests.insert(doctwill_core::sha256(&image.data));
+            }
+        }
+        Some(digests)
     }
 
     /// What hides each picture that office_oxide put on each slide.
@@ -275,6 +302,65 @@ fn group_hidden(body: &[u8]) -> bool {
         .is_some_and(|record| matches!(shape(record.3), (_, true, true)))
 }
 
+/// Whether a shape has positive crop on any edge ([MS-ODRAW] §2.3.23.1–4).
+fn shape_cropped(body: &[u8]) -> bool {
+    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    properties(tables).any(|(property, complex, value)| {
+        (CROP_TOP..=CROP_RIGHT).contains(&property) && !complex && (value as i32) > 0
+    })
+}
+
+/// Whether a non-patriarch shape's anchor has zero or negative width or height.
+fn shape_zero_size(body: &[u8]) -> bool {
+    let patriarch = records(body)
+        .find(|record| record.2 == FSP)
+        .and_then(|record| record.3.get(4).copied())
+        .is_some_and(|flags| flags & PATRIARCH != 0);
+    if patriarch {
+        return false;
+    }
+    for (_, _, kind, data) in records(body) {
+        match kind {
+            CHILD_ANCHOR if data.len() == 16 => {
+                let left = i32::from_le_bytes(data[0..4].try_into().unwrap());
+                let top = i32::from_le_bytes(data[4..8].try_into().unwrap());
+                let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
+                let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
+                if right <= left || bottom <= top {
+                    return true;
+                }
+            }
+            CLIENT_ANCHOR if data.len() == 8 => {
+                let top = i16::from_le_bytes([data[0], data[1]]);
+                let left = i16::from_le_bytes([data[2], data[3]]);
+                let right = i16::from_le_bytes([data[4], data[5]]);
+                let bottom = i16::from_le_bytes([data[6], data[7]]);
+                if right <= left || bottom <= top {
+                    return true;
+                }
+            }
+            CLIENT_ANCHOR if data.len() == 16 => {
+                let top = i32::from_le_bytes(data[0..4].try_into().unwrap());
+                let left = i32::from_le_bytes(data[4..8].try_into().unwrap());
+                let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
+                let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
+                if right <= left || bottom <= top {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the shape of a group draws the group at zero width or height.
+fn group_zero_size(body: &[u8]) -> bool {
+    records(body)
+        .find(|record| record.2 == SHAPE)
+        .is_some_and(|record| shape_zero_size(record.3))
+}
+
 struct Frame<'a> {
     data: &'a [u8],
     at: usize,
@@ -282,43 +368,81 @@ struct Frame<'a> {
     hidden: Option<usize>,
     /// The slide it stands on, by its place among the slides of the stream.
     slide: Option<usize>,
+    /// Whether an enclosing group draws at zero size.
+    zero_size: bool,
+    /// Whether this container holds drawing shapes whose truncation must fail closed.
+    drawing: bool,
 }
 
 /// Each record is read once, however deep it stands. Slides, groups and shapes are known by their
 /// type, and other records are opened when they hold records, as office_oxide walks them.
 fn walk(stream: &[u8]) -> Shapes {
-    let mut shapes = Shapes::default();
+    let mut shapes = Shapes {
+        drawing_complete: true,
+        ..Shapes::default()
+    };
     let mut units = 0;
     let mut stack = vec![Frame {
         data: stream,
         at: 0,
         hidden: None,
         slide: None,
+        zero_size: false,
+        drawing: false,
     }];
     while let Some(top) = stack.last_mut() {
         let Some((version, _, kind, body, next)) = record(top.data, top.at) else {
+            if top.drawing && top.at < top.data.len() {
+                shapes.drawing_complete = false;
+            }
             stack.pop();
             continue;
         };
+        if top.drawing {
+            let declared = u32::from_le_bytes([
+                top.data[top.at + 4],
+                top.data[top.at + 5],
+                top.data[top.at + 6],
+                top.data[top.at + 7],
+            ]) as usize;
+            if (top.at + 8)
+                .checked_add(declared)
+                .is_none_or(|end| end > top.data.len())
+            {
+                shapes.drawing_complete = false;
+            }
+        }
         top.at = next;
-        let (hidden, slide) = (top.hidden, top.slide);
-        let (hidden, slide) = match kind {
+        let (hidden, slide, zero_size, drawing) =
+            (top.hidden, top.slide, top.zero_size, top.drawing);
+        let (hidden, slide, zero_size, drawing) = match kind {
             SLIDE => {
                 shapes.slides.push(Vec::new());
                 let hides = slide_hidden(body).then_some(SLIDE_HIDES);
-                (hidden.or(hides), Some(shapes.slides.len() - 1))
+                (hidden.or(hides), Some(shapes.slides.len() - 1), false, true)
             }
+            DRAWING | DG_CONTAINER => (hidden, slide, zero_size, true),
             GROUP => {
                 let own = group_hidden(body);
-                (hidden.or_else(|| own.then(|| unit(&mut units))), slide)
+                let zero = zero_size || group_zero_size(body);
+                (
+                    hidden.or_else(|| own.then(|| unit(&mut units))),
+                    slide,
+                    zero,
+                    true,
+                )
             }
             SHAPE => {
                 let (pictures, own, _) = shape(body);
                 let hides = hidden.or_else(|| own.then(|| unit(&mut units)));
+                let clipped = zero_size || shape_zero_size(body) || shape_cropped(body);
                 for picture in pictures {
                     shapes.named.insert(picture);
                     if hides.is_none() {
                         shapes.shown.insert(picture);
+                    }
+                    if clipped {
+                        shapes.cropped.insert(picture);
                     }
                 }
                 if let (Some(slide), Some(picture)) = (slide, pib(body)) {
@@ -326,7 +450,7 @@ fn walk(stream: &[u8]) -> Shapes {
                 }
                 continue;
             }
-            _ if version == 0xF => (hidden, slide),
+            _ if version == 0xF => (hidden, slide, zero_size, drawing),
             _ => continue,
         };
         stack.push(Frame {
@@ -334,6 +458,8 @@ fn walk(stream: &[u8]) -> Shapes {
             at: 0,
             hidden,
             slide,
+            zero_size,
+            drawing,
         });
     }
     shapes
@@ -486,6 +612,7 @@ mod tests {
             slides: vec![vec![(0, Some(1))]; slides],
             named: HashSet::from([0]),
             shown: HashSet::new(),
+            ..Shapes::default()
         };
         let decks = vec![[0usize]; slides];
         LOOKED.set(0);

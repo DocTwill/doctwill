@@ -489,3 +489,61 @@ def test_a_vml_picture_whose_style_says_no_size_in_capitals_gives_no_text():
             vml,
         )
     )
+
+
+def ppt_emf_blip(raw):
+    from test_hidden_pictures import ppt_record
+
+    header = pack("I4i2iIBB", len(raw), 0, 0, 320, 160, 320, 160, len(raw), 0xFE, 0xFE)
+    return ppt_record(0xF01A, bytes(16) + header + raw, instance=0x3D4)
+
+
+def ppt_picture_shape(pib, crop=None, anchor=(10, 10, 400, 300)):
+    from test_hidden_pictures import ppt_holder, ppt_record
+
+    props = [(0x4104, pib)]
+    if crop is not None:
+        props.append(crop)
+    table = b"".join(struct.pack("<HI", k, v) for k, v in props)
+    top, left, right, bottom = anchor
+    parts = [
+        ppt_record(0xF00A, struct.pack("<II", 1024, 0xA00), instance=75, version=2),
+        ppt_record(0xF00B, table, instance=len(props), version=3),
+        ppt_record(0xF010, struct.pack("<hhhh", top, left, right, bottom)),
+    ]
+    return ppt_holder(0xF004, *parts)
+
+
+def test_binary_ppt_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size():
+    from test_hidden_pictures import compound_file, padded, ppt_slide
+
+    drawing = emf(font(1, 20), run(10, 40, "SEENppt"))
+    deck_ok = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1))),
+            "Pictures": padded(ppt_emf_blip(drawing)),
+        }
+    )
+    doc = doctwill.load_bytes("chart.ppt", deck_ok)
+    assert "Intro" in doc.content and "SEENppt" in doc.content
+    assert HIDDEN not in doc.warnings and "incomplete" not in doc.metadata
+
+    # Cropped via cropFromRight (0x0103) -> withheld.
+    cropped_emf = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcrop"))
+    deck_crop = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, crop=(0x0103, 6554)))),
+            "Pictures": padded(ppt_emf_blip(cropped_emf)),
+        }
+    )
+    silent(deck_crop, "crop.ppt")
+
+    # Drawn at zero width via ClientAnchor -> withheld.
+    zero_emf = emf(font(1, 20), run(10, 40, "LEAKzero"))
+    deck_zero = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, anchor=(10, 10, 10, 300)))),
+            "Pictures": padded(ppt_emf_blip(zero_emf)),
+        }
+    )
+    silent(deck_zero, "zero.ppt")
