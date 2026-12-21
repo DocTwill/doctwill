@@ -1117,3 +1117,43 @@ def test_wordprocessingml_2003_xml_reads_prose_tables_and_hides_vanished_text(ex
     ):
         assert banned not in doc.content
     assert doc.metadata["hidden_content"] == {"text": 2}
+
+
+def test_pptx_shape_hyperlinks_and_inline_tabs_are_preserved():
+    linked_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Btn"><a:hlinkClick r:id="ext1"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/>"
+        "<a:p><a:r><a:t>Download Report</a:t></a:r></a:p>"
+        '<a:p><a:r><a:rPr><a:hlinkClick r:id="ext2"/></a:rPr><a:t>Override</a:t></a:r></a:p>'
+        "</p:txBody></p:sp>"
+    )
+    action_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="6" name="Next">'
+        '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Next Slide</a:t></a:r></a:p></p:txBody></p:sp>"
+    )
+    tab_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="7" name="Tabs"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/>"
+        "<a:p><a:r><a:t>ColLeft</a:t></a:r><a:tab/><a:r><a:t>ColRight</a:t></a:r></a:p>"
+        "</p:txBody></p:sp>"
+    )
+    raw = deck(linked_shape + action_shape + tab_shape)
+    extra_rels = (
+        f'<Relationship Id="ext1" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/report" TargetMode="External"/>'
+        f'<Relationship Id="ext2" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/override" TargetMode="External"/>'
+    )
+    raw = replaced(
+        raw,
+        "ppt/slides/_rels/slide1.xml.rels",
+        lambda x: x.replace("</Relationships>", extra_rels + "</Relationships>"),
+    )
+    doc = read(raw, "links.pptx")
+    assert "[Download Report](https://example.org/report)" in doc.content
+    assert "[Override](https://example.org/override)" in doc.content
+    assert "Next Slide" in doc.content and "ppaction" not in doc.content
+    assert "ColLeftColRight" not in doc.content and "ColLeft" in doc.content and "ColRight" in doc.content

@@ -84,7 +84,7 @@ pub(super) fn arrange(
                     text = updated;
                     changed = true;
                 }
-                if let Some(updated) = rewrite_math(&text, limits)? {
+                if let Some(updated) = enrich_slide_xml(&text, limits)? {
                     text = updated;
                     changed = true;
                 }
@@ -101,7 +101,7 @@ pub(super) fn arrange(
                     text = updated;
                     changed = true;
                 }
-                if let Some(updated) = rewrite_math(&text, limits)? {
+                if let Some(updated) = enrich_slide_xml(&text, limits)? {
                     text = updated;
                     changed = true;
                 }
@@ -115,15 +115,15 @@ pub(super) fn arrange(
             media.slide(package, limits, &name, text);
         }
         if let Some(text) = xml {
-            let has_math = memmem::find(text.as_bytes(), b"oMath").is_some();
-            let backup = has_math.then(|| text.clone());
+            let needs_enrich = has_enrichment_candidate(&text);
+            let backup = needs_enrich.then(|| text.clone());
             if let Ok(updated) = prepare(text, &name, skipped, hidden) {
                 let mut changed = updated.is_some();
                 let mut body = updated.or(backup);
                 if let Some(ref current) = body
-                    && let Some(with_math) = rewrite_math(current, limits)?
+                    && let Some(enriched) = enrich_slide_xml(current, limits)?
                 {
-                    body = Some(with_math);
+                    body = Some(enriched);
                     changed = true;
                 }
                 if changed && let Some(body) = body {
@@ -215,12 +215,67 @@ fn prepare(
 
 const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+const SLIDE_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const SLIDE_STRICT_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
 
 fn drawing_node(node: Node<'_, '_>) -> bool {
     matches!(
         node.tag_name().namespace(),
         Some(DRAWING_NS | DRAWING_STRICT_NS)
     )
+}
+
+fn slide_node(node: Node<'_, '_>) -> bool {
+    matches!(
+        node.tag_name().namespace(),
+        Some(SLIDE_NS | SLIDE_STRICT_NS)
+    )
+}
+
+fn has_enrichment_candidate(xml: &str) -> bool {
+    let bytes = xml.as_bytes();
+    memmem::find(bytes, b"oMath").is_some()
+        || memmem::find(bytes, b"hlinkClick").is_some()
+        || memmem::find(bytes, b":tab/").is_some()
+        || memmem::find(bytes, b":tab>").is_some()
+        || memmem::find(bytes, b"<tab/").is_some()
+        || memmem::find(bytes, b"<tab>").is_some()
+}
+
+fn hlink_self_closing(hlink: Node<'_, '_>, xml: &str) -> Option<String> {
+    let rid = hlink
+        .attributes()
+        .find(|a| a.name() == "id")
+        .map(|a| a.value())?;
+    if rid.is_empty() {
+        return None;
+    }
+    if hlink
+        .attribute("action")
+        .is_some_and(|a| a.to_ascii_lowercase().starts_with("ppaction://"))
+    {
+        return None;
+    }
+    let raw = xml.get(hlink.range())?;
+    let open_end = raw.find('>')?;
+    if raw[..open_end].ends_with('/') {
+        Some(raw[..=open_end].to_owned())
+    } else {
+        Some(format!("{}/>", &raw[..open_end]))
+    }
+}
+
+fn shape_hlink_tag(sp: Node<'_, '_>, xml: &str) -> Option<String> {
+    let nv = sp
+        .children()
+        .find(|n| n.is_element() && slide_node(*n) && n.tag_name().name() == "nvSpPr")?;
+    let cnv = nv
+        .children()
+        .find(|n| n.is_element() && slide_node(*n) && n.tag_name().name() == "cNvPr")?;
+    let hlink = cnv
+        .children()
+        .find(|n| n.is_element() && drawing_node(*n) && n.tag_name().name() == "hlinkClick")?;
+    hlink_self_closing(hlink, xml)
 }
 
 fn math_run_hidden(run: Node<'_, '_>) -> bool {
@@ -240,11 +295,11 @@ fn math_run_hidden(run: Node<'_, '_>) -> bool {
         })
 }
 
-/// Format OMML equations (`<a14:m><m:oMathPara>`/`<m:oMath>`) inside PPTX slides, diagrams,
-/// and notes using `office_math` so operators, fractions, scripts, radicals and delimiters
-/// survive and vanished runs stay out.
-fn rewrite_math(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
-    if memmem::find(xml.as_bytes(), b"oMath").is_none() {
+/// Format OMML equations (`<a14:m><m:oMathPara>`/`<m:oMath>`), preserve inline `<a:tab/>`
+/// elements inside DrawingML paragraphs, and propagate shape-level `<p:cNvPr><a:hlinkClick>`
+/// hyperlinks to text runs inside `<p:sp>` that lack their own run-level hyperlink.
+fn enrich_slide_xml(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
+    if !has_enrichment_candidate(xml) {
         return Ok(None);
     }
     let doc = match crate::tree::parse(xml) {
@@ -255,55 +310,127 @@ fn rewrite_math(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<Stri
     let mut edits = Edits::new();
     let mut through = 0usize;
     let mut extra = 0usize;
+    let mut charge = |added: usize| -> Result<()> {
+        extra = extra.saturating_add(added);
+        if xml.len().saturating_add(extra) > limits.max_archive_bytes {
+            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+        }
+        Ok(())
+    };
+
     for node in doc.descendants().filter(Node::is_element) {
         if node.range().start < through {
             continue;
         }
-        if !matches!(node.tag_name().name(), "oMathPara" | "oMath") || !super::math::is_math(node) {
-            continue;
-        }
-        let Some(para) = node
-            .ancestors()
-            .skip(1)
-            .find(|n| drawing_node(*n) && n.tag_name().name() == "p")
-        else {
-            continue;
-        };
-        let prefix = package::prefix(para);
-        let target = node
-            .parent_element()
-            .filter(|p| {
-                p.tag_name().name() == "m"
-                    && p.children()
-                        .filter(Node::is_element)
-                        .all(|c| super::math::is_math(c))
-            })
-            .unwrap_or(node);
-        let formatted = if target == node {
-            super::math::format(node, &math_run_hidden)
-        } else {
-            let parts: Vec<String> = target
+        let name = node.tag_name().name();
+        if matches!(name, "oMathPara" | "oMath") && super::math::is_math(node) {
+            let Some(para) = node
+                .ancestors()
+                .skip(1)
+                .find(|n| drawing_node(*n) && n.tag_name().name() == "p")
+            else {
+                continue;
+            };
+            let prefix = package::prefix(para);
+            let target = node
+                .parent_element()
+                .filter(|p| {
+                    p.tag_name().name() == "m"
+                        && p.children()
+                            .filter(Node::is_element)
+                            .all(|c| super::math::is_math(c))
+                })
+                .unwrap_or(node);
+            let formatted = if target == node {
+                super::math::format(node, &math_run_hidden)
+            } else {
+                let parts: Vec<String> = target
+                    .children()
+                    .filter(|c| c.is_element() && super::math::is_math(*c))
+                    .map(|c| super::math::format(c, &math_run_hidden))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                parts.join(" ")
+            };
+            let replacement = if formatted.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<{prefix}r><{prefix}t>{}</{prefix}t></{prefix}r>",
+                    escape(&formatted)
+                )
+            };
+            charge(replacement.len().saturating_sub(target.range().len()))?;
+            through = target.range().end;
+            edits.push((target.range(), replacement));
+        } else if name == "tab"
+            && drawing_node(node)
+            && node
+                .parent_element()
+                .is_some_and(|p| drawing_node(p) && p.tag_name().name() == "p")
+        {
+            let prefix = package::prefix(node);
+            let replacement = format!(
+                "<{prefix}r><{prefix}t xml:space=\"preserve\">&#x9;</{prefix}t></{prefix}r>"
+            );
+            charge(replacement.len().saturating_sub(node.range().len()))?;
+            through = node.range().end;
+            edits.push((node.range(), replacement));
+        } else if name == "sp"
+            && slide_node(node)
+            && let Some(hlink_tag) = shape_hlink_tag(node, xml)
+            && let Some(tx_body) = node
                 .children()
-                .filter(|c| c.is_element() && super::math::is_math(*c))
-                .map(|c| super::math::format(c, &math_run_hidden))
-                .filter(|s| !s.is_empty())
-                .collect();
-            parts.join(" ")
-        };
-        let replacement = if formatted.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<{prefix}r><{prefix}t>{}</{prefix}t></{prefix}r>",
-                escape(&formatted)
-            )
-        };
-        extra = extra.saturating_add(replacement.len().saturating_sub(target.range().len()));
-        if xml.len().saturating_add(extra) > limits.max_archive_bytes {
-            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+                .find(|c| c.is_element() && slide_node(*c) && c.tag_name().name() == "txBody")
+        {
+            for run in tx_body
+                .descendants()
+                .filter(|n| n.is_element() && drawing_node(*n) && n.tag_name().name() == "r")
+            {
+                let has_text = run
+                    .children()
+                    .any(|c| c.is_element() && drawing_node(c) && c.tag_name().name() == "t");
+                if !has_text {
+                    continue;
+                }
+                if let Some(rpr) = run
+                    .children()
+                    .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "rPr")
+                {
+                    let has_own_link = rpr.children().any(|c| {
+                        c.is_element() && drawing_node(c) && c.tag_name().name() == "hlinkClick"
+                    });
+                    if has_own_link {
+                        continue;
+                    }
+                    let slice = &xml[rpr.range()];
+                    if let Some(open) = slice.strip_suffix("/>") {
+                        let qname = slice[1..]
+                            .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                            .next()
+                            .unwrap_or("a:rPr");
+                        let replacement = format!("{open}>{hlink_tag}</{qname}>");
+                        charge(replacement.len().saturating_sub(slice.len()))?;
+                        edits.push((rpr.range(), replacement));
+                    } else if let Some(close_rel) = slice.rfind("</") {
+                        let at = rpr.range().start + close_rel;
+                        charge(hlink_tag.len())?;
+                        edits.push((at..at, hlink_tag.clone()));
+                    }
+                } else {
+                    let slice = &xml[run.range()];
+                    if !slice.ends_with("/>")
+                        && let Some(open_end) = slice.find('>')
+                    {
+                        let prefix = package::prefix(run);
+                        let at = run.range().start + open_end + 1;
+                        let insertion = format!("<{prefix}rPr>{hlink_tag}</{prefix}rPr>");
+                        charge(insertion.len())?;
+                        edits.push((at..at, insertion));
+                    }
+                }
+            }
         }
-        through = target.range().end;
-        edits.push((target.range(), replacement));
     }
     Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
 }
