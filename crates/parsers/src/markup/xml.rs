@@ -1659,6 +1659,21 @@ fn write<'a>(
     if tag == "Workbook" && root.tag_name().namespace() == Some(super::spreadsheetml::NAMESPACE) {
         return super::spreadsheetml::parse(out, root);
     }
+    if tag == "document"
+        && root.tag_name().namespace() == Some("urn:oasis:names:tc:opendocument:xmlns:office:1.0")
+        && let Some(format) = root
+            .children()
+            .find(|n| name(*n) == "body")
+            .and_then(|body| body.children().find(|n| n.is_element()))
+            .and_then(|kind| match name(kind) {
+                "text" => Some(doctwill_core::Format::Odt),
+                "spreadsheet" => Some(doctwill_core::Format::Ods),
+                "presentation" => Some(doctwill_core::Format::Odp),
+                _ => None,
+            })
+    {
+        return crate::odf::parse_flat(out, format, text);
+    }
     let mut walk = Walk {
         links: citations::Xml::new(text, out.limits.max_blocks),
         left: out.limits.max_cells,

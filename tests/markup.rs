@@ -1732,6 +1732,67 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
 }
 
 #[test]
+fn xml_flat_opendocument_reads_structured_text_sheets_and_slides() {
+    let ns = concat!(
+        r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" "#,
+        r#"xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" "#,
+        r#"xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" "#,
+        r#"xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" "#,
+        r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" "#,
+        r#"xmlns:xlink="http://www.w3.org/1999/xlink""#,
+    );
+    let fodt = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.text">
+          <office:styles><style:style style:name="H" style:family="text"><style:text-properties text:display="none"/></style:style></office:styles>
+          <office:master-styles><style:master-page style:name="Standard"><style:header><text:p>FlatHeader</text:p></style:header></style:master-page></office:master-styles>
+          <office:body><office:text>
+            <text:h text:outline-level="1">FlatTitle</text:h>
+            <text:p>Intro <text:span text:style-name="H">SecretSpan</text:span> <text:a xlink:href="https://example.org/flat">SpecLink</text:a></text:p>
+            <table:table table:name="T"><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table>
+          </office:text></office:body></office:document>"#
+    );
+    let doc = read("note.fodt", &fodt);
+    assert!(doc.content.contains("FlatHeader"), "{}", doc.content);
+    assert!(doc.content.contains("# FlatTitle"), "{}", doc.content);
+    assert!(
+        doc.content.contains("[SpecLink](https://example.org/flat)"),
+        "{}",
+        doc.content
+    );
+    assert!(!doc.content.contains("SecretSpan"), "{}", doc.content);
+    assert!(!doc.content.contains("style:name"), "{}", doc.content);
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(unseen(&doc), r#"{"text":1}"#);
+
+    let fods = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+          <office:body><office:spreadsheet><table:table table:name="Grid">
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Part</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>Qty</text:p></table:table-cell></table:table-row>
+            <table:table-row table:visibility="collapse"><table:table-cell office:value-type="string"><text:p>HiddenRow</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Bolt</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell></table:table-row>
+          </table:table></office:spreadsheet></office:body></office:document>"#
+    );
+    let sheet = read("sheet.fods", &fods);
+    assert!(
+        sheet.content.contains("# Grid") && sheet.content.contains("| Bolt | 7 |"),
+        "{}",
+        sheet.content
+    );
+    assert!(!sheet.content.contains("HiddenRow"), "{}", sheet.content);
+    assert_eq!(unseen(&sheet), r#"{"rows":1}"#);
+
+    let fodp = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.presentation">
+          <office:body><office:presentation><draw:page draw:name="s1">
+            <draw:frame><draw:text-box><text:p>FlatSlideText</text:p></draw:text-box></draw:frame>
+          </draw:page></office:presentation></office:body></office:document>"#
+    );
+    let deck = read("deck.fodp", &fodp);
+    assert!(deck.content.contains("FlatSlideText"), "{}", deck.content);
+    assert_eq!(deck.metadata.fields["slide_count"], 1);
+}
+
+#[test]
 fn mail_reads_bare_text_subtype_mdn_and_text_attachments() {
     // Bare `Content-Type: text` without a subtype defaults to text/plain (RFC 2045 §5.2).
     let bare = read(

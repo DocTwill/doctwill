@@ -1004,6 +1004,17 @@ fn margin_signature(part: Element<'_>, styles: &Styles<'_>) -> String {
 }
 
 /// Reads the body of any OpenDocument file. `common` is its part with the shared styles.
+/// Parse a Flat OpenDocument XML document (`.fodt`, `.fods`, `.fodp`), where
+/// styles, master pages, and body live in a single XML tree.
+pub(crate) fn parse_flat(out: &mut Builder, format: Format, xml: &str) -> Result<()> {
+    let original = out.doc.metadata.format;
+    out.doc.metadata.format = format;
+    let empty = HashMap::new();
+    let result = parse(out, None, xml, xml, &empty, false);
+    out.doc.metadata.format = original;
+    result
+}
+
 pub(super) fn parse(
     out: &mut Builder,
     pictures: Option<Pictures<'_, '_, '_>>,
@@ -1015,6 +1026,7 @@ pub(super) fn parse(
     let format = out.doc.metadata.format;
     // Of the body nothing is left to read beyond the bounds. The common styles are left out.
     let tree = crate::tree::parse(content)?;
+    let same = std::ptr::eq(content.as_ptr(), common.as_ptr()) && content.len() == common.len();
     let want_metafiles = matches!(format, Format::Odt | Format::Odp)
         && pictures.as_ref().is_some_and(|p| !p.session.ocr());
     let needed = format == Format::Odp
@@ -1024,7 +1036,7 @@ pub(super) fn parse(
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
-    if needed {
+    if needed && !same {
         match crate::tree::parse(common) {
             Ok(tree) => shared = Some(tree),
             Err(error) if crate::tree::exceeded(&error) => {
@@ -1034,20 +1046,21 @@ pub(super) fn parse(
             Err(_) => {}
         }
     }
+    let shared_tree = if same { Some(&tree) } else { shared.as_ref() };
     let body = tree
         .descendants()
         .find(|n| tag(*n) == "body")
         .ok_or_else(|| invalid("missing ODF body"))?;
     let mut styles = Styles::new(
         tree.root_element(),
-        shared.as_ref().map(|tree| tree.root_element()),
+        shared_tree.map(|tree| tree.root_element()),
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
-        for root in std::iter::once(body).chain(shared.as_ref().map(|t| t.root_element())) {
+        for root in std::iter::once(body).chain(shared_tree.map(|t| t.root_element())) {
             for img in root
                 .descendants()
                 .filter(|n| tag(*n) == "image" && is_drawing(*n))
@@ -1085,7 +1098,7 @@ pub(super) fn parse(
         pictures.session.cut = Some(Some(HashSet::new()));
     }
     if format == Format::Odp {
-        if let Some(shared) = shared.as_ref() {
+        if let Some(shared) = shared_tree {
             for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
                 if let Some(name) = attr(master, "name") {
                     reader.masters.insert(name, master);
@@ -1116,7 +1129,7 @@ pub(super) fn parse(
         }
     }
     let (odt_masters, mut margin_styles) =
-        if let Some(shared) = shared.as_ref().filter(|_| format == Format::Odt) {
+        if let Some(shared) = shared_tree.filter(|_| format == Format::Odt) {
             let masters = active_master_pages(tree.root_element(), body, shared.root_element());
             let ms = (!masters.is_empty()).then(|| {
                 let mut s = Styles::new(shared.root_element(), None);
