@@ -40,6 +40,13 @@ the last entry says which commit the release became.
 8. Held-out and closed files appear in totals only. Rented machines get only public files, never questions, never the
    benchmark's own files.
 
+   *Changed on 21 December, before any request was sent, at the owner's word:* the answers are asked again tonight for
+   every reader, because an audit changed the search index for all readers alike, and the answering server of our own
+   (NTU) alone would take about 13 hours. So the requests are answered on machines rented from vast.ai that run the same
+   model and engine. Each request (one question and the passages found for it) goes to them; our setup writes no
+   request to their disks, no file of the benchmark is copied there, and the machines are destroyed after the run. The
+   Gemini Embedding 2 trial sends the texts and questions that it encodes to Google's Vertex AI, as its first round did.
+
 ## Addition, 21 December, 01:00 Taipei, before any score of 0.3.0
 
 The owner counts workbooks with macros, and above all their VBA, among the strengths. The third set held five such
