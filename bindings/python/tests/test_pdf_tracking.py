@@ -154,3 +154,30 @@ def test_letters_set_at_one_pitch_are_cells(tmp_path):
             array += b"-%d" % (pitch - width[letter])
     text = read(tmp_path, array, font=MEASURED)
     assert "a b c d e f g h j k l m n o" in text, text
+
+
+def test_negative_tc_cancelled_by_tj_in_single_word_array(tmp_path):
+    """InDesign/Acrobat small-caps headlines set negative `Tc` (e.g. `-0.385 Tc`
+    at `1 Tf`) and cancel it with matching negative `TJ` moves (`-385`) inside
+    single-word glyph-by-glyph arrays that contain no ASCII space glyph. The
+    net visual gap is zero, so no intra-word spaces may be inserted, while a
+    genuinely larger move (`-720`) still separates words."""
+    content = (
+        b"BT /F1 1 Tf -0.385 Tc 14.7 0 0 14.7 72 700 Tm "
+        b"[(R)-385(A)-385(N)-381(G)-353(E)-385(R)-385(S)] TJ "
+        b"14.7 0 0 14.7 72 670 Tm "
+        b"[(T)-370(H)-377(E)-720(C)-385(A)-385(T)] TJ ET"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        **HELVETICA,
+    }
+    text = " ".join(doctwill.load(str(write(tmp_path / "neg_tc.pdf", objects))).content.split())
+    assert "RANGERS" in text, text
+    assert "THE CAT" in text, text

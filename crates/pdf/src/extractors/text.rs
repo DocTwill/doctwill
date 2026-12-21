@@ -3212,25 +3212,43 @@ impl<'doc> TextExtractor<'doc> {
     // ========================================================================
 
     /// Tc is added to the advance and TJ subtracts its move (§9.4.4).
-    /// In a run that writes its word spaces, a move can just undo negative
-    /// character spacing. Compare the remaining gap in thousandths of an em.
-    /// Scaling and the text matrix affect both displacements equally.
-    /// Leave runs that rely on moves alone to the usual spacing rules.
+    /// In a run that writes its word spaces — or a glyph-by-glyph TJ array
+    /// whose elements are single characters (e.g. InDesign/Acrobat small-caps
+    /// runs setting `-0.385 Tc` and cancelling it with `-385` moves) — a move
+    /// can just undo negative character spacing. Compare the remaining gap in
+    /// thousandths of an em. Scaling and the text matrix affect both
+    /// displacements equally. Leave multi-character runs without explicit
+    /// spaces to the usual spacing rules.
     fn negative_tracking(&self, array: &[TextElement]) -> f32 {
         let state = self.state_stack.current();
         if state.char_space >= 0. || state.font_size <= 0. || state.text_wmode != 0 {
             return 0.;
         }
         let font = state.font.as_deref();
-        let space = array.iter().any(|element| match element {
-            TextElement::String(s) => TextCharIter::new(s, font).any(|(code, n)| {
-                n == 1
-                    && code == 32
-                    && font.is_none_or(|f| f.text_for_width(32, n).as_deref() == Some(" "))
-            }),
-            TextElement::Offset(_) => false,
-        });
-        if space {
+        let mut has_space = false;
+        let mut strings = 0usize;
+        let mut all_single_glyph = true;
+        for element in array {
+            if let TextElement::String(s) = element {
+                let mut count = 0usize;
+                for (code, n) in TextCharIter::new(s, font) {
+                    count += 1;
+                    if n == 1
+                        && code == 32
+                        && font.is_none_or(|f| f.text_for_width(32, n).as_deref() == Some(" "))
+                    {
+                        has_space = true;
+                    }
+                }
+                if count > 0 {
+                    strings += 1;
+                    if count != 1 {
+                        all_single_glyph = false;
+                    }
+                }
+            }
+        }
+        if has_space || (strings >= 2 && all_single_glyph) {
             1000. * state.char_space / state.font_size
         } else {
             0.
