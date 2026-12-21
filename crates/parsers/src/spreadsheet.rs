@@ -667,18 +667,17 @@ fn read(
         if let Some(book) = &mut session.book {
             book.drawn(drawn..out.doc.blocks.len());
         }
-        // Every note has a box in the older drawing of its sheet, as the passages read them.
-        // The text leaves out every note of the sheet; the passages hold those of shown cells
-        // and lack those of hidden rows and columns. Each count tells what its output lacks.
-        if hidden.cut || hidden.rest.contains("legacyDrawing") {
-            let notes = notes.get_or_insert_with(|| crate::workbook::Notes::open(bytes));
-            if let Some(notes) = notes {
-                let passages = session.book.is_some();
-                let cells = notes.cells(&hidden.part);
-                noted += cells
-                    .filter(|&(row, column)| !passages || hidden.contains(row, column))
-                    .count();
-            }
+        // Legacy notes usually carry a VML drawing, while threaded comments and generated
+        // workbooks can link comment parts directly from the sheet relationships.
+        let notes = notes.get_or_insert_with(|| crate::workbook::Notes::open(bytes));
+        if let Some(notes) = notes
+            && (hidden.cut || hidden.rest.contains("legacyDrawing") || notes.has_comment_parts())
+        {
+            let passages = session.book.is_some();
+            let cells = notes.cells(&hidden.part);
+            noted += cells
+                .filter(|&(row, column)| !passages || hidden.contains(row, column))
+                .count();
         }
     }
     crate::visibility::left_out(out, "notes", noted);

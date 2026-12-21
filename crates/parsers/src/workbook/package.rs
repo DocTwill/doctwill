@@ -71,6 +71,14 @@ impl<'a> Package<'a> {
         crate::sheet_media::find(&self.zip, path).is_some()
     }
 
+    /// Whether the archive contains any worksheet comment or threaded-comment XML part.
+    pub fn has_comment_parts(&self) -> bool {
+        self.zip.file_names().flatten().any(|name| {
+            let lower = name.trim_start_matches('/').to_ascii_lowercase();
+            lower.ends_with(".xml") && !lower.contains("_rels/") && lower.contains("comment")
+        })
+    }
+
     pub fn remaining(&self) -> usize {
         self.left
     }

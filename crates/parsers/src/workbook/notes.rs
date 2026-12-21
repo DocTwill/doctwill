@@ -79,8 +79,9 @@ pub(super) fn passages(
     let Some(hidden) = labels.book.hidden.get(&sheet.name) else {
         return;
     };
-    // Every note has a box in the older drawing of its sheet.
-    if !hidden.cut && !hidden.rest.contains("legacyDrawing") {
+    // Legacy notes usually have a VML drawing, while Excel 365 threaded comments and
+    // programmatically written comments can link straight from the sheet relationships.
+    if !hidden.cut && !hidden.rest.contains("legacyDrawing") && !package.has_comment_parts() {
         return;
     }
     let from = maker.packets.len();

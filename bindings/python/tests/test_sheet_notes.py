@@ -63,3 +63,53 @@ def test_a_workbook_without_notes_tells_none(tmp_path):
     doc = doctwill.load(path)
     assert "notes" not in doc.metadata.get("hidden_content", {})
     assert "Nur ein Kasten" in doc.content
+
+
+def test_threaded_and_plain_comments_read_without_legacy_vml_drawing(tmp_path):
+    import zipfile
+
+    writer = pytest.importorskip("xlsxwriter")
+    base = tmp_path / "base.xlsx"
+    with writer.Workbook(base) as out:
+        sheet = out.add_worksheet("Review")
+        sheet.write_row("A1", ["Item", "Status"])
+        sheet.write_row("A2", ["Pump", "Hold"])
+        sheet.write_row("A3", ["Valve", "Hidden"])
+        sheet.set_row(2, None, None, {"hidden": True})
+
+    rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>'
+        b'<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>'
+        b"</Relationships>"
+    )
+    comments = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<commentList><comment ref="A2"><text><t>Legacy note without VML</t></text></comment></commentList>'
+        b"</comments>"
+    )
+    threaded = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">'
+        b'<threadedComment ref="B2"><text>Threaded reply: wait for sign-off</text></threadedComment>'
+        b'<threadedComment ref="A3"><text>Hidden row comment</text></threadedComment>'
+        b"</ThreadedComments>"
+    )
+    target = tmp_path / "no_vml_comments.xlsx"
+    with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            zout.writestr(info, zin.read(info.filename))
+        zout.writestr("xl/worksheets/_rels/sheet1.xml.rels", rels)
+        zout.writestr("xl/comments1.xml", comments)
+        zout.writestr("xl/threadedComments/threadedComment1.xml", threaded)
+
+    loaded = doctwill.load(target)
+    assert loaded.metadata["hidden_content"]["notes"] == 3
+    (ingested,) = doctwill.ingest(target)
+    assert ingested.hidden_content["notes"] == 1
+    note_text = "\n".join(c["text"] for c in ingested.chunks if c["kind"] == "note")
+    assert "Legacy note without VML" in note_text
+    assert "Threaded reply: wait for sign-off" in note_text
+    assert "Hidden row comment" not in note_text

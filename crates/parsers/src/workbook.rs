@@ -44,6 +44,11 @@ impl<'a> Notes<'a> {
         package::Package::open(bytes).map(Self)
     }
 
+    /// Whether the package contains any comment or threaded-comment XML part.
+    pub(crate) fn has_comment_parts(&self) -> bool {
+        self.0.has_comment_parts()
+    }
+
     /// The cells of one sheet part that hold a note or a comment.
     pub(crate) fn cells(&mut self, part: &str) -> impl Iterator<Item = (u32, u32)> {
         notes::read(&mut self.0, part).into_keys()
