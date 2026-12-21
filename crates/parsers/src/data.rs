@@ -16,6 +16,30 @@ fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
         .from_reader(source)
 }
 
+/// Excel writes a leading `sep=<char>` (or `"sep=<char>"`) line on CSV exports
+/// to declare the single-byte ASCII delimiter. Returns `(delimiter, bytes_to_skip)`.
+fn sep_directive(sample: &[u8]) -> Option<(u8, usize)> {
+    let line_end = sample.iter().position(|&b| b == b'\n' || b == b'\r')?;
+    let mut skip = line_end + 1;
+    if sample[line_end] == b'\r' && sample.get(line_end + 1) == Some(&b'\n') {
+        skip += 1;
+    }
+    let mut line = &sample[..line_end];
+    if line.starts_with(b"\xef\xbb\xbf") {
+        line = &line[3..];
+    }
+    if line.len() >= 2 && line.first() == Some(&b'"') && line.last() == Some(&b'"') {
+        line = &line[1..line.len() - 1];
+    }
+    if line.len() == 5 && line[..4].eq_ignore_ascii_case(b"sep=") {
+        let sep = line[4];
+        if sep.is_ascii() && !matches!(sep, 0 | b'\n' | b'\r' | b'"') {
+            return Some((sep, skip));
+        }
+    }
+    None
+}
+
 // Score consistency across complete records, keeping quoted separators out of the count.
 fn detect(sample: &[u8]) -> u8 {
     let mut best = (0, 0);
@@ -72,7 +96,13 @@ impl<R: Read> Rows<R> {
             }
             d
         } else {
-            detect(input.fill_buf()?)
+            let sample = input.fill_buf()?;
+            if let Some((sep, skip)) = sep_directive(sample) {
+                input.consume(skip);
+                sep
+            } else {
+                detect(sample)
+            }
         };
         Ok(Self {
             input: reader(input, delimiter, tsv),
@@ -186,6 +216,16 @@ fn dimensions(
 
 pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool) -> Result<()> {
     let format = out.doc.metadata.format;
+    let mut options = options;
+    let bytes = if format == Format::Csv
+        && options.delimiter.is_none()
+        && let Some((sep, skip)) = sep_directive(bytes)
+    {
+        options.delimiter = Some(sep);
+        &bytes[skip..]
+    } else {
+        bytes
+    };
     // The whole document is already guarded. Streaming readers instead
     // enter the guard on each independent read.
     let mut rows = Rows::open(bytes, format, options)?;
