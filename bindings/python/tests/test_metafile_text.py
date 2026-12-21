@@ -728,3 +728,12 @@ def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
         ),
     ]:
         silent((r"{\rtf1\ansi\pard " + body + r"\par}").encode("ascii"), name)
+
+    # Hidden paragraph and character styles in \stylesheet suppress metafiles too.
+    sty_rtf = (
+        r"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1\v HidPara;}{\*\cs2\v HidChar;}}"
+        r"\pard Keep {\cs2 {\pict\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}}\par"
+        r"\pard\s1 {\pict\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}\par}"
+    ).encode("ascii")
+    sty_doc = doctwill.load_bytes("sty.rtf", sty_rtf)
+    assert "Keep" in sty_doc.content and "LEAKhidden" not in sty_doc.content
