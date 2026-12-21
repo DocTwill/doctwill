@@ -306,6 +306,38 @@ const OPENTYPE_POST_STANDARD_GLYPHS: [&str; 258] = [
     "dcroat",
 ];
 
+/// True when a `/ToUnicode` stream contains no `bfchar`/`bfrange` mappings and
+/// instead embeds Adobe's predefined `Identity-H`/`Identity-V` CID CMap
+/// (`begincidrange <0000> <FFFF> 0` or equivalent identity ranges).
+///
+/// Paired with an explicit Unicode-keyed `/CIDToGIDMap` stream, this declares
+/// that 2-byte character codes are already Unicode code points (PDFBox-4322).
+fn is_identity_tounicode_stream(data: &[u8]) -> bool {
+    if memchr::memmem::find(data, b"beginbfchar").is_some()
+        || memchr::memmem::find(data, b"beginbfrange").is_some()
+        || memchr::memmem::find(data, b"begincidrange").is_none()
+    {
+        return false;
+    }
+    let Some(pos) = memchr::memmem::find(data, b"/CMapName") else {
+        return false;
+    };
+    let rest = crate::lexer::skip_ws(&data[pos + b"/CMapName".len()..]);
+    let is_id_name = rest
+        .strip_prefix(b"/Identity-H")
+        .or_else(|| rest.strip_prefix(b"/Identity-V"))
+        .is_some_and(|tail| {
+            tail.first()
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'/')
+        });
+    if !is_id_name {
+        return false;
+    }
+    super::cid_encoding::EncodingMap::parse(data).is_some_and(|m| {
+        m.cid_for_width(0x0041, 2) == Some(0x0041) && m.cid_for_width(0x007A, 2) == Some(0x007A)
+    })
+}
+
 fn detect_standard_truetype_gids(font: &FontInfo, has_font_program: bool) -> StandardTrueTypeGids {
     if font.subtype != "Type0"
         || font.cid_font_type.as_deref() != Some("CIDFontType2")
@@ -1626,6 +1658,7 @@ impl FontInfo {
 
         // Parse ToUnicode CMap if present (Phase 5.1: Lazy Loading)
         // The CMap stream is stored raw and parsed only on first character lookup
+        let mut to_unicode_identity_stream = false;
         let to_unicode = if let Some(cmap_ref) = font_dict
             .get("ToUnicode")
             .and_then(|obj| obj.as_reference())
@@ -1666,6 +1699,7 @@ impl FontInfo {
                     inherited_space =
                         super::cid_encoding::EncodingMap::parse(&stream_bytes).map(Arc::new);
                 }
+                to_unicode_identity_stream = is_identity_tounicode_stream(&stream_bytes);
                 Some(LazyCMap::new(stream_bytes))
             } else {
                 // Specific error already logged above in the match arms
@@ -2098,6 +2132,17 @@ impl FontInfo {
             && !has_font_program
             && !symbolic
             && matches!(&encoding,Encoding::Standard(n) if n=="SymbolicBuiltIn");
+        let cid_map_uses_unicode_codes = matches!(
+            &cid_to_gid_map,
+            Some(CIDToGIDMap::Explicit(gids))
+                if gids.len() > 0x20
+                    && gids[1..9].iter().all(|&g| g == 0)
+                    && gids[0x20..].iter().any(|&g| g != 0)
+        );
+        let unicode_identity = matches!(
+            font_dict.get("ToUnicode").and_then(Object::as_name),
+            Some("Identity-H" | "Identity-V")
+        ) || (to_unicode_identity_stream && cid_map_uses_unicode_codes);
         let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
@@ -2108,10 +2153,7 @@ impl FontInfo {
             subtype,
             encoding,
             to_unicode,
-            unicode_identity: matches!(
-                font_dict.get("ToUnicode").and_then(Object::as_name),
-                Some("Identity-H" | "Identity-V")
-            ),
+            unicode_identity,
             code_to_cid,
             invalid_source_map,
             inherited_space,

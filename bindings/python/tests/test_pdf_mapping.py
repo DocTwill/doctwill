@@ -319,6 +319,51 @@ def test_a_named_tounicode_and_an_identity_encoding_mean_different_things(tmp_pa
     assert not doc.warnings
 
 
+def test_identity_tounicode_stream_with_explicit_unicode_cidtogidmap(tmp_path):
+    """Producers (e.g. JasperReports/iText/PDFBox-4322) sometimes embed Adobe's
+    Identity-H CMap (`begincidrange <0000> <FFFF> 0`) as the `/ToUnicode` stream
+    when CIDs are Unicode code points remapped to subset GIDs via an explicit
+    `/CIDToGIDMap` stream. Decode those Unicode CIDs while continuing to reject
+    Identity-H `/ToUnicode` streams paired with `/CIDToGIDMap /Identity`."""
+    identity_tu = stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapName /Identity-H def /CMapType 1 def /WMode 0 def\n"
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"1 begincidrange <0000> <FFFF> 0 endcidrange\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+    # Explicit CIDToGIDMap mapping ASCII letters of "Justin" (0x4A..0x75) to subset GIDs 1..6.
+    gids = [0] * 128
+    for gid, ch in enumerate("Justin", 1):
+        gids[ord(ch)] = gid
+    cid_to_gid = stream(b"".join(pack(">H", g) for g in gids))
+    font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/CIDToGIDMap 8 0 R")
+    doc = doctwill.load(
+        page(
+            tmp_path / "identity_stream_explicit.pdf",
+            font,
+            b"<004A0075007300740069006E> Tj",
+            {7: identity_tu, 8: cid_to_gid},
+        )
+    )
+    assert doc.content.strip() == "Justin"
+    assert not doc.warnings
+
+    # Guard: with /CIDToGIDMap /Identity, CIDs are raw GIDs (like issue5801),
+    # not Unicode code points, so an Identity-H /ToUnicode stream must not emit garbage.
+    raw_font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/CIDToGIDMap/Identity")
+    raw_doc = doctwill.load(
+        page(
+            tmp_path / "identity_stream_raw_gids.pdf",
+            raw_font,
+            b"<004A0075007300740069006E> Tj",
+            {7: identity_tu},
+        )
+    )
+    assert not raw_doc.content.strip()
+    assert any("Orchid" in w for w in raw_doc.warnings)
+
+
 def test_a_mixed_width_cmap_uses_its_cids_and_preserves_tounicode_priority(tmp_path):
     font = composite(ordering=b"Japan1", extra=b"/ToUnicode 8 0 R")
     font = font.replace(b"/Identity-H", b" 7 0 R")
