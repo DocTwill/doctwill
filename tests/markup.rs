@@ -2019,6 +2019,37 @@ fn html_visibility_collapse_hides_rows_and_blocks_while_allowing_visible_descend
 }
 
 #[test]
+fn html_css_comments_in_style_do_not_hide_visible_or_leak_hidden_text() {
+    let doc = read(
+        "page.html",
+        "<p>Intro</p>\
+         <p style=\"/* note; display:none; */ color:blue\">CommentedOutRuleShown</p>\
+         <p style=\"display:/*x*/none\">CommentInsideDisplayHidden</p>\
+         <p style=\"/* lead */visibility:/*mid*/hidden/*end*/\">CommentInsideVisHidden</p>\
+         <p style=\"content:'/*'; display:none\">StringSlashStarStillHidden</p>\
+         <p style=\"/* unclosed; display:none\">UnclosedCommentShown</p>",
+    );
+    assert!(
+        doc.content.contains("CommentedOutRuleShown"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("UnclosedCommentShown"),
+        "{}",
+        doc.content
+    );
+    for hidden in [
+        "CommentInsideDisplayHidden",
+        "CommentInsideVisHidden",
+        "StringSlashStarStillHidden",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(unseen(&doc), r#"{"text":3}"#);
+}
+
+#[test]
 fn html_hidden_text_that_a_control_or_a_role_shows_is_read() {
     let doc = read(
         "page.html",

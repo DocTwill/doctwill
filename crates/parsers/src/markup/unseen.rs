@@ -81,11 +81,64 @@ pub(super) enum Hiding {
     Visible,
 }
 
+/// Strip CSS `/* ... */` comments outside quoted strings from an inline `style`
+/// value, replacing each comment with a space so adjacent tokens stay separated
+/// per CSS Syntax §4.3.2.
+fn uncomment(style: &str) -> std::borrow::Cow<'_, str> {
+    if !style.contains("/*") {
+        return std::borrow::Cow::Borrowed(style);
+    }
+    let bytes = style.as_bytes();
+    let mut out = String::with_capacity(style.len());
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                out.push_str(&style[copy_from..i]);
+                out.push(' ');
+                i += 2;
+                let mut closed = false;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return std::borrow::Cow::Owned(out);
+                }
+                copy_from = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&style[copy_from..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// What a style written on an element says: whether it is not displayed, and its visibility if
 /// it gives one. The last rule of each counts, as in a browser.
 fn rules(style: Option<&str>) -> (bool, Option<bool>) {
     let (mut none, mut visible) = (false, None);
-    for rule in style.unwrap_or_default().split(';') {
+    let clean = uncomment(style.unwrap_or_default());
+    for rule in clean.split(';') {
         let Some((key, value)) = rule.split_once(':') else {
             continue;
         };
