@@ -116,3 +116,32 @@ def test_monospace_operator_span_is_not_dropped(tmp_path):
     }
     doc = doctwill.load(write(tmp_path / "code.pdf", objects))
     assert "return rpm * 0.42" in doc.content, doc.content
+
+
+def test_decimal_point_in_italic_math_font_stays_plain_between_digits(tmp_path):
+    """TeX/math PDFs frequently draw the decimal point '.' in an italic math font
+    (e.g. TMMath-Italic / CMMI) between upright roman digits. It must emit '0.193'
+    and '1.045', never '0*.* 193' or '1*.* 045'."""
+    content = (
+        b"BT /F 10 Tf 72 700 Td (Measured values: ) Tj ET\n"
+        b"BT /F 10 Tf 160 700 Td (0) Tj ET\n"
+        b"BT /MI 10 Tf 165.5 700 Td (.) Tj ET\n"
+        b"BT /F 10 Tf 168.3 700 Td (193 and 1) Tj ET\n"
+        b"BT /MI 10 Tf 207.8 700 Td (.) Tj ET\n"
+        b"BT /F 10 Tf 210.3 700 Td (045) Tj ET\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R/MI 6 0 R>>>>>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Times-Italic/Encoding/WinAnsiEncoding>>",
+    }
+    doc = doctwill.load(write(tmp_path / "math_decimal.pdf", objects))
+    assert "0.193" in doc.content, doc.content
+    assert "1.045" in doc.content, doc.content
+    assert "*.*" not in doc.content, doc.content
