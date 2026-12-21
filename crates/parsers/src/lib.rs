@@ -119,75 +119,86 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             | Format::Jsonl
             | Format::Xml
     ) {
-        let named = session
-            .services
-            .encoding
-            .as_deref()
-            .or_else(|| encoding_rs::Encoding::for_bom(&bytes).map(|(e, _)| e.name()));
-        let declared = match named {
-            None if matches!(format, Format::Html | Format::Xml) => markup::declared(&bytes),
-            _ => None,
-        };
-        // Neither a mark, a declaration nor the caller names it: UTF-8 when
-        // valid, otherwise the routing code's guess, which the caller is told.
-        let (guessed, bad_bytes) = match (named, declared) {
-            (None, None) => {
-                let (encoding, bad) = route::inferred(&bytes);
-                ((encoding != encoding_rs::UTF_8).then_some(encoding), bad)
-            }
-            _ => (None, 0),
-        };
-        if let Some(encoding) = guessed {
-            if text_damage::binary(&bytes, encoding) {
-                return Err(invalid(
-                    "too many binary control characters to infer a text encoding",
-                ));
-            }
-            out.warn(format!("Inferred text encoding {}", encoding.name()));
-        }
-        let label = named
-            .or(declared.map(|e| e.name()))
-            .or(guessed.map(|e| e.name()))
-            .unwrap_or("utf-8");
-        let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
-            .ok_or_else(|| doctwill_core::Error::Option(format!("unknown encoding {label}")))?;
-        out.field("encoding", encoding.name().to_ascii_lowercase());
-        let decoded = if bad_bytes != 0 {
-            let unit = if bad_bytes == 1 { "byte" } else { "bytes" };
-            out.warn(format!("Inferred UTF-8. Replaced {bad_bytes} invalid {unit} with the replacement character."));
-            out.field("incomplete", true);
-            String::from_utf8_lossy(&bytes).into_owned().into_bytes()
-        } else if encoding == encoding_rs::UTF_8 {
-            bytes
-        } else {
-            let (text, _, errors) = encoding.decode(&bytes);
-            if errors && declared.is_none() && guessed.is_none() {
-                return Err(invalid(format!("cannot decode {label}")));
-            }
+        if session.services.encoding.is_none()
+            && let Some((name, le)) = route::utf32_bom(&bytes)
+        {
+            out.field("encoding", name);
+            let (text, errors) = route::decode_utf32(&bytes, le);
             if errors {
-                out.warn(format!(
-                    "Replaced bytes that are not valid in the {} encoding {}",
-                    if declared.is_some() {
-                        "declared"
-                    } else {
-                        "inferred"
-                    },
-                    encoding.name()
-                ));
+                return Err(invalid(format!("cannot decode {name}")));
             }
-            if session.services.encoding.is_none() {
-                text_damage::mark(out, &bytes, &text);
+            text_damage::gaps(out, text.into_bytes())
+        } else {
+            let named = session
+                .services
+                .encoding
+                .as_deref()
+                .or_else(|| encoding_rs::Encoding::for_bom(&bytes).map(|(e, _)| e.name()));
+            let declared = match named {
+                None if matches!(format, Format::Html | Format::Xml) => markup::declared(&bytes),
+                _ => None,
+            };
+            // Neither a mark, a declaration nor the caller names it: UTF-8 when
+            // valid, otherwise the routing code's guess, which the caller is told.
+            let (guessed, bad_bytes) = match (named, declared) {
+                (None, None) => {
+                    let (encoding, bad) = route::inferred(&bytes);
+                    ((encoding != encoding_rs::UTF_8).then_some(encoding), bad)
+                }
+                _ => (None, 0),
+            };
+            if let Some(encoding) = guessed {
+                if text_damage::binary(&bytes, encoding) {
+                    return Err(invalid(
+                        "too many binary control characters to infer a text encoding",
+                    ));
+                }
+                out.warn(format!("Inferred text encoding {}", encoding.name()));
             }
-            let decoded = text.into_owned().into_bytes();
-            if matches!(format, Format::Json | Format::Xml)
-                && guessed.is_some()
-                && !matches!(encoding.name(), "UTF-16LE" | "UTF-16BE")
-            {
-                original_text = Some(bytes);
-            }
-            decoded
-        };
-        text_damage::gaps(out, decoded)
+            let label = named
+                .or(declared.map(|e| e.name()))
+                .or(guessed.map(|e| e.name()))
+                .unwrap_or("utf-8");
+            let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
+                .ok_or_else(|| doctwill_core::Error::Option(format!("unknown encoding {label}")))?;
+            out.field("encoding", encoding.name().to_ascii_lowercase());
+            let decoded = if bad_bytes != 0 {
+                let unit = if bad_bytes == 1 { "byte" } else { "bytes" };
+                out.warn(format!("Inferred UTF-8. Replaced {bad_bytes} invalid {unit} with the replacement character."));
+                out.field("incomplete", true);
+                String::from_utf8_lossy(&bytes).into_owned().into_bytes()
+            } else if encoding == encoding_rs::UTF_8 {
+                bytes
+            } else {
+                let (text, _, errors) = encoding.decode(&bytes);
+                if errors && declared.is_none() && guessed.is_none() {
+                    return Err(invalid(format!("cannot decode {label}")));
+                }
+                if errors {
+                    out.warn(format!(
+                        "Replaced bytes that are not valid in the {} encoding {}",
+                        if declared.is_some() {
+                            "declared"
+                        } else {
+                            "inferred"
+                        },
+                        encoding.name()
+                    ));
+                }
+                if session.services.encoding.is_none() {
+                    text_damage::mark(out, &bytes, &text);
+                }
+                let decoded = text.into_owned().into_bytes();
+                if matches!(format, Format::Json | Format::Xml)
+                    && guessed.is_some()
+                    && !matches!(encoding.name(), "UTF-16LE" | "UTF-16BE")
+                {
+                    original_text = Some(bytes);
+                }
+                decoded
+            };
+            text_damage::gaps(out, decoded)
+        }
     } else {
         bytes
     };
