@@ -500,3 +500,38 @@ def test_split_macro_units_and_chunks_keep_header_and_trigger(tmp_path):
     for part in parts:
         assert "Macro Rules.Classify" in part["text"]
         assert "Classify Tiers" in part["text"]
+
+
+def test_macro_index_keeps_conditions_loops_named_ranges_and_sheets(tmp_path):
+    code = """Sub Reprice()
+    Dim r As Long
+    Dim rate As Double
+    rate = Range("MarkupRate").Value
+    For r = 5 To 6
+        If Worksheets("Plan").Cells(r, 2).Value > rate Then Worksheets("Plan").Cells(r, 3).Value = "High"
+    Next r
+End Sub"""
+    names = '<definedNames><definedName name="MarkupRate">Plan!$B$2</definedName></definedNames>'
+    raw = macro_book(
+        modules(("Pricing", "Module", code)),
+        rows=LOADS,
+        controls=vml(control("Button", "Apply Markup", macro="[0]!Pricing.Reprice")),
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zin, zipfile.ZipFile(out, "w") as zout:
+        for item in zin.namelist():
+            payload = zin.read(item)
+            if item == "xl/workbook.xml":
+                payload = payload.replace(b"</workbook>", names.encode() + b"</workbook>")
+            zout.writestr(item, payload)
+    path = tmp_path / "reprice.xlsm"
+    path.write_bytes(out.getvalue())
+    (doc,) = doctwill.ingest(path)
+    (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
+    index = proc["index_text"]
+    assert "Conditional action" not in index
+    assert "MarkupRate" in index
+    assert "for each r from 5 to 6" in index
+    assert "Load" in index and "more than rate" in index
+    assert "when you click the button “Apply Markup” on sheet Plan" in index
+    assert "at B2" not in index

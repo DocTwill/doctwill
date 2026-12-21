@@ -18,12 +18,15 @@ _ROW = re.compile(
 )
 
 
-_SHEET = re.compile(r"(?:of sheet |, |^)([^,()!]+?)(?:![A-Z]{1,3}\d[^,]*|, row .*|$)")
+_NAMED = re.compile(r"^named range ([^,()]+)")
+_OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
+_BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
 _QUOTED = re.compile(r"(“[^”]*”)")
+_COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
 
 
-def _brief(text):
-    """A step or a condition with the sheet of each named cell in place of its address."""
+def _brief(text, seen_sheets=None):
+    """A step or a condition with each named range and first mention of each sheet in place of its address."""
     start = 0
     while match := _PLACE.search(text, start):
         depth, end = 0, match.start() + 1
@@ -32,15 +35,29 @@ def _brief(text):
             end += 1
             if depth == 0:
                 break
-        sheet = _SHEET.search(text[match.start() + 2 : end - 1])
-        sheet = f" ({sheet[1]})" if sheet and not sheet[1].startswith(("column", "named range")) else ""
-        text = text[: match.start()] + sheet + text[end:]
-        start = match.start() + len(sheet)
+        inner = text[match.start() + 2 : end - 1]
+        kept = []
+        if m := _NAMED.match(inner):
+            kept.append(m[1].strip())
+        sheet = ""
+        if m := _OF_SHEET.search(inner):
+            sheet = m[1].strip()
+        elif m := _BANG_SHEET.search(inner):
+            cand = m[1].strip()
+            if not cand.startswith(("column", "named range")):
+                sheet = cand
+        if sheet and sheet not in kept and (seen_sheets is None or sheet not in seen_sheets):
+            kept.append(sheet)
+            if seen_sheets is not None:
+                seen_sheets.add(sheet)
+        note = f" ({', '.join(kept)})" if kept else ""
+        text = text[: match.start()] + note + text[end:]
+        start = match.start() + len(note)
     return _ROW.sub(r"\1", text)
 
 
 def _view(proc, procedures):
-    """Describe the actions and their conditions first, with the exact caption and code identifiers.
+    """Describe the actions, loops and conditions with the exact caption, named ranges and sheet names.
     Only collapse address lists whose owner is known. Keep the complete text
     and references in the cited passage, including rows and the values of variables.
     """
@@ -50,19 +67,27 @@ def _view(proc, procedures):
         if ref["sheet"]:
             refs[ref["line"]].setdefault(ref["access"], ref)
     expanded = set()
+    seen_conds = set()
+    seen_sheets = set()
     for step in proc["steps"]:
         action = step["action"]
         if action in {"exit", "toggle_filter"} and len(proc["steps"]) > 1:
             continue
-        if action in {"set", "flow", "loop"} or step.get("covered") or step["text"] == "otherwise":
+        raw = step["text"]
+        if action == "flow" or step.get("covered") or raw == "otherwise":
             continue
-        text = _brief(step["text"])
+        text = _brief(raw, seen_sheets)
+        if m := _OF_SHEET.search(text):
+            seen_sheets.add(m[1].strip())
+        if action == "if":
+            seen_conds.add(raw)
         if action in {"read", "write", "clear", "filter", "toggle_filter", "paste", "sort", "copy"}:
             parts = _QUOTED.split(text)
             if ref := refs[step["line"]].get(action):
                 # Words in quotes are data, also where they look like an address.
                 whole = f"{ref['sheet']}!{ref['address']}"
                 parts[::2] = [part.replace(whole, ref["sheet"]) for part in parts[::2]]
+                seen_sheets.add(ref["sheet"])
             parts[::2] = [_REGION.sub("cells on ", part) for part in parts[::2]]
             text = "".join(parts)
         if action == "filter" and " by field " in text:
@@ -72,16 +97,19 @@ def _view(proc, procedures):
             if "“" not in key:
                 text = area
         if step["condition"] and action != "if":
-            text = f"Conditional action · {text}"
+            # A single-line `If cond Then action` stores its condition only on this step.
+            lead = _COND_SPLIT.split(step["condition"], 1)[0]
+            if lead.startswith("if ") and lead not in seen_conds:
+                text = f"{_brief(lead, seen_sheets)}, {text}"
         lines.append(text)
         if proc["entry"] and "target" in step and step["target"] not in expanded:
             helper = procedures[step["target"]]
             if helper is not proc and helper["steps"]:
-                lines.append(_brief(helper["summary"]))
+                lines.append(_brief(helper["summary"], seen_sheets))
             expanded.add(step["target"])
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
-            lines.append(_ANCHOR.sub(" · ", start.removeprefix("when you click the ")))
+            lines.append(_ANCHOR.sub(" on sheet ", start))
     lines.append(f"Excel VBA macro {proc['module']}.{proc['name']}")
     return "\n".join(dict.fromkeys(lines))
 
