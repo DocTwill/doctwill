@@ -46,12 +46,12 @@ if str(HERE) not in sys.path:
 import grade
 import judge
 
-FROZEN = "2eaa1bcdac25b3a9b97f950b66cdad77de9f4ca6dc2bdd221fcf82c3ce53589f"  # benchmarks/claims/CONDITIONS.md
+FROZEN = "926ac8c386d1c4fd64343ac37a504d3a73210d49247c52929de99bbc099496bb"  # benchmarks/claims/CONDITIONS.md
 MAKERS_ROWS = (
     "22a1624f2dccf49142b91087cb94a0515af69e6b7b659857e960352082b6bbbe"  # makers.jsonl, CONDITIONS.md
 )
 FROZEN_FILES = {  # what grade.py imports as it runs, byte for byte as the frozen grader uses it (round 5 of the review)
-    "panel.py": "e1f120aff93c9a02b282b80385e054f5a1250631c6c33ef0f8b8511218e1a012",
+    "panel.py": "999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b",
     "judge.py": "589e1e3fb6e1ea772d1b6b102393edc6f8f7b42c5b0b6ac531f4d0b6a9ccf152",
 }
 OPTIONS = {  # grade.py's options, as its --help gives them, and the values that each takes: 0 none, None one

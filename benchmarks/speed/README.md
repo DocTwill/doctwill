@@ -67,7 +67,7 @@ The page that timed 100 files on 15 December 2026 is kept as a [record](../engin
 | DocTwill | `Loader().load(path).content` | Native reader only. `ingest()` is timed as a separate line, `doctwill-ingest`, which gives every passage text. PDFs of four or more pages are read on up to four threads, the caller's among them and never more than the cores (`crates/parsers/src/pdf_ahead.rs`); every other file on one thread. |
 | Tika 3.3.1 | `AutoDetectParser`, `BodyContentHandler(-1)`, in one JVM through JPype | OCR off (`NO_OCR`, `skipOcr`). JVM defaults. The pinned jar runs on a complete Temurin 25.0.5.1 runtime, because the runtime that ships with jdk4py lacks `jdk.charsets` and cannot open Word files in Big5 and other extended character sets. Parsing runs on the calling thread; the JVM adds its own threads (garbage collector, compiler), as by default. |
 | Xberg 1.5.5 | `extract(uri)`, Markdown output | OCR off, cache off. Default thread budget, `min(cores, 8)`. |
-| Docling 2.159.0 | `DocumentConverter.convert(path)`, `export_to_markdown()` | Standard PDF pipeline, Heron layout model, accurate TableFormer, OCR off. Threads = cores. The default is 4, and Docling recommends the number of physical cores; neither test machine has SMT. Device: CPU or GPU, whichever `run.py device` found faster on 50 development PDFs. With `odfdo` for OpenDocument and LibreOffice on the PATH for DOC, PPT, PPS, XLS and RTF, both of which it needs and does not install. |
+| Docling 2.159.0 | `DocumentConverter.convert(path)`, `export_to_markdown()` | Standard PDF pipeline, Heron layout model, accurate TableFormer, OCR off. Threads = physical cores (4 on the AWS `m7i.2xlarge` machines, which have 4 physical cores / 8 SMT vCPUs; the Macs and the Grace machine have no SMT, matching Docling's recommendation and default of 4). Device: CPU or GPU, whichever `run.py device` found faster on 50 development PDFs. With `odfdo` for OpenDocument and LibreOffice on the PATH for DOC, PPT, PPS, XLS and RTF, both of which it needs and does not install. |
 | MarkItDown 0.1.10 | `MarkItDown(enable_plugins=False).convert_local(path)` | Local conversion, no plug-ins. The pinned `exiftool` beside it (`setup.sh`), with which it writes a picture's metadata. Threads as installed: MarkItDown starts its own pool of threads, which sets its affinity to all cores, so its wall time, processor time and threads are as installed. |
 | PyMuPDF4LLM 2.2 | `to_markdown(path, use_ocr=False)` | PDF only. Run as a program, as installed. Threads: library default, no setting. |
 
@@ -78,7 +78,7 @@ give text with the same function (`has_text` in `worker.py`).
 
 `folder` also times each engine's own interface for many files once, over the whole corpus folder:
 `Loader.batch(folder, workers=4)` for DocTwill, `DocumentConverter.convert_all` for Docling, `extract_batch` for Xberg
-and `tika-app -t -i -o` for Tika. MarkItDown and PyMuPDF4LLM have no such interface. Docling's `convert_all` stops
+and `tika-app -t -i -o` for Tika. MarkItDown has no such interface; PyMuPDF4LLM 2.2 ships `convert_batch()` (`batch_converter.py`), which is not wired into `folder` here (PDF-only). Docling's `convert_all` stops
 the whole folder at the first file whose optional backend is missing or fails. So it is called once per file type,
 with one converter; a backend that fails then fails only the files of its own type, as it does when files are read
 one by one. Every worker has the programs that its formats need: `odfdo` and LibreOffice for Docling, `exiftool`

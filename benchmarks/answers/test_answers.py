@@ -1051,3 +1051,280 @@ def test_a_panel_request_gives_each_hit_the_excerpt_that_ingest_gives_a_user_as_
         plain = rag.native(tmp_path / "run0", files, None, None, "units")
         plain.ranges = None
         panel.merged(types.SimpleNamespace(Library=rag.Library), [plain, shards[1]])
+
+
+def test_cleaned_index_projection_applies_to_every_windowed_reader_and_keeps_passages_unchanged(tmp_path):
+    """U1/T2: projection.py strips Markdown table punctuation from index vectors for both window_library() and
+    doctwill_windows() while leaving the passage texts handed to the model unchanged; project=None keeps raw text."""
+    import types
+    import zlib
+
+    import numpy as np
+
+    recorded = []
+
+    class FakeLib:
+        def __init__(self, name, files, texts, owners, parents, vectors, markup):
+            self.name, self.files, self.texts = name, files, texts
+            self.owners, self.parents, self.vectors, self.markup = owners, parents, vectors, markup
+
+    def fake_embed(model, texts, cache):
+        recorded.append(list(texts))
+        return np.zeros((len(texts), 4), np.float32)
+
+    rag = types.SimpleNamespace(Library=FakeLib, embed=fake_embed)
+    md = "| **Metric** | Value |\n| --- | --- |\n| Revenue | `42` |"
+    project = panel.projector()
+
+    lib_clean = panel.window_library(rag, "docling", ["0a.pdf"], [("0a.pdf", md)], None, None, project=project)
+    assert lib_clean.texts == [md]
+    assert "|" not in recorded[-1][0] and "---" not in recorded[-1][0] and "**" not in recorded[-1][0]
+    assert "Metric" in recorded[-1][0] and "Revenue" in recorded[-1][0] and "42" in recorded[-1][0]
+
+    # Default project=None preserves rag.py's plain caller unchanged.
+    lib_plain = panel.window_library(rag, "docling:plain", ["0a.pdf"], [("0a.pdf", md)], None, None)
+    assert lib_plain.texts == [md] and recorded[-1] == [md]
+
+    # DocTwill load() uses the exact same projection when given project=panel.projector().
+    text_dir = tmp_path / "text"
+    text_dir.mkdir()
+    (text_dir / "0a.pdf.z").write_bytes(zlib.compress(md.encode()))
+    prepare = types.SimpleNamespace(chunks=lambda s, markup: [s])
+    dt_clean = panel.doctwill_windows(rag, prepare, [text_dir], ["0a.pdf"], None, None, project=project)
+    assert dt_clean.texts == [md] and recorded[-1] == [project(md)]
+    dt_plain = panel.doctwill_windows(rag, prepare, [text_dir], ["0a.pdf"], None, None)
+    assert dt_plain.texts == [md] and recorded[-1] == [md]
+
+
+def test_panel_main_uses_cleaned_index_by_default_for_all_windowed_arms(tmp_path, monkeypatch):
+    """panel.py defaults to --index cleaned for doctwill load(), --rival-text rivals, fallback rag.windows(), and
+    --fresh windows alike, leaves doctwill-ingest untouched, and records window_index in build.json."""
+    import json
+    import types
+    import zlib
+
+    import numpy as np
+
+    root = tmp_path / "data"
+    corpus = root / "benchmark-0.2.0.dev7/corpus"
+    corpus.mkdir(parents=True)
+    (corpus / "manifest.jsonl").write_text(json.dumps({"file": "0a.pdf", "format": "pdf"}) + "\n")
+    (root / "benchmark-0.2.0.dev7/output").mkdir(parents=True)
+    (root / "rag-0.2.0.dev8/static").mkdir(parents=True)
+
+    # DocTwill read.py text + ingest run
+    text_run = tmp_path / "read"
+    (text_run / "text").mkdir(parents=True)
+    md = "| Col | Val |\n| --- | --- |\n| Alpha | 99 |"
+    (text_run / "text/0a.pdf.z").write_bytes(zlib.compress(md.encode()))
+    (text_run / "run.json").write_text(json.dumps({"commit": "abc", "modified": False}))
+
+    ingest_run = tmp_path / "ingest"
+    (ingest_run / "ingest").mkdir(parents=True)
+    (ingest_run / "ingest/documents.csv").write_text("file\n0a.pdf\n")
+    (ingest_run / "ingest/run.json").write_text(json.dumps({"commit": "abc"}))
+
+    # Rival text run for docling
+    rival_run = tmp_path / "rival"
+    (rival_run / "text/docling").mkdir(parents=True)
+    (rival_run / "text/docling.csv").write_text("file,status\n0a.pdf,ok\n")
+    (rival_run / "text/docling/0a.pdf.txt").write_text(md)
+
+    # Questions
+    lane = tmp_path / "docs"
+    lane.mkdir()
+    (lane / "dev.jsonl").write_text(
+        json.dumps({"id": "q1", "file": "0a.pdf", "format": "pdf", "question": "Alpha?", "answer": "99"}) + "\n"
+    )
+
+    rag_file = tmp_path / "rag.py"
+    rag_file.write_text("# dummy\n")
+
+    embed_calls = []
+    windows_calls = []
+    native_calls = []
+
+    class FakeLib:
+        def __init__(self, name, files, texts, owners, parents, vectors, markup, sizes=None, spans=None, leads=None):
+            self.name, self.files, self.texts = name, files, texts
+            self.owners = np.asarray(owners, np.int64)
+            self.parents = np.asarray(list(parents), np.int64)
+            self.vectors, self.markup, self.sizes = vectors, markup, sizes
+            self.spans, self.leads = spans, leads
+
+    def fake_embed(model, texts, cache):
+        embed_calls.append(list(texts))
+        return np.ones((len(texts), 4), np.float32)
+
+    def fake_windows(arm, variant, files):
+        windows_calls.append((arm, variant))
+        return FakeLib(f"{arm}:{variant}", files, [md], [0], [0], np.ones((1, 4), np.float32), False)
+
+    def fake_native(run, files, model, cache, layers):
+        native_calls.append(layers)
+        return FakeLib(
+            "native", files, ["Alpha 99"], [0], [0], np.ones((1, 4), np.float32), False, [8], [(0, 8)], [""]
+        )
+
+    def fake_search(lib, asked, query, fmt):
+        ranks = {"global": np.array([[0]]), "oracle": np.array([[0]])}
+        if lib.spans is not None:
+            return (None, ranks, None, ranks)
+        return (None, ranks)
+
+    fake_rag = types.SimpleNamespace(
+        root=lambda: root,
+        rows=lambda p: [{"file": "0a.pdf"}],
+        Library=FakeLib,
+        embed=fake_embed,
+        windows=fake_windows,
+        native=fake_native,
+        search=fake_search,
+    )
+    fake_prepare = types.SimpleNamespace(
+        load_model=lambda p: "model",
+        encode=lambda m, qs: np.ones((len(qs), 4), np.float32),
+        chunks=lambda s, markup: [s],
+    )
+    real_project = panel.projector()
+    real_by_path = panel.by_path
+    monkeypatch.setattr(panel, "load_rag", lambda p: fake_rag)
+    monkeypatch.setitem(sys.modules, "prepare", fake_prepare)
+    monkeypatch.setattr(panel, "projector", lambda: real_project)
+    monkeypatch.setattr(
+        panel,
+        "by_path",
+        lambda name, path: types.SimpleNamespace(
+            build=lambda d: {"commit": "abc", "modified": False},
+            sha256=lambda p: "0" * 64,
+            texts=lambda p: None,
+            write=lambda *a, **k: None,
+        )
+        if name == "bench_identity"
+        else real_by_path(name, path),
+    )
+
+    out_clean = tmp_path / "out_clean"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "panel.py",
+            str(out_clean),
+            "--natural",
+            str(lane / "dev.jsonl"),
+            "--rag",
+            str(rag_file),
+            "--text",
+            str(text_run / "text"),
+            "--ingest",
+            str(ingest_run),
+            "--rival-text",
+            f"docling={rival_run}",
+            "--arms",
+            "doctwill",
+            "doctwill-ingest",
+            "docling",
+            "xberg",
+        ],
+    )
+    panel.main()
+    assert json.loads((out_clean / "build.json").read_text())["window_index"] == "cleaned"
+    assert windows_calls == [("xberg", "cleaned")]
+    assert native_calls == ["units"]
+    # Both doctwill load() and docling rival encoded the projected text, while control.jsonl kept raw Markdown md.
+    assert embed_calls == [[real_project(md)], [real_project(md)]]
+    controls = [json.loads(line) for line in (out_clean / "control.jsonl").read_text().splitlines()]
+    for arm in ("doctwill", "docling", "xberg"):
+        assert all(c["passages"] == [md] for c in controls if c["arm"] == arm)
+
+    # Explicit --index plain opts back into raw window vectors.
+    embed_calls.clear()
+    windows_calls.clear()
+    out_plain = tmp_path / "out_plain"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "panel.py",
+            str(out_plain),
+            "--natural",
+            str(lane / "dev.jsonl"),
+            "--rag",
+            str(rag_file),
+            "--text",
+            str(text_run / "text"),
+            "--ingest",
+            str(ingest_run),
+            "--rival-text",
+            f"docling={rival_run}",
+            "--arms",
+            "doctwill",
+            "docling",
+            "xberg",
+            "--index",
+            "plain",
+        ],
+    )
+    panel.main()
+    assert json.loads((out_plain / "build.json").read_text())["window_index"] == "plain"
+    assert windows_calls == [("xberg", "plain")]
+    assert embed_calls == [[md], [md]]
+
+
+def test_e1_grade_aggregation_counts_answerable_only_and_never_credits_silent_unanswerable():
+    """E1 (21 December 2026): grade.groups() keeps unanswerable questions out of all/format/lane/focus groups,
+    and grade.summarise() credits only unanswerable rows where passages were actually supplied."""
+    ans_ok = {
+        **_row("q1", "a.pdf", "M1", 1, arm="doctwill"),
+        "format": "pdf",
+        "rule": "exact",
+        "passages": 3,
+    }
+    ans_miss = {
+        **_row("q2", "b.docx", "M2", 0, arm="pymupdf4llm"),
+        "format": "docx",
+        "outcome": "refused",
+        "rule": "no passage",
+        "passages": 0,
+    }
+    unans_declined = {
+        **_row("q3", "a.pdf", "M1", 1, arm="doctwill"),
+        "format": "pdf",
+        "answerable": 0,
+        "outcome": "correct",
+        "rule": "no answer",
+        "passages": 3,
+    }
+    unans_wrong = {
+        **_row("q4", "c.pdf", "M3", 0, arm="doctwill"),
+        "format": "pdf",
+        "answerable": 0,
+        "outcome": "wrong",
+        "rule": "no answer",
+        "passages": 3,
+    }
+    unans_silent = {
+        **_row("q3", "b.docx", "M2", 1, arm="pymupdf4llm"),
+        "format": "docx",
+        "answerable": 0,
+        "outcome": "correct",
+        "rule": "no passage",
+        "passages": 0,
+    }
+    assert set(grade.groups(unans_declined)) == {("answerable", "no")}
+    assert ("all", "all") in set(grade.groups(ans_ok))
+
+    summary = {(s["arm"], s["group"], s["name"]): s for s in grade.summarise([ans_ok, ans_miss, unans_declined, unans_wrong, unans_silent])}
+    assert summary["doctwill", "all", "all"]["questions"] == 1
+    assert summary["doctwill", "all", "all"]["correct"] == 1
+    assert summary["pymupdf4llm", "all", "all"]["questions"] == 1
+    assert summary["pymupdf4llm", "all", "all"]["correct"] == 0
+
+    # Unanswerable summary: DocTwill declined 1/2, wrongly answered 1/2; silent PyMuPDF4LLM gets 0/1 declined and 1 nothing_sent.
+    dt_u = summary["doctwill", "answerable", "no"]
+    assert (dt_u["questions"], dt_u["correct"], dt_u["wrong"], dt_u["nothing_sent"]) == (2, 1, 1, 0)
+    pm_u = summary["pymupdf4llm", "answerable", "no"]
+    assert (pm_u["questions"], pm_u["correct"], pm_u["wrong"], pm_u["nothing_sent"]) == (1, 0, 0, 1)
+    # Input graded rows were not mutated.
+    assert unans_silent["correct"] == 1
