@@ -686,3 +686,45 @@ def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
 
     zero_rtf = (r"{\rtf1\ansi\pard{\pict\emfblip\picwgoal0\pichgoal2000 " + zero + r"}\par}").encode("ascii")
     silent(zero_rtf, "zero.rtf")
+
+    # Shape fHidden after shptxt, picprop fHidden, and \v inside \pict stay silent.
+    hid_rtf = (
+        r"{\rtf1\ansi\pard Keep "
+        r"{\shp{\*\shpinst{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 "
+        + hidden
+        + r"}\par}{\sp{\sn fHidden}{\sv 1}}}}"
+        r"{\pict{\*\picprop{\sp{\sn fHidden}{\sv 1}}}\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}"
+        r"{\pict\v\emfblip\picwgoal4000\pichgoal2000 " + hidden + r"}\par}"
+    ).encode("ascii")
+    hid_doc = doctwill.load_bytes("hid.rtf", hid_rtf)
+    assert "Keep" in hid_doc.content and "LEAKhidden" not in hid_doc.content
+
+    # Zero-sized shape, shape/picprop cropFrom*, and OLE \object zero/crop withhold metafiles.
+    for name, body in [
+        (
+            "shp_zero.rtf",
+            r"{\shp{\*\shpinst\shpleft100\shptop100\shpright100\shpbottom500"
+            r"{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 " + zero + r"}\par}}}",
+        ),
+        (
+            "shp_crop.rtf",
+            r"{\shp{\*\shpinst{\sp{\sn cropFromRight}{\sv 39321}}"
+            r"{\shptxt \pard{\pict\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}\par}}}",
+        ),
+        (
+            "picprop_crop.rtf",
+            r"{\pict{\*\picprop{\sp{\sn cropFromLeft}{\sv 16384}}}"
+            r"\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}",
+        ),
+        (
+            "ole_w0.rtf",
+            r"{\object\objemb\objw0\objh2000{\*\objdata 00}"
+            r"{\result{\pict\emfblip\picwgoal4000\pichgoal2000 " + zero + r"}}}",
+        ),
+        (
+            "ole_crop.rtf",
+            r"{\object\objemb\objw2000\objh2000\objcropr400{\*\objdata 00}"
+            r"{\result{\pict\emfblip\picwgoal4000\pichgoal2000 " + cropped + r"}}}",
+        ),
+    ]:
+        silent((r"{\rtf1\ansi\pard " + body + r"\par}").encode("ascii"), name)

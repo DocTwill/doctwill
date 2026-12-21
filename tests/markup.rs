@@ -1110,13 +1110,25 @@ fn rtf_reads_the_text_box_of_a_shape_unless_the_shape_is_hidden() {
         )
     };
     let property = |name: &str, value: &str| format!(r"{{\sp{{\sn {name}}}{{\sv {value}}}}}");
+    let after = format!(
+        r"{{\shp{{\*\shpinst{{\shptxt \pard\plain Hidden after\par}}{}}}}}",
+        property("fHidden", "1")
+    );
+    let group = format!(
+        r"{{\shpgrp{{\*\shpinst{}{}}}}}",
+        shape("", "Hidden group child"),
+        property("fHidden", "1")
+    );
     let doc = rtf(&format!(
-        r"{{\rtf1\ansi Body.{}{}{}{}{}{}\par}}",
+        r"{{\rtf1\ansi Body.{}{}{}{}{}{}{}{}\par}}",
         shape(&property("fHidden", "1"), "Hidden box"),
         shape(
             &format!("{}{}", property("fFilled", "0"), property("fHidden", " 1")),
             "Hidden too"
         ),
+        // `fHidden` after `shptxt` and on a group after a child shape still hides them.
+        after,
+        group,
         // Near misses: switched off, another property, a value longer than any, none.
         shape(&property("fHidden", "0"), "Open box"),
         shape(&property("fFilled", "1"), "Filled box"),
