@@ -87,6 +87,35 @@ fn jsonl_isolates_malformed_records() {
 }
 
 #[test]
+fn jsonl_decodes_unicode_escapes_without_altering_numbers_or_syntax() {
+    let input = concat!(
+        r#"{"title":"\u65e5\u672c\u8a9e \u20ac10 \uD83D\uDE80","literal":"\\u65e5","quote":"\u0022\u005c\u000a","big":1234567890123456789012345,"exact":1.00000000000000001}"#,
+        "\n",
+        "{broken\n",
+        r#"{"city":"Caf\u00e9"}"#,
+        "\n",
+    );
+    let mut loader = Loader::default();
+    let doc = loader
+        .load_bytes("events.jsonl", input.as_bytes().to_vec())
+        .unwrap();
+    let first = doc.block_text(&doc.blocks[0]).unwrap();
+    assert!(first.contains("日本語 €10 🚀"), "{first}");
+    assert!(first.contains(r#""literal":"\\u65e5""#), "{first}");
+    assert!(first.contains(r#""quote":"\u0022\u005c\u000a""#), "{first}");
+    assert!(first.contains("1234567890123456789012345"), "{first}");
+    assert!(first.contains("1.00000000000000001"), "{first}");
+    // Emitted line stays valid strict JSON.
+    loader.options.strict_jsonl = true;
+    assert!(
+        loader
+            .load_bytes("roundtrip.jsonl", first.as_bytes().to_vec())
+            .is_ok()
+    );
+    assert_eq!(doc.block_text(&doc.blocks[2]), Some(r#"{"city":"Café"}"#));
+}
+
+#[test]
 fn directory_concurrency_keeps_order_and_isolates_failures() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();

@@ -2,7 +2,10 @@ use crate::salvage;
 use csv::{ReaderBuilder, StringRecord};
 use doctwill_core::{Builder, Error, Format, Kind, Options, Result, Source, invalid};
 use doctwill_renderers::{Header, table_row};
-use std::io::{BufRead, BufReader, Read};
+use std::{
+    borrow::Cow,
+    io::{BufRead, BufReader, Read},
+};
 
 fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
     ReaderBuilder::new()
@@ -254,6 +257,97 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
     Ok(())
 }
 
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    let chunk: &[u8; 4] = bytes.get(..4)?.try_into().ok()?;
+    let mut value = 0u16;
+    for &b in chunk {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        value = (value << 4) | u16::from(digit);
+    }
+    Some(value)
+}
+
+/// Decode printable `\uXXXX` (and UTF-16 surrogate pair) escapes inside string
+/// literals of a validated JSON line without constructing a DOM or changing
+/// numbers, whitespace, or JSON validity.
+fn decode_json_unicode(line: &str) -> Cow<'_, str> {
+    if !line.contains("\\u") {
+        return Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_string {
+            if b == b'"' {
+                in_string = true;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            if bytes.get(i + 1) == Some(&b'u')
+                && let Some(code) = hex4(&bytes[i + 2..])
+            {
+                if (0xD800..=0xDBFF).contains(&code)
+                    && bytes.get(i + 6..i + 8) == Some(b"\\u")
+                    && let Some(low) = hex4(&bytes[i + 8..])
+                    && (0xDC00..=0xDFFF).contains(&low)
+                {
+                    let scalar =
+                        0x10000 + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                    if let Some(ch) = char::from_u32(scalar) {
+                        if out.is_empty() {
+                            out.reserve(line.len());
+                        }
+                        out.push_str(&line[copy_from..i]);
+                        out.push(ch);
+                        i += 12;
+                        copy_from = i;
+                        continue;
+                    }
+                } else if !(0xD800..=0xDFFF).contains(&code)
+                    && code >= 0x20
+                    && !matches!(code, 0x22 | 0x5C | 0x7F)
+                    && let Some(ch) = char::from_u32(u32::from(code))
+                {
+                    if out.is_empty() {
+                        out.reserve(line.len());
+                    }
+                    out.push_str(&line[copy_from..i]);
+                    out.push(ch);
+                    i += 6;
+                    copy_from = i;
+                    continue;
+                }
+                i += 6;
+                continue;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        i += 1;
+    }
+    if copy_from == 0 {
+        return Cow::Borrowed(line);
+    }
+    out.push_str(&line[copy_from..]);
+    Cow::Owned(out)
+}
+
 pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> Result<()> {
     if out.doc.metadata.format == Format::Json {
         let value: serde_json::Value = match serde_json::from_str(text) {
@@ -342,8 +436,9 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                 continue;
             }
             let first = i + 1;
+            let decoded = decode_json_unicode(line);
             out.block(
-                line,
+                &decoded,
                 Kind::Record,
                 Source::Lines { first, last: first },
                 None,
