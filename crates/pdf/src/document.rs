@@ -11800,26 +11800,22 @@ impl PdfDocument {
         // very different kinds of run, distinguished by each span's own
         // `rotation_degrees` (the content-stream text-matrix rotation):
         //
-        // * **Horizontal content (`rotation_degrees == 0`) on a 90°/270° page** —
+        // * **Horizontal content (`rotation_degrees == 0`) on a rotated page** —
         //   e.g. a landscape table stored rotated (`/Rotate 90`, MediaBox already
-        //   landscape). This text is horizontal in raw user space, so it reads and
-        //   groups correctly THERE. Rotating its bbox by ±90° only rotates the
-        //   RECTANGLE, but `TextSpan::to_chars` still lays glyphs horizontally with
-        //   raw advance widths and cannot express a now-vertical run, so every raw
-        //   row collapses onto one displayed band and perpendicular columns fuse
-        //   into one 1000+ char token (#804). These are LEFT RAW — matching
+        //   landscape) or an upright page with `/Rotate 180` (`habibi-rotated.pdf`).
+        //   This text is already horizontal and upright in raw user space, so it
+        //   reads and groups correctly THERE. Rotating its bbox by ±90° collapses
+        //   perpendicular columns into one band (#804), and mirroring it by 180°
+        //   reverses word and line order backwards. These are LEFT RAW — matching
         //   `extract_chars`, which also returns raw coordinates.
         //
-        // * **Rotated content (`rotation_degrees == ±90`) on a 90°/270° page** —
-        //   e.g. a chart axis, a sideways table, or a whole landscape page authored
-        //   by drawing every glyph sideways in a portrait MediaBox with `/Rotate 90`
-        //   to present it upright. Here the page /Rotate must be applied so it
-        //   COMBINES with the content rotation (which `order_rotated_blocks` undoes
-        //   for ordering) into the correct upright displayed frame; leaving it raw
-        //   reads the page sideways. These ARE mapped.
-        //
-        // 180° maps everything (text stays horizontal; both axes just mirror —
-        // numerically identical to the legacy mirror).
+        // * **Rotated content (`rotation_degrees == ±90` or `180`) on a rotated page** —
+        //   e.g. a chart axis, a sideways table, or a whole page authored rotated
+        //   in a MediaBox with `/Rotate` (`90`/`180`/`270`) to present it upright.
+        //   Here the page `/Rotate` must be applied so it COMBINES with the content
+        //   rotation (which `order_rotated_blocks` undoes for ordering) into the
+        //   correct upright displayed frame; leaving it raw reads the page sideways
+        //   or upside-down. These ARE mapped.
         //
         // Captured so the same transform is applied to annotation spans appended
         // later (their /Rect is in unrotated page space too). `None` for rot == 0
@@ -11835,9 +11831,10 @@ impl PdfDocument {
                 }
                 Err(_) => None,
             };
-        // A half turn maps every span, but leaves glyph origins in raw
+        // A half turn maps rotated spans while glyph origins stay in raw
         // coordinates. Compare the accents before the two frames diverge.
-        let half_turn = matches!(page_rotation, Some((180, ..)));
+        let half_turn = matches!(page_rotation, Some((180, ..)))
+            && spans.iter().any(|s| s.rotation_degrees != 0.0);
         if half_turn
             && spans.iter().any(|s| {
                 s.text
@@ -11852,9 +11849,10 @@ impl PdfDocument {
         }
         if let Some((rot, llx, lly, w, h)) = page_rotation {
             for s in spans.iter_mut() {
-                // 90°/270°: only map runs whose own content is rotated; horizontal
-                // content stays in raw user space (see rationale above).
-                if rot != 180 && s.rotation_degrees == 0.0 {
+                // Only map runs whose own content is rotated; horizontal
+                // content (`rotation_degrees == 0`) stays in raw user space
+                // (see rationale above).
+                if s.rotation_degrees == 0.0 {
                     continue;
                 }
                 Self::map_span_into_rotated_frame(s, rot, llx, lly, w, h);
@@ -11947,7 +11945,7 @@ impl PdfDocument {
         spans.extend(self.annotation_content_spans(page_index));
         if let Some((rot, llx, lly, w, h)) = page_rotation {
             for s in spans[pre_annotation_len..].iter_mut() {
-                if rot != 180 && s.rotation_degrees == 0.0 {
+                if s.rotation_degrees == 0.0 && !half_turn {
                     continue;
                 }
                 Self::map_span_into_rotated_frame(s, rot, llx, lly, w, h);
