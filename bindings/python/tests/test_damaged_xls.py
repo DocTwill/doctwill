@@ -334,6 +334,48 @@ def test_the_first_versions_of_excel_hide_rows_and_columns_too(version):
     ]
 
 
+@pytest.mark.parametrize("version", [3, 4])
+def test_biff3_and_biff4_with_xf_records_format_and_hide_per_cell(version):
+    bof_tag = {3: 0x0209, 4: 0x0409}[version]
+    fmt_tag = {3: 0x001E, 4: 0x041E}[version]
+    xf_tag = {3: 0x0243, 4: 0x0443}[version]
+    records = [(bof_tag, struct.pack("<HHH", version, 0x0010, 0))]
+    # Font 0 regular, Font 1 bold (grbit bit 0 = 1)
+    records.append((0x0231, struct.pack("<HHH", 200, 0, 0) + b"\x05Arial"))
+    records.append((0x0231, struct.pack("<HHH", 200, 1, 0) + b"\x05Arial"))
+    # Sequential FORMAT table: 0=General, 1=0.00%, 2="Yes";"Yes";"No" (unused), 3=;;;
+    for code in ("General", "0.00%", '"Yes";"Yes";"No"', ";;;"):
+        body = bytes([len(code)]) + code.encode()
+        records.append((fmt_tag, (b"\0\0" + body) if version == 4 else body))
+    # XF 0: regular General; XF 1: bold General; XF 2: regular 0.00%; XF 3: hidden ;;;
+    for font_id, fmt_id in ((0, 0), (1, 0), (0, 1), (0, 3)):
+        records.append((xf_tag, bytes([font_id, fmt_id]) + bytes(10)))
+
+    def label(r, c, xf, text):
+        raw = text.encode("cp1252")
+        return (0x0204, struct.pack("<HHHH", r, c, xf, len(raw)) + raw)
+
+    def num(r, c, xf, val):
+        return (0x0203, struct.pack("<HHHd", r, c, xf, val))
+
+    records.extend(
+        [
+            label(0, 0, 1, "Item"),
+            label(0, 1, 1, "Rate"),
+            label(0, 2, 1, "Secret"),
+            label(1, 0, 0, "Pump"),
+            num(1, 1, 2, 0.125),
+            num(1, 2, 3, 99999),
+            (EOF, b""),
+        ]
+    )
+    doc = doctwill.load_bytes("old.xls", packed(records))
+    assert not doc.warnings
+    assert "Pump" in doc.content and "12.50%" in doc.content
+    assert "99999" not in doc.content
+    assert doc.metadata["hidden_content"] == {"cells": 1}
+
+
 def note(row, column, shape, text):
     """The records of a note. The object and its text come first."""
     return [
