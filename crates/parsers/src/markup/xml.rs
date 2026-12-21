@@ -1578,7 +1578,7 @@ pub(crate) fn parse(
 
 pub(crate) fn svg_definition(tag: &str) -> bool {
     matches!(tag, "defs" | "style" | "symbol" | "metadata")
-        || matches!(tag, "clipPath" | "mask" | "pattern" | "marker")
+        || matches!(tag, "clipPath" | "clippath" | "mask" | "pattern" | "marker")
 }
 
 /// In a fragment even the *only* text may be hidden. Do not let an

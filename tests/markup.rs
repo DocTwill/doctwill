@@ -2152,3 +2152,33 @@ fn xml_spreadsheetml_2003_reads_sheets_formats_merges_and_hides_styles() {
         r#"{"sheets":1,"rows":1,"columns":1,"cells":1,"notes":1}"#
     );
 }
+
+#[test]
+fn html_inline_svg_skips_non_rendered_definitions() {
+    let doc = read(
+        "diagram.html",
+        "<p>Diagram</p>\
+         <svg>\
+           <defs><text>TemplateLabel</text></defs>\
+           <symbol id=\"icon\"><text>SymbolLabel</text></symbol>\
+           <clipPath id=\"clip\"><text>ClipLabel</text></clipPath>\
+           <mask id=\"m\"><text>MaskLabel</text></mask>\
+           <pattern id=\"p\"><text>PatternLabel</text></pattern>\
+           <marker id=\"mk\"><text>MarkerLabel</text></marker>\
+           <metadata><text>MetaLabel</text></metadata>\
+           <g><text>VisibleSvgLabel</text></g>\
+         </svg>",
+    );
+    assert!(doc.content.contains("VisibleSvgLabel"), "{}", doc.content);
+    for hidden in [
+        "TemplateLabel",
+        "SymbolLabel",
+        "ClipLabel",
+        "MaskLabel",
+        "PatternLabel",
+        "MarkerLabel",
+        "MetaLabel",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+}

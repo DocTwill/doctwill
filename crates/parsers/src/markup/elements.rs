@@ -375,7 +375,7 @@ fn labels<'a>(node: &Node<'a>, tag: &str, words: &mut Words<'a>) -> Result<()> {
         if child.tag() == tag {
             child.text(words, 1)?;
             words.text.push(' ');
-        } else {
+        } else if !super::xml::svg_definition(child.tag()) {
             labels(&child, tag, words)?;
         }
     }
