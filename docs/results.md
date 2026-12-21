@@ -26,6 +26,9 @@ Excel 284, Excel with macros 133, PDF and Office 1,456 files); PyMuPDF4LLM on th
 | Excel with macros | **6.8 s** | 30.0 s | 23.5 s | 16.0 s | 477.5 s | 557.8 s | – |
 | PDF and Office | **51.6 s** | 99.4 s | 100.2 s | 77.6 s | 1,503 s | 9,561 s | – |
 
+Docling and PyMuPDF4LLM ran on machines of their own: the README sets them against the time of `load()` on those
+machines, so their multiples there are not these seconds divided by those of `load()` here.
+
 Median time of a file:
 
 | Median ms | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
@@ -398,18 +401,18 @@ Each format on its own, not in the mean, counted by its questions:
 
 | Format, set, scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DOC, second draw, file known | 49 questions | 61.2 | 67.3 | 65.3 | 63.3 | 12.2 | 51.0 | – |
-| DOC, second draw, whole index | 49 questions | 51.0 | 49.0 | 51.0 | 42.9 | 12.2 | 36.7 | – |
-| DOC, first draw, file known | 53 questions | 73.6 | 77.4 | 79.2 | 75.5 | 13.2 | 66.0 | – |
-| DOC, first draw, whole index | 53 questions | 52.8 | 58.5 | 60.4 | 56.6 | 13.2 | 50.9 | – |
-| XLS, second draw, file known | 48 questions | 62.5 | 72.9 | 79.2 | 68.8 | 56.2 | 41.7 | – |
-| XLS, second draw, whole index | 48 questions | 41.7 | 35.4 | 37.5 | 33.3 | 16.7 | 25.0 | – |
-| XLS, first draw, file known | 49 questions | 59.2 | 73.5 | 75.5 | 73.5 | 67.3 | 40.8 | – |
-| XLS, first draw, whole index | 49 questions | 34.7 | 22.4 | 20.4 | 26.5 | 16.3 | 18.4 | – |
-| PPT, second draw, file known | 49 questions | 65.3 | 67.3 | 69.4 | 71.4 | 6.1 | 65.3 | – |
-| PPT, second draw, whole index | 49 questions | 59.2 | 49.0 | 46.9 | 51.0 | 6.1 | 46.9 | – |
-| PPT, first draw, file known | 52 questions | 80.8 | 80.8 | 84.6 | 84.6 | 7.7 | 86.5 | – |
-| PPT, first draw, whole index | 52 questions | 65.4 | 46.2 | 53.8 | 48.1 | 7.7 | 50.0 | – |
+| DOC, second draw, file known | 43 questions | 55.8 | 62.8 | 60.5 | 58.1 | 0.0 | 44.2 | – |
+| DOC, second draw, whole index | 43 questions | 44.2 | 41.9 | 44.2 | 34.9 | 0.0 | 27.9 | – |
+| DOC, first draw, file known | 46 questions | 69.6 | 73.9 | 76.1 | 71.7 | 0.0 | 60.9 | – |
+| DOC, first draw, whole index | 46 questions | 45.7 | 52.2 | 54.3 | 50.0 | 0.0 | 43.5 | – |
+| XLS, second draw, file known | 43 questions | 58.1 | 69.8 | 76.7 | 65.1 | 51.2 | 34.9 | – |
+| XLS, second draw, whole index | 43 questions | 34.9 | 27.9 | 30.2 | 25.6 | 7.0 | 16.3 | – |
+| XLS, first draw, file known | 43 questions | 53.5 | 69.8 | 72.1 | 69.8 | 62.8 | 32.6 | – |
+| XLS, first draw, whole index | 43 questions | 25.6 | 11.6 | 9.3 | 16.3 | 4.7 | 7.0 | – |
+| PPT, second draw, file known | 46 questions | 63.0 | 65.2 | 67.4 | 69.6 | 0.0 | 63.0 | – |
+| PPT, second draw, whole index | 46 questions | 56.5 | 45.7 | 43.5 | 47.8 | 0.0 | 43.5 | – |
+| PPT, first draw, file known | 48 questions | 79.2 | 79.2 | 83.3 | 83.3 | 0.0 | 85.4 | – |
+| PPT, first draw, whole index | 48 questions | 62.5 | 41.7 | 50.0 | 43.8 | 0.0 | 45.8 | – |
 
 ### Questions without text, new public files
 
@@ -453,14 +456,14 @@ New public files, each format on its own and counted by its questions:
 
 | Format, set, scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DWG, second draw, file known | 47 questions | 72.3 | 63.8 | 12.8 | 12.8 | 12.8 | 12.8 | – |
-| DWG, second draw, whole index | 47 questions | 38.3 | 21.3 | 12.8 | 12.8 | 12.8 | 12.8 | – |
-| DWG, first draw, file known | 55 questions | 74.5 | 65.5 | 7.3 | 7.3 | 7.3 | 7.3 | – |
-| DWG, first draw, whole index | 55 questions | 54.5 | 18.2 | 7.3 | 7.3 | 7.3 | 7.3 | – |
-| DXF, second draw, file known | 50 questions | 60.0 | 62.0 | 24.0 | 24.0 | 24.0 | 24.0 | – |
-| DXF, second draw, whole index | 50 questions | 40.0 | 28.0 | 24.0 | 24.0 | 24.0 | 24.0 | – |
-| DXF, first draw, file known | 36 questions | 75.0 | 63.9 | 25.0 | 30.6 | 30.6 | 25.0 | – |
-| DXF, first draw, whole index | 36 questions | 52.8 | 25.0 | 25.0 | 25.0 | 25.0 | 25.0 | – |
+| DWG, second draw, file known | 41 questions | 68.3 | 58.5 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DWG, second draw, whole index | 41 questions | 29.3 | 9.8 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DWG, first draw, file known | 51 questions | 72.5 | 62.7 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DWG, first draw, whole index | 51 questions | 51.0 | 11.8 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DXF, second draw, file known | 38 questions | 47.4 | 50.0 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DXF, second draw, whole index | 38 questions | 21.1 | 5.3 | 0.0 | 0.0 | 0.0 | 0.0 | – |
+| DXF, first draw, file known | 27 questions | 66.7 | 51.9 | 0.0 | 7.4 | 7.4 | 0.0 | – |
+| DXF, first draw, whole index | 27 questions | 37.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | – |
 
 ## Other formats, benchmark files
 
@@ -551,11 +554,14 @@ Words of a file's own XML that a reader left out without a notice, per 1,000 wor
 
 | Reader | DOCX | PPTX | XLSX | XLSM |
 | --- | ---: | ---: | ---: | ---: |
-| DocTwill `load()` | 0.21 | 0.32 | 0.0041 | 0.030 |
-| Apache Tika 3.3.1 | 0.34 | 0.51 | 0.75 | 0.26 |
-| Xberg 1.5.5 | 5.0 | 2.3 | 1.0 | 17 |
-| MarkItDown 0.1.10 | 4.9 | 13 | 17 | 28 |
-| Docling 2.159.0 † | 13 | 16 | 1.5 | 6.1 |
+| DocTwill `load()` | 0.17 | 0.22 | 0.00048 | 0.0050 |
+| Apache Tika 3.3.1 | 0.29 | 0.83 | 0.099 | 0.45 |
+| Xberg 1.5.5 | 4.2 | 3.2 | 1.3 | 8.5 |
+| MarkItDown 0.1.10 | 4.8 | 14 | 16 | 46 |
+| Docling 2.159.0 † | 12 | 20 | 17 | 270 |
+
+`ingest()` has no row: its run did not record what it leaves out on purpose (hidden sheets, rows and columns), so this
+count would take those words as lost without a notice.
 
 One notice excuses every missing word of its file, and the readers give notices very differently: `load()` gives one on
 67 % of the XLSM files, Tika on 6 %, Xberg on 16 %, MarkItDown on 5 %, Docling on 12 %. On the files for which no reader
@@ -601,7 +607,7 @@ hash from the half of the new public files that was also used to find faults, on
 (8 vCPU on 4 cores, 32 GiB, nothing else on them). Three machines read every file with DocTwill, Tika, Xberg and
 MarkItDown, and a file's time is the median of the three; four more machines each read a quarter of the files with
 Docling and DocTwill, and two each read half of the PDFs with PyMuPDF4LLM and DocTwill. So each reader is set against
-DocTwill's times from the same machines, and totals from different machines are not compared.
+DocTwill's times from the same machines, and the seconds of Docling and PyMuPDF4LLM add up what their own machines read.
 
 Docling is made for a GPU: in our own trial on 20 PDFs, on another machine, a GPU took 67 s and the processor 1,978 s.
 `load()` reads a PDF of four or more pages on up to four threads, Tika on the calling thread ([how each reader was
@@ -617,7 +623,7 @@ Seconds on the files that both read (the other reader's to DocTwill `load()`'s, 
 | Docling 2.159.0 † | 7,830.4 to 26.3 (297.24) | 335.6 to 2.5 (132.03) | 559.5 to 3.4 (163.22) | 302.7 to 9.9 (30.56) | 561.9 to 6.6 (85.10) | 9,590.1 to 48.8 (196.44) |
 | PyMuPDF4LLM 2.2 †, PDF only | 1,704.2 to 37.1 (45.99) |  |  |  |  |  |
 
-Each reader over all 2,000 files, also DOC, XLS, PPT and drawings, so the values differ from those of the README; the first document is counted from the start of the process to the end of its first file, a five-page PDF. Docling 2.159.0 and PyMuPDF4LLM 2.2 have no total here: each of their machines read a part of the files, so a total would add up times from different machines.
+Each reader over all 2,000 files, also DOC, XLS, PPT and drawings, so the values differ from those of the README; the first document is counted from the start of the process to the end of its first file, a five-page PDF. Docling 2.159.0 and PyMuPDF4LLM 2.2 have no total here, since neither read all 2,000 files on one machine as the others did.
 
 | Reader | Seconds, all 2,000 files | First document ms |
 | --- | ---: | ---: |
