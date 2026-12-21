@@ -198,7 +198,7 @@ from 56.1 to 55.9 % (marked in the table above).
 **Formulas and macros of workbooks**, the blind set's own block: 120 questions from 53 makers, with Tika as installed
 and Tika with its extraction of macros switched on. `ingest()` minus Tika as installed: +11.2 (+5.2 to +17.9) given the
 right file, +6.3 (+0.9 to +12.6) searching all files; minus Tika with macros on, given the right file: −6.3 (−17.1 to
-+5.5). No second judge graded these answers, so we claim no advantage from that lead.
++5.5). No second judge graded these answers, so we claim no advantage from the lead over Tika as installed.
 
 | Scope | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on |
 | --- | ---: | ---: | ---: | ---: |
