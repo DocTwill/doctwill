@@ -419,9 +419,10 @@ pub(super) fn passage(
             json!({"sheet":name}),
         ));
     }
-    // Macros that start by themselves are the ones that nobody looks for.
+    // Macros that start by themselves (or from Ribbon customUI) are listed in the overview.
     let bound = controls
         .iter()
+        .filter(|control| !text(control, "sheet").is_empty())
         .map(|control| (text(control, "module"), text(control, "procedure")));
     let bound: HashSet<_> = bound.collect();
     let when = |p: &Value| -> Vec<String> {

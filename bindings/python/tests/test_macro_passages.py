@@ -535,3 +535,49 @@ End Sub"""
     assert "Load" in index and "more than rate" in index
     assert "when you click the button “Apply Markup” on sheet Plan" in index
     assert "at B2" not in index
+
+
+def test_ribbon_custom_ui_links_callbacks_and_skips_hidden_controls(tmp_path):
+    code = """Sub InitRibbon(ribbon As IRibbonUI)
+    Worksheets("Plan").Range("A1").Value = "Ready"
+End Sub
+Sub ExportLedger(control As IRibbonControl)
+    Worksheets("Plan").Range("C5").Value = "Exported"
+End Sub
+Sub HiddenAction(control As IRibbonControl)
+    Worksheets("Plan").Range("C6").Value = "Secret"
+End Sub"""
+    custom_ui = (
+        b'<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="InitRibbon">'
+        b'<ribbon><tabs><tab id="t1" label="Finance Tools">'
+        b'<group id="g1" label="Ledger">'
+        b'<button id="b1" label="Export Ledger" onAction="ExportLedger"/>'
+        b'<button id="b2" label="Hidden Export" visible="false" onAction="HiddenAction"/>'
+        b"</group></tab></tabs></ribbon></customUI>"
+    )
+    rel = (
+        b'<Relationship Id="rIdUi" '
+        b'Type="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility" '
+        b'Target="customUI/customUI14.xml"/>'
+    )
+    raw = macro_book(modules(("RibbonMod", "Module", code)), rows=LOADS)
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as zin, zipfile.ZipFile(out, "w") as zout:
+        for item in zin.namelist():
+            payload = zin.read(item)
+            if item == "_rels/.rels":
+                payload = payload.replace(b"</Relationships>", rel + b"</Relationships>")
+            zout.writestr(item, payload)
+        zout.writestr("customUI/customUI14.xml", custom_ui)
+    path = tmp_path / "ribbon.xlsm"
+    path.write_bytes(out.getvalue())
+    (doc,) = doctwill.ingest(path)
+    assert doc.status == "ok", doc.warnings
+    procs = {p["evidence"][0]["procedure"]: p for p in doc.chunks if p["kind"] == "procedure"}
+    assert "Starts when the ribbon loads" in procs["InitRibbon"]["text"]
+    export = procs["ExportLedger"]
+    assert "Starts when you click the ribbon button “Export Ledger” on tab Finance Tools" in export["text"]
+    assert "Export Ledger" in export["index_text"]
+    assert "Hidden Export" not in json.dumps([dict(c) for c in doc.chunks], ensure_ascii=False)
+    (ov,) = [p for p in doc.chunks if p["kind"] == "workbook"]
+    assert "ribbon button “Export Ledger” on tab Finance Tools" in ov["text"]

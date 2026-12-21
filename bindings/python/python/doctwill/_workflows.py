@@ -206,7 +206,11 @@ def add_workflows(graph, inventory):
     for control in inventory["controls"]:
         label, target, sheet = control["label"], control["target"], control["sheet"]
         proc_id = by_name.get((control.get("module"), control.get("procedure")))
-        loc = {"sheet": sheet, "control": label}
+        loc = {"control": label}
+        if sheet:
+            loc["sheet"] = sheet
+        if tab := control.get("tab"):
+            loc["tab"] = tab
         if cell := control.get("cell"):
             loc["cell"] = cell
         bid = graph.add(

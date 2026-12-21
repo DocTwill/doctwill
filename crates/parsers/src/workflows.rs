@@ -129,6 +129,130 @@ fn controls(
     buttons
 }
 
+/// Read Ribbon customUI callbacks (Office 2007/2010+ XML extensibility) and attach them
+/// as triggers on resolved VBA procedures. Prefer Excel 2010+ (customUI14) when both exist.
+fn ribbon(
+    zip: &mut Package<'_>,
+    procedures: &mut [analysis::Procedure],
+    symbols: &analysis::Symbols,
+) -> Vec<Value> {
+    let Ok(rels_xml) = crate::tree::text(zip, "_rels/.rels") else {
+        return vec![];
+    };
+    let Ok(rels_doc) = crate::tree::parse(&rels_xml) else {
+        return vec![];
+    };
+    let (mut ui14, mut ui07) = (None, None);
+    for n in rels_doc.descendants().filter(|n| n.is_element()) {
+        if n.tag_name().name() != "Relationship" || n.attribute("TargetMode") == Some("External") {
+            continue;
+        }
+        let (Some(kind), Some(target)) = (n.attribute("Type"), n.attribute("Target")) else {
+            continue;
+        };
+        let path = target.trim_start_matches('/').to_owned();
+        if kind.ends_with("/2007/relationships/ui/extensibility") {
+            ui14.get_or_insert(path);
+        } else if kind.ends_with("/2006/relationships/ui/extensibility") {
+            ui07.get_or_insert(path);
+        }
+    }
+    let Some(part) = ui14.or(ui07) else {
+        return vec![];
+    };
+    let Ok(xml) = crate::tree::text(zip, &part) else {
+        return vec![];
+    };
+    let Ok(doc) = crate::tree::parse(&xml) else {
+        return vec![];
+    };
+    let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut found = vec![];
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        if node
+            .attribute("visible")
+            .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0")
+        {
+            continue;
+        }
+        let tag = node.tag_name().name();
+        if tag == "customUI"
+            && let Some(on_load) = node
+                .attribute("onLoad")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let target = on_load.strip_prefix("[0]!").unwrap_or(on_load);
+            if let Some(i) = symbols.lookup("", target) {
+                let trig = "when the ribbon loads".to_owned();
+                if !procedures[i].triggers.contains(&trig) {
+                    procedures[i].triggers.push(trig);
+                }
+            }
+            continue;
+        }
+        let Some(action) = node
+            .attribute("onAction")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let hidden_ancestor = node.ancestors().skip(1).any(|a| {
+            a.attribute("visible")
+                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0")
+        });
+        if hidden_ancestor {
+            continue;
+        }
+        let label = node
+            .attribute("label")
+            .or_else(|| node.attribute("screentip"))
+            .or_else(|| node.attribute("id"))
+            .map(clean)
+            .unwrap_or_default();
+        let tab = node
+            .ancestors()
+            .find(|a| a.tag_name().name() == "tab")
+            .and_then(|t| t.attribute("label"))
+            .map(clean)
+            .filter(|s| !s.is_empty());
+        let target = action.strip_prefix("[0]!").unwrap_or(action).to_owned();
+        let what = match tag {
+            "button" | "splitButton" => "ribbon button",
+            "toggleButton" => "ribbon toggle button",
+            "checkBox" => "ribbon check box",
+            "dropDown" | "comboBox" | "gallery" => "ribbon list",
+            _ => "ribbon control",
+        };
+        let mut entry = json!({
+            "sheet": "",
+            "label": label,
+            "target": target,
+            "cell": Value::Null,
+            "kind": "Ribbon",
+        });
+        if let Some(tab) = &tab {
+            entry["tab"] = json!(tab);
+        }
+        if let Some(i) = symbols.lookup("", &target) {
+            let proc = &mut procedures[i];
+            entry["module"] = json!(proc.module);
+            entry["procedure"] = json!(proc.name);
+            let where_ = tab
+                .as_ref()
+                .map(|t| format!(" on tab {t}"))
+                .unwrap_or_default();
+            let trig = format!("when you click the {what} “{label}”{where_}");
+            if !proc.triggers.contains(&trig) {
+                proc.triggers.push(trig);
+            }
+        }
+        found.push(entry);
+    }
+    found
+}
+
 /// What the sheets call the places that macros work on.
 pub(super) trait Names {
     /// The name of one cell.
@@ -297,15 +421,12 @@ pub(super) fn inspect(
         }
     }
     let mut buttons = controls(names, shapes, &context, &mut procedures, &symbols);
+    buttons.extend(ribbon(&mut zip, &mut procedures, &symbols));
     if describe::describe(&mut procedures, &context, limit).is_none() {
         procedures.clear();
-        buttons = controls(
-            names,
-            shapes,
-            &context,
-            &mut procedures,
-            &analysis::Symbols::default(),
-        );
+        let empty = analysis::Symbols::default();
+        buttons = controls(names, shapes, &context, &mut procedures, &empty);
+        buttons.extend(ribbon(&mut zip, &mut procedures, &empty));
         status = "unreadable";
     }
     if status == "parsed" && symbols.incomplete {
