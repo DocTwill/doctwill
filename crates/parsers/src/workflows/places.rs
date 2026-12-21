@@ -1319,9 +1319,17 @@ impl Places {
                     let label = format!("{RIGHTMOST}{row}");
                     base = base.relative(label);
                 } else if let Some(label) = &base.label
-                    && (label == CELL || label == SELECTION)
+                    && base.address.is_none()
+                    && !base.vague
                 {
-                    let label = format!("the end of the list from {label} going {direction}");
+                    let label = if label == CELL
+                        || label == SELECTION
+                        || (!label.starts_with("the end of the list") && label.len() <= 80)
+                    {
+                        format!("the end of the list from {label} going {direction}")
+                    } else {
+                        format!("the end of the list going {direction}")
+                    };
                     base = base.relative(label);
                 } else {
                     let at = base.address.as_deref()?;

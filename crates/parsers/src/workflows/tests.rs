@@ -2103,3 +2103,47 @@ fn userform_titles_and_control_captions_appear_in_triggers_and_open_steps() {
         by_name["CommandButton1_Click"]
     );
 }
+
+#[test]
+fn cell_insert_keeps_active_sheet_and_chained_offset_end_resolves() {
+    let procs = read(
+        r#"Sub ReformatColumn()
+    Sheets("Payroll").Select
+    Range("H19:H40").Select
+    Selection.Insert Shift:=xlToRight
+    Range("H19").Select
+    Selection.Copy
+    Range("H19:H40").Select
+    Selection.PasteSpecial Paste:=xlPasteFormulas
+    Selection.Copy
+    Selection.PasteSpecial Paste:=xlPasteValues
+    Range("I19:I40").Select
+    Selection.Delete Shift:=xlToLeft
+    ActiveSheet.Protect
+    ActiveCell.Offset(0, 1).Range("A1").Select
+    Selection.End(xlDown).Select
+    Range(Selection, Selection.End(xlDown)).Select
+    Selection.ClearContents
+End Sub"#,
+    )
+    .unwrap();
+    let desc = &procs[0].description;
+    assert!(desc.contains("inserts cells at Payroll!H19:H40"), "{desc}");
+    assert!(desc.contains("copies Payroll!H19"), "{desc}");
+    assert!(
+        desc.contains("pastes formulas into Payroll!H19:H40"),
+        "{desc}"
+    );
+    assert!(
+        desc.contains("pastes values into Payroll!H19:H40"),
+        "{desc}"
+    );
+    assert!(desc.contains("deletes Payroll!I19:I40"), "{desc}");
+    assert!(desc.contains("protects sheet Payroll"), "{desc}");
+    assert!(!desc.contains("in the active workbook"), "{desc}");
+    assert!(!desc.contains("can select other cells"), "{desc}");
+    assert!(
+        !desc.contains("unresolved actions or runtime values"),
+        "{desc}"
+    );
+}

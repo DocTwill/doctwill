@@ -1482,9 +1482,13 @@ impl Line<'_> {
                             && t.key(n) == "."
                             && matches!(t.key(n + 1), "cut" | "delete" | "insert")
                     });
-            match cells && self.state.places.selection.is_none() {
-                true => self.state.expires(None),
-                false => self.state.shifted(None),
+            if cells {
+                self.state.expires(None);
+                if self.state.places.selection.is_some() {
+                    self.state.change(Update::Selection);
+                }
+            } else {
+                self.state.shifted(None);
             }
         } else if count > self.state.active_edits - previous {
             self.state.switch(Book::Unknown);
@@ -2563,6 +2567,23 @@ impl Line<'_> {
                 }
             }
             "paste" | "pastespecial" => {
+                let verb = if method == "pastespecial" {
+                    match args.arg("paste", 0).key(0) {
+                        "xlpastevalues" => "pastes values into",
+                        "xlpasteformulas" => "pastes formulas into",
+                        "xlpasteformats" => "pastes formats into",
+                        "xlpastevaluesandnumberformats" => "pastes values and number formats into",
+                        "xlpasteformulasandnumberformats" => {
+                            "pastes formulas and number formats into"
+                        }
+                        "xlpastecomments" | "xlpastecommentsandthreadednotes" => {
+                            "pastes notes into"
+                        }
+                        _ => "pastes into",
+                    }
+                } else {
+                    "pastes into"
+                };
                 if p.is_sheet() {
                     let dest = args.arg("destination", 0);
                     let to = if args.is_empty() {
@@ -2583,9 +2604,9 @@ impl Line<'_> {
                     if to.is_none() {
                         self.dynamic()
                     }
-                    self.place("paste", "pastes into", to.as_ref().unwrap_or(p), "")
+                    self.place("paste", verb, to.as_ref().unwrap_or(p), "")
                 } else {
-                    self.place("paste", "pastes into", p, "")
+                    self.place("paste", verb, p, "")
                 }
             }
             "autofill" => {
