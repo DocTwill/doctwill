@@ -5,8 +5,10 @@ DocTwill and five other readers read the same files: [Apache Tika](https://tika.
 0.1.10, [Docling](https://github.com/docling-project/docling) 2.159.0 and [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/)
 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules.
 The first section gives the README's numbers, measured with DocTwill 0.3.1 as it says there; every later section names
-in its first sentence the version that it holds. The rules for every number and claim of this page were fixed before the first held-out score:
-[CONDITIONS.md](../benchmarks/claims/CONDITIONS.md).
+in its first sentence the version that it holds. The rules for the numbers of the frozen build of 0.2.0 were fixed
+before the first held-out score ([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md)); those for 0.3.0 and 0.3.1, the
+fourth question set and its block on macros among them, were fixed before any score of 0.3.0, and 0.3.1 was measured by
+them ([CONDITIONS-030.md](../benchmarks/claims/CONDITIONS-030.md)).
 
 ## The README's numbers: PDF and Office files only
 

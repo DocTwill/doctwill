@@ -175,12 +175,12 @@ time-out, a crash or a memory stop; measured with 0.2.0). But it gives none of a
 Tika: in 23 of every 10,000 PDF and Office files in which a person sees words, Tika in 12, measured with 0.2.0.
 Searching all files, its text gives fewer right answers than Tika's (35 % against 39 %). `ingest()`, which also cuts the
 text into passages for search, takes as long as Tika (both take 2.0× the time of `load()`, measured with 0.3.0). Given
-the right file, Tika answers more questions right than `ingest()` in every set, on the blind set by 4.9 points, beyond
-the measuring error; searching all files, `ingest()` is level with Tika. DocTwill is behind Docling on page layout and
-behind Tika on the words of a PDF (the words measured with 0.2.0). OCR was off in every reader, so a scan gives no text
-in any of them. How well a scan is read depends on the OCR model that you choose, so we did not measure it; two of the
-eight categories of olmOCR-bench are scans, where every reader scores what an empty page scores; they narrow the gaps
-between the totals and change no order.
+the right file, Tika answers more questions right than `ingest()`: on the blind set by 4.9 points, beyond the measuring
+error, and by less in the other three sets, within it; searching all files, `ingest()` is level with Tika. DocTwill is
+behind Docling on page layout and behind Tika on the words of a PDF (the words measured with 0.2.0). OCR was off in
+every reader, so a scan gives no text in any of them. How well a scan is read depends on the OCR model that you choose,
+so we did not measure it; two of the eight categories of olmOCR-bench are scans, where every reader scores what an empty
+page scores; they narrow the gaps between the totals and change no order.
 Each number of these tables, with its counts: [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only).
 
 ### Right answers when used for search (RAG)
@@ -239,12 +239,12 @@ over the files for which the reader gave words.
 | Excel with macros (0.2.0) | **89.7 %** | – | 62.0 % | 62.9 % | 33.8 % | 53.9 % | – |
 
 Counted over all words together, a few very large files decide the result. Xberg, MarkItDown and Docling cut the largest
-workbooks short or do not read them, and give 22 %, 29 % and 51 % of all Excel words, DocTwill 100 % and Tika 99 %;
-these sums are on [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only). Tika ran with
-its default settings, which also print slide masters and speaker notes. Counted on the 73,056 PDF and Office files,
-among the 104,049 new public files, in which a person sees words. `ingest()` was not counted on its own. Excel counts
-values the way the sheet shows them, so 12.5 % and not 0.125. In PDF, DocTwill leaves out page numbers and repeated page
-headers on purpose and lists them in `metadata["page_furniture"]`; that is part of its gap to Tika.
+workbooks short or do not read them, and give 22 %, 29 % and 51 % of all Excel words, DocTwill 100 % and Tika 99 %
+(0.2.0); these sums are on [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only). Tika
+ran with its default settings, which also print slide masters and speaker notes. Counted on the 73,056 PDF and Office
+files, among the 104,049 new public files, in which a person sees words. `ingest()` was not counted on its own. Excel
+counts values the way the sheet shows them, so 12.5 % and not 0.125. In PDF, DocTwill leaves out page numbers and
+repeated page headers on purpose and lists them in `metadata["page_furniture"]`; that is part of its gap to Tika.
 
 ### Speed
 
