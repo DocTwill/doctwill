@@ -6076,6 +6076,25 @@ impl PdfDocument {
                                 text.push('\n');
                             }
                         }
+                    } else if y_diff >= prev.font_size.max(span.font_size).max(1.0)
+                        && gap < FORWARD_GAP_K * prev.font_size.max(span.font_size).max(1.0)
+                    {
+                        // Stacked single-spaced lines (1.0..1.2 em leading), not a
+                        // kerned run. Checked before `gap < -1.0` so an indented
+                        // new paragraph (+1.0..1.5 em right of the previous line's
+                        // origin while starting left of its right edge) does not
+                        // fall into the `gap < -1.0` dead zone and glue onto the
+                        // previous line (`points.Although`, `crystals.One`).
+                        //
+                        // One em is the bound: a real line advance is at least
+                        // that (normal leading is ~1.1-1.2 em) and a superscript
+                        // shift is less (a footnote marker raised over a 7.04 pt
+                        // comma sits at 0.82 em, two stacked 7.24 pt labels at
+                        // 1.10 em). The gap bound leaves wide-gap column boundaries
+                        // to the arm below.
+                        if !hangul_midword_wrap && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
                     } else if gap < -1.0 {
                         let fs = span.font_size.max(prev.font_size).max(6.0);
                         if gap < -(fs * 20.0) {
@@ -6204,36 +6223,6 @@ impl PdfDocument {
                             // fraction denominator sits ~2 em back, failing
                             // the half-em origin test; and CJK glyphs advance
                             // an em at a time and never overlap backwards.
-                            text.push('\n');
-                        }
-                    } else if y_diff >= prev.font_size.max(span.font_size).max(1.0)
-                        && gap < FORWARD_GAP_K * prev.font_size.max(span.font_size).max(1.0)
-                    {
-                        // Stacked lines, not a kerned run.
-                        //
-                        // `same_line_threshold` allows 1.2x the SMALLER font so
-                        // normal leading does not produce false breaks, which for
-                        // two spans of the same size admits everything below
-                        // 1.2 em -- including a plain single-spaced line advance.
-                        // A wrapped line is normally caught further down by its
-                        // large negative `delta_x` (it restarts at the left
-                        // margin), but stacked table-header labels start at or
-                        // to the RIGHT of the line above, so the gap is ~0 and
-                        // no arm here separates them: "Latency" over
-                        // "Efficiency" came out as "LatencyEfficiency".
-                        //
-                        // One em is the bound: a real line advance is at least
-                        // that (normal leading is ~1.2 em) and a superscript
-                        // shift is less, so the two separate cleanly. Measured —
-                        // a footnote marker raised over a 7.04 pt comma sits at
-                        // 0.82 em, two stacked 7.24 pt labels at 1.10 em. An
-                        // earlier 0.8 bound fell between them and split the
-                        // marker onto its own line: the marker's own run is
-                        // small, so max_fs is small and the shift is a much
-                        // larger fraction of it than the ~0.3 em a superscript
-                        // costs against body text. The gap bound leaves the
-                        // wide-gap column boundary below untouched.
-                        if !text.ends_with('\n') {
                             text.push('\n');
                         }
                     } else if y_diff > 2.0
