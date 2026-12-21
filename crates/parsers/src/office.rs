@@ -361,6 +361,28 @@ fn read(
                 media.odp(&mut package, &out.limits, &xml, &styles);
                 media.report(out, session, &bytes);
             }
+            let mut formulas = std::collections::HashMap::new();
+            if matches!(format, Format::Odt | Format::Odp) {
+                let mut candidates = Vec::new();
+                for i in 0..package.len() {
+                    if let Ok(part) = package.by_index_data(i)
+                        && let Ok(name) = std::str::from_utf8(part.name_raw())
+                        && let Some(folder) = name.strip_suffix("/content.xml")
+                        && !folder.is_empty()
+                    {
+                        candidates
+                            .push((name.to_owned(), folder.trim_start_matches("./").to_owned()));
+                    }
+                }
+                for (name, key) in candidates {
+                    if let Ok(part_xml) = crate::tree::text(&mut package.zip, &name)
+                        && part_xml.contains("http://www.w3.org/1998/Math/MathML")
+                        && let Some(rendered) = crate::markup::mathml(&part_xml)
+                    {
+                        formulas.insert(key, rendered);
+                    }
+                }
+            }
             let metafiles = matches!(format, Format::Odt | Format::Odp)
                 && (0..package.len()).any(|i| {
                     package.by_index_data(i).is_ok_and(|part| {
@@ -381,6 +403,7 @@ fn read(
                     None,
                     &xml,
                     &styles,
+                    &formulas,
                     session.options.location_markers,
                 );
             }
@@ -405,7 +428,7 @@ fn read(
                 parts: &mut parts,
             };
             let markers = pictures.session.options.location_markers;
-            return crate::odf::parse(out, Some(pictures), &xml, &styles, markers);
+            return crate::odf::parse(out, Some(pictures), &xml, &styles, &formulas, markers);
         }
         // The chart reader needs a new directory only after a rewrite.
         let size = aligned.as_ref().map_or(bytes.len(), Vec::len);

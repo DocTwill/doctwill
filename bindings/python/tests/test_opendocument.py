@@ -858,3 +858,50 @@ def test_ods_cell_annotations_are_counted_as_hidden_notes():
     assert doc.metadata["hidden_content"]["notes"] == 4
     assert doc.metadata["hidden_content"]["sheets"] == 1
     assert "note" not in doc.content.lower() and "Pump" in doc.content and "Plain" in doc.content
+
+
+def test_odf_embedded_mathml_formulas_are_read_and_hidden_ones_stay_out():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    math_emc = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow>"
+        '<annotation encoding="StarMath 5.0">E = m c^2</annotation></semantics></math>'
+    )
+    math_frac = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mfrac><mi>a</mi><mi>b</mi></mfrac>"
+        '<annotation encoding="StarMath 5.0">a over b</annotation></semantics></math>'
+    )
+    math_hid = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mi>SecretFormula</mi></semantics></math>"
+    )
+
+    def pack(fmt, body, extra):
+        root = "office:document-content"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(
+                "content.xml",
+                f"<{root} {SPACES} {xlink}><office:body>"
+                f"<office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
+            )
+            for name, xml in extra.items():
+                z.writestr(name, xml)
+        return doctwill.load_bytes(f"math.{fmt}", buf.getvalue())
+
+    odt_body = p(
+        'Energy <draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>.'
+        '<draw:frame draw:display="none"><draw:object xlink:href="./Object 2"/></draw:frame>'
+    )
+    doc = pack("odt", odt_body, {"Object 1/content.xml": math_emc, "Object 2/content.xml": math_hid})
+    assert "Energy E=mc^{2}." in doc.content
+    assert "SecretFormula" not in doc.content and not doc.warnings
+
+    odp_body = (
+        '<draw:page draw:name="s1"><draw:frame>'
+        '<draw:object xlink:href="Formula-1/"/></draw:frame></draw:page>'
+    )
+    deck = pack("odp", odp_body, {"Formula-1/content.xml": math_frac})
+    assert "(a)/(b)" in deck.content and not deck.warnings
+    assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}

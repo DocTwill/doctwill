@@ -57,6 +57,24 @@ fn formula(tag: &str) -> bool {
     )
 }
 
+/// Extract readable text from a standalone MathML `<math>` element.
+pub(crate) fn mathml(xml: &str) -> Option<String> {
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "math" {
+        return None;
+    }
+    mathml_node(root)
+}
+
+/// Extract readable text from an inline MathML `<math>` element node.
+pub(crate) fn mathml_node(node: roxmltree::Node<'_, '_>) -> Option<String> {
+    let mut words = Words::default();
+    Node::Xml(node).text(&mut words, 0).ok()?;
+    let text = words.finish();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Parts of MathML whose children are operands, not text.
 fn operation(tag: &str) -> bool {
     matches!(

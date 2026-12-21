@@ -263,6 +263,8 @@ pub(super) struct Styles<'a> {
     pub pictures: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
     pub metafiles: bool,
+    /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
+    pub formulas: Option<&'a HashMap<String, String>>,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
@@ -342,6 +344,28 @@ fn frame_is_cut(node: Element<'_>, styles: &Styles<'_>) -> bool {
         }
     }
     false
+}
+
+/// Resolve an embedded MathML formula from `<draw:object xlink:href="...">` or an inline `<math>`.
+fn object_formula<'a>(
+    node: Element<'a>,
+    formulas: Option<&'a HashMap<String, String>>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if let Some(href) = attr(node, "href")
+        && let Some(map) = formulas
+    {
+        let key = href.trim_start_matches("./").trim_end_matches('/');
+        if let Some(text) = map.get(key) {
+            return Some(std::borrow::Cow::Borrowed(text.as_str()));
+        }
+    }
+    let math = node.children().find(|n| {
+        tag(*n) == "math"
+            && n.tag_name()
+                .namespace()
+                .is_some_and(|ns| ns.contains("MathML"))
+    })?;
+    crate::markup::mathml_node(math).map(std::borrow::Cow::Owned)
 }
 
 /// External hyperlink targets that remain meaningful outside an OpenDocument package.
@@ -629,7 +653,12 @@ impl<'a> Styles<'a> {
                     self.hide(line);
                     self.unseen(child);
                 }
-                "script" | "object" | "object-ole" | "binary-data" => (),
+                "object" => {
+                    if let Some(formula) = object_formula(child, self.formulas) {
+                        line.write(&formula);
+                    }
+                }
+                "script" | "object-ole" | "binary-data" => (),
                 // The name of a picture. The field with the title of the document shows.
                 "title" | "desc"
                     if child
@@ -980,6 +1009,7 @@ pub(super) fn parse(
     pictures: Option<Pictures<'_, '_, '_>>,
     content: &str,
     common: &str,
+    formulas: &HashMap<String, String>,
     markers: bool,
 ) -> Result<()> {
     let format = out.doc.metadata.format;
@@ -1014,6 +1044,7 @@ pub(super) fn parse(
     );
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.metafiles = want_metafiles;
+    styles.formulas = (!formulas.is_empty()).then_some(formulas);
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
         for root in std::iter::once(body).chain(shared.as_ref().map(|t| t.root_element())) {
@@ -1074,6 +1105,7 @@ pub(super) fn parse(
                 let mut s = Styles::new(shared.root_element(), None);
                 s.pictures = reader.styles.pictures;
                 s.metafiles = reader.styles.metafiles;
+                s.formulas = reader.styles.formulas;
                 s
             });
             (masters, ms)
@@ -1294,7 +1326,14 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "table" => return self.table(out, node, None, depth),
             "annotation" => return self.comment(out, node, depth),
             // The number of a note is in its paragraph, and deleted text is not in the document.
-            "notes" | "note-citation" | "tracked-changes" | "object" => return Ok(()),
+            "notes" | "note-citation" | "tracked-changes" => return Ok(()),
+            "object" => {
+                if let Some(formula) = object_formula(node, self.styles.formulas) {
+                    let source = self.source(out);
+                    out.block(&formula, Kind::Text, source, None)?;
+                }
+                return Ok(());
+            }
             "image" if self.styles.pictures || self.styles.metafiles => {
                 return self.picture(out, node);
             }
