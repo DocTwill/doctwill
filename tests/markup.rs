@@ -1011,6 +1011,28 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
 }
 
 #[test]
+fn rtf_nested_table_preserves_preceding_outer_cell_text() {
+    let doc = rtf(r"{\rtf1\ansi
+\trowd\cellx2000\cellx4000
+\intbl OuterLeft\cell OuterRight{\*\nesttableprops\trowd\cellx1000}\intbl\itap2 InnerCell\nestcell\nestrow\cell\row
+}");
+    assert_eq!(doc.tables.len(), 2, "{}", doc.content);
+    assert!(
+        doc.content.contains("| OuterLeft | OuterRight |"),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("| InnerCell |"), "{}", doc.content);
+    assert!(
+        !doc.content.contains("OuterRightInnerCell"),
+        "{}",
+        doc.content
+    );
+    let parent = doc.tables[1].parent_cell.as_ref().unwrap();
+    assert_eq!((parent.table_index, parent.row, parent.column), (0, 1, 2));
+}
+
+#[test]
 fn rtf_reads_unicode_escapes_code_pages_and_symbols() {
     let doc = rtf(
         r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}{\f1\fcharset136 PMingLiU;}{\f2\fcharset2 Symbol;}{\f3\fcharset128 MS Mincho;}}

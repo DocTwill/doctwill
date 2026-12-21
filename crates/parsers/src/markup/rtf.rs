@@ -1004,15 +1004,24 @@ impl Reader<'_> {
     /// Words about paragraphs and tables, which only text of the body has.
     fn body(&mut self, word: &str, number: Option<i32>) -> Result<()> {
         let value = number.unwrap_or(0);
-        let paragraph = &mut self.state.paragraph;
         match word {
-            "pard" => *paragraph = Paragraph::default(),
-            "s" => paragraph.style = value,
-            "outlinelevel" => paragraph.outline = number,
-            "ilvl" => paragraph.level = value.clamp(0, 8) as usize,
-            "li" => paragraph.indent = value,
-            "intbl" => paragraph.table = true,
-            "itap" => paragraph.nest = value.clamp(0, MAX_TABLES as i32) as usize,
+            "pard" => self.state.paragraph = Paragraph::default(),
+            "s" => self.state.paragraph.style = value,
+            "outlinelevel" => self.state.paragraph.outline = number,
+            "ilvl" => self.state.paragraph.level = value.clamp(0, 8) as usize,
+            "li" => self.state.paragraph.indent = value,
+            "intbl" => self.state.paragraph.table = true,
+            "itap" => {
+                let next = value.clamp(0, MAX_TABLES as i32) as usize;
+                let before = self.depth();
+                let after = next
+                    .max(usize::from(self.state.paragraph.table))
+                    .min(MAX_TABLES);
+                if before > 0 && after != before && !self.flow().runs.is_empty() {
+                    self.paragraph(before)?;
+                }
+                self.state.paragraph.nest = next;
+            }
             "par" | "sect" | "page" => {
                 if self.flows.len() == 1 {
                     self.author.clear();
