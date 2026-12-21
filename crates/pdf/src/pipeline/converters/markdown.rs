@@ -1474,10 +1474,93 @@ impl MarkdownOutputConverter {
                             (idx > 0 && near_mono(sorted[idx - 1]))
                                 || (idx + 1 < sorted.len() && near_mono(sorted[idx + 1]))
                         };
+                    // Inline punctuation (`.`, `,`, `;`, `:`, `?`, `!`, `-`,
+                    // brackets, quotes/apostrophes) that physically touches an
+                    // adjacent alphanumeric span on the same baseline after a
+                    // font or size switch (e.g. small-caps `SOCIO` + `-` +
+                    // `ECONOMIQUE`, or body `.`/`,` after inline code) is
+                    // literal text, not an isolated decorative rule.
+                    let touching_inline_punct =
+                        char_count == 1
+                            && span.span.wmode == 0
+                            && !span.span.mirrored
+                            && span.span.bbox.width > 0.0
+                            && span.span.artifact_type.is_none()
+                            && {
+                                let b = &span.span;
+                                let em = b.font_size.max(1.0);
+                                let same_row = |o: &crate::layout::TextSpan| {
+                                    (o.rotation_degrees - b.rotation_degrees).abs() <= 0.5
+                                        && super::baseline_distance(o, b) <= em * 0.25
+                                        && o.text.chars().any(char::is_alphanumeric)
+                                };
+                                let along_gap = |left: &crate::layout::TextSpan,
+                                             right: &crate::layout::TextSpan| {
+                                if left.rotation_degrees.abs() > 0.5 {
+                                    let (sin, cos) = left.rotation_degrees.to_radians().sin_cos();
+                                    let along = (right.bbox.x - left.bbox.x) * cos
+                                        + (right.bbox.y - left.bbox.y) * sin;
+                                    along - left.bbox.width
+                                } else {
+                                    right.bbox.x - (left.bbox.x + left.bbox.width)
+                                }
+                            };
+                                let after_word = matches!(
+                                    t,
+                                    "." | ","
+                                        | ";"
+                                        | ":"
+                                        | "?"
+                                        | "!"
+                                        | "-"
+                                        | "\u{2010}"
+                                        | "\u{2011}"
+                                        | "\u{2013}"
+                                        | ")"
+                                        | "]"
+                                        | "}"
+                                        | "'"
+                                        | "\u{2019}"
+                                        | "\""
+                                        | "\u{201D}"
+                                ) && idx > 0
+                                    && {
+                                        let prev = &sorted[idx - 1].span;
+                                        let gap = along_gap(prev, b);
+                                        !prev.text.ends_with(char::is_whitespace)
+                                            && !b.text.starts_with(char::is_whitespace)
+                                            && same_row(prev)
+                                            && (-em * 0.18..=em * 0.18).contains(&gap)
+                                    };
+                                let before_word = matches!(
+                                    t,
+                                    "(" | "["
+                                        | "{"
+                                        | "-"
+                                        | "\u{2010}"
+                                        | "\u{2011}"
+                                        | "\u{2013}"
+                                        | "'"
+                                        | "\u{2018}"
+                                        | "\u{2019}"
+                                        | "\""
+                                        | "\u{201C}"
+                                ) && idx + 1 < sorted.len()
+                                    && {
+                                        let next = &sorted[idx + 1].span;
+                                        let gap = along_gap(b, next);
+                                        !b.text.ends_with(char::is_whitespace)
+                                            && !next.text.starts_with(char::is_whitespace)
+                                            && same_row(next)
+                                            && (-em * 0.18..=em * 0.18).contains(&gap)
+                                    };
+                                after_word || before_word
+                            };
                     if !rtl_separator
                         && !numeric_separator
                         && !inline_code_symbol
                         && !standalone_code_brace
+                        && !touching_inline_punct
                         && !Self::is_rtl_unit(&sorted, idx)
                     {
                         continue;

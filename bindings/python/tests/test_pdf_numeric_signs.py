@@ -255,3 +255,48 @@ def test_nimbus_mono_code_keeps_pointers_and_standalone_closing_braces(tmp_path)
     assert "*DefaultPart" in out, out
     assert "func NewCar() *Car {" in out, out
     assert out.count("}") >= 3, out  # &Car{} plus both standalone closing braces
+
+
+def test_touching_inline_punctuation_survives_font_and_size_switches(tmp_path):
+    """A 1-character punctuation span (`.`, `,`, `-`, `(`, `)`, `'`) painted in
+    a different font or size (e.g. small-caps TOC `SOCIO` + `-` + `ECONOMIQUE`
+    or body `.`/`,`/`-` right after an inline code span) that physically touches
+    an adjacent alphanumeric word on the same baseline must not be dropped as
+    decorative noise."""
+    content = (
+        # Upright prose with inline font-switch touching `.` and `,`
+        b"BT /F2 10 Tf 72 720 Td (Part) Tj "
+        b"/F1 10 Tf 24 0 Td (.) Tj "
+        b"/F2 10 Tf 8 0 Td (Car) Tj "
+        b"/F1 10 Tf 18 0 Td (,) Tj "
+        b"8 0 Td (then done.) Tj ET\n"
+        # Small-caps hyphenated compound and parenthesized word (10pt punct touching 8pt caps)
+        b"BT /F1 10 Tf 72 690 Td (I) Tj "
+        b"/F1 8 Tf 2.78 0 Td (MPACTS SOCIO) Tj "
+        b"/F1 10 Tf 60.5 0 Td (-) Tj "
+        b"/F1 8 Tf 3.33 0 Td (ECONOMIQUE ) Tj "
+        b"/F1 10 Tf 56.5 0 Td (\\() Tj "
+        b"/F1 8 Tf 3.33 0 Td (VISUELS) Tj "
+        b"/F1 10 Tf 33.4 0 Td (\\)) Tj ET\n"
+        # VIS-A-VIS with two touching 10pt hyphens around 8pt 'A'
+        b"BT /F1 8 Tf 72 665 Td (PROJET VIS) Tj "
+        b"/F1 10 Tf 44.5 0 Td (-) Tj "
+        b"/F1 8 Tf 3.33 0 Td (A) Tj "
+        b"/F1 10 Tf 5.34 0 Td (-) Tj "
+        b"/F1 8 Tf 3.33 0 Td (VIS DU SITE) Tj ET\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>",
+    }
+    out = doctwill.load(write(tmp_path / "touching_punct.pdf", objects)).content
+    assert "Part. Car, then done." in out, out
+    assert "IMPACTS SOCIO-ECONOMIQUE (VISUELS)" in out, out
+    assert "PROJET VIS-A-VIS DU SITE" in out, out
