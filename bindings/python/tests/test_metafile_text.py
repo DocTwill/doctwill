@@ -496,6 +496,7 @@ def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
         'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
         'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
         'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
         'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
         'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
         'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
@@ -615,6 +616,45 @@ def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
     )
     assert "DiagramLabel" in deck.content and HIDDEN not in deck.warnings
     assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+    # Visible table cell EMF reads while hidden row/column/image-display-none EMFs stay withheld.
+    cell_seen = emf(font(1, 20), run(20, 40, "SEENcell"))
+    cell_hid_col = emf(font(1, 20), run(20, 40, "LEAKhidcol"))
+    cell_hid_row = emf(font(1, 20), run(20, 40, "LEAKhidrow"))
+    img_disp_none = emf(font(1, 20), run(20, 40, "LEAKimgdisp"))
+    tbl_body = (
+        '<table:table table:name="T">'
+        '<table:table-column/><table:table-column table:visibility="collapse"/>'
+        "<table:table-row>"
+        '<table:table-cell><text:p>VisibleCell <draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/seen.emf"/></draw:frame></text:p></table:table-cell>'
+        '<table:table-cell><text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/hcol.emf"/></draw:frame></text:p></table:table-cell>'
+        "</table:table-row>"
+        '<table:table-row table:visibility="collapse">'
+        '<table:table-cell><text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image xlink:href="Pictures/hrow.emf"/></draw:frame></text:p></table:table-cell>'
+        "<table:table-cell/>"
+        "</table:table-row>"
+        "</table:table>"
+        '<text:p><draw:frame svg:width="6cm" svg:height="3cm">'
+        '<draw:image draw:display="none" xlink:href="Pictures/idisp.emf"/></draw:frame></text:p>'
+    )
+    tbl_doc = doctwill.load_bytes(
+        "tbl.odt",
+        pack_odf(
+            "odt",
+            tbl_body,
+            {
+                "Pictures/seen.emf": cell_seen,
+                "Pictures/hcol.emf": cell_hid_col,
+                "Pictures/hrow.emf": cell_hid_row,
+                "Pictures/idisp.emf": img_disp_none,
+            },
+        ),
+    )
+    assert "VisibleCell" in tbl_doc.content and "SEENcell" in tbl_doc.content
+    assert "LEAK" not in tbl_doc.content
 
 
 def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():

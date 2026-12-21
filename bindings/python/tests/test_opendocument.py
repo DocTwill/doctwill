@@ -963,3 +963,49 @@ def test_odp_slide_footer_declarations_and_static_master_frames():
     assert by_slide[3] == ["SlideThree"]
     assert "Click to edit Master title style" not in doc.content
     assert "PlaceholderFooter" not in doc.content
+
+
+def test_odp_master_page_respects_hidden_layers_styles_and_sections():
+    common = (
+        "<office:automatic-styles>"
+        '<style:style style:name="MP_Hid" style:family="paragraph">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="MT_Hid" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="dp_nobg_shared" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/>'
+        "</style:style>"
+        "</office:automatic-styles>"
+        "<office:master-styles>"
+        "<draw:layer-set>"
+        '<draw:layer draw:name="layout"/>'
+        '<draw:layer draw:name="SecretLayer" draw:display="none"/>'
+        "</draw:layer-set>"
+        '<style:master-page style:name="M1">'
+        '<draw:frame draw:layer="SecretLayer"><draw:text-box>'
+        "<text:p>LEAKmasterlayer</text:p></draw:text-box></draw:frame>"
+        '<draw:frame draw:layer="layout"><draw:text-box>'
+        '<text:p text:style-name="MP_Hid">LEAKmasterpara</text:p>'
+        '<text:p>SEENmaster <text:span text:style-name="MT_Hid">LEAKmasterspan</text:span></text:p>'
+        '<text:section text:display="none"><text:p>LEAKmastersec</text:p></text:section>'
+        "</draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    body = (
+        '<draw:page draw:name="s1" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide1</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_nobg_shared" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide2</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2)
+    }
+    assert "SEENslide1" in by_slide[1] and "SEENmaster" in by_slide[1]
+    assert by_slide[2] == ["SEENslide2"]
+    assert "LEAK" not in doc.content

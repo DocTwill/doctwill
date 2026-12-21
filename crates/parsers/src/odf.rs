@@ -856,6 +856,7 @@ impl<'a> Styles<'a> {
             }
             "table" | "note" | "annotation" => aside.push(node),
             _ if self.gone(node) => (),
+            "image" if self.pictures || self.metafiles => aside.push(node),
             "title" | "desc" => {
                 if let Some(text) = description(node) {
                     lines.push(text.to_owned());
@@ -1186,6 +1187,7 @@ pub(super) fn parse(
     let mut reader = Reader {
         pictures,
         styles,
+        master_styles: None,
         markers: markers && format == Format::Odp,
         comments: format == Format::Odt,
         masters: HashMap::new(),
@@ -1205,9 +1207,18 @@ pub(super) fn parse(
     }
     if format == Format::Odp {
         if let Some(shared) = shared_tree {
+            reader.master_styles = Some(Styles::new(shared.root_element(), None));
             for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
                 if let Some(name) = attr(master, "name") {
                     reader.masters.insert(name, master);
+                }
+            }
+            for page in shared
+                .descendants()
+                .filter(|n| tag(*n) == "drawing-page-properties")
+            {
+                if let Some(name) = page.parent().and_then(|style| attr(style, "name")) {
+                    reader.pages.insert(name, page);
                 }
             }
         }
@@ -1357,6 +1368,7 @@ struct Reader<'a, 's, 'v, 'p> {
     /// With OCR, what reads the pictures at their place.
     pictures: Option<Pictures<'s, 'v, 'p>>,
     styles: Styles<'a>,
+    master_styles: Option<Styles<'a>>,
     markers: bool,
     comments: bool,
     masters: HashMap<&'a str, Element<'a>>,
@@ -1471,7 +1483,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 return Ok(());
             }
-            "image" if self.styles.pictures || self.styles.metafiles => {
+            "image"
+                if !self.styles.gone(node) && (self.styles.pictures || self.styles.metafiles) =>
+            {
                 return self.picture(out, node);
             }
             "page" => {
@@ -1667,8 +1681,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
         else {
             return Ok(());
         };
-        // Styles of the slides can have the same names.
-        let styles = Styles::default();
+        let fallback = Styles::default();
+        let styles = self.master_styles.as_ref().unwrap_or(&fallback);
         for frame in master.children().filter(|n| tag(*n) == "frame") {
             if styles.gone(frame) || attr(frame, "placeholder") == Some("true") {
                 continue;
@@ -1684,18 +1698,34 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 continue;
             }
             let untyped = attr(frame, "class").is_none();
-            for p in frame.descendants().filter(|n| tag(*n) == "p") {
-                if untyped && is_page_number_line(p) {
+            let mut stack: Vec<Element<'a>> =
+                frame.children().rev().filter(|n| n.is_element()).collect();
+            while let Some(node) = stack.pop() {
+                if styles.gone(node)
+                    || matches!(
+                        tag(node),
+                        "notes" | "note-citation" | "tracked-changes" | "annotation"
+                    )
+                {
                     continue;
                 }
-                let text = styles.paragraph(p, &mut Vec::new(), 0, true)?.text;
-                let trimmed = text.trim();
-                let is_field_stub = trimmed.starts_with('<')
-                    && trimmed.ends_with('>')
-                    && !trimmed.contains(char::is_whitespace);
-                if !trimmed.is_empty() && !(untyped && is_field_stub) && seen.insert(trimmed.into())
-                {
-                    out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
+                if matches!(tag(node), "p" | "h") {
+                    if untyped && is_page_number_line(node) {
+                        continue;
+                    }
+                    let text = styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
+                    let trimmed = text.trim();
+                    let is_field_stub = trimmed.starts_with('<')
+                        && trimmed.ends_with('>')
+                        && !trimmed.contains(char::is_whitespace);
+                    if !trimmed.is_empty()
+                        && !(untyped && is_field_stub)
+                        && seen.insert(trimmed.into())
+                    {
+                        out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
+                    }
+                } else {
+                    stack.extend(node.children().rev().filter(|n| n.is_element()));
                 }
             }
         }
