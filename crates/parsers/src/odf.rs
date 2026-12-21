@@ -344,6 +344,66 @@ fn frame_is_cut(node: Element<'_>, styles: &Styles<'_>) -> bool {
     false
 }
 
+/// External hyperlink targets that remain meaningful outside an OpenDocument package.
+fn link_target(href: &str) -> Option<String> {
+    let url: String = href.trim().chars().filter(|c| !c.is_control()).collect();
+    let (scheme, rest) = url.split_once(':')?;
+    let allowed = [
+        "http", "https", "mailto", "tel", "ftp", "ftps", "sms", "callto",
+    ]
+    .iter()
+    .any(|s| scheme.eq_ignore_ascii_case(s));
+    if !allowed || rest.is_empty() || rest == "//" {
+        return None;
+    }
+    Some(url)
+}
+
+/// Whether the visible link text already states the address.
+fn shown_is_target(shown: &str, target: &str) -> bool {
+    if let Some(address) = target.strip_prefix("mailto:") {
+        return address.eq_ignore_ascii_case(shown.strip_prefix("mailto:").unwrap_or(shown));
+    }
+    let shown = shown.strip_suffix('/').unwrap_or(shown);
+    let target = target.strip_suffix('/').unwrap_or(target);
+    shown == target
+        || shown.starts_with("www.")
+            && ["http://", "https://"]
+                .iter()
+                .any(|scheme| target.strip_prefix(scheme) == Some(shown))
+}
+
+fn push_link(out: &mut String, label: &str, target: &str) {
+    let shown = label.trim();
+    if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
+        out.push_str(label);
+        return;
+    }
+    let lead = label.len() - label.trim_start().len();
+    let trail = label.len() - label.trim_end().len();
+    out.push_str(&label[..lead]);
+    out.push('[');
+    for c in shown.chars() {
+        if matches!(c, '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push_str("](");
+    for c in target.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            c => out.push(c),
+        }
+    }
+    out.push(')');
+    out.push_str(&label[label.len() - trail..]);
+}
+
 impl<'a> Styles<'a> {
     pub fn new(content: Element<'a>, common: Option<Element<'a>>) -> Self {
         #[derive(Default)]
@@ -541,6 +601,7 @@ impl<'a> Styles<'a> {
         line: &mut Line,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<()> {
         nested(depth)?;
         for child in node.children() {
@@ -582,12 +643,33 @@ impl<'a> Styles<'a> {
                 }
                 "ruby-text" => {
                     line.push('(', 1);
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, false)?;
                     line.push(')', 1);
+                }
+                "a" if links
+                    && child
+                        .tag_name()
+                        .namespace()
+                        .is_none_or(|n| n.contains("text")) =>
+                {
+                    if let Some(target) = attr(child, "href").and_then(link_target) {
+                        let mut inner = Line {
+                            open: line.open,
+                            concealing: line.concealing,
+                            ..Line::default()
+                        };
+                        self.inline(child, &mut inner, aside, depth + 1, false)?;
+                        line.hidden |= inner.hidden;
+                        line.concealing = inner.concealing;
+                        line.open = inner.open;
+                        push_link(&mut line.text, &inner.text, &target);
+                    } else {
+                        self.inline(child, line, aside, depth + 1, false)?;
+                    }
                 }
                 // The label of a numbered heading
                 "number" => {
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, false)?;
                     if std::mem::take(&mut line.open) {
                         line.text.push(' ');
                     }
@@ -596,7 +678,7 @@ impl<'a> Styles<'a> {
                     if name == "sequence" {
                         line.counter.get_or_insert(line.text.len());
                     }
-                    self.inline(child, line, aside, depth + 1)?;
+                    self.inline(child, line, aside, depth + 1, links)?;
                 }
             }
         }
@@ -610,6 +692,7 @@ impl<'a> Styles<'a> {
         node: Element<'a>,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<Line> {
         let mut line = Line::default();
         if self.hides("paragraph", node) {
@@ -619,7 +702,7 @@ impl<'a> Styles<'a> {
         }
         let (known, before) = (aside.len(), self.concealed.get());
         let pictures = self.unseen.get();
-        self.inline(node, &mut line, aside, depth)?;
+        self.inline(node, &mut line, aside, depth, links)?;
         if line.hidden {
             // The paragraph counts once, whatever text it holds, and its pictures with it.
             self.concealed.set(before.saturating_add(1));
@@ -644,7 +727,7 @@ impl<'a> Styles<'a> {
         match tag(node) {
             "p" | "h" => {
                 let mut inside = Vec::new();
-                lines.push(self.paragraph(node, &mut inside, depth + 1)?.text);
+                lines.push(self.paragraph(node, &mut inside, depth + 1, false)?.text);
                 for node in inside {
                     self.lines(node, lines, aside, depth + 1)?;
                 }
@@ -859,7 +942,7 @@ fn margin_signature(part: Element<'_>, styles: &Styles<'_>) -> String {
                 let mut aside = Vec::new();
                 let before_c = styles.concealed.get();
                 let before_u = styles.unseen.get();
-                if let Ok(line) = styles.paragraph(node, &mut aside, 0)
+                if let Ok(line) = styles.paragraph(node, &mut aside, 0, false)
                     && !line.text.trim().is_empty()
                 {
                     words.push_str(line.text.trim());
@@ -1320,7 +1403,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let mut aside = Vec::new();
-        let line = self.styles.paragraph(node, &mut aside, depth)?;
+        let line = self.styles.paragraph(node, &mut aside, depth, true)?;
         let text = line.text.trim();
         if !text.is_empty() {
             let source = self.source(out);
@@ -1405,7 +1488,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 continue;
             }
             for p in frame.descendants().filter(|n| tag(*n) == "p") {
-                let text = styles.paragraph(p, &mut Vec::new(), 0)?.text;
+                let text = styles.paragraph(p, &mut Vec::new(), 0, true)?.text;
                 if !text.trim().is_empty() {
                     let slide = self.slide;
                     out.block(text.trim(), Kind::Text, Source::Slide { slide }, None)?;

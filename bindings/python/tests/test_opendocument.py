@@ -781,3 +781,46 @@ def test_odt_master_page_headers_and_footers():
     assert doc.metadata["hidden_content"] == {"text": 1}
     assert any(b["source"]["type"] == "header" for b in doc.blocks)
     assert any(b["source"]["type"] == "footer" for b in doc.blocks)
+
+
+def test_odf_prose_hyperlinks_render_external_targets():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    styles = (
+        '<style:style style:name="H1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+    )
+    body = (
+        p(
+            f'Read <text:a {xlink} xlink:href="https://example.org/spec (v1)">the [spec]</text:a> '
+            f'or <text:a {xlink} xlink:href="mailto:help@example.org">Email support</text:a>.'
+        )
+        + p(
+            f'Raw <text:a {xlink} xlink:href="https://example.org/same/">https://example.org/same</text:a> '
+            f'and <text:a {xlink} xlink:href="mailto:a@b.org">a@b.org</text:a>.'
+        )
+        + p(
+            f'Skip <text:a {xlink} xlink:href="#sec1">Jump</text:a>, '
+            f'<text:a {xlink} xlink:href="javascript:alert(1)">Script</text:a>, '
+            f'<text:a {xlink} xlink:href="../local.odt">Relative</text:a>, '
+            f'<text:a {xlink} xlink:href="https://example.org/hid">'
+            '<text:span text:style-name="H1">Secret</text:span></text:a>.'
+        )
+    )
+    doc = load("odt", body, styles=styles)
+    assert "[the \\[spec\\]](https://example.org/spec%20%28v1%29)" in doc.content
+    assert "[Email support](mailto:help@example.org)" in doc.content
+    assert "Raw https://example.org/same and a@b.org." in doc.content
+    assert "Skip Jump, Script, Relative, ." in doc.content
+    assert (
+        "#sec1" not in doc.content and "javascript:" not in doc.content and "../local.odt" not in doc.content
+    )
+    assert "Secret" not in doc.content and "https://example.org/hid" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+    slide = (
+        '<draw:page draw:name="s1"><draw:frame><draw:text-box>'
+        + p(f'<text:a {xlink} xlink:href="https://example.org/deck">Deck link</text:a>')
+        + "</draw:text-box></draw:frame></draw:page>"
+    )
+    deck = load("odp", slide)
+    assert "[Deck link](https://example.org/deck)" in deck.content
