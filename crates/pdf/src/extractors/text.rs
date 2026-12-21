@@ -2168,6 +2168,10 @@ struct TjBuffer {
     /// inside the run sets that width to its move as measured in the space
     /// the matrix maps into, which is text space only for a matrix of scale 1.
     pen_offset: f32,
+    /// True while a visual-order RTL `TJ` buffer is held in `tj_span_buffer`
+    /// awaiting a possible touching same-baseline `tx 0 Td` + `TJ` continuation
+    /// (e.g. Ghostscript `pdfwrite` splitting long lines mid-word across `TJ`s).
+    deferred_rtl_tj: bool,
 }
 
 /// Use the painted axis to identify diagonals. For axis-aligned runs keep
@@ -2350,6 +2354,7 @@ impl TjBuffer {
             render_mode: state.render_mode,
             pending_space: None,
             pen_offset: 0.0,
+            deferred_rtl_tj: false,
         }
     }
 
@@ -7293,6 +7298,7 @@ impl<'doc> TextExtractor<'doc> {
                     && match self.tj_span_buffer {
                         Some(ref mut buffer)
                             if !buffer.is_empty()
+                                && !buffer.deferred_rtl_tj
                                 && a == buffer.start_matrix.a
                                 && b == buffer.start_matrix.b
                                 && c == buffer.start_matrix.c
@@ -7428,6 +7434,54 @@ impl<'doc> TextExtractor<'doc> {
                                     true
                                 }
                                 None => false,
+                            }
+                        }
+                        Some(ref mut buffer)
+                            if !buffer.is_empty()
+                                && buffer.deferred_rtl_tj
+                                && buffer.wmode == 0
+                                && !buffer.replacement
+                                && !buffer.mirrored
+                                && buffer.mcid == cur_mcid
+                                && buffer.fill_color_rgb == cur_color
+                                && buffer.render_mode == cur_render
+                                && buffer.char_space == cur_char_space
+                                && buffer.word_space == cur_word_space
+                                && buffer.horizontal_scaling == cur_h_scale
+                                && buffer.text_rise == cur_rise
+                                && (buffer.font_size - cur_font_size).abs() <= 1e-3
+                                && new_tlm.a == buffer.start_matrix.a
+                                && new_tlm.b == buffer.start_matrix.b
+                                && new_tlm.c == buffer.start_matrix.c
+                                && new_tlm.d == buffer.start_matrix.d
+                                && buffer
+                                    .cached_font
+                                    .as_ref()
+                                    .zip(state.font.as_ref())
+                                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b)) =>
+                        {
+                            // Ghostscript `pdfwrite` splits long visual-order RTL
+                            // lines mid-word across `TJ` + touching `tx 0 Td` + `TJ`.
+                            // Keep them in one buffer before UAX #9 reordering.
+                            match Self::td_intra_word_continuation(
+                                buffer.start_matrix,
+                                new_tlm.e,
+                                new_tlm.f,
+                                cur_font_size,
+                                buffer.accumulated_width,
+                            ) {
+                                Some(along)
+                                    if (along - buffer.accumulated_width).abs()
+                                        <= cur_font_size * 0.12 =>
+                                {
+                                    let gap = along - buffer.accumulated_width;
+                                    if let Some(last_w) = buffer.char_widths.last_mut() {
+                                        *last_w = (*last_w + gap).max(0.0);
+                                    }
+                                    buffer.accumulated_width = along;
+                                    true
+                                }
+                                _ => false,
                             }
                         }
                         _ => false,
@@ -9450,7 +9504,43 @@ impl<'doc> TextExtractor<'doc> {
         let char_space = self.state_stack.current().char_space;
         let word_space = self.state_stack.current().word_space;
 
-        let mut buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+        let mut buffer = if self
+            .tj_span_buffer
+            .as_ref()
+            .is_some_and(|b| b.deferred_rtl_tj)
+        {
+            let state = self.state_stack.current();
+            let cur_rise = if state.font_size > 0.0 {
+                state.text_rise / state.font_size
+            } else {
+                0.0
+            };
+            let matches = self.tj_span_buffer.as_ref().is_some_and(|b| {
+                b.wmode == state.text_wmode
+                    && b.mcid == self.current_mcid
+                    && b.fill_color_rgb == state.fill_color_rgb
+                    && b.render_mode == state.render_mode
+                    && b.char_space == state.char_space
+                    && b.word_space == state.word_space
+                    && b.horizontal_scaling == state.horizontal_scaling
+                    && b.text_rise == cur_rise
+                    && (b.font_size - state.font_size).abs() <= 1e-3
+                    && b.cached_font
+                        .as_ref()
+                        .zip(state.font.as_ref())
+                        .is_some_and(|(a, f)| Arc::ptr_eq(a, f))
+            });
+            if matches {
+                let mut prev = self.tj_span_buffer.take().expect("checked above");
+                prev.deferred_rtl_tj = false;
+                prev
+            } else {
+                self.flush_tj_span_buffer()?;
+                TjBuffer::new(self.state_stack.current(), self.current_mcid)
+            }
+        } else {
+            TjBuffer::new(self.state_stack.current(), self.current_mcid)
+        };
         let mut _element_count = 0;
         // Where the runs of this show begin, and the moves that part its words.
         let (first, runs) = (self.span_fonts.len(), self.arabic_runs.len());
@@ -9645,12 +9735,39 @@ impl<'doc> TextExtractor<'doc> {
             }
         }
 
-        // Flush remaining buffer
+        // Flush remaining buffer — or hold an unbroken visual-order RTL `TJ`
+        // buffer briefly in `tj_span_buffer` so a touching same-baseline
+        // `tx 0 Td` + `TJ` continuation (Ghostscript mid-word line split) joins
+        // before per-buffer UAX #9 reordering runs.
         if !buffer.is_empty() {
-            if matches!(array.last(), Some(TextElement::String(_))) {
-                Self::restore_trailing_negative_tc(&mut buffer);
+            // Defer only runs that `take_text` would immediately reorder (Type0,
+            // shaped Presentation Forms, or Hebrew); simple-font base-form Arabic
+            // must flush here so `find_joining_forms` below sees `arabic_runs`.
+            let immediate_rtl = font.as_deref().is_some_and(|f| f.subtype == "Type0")
+                || buffer.unicode.chars().any(|c| {
+                    crate::text::bidi::presentation(c)
+                        || crate::text::rtl_detector::is_hebrew_letter(c as u32)
+                });
+            let defer_rtl = gaps.is_empty()
+                && self.tj_span_buffer.is_none()
+                && self.merging_config.merge_tm_tj_runs
+                && !self.inside_placed_pdf
+                && buffer.wmode == 0
+                && !buffer.replacement
+                && !buffer.mirrored
+                && !matches!(buffer.render_mode, 3 | 7)
+                && immediate_rtl
+                && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
+            if defer_rtl {
+                buffer.deferred_rtl_tj = true;
+                buffer.array_shown = true;
+                self.tj_span_buffer = Some(buffer);
+            } else {
+                if matches!(array.last(), Some(TextElement::String(_))) {
+                    Self::restore_trailing_negative_tc(&mut buffer);
+                }
+                self.flush_tj_buffer(buffer)?;
             }
-            self.flush_tj_buffer(buffer)?;
         }
 
         if self.arabic_runs.len() > runs {
@@ -10923,6 +11040,13 @@ impl<'doc> TextExtractor<'doc> {
     /// which accumulates consecutive Tj operators.
     fn flush_tj_span_buffer(&mut self) -> Result<()> {
         if let Some(mut buffer) = self.tj_span_buffer.take() {
+            if buffer.deferred_rtl_tj {
+                if !buffer.is_empty() {
+                    Self::restore_trailing_negative_tc(&mut buffer);
+                    self.flush_tj_buffer(buffer)?;
+                }
+                return Ok(());
+            }
             if !buffer.is_empty() {
                 Self::restore_trailing_negative_tc(&mut buffer);
                 // Use accumulated width from advance_position_for_string calls

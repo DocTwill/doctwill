@@ -223,3 +223,44 @@ def test_reversed_chars_actual_text_arabic_ligature_and_hebrew_cells(tmp_path):
     assert "תל אביב" in out, out
     assert "פעיל" in out, out
     assert "ביבא" not in out and "ליעפ" not in out, out
+
+
+def test_touching_td_continuation_between_visual_rtl_tj_arrays_keeps_words_intact(tmp_path):
+    """Ghostscript's `pdfwrite` splits long visual-order RTL lines into multiple
+    `TJ` arrays separated by a touching same-baseline `tx 0 Td` right inside a
+    word (e.g. `[... Horiz] TJ 114 0 Td [on Analytics ...] TJ`). Flushing and
+    reordering each `TJ` independently splices Arabic words into the middle of
+    `Horizon` (`Horiz ... on Analytics`); keeping the touching continuation in
+    one buffer before UAX #9 reordering preserves the full line cleanly."""
+    # Shaped Arabic Presentation Forms (visual order) + ASCII Latin "Horizon Analytics"
+    # Visual line: "ﻰﻟإ ... ﺔﺒﺴﻨﺑ Horiz" + (touching Td) + "on ﺔﻛﺮﺷ ﺖﻌﻔﺗرا"
+    # Logical line: "ارﺗﻔﻌﺖ ﺷﺮﻛﺔ Horizon ﺑﻨﺴﺒﺔ إﻟﻰ"
+    cmap_chars = "ﻰﻟإﺔﺒﺴﻨﺑﺔﻛﺮﺷﺖﻌﻔﺗراHorizon "
+    # Deduplicate while preserving order
+    uniq = "".join(dict.fromkeys(cmap_chars))
+    table = [b"%d beginbfchar" % len(uniq)]
+    code_of = {}
+    for idx, ch in enumerate(uniq, 65):
+        code_of[ch] = b"%02X" % idx
+        table.append(b"<%02X><%04X>" % (idx, ord(ch)))
+    table.append(b"endbfchar")
+    font = (
+        b"/Subtype/TrueType/BaseFont/ABCDEF+GsBidi/FirstChar 65/LastChar %d/Widths[" % (64 + len(uniq))
+        + b"500 " * len(uniq)
+        + b"]/ToUnicode 7 0 R"
+    )
+    objects = {
+        6: b"<</Type/Font" + font.replace(b"ABCDEF", b"ABCDFG") + b">>",
+        7: stream(to_unicode(b"\n".join(table))),
+    }
+
+    def hx(s):
+        return b"<" + b"".join(code_of[c] for c in s) + b">"
+
+    part1 = "ﻰﻟإ ﺔﺒﺴﻨﺑ Horiz"  # 15 glyphs * 6.0pt = 90.0pt at 12pt
+    part2 = "on ﺔﻛﺮﺷ ﺖﻌﻔﺗرا"
+    shown = b"/Plain 12 Tf 1 0 0 1 40 380 Tm [" + hx(part1) + b"] TJ 90 0 Td [" + hx(part2) + b"] TJ"
+    doc = doctwill.load(page(tmp_path / "gs_rtl_tj_split.pdf", font, shown, objects))
+    out = doc.content.translate(dict.fromkeys(range(0x2066, 0x206A)))
+    assert "Horizon" in out, out
+    assert "Horiz " not in out and "إﻟﻰon" not in out, out
