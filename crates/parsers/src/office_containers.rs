@@ -80,7 +80,7 @@ impl Content {
             && !hmerge
             && !fields
             && !misplaced
-            && !textual_branch(xml)
+            && !needs_alternate_resolution(xml)
             && !loose_break(xml)
         {
             return Ok(None);
@@ -106,7 +106,7 @@ impl Content {
             }
             match node.tag_name().name() {
                 "AlternateContent" if node.tag_name().namespace() == Some(MC) => {
-                    alternative(node, &mut edits);
+                    self.alternative(node, xml, &mut edits)?;
                 }
                 "wpc" if node.tag_name().namespace() == Some(CANVAS) => {
                     self.word_canvas(node, xml, &mut edits)?;
@@ -983,12 +983,61 @@ fn loose_break(xml: &str) -> bool {
     })
 }
 
-/// Drawing choices are common. A text branch must begin with a text
-/// container. Check just the first child before asking for a tree.
-fn textual_branch(xml: &str) -> bool {
+/// Fast pre-check before building an XML tree for `<mc:AlternateContent>`:
+/// skip ordinary DOCXs whose only MCE blocks are single-`wps` drawing wrappers
+/// (`<mc:Choice Requires="wps"><w:drawing>...`), which the shared reader already
+/// handles identically. Any textual branch, non-`wps` / multi-prefix `Requires`,
+/// or `AlternateContent` without a standard `wps` drawing Choice triggers full
+/// ECMA-376 Part 3 resolution.
+fn needs_alternate_resolution(xml: &str) -> bool {
     if memmem::find(xml.as_bytes(), b"AlternateContent").is_none() {
         return false;
     }
+    if textual_branch(xml) {
+        return true;
+    }
+    let bytes = xml.as_bytes();
+    let mut saw_choice = false;
+    let mut through = 0;
+    for at in memmem::find_iter(bytes, b"Choice") {
+        if at < through {
+            continue;
+        }
+        // Only inspect opening `<Choice` or `<prefix:Choice` tags.
+        let before = &bytes[..at];
+        let is_open = before
+            .iter()
+            .rposition(|&b| b == b'<' || b == b'>')
+            .is_some_and(|lt| {
+                bytes[lt] == b'<'
+                    && bytes
+                        .get(lt + 1)
+                        .is_some_and(|&c| c != b'/' && c != b'!' && c != b'?')
+                    && (lt + 1 == at || bytes[at - 1] == b':')
+            });
+        if !is_open {
+            continue;
+        }
+        let rest = &xml[at + "Choice".len()..];
+        let Some(end) = rest.find('>') else {
+            return false;
+        };
+        through = at + "Choice".len() + end + 1;
+        let attrs = &rest[..end];
+        if !attrs.starts_with([' ', '\t', '\r', '\n', '/', '>']) && !attrs.is_empty() {
+            continue;
+        }
+        saw_choice = true;
+        if !(attrs.contains("Requires=\"wps\"") || attrs.contains("Requires='wps'")) {
+            return true;
+        }
+    }
+    !saw_choice
+}
+
+/// Drawing choices are common. A text branch must begin with a text
+/// container. Check just the first child before asking for a tree.
+fn textual_branch(xml: &str) -> bool {
     for name in ["Choice", "Fallback"] {
         let mut through = 0;
         for at in memmem::find_iter(xml.as_bytes(), name.as_bytes()) {
@@ -1029,41 +1078,200 @@ fn textual_branch(xml: &str) -> bool {
     false
 }
 
-/// ECMA-376 Part 3: read the first Choice whose required namespaces we
-/// understand, otherwise the Fallback, never both. Leave graphics and
-/// their VML substitutes to the drawing reader.
-fn alternative(node: Node<'_, '_>, edits: &mut Edits) {
-    let branches = || node.children().filter(Node::is_element);
-    let supported = |branch: &Node<'_, '_>| {
-        branch.has_tag_name((MC, "Choice"))
-            && branch.attribute("Requires").is_some_and(|names| {
-                !names.trim().is_empty()
-                    && names.split_whitespace().all(|name| {
-                        matches!(
-                            branch.lookup_namespace_uri(Some(name)),
-                            Some(WORD | STRICT | SHAPE)
-                        )
-                    })
-            })
-    };
-    let Some(selected) = branches()
-        .find(supported)
-        .or_else(|| branches().find(|b| b.has_tag_name((MC, "Fallback"))))
-    else {
-        return;
-    };
-    let mut children = selected.children().filter(Node::is_element);
-    let Some(first) = children.next() else { return };
-    let last = children.next_back().unwrap_or(first);
-    if !selected.children().filter(Node::is_element).all(|child| {
-        word(child)
-            && matches!(
-                child.tag_name().name(),
-                "p" | "tbl" | "tr" | "tc" | "r" | "t" | "sdt" | "customXml" | "hyperlink"
-            )
-    }) {
-        return;
+/// Namespaces understood by WordprocessingML + DocTwill for ECMA-376 Part 3
+/// `<mc:Choice Requires="...">` evaluation.
+fn understood_mce_namespace(uri: &str) -> bool {
+    matches!(
+        uri,
+        WORD | STRICT
+            | SHAPE
+            | GROUP
+            | CANVAS
+            | LOCKED_CANVAS
+            | LOCKED_CANVAS_STRICT
+            | DRAWING
+            | DRAWING_STRICT
+            | WP_DRAWING
+            | WP_DRAWING_STRICT
+            | REL
+            | REL_STRICT
+            | "http://schemas.microsoft.com/office/word/2010/wordml"
+            | "http://schemas.microsoft.com/office/word/2012/wordml"
+            | "http://schemas.microsoft.com/office/word/2015/wordml/symex"
+            | "http://schemas.microsoft.com/office/word/2016/wordml/cid"
+            | "http://schemas.microsoft.com/office/word/2018/wordml"
+            | "http://schemas.microsoft.com/office/word/2018/wordml/cex"
+            | "http://schemas.microsoft.com/office/word/2020/wordml/sdtdatahash"
+            | "http://schemas.microsoft.com/office/word/2023/wordml/word16du"
+            | "http://schemas.microsoft.com/office/word/2024/wordml/sdtformatlock"
+            | "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing"
+            | "http://schemas.microsoft.com/office/drawing/2010/main"
+            | "http://schemas.openxmlformats.org/drawingml/2006/picture"
+            | "http://purl.oclc.org/ooxml/drawingml/picture"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/math"
+            | "http://purl.oclc.org/ooxml/officeDocument/math"
+            | "http://schemas.openxmlformats.org/drawingml/2006/chart"
+            | "http://purl.oclc.org/ooxml/drawingml/chart"
+            | "http://schemas.microsoft.com/office/drawing/2007/8/2/chart"
+            | "http://schemas.microsoft.com/office/drawing/2014/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"
+            | "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            | "http://purl.oclc.org/ooxml/drawingml/diagram"
+            | "urn:schemas-microsoft-com:vml"
+            | "urn:schemas-microsoft-com:office:office"
+            | "urn:schemas-microsoft-com:office:word"
+    )
+}
+
+fn is_word_content_container(node: Node<'_, '_>) -> bool {
+    word(node)
+        && matches!(
+            node.tag_name().name(),
+            "body"
+                | "p"
+                | "r"
+                | "tc"
+                | "tr"
+                | "tbl"
+                | "sdtContent"
+                | "txbxContent"
+                | "hdr"
+                | "ftr"
+                | "footnote"
+                | "endnote"
+                | "comment"
+                | "hyperlink"
+                | "ins"
+                | "del"
+                | "moveTo"
+                | "moveFrom"
+                | "customXml"
+                | "smartTag"
+        )
+}
+
+fn is_word_content_child(child: Node<'_, '_>) -> bool {
+    (word(child)
+        && matches!(
+            child.tag_name().name(),
+            "p" | "tbl"
+                | "tr"
+                | "tc"
+                | "r"
+                | "t"
+                | "sdt"
+                | "customXml"
+                | "hyperlink"
+                | "drawing"
+                | "pict"
+                | "object"
+                | "ins"
+                | "del"
+                | "moveTo"
+                | "moveFrom"
+                | "fldSimple"
+                | "bookmarkStart"
+                | "bookmarkEnd"
+                | "commentRangeStart"
+                | "commentRangeEnd"
+        ))
+        || super::math::is_math(child)
+}
+
+impl Content {
+    /// ECMA-376 Part 3: read the first Choice whose required namespaces we
+    /// understand (ALL prefixes in `Requires`), otherwise the Fallback, never
+    /// both. Carries over any `xmlns:*` declared locally on `<mc:AlternateContent>`
+    /// or the selected branch onto the unwrapped children.
+    fn alternative(&mut self, node: Node<'_, '_>, xml: &str, edits: &mut Edits) -> Result<()> {
+        let branches = || node.children().filter(Node::is_element);
+        let supported = |branch: &Node<'_, '_>| {
+            branch.has_tag_name((MC, "Choice"))
+                && branch.attribute("Requires").is_some_and(|names| {
+                    !names.trim().is_empty()
+                        && names.split_whitespace().all(|name| {
+                            branch
+                                .lookup_namespace_uri(Some(name))
+                                .is_some_and(understood_mce_namespace)
+                        })
+                })
+        };
+        let Some(selected) = branches()
+            .find(supported)
+            .or_else(|| branches().find(|b| b.has_tag_name((MC, "Fallback"))))
+        else {
+            if node.parent_element().is_some_and(is_word_content_container) {
+                edits.push((node.range(), String::new()));
+            }
+            return Ok(());
+        };
+        let mut children = selected.children().filter(Node::is_element);
+        let Some(first) = children.next() else {
+            if node.parent_element().is_some_and(is_word_content_container) {
+                edits.push((node.range(), String::new()));
+            }
+            return Ok(());
+        };
+        let last = children.next_back().unwrap_or(first);
+        if !selected
+            .children()
+            .filter(Node::is_element)
+            .all(is_word_content_child)
+        {
+            return Ok(());
+        }
+        // Carry over any `xmlns:*` declared locally on `<mc:AlternateContent>` or `<mc:Choice>`/`<mc:Fallback>`.
+        if xml[node.range().start..first.range().start].contains("xmlns") {
+            let parent = node.parent();
+            let mut local_ns: Vec<(&str, &str)> = Vec::new();
+            for ns in selected.namespaces() {
+                let Some(pfx) = ns.name() else {
+                    continue;
+                };
+                if pfx == "xml" {
+                    continue;
+                }
+                if parent.and_then(|p| p.lookup_namespace_uri(Some(pfx))) == Some(ns.uri()) {
+                    continue;
+                }
+                if !local_ns.iter().any(|(seen, _)| *seen == pfx) {
+                    local_ns.push((pfx, ns.uri()));
+                }
+            }
+            if !local_ns.is_empty() {
+                for ch in selected.children().filter(Node::is_element) {
+                    let ch_xml = &xml[ch.range()];
+                    let Some(open_end) = ch_xml.find('>') else {
+                        continue;
+                    };
+                    let open_tag = &ch_xml[..open_end];
+                    let Some(name_end) = open_tag
+                        .find([' ', '\t', '\r', '\n', '/'])
+                        .or(Some(open_end))
+                    else {
+                        continue;
+                    };
+                    let mut decls = String::new();
+                    for &(pfx, uri) in &local_ns {
+                        let key = format!("xmlns:{pfx}=");
+                        if !open_tag.contains(&key) {
+                            decls.push(' ');
+                            decls.push_str(&key);
+                            decls.push('"');
+                            decls.push_str(&escape(uri));
+                            decls.push('"');
+                        }
+                    }
+                    if !decls.is_empty() {
+                        self.charge(decls.len())?;
+                        let at = ch.range().start + name_end;
+                        edits.push((at..at, decls));
+                    }
+                }
+            }
+        }
+        edits.push((node.range().start..first.range().start, String::new()));
+        edits.push((last.range().end..node.range().end, String::new()));
+        Ok(())
     }
-    edits.push((node.range().start..first.range().start, String::new()));
-    edits.push((last.range().end..node.range().end, String::new()));
 }

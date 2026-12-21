@@ -1531,3 +1531,81 @@ def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():
         < doc.content.index("NESTED_HTML_PROSE")
         < doc.content.index("TAIL_MARKER")
     )
+
+
+def test_docx_mce_alternate_content_requires_word_extensions_and_multi_prefix():
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    w14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    vml = "urn:schemas-microsoft-com:vml"
+
+    def wps_box(inner_p, pfx="wps"):
+        return (
+            f'<w:drawing><wp:inline xmlns:wp="{wp}" xmlns:a="{a}">'
+            '<wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Box"/>'
+            '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            f'<{pfx}:wsp><{pfx}:cNvSpPr txBox="1"/><{pfx}:spPr/>'
+            f"<{pfx}:txbx><w:txbxContent>{inner_p}</w:txbxContent></{pfx}:txbx>"
+            f"<{pfx}:bodyPr/></{pfx}:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>"
+        )
+
+    def vml_box(text):
+        return (
+            f'<w:pict xmlns:v="{vml}"><v:shape><v:textbox><w:txbxContent>'
+            f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+            "</w:txbxContent></v:textbox></v:shape></w:pict>"
+        )
+
+    # A: two understood choices (w14, then wps) -> pick first (w14)
+    case_a = (
+        f'<w:p><mc:AlternateContent xmlns:mc="{mc}" xmlns:w14="{w14}" xmlns:wps="{wps}">'
+        '<mc:Choice Requires="w14"><w:r><w:t>CASE_A_W14</w:t></w:r></mc:Choice>'
+        '<mc:Choice Requires="wps"><w:r><w:t>CASE_A_WPS</w:t></w:r></mc:Choice>'
+        "<mc:Fallback><w:r><w:t>CASE_A_FALLBACK</w:t></w:r></mc:Fallback>"
+        "</mc:AlternateContent></w:p>"
+    )
+    # B: drawing Choice requiring BOTH wps and unknown zz9 -> must use VML Fallback
+    case_b = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:zz9="urn:example:unknown">'
+        f'<mc:Choice Requires="wps zz9">{wps_box("<w:p><w:r><w:t>CASE_B_UNKNOWN_CHOICE</w:t></w:r></w:p>")}</mc:Choice>'
+        f"<mc:Fallback>{vml_box('CASE_B_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # C: nested AlternateContent inside a wps drawing box requiring w14
+    inner_mc = (
+        f'<mc:AlternateContent xmlns:mc="{mc}" xmlns:w14="{w14}">'
+        '<mc:Choice Requires="w14"><w:r><w:t>CASE_C_INNER_W14</w:t></w:r></mc:Choice>'
+        "<mc:Fallback><w:r><w:t>CASE_C_INNER_FALLBACK</w:t></w:r></mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    case_c = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}">'
+        f'<mc:Choice Requires="wps">{wps_box(f"<w:p><w:r><w:t>CASE_C_OUTER </w:t></w:r>{inner_mc}</w:p>")}</mc:Choice>'
+        f"<mc:Fallback>{vml_box('CASE_C_OUTER_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # D: rebound prefix declared locally on mc:Choice
+    case_d = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}">'
+        f'<mc:Choice xmlns:s2010="{wps}" Requires="s2010">'
+        f"{wps_box('<w:p><w:r><w:t>CASE_D_REBOUND</w:t></w:r></w:p>', pfx='s2010')}</mc:Choice>"
+        f"<mc:Fallback>{vml_box('CASE_D_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # E: unsupported Choice with no Fallback -> empty
+    case_e = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:zz9="urn:example:unknown">'
+        f'<mc:Choice Requires="zz9">{wps_box("<w:p><w:r><w:t>CASE_E_SHOULD_DROP</w:t></w:r></w:p>")}</mc:Choice>'
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    doc = read(word(case_a + case_b + case_c + case_d + case_e), "mce_requires.docx")
+    assert "CASE_A_W14" in doc.content
+    assert "CASE_A_WPS" not in doc.content and "CASE_A_FALLBACK" not in doc.content
+    assert "CASE_B_FALLBACK" in doc.content
+    assert "CASE_B_UNKNOWN_CHOICE" not in doc.content
+    assert "CASE_C_OUTER" in doc.content and "CASE_C_INNER_W14" in doc.content
+    assert "CASE_C_INNER_FALLBACK" not in doc.content and "CASE_C_OUTER_FALLBACK" not in doc.content
+    assert "CASE_D_REBOUND" in doc.content and "CASE_D_FALLBACK" not in doc.content
+    assert "CASE_E_SHOULD_DROP" not in doc.content
