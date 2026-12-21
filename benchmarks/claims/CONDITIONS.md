@@ -819,3 +819,5 @@ The rule was widened after the first counts.
   - The answers are graded by fixed rules and by TypeSafe (`jev-1.14.0`).
   - The labels come from a Claude agent. No human wrote or checked them.
   - DocTwill itself calls no model.
+- **The measurement of 0.3.0 and 0.3.1** (rules of 21 December 2026, with a fourth question set, blind, and its block on
+  macros): [CONDITIONS-030.md](CONDITIONS-030.md).
