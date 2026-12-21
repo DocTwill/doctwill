@@ -98,6 +98,9 @@ Decided before any held-out score.
    last.)
 7. **Words kept.** A front-page sentence about words kept states both the mean and the counts of files where
    DocTwill keeps more and where another reader does.
+   (Note of 21 December 2026: from 0.3.1 on, at the owner's word, the first reading no longer stands beside the last
+   under rule 6; every question set carries a label instead that says how development touched it. Rule 7 applies to
+   the reading of 0.3.1. [CONDITIONS-030.md](CONDITIONS-030.md), rule 7, gives the change.)
 
 ## The text a person sees (decided on 16 December 2026)
 

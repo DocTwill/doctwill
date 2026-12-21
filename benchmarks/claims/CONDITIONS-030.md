@@ -33,10 +33,16 @@ the last entry says which commit the release became.
    files.
 7. **Everything is published, better or worse,** beside the numbers of 0.2.0, each with the version it was measured
    with. A fall is said in the first sentence that names the number.
-   *Changed on 21 December, after the release of 0.3.1, at the owner's word:* the README, the web page and the body of
-   the report give each number with the version that measured it, and not how it moved between versions; the moves,
-   falls first, are on the [results page](../../docs/results.md), in the report's appendix A and in the
-   [changelog](../../CHANGELOG.md).
+   *Changed on 21 December, after the release of 0.3.1, at the owner's word, in place of a note of the same morning
+   that kept the version of each number beside it:* from 0.3.1 on, every number of the README, the results page, the
+   report and the web page is that of the released version, measured in one way; now 0.3.1. Everything is still
+   published, better or worse, but no number of an earlier version stands beside it, and how numbers moved between
+   versions is said only in the [changelog](../../CHANGELOG.md) and the release notes. Two rules of
+   [CONDITIONS.md](CONDITIONS.md), under "The unseen set in detail", change with it. Rule 6 no longer puts the first
+   reading of the newly collected documents beside the last; instead every question set carries a label that says how
+   development touched it, from "blind" to "seen during development: faults found in it were repaired". Rule 7 there
+   stays and applies to the reading of 0.3.1: a sentence about words kept gives the mean and the counts of files where
+   DocTwill keeps more and where another reader does.
 8. Held-out and closed files appear in totals only. Rented machines get only public files, never questions, never the
    benchmark's own files.
 
