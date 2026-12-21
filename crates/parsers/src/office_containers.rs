@@ -45,10 +45,11 @@ impl Content {
         misplaced: bool,
     ) -> Result<Option<String>> {
         let ruby = memmem::find(xml.as_bytes(), b"ruby").is_some();
-        if !ruby && !misplaced && !textual_branch(xml) && !loose_break(xml) {
+        let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
+        if !ruby && !math && !misplaced && !textual_branch(xml) && !loose_break(xml) {
             return Ok(None);
         }
-        if ruby && self.styles.is_none() {
+        if (ruby || math) && self.styles.is_none() {
             self.styles = package::text(package, "word/styles.xml")
                 .ok()
                 .flatten()
@@ -84,6 +85,19 @@ impl Content {
                         "<{prefix}t xml:space=\"preserve\">{}</{prefix}t>",
                         escape(&text)
                     );
+                    self.charge(replacement.len().saturating_sub(node.range().len()))?;
+                    through = node.range().end;
+                    edits.push((node.range(), replacement));
+                }
+                "oMathPara" | "oMath" if super::math::is_math(node) => {
+                    let word_ancestor = node.ancestors().skip(1).find(|n| word(*n));
+                    let prefix = word_ancestor.map_or_else(String::new, package::prefix);
+                    let in_para = node
+                        .ancestors()
+                        .skip(1)
+                        .any(|n| word(n) && n.has_tag_name("p"));
+                    let formatted = super::math::format(node, &|run| self.hidden(run));
+                    let replacement = math_xml(&prefix, &formatted, in_para);
                     self.charge(replacement.len().saturating_sub(node.range().len()))?;
                     through = node.range().end;
                     edits.push((node.range(), replacement));
@@ -226,6 +240,29 @@ impl Content {
             }
         }
         Ok(())
+    }
+}
+
+fn math_xml(prefix: &str, text: &str, in_para: bool) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut runs = String::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            runs.push_str(&format!("<{prefix}r><{prefix}br/></{prefix}r>"));
+        }
+        if !line.is_empty() {
+            runs.push_str(&format!(
+                "<{prefix}r><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}r>",
+                escape(line)
+            ));
+        }
+    }
+    if in_para {
+        runs
+    } else {
+        format!("<{prefix}p>{runs}</{prefix}p>")
     }
 }
 

@@ -584,6 +584,90 @@ def test_comments_omit_empty_authors_and_keep_real_ones():
     assert "Comment ()" not in "\n".join(lines)
 
 
+def test_omml_math_preserves_operators_delimiters_and_structure():
+    M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+    def mr(t):
+        return f"<m:r><m:t>{t}</m:t></m:r>"
+
+    def omath(inner):
+        return f'<m:oMath xmlns:m="{M}">{inner}</m:oMath>'
+
+    nobar = (
+        '<m:f><m:fPr><m:type m:val="noBar"/></m:fPr>'
+        + f"<m:num>{mr('n')}</m:num><m:den>{mr('k')}</m:den></m:f>"
+    )
+    brackets = (
+        '<m:d><m:dPr><m:begChr m:val="["/><m:sepChr m:val=";"/><m:endChr m:val="]"/></m:dPr>'
+        f"<m:e>{mr('1')}</m:e><m:e>{mr('2')}</m:e></m:d>"
+    )
+    half = f'<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="|"/></m:dPr><m:e>{mr("y")}</m:e></m:d>'
+    sigma = (
+        '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+        f"<m:sub>{mr('i=1')}</m:sub><m:sup>{mr('n')}</m:sup><m:e>{mr('a')}</m:e></m:nary>"
+    )
+    lim = (
+        f"<m:func><m:fName><m:limLow><m:e>{mr('lim')}</m:e><m:lim>{mr('n→∞')}</m:lim></m:limLow>"
+        f"</m:fName><m:e>{mr('a')}</m:e></m:func>"
+    )
+    phant = f'<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr><m:e>{mr("PhantomHidden")}</m:e></m:phant>'
+    body = (
+        paragraph(
+            run("Energy ")
+            + omath(mr("E=") + mr("m") + f"<m:sSup><m:e>{mr('c')}</m:e><m:sup>{mr('2')}</m:sup></m:sSup>")
+        )
+        + paragraph(
+            omath(
+                f"<m:f><m:num>{mr('x+y')}</m:num><m:den>{mr('2')}</m:den></m:f>"
+                + mr(" + ")
+                + f"<m:f><m:num>{mr('Alpha')}</m:num><m:den>{mr('Beta')}</m:den></m:f>"
+                + mr(" + ")
+                + nobar
+            )
+        )
+        + paragraph(
+            omath(
+                f"<m:sSubSup><m:e>{mr('x')}</m:e><m:sub>{mr('0')}</m:sub><m:sup>{mr('n')}</m:sup></m:sSubSup>"
+                + mr(" ")
+                + f'<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:e>{mr("u")}</m:e></m:rad>'
+                + mr(" ")
+                + f"<m:rad><m:deg>{mr('3')}</m:deg><m:e>{mr('v')}</m:e></m:rad>"
+            )
+        )
+        + paragraph(omath(mr("f") + f"<m:d><m:e>{mr('x')}</m:e></m:d>" + mr(" ") + brackets + mr(" ") + half))
+        + paragraph(
+            omath(
+                sigma
+                + mr(" ")
+                + f"<m:nary><m:naryPr/><m:e>{mr('t')}</m:e></m:nary>"
+                + mr(" ")
+                + f"<m:func><m:fName>{mr('sin')}</m:fName><m:e>{mr('x')}</m:e></m:func>"
+                + mr(" ")
+                + lim
+            )
+        )
+        + paragraph(
+            omath(
+                f"<m:m><m:mr><m:e>{mr('a')}</m:e><m:e>{mr('b')}</m:e></m:mr>"
+                f"<m:mr><m:e>{mr('c')}</m:e><m:e>{mr('d')}</m:e></m:mr></m:m>"
+                + phant
+                + "<m:r><w:rPr><w:vanish/></w:rPr><m:t>VanishMath</m:t></m:r>"
+            )
+        )
+    )
+    lines = [ln for ln in read(word(body)).content.splitlines() if ln]
+    assert lines == [
+        "Energy E=mc^{2}",
+        "(x+y)/2 + Alpha/Beta + (n, k)",
+        "x_{0}^{n} √(u) √[3] (v)",
+        "f(x) [1;2] y|",
+        "∑_{i=1}^{n} a ∫ t sin x lim_{n→∞} a",
+        "[a b] [c d]",
+    ]
+    assert "PhantomHidden" not in "\n".join(lines)
+    assert "VanishMath" not in "\n".join(lines)
+
+
 def test_long_runs_of_markup_take_linear_time():
     plain = "&gt; " * 100_000 + "*" * 200_000
     letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))

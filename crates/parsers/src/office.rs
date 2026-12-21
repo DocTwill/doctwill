@@ -14,6 +14,8 @@ pub(crate) mod main;
 mod margins;
 #[path = "office_marks.rs"]
 mod marks;
+#[path = "office_math.rs"]
+mod math;
 #[path = "office_mend.rs"]
 mod mend;
 #[path = "office_names.rs"]
