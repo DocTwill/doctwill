@@ -66,8 +66,12 @@ impl Line {
 fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
     let mut visible: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
     visible.sort_by_key(|s| s.sequence);
+    let plain_no_bold = current.replace("**", "");
+    let plain_no_stars = current.replace('*', "");
+    let no_bold_tokens: Vec<&str> = plain_no_bold.split_whitespace().collect();
+    let no_star_tokens: Vec<&str> = plain_no_stars.split_whitespace().collect();
     let mut rows: Vec<Line> = vec![];
-    let mut last = None;
+    let mut last: Option<&TextSpan> = None;
     for s in visible {
         let (x, y, axis) = match s.rotation_degrees.round() as i32 {
             0 => (s.bbox.x, s.bbox.y, 0),
@@ -108,18 +112,33 @@ fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
                 .unwrap_or(" ");
             let gap = x - c.end;
             // Font changes and a tightly fitted initial are not necessarily
-            // word boundaries. Require the same spelling in the first view.
+            // word boundaries (including syntax-highlighted identifiers,
+            // digits, and punctuation such as `bufToInt64` or
+            // `bufio.NewReader(rs)`). Require the same joined spelling in the
+            // first view.
             let mut joined = false;
             if (-0.16..=0.07).contains(&(gap / em))
+                && !last.is_some_and(|prev| prev.text.ends_with(char::is_whitespace))
                 && !s.text.starts_with(char::is_whitespace)
-                && let Some(left) = c.text.rsplit(|ch: char| !ch.is_alphabetic()).next()
-                && let Some(right) = t.split(|ch: char| !ch.is_alphanumeric()).next()
+                && let Some(left) = c.text.rsplit(char::is_whitespace).next()
+                && let Some(right) = t.split(char::is_whitespace).next()
                 && !left.is_empty()
                 && !right.is_empty()
-                && left.len() + right.len() < 64
-                && (right.starts_with(char::is_alphabetic) || em < row.em * 0.87)
+                && left.len() + right.len() < 128
+                && !(left.bytes().all(|b| b.is_ascii_digit())
+                    && right.bytes().all(|b| b.is_ascii_digit()))
             {
-                joined = current.contains(&format!("{left}{right}"));
+                let pair = format!("{left}{right}");
+                let tokens = if pair.contains('*') {
+                    &no_bold_tokens
+                } else {
+                    &no_star_tokens
+                };
+                joined = tokens.iter().any(|tok| {
+                    tok.starts_with(&pair)
+                        || tok.ends_with(&pair)
+                        || (pair.len() >= 3 && tok.contains(&pair))
+                });
             }
             if !joined {
                 c.text.push_str(sep);
