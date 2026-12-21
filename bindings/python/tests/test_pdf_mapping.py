@@ -389,6 +389,38 @@ def test_valid_utf8_is_not_enough_to_replace_a_latin_encoding(tmp_path, encoding
     assert not doc.warnings
 
 
+@pytest.mark.parametrize("operand", [b"<%s> Tj", b"[<%s>] TJ"])
+@pytest.mark.parametrize(
+    "base_font, text",
+    [
+        (b"/#CB#CE#CC#E5", "目录 红色原则"),
+        (b"/#B7#C2#CB#CE_GB2312", "仿宋中文测试"),
+        (b"/SimSun", "关于报告（一九三七）"),
+    ],
+)
+def test_gbk_bytes_in_simple_cjk_truetype_font_with_winansi(tmp_path, operand, base_font, text):
+    widths = b"[%s]" % b" ".join([b"500"] * 256)
+    font = (
+        b"/Subtype/TrueType/BaseFont"
+        + base_font
+        + b"/Encoding/WinAnsiEncoding/FirstChar 0/LastChar 255/Widths"
+        + widths
+    )
+    raw = text.encode("gbk").hex().encode()
+    doc = doctwill.load(page(tmp_path / "gbk.pdf", font, operand % raw))
+    assert doc.content.strip() == text
+    assert any("GBK" in w for w in doc.warnings)
+
+
+def test_winansi_latin_in_simple_cjk_font_stays_winansi(tmp_path):
+    font = b"/Subtype/TrueType/BaseFont/SimSun/Encoding/WinAnsiEncoding"
+    doc = doctwill.load(
+        page(tmp_path / "cafe.pdf", font, b"<%s> Tj" % "Café".encode("cp1252").hex().encode())
+    )
+    assert doc.content.strip() == "Café"
+    assert not doc.warnings
+
+
 def test_a_utf8_looking_string_cannot_override_explicit_mappings(tmp_path):
     font = b"/Subtype/TrueType/BaseFont/Sign/Encoding/WinAnsiEncoding/ToUnicode 7 0 R"
     tu = to_unicode(b"2 beginbfchar\n<CE> <0041>\n<91> <0042>\nendbfchar")

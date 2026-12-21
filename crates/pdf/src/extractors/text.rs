@@ -98,6 +98,113 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     (letters >= 2).then_some(text)
 }
 
+// Legacy Chinese/Japanese/Korean PDF writers (older Word/WPS/Acrobat/Founder)
+// emit simple TrueType fonts with `/Encoding /WinAnsiEncoding` (no `/ToUnicode`)
+// and a legacy CJK `/BaseFont` (either ASCII like `SimSun` / `FangSong_GB2312`
+// or `#XX`-escaped raw GBK/Big5/Shift-JIS/EUC-KR bytes like `/#CB#CE#CC#E5` =
+// "宋体") while placing raw multi-byte CJK strings directly in `Tj`/`TJ`.
+fn simple_legacy_cjk_encoding(font: &FontInfo) -> Option<&'static encoding_rs::Encoding> {
+    if font.to_unicode.is_some()
+        || !matches!(&font.encoding, crate::fonts::Encoding::Standard(name)
+            if matches!(name.as_str(), "StandardEncoding" | "WinAnsiEncoding" | "MacRomanEncoding"))
+    {
+        return None;
+    }
+    let stripped = font
+        .base_font
+        .split_once('+')
+        .filter(|(p, _)| p.len() == 6 && p.bytes().all(|b| b.is_ascii_uppercase()))
+        .map_or(font.base_font.as_str(), |(_, rest)| rest);
+
+    let upper = stripped.to_ascii_uppercase();
+    if upper.contains("GB2312") || upper.contains("GBK") || upper.contains("GB18030") {
+        return Some(encoding_rs::GBK);
+    }
+    if upper.contains("BIG5") {
+        return Some(encoding_rs::BIG5);
+    }
+
+    if !stripped.is_ascii() && stripped.chars().all(|c| (c as u32) <= 0xFF) {
+        let raw: Vec<u8> = stripped.chars().map(|c| c as u8).collect();
+        if std::str::from_utf8(&raw).is_err() {
+            const GBK_STEMS: &[char] = &[
+                '宋', '黑', '楷', '仿', '明', '圆', '隶', '幼', '雅', '书', '体', '标', '正', '细',
+                '粗', '华', '文', '方', '汉', '微', '新', '小',
+            ];
+            if let Some(name) =
+                encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| GBK_STEMS.contains(&c)) {
+                    return Some(encoding_rs::GBK);
+                }
+            }
+            const BIG5_STEMS: &[char] = &['體', '細', '標', '正', '圓', '書', '華', '微'];
+            if let Some(name) =
+                encoding_rs::BIG5.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| BIG5_STEMS.contains(&c)) {
+                    return Some(encoding_rs::BIG5);
+                }
+            }
+            const SJIS_STEMS: &[char] = &['明', '朝', 'ゴ', 'シ', 'ッ', 'ク', 'メ', 'イ', '游'];
+            if let Some(name) =
+                encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| SJIS_STEMS.contains(&c)) {
+                    return Some(encoding_rs::SHIFT_JIS);
+                }
+            }
+            if let Some(name) =
+                encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)) {
+                    return Some(encoding_rs::EUC_KR);
+                }
+            }
+        }
+    }
+
+    let stem = stripped.split([',', '-', ' ']).next().unwrap_or(stripped);
+    match stem {
+        "SimSun" | "NSimSun" | "SimHei" | "SimKai" | "SimFang" | "SimLi" | "SimYou"
+        | "FangSong" | "KaiTi" | "STSong" | "STFangsong" | "STKaiti" | "STHeiti"
+        | "STZhongsong" | "STXihei" | "FZXBSJW" | "FZSSJW" | "FZHTJW" | "FZKTJW" | "FZFSJW"
+        | "MicrosoftYaHei" => Some(encoding_rs::GBK),
+        "MingLiU" | "PMingLiU" | "DFKai" | "MicrosoftJhengHei" => Some(encoding_rs::BIG5),
+        "MSMincho" | "MSPMincho" | "MSGothic" | "MSPGothic" | "Meiryo" | "YuGothic"
+        | "YuMincho" => Some(encoding_rs::SHIFT_JIS),
+        "Batang" | "Dotum" | "Gulim" | "Gungsuh" | "MalgunGothic" => Some(encoding_rs::EUC_KR),
+        _ => None,
+    }
+}
+
+fn simple_legacy_cjk(font: &FontInfo, bytes: &[u8]) -> Option<(String, Vec<usize>, &'static str)> {
+    if bytes.is_ascii() {
+        return None;
+    }
+    let enc = simple_legacy_cjk_encoding(font)?;
+    let decoded = enc
+        .decode_without_bom_handling_and_without_replacement(bytes)?
+        .into_owned();
+    if !decoded.chars().any(|c| c >= '\u{2000}') {
+        return None;
+    }
+    let is_sjis = std::ptr::eq(enc, encoding_rs::SHIFT_JIS);
+    let mut lens = Vec::with_capacity(decoded.chars().count());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let step = if b < 0x80 || (is_sjis && (0xA1..=0xDF).contains(&b)) {
+            1
+        } else {
+            2.min(bytes.len() - i)
+        };
+        lens.push(step);
+        i += step;
+    }
+    Some((decoded, lens, enc.name()))
+}
+
 fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) {
     let ch = table[byte as usize];
     if ch != '\0' {
@@ -2279,6 +2386,23 @@ impl TjBuffer {
                 .extend(std::iter::repeat_n(width / n as f32, n));
             return width;
         }
+        if let Some((decoded, lens, _)) = simple_legacy_cjk(font, bytes) {
+            let width = bytes.iter().map(|&b| advance(b)).sum::<f32>();
+            let n = decoded.chars().count();
+            self.unicode.push_str(&decoded);
+            if lens.len() == n {
+                let mut pos = 0;
+                for len in lens {
+                    let w: f32 = bytes[pos..pos + len].iter().map(|&b| advance(b)).sum();
+                    self.char_widths.push(w);
+                    pos += len;
+                }
+            } else {
+                self.char_widths
+                    .extend(std::iter::repeat_n(width / n as f32, n));
+            }
+            return width;
+        }
         let table = font.get_byte_to_char_table();
         let mut total = 0.;
         let start_of_show = self.unicode.len();
@@ -2328,6 +2452,10 @@ impl TjBuffer {
             if font.subtype != "Type0" {
                 if let Some(decoded) = simple_utf8(font, bytes) {
                     self.unicode.push_str(decoded);
+                    return Ok(());
+                }
+                if let Some((decoded, _, _)) = simple_legacy_cjk(font, bytes) {
+                    self.unicode.push_str(&decoded);
                     return Ok(());
                 }
                 let table = font.get_byte_to_char_table();
@@ -9464,7 +9592,12 @@ impl<'doc> TextExtractor<'doc> {
         };
         let utf8 =
             !bytes.is_ascii() && font.subtype != "Type0" && simple_utf8(font, bytes).is_some();
-        if !(font.substituted || utf8) || self.is_content_suppressed() {
+        let legacy_cjk = if !utf8 && !bytes.is_ascii() && font.subtype != "Type0" {
+            simple_legacy_cjk(font, bytes).map(|(_, _, name)| name)
+        } else {
+            None
+        };
+        if !(font.substituted || utf8 || legacy_cjk.is_some()) || self.is_content_suppressed() {
             return;
         }
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
@@ -9492,6 +9625,8 @@ impl<'doc> TextExtractor<'doc> {
             let map = font.to_unicode.as_ref().and_then(|m| m.get());
             if utf8 {
                 doc.note_substitute(*page as usize, &font.base_font, "UTF-8");
+            } else if let Some(enc_name) = legacy_cjk {
+                doc.note_substitute(*page as usize, &font.base_font, enc_name);
             } else if bytes.iter().any(|&code| {
                 font.uses_substitute(code)
                     && map
