@@ -740,12 +740,25 @@ fn prose<'a>(rows: &[Row<'a>]) -> Option<Vec<Vec<Row<'a>>>> {
     }
     let runs = |column: &Vec<Row>| {
         let lines: Vec<&Piece> = column.iter().flat_map(|r| &r.cells[0].lines).collect();
+        if lines.len() < 3 {
+            return false;
+        }
         let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
         let on = lines
             .windows(2)
             .filter(|w| runs_on(w[0], w[1], right))
             .count();
-        lines.len() >= 3 && 2 * on > lines.len() - 1
+        if 2 * on > lines.len() - 1 {
+            return true;
+        }
+        if lines[0].em > lines[1].em * 1.05 {
+            let body_on = lines[1..]
+                .windows(2)
+                .filter(|w| runs_on(w[0], w[1], right))
+                .count();
+            return 2 * body_on > lines.len() - 2;
+        }
+        false
     };
     out.iter().all(runs).then_some(out)
 }
