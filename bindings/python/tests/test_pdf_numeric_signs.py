@@ -80,3 +80,39 @@ def test_a_colon_from_a_second_font_keeps_the_time(tmp_path):
     pieces = ["אב ", "18", " ", "25", ":"]
     positions = [(b"F", 20), (b"F", 38), (b"F", 50), (b"F", 56), (b"G", 50)]
     assert "18:25" in separated(tmp_path, pieces, tagged=False, positions=positions)
+
+
+def test_decimal_point_in_separate_font_stays_between_short_digits(tmp_path):
+    """A decimal point drawn in a math font (e.g. CMMI10) touching digits on both sides
+    must not be dropped as isolated punctuation, even on short 2-digit tick labels."""
+    pieces = ["0", ".", "8"]
+    positions = [(b"F", 20), (b"G", 26), (b"F", 32)]
+    assert "0.8" in separated(tmp_path, pieces, tagged=False, positions=positions)
+
+
+def test_monospace_operator_span_is_not_dropped(tmp_path):
+    """A syntax-highlighted standalone operator span such as '*' inside a monospace code line
+    must survive even when drawn in its own marked-content run."""
+    content = (
+        b"/P<</MCID 0>>BDC BT /F 11 Tf 72 700 Td (Introductory prose line.) Tj ET EMC\n"
+        b"/Span<</MCID 1>>BDC BT /M 10 Tf 72 660 Td (return rpm ) Tj ET EMC\n"
+        b"/Span<</MCID 2>>BDC BT /M 10 Tf 138 660 Td (*) Tj ET EMC\n"
+        b"/Span<</MCID 3>>BDC BT /M 10 Tf 144 660 Td ( 0.42) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R/M 6 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>",
+        7: b"<</Type/StructTreeRoot/K 8 0 R>>",
+        8: b"<</Type/StructElem/S/Document/P 7 0 R/K[9 0 R 10 0 R]>>",
+        9: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K 0>>",
+        10: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K[1 2 3]>>",
+    }
+    doc = doctwill.load(write(tmp_path / "code.pdf", objects))
+    assert "return rpm * 0.42" in doc.content, doc.content

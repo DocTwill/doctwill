@@ -1405,21 +1405,24 @@ impl MarkdownOutputConverter {
                                 && crate::text::bidi::looks_rtl(&other.span.text)
                         })
                     };
-                    // A separately tagged numeric separator is ink
-                    // between contiguous digit groups. Structural order
-                    // can traverse the physical neighbours either way.
-                    let numeric_separator =
-                        matches!(t, "-" | "/") && idx > 0 && idx + 1 < sorted.len() && {
+                    // A separately painted numeric separator (decimal point in a
+                    // math font such as CMMI10, thousands comma, date hyphen/slash,
+                    // time colon) is ink between contiguous digit groups.
+                    // Structural order can traverse physical neighbours either way.
+                    let numeric_separator = matches!(t, "." | "," | "-" | "/" | ":")
+                        && idx > 0
+                        && idx + 1 < sorted.len()
+                        && {
                             let a = &sorted[idx - 1].span;
                             let b = &span.span;
                             let c = &sorted[idx + 1].span;
                             let touches =
                                 |left: &crate::layout::TextSpan,
                                  right: &crate::layout::TextSpan| {
-                                    left.bbox.y == right.bbox.y
+                                    (left.bbox.y - right.bbox.y).abs() <= left.font_size * 0.05
                                         && left.bbox.x < right.bbox.x
                                         && (left.bbox.x + left.bbox.width - right.bbox.x).abs()
-                                            <= left.font_size * 0.05
+                                            <= left.font_size * 0.08
                                 };
                             b.wmode == 0
                                 && b.rotation_degrees == 0.
@@ -1431,7 +1434,33 @@ impl MarkdownOutputConverter {
                                 && ((touches(a, b) && touches(b, c))
                                     || (touches(c, b) && touches(b, a)))
                         };
-                    if !rtl_separator && !numeric_separator && !Self::is_rtl_unit(&sorted, idx) {
+                    // Operators and punctuation inside monospace or preformatted
+                    // code lines (e.g. a syntax-highlighted '*' in `rpm * 0.42`)
+                    // are literal source tokens when flanked on the same baseline.
+                    let inline_code_symbol = (span.span.is_monospace || span.preformatted) && {
+                        let b = &span.span;
+                        let em = b.font_size.max(1.0);
+                        let b_right = b.bbox.x + b.bbox.width;
+                        let start = idx.saturating_sub(3);
+                        let end = (idx + 4).min(sorted.len());
+                        (start..end).any(|j| {
+                            if j == idx {
+                                return false;
+                            }
+                            let o = &sorted[j].span;
+                            if o.text.trim().is_empty() || (o.bbox.y - b.bbox.y).abs() > em * 0.5 {
+                                return false;
+                            }
+                            let o_right = o.bbox.x + o.bbox.width;
+                            let gap = (b.bbox.x - o_right).max(o.bbox.x - b_right);
+                            gap <= em * 2.0
+                        })
+                    };
+                    if !rtl_separator
+                        && !numeric_separator
+                        && !inline_code_symbol
+                        && !Self::is_rtl_unit(&sorted, idx)
+                    {
                         continue;
                     }
                 }
@@ -1971,14 +2000,18 @@ impl MarkdownOutputConverter {
                     // likely a missing space — even if the bbox gap is below the
                     // visual threshold (tightly typeset academic PDFs are common
                     // offenders, producing text like "methods.The financial...").
-                    let punct_boundary = current_line
-                        .chars()
-                        .last()
-                        .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
-                        && linkified
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+                    // Never inject a space inside a touching decimal/thousands/time
+                    // number (`0.` + `8`, `1,` + `500`, `12:` + `30`).
+                    let prev_last = current_line.chars().last();
+                    let prev_before_last = current_line.chars().rev().nth(1);
+                    let next_first = linkified.chars().next();
+                    let numeric_punct = matches!(prev_last, Some('.' | ',' | ':'))
+                        && prev_before_last.is_some_and(|c| c.is_ascii_digit())
+                        && next_first.is_some_and(|c| c.is_ascii_digit());
+                    let punct_boundary = !numeric_punct
+                        && prev_last
+                            .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
+                        && next_first.is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
                     // A closed wrap joins its halves directly — the marker was
                     // the hyphenation point, not a word boundary.
                     // A footnote marker sits at the base word's advance edge,
