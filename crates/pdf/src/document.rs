@@ -15374,16 +15374,29 @@ impl PdfDocument {
             result_blocks.extend(rest);
         }
 
-        // --- Emit: each block's spans in reading order (y desc, x asc). ---
+        // --- Emit: each block's spans in reading order (snapped baseline
+        // rows top→bottom, X left→right within each row). Sorting by raw top
+        // edge (`y + height`) moves smaller inline runs (e.g. 7 pt monospace
+        // identifiers inside 8 pt prose/index lines) after larger runs on the
+        // exact same baseline (`function, defer 146` → `function, 146defer`). ---
         let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(n);
         for &bi in &result_blocks {
-            let mut members = blocks[bi].members.clone();
-            members.sort_by(|&a, &b| {
-                safe_float_cmp(hi(&spans[b]), hi(&spans[a]))
-                    .then_with(|| safe_float_cmp(spans[a].bbox.left(), spans[b].bbox.left()))
+            let members = &blocks[bi].members;
+            let row_baseline = crate::utils::snap_baselines_to_rows(spans, members);
+            let mut order: Vec<usize> = (0..members.len()).collect();
+            order.sort_by(|&a, &b| {
+                crate::utils::row_band_then_x_axis(
+                    spans[members[a]].rotation_degrees,
+                    row_baseline[a],
+                    spans[members[a]].bbox.left(),
+                    spans[members[b]].rotation_degrees,
+                    row_baseline[b],
+                    spans[members[b]].bbox.left(),
+                )
+                .then_with(|| safe_float_cmp(spans[members[b]].bbox.y, spans[members[a]].bbox.y))
             });
-            for i in members {
-                out.push(spans[i].clone());
+            for k in order {
+                out.push(spans[members[k]].clone());
             }
         }
         if out.len() == n {
@@ -21449,5 +21462,44 @@ mod header_pass_tests {
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));
+    }
+
+    #[test]
+    fn topological_block_order_keeps_mixed_size_same_baseline_runs_left_to_right() {
+        let mk = |text: &str, x: f32, y: f32, w: f32, fs: f32, seq: usize| TextSpan {
+            text: text.to_string(),
+            bbox: crate::geometry::Rect::new(x, y, w, fs),
+            font_size: fs,
+            sequence: seq,
+            ..Default::default()
+        };
+        let mut spans = Vec::new();
+        let mut seq = 0;
+        // Two dense side-by-side columns with 8pt prose and 7pt inline code on the exact
+        // same baseline (`y`). Sorting block members by top edge (`y + height`) used to
+        // emit every 8pt span before every 7pt span (`function, 146defer`, `148, 149panic`).
+        for row in 0..8 {
+            let y = 500.0 - row as f32 * 9.0;
+            spans.push(mk("function,", 40.0, y, 32.0, 8.0, seq));
+            seq += 1;
+            spans.push(mk("defer", 74.0, y, 22.0, 7.0, seq));
+            seq += 1;
+            spans.push(mk(&format!("14{row}"), 98.0, y, 16.0, 8.0, seq));
+            seq += 1;
+
+            spans.push(mk("panic", 200.0, y, 22.0, 7.0, seq));
+            seq += 1;
+            spans.push(mk(&format!("148, 14{row}"), 225.0, y, 42.0, 8.0, seq));
+            seq += 1;
+        }
+        let ordered = PdfDocument::topological_block_order(&spans)
+            .expect("two dense columns must engage topological_block_order");
+        let texts: Vec<&str> = ordered.iter().map(|s| s.text.as_str()).collect();
+        // Left column emitted first, row by row, with 7pt `defer` between `function,` and `140`.
+        assert_eq!(&texts[0..3], &["function,", "defer", "140"]);
+        assert_eq!(&texts[3..6], &["function,", "defer", "141"]);
+        // Right column follows, with 7pt `panic` before 8pt `148, 140`.
+        assert_eq!(&texts[24..26], &["panic", "148, 140"]);
+        assert_eq!(&texts[26..28], &["panic", "148, 141"]);
     }
 }
