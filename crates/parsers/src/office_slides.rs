@@ -376,6 +376,66 @@ fn enrich_slide_xml(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<
             charge(replacement.len().saturating_sub(node.range().len()))?;
             through = node.range().end;
             edits.push((node.range(), replacement));
+        } else if name == "fld"
+            && drawing_node(node)
+            && !node
+                .attribute("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("slidenum"))
+            && let Some(t_node) = node
+                .children()
+                .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "t")
+            && !t_node.text().unwrap_or_default().is_empty()
+        {
+            let rpr = node
+                .children()
+                .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "rPr");
+            let own_hlink = rpr.and_then(|r| {
+                r.children().find(|c| {
+                    c.is_element() && drawing_node(*c) && c.tag_name().name() == "hlinkClick"
+                })
+            });
+            let own_external = own_hlink.is_some_and(|h| {
+                !h.attribute("action")
+                    .is_some_and(|a| a.starts_with("ppaction://"))
+                    && h.attributes()
+                        .find(|a| a.name() == "id")
+                        .is_some_and(|a| !a.value().is_empty())
+            });
+            let inherited = if own_hlink.is_none() {
+                node.ancestors()
+                    .skip(1)
+                    .find(|a| a.is_element() && slide_node(*a) && a.tag_name().name() == "sp")
+                    .and_then(|sp| shape_hlink_tag(sp, xml))
+            } else {
+                None
+            };
+            if own_external || inherited.is_some() {
+                let prefix = package::prefix(node);
+                let rpr_xml = match (rpr, inherited) {
+                    (Some(r), None) => xml[r.range()].to_owned(),
+                    (Some(r), Some(hlink_tag)) => {
+                        let slice = &xml[r.range()];
+                        if let Some(open) = slice.strip_suffix("/>") {
+                            let qname = slice[1..]
+                                .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                                .next()
+                                .unwrap_or("a:rPr");
+                            format!("{open}>{hlink_tag}</{qname}>")
+                        } else if let Some(close_rel) = slice.rfind("</") {
+                            format!("{}{hlink_tag}{}", &slice[..close_rel], &slice[close_rel..])
+                        } else {
+                            slice.to_owned()
+                        }
+                    }
+                    (None, Some(hlink_tag)) => format!("<{prefix}rPr>{hlink_tag}</{prefix}rPr>"),
+                    (None, None) => String::new(),
+                };
+                let replacement =
+                    format!("<{prefix}r>{rpr_xml}{}</{prefix}r>", &xml[t_node.range()]);
+                charge(replacement.len().saturating_sub(node.range().len()))?;
+                through = node.range().end;
+                edits.push((node.range(), replacement));
+            }
         } else if name == "sp"
             && slide_node(node)
             && let Some(hlink_tag) = shape_hlink_tag(node, xml)

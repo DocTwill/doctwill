@@ -1369,3 +1369,37 @@ def test_docx_legacy_hmerge_table_cells_produce_colspan():
         and "Mid" in doc.content
         and "End" in doc.content
     )
+
+
+def test_pptx_field_hyperlinks_are_preserved():
+    own_link_fld = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="8" name="DateBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p>"
+        '<a:fld id="{1}" type="datetime"><a:rPr b="1"><a:hlinkClick r:id="fld1"/></a:rPr>'
+        "<a:t>2026-12-21</a:t></a:fld>"
+        "</a:p></p:txBody></p:sp>"
+    )
+    inherited_fld = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="9" name="FooterBtn"><a:hlinkClick r:id="fld2"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/><a:p>"
+        '<a:fld id="{2}" type="datetime"><a:t>Q4 Release</a:t></a:fld>'
+        '<a:fld id="{3}" type="slidenum"><a:t>1</a:t></a:fld>'
+        "</a:p></p:txBody></p:sp>"
+    )
+    raw = deck(own_link_fld + inherited_fld)
+    extra_rels = (
+        f'<Relationship Id="fld1" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/date" TargetMode="External"/>'
+        f'<Relationship Id="fld2" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/release" TargetMode="External"/>'
+    )
+    raw = replaced(
+        raw,
+        "ppt/slides/_rels/slide1.xml.rels",
+        lambda x: x.replace("</Relationships>", extra_rels + "</Relationships>"),
+    )
+    doc = read(raw, "field_links.pptx")
+    assert "[**2026-12-21**](https://example.org/date)" in doc.content
+    assert "[Q4 Release](https://example.org/release)" in doc.content
+    assert "[1](https://example.org/release)" not in doc.content
