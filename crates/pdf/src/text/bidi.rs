@@ -390,13 +390,20 @@ pub(crate) fn logical_run(s: &str, clusters: &[std::ops::Range<usize>]) -> Strin
     if looks_rtl(s) && !s.chars().any(rtl_letter) {
         return s.to_owned();
     }
-    // P2/P3. An initial Latin label can introduce embedded RTL words.
+    // P2/P3. An initial Latin label can introduce embedded RTL words, whereas
+    // visual-left sentence-ending punctuation (`.`, `!`, `?`, `؟`) followed by
+    // an LTR token on a line ending in RTL letters is the logical end of an
+    // RTL sentence (e.g. `.ISO 32000-1 ... الرصيد` → `الرصيد ... ISO 32000-1.`).
     // A numeric fragment gets its direction from the surrounding RTL.
     let mut strong = s
         .chars()
         .map(bidi_class)
         .filter(|class| matches!(class, BidiClass::R | BidiClass::AL | BidiClass::L));
-    let level = if strong.next() == Some(BidiClass::L) {
+    let first_strong = strong.next();
+    let last_strong = strong.next_back().or(first_strong);
+    let rtl_trailing_stop = s.trim_start().starts_with(['.', '!', '?', '\u{061F}'])
+        && matches!(last_strong, Some(BidiClass::R | BidiClass::AL));
+    let level = if first_strong == Some(BidiClass::L) && !rtl_trailing_stop {
         Level::ltr()
     } else {
         Level::rtl()
@@ -425,6 +432,59 @@ pub(crate) fn logical_run(s: &str, clusters: &[std::ops::Range<usize>]) -> Strin
             levels.push(info.levels[para.range.start + i]);
         }
         starts.push(line.len());
+        // Inverse of UAX #9 W2/W7/N1 for signed numbers adjacent to an LTR
+        // token inside an RTL paragraph: logical `RTL -42.50 USD RTL` paints
+        // visually as `RTL USD 42.50- RTL`, where `USD` (L) + ` ` + `42.50`
+        // (EN) fuse into a single level-2 LTR run when UAX #9 runs on the
+        // visual string, while `-` stays at level 1 (producing `-USD 42.50`).
+        // A level-1 sign immediately after a level-2 number proves the sign
+        // led that number in logical RTL order, so the whitespace between the
+        // preceding LTR run and the number is a level-1 RTL separator.
+        if level.is_rtl() {
+            let is_single = |idx: usize, pred: fn(char) -> bool| -> bool {
+                let mut chs = line[starts[idx]..starts[idx + 1]].chars();
+                matches!((chs.next(), chs.next()), (Some(c), None) if pred(c))
+            };
+            for sign_i in 1..levels.len() {
+                if !levels[sign_i].is_rtl()
+                    || !levels[sign_i - 1].is_ltr()
+                    || !is_single(sign_i, |c| matches!(c, '-' | '+' | '\u{2212}'))
+                    || !is_single(sign_i - 1, |c| c.is_ascii_digit() || c == '%')
+                {
+                    continue;
+                }
+                let mut num_start = sign_i;
+                let mut has_digit = false;
+                while num_start > 0
+                    && levels[num_start - 1].is_ltr()
+                    && is_single(num_start - 1, |c| {
+                        c.is_ascii_digit() || matches!(c, '.' | ',' | '%')
+                    })
+                {
+                    if is_single(num_start - 1, |c| c.is_ascii_digit()) {
+                        has_digit = true;
+                    }
+                    num_start -= 1;
+                }
+                if !has_digit {
+                    continue;
+                }
+                let mut ws_start = num_start;
+                while ws_start > 0
+                    && levels[ws_start - 1].is_ltr()
+                    && line[starts[ws_start - 1]..starts[ws_start]]
+                        .chars()
+                        .all(char::is_whitespace)
+                {
+                    ws_start -= 1;
+                }
+                if ws_start < num_start && ws_start > 0 && levels[ws_start - 1].is_ltr() {
+                    for lvl in &mut levels[ws_start..num_start] {
+                        *lvl = level;
+                    }
+                }
+            }
+        }
         let mut order = BidiInfo::reorder_visual(&levels);
         // L4. The text is already painted. When L2 has turned a pair of
         // physical brackets, exchange the two actual marks to restore
@@ -497,5 +557,28 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn rtl_sentence_ending_in_ltr_token_and_period_keeps_rtl_paragraph_level() {
+        // Visual-order RTL sentence ending in an LTR standard name + period,
+        // and containing a signed number followed by an LTR currency code:
+        // logical: "الرصيد الصافي بعد الخصم هو -42.50 USD وفق معيار ISO 32000-1."
+        let visual = ".ISO 32000-1 رايعم قفو USD 42.50- وه مصخلا دعب يفاصلا ديصرلا";
+        let got = logical_run(visual, &[]);
+        assert_eq!(
+            got,
+            "الرصيد الصافي بعد الخصم هو -42.50 USD وفق معيار ISO 32000-1."
+        );
+        // Multi-word LTR unit and positive percentage also separate cleanly.
+        assert_eq!(
+            logical_run(".EUR 12.5%+ ةدايزب US Dollar 42.50- وه", &[]),
+            "هو -42.50 US Dollar بزيادة +12.5% EUR."
+        );
+        // When the sign already leads the number inside an LTR run (`USD -42.50`),
+        // leave the LTR run intact.
+        assert_eq!(logical_run(".USD -42.50 وه", &[]), "هو USD -42.50.");
+        // Plain LTR label introducing an RTL value still keeps LTR paragraph level.
+        assert_eq!(logical_run("Name: ןהכ דוד", &[]), "Name: דוד כהן");
     }
 }
