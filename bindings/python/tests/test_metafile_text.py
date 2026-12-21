@@ -556,6 +556,53 @@ def test_odf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
     )
     silent(pack_odf("odt", zero_body, {"Pictures/zero.emf": zero}, styles), "zero.odt")
 
+    # Fail-closed ODF gates: unparseable/missing/rel-zero size, default-style crop, unreadable styles.xml.
+    for tag, frame_xml in [
+        ("badw", '<draw:frame draw:style-name="fr_ok" svg:width="notanum" svg:height="4cm">'),
+        ("nodim", '<draw:frame draw:style-name="fr_ok">'),
+        (
+            "rel0",
+            '<draw:frame draw:style-name="fr_ok" svg:width="8cm" svg:height="4cm" style:rel-width="0%">',
+        ),
+    ]:
+        pic = emf(font(1, 20), run(20, 40, f"LEAK{tag}"))
+        body = f'<text:p>{frame_xml}<draw:image xlink:href="Pictures/{tag}.emf"/></draw:frame></text:p>'
+        silent(pack_odf("odt", body, {f"Pictures/{tag}.emf": pic}, styles), f"{tag}.odt")
+
+    def_crop_styles = (
+        '<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">'
+        '<office:styles><style:default-style style:family="graphic">'
+        '<style:graphic-properties fo:clip="rect(0cm, 3cm, 0cm, 0cm)"/>'
+        "</style:default-style></office:styles></office:document-styles>"
+    )
+    def_pic = emf(font(1, 20), run(20, 40, "LEAKdefcrop"))
+    def_body = (
+        '<text:p><draw:frame svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/d.emf"/></draw:frame></text:p>'
+    )
+    silent(
+        pack_odf("odt", def_body, {"Pictures/d.emf": def_pic, "styles.xml": def_crop_styles}),
+        "defcrop.odt",
+    )
+
+    broken_pic = emf(font(1, 20), run(20, 40, "LEAKbrokenstyles"))
+    broken_body = (
+        '<text:p>VisibleLead <draw:frame draw:style-name="S" svg:width="8cm" svg:height="4cm">'
+        '<draw:image xlink:href="Pictures/b.emf"/></draw:frame></text:p>'
+    )
+    broken_doc = doctwill.load_bytes(
+        "broken.odt",
+        pack_odf(
+            "odt",
+            broken_body,
+            {"Pictures/b.emf": broken_pic, "styles.xml": "<office:document-styles><broken"},
+        ),
+    )
+    assert "VisibleLead" in broken_doc.content and "LEAKbrokenstyles" not in broken_doc.content
+    assert HIDDEN in broken_doc.warnings
+
     # ODP slide keeps slide source on metafile text.
     odp_body = (
         '<draw:page draw:name="s1">'

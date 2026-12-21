@@ -335,6 +335,7 @@ fn read(
             }
             let xml = xml?;
             let mut styles = String::new();
+            let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
                 let result = crate::tree::text(&mut package.zip, "styles.xml");
                 if !result
@@ -353,6 +354,7 @@ fn read(
                     Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
+                        styles_untrusted = true;
                     }
                     Err(error) => return Err(error),
                 }
@@ -423,6 +425,9 @@ fn read(
                 })?;
                 Ok(data)
             };
+            if metafiles && styles_untrusted {
+                session.cut = Some(None);
+            }
             let pictures = crate::media::Pictures {
                 session,
                 parts: &mut parts,

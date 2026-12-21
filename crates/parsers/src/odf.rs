@@ -259,6 +259,10 @@ pub(super) struct Styles<'a> {
     layers: HashSet<&'a str>,
     /// Graphic styles whose `fo:clip` crops their picture.
     cropped: HashSet<&'a str>,
+    /// Graphic styles whose `fo:clip` explicitly leaves their picture uncropped.
+    uncropped: HashSet<&'a str>,
+    /// Whether a `<style:default-style>` for graphic/presentation crops pictures by default.
+    default_cropped: bool,
     /// With OCR, pictures in a paragraph stand apart from it, to be read.
     pub pictures: bool,
     /// Without OCR, embedded EMF/WMF metafiles can carry vector text of their own.
@@ -271,7 +275,49 @@ pub(super) struct Styles<'a> {
     pub unseen: std::cell::Cell<usize>,
 }
 
-/// Whether an ODF `fo:clip` attribute crops a picture (any non-zero inset in `rect(...)`).
+/// Parse a leading finite floating-point number (including optional scientific
+/// notation) from an ODF CSS length or percentage such as `"0.5cm"`, `"-1e-3in"`,
+/// or `"0%"`. Returns `None` when malformed.
+fn parse_leading_number(s: &str) -> Option<f64> {
+    let bytes = s.trim().as_bytes();
+    let mut i = 0;
+    if bytes.get(i).is_some_and(|b| matches!(b, b'+' | b'-')) {
+        i += 1;
+    }
+    let start_digits = i;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    let mut has_digits = i > start_digits;
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        has_digits |= i > frac_start;
+    }
+    if !has_digits {
+        return None;
+    }
+    if bytes.get(i).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        let mut j = i + 1;
+        if bytes.get(j).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            j += 1;
+        }
+        let exp_start = j;
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        if j > exp_start {
+            i = j;
+        }
+    }
+    s.trim()[..i].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Whether an ODF `fo:clip` attribute crops a picture (any non-zero inset in `rect(...)`,
+/// or any unparseable clip value — fail closed).
 fn is_cropped_clip(clip: &str) -> bool {
     let clip = clip.trim();
     if clip.eq_ignore_ascii_case("auto") {
@@ -297,25 +343,29 @@ fn is_cropped_clip(clip: &str) -> bool {
         if part.eq_ignore_ascii_case("auto") {
             return false;
         }
-        let end = part
-            .bytes()
-            .take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
-            .count();
-        match part[..end].parse::<f64>() {
-            Ok(v) if v.is_finite() => v.abs() > 1e-6,
-            _ => true,
+        match parse_leading_number(part) {
+            Some(v) => v.abs() > 1e-6,
+            None => true,
         }
     })
 }
 
-/// Whether an ODF length attribute (`svg:width` / `svg:height`) specifies zero or negative size.
-fn zero_length(value: &str) -> bool {
-    let value = value.trim();
-    let end = value
-        .bytes()
-        .take_while(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
-        .count();
-    value[..end].parse::<f64>().is_ok_and(|v| v <= 0.0)
+/// Whether an ODF length attribute (`svg:width` / `svg:height`) specifies zero,
+/// negative, or unparseable size (fail closed).
+fn bad_or_zero_length(value: &str) -> bool {
+    !matches!(parse_leading_number(value), Some(v) if v > 0.0)
+}
+
+fn is_scale_rel(value: &str) -> bool {
+    let v = value.trim();
+    v.eq_ignore_ascii_case("scale") || v.eq_ignore_ascii_case("scale-min")
+}
+
+/// Whether an ODF relative length attribute (`style:rel-width` / `style:rel-height`)
+/// specifies zero, negative, or unparseable size (`"scale"` / `"scale-min"` keep the
+/// other axis's ratio per ODF 1.3 §19.512).
+fn bad_or_zero_rel(value: &str) -> bool {
+    !is_scale_rel(value) && bad_or_zero_length(value)
 }
 
 fn is_metafile_href(name: &str) -> bool {
@@ -326,24 +376,53 @@ fn is_metafile_href(name: &str) -> bool {
         || lower.ends_with(".wmz")
 }
 
-/// Whether a `<draw:image>` stands inside a cropped or zero-sized `<draw:frame>`.
+/// Whether a `<draw:image>` stands inside a cropped, zero-sized, unparseably-sized,
+/// or dimension-less `<draw:frame>` (fail closed).
 fn frame_is_cut(node: Element<'_>, styles: &Styles<'_>) -> bool {
+    let mut saw_frame = false;
     for ancestor in node.ancestors() {
         let kind = tag(ancestor);
         if matches!(kind, "body" | "page") {
             break;
         }
-        if kind == "frame"
-            && (attr(ancestor, "width").is_some_and(zero_length)
-                || attr(ancestor, "height").is_some_and(zero_length)
-                || ancestor
-                    .attributes()
-                    .any(|a| a.name() == "style-name" && styles.cropped.contains(a.value())))
-        {
-            return true;
+        if kind == "frame" {
+            saw_frame = true;
+            let width = attr(ancestor, "width");
+            let rel_width = attr(ancestor, "rel-width");
+            let height = attr(ancestor, "height");
+            let rel_height = attr(ancestor, "rel-height");
+            let bad_w = match (width, rel_width) {
+                (None, None) => true,
+                (w, rw) => w.is_some_and(bad_or_zero_length) || rw.is_some_and(bad_or_zero_rel),
+            };
+            let bad_h = match (height, rel_height) {
+                (None, None) => true,
+                (h, rh) => h.is_some_and(bad_or_zero_length) || rh.is_some_and(bad_or_zero_rel),
+            };
+            if bad_w
+                || bad_h
+                || (width.is_none()
+                    && height.is_none()
+                    && rel_width.is_some_and(is_scale_rel)
+                    && rel_height.is_some_and(is_scale_rel))
+            {
+                return true;
+            }
+            let mut explicit_uncropped = false;
+            for a in ancestor.attributes().filter(|a| a.name() == "style-name") {
+                if styles.cropped.contains(a.value()) {
+                    return true;
+                }
+                if styles.uncropped.contains(a.value()) {
+                    explicit_uncropped = true;
+                }
+            }
+            if styles.default_cropped && !explicit_uncropped {
+                return true;
+            }
         }
     }
-    false
+    !saw_frame
 }
 
 /// Resolve an embedded MathML formula from `<draw:object xlink:href="...">` or an inline `<math>`.
@@ -452,6 +531,16 @@ impl<'a> Styles<'a> {
                 .filter(|n| tag(*n) == group)
                 .flat_map(|n| n.children())
             {
+                if tag(style) == "default-style"
+                    && matches!(attr(style, "family"), Some("graphic" | "presentation"))
+                {
+                    for set in style.children().filter(|n| tag(*n) == "graphic-properties") {
+                        if let Some(clip) = attr(set, "clip") {
+                            styles.default_cropped |= is_cropped_clip(clip);
+                        }
+                    }
+                    continue;
+                }
                 let Some(name) = attr(style, "name") else {
                     continue;
                 };
@@ -532,8 +621,12 @@ impl<'a> Styles<'a> {
                     .extend(secret.filter(|&secret| secret).map(|_| name));
                 styles.data.extend(data.map(|data| (name, data)));
             }
-            if matches!(family, "graphic" | "presentation") && cropped == Some(true) {
-                styles.cropped.insert(name);
+            if matches!(family, "graphic" | "presentation") {
+                if cropped == Some(true) {
+                    styles.cropped.insert(name);
+                } else if cropped == Some(false) {
+                    styles.uncropped.insert(name);
+                }
             }
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
@@ -1031,19 +1124,23 @@ pub(super) fn parse(
         && pictures.as_ref().is_some_and(|p| !p.session.ocr());
     let needed = format == Format::Odp
         || (format == Format::Odt && has_margins(common))
-        || (want_metafiles && common.contains("clip"))
+        || (want_metafiles && !common.is_empty())
         || can_hide(common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
-    if needed && !same {
+    let mut styles_broken = false;
+    if needed && !same && !common.is_empty() {
         match crate::tree::parse(common) {
             Ok(tree) => shared = Some(tree),
             Err(error) if crate::tree::exceeded(&error) => {
                 out.warn(format!("styles.xml skipped: {error}"));
                 common = "";
+                styles_broken = true;
             }
-            Err(_) => {}
+            Err(_) => {
+                styles_broken = true;
+            }
         }
     }
     let shared_tree = if same { Some(&tree) } else { shared.as_ref() };
@@ -1060,7 +1157,7 @@ pub(super) fn parse(
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
-        for root in std::iter::once(body).chain(shared_tree.map(|t| t.root_element())) {
+        let mut scan = |root: Element<'_>, st: &Styles<'_>| {
             for img in root
                 .descendants()
                 .filter(|n| tag(*n) == "image" && is_drawing(*n))
@@ -1068,11 +1165,16 @@ pub(super) fn parse(
                 if let Some(href) = attr(img, "href")
                     .map(|h| h.trim_start_matches("./"))
                     .filter(|h| is_metafile_href(h))
-                    && frame_is_cut(img, &styles)
+                    && frame_is_cut(img, st)
                 {
                     cut_hrefs.insert(href.to_owned());
                 }
             }
+        };
+        scan(body, &styles);
+        if let Some(shared) = shared_tree {
+            let shared_styles = Styles::new(shared.root_element(), None);
+            scan(shared.root_element(), &shared_styles);
         }
     }
     if format == Format::Ods {
@@ -1095,7 +1197,11 @@ pub(super) fn parse(
         cut_hrefs,
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
-        pictures.session.cut = Some(Some(HashSet::new()));
+        if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
+            pictures.session.cut = Some(None);
+        } else {
+            pictures.session.cut = Some(Some(HashSet::new()));
+        }
     }
     if format == Format::Odp {
         if let Some(shared) = shared_tree {
