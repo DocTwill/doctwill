@@ -451,6 +451,7 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
     let name = &out.doc.metadata.filename;
     let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
@@ -484,6 +485,9 @@ fn read(
         even = labels.even();
         session.cut = Some(labels.cut(document.as_doc()));
         labels.apply(&mut ir, out);
+    }
+    if let Some(ppt_raw) = ppt_raw.as_deref() {
+        crate::ppt_tables::apply(ppt_raw, &mut ir);
     }
     reports::remove(&document, &mut ir);
     let origins: Vec<_> = document

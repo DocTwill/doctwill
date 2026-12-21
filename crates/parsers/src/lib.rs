@@ -77,6 +77,7 @@ pub use powerbi::{
 };
 mod ppt_outline;
 mod ppt_pictures;
+mod ppt_tables;
 mod properties;
 pub mod route;
 mod ruled;

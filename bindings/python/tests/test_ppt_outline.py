@@ -103,3 +103,77 @@ def test_a_corrupt_tail_record_in_slide_list_still_pads_earlier_empty_slots(tmp_
     text = read(tmp_path, deck(entry, [1]))
     assert "Seasonal wheat yields" in text
     assert "First bullet line" in text and "Second bullet line" in text
+
+
+def ppt_table_group(cells, borders=()):
+    """An OfficeArtSpgrContainer marked fIsTable (0x039F=1) with cell shapes and border lines."""
+    # Group placeholder shape with TertiaryFOPT (0xF122) fIsTable (0x039F = 1).
+    grp_fsp = ppt_record(0xF00A, struct.pack("<II", 2000, 1), instance=0, version=2)
+    grp_tert = ppt_record(0xF122, struct.pack("<HI", 0x039F, 1), instance=1, version=3)
+    members = [ppt_holder(0xF004, grp_fsp, grp_tert)]
+    for i, (bounds, text) in enumerate(cells):
+        fsp = ppt_record(0xF00A, struct.pack("<II", 2001 + i, 0xA00), instance=1, version=2)
+        anc = ppt_record(0xF00F, struct.pack("<4i", *bounds))
+        parts = [fsp, anc]
+        if text:
+            parts.append(ppt_holder(0xF00D, header(4), chars(text)))
+        members.append(ppt_holder(0xF004, *parts))
+    for i, bounds in enumerate(borders):
+        fsp = ppt_record(0xF00A, struct.pack("<II", 3000 + i, 0xA00), instance=20, version=2)
+        anc = ppt_record(0xF00F, struct.pack("<4i", *bounds))
+        members.append(ppt_holder(0xF004, fsp, anc))
+    return ppt_holder(0xF003, *members)
+
+
+def deck_with_table(group, title="Quarterly Summary"):
+    persist = ppt_record(0x03F3, struct.pack("<IIiII", 2, 0, 1, 256, 0))
+    document = ppt_holder(0x03E8, ppt_record(0x0FF0, persist, version=0xF))
+    root_fsp = ppt_record(0xF00A, struct.pack("<II", 1024, 5), instance=0, version=2)
+    shapes = [ppt_holder(0xF004, root_fsp), shape(header(0), chars(title)), group]
+    drawing = ppt_holder(0x040C, ppt_holder(0xF002, ppt_holder(0xF003, *shapes)))
+    slide = ppt_holder(0x03EE, ppt_record(0x03EF, bytes(24), version=2), drawing)
+    stream = document + slide
+    stream += ppt_record(0x1772, struct.pack("<III", 1 | 2 << 20, 0, len(document)))
+    edit = len(stream)
+    stream += ppt_record(
+        0x0FF5, struct.pack("<IHBBIIIIHH", 256, 0, 0, 3, 0, len(document) + len(slide), 1, 3, 1, 0)
+    )
+    user = ppt_record(0x0FF6, struct.pack("<IIIHHBBHI", 0x14, CLEAR, edit, 0, 0x03F4, 3, 0, 0, 8))
+    return compound_file({"PowerPoint Document": padded(stream), "Current User": user.ljust(4096, b"\0")})
+
+
+def test_ppt_table_with_border_lines_and_merged_cells_reconstructs_table():
+    # Regular 2x3 table with PowerPoint border lines (zero-height/zero-width msosptLine shapes).
+    regular = ppt_table_group(
+        [
+            ((0, 0, 100, 50), "Region"),
+            ((100, 0, 200, 50), "Units"),
+            ((200, 0, 300, 50), "Status"),
+            ((0, 50, 100, 100), "North"),
+            ((100, 50, 200, 100), "42"),
+            ((200, 50, 300, 100), "Pass"),
+        ],
+        borders=[(0, 0, 300, 0), (0, 50, 300, 50), (0, 100, 300, 100), (0, 0, 0, 100), (300, 0, 300, 100)],
+    )
+    doc = doctwill.load_bytes("regular.ppt", deck_with_table(regular))
+    assert len(doc.tables) == 1
+    assert "| Region | Units | Status |" in doc.content
+    assert "| North | 42 | Pass |" in doc.content
+
+    # 3x3 table with colspan=2 on header and rowspan=2 on left column + border lines.
+    merged = ppt_table_group(
+        [
+            ((0, 0, 200, 50), "Metric Group"),
+            ((200, 0, 300, 50), "Score"),
+            ((0, 50, 100, 150), "Core"),
+            ((100, 50, 200, 100), "Thermal"),
+            ((200, 50, 300, 100), "94%"),
+            ((100, 100, 200, 150), "Acoustic"),
+            ((200, 100, 300, 150), "91%"),
+        ],
+        borders=[(0, 0, 200, 0), (200, 0, 300, 0), (0, 50, 100, 50), (100, 100, 300, 100)],
+    )
+    doc_m = doctwill.load_bytes("merged.ppt", deck_with_table(merged))
+    assert len(doc_m.tables) == 1
+    assert 'colspan="2"' in doc_m.content and 'rowspan="2"' in doc_m.content
+    assert "Metric Group" in doc_m.content and "Thermal" in doc_m.content and "Acoustic" in doc_m.content
