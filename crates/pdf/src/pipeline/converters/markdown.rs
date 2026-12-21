@@ -1455,9 +1455,29 @@ impl MarkdownOutputConverter {
                             gap <= em * 2.0
                         })
                     };
+                    // Standalone closing/opening code-block delimiters (`}`, `{`,
+                    // `};`, `);`, `];`, etc.) on their own monospace line inside
+                    // a code listing are structural source tokens, not noise.
+                    let standalone_code_brace = (span.span.is_monospace || span.preformatted)
+                        && matches!(
+                            t,
+                            "{" | "}" | "};" | "}," | ");" | ")," | "];" | "]," | "]" | ")"
+                        )
+                        && {
+                            let b = &span.span;
+                            let em = b.font_size.max(1.0);
+                            let near_mono = |other: &OrderedTextSpan| {
+                                (other.span.is_monospace || other.preformatted)
+                                    && !other.span.text.trim().is_empty()
+                                    && (other.span.bbox.y - b.bbox.y).abs() <= em * 3.5
+                            };
+                            (idx > 0 && near_mono(sorted[idx - 1]))
+                                || (idx + 1 < sorted.len() && near_mono(sorted[idx + 1]))
+                        };
                     if !rtl_separator
                         && !numeric_separator
                         && !inline_code_symbol
+                        && !standalone_code_brace
                         && !Self::is_rtl_unit(&sorted, idx)
                     {
                         continue;

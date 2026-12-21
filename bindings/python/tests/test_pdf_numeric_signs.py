@@ -212,3 +212,46 @@ def test_type3_monospace_code_preserves_touching_dots_and_parens(tmp_path):
     out = doctwill.load(write(tmp_path / "type3_firacode.pdf", objects)).content
     assert "bufio.NewReader(rs)," in out, out
     assert "bufio. NewReader" not in out, out
+
+
+def test_nimbus_mono_code_keeps_pointers_and_standalone_closing_braces(tmp_path):
+    """URW Ghostscript / LaTeX `NimbusMonL-Regu` (Type1 Courier clone, often
+    emitted with `/Flags 4` and no FixedPitch bit) must be recognized as
+    monospace, and standalone closing delimiters (`}`) on their own line inside
+    a monospace code block must not be dropped as noise punctuation."""
+    widths = b" ".join(b"600" for _ in range(32, 127))
+    fd = (
+        b"<</Type/FontDescriptor/FontName/GAXYKE+NimbusMonL-Regu/Flags 4"
+        b"/FontBBox[-12 -237 650 811]/ItalicAngle 0/Ascent 625/Descent -147"
+        b"/CapHeight 557/StemV 41>>"
+    )
+    font = (
+        b"<</Type/Font/Subtype/Type1/BaseFont/GAXYKE+NimbusMonL-Regu"
+        b"/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126"
+        b"/Widths[" + widths + b"]/FontDescriptor 6 0 R>>"
+    )
+    content = (
+        b"BT /F1 8 Tf 72 701 Td "
+        b"(type Car struct {) Tj "
+        b"9.6 -13.1 Td (*) Tj 4.8 1.4 Td (DefaultPart) Tj "
+        b"-14.4 -11.7 Td (}) Tj "
+        b"0 -23.5 Td (func NewCar\\(\\)) Tj "
+        b"67.2 -1.4 Td (*) Tj 4.8 1.4 Td (Car {) Tj "
+        b"-62.4 -11.7 Td (return &Car{}) Tj "
+        b"-9.6 -11.7 Td (}) Tj ET\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        5: font,
+        6: fd,
+    }
+    out = doctwill.load(write(tmp_path / "nimbus_mono_code.pdf", objects)).content
+    assert "*DefaultPart" in out, out
+    assert "func NewCar() *Car {" in out, out
+    assert out.count("}") >= 3, out  # &Car{} plus both standalone closing braces

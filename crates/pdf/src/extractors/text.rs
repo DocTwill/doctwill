@@ -885,6 +885,11 @@ pub(crate) fn is_monospace_font(font_name: &str) -> bool {
         "jetbrains",
         "cascadia",
         "inconsolata",
+        "nimbusmon", // URW Ghostscript Nimbus Mono L (Type1 Courier clone)
+        "monaco",
+        "lucida console",
+        "lucidaconsole",
+        "cousine",
         "cmtt",   // pdfTeX Computer Modern Typewriter
         "lmmono", // Latin Modern Mono (pdfTeX)
         "letter gothic",
@@ -2292,6 +2297,11 @@ impl TjBuffer {
                     || name.contains("MENLO")
                     || name.contains("JETBRAINS")
                     || name.contains("CASCADIA")
+                    || name.contains("NIMBUSMON")
+                    || name.contains("MONACO")
+                    || name.contains("LUCIDA CONSOLE")
+                    || name.contains("LUCIDACONSOLE")
+                    || name.contains("COUSINE")
             });
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
