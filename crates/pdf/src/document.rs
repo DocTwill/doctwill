@@ -8585,32 +8585,12 @@ impl PdfDocument {
                     }
                 }
                 Some("Ch") => {
-                    // Choice field: use /V selected value
-                    let value = dict.get("V");
-                    match value {
-                        Some(Object::Array(arr)) => {
-                            // Multiple selections: join with ", "
-                            let items: Vec<String> = arr
-                                .iter()
-                                .filter_map(|item| Self::parse_string_value_static(Some(item)))
-                                .collect();
-                            if items.is_empty() {
-                                None
-                            } else {
-                                Some(items.join(", "))
-                            }
-                        }
-                        other => Self::parse_string_value_static(other)
-                            .or_else(|| self.resolve_inherited_field_value(&dict))
-                            .and_then(|v| {
-                                let t = v.trim().to_string();
-                                if t.is_empty() {
-                                    None
-                                } else {
-                                    Some(t)
-                                }
-                            }),
-                    }
+                    // Choice field (ISO 32000-1 §12.7.4.4 Table 231): resolve
+                    // /Opt [export, display] pairs (with /Parent inheritance) so
+                    // selected /V export values emit the user-visible display
+                    // label rather than an internal export code. Fall back to
+                    // /I selected indices when /V is absent.
+                    self.extract_choice_display_text(&dict)
                 }
                 Some("Sig") => {
                     // Signature field: skip (no user-visible text)
@@ -9299,6 +9279,146 @@ impl PdfDocument {
                 break;
             }
         }
+        None
+    }
+
+    /// Resolve an inheritable field entry (such as `/Opt`, `/V`, `/I`) on the
+    /// widget dictionary or its `/Parent` chain (ISO 32000-1 §12.7.3.1),
+    /// dereferencing one indirect reference if present.
+    fn resolve_inherited_field_object(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        key: &str,
+    ) -> Option<Object> {
+        if let Some(obj) = dict.get(key) {
+            return self.deref_object(obj);
+        }
+        let mut parent_ref = match dict.get("Parent") {
+            Some(Object::Reference(r)) => Some(*r),
+            _ => None,
+        };
+        let mut depth = 0;
+        while let Some(pref) = parent_ref {
+            if depth >= 10 {
+                break;
+            }
+            depth += 1;
+            let parent_obj = self.load_object(pref).ok()?;
+            let parent_dict = parent_obj.as_dict()?;
+            if let Some(obj) = parent_dict.get(key) {
+                return self.deref_object(obj);
+            }
+            parent_ref = match parent_dict.get("Parent") {
+                Some(Object::Reference(r)) => Some(*r),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    /// Resolve the user-visible display text of an AcroForm Choice field
+    /// (`/FT /Ch`, ISO 32000-1 §12.7.4.4 Table 231).
+    ///
+    /// Maps selected `/V` export values through `/Opt` `[export, display]`
+    /// pairs so users see the rendered dropdown/listbox labels instead of raw
+    /// export codes. Falls back to `/I` selected indices when `/V` is absent.
+    fn extract_choice_display_text(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+    ) -> Option<String> {
+        // Parse /Opt into (export_value, display_text) pairs.
+        let options: Vec<(String, String)> = match self.resolve_inherited_field_object(dict, "Opt")
+        {
+            Some(Object::Array(arr)) => arr
+                .iter()
+                .filter_map(|entry| {
+                    let resolved = self.deref_object(entry)?;
+                    match resolved {
+                        Object::Array(pair) if !pair.is_empty() => {
+                            let export = self
+                                .deref_object(&pair[0])
+                                .and_then(|o| Self::parse_string_value_static(Some(&o)))?;
+                            let display = pair
+                                .get(1)
+                                .and_then(|o| self.deref_object(o))
+                                .and_then(|o| Self::parse_string_value_static(Some(&o)))
+                                .unwrap_or_else(|| export.clone());
+                            Some((export, display))
+                        }
+                        other => {
+                            let text = Self::parse_string_value_static(Some(&other))?;
+                            Some((text.clone(), text))
+                        }
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        let map_value = |raw: String| -> Option<String> {
+            let mapped = options
+                .iter()
+                .find(|(export, _)| export == &raw)
+                .map(|(_, display)| display.as_str())
+                .unwrap_or(raw.as_str());
+            let trimmed = mapped.trim();
+            if trimmed.is_empty() {
+                let raw_trim = raw.trim();
+                if raw_trim.is_empty() {
+                    None
+                } else {
+                    Some(raw_trim.to_string())
+                }
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+
+        if let Some(v_obj) = self.resolve_inherited_field_object(dict, "V") {
+            match v_obj {
+                Object::Array(arr) => {
+                    let items: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| {
+                            let resolved = self.deref_object(item)?;
+                            let raw = Self::parse_string_value_static(Some(&resolved))?;
+                            map_value(raw)
+                        })
+                        .collect();
+                    if !items.is_empty() {
+                        return Some(items.join(", "));
+                    }
+                }
+                other => {
+                    if let Some(mapped) =
+                        Self::parse_string_value_static(Some(&other)).and_then(map_value)
+                    {
+                        return Some(mapped);
+                    }
+                }
+            }
+        }
+
+        // Fall back to /I selected indices into /Opt when /V is absent.
+        if let Some(Object::Array(indices)) = (!options.is_empty())
+            .then(|| self.resolve_inherited_field_object(dict, "I"))
+            .flatten()
+        {
+            let items: Vec<String> = indices
+                .iter()
+                .filter_map(|idx_obj| match self.deref_object(idx_obj)? {
+                    Object::Integer(i) if i >= 0 => options
+                        .get(i as usize)
+                        .map(|(_, display)| display.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    _ => None,
+                })
+                .collect();
+            if !items.is_empty() {
+                return Some(items.join(", "));
+            }
+        }
+
         None
     }
 
