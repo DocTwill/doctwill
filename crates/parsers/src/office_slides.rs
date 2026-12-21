@@ -106,8 +106,14 @@ pub(super) fn arrange(
             media.slide(package, limits, &name, text);
         }
         if let Some(text) = xml {
-            let needs_enrich = has_enrichment_candidate(&text);
-            let backup = needs_enrich.then(|| text.clone());
+            let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
+            let zero_ole_spids = if has_ole {
+                zero_size_ole_spids(&text)
+            } else {
+                std::collections::HashSet::new()
+            };
+            let needs_post = has_enrichment_candidate(&text) || has_ole;
+            let backup = needs_post.then(|| text.clone());
             if let Ok(updated) = prepare(text, &name, skipped, hidden) {
                 let mut changed = updated.is_some();
                 let mut body = updated.or(backup);
@@ -115,6 +121,14 @@ pub(super) fn arrange(
                     && let Some(enriched) = enrich_slide_xml(current, limits)?
                 {
                     body = Some(enriched);
+                    changed = true;
+                }
+                if let Some(ref current) = body
+                    && let Some((patched_slide, rels_path, patched_rels)) =
+                        attach_vml_ole_previews(package, &name, current, &zero_ole_spids, limits)?
+                {
+                    body = Some(patched_slide);
+                    parts.insert(rels_path, patched_rels);
                     changed = true;
                 }
                 if changed && let Some(body) = body {
@@ -701,6 +715,334 @@ fn enrich_slide_xml(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<
         }
     }
     Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+}
+
+struct VmlPreview {
+    target: String,
+    cropped: bool,
+    zero_size: bool,
+}
+
+fn vml_number(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let end = value
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
+        .unwrap_or(value.len());
+    value[..end].parse().ok()
+}
+
+fn vml_positive(value: Option<&str>) -> bool {
+    value.is_some_and(|v| vml_number(v).is_some_and(|n| n > 0.0))
+}
+
+fn vml_style_props(style: &str) -> (bool, bool) {
+    let mut hidden = false;
+    let mut zero_size = false;
+    for item in style.split(';') {
+        let Some((k, v)) = item.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "visibility" if val == "hidden" => hidden = true,
+            "display" if val == "none" => hidden = true,
+            "width" | "height" if vml_number(&val) == Some(0.0) => zero_size = true,
+            _ => {}
+        }
+    }
+    (hidden, zero_size)
+}
+
+/// Record `<p:oleObj spid="...">` values whose `<p:graphicFrame><p:xfrm>`,
+/// enclosing `<p:grpSp><p:grpSpPr><a:xfrm>`, or `imgW`/`imgH` attributes have
+/// zero width or height before `prepare()` strips slide transform positions.
+fn zero_size_ole_spids(slide_xml: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(doc) = crate::tree::parse(slide_xml) else {
+        return out;
+    };
+    let ext_zero = |xfrm: Node<'_, '_>| {
+        xfrm.children()
+            .find(|c| c.is_element() && c.tag_name().name() == "ext")
+            .is_some_and(|ext| {
+                ["cx", "cy"]
+                    .iter()
+                    .any(|k| ext.attribute(*k).and_then(vml_number) == Some(0.0))
+            })
+    };
+    for ole in doc.descendants().filter(Node::is_element) {
+        if !slide_node(ole) || ole.tag_name().name() != "oleObj" {
+            continue;
+        }
+        let Some(spid) = ole.attribute("spid") else {
+            continue;
+        };
+        let attr_zero = ["imgW", "imgH"]
+            .iter()
+            .any(|k| ole.attribute(*k).and_then(vml_number) == Some(0.0));
+        let ancestor_zero = ole.ancestors().skip(1).any(|a| {
+            if !a.is_element() {
+                return false;
+            }
+            match a.tag_name().name() {
+                "graphicFrame" => a
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "xfrm")
+                    .is_some_and(ext_zero),
+                "grpSp" => a
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "grpSpPr")
+                    .and_then(|pr| {
+                        pr.children()
+                            .find(|c| c.is_element() && c.tag_name().name() == "xfrm")
+                    })
+                    .is_some_and(ext_zero),
+                _ => false,
+            }
+        });
+        if attr_zero || ancestor_zero {
+            out.insert(spid.to_owned());
+        }
+    }
+    out
+}
+
+/// PowerPoint 2007 stores `<p:oleObj spid="...">` preview images in the slide's
+/// `vmlDrawing*.vml` part rather than an inline `<p:pic>` child. Resolve each
+/// visible VML preview matching an `<p:oleObj spid>` that lacks an inline `<a:blip>`,
+/// attach it as `<p:pic>` + slide image relationship, and carry over VML crop and
+/// zero-size flags so `office_cut` stays fail-closed on cropped/zero-size metafiles.
+fn attach_vml_ole_previews(
+    package: &mut Package<'_>,
+    slide_part: &str,
+    slide_xml: &str,
+    zero_ole_spids: &std::collections::HashSet<String>,
+    limits: &doctwill_core::Limits,
+) -> Result<Option<(String, String, String)>> {
+    if memmem::find(slide_xml.as_bytes(), b"oleObj").is_none() {
+        return Ok(None);
+    }
+    let Ok(vml_links) = crate::sheet_media::links(&mut package.zip, slide_part, "vmlDrawing")
+    else {
+        return Ok(None);
+    };
+    if vml_links.is_empty() {
+        return Ok(None);
+    }
+    let Some((dir, file)) = slide_part.rsplit_once('/') else {
+        return Ok(None);
+    };
+    let rels_path = format!("{dir}/_rels/{file}.rels");
+    let Ok(Some(rels_xml)) = package::text(package, &rels_path) else {
+        return Ok(None);
+    };
+    let Some(rels_close) = rels_xml.rfind("</Relationships>") else {
+        return Ok(None);
+    };
+
+    let mut previews: HashMap<String, VmlPreview> = HashMap::new();
+    for vml_part in vml_links.values() {
+        let Ok(Some(vml_xml)) = package::text(package, vml_part) else {
+            continue;
+        };
+        let Ok(img_links) = crate::sheet_media::links(&mut package.zip, vml_part, "image") else {
+            continue;
+        };
+        if img_links.is_empty() {
+            continue;
+        }
+        let Ok(vdoc) = crate::tree::parse(&vml_xml) else {
+            continue;
+        };
+        for shape in vdoc.descendants().filter(Node::is_element) {
+            if !matches!(shape.tag_name().name(), "shape" | "rect") {
+                continue;
+            }
+            let (hidden, zero_size) = shape
+                .attribute("style")
+                .map_or((false, false), vml_style_props);
+            if hidden {
+                continue;
+            }
+            let Some(img) = shape
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "imagedata")
+            else {
+                continue;
+            };
+            let Some(rid) = crate::sheet_media::attribute(img, "relid")
+                .or_else(|| crate::sheet_media::attribute(img, "id"))
+            else {
+                continue;
+            };
+            let Some(media_part) = img_links.get(rid) else {
+                continue;
+            };
+            let Some(rel_under_ppt) = media_part.strip_prefix("ppt/") else {
+                continue;
+            };
+            if package.index_for_name(media_part).is_none() {
+                continue;
+            }
+            let cropped = ["croptop", "cropbottom", "cropleft", "cropright"]
+                .iter()
+                .any(|k| vml_positive(img.attribute(*k)));
+            let target = format!("../{rel_under_ppt}");
+            for key in [
+                shape.attribute("id"),
+                crate::sheet_media::attribute(shape, "spid"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !key.is_empty() {
+                    previews.entry(key.to_owned()).or_insert(VmlPreview {
+                        target: target.clone(),
+                        cropped,
+                        zero_size,
+                    });
+                }
+            }
+        }
+    }
+    if previews.is_empty() {
+        return Ok(None);
+    }
+
+    let doc = match crate::tree::parse(slide_xml) {
+        Ok(doc) => doc,
+        Err(error @ Error::Limit(..)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let root = doc.root_element();
+    const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+    const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const REL_STRICT_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+    let (a_pfx, need_a_ns) = match root
+        .lookup_prefix(DRAWING_NS)
+        .or_else(|| root.lookup_prefix(DRAWING_STRICT_NS))
+    {
+        Some("") => (String::new(), false),
+        Some(p) => (format!("{p}:"), false),
+        None => ("a:".to_owned(), true),
+    };
+    let (r_pfx, need_r_ns) = match root
+        .lookup_prefix(REL_NS)
+        .or_else(|| root.lookup_prefix(REL_STRICT_NS))
+        .filter(|p| !p.is_empty())
+    {
+        Some(p) => (format!("{p}:"), false),
+        None => ("r:".to_owned(), true),
+    };
+    let img_rel_type = if rels_xml.contains("http://purl.oclc.org/ooxml/officeDocument/") {
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/image"
+    } else {
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    };
+
+    let mut edits = Edits::new();
+    let mut new_rels = String::new();
+    let mut next_id = 0usize;
+    let mut added_bytes = 0usize;
+
+    for ole in doc.descendants().filter(Node::is_element) {
+        if !slide_node(ole) || ole.tag_name().name() != "oleObj" {
+            continue;
+        }
+        let Some(spid) = ole.attribute("spid") else {
+            continue;
+        };
+        let Some(preview) = previews.get(spid) else {
+            continue;
+        };
+        let graphic_data = ole
+            .ancestors()
+            .skip(1)
+            .find(|n| n.is_element() && n.tag_name().name() == "graphicData");
+        if graphic_data.is_some_and(|gd| {
+            gd.descendants()
+                .any(|d| d.is_element() && d.tag_name().name() == "blip")
+        }) {
+            continue;
+        }
+        let rid = loop {
+            let candidate = format!("rIdDtOle{next_id}");
+            next_id += 1;
+            if !rels_xml.contains(&candidate) {
+                break candidate;
+            }
+        };
+        let rel_entry = format!(
+            "<Relationship Id=\"{rid}\" Type=\"{img_rel_type}\" Target=\"{}\"/>",
+            escape(&preview.target)
+        );
+        let p_pfx = package::prefix(ole);
+        let mut extra_ns = String::new();
+        if need_a_ns {
+            extra_ns.push_str(" xmlns:a=\"");
+            extra_ns.push_str(DRAWING_NS);
+            extra_ns.push('"');
+        }
+        if need_r_ns {
+            extra_ns.push_str(" xmlns:r=\"");
+            extra_ns.push_str(REL_NS);
+            extra_ns.push('"');
+        }
+        let src_rect = if preview.cropped {
+            format!("<{a_pfx}srcRect l=\"1\"/>")
+        } else {
+            String::new()
+        };
+        let sp_pr = if preview.zero_size || zero_ole_spids.contains(spid) {
+            format!(
+                "<{p_pfx}spPr><{a_pfx}xfrm><{a_pfx}off x=\"0\" y=\"0\"/><{a_pfx}ext cx=\"0\" cy=\"0\"/></{a_pfx}xfrm></{p_pfx}spPr>"
+            )
+        } else {
+            format!("<{p_pfx}spPr/>")
+        };
+        let pic_xml = format!(
+            "<{p_pfx}pic{extra_ns}><{p_pfx}nvPicPr><{p_pfx}cNvPr id=\"0\" name=\"\"/><{p_pfx}cNvPicPr/><{p_pfx}nvPr/></{p_pfx}nvPicPr>\
+             <{p_pfx}blipFill><{a_pfx}blip {r_pfx}embed=\"{rid}\"/>{src_rect}</{p_pfx}blipFill>{sp_pr}</{p_pfx}pic>"
+        );
+        added_bytes = added_bytes
+            .saturating_add(pic_xml.len())
+            .saturating_add(rel_entry.len());
+        if slide_xml
+            .len()
+            .saturating_add(rels_xml.len())
+            .saturating_add(added_bytes)
+            > limits.max_archive_bytes
+        {
+            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+        }
+        let raw_ole = &slide_xml[ole.range()];
+        if raw_ole.ends_with("/>") {
+            let qname = raw_ole[1..]
+                .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                .next()
+                .unwrap_or("p:oleObj");
+            let end_pos = ole.range().end;
+            edits.push((end_pos - 2..end_pos, format!(">{pic_xml}</{qname}>")));
+        } else if let Some(close_rel) = raw_ole.rfind("</") {
+            let at = ole.range().start + close_rel;
+            edits.push((at..at, pic_xml));
+        } else {
+            continue;
+        }
+        new_rels.push_str(&rel_entry);
+    }
+
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let patched_slide = package::splice(slide_xml, edits);
+    let mut patched_rels = String::with_capacity(rels_xml.len() + new_rels.len());
+    patched_rels.push_str(&rels_xml[..rels_close]);
+    patched_rels.push_str(&new_rels);
+    patched_rels.push_str(&rels_xml[rels_close..]);
+    Ok(Some((patched_slide, rels_path, patched_rels)))
 }
 
 /// Whether a slide says that it or a shape on it does not show. This looks at the bytes alone, so

@@ -587,3 +587,89 @@ def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():
     doc = doctwill.load_bytes("fbse.ppt", deck)
     assert "SEENfbse" in doc.content and "LEAKfbse" not in doc.content
     assert HIDDEN in doc.warnings
+
+
+def test_pptx_vml_ole_object_preview_reads_uncropped_and_withholds_cropped_hidden_zero_size():
+    from test_office_text import OFFICE, package, replaced
+
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def ole_frame(fid, spid, cx=914400, cy=457200):
+        return (
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{fid}" name="Obj{fid}"/>'
+            "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
+            f'<p:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+            f'<p:oleObj spid="{spid}" name="Chart" r:id="rOle{fid}" progId="MSGraph.Chart.8"><p:embed/></p:oleObj>'
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+        )
+
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        + ole_frame(2, "_x0000_s1026")
+        + ole_frame(3, "_x0000_s1027")
+        + ole_frame(4, "_x0000_s1028")
+        + ole_frame(5, "_x0000_s1029", cx=0, cy=457200)
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">'
+        '<v:shape id="_x0000_s1026" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId1"/></v:shape>'
+        '<v:shape id="_x0000_s1027" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId2" croptop="10000f"/></v:shape>'
+        '<v:shape id="_x0000_s1028" style="position:absolute;width:200pt;height:100pt;visibility:hidden">'
+        '<v:imagedata o:relid="rId3"/></v:shape>'
+        '<v:shape id="_x0000_s1029" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId4"/></v:shape>'
+        "</xml>"
+    )
+    vml_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.emf"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.emf"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image3.emf"/>'
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image4.emf"/>'
+        "</Relationships>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": slide,
+            "ppt/drawings/vmlDrawing1.vml": vml,
+            "ppt/drawings/_rels/vmlDrawing1.vml.rels": vml_rels,
+            "ppt/media/image1.emf": emf(font(1, 20), ink(0), run(10, 40, "VISIBLE_OLE_EMF")),
+            "ppt/media/image2.emf": emf(font(1, 20), ink(0), run(10, 40, "CROPPED_OLE_EMF")),
+            "ppt/media/image3.emf": emf(font(1, 20), ink(0), run(10, 40, "HIDDEN_OLE_EMF")),
+            "ppt/media/image4.emf": emf(font(1, 20), ink(0), run(10, 40, "ZEROSIZE_OLE_EMF")),
+        },
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rVml", "vmlDrawing", "../drawings/vmlDrawing1.vml")],
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Default Extension="emf" ContentType="image/x-emf"/>'
+            '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = doctwill.load_bytes("ole_vml.pptx", raw)
+    assert "VISIBLE_OLE_EMF" in doc.content
+    assert "CROPPED_OLE_EMF" not in doc.content
+    assert "HIDDEN_OLE_EMF" not in doc.content
+    assert "ZEROSIZE_OLE_EMF" not in doc.content
+    assert any("parts of them may be hidden" in w or "parts of it may be hidden" in w for w in doc.warnings)
