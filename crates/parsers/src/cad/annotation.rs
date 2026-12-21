@@ -74,11 +74,50 @@ fn symbols(text: &str) -> String {
     out
 }
 
-/// TEXT and single-line attributes know %% codes only. A backslash is a plain
-/// character here, as in the path of a plot stamp. Codes 127 to 129 are the
-/// positions of the three signs in the fonts of early releases.
+/// AutoCAD writes non-codepage characters in TEXT, ATTRIB, and ATTDEF as `\U+XXXX`
+/// while leaving ordinary backslashes (such as `P:\Projects\Plan.dwg`) literal.
+fn unicode_escapes(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains("\\U+") && !raw.contains("\\u+") {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i + 7 <= bytes.len() {
+        if bytes[i] == b'\\'
+            && matches!(bytes[i + 1], b'U' | b'u')
+            && bytes[i + 2] == b'+'
+            && let Some(hex) = raw.get(i + 3..i + 7)
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Ok(code) = u32::from_str_radix(hex, 16)
+            && let Some(ch) = char::from_u32(code)
+            && !ch.is_control()
+        {
+            if out.is_empty() {
+                out.reserve(raw.len());
+            }
+            out.push_str(&raw[copy_from..i]);
+            out.push(ch);
+            i += 7;
+            copy_from = i;
+            continue;
+        }
+        i += 1;
+    }
+    if copy_from == 0 {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    out.push_str(&raw[copy_from..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// TEXT and single-line attributes know %% codes and `\U+XXXX` Unicode escapes.
+/// Any other backslash stays literal, as in the path of a plot stamp. Codes 127
+/// to 129 are the positions of the three signs in the fonts of early releases.
 fn line(raw: &str, symbol_style: bool) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let decoded = unicode_escapes(raw);
+    let mut out = String::with_capacity(decoded.len());
     let put = |out: &mut String, text: &str| {
         if symbol_style {
             out.push_str(&symbols(text));
@@ -86,7 +125,7 @@ fn line(raw: &str, symbol_style: bool) -> String {
             out.push_str(text);
         }
     };
-    let mut rest = raw;
+    let mut rest = decoded.as_ref();
     while let Some(at) = rest.find("%%") {
         put(&mut out, &rest[..at]);
         rest = &rest[at + 2..];
