@@ -217,22 +217,24 @@ def modules(*parts, keys=""):
     # Every stream takes whole sectors behind two sectors of entries and one of the table.
     table, body, entries = [1, end, fat], b"", []
     for name, data in [("Root Entry", None), *streams]:
-        start = end
+        start, size = end, 0
         if data is not None:
-            assert len(data) <= 4096
+            sectors = max(8, (len(data) + 511) // 512)
+            size = sectors * 512
             start = len(table)
-            table += [*range(start + 1, start + 8), end]
-            body += data.ljust(4096, b"\0")
-        entries.append([name, 5 if name == "Root Entry" else 1 if data is None else 2, free, free, start])
+            table += [*range(start + 1, start + sectors), end]
+            body += data.ljust(size, b"\0")
+        entries.append(
+            [name, 5 if name == "Root Entry" else 1 if data is None else 2, free, free, start, size]
+        )
     assert len(entries) <= 8 and len(table) <= 128
     # VBA beside PROJECT in the root, all other streams in a row inside of VBA.
     entries[0][3], entries[1][2], entries[1][3] = 1, 2, 3
     for i in range(3, len(entries) - 1):
         entries[i][2] = i + 1
     directory = b""
-    for name, kind, right, child, start in entries:
+    for name, kind, right, child, start, size in entries:
         text = (name + "\0").encode("utf-16-le")
-        size = 4096 if kind == 2 else 0
         directory += struct.pack("<64sHBBIII36xIQ", text, len(text), kind, 1, free, right, child, start, size)
     header = bytearray(512)
     header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
@@ -424,3 +426,33 @@ def test_the_code_of_a_hidden_sheet_stays_out(tmp_path):
     text = json.dumps([p["text"] for p in doc.chunks], ensure_ascii=False)
     assert "Option Explicit" in text and "remark inside" not in text and "Costs" not in text
     assert any("source code of 1 hidden sheet" in w for w in doc.warnings)
+
+
+def test_a_long_macro_keeps_program_evidence_and_bounded_context(tmp_path):
+    # A long procedure split across chunks keeps concise program metadata instead of
+    # copying its entire description into every chunk and dropping program evidence.
+    body = "\n".join(
+        f'    If x = {n} Then\n        Worksheets("Plan").Range("B2").Value = {n}\n    End If'
+        for n in range(1, 220)
+    )
+    code = f"Sub Big()\n    Dim x As Long\n{body}\nEnd Sub"
+    path = tmp_path / "long_proc.xlsm"
+    path.write_bytes(macro_book(modules(("Loads", "Module", code))))
+    (doc,) = doctwill.ingest(path, chunk_size=512)
+    procs = [p for p in doc.chunks if p["kind"] == "procedure"]
+    assert len(procs) >= 3
+    for p in procs:
+        assert "program" in p
+        assert not any("incomplete evidence" in lim for lim in p["limitations"])
+        summary = p["program"]["nodes"][0]["summary"]
+        assert len(summary) < len(p["text"])
+
+    # Many unique cell references trim context_nodes within budget in linear time.
+    many = "\n".join(f'    Worksheets("Plan").Cells({n}, 2).Value = {n}' for n in range(1, 350))
+    many_code = f"Sub FillMany()\n{many}\nEnd Sub"
+    path2 = tmp_path / "many_refs.xlsm"
+    path2.write_bytes(macro_book(modules(("Loads", "Module", many_code))))
+    (doc2,) = doctwill.ingest(path2, chunk_size=512)
+    procs2 = [p for p in doc2.chunks if p["kind"] == "procedure"]
+    assert len(procs2) >= 2
+    assert all(p["text"].strip() for p in procs2)
