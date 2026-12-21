@@ -85,7 +85,7 @@ impl Parsed {
         let mut loader = loader.clone();
         let is_book = matches!(routed.format, Format::Xlsx | Format::Xlsm);
         loader.options.include_formulas = true;
-        loader.options.include_workflows = is_book;
+        loader.options.include_workflows = is_book || routed.format == Format::Xls;
         // Stored model rows are flat, and each passage already retains
         // the complete text. Avoid a second copy of millions of cells.
         loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;

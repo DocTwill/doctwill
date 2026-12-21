@@ -617,3 +617,107 @@ def test_form_control_cell_links_and_ranges_respect_visibility(tmp_path):
     assert "linked to" in text and "C2, now 1" in text
     assert "Check box “Secret Toggle” at E6: linked to a hidden cell" in text
     assert "Vault" not in text
+
+
+def _xls_with_vba(workbook_bytes, code, module="Module1", project_text=""):
+    """Build a minimal BIFF8 .xls MS-CFB containing Workbook + _VBA_PROJECT_CUR/VBA/*."""
+    free, end, fat = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD
+
+    def record(tag, data=b""):
+        return struct.pack("<HI", tag, len(data)) + data
+
+    directory = packed(
+        b"".join(
+            [
+                record(3, struct.pack("<H", 1252)),
+                record(15, b"\1\0"),
+                record(0x19, module.encode()),
+                record(0x1A, module.encode()),
+                record(0x31, struct.pack("<I", 0)),
+                record(0x21),
+                record(0x2B),
+                record(0x10),
+            ]
+        )
+    )
+    mod_stream = packed(code.encode("cp1252"))
+    proj_stream = project_text.encode("cp1252")
+
+    def pad_regular(blob):
+        size = max(4096, ((len(blob) + 511) // 512) * 512)
+        return bytes(blob).ljust(size, b"\0")
+
+    streams = [
+        pad_regular(workbook_bytes),
+        pad_regular(directory),
+        pad_regular(mod_stream),
+        pad_regular(proj_stream),
+    ]
+    # Sector 0..1 = Directory, Sector 2 = FAT, Sector 3.. = streams.
+    table = [1, end, fat]
+    starts = []
+    for blob in streams:
+        start = len(table)
+        starts.append(start)
+        count = len(blob) // 512
+        table.extend(range(start + 1, start + count))
+        table.append(end)
+    assert len(table) <= 128
+
+    def entry(name, kind, child=free, right=free, sector=end, size=0):
+        text = (name + "\0").encode("utf-16-le")
+        return struct.pack("<64sHBBIII36xIQ", text, len(text), kind, 1, free, right, child, sector, size)
+
+    header = bytearray(512)
+    header[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+    struct.pack_into("<5H", header, 24, 62, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<9I", header, 40, 0, 1, 0, 0, 4096, end, 0, end, 0)
+    struct.pack_into("<109I", header, 76, 2, *([free] * 108))
+    entries = (
+        entry("Root Entry", 5, child=1)
+        + entry("Workbook", 2, right=2, sector=starts[0], size=len(streams[0]))
+        + entry("_VBA_PROJECT_CUR", 1, child=3)
+        + entry("VBA", 1, right=4, child=5)
+        + entry("PROJECT", 2, sector=starts[3], size=len(streams[3]))
+        + entry("dir", 2, right=6, sector=starts[1], size=len(streams[1]))
+        + entry(module, 2, sector=starts[2], size=len(streams[2]))
+        + bytes(128)
+    )
+    fat_sector = struct.pack("<128I", *table, *([free] * (128 - len(table))))
+    return bytes(header) + entries + fat_sector + b"".join(streams)
+
+
+def test_legacy_xls_vba_macros_in_load_and_ingest(tmp_path):
+    xlwt = pytest.importorskip("xlwt")
+    wb = xlwt.Workbook()
+    ws = wb.add_sheet("Payroll")
+    ws.write(0, 0, "Employee")
+    ws.write(0, 1, "Bonus")
+    ws.write(1, 0, "Ada")
+    ws.write(1, 1, 500)
+
+    code = (
+        "Sub Auto_Open()\r\n"
+        'Worksheets("Payroll").Range("B2").Value = 750\r\n'
+        "End Sub\r\n"
+        "Function Commission(amount As Double) As Double\r\n"
+        "Commission = amount * 0.15\r\n"
+        "End Function\r\n"
+    )
+    path = tmp_path / "legacy.xls"
+    path.write_bytes(_xls_with_vba(wb.get_biff_data(), code))
+
+    loaded = doctwill.load(path, include_workflows=True)
+    flows = loaded.metadata["workflows"]
+    assert flows["vba"] == "parsed"
+    names = [p["name"] for p in flows["procedures"]]
+    assert names == ["Auto_Open", "Commission"]
+
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    assert doc.status == "ok", doc.warnings
+    procs = {p["evidence"][0]["procedure"]: p for p in doc.chunks if p["kind"] == "procedure"}
+    assert "Auto_Open" in procs and "Commission" in procs
+    assert "Starts when the workbook opens" in procs["Auto_Open"]["text"]
+    assert "Payroll" in procs["Auto_Open"]["text"]
+    code_chunks = [p for p in doc.chunks if p["kind"] == "code"]
+    assert any("Commission = amount * 0.15" in p["text"] for p in code_chunks)

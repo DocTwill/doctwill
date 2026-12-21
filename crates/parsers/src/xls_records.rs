@@ -503,6 +503,8 @@ pub(super) struct Shown {
     /// A drawing and a note claim the same id. The note reader would otherwise print a
     /// shape (possibly a hidden one) as the text of the cell.
     pub disputed: HashSet<(u16, u16)>,
+    /// VBA code name of this sheet (BIFF8 `CODENAME`, `0x01BA`).
+    pub code_name: Option<String>,
 }
 
 impl Hiding for Shown {
@@ -601,6 +603,13 @@ impl Shown {
                 0x0024 => {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
                     sheet.hide_columns(end(0), end(1), word(data, 2).map(|width| width == 0));
+                }
+                // CODENAME (BIFF8)
+                0x01ba if biff == Biff::Unicode => {
+                    sheet.code_name = word(data, 0).zip(data.get(2)).and_then(|(count, &flags)| {
+                        let text = data.get(3..).filter(|_| flags <= 1)?;
+                        characters(text, count.into(), flags == 1)
+                    });
                 }
                 // CODEPAGE
                 0x0042 if biff == Biff::Single => page = word(data, 0),
@@ -737,6 +746,10 @@ pub(super) struct Records {
     names: Option<Vec<(Option<String>, Option<usize>)>>,
     /// The drawing records that hold the pictures of all sheets.
     store: Vec<u8>,
+    /// VBA code name of the workbook itself (BIFF8 `CODENAME`, `0x01BA`).
+    pub workbook_code_name: Option<String>,
+    /// Whether any `BOUNDSHEET` declares an Excel 4.0 macro sheet (`dt == 1`).
+    pub macro_sheets: bool,
 }
 
 impl Records {
@@ -834,6 +847,9 @@ impl Records {
                 }
                 // BOUNDSHEET
                 0x0085 => {
+                    if data.get(5) == Some(&1) {
+                        self.macro_sheets = true;
+                    }
                     let shows = data.get(4).map(|state| state & 3 == 0);
                     all_show &= shows == Some(true);
                     let place = long(data, 0).map(|place| place as usize);
@@ -852,6 +868,14 @@ impl Records {
                 }
                 // MSODRAWINGGROUP
                 0x00eb if pictures => self.store.extend_from_slice(&whole(stream, &mut at, data)),
+                // CODENAME (BIFF8 workbook module name, typically ThisWorkbook)
+                0x01ba if wide => {
+                    self.workbook_code_name =
+                        word(data, 0).zip(data.get(2)).and_then(|(count, &flags)| {
+                            let text = data.get(3..).filter(|_| flags <= 1)?;
+                            characters(text, count.into(), flags == 1)
+                        });
+                }
                 _ => {}
             }
         }

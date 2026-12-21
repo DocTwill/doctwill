@@ -138,7 +138,8 @@ fn expand(mut input: &[u8], limit: usize) -> Option<Vec<u8>> {
 }
 
 fn stream(
-    file: &mut CompoundFile<Cursor<Vec<u8>>>,
+    file: &mut CompoundFile<Cursor<&[u8]>>,
+    prefix: &str,
     name: &str,
     offset: usize,
     left: &mut usize,
@@ -147,7 +148,7 @@ fn stream(
         return None;
     }
     let mut bytes = vec![];
-    file.open_stream(format!("VBA/{name}"))
+    file.open_stream(format!("{prefix}VBA/{name}"))
         .ok()?
         .take(*left as u64 + 1)
         .read_to_end(&mut bytes)
@@ -181,9 +182,25 @@ fn decode(page: u16, bytes: &[u8]) -> Option<String> {
 }
 
 pub(super) fn read(bytes: Vec<u8>) -> Option<(Vec<Module>, Access)> {
+    read_in(&bytes, "")
+}
+
+/// Whether a legacy BIFF8 `.xls` CFB container holds an embedded VBA project storage.
+pub(super) fn has_xls_vba(bytes: &[u8]) -> bool {
+    CompoundFile::open(Cursor::new(bytes))
+        .ok()
+        .is_some_and(|file| file.is_storage("_VBA_PROJECT_CUR"))
+}
+
+/// Read the VBA project embedded inside a legacy `.xls` CFB file (`_VBA_PROJECT_CUR/`).
+pub(super) fn read_xls(bytes: &[u8]) -> Option<(Vec<Module>, Access)> {
+    read_in(bytes, "_VBA_PROJECT_CUR/")
+}
+
+fn read_in(bytes: &[u8], prefix: &str) -> Option<(Vec<Module>, Access)> {
     let mut file = CompoundFile::open(Cursor::new(bytes)).ok()?;
     let mut left = MAX_PART * 2; // compressed streams, metadata and decoded source share this budget
-    let directory = stream(&mut file, "dir", 0, &mut left)?;
+    let directory = stream(&mut file, prefix, "dir", 0, &mut left)?;
     left = left.checked_sub(directory.len())?;
     let mut data = directory.as_slice();
     let wide = |bytes: &[u8]| {
@@ -217,14 +234,14 @@ pub(super) fn read(bytes: Vec<u8>) -> Option<(Vec<Module>, Access)> {
                 if !super::lex::identifier(&name) || !seen.insert(name.to_lowercase()) {
                     return None;
                 }
-                let raw = stream(&mut file, &part.take()?, offset.take()?, &mut left)?;
+                let raw = stream(&mut file, prefix, &part.take()?, offset.take()?, &mut left)?;
                 let code = decode(page?, &raw)?;
                 if code.trim().is_empty() || code.contains('\0') {
                     return None;
                 }
                 left = left.checked_sub(code.len())?;
                 modules.push(Module {
-                    form: file.is_storage(&name),
+                    form: file.is_storage(format!("{prefix}{name}")),
                     name,
                     standard: standard.take()?,
                     code,
@@ -239,12 +256,14 @@ pub(super) fn read(bytes: Vec<u8>) -> Option<(Vec<Module>, Access)> {
     }
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     let mut text = vec![];
-    let found = file.open_stream("PROJECT").is_ok_and(|stream| {
-        stream
-            .take(left.min(MAX_PART) as u64)
-            .read_to_end(&mut text)
-            .is_ok()
-    });
+    let found = file
+        .open_stream(format!("{prefix}PROJECT"))
+        .is_ok_and(|stream| {
+            stream
+                .take(left.min(MAX_PART) as u64)
+                .read_to_end(&mut text)
+                .is_ok()
+        });
     let access = match decode(page?, &text).filter(|_| found) {
         Some(text) => access(&text),
         // Without this stream nothing says that the code may be shown, nor that it may not.

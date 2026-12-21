@@ -458,6 +458,111 @@ pub(super) fn inspect(
     }
 }
 
+/// Static VBA workflow analysis for legacy BIFF8 `.xls` workbooks (`_VBA_PROJECT_CUR/`).
+pub(super) fn inspect_xls(
+    out: &mut Builder,
+    bytes: &[u8],
+    workbook_code: Option<&str>,
+    visible_sheets: &[(String, Option<String>)],
+    macro_sheets: bool,
+    with_source: bool,
+) {
+    let has_vba = project::has_xls_vba(bytes);
+    let mut modules = vec![];
+    let mut procedures = vec![];
+    let mut declarations = vec![];
+    let mut status = "absent";
+    let mut partial = false;
+    let mut context = Context {
+        workbook: workbook_code
+            .filter(|code| lex::identifier(code))
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| "thisworkbook".to_owned()),
+        ..Context::default()
+    };
+    let mut code_names = BTreeMap::new();
+    for (sheet_name, code) in visible_sheets {
+        if let Some(code) = code {
+            code_names
+                .entry(code.as_str())
+                .or_insert(sheet_name.as_str());
+            if lex::identifier(code) && sheet_name.len() <= 1024 {
+                context
+                    .owners
+                    .entry(code.to_lowercase())
+                    .or_insert_with(|| sheet_name.clone());
+                context
+                    .sheet_modules
+                    .insert(sheet_name.to_lowercase(), code.clone());
+            }
+        }
+    }
+    let mut symbols = analysis::Symbols::default();
+    let limit = out.limits.max_output_bytes;
+    if has_vba {
+        let source = quietly(|| project::read_xls(bytes)).ok().flatten();
+        let (source, access) = source.unzip();
+        if let Some(mods) = &source {
+            context.forms = mods
+                .iter()
+                .filter(|m| m.form)
+                .map(|m| m.name.to_lowercase())
+                .collect();
+        }
+        if let Some(source) = source
+            && let Some((found, defs)) = analysis::procedures(&source, &context, limit)
+        {
+            procedures = found;
+            symbols = defs;
+            status = "parsed";
+            if with_source {
+                let access = access.unwrap_or_default();
+                declarations = code(out, &source, &access, &context, &mut procedures);
+            }
+            modules = source.into_iter().map(|m| m.name).collect();
+        } else {
+            status = "unreadable";
+        }
+    }
+    if describe::describe(&mut procedures, &context, limit).is_none() {
+        procedures.clear();
+        status = "unreadable";
+    }
+    if status == "parsed" && symbols.incomplete {
+        partial = true;
+        out.warn("Some VBA procedures were incomplete or beyond the analysis limits.".into());
+    }
+    if status == "unreadable" {
+        partial = true;
+        out.warn(
+            "VBA source unavailable, damaged or over the analysis limit. Worksheet data retained."
+                .into(),
+        );
+    }
+    if macro_sheets {
+        partial = true;
+        out.warn("Legacy macro sheets are not interpreted.".into());
+    }
+    out.field(
+        "workflows",
+        json!({
+            "analysis": "static",
+            "vba": status,
+            "partial": partial,
+            "code_names": code_names,
+            "modules": modules,
+            "procedures": procedures,
+            "controls": [],
+            "named_ranges": [],
+            "macro_sheets": macro_sheets,
+        }),
+    );
+    if with_source && let Some(flows) = out.doc.metadata.fields.get_mut("workflows") {
+        flows["declarations"] = json!(declarations);
+    }
+    name(&mut out.doc.metadata.fields, None);
+}
+
 /// Give each procedure its source, and return what the modules say outside of them.
 fn code(
     out: &mut Builder,

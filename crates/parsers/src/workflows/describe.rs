@@ -199,7 +199,25 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
             "worksheet_beforerightclick" => "when you right-click on",
             "worksheet_calculate" => "after Excel recalculates",
             "worksheet_followhyperlink" => "when you follow a hyperlink on",
-            _ => return None,
+            _ => {
+                if p.triggers.is_empty() && !name.starts_with("worksheet_") {
+                    for (suffix, verb) in [
+                        ("_click", "when you click"),
+                        ("_dblclick", "when you double-click"),
+                        ("_change", "when you change"),
+                        ("_spinup", "when you click up on"),
+                        ("_spindown", "when you click down on"),
+                    ] {
+                        if name.ends_with(suffix) && p.name.len() > suffix.len() {
+                            let ctrl = &p.name[..p.name.len() - suffix.len()];
+                            if !ctrl.is_empty() && !ctrl.contains('_') {
+                                return Some(format!("{verb} {ctrl} on sheet {sheet}"));
+                            }
+                        }
+                    }
+                }
+                return None;
+            }
         };
         return Some(format!("{when} sheet {sheet}"));
     } else if p.standard {

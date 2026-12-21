@@ -449,6 +449,8 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    let xls_bytes =
+        (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
     let name = &out.doc.metadata.filename;
     let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
@@ -702,6 +704,9 @@ fn read(
     if !shape_ids.is_empty() {
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
+    }
+    if let (Some(sheets), Some(xls_bytes)) = (&sheets, &xls_bytes) {
+        sheets.workflows(out, xls_bytes, session.options.include_macro_source);
     }
     crate::media::drawn_report(out, session);
     if let Some(deck) = &deck {

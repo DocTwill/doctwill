@@ -424,4 +424,24 @@ impl<'a> Sheets<'a> {
         }
         crate::sheet_shapes::emit(out, None, &sheet.name, captions.visible)
     }
+
+    /// Analyze legacy VBA macros embedded in `_VBA_PROJECT_CUR/`, mapping only visible sheets.
+    pub fn workflows(&self, out: &mut Builder, bytes: &[u8], with_source: bool) {
+        let visible: Vec<(String, Option<String>)> = self
+            .book
+            .sheets
+            .iter()
+            .zip(&self.records.sheets)
+            .filter(|(_, shown)| shown.open == Some(true))
+            .map(|(sheet, shown)| (sheet.name.clone(), shown.code_name.clone()))
+            .collect();
+        crate::workflows::inspect_xls(
+            out,
+            bytes,
+            self.records.workbook_code_name.as_deref(),
+            &visible,
+            self.records.macro_sheets,
+            with_source,
+        );
+    }
 }

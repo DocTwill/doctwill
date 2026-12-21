@@ -257,11 +257,18 @@ def _renamed(value, key=None):
 
 def _linked(doc, name, size, count):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
-    flows = doc.metadata["workflows"]
-    if not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
+    flows = doc.metadata.get("workflows")
+    if not flows or not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
     graph = DocumentGraph(name.name, doc.metadata["sha256"])
-    sheets = {name: graph.add("sheet", name, {"sheet": name}) for name in doc.metadata["sheet_names"]}
+    sheet_names = list(doc.metadata.get("sheet_names") or ())
+    if not sheet_names:
+        sheet_names = list(
+            dict.fromkeys(
+                s for b in doc.blocks if isinstance(b.get("source"), dict) and (s := b["source"].get("sheet"))
+            )
+        )
+    sheets = {sheet: graph.add("sheet", sheet, {"sheet": sheet}) for sheet in sheet_names}
     add_workflows(graph, flows)
     add_source(graph, flows, size, count_tokens)
     for block in graph.blocks:
@@ -370,6 +377,9 @@ def _one(
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
         return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
+    if fmt == "xls":
+        options["include_workflows"] = True
+        options["include_macro_source"] = include_macro_source
     if fmt in ("ppt", "pps"):
         doc, notes = Loader(**options)._deck(reader_name.name, data)
     else:
@@ -396,10 +406,15 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
         return result
+    linked = []
     try:
         graph = _graph(doc, data, reader_name, ocr, notes)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size)
+        if meta.get("format") == "xls" and "workflows" in meta:
+            linked = _linked(doc, reader_name, size, len(result.chunks))
+            for chunk in linked:
+                chunk["document"]["name"] = path.name
         result.warnings.extend(graph.warnings)
         if noted := {b.source["slide"] for b in graph.blocks if b.kind == "notes"}:
             # A slide that shows only its speaker notes has text in the passages. hidden_content still counts the
@@ -412,7 +427,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         graph = DocumentGraph(path.name, meta["sha256"])
         _native_graph(graph, reader_name, None, doc)
         result.chunks = _packets(doc, graph, size)
-    if not result.chunks and not meta.get("incomplete_svg"):
+    if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
         meta.get("incomplete")
@@ -426,6 +441,8 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "partial"
         if not result.warnings:
             result.warnings.append("Review incomplete context or packet limitations.")
+    if linked:
+        result.chunks.extend(linked)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 
