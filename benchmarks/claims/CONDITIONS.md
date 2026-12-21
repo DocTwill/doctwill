@@ -497,6 +497,13 @@ line. Nothing that runs, is sent or is counted changes. The pins move with them:
 `e1f120aff93c9a02b282b80385e054f5a1250631c6c33ef0f8b8511218e1a012`, `judge.py` to
 `589e1e3fb6e1ea772d1b6b102393edc6f8f7b42c5b0b6ac531f4d0b6a9ccf152`.
 
+On 21 December 2026 (benchmark audit, U1/T2), `panel.py` switched its default `--index` from `plain` to `cleaned` so
+every windowed reader (`doctwill` `load()`, `tika`, `xberg`, `docling`, `markitdown`, `pymupdf4llm`, on both corpus
+and `--fresh` files) encodes its 256-word windows through `benchmarks/chunking/rag/projection.py` (`project`), removing
+Markdown table punctuation from the index vectors while keeping the passage windows handed to the model unchanged
+(`doctwill-ingest` is unchanged; `--index plain` reproduces the earlier unprojected index). The pin of `panel.py` moves
+to `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
+
 ## The text a person sees: references of the held-out files, made before the frozen head (decided on 17 December 2026, before any score)
 
 **Why.** The references of the text a person sees (`claims/seen.py refs`) took hours per format group on the

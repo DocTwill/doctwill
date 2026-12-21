@@ -37,6 +37,7 @@ with other questions; its held.questions.jsonl is read with the answers beside i
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -106,10 +107,17 @@ def text_windows(prepare, texts, markup):
     return out
 
 
-def window_library(rag, name, files, pairs, model, cache):
+@functools.cache
+def projector():
+    """Index-only punctuation projection of benchmarks/chunking/rag/projection.py."""
+    return by_path("rag_projection", BASE / "chunking/rag/projection.py").project
+
+
+def window_library(rag, name, files, pairs, model, cache, project=None):
     owner = {f: i for i, f in enumerate(files)}
     texts = [w for _, w in pairs]
-    vectors = rag.embed(model, texts, cache)
+    encoded = [project(w) for w in texts] if project is not None else texts
+    vectors = rag.embed(model, encoded, cache)
     return rag.Library(name, files, texts, [owner[f] for f, _ in pairs], range(len(texts)), vectors, False)
 
 
@@ -161,7 +169,7 @@ def natural(paths, split_files, final=False):
     return found
 
 
-def doctwill_windows(rag, prepare, text_dirs, files, model, cache):
+def doctwill_windows(rag, prepare, text_dirs, files, model, cache, project=None):
     """The build's text, cut into the study's 256-word windows and encoded with the study's encoder."""
     texts, owners = [], []
     for i, name in enumerate(files):
@@ -174,7 +182,8 @@ def doctwill_windows(rag, prepare, text_dirs, files, model, cache):
             if window:
                 texts.append(window)
                 owners.append(i)
-    vectors = rag.embed(model, texts, cache)
+    encoded = [project(w) for w in texts] if project is not None else texts
+    vectors = rag.embed(model, encoded, cache)
     return rag.Library("doctwill:windows", files, texts, owners, range(len(texts)), vectors, False)
 
 
@@ -385,6 +394,13 @@ def main():
         "per arm for shards)",
     )
     p.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
+    p.add_argument(
+        "--index",
+        choices=("cleaned", "plain"),
+        default="cleaned",
+        help="Index text for windowed readers (DocTwill load() and all rivals): cleaned removes table punctuation "
+        "via projection.py (default); plain encodes raw windows. Passage texts handed to the model stay unchanged.",
+    )
     p.add_argument("--seed", type=int, default=20261216)
     p.add_argument(
         "--reuse",
@@ -450,9 +466,10 @@ def main():
     started = time.perf_counter()
     libraries = {}
     rivals = rival_texts(a.rival_text)
+    project = projector() if a.index == "cleaned" else None
     for arm in a.arms:
         if arm == "doctwill":
-            libraries[arm] = doctwill_windows(rag, prepare, a.text, files, model, a.cache)
+            libraries[arm] = doctwill_windows(rag, prepare, a.text, files, model, a.cache, project=project)
         elif arm == "doctwill-ingest":
             libraries[arm] = merged(
                 rag,
@@ -463,14 +480,18 @@ def main():
             for folder in rivals[arm]:
                 texts.update(fresh_texts(folder, arm, set(files)))
             pairs = text_windows(prepare, texts, arm != "tika")
-            libraries[arm] = window_library(rag, arm, files, pairs, model, a.cache)
+            libraries[arm] = window_library(rag, arm, files, pairs, model, a.cache, project=project)
         else:
-            libraries[arm] = rag.windows(arm, "plain", files)
+            libraries[arm] = rag.windows(arm, a.index, files)
         if fresh and arm != "doctwill-ingest":
             # DocTwill's windows come from its Markdown, like those of the other Markdown readers
             pairs = text_windows(prepare, fresh_texts(a.fresh_text, arm, set(fresh)), arm != "tika")
             libraries[arm] = merged(
-                rag, [libraries[arm], window_library(rag, f"{arm}:fresh", files, pairs, model, a.cache)]
+                rag,
+                [
+                    libraries[arm],
+                    window_library(rag, f"{arm}:fresh", files, pairs, model, a.cache, project=project),
+                ],
             )
         print(f"{arm}: {len(libraries[arm].texts):,} passages", flush=True)
     salt = secrets.token_hex(16)
@@ -543,6 +564,7 @@ def main():
         "ingest": [str(t) for t in a.ingest],
         "ingest_runs": [json.loads((run / "ingest/run.json").read_text()) for run in a.ingest],
         "ingest_given": "units, excerpt",  # before 17 December 2026: one index text per packet, its first 1,600 characters
+        "window_index": a.index,
         "rival_text": {arm: [str(f) for f in folders] for arm, folders in rivals.items()},
     }
     ident = by_path("bench_identity", BASE / "identity.py")
