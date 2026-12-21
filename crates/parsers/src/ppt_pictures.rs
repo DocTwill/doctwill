@@ -11,8 +11,18 @@ use std::{
     io::Cursor,
 };
 
+const DOCUMENT: u16 = 0x03E8;
 const SLIDE: u16 = 0x03EE;
+const SLIDE_ATOM: u16 = 0x03EF;
+const NOTES: u16 = 0x03F0;
+const SLIDE_PERSIST_ATOM: u16 = 0x03F3;
+const MAIN_MASTER: u16 = 0x03F8;
 const SLIDE_SHOW_INFO: u16 = 0x03F9;
+const HANDOUT: u16 = 0x0FC9;
+const SLIDE_LIST_WITH_TEXT: u16 = 0x0FF0;
+const USER_EDIT_ATOM: u16 = 0x0FF5;
+const CURRENT_USER_ATOM: u16 = 0x0FF6;
+const PERSIST_DIRECTORY_ATOM: u16 = 0x1772;
 const BSTORE: u16 = 0xF001;
 const GROUP: u16 = 0xF003;
 const SHAPE: u16 = 0xF004;
@@ -22,6 +32,7 @@ const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_ANCHOR: u16 = 0xF010;
 const DRAWING: u16 = 0x040C;
 const DG_CONTAINER: u16 = 0xF002;
+const MAX_EDIT_CHAIN: usize = 4096;
 /// The property tables of a shape: primary, secondary and tertiary.
 const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
 /// Crop properties ([MS-ODRAW] §2.3.23.1–4): top, bottom, left, right (16.16 fixed point).
@@ -70,24 +81,29 @@ impl Shapes {
     /// The shapes of a deck. A file whose main stream cannot be read hides nothing that this can tell.
     pub(crate) fn read(deck: bool, bytes: &[u8]) -> Self {
         match deck.then(|| streams(bytes)).flatten() {
-            Some((main, pics)) => walk_with_pictures(&main, &picture_slots(&pics)),
+            Some(deck) => walk_with_pictures(
+                &deck.main,
+                &picture_slots(&deck.pics),
+                deck.current_user.as_deref(),
+            ),
             None => Self::default(),
         }
     }
 
-    /// Digests of pictures that some shape crops or draws at zero size, or that no walked shape
-    /// names. `None` when a drawing container was truncated so cropping cannot be ruled out.
+    /// Digests of pictures that some shape crops or draws at zero/sub-point size, or that no
+    /// live visible slide/active master shape shows. `None` when drawing or persist structures
+    /// were truncated so visibility/cropping cannot be ruled out.
     pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<HashSet<String>> {
         if !self.drawing_complete {
             return None;
         }
         let deck = deck?;
         let mut digests = HashSet::new();
-        let (named_slots, cropped_slots) = if self.has_bstore {
-            let mut named = HashSet::new();
-            for &fbse_idx in &self.named {
+        let (shown_slots, cropped_slots) = if self.has_bstore {
+            let mut shown = HashSet::new();
+            for &fbse_idx in &self.shown {
                 if let Some(&slot) = self.bstore_live.get(&fbse_idx) {
-                    named.insert(slot);
+                    shown.insert(slot);
                 }
             }
             let mut cropped = HashSet::new();
@@ -96,12 +112,12 @@ impl Shapes {
                     cropped.extend(slots.iter().copied());
                 }
             }
-            (named, cropped)
+            (shown, cropped)
         } else {
-            (self.named.clone(), self.cropped.clone())
+            (self.shown.clone(), self.cropped.clone())
         };
         for image in deck.images() {
-            if cropped_slots.contains(&image.index) || !named_slots.contains(&image.index) {
+            if cropped_slots.contains(&image.index) || !shown_slots.contains(&image.index) {
                 digests.insert(doctwill_core::sha256(&image.data));
             }
         }
@@ -117,9 +133,31 @@ impl Shapes {
         };
         let images = deck.images();
         let refs = deck.slides.iter().map(|slide| slide.image_refs.as_slice());
+        let mut leftover_indices = HashSet::new();
+        if self.has_bstore {
+            let mut shown_slots = HashSet::new();
+            for &fbse_idx in &self.shown {
+                if let Some(&slot) = self.bstore_live.get(&fbse_idx) {
+                    shown_slots.insert(slot);
+                }
+            }
+            for &fbse_idx in &unseen {
+                if let Some(slots) = self.bstore_all.get(&fbse_idx) {
+                    for &slot in slots {
+                        if !shown_slots.contains(&slot) {
+                            leftover_indices.insert(slot);
+                        }
+                    }
+                } else if !shown_slots.contains(&fbse_idx) {
+                    leftover_indices.insert(fbse_idx);
+                }
+            }
+        } else {
+            leftover_indices = unseen.clone();
+        }
         Unseen {
             slides: self.masks(refs, images.len(), &unseen),
-            leftovers: (unseen.iter())
+            leftovers: (leftover_indices.iter())
                 .filter_map(|&index| images.get(index))
                 .map(|image| image.data.clone())
                 .collect(),
@@ -242,22 +280,37 @@ impl Unseen {
     }
 }
 
-/// The main stream and optional Pictures stream of the deck, as office_oxide reads them.
-fn streams(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+struct DeckStreams {
+    main: Vec<u8>,
+    pics: Vec<u8>,
+    current_user: Option<Vec<u8>>,
+}
+
+/// The main stream, optional Pictures stream, and optional Current User stream of the deck.
+fn streams(bytes: &[u8]) -> Option<DeckStreams> {
     let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
-    let (main, pics) =
+    let (main, pics, current_user) =
         if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
             let pics = file
                 .open_stream_by_path("PP97_DUALSTORAGE/Pictures")
                 .or_else(|_| file.open_stream("Pictures"))
                 .unwrap_or_default();
-            (main, pics)
+            let current_user = file
+                .open_stream_by_path("PP97_DUALSTORAGE/Current User")
+                .or_else(|_| file.open_stream("Current User"))
+                .ok();
+            (main, pics, current_user)
         } else {
             let main = file.open_stream("PowerPoint Document").ok()?;
             let pics = file.open_stream("Pictures").unwrap_or_default();
-            (main, pics)
+            let current_user = file.open_stream("Current User").ok();
+            (main, pics, current_user)
         };
-    Some((main, pics))
+    Some(DeckStreams {
+        main,
+        pics,
+        current_user,
+    })
 }
 
 /// Map each BLIP byte offset in the `Pictures` stream to its 0-based `BlipImage::index`,
@@ -376,7 +429,7 @@ pub(crate) fn shape_cropped(body: &[u8]) -> bool {
     })
 }
 
-/// Whether a non-patriarch shape's anchor has zero or negative width or height.
+/// Whether a non-patriarch shape's anchor has zero, negative, or sub-point (< 1 pt = 8 master units) width or height.
 pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     let patriarch = records(body)
         .find(|record| record.2 == FSP)
@@ -401,7 +454,7 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
                 let left = i16::from_le_bytes([data[2], data[3]]);
                 let right = i16::from_le_bytes([data[4], data[5]]);
                 let bottom = i16::from_le_bytes([data[6], data[7]]);
-                if right <= left || bottom <= top {
+                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
                     return true;
                 }
             }
@@ -410,7 +463,7 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
                 let left = i32::from_le_bytes(data[4..8].try_into().unwrap());
                 let right = i32::from_le_bytes(data[8..12].try_into().unwrap());
                 let bottom = i32::from_le_bytes(data[12..16].try_into().unwrap());
-                if right <= left || bottom <= top {
+                if right.saturating_sub(left) < 8 || bottom.saturating_sub(top) < 8 {
                     return true;
                 }
             }
@@ -420,11 +473,181 @@ pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     false
 }
 
+/// Whether a shape carries a `ClientAnchor` (`0xF010`) or `ChildAnchor` (`0xF00F`).
+fn shape_has_anchor(body: &[u8]) -> bool {
+    records(body).any(|record| matches!(record.2, CHILD_ANCHOR | CLIENT_ANCHOR))
+}
+
 /// Whether the shape of a group draws the group at zero width or height.
 fn group_zero_size(body: &[u8]) -> bool {
     records(body)
         .find(|record| record.2 == SHAPE)
         .is_some_and(|record| shape_zero_size(record.3))
+}
+
+/// `masterIdRef` that a slide or title master follows when `fMasterObjects` (`flags & 1`) is set.
+/// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
+fn slide_master_ref(body: &[u8]) -> Option<u32> {
+    let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
+    if data.len() < 22 {
+        return None;
+    }
+    let master_id = u32::from_le_bytes(data[12..16].try_into().ok()?);
+    let flags = u16::from_le_bytes(data[20..22].try_into().ok()?);
+    (flags & 0x0001 != 0 && master_id != 0).then_some(master_id)
+}
+
+fn user_edit_at(stream: &[u8], off: usize) -> Option<(u32, u32, u32)> {
+    let (ver, _, kind, body, next) = record(stream, off)?;
+    let declared = u32::from_le_bytes(stream.get(off + 4..off + 8)?.try_into().ok()?) as usize;
+    if kind != USER_EDIT_ATOM || ver == 0xF || off + 8 + declared > stream.len() || next <= off {
+        return None;
+    }
+    if body.len() < 20 {
+        return None;
+    }
+    let last_edit = u32::from_le_bytes(body[8..12].try_into().ok()?);
+    let persist_off = u32::from_le_bytes(body[12..16].try_into().ok()?);
+    let doc_pid = u32::from_le_bytes(body[16..20].try_into().ok()?);
+    Some((last_edit, persist_off, doc_pid))
+}
+
+fn current_user_edit_offset(current_user: &[u8]) -> Option<usize> {
+    let (ver, _, kind, body, _) = record(current_user, 0)?;
+    if kind != CURRENT_USER_ATOM || ver == 0xF || body.len() < 12 {
+        return None;
+    }
+    Some(u32::from_le_bytes(body[8..12].try_into().ok()?) as usize)
+}
+
+fn find_latest_user_edit(stream: &[u8]) -> Option<usize> {
+    let mut at = 0usize;
+    let mut latest = None;
+    while let Some((ver, _, kind, _, next)) = record(stream, at) {
+        if kind == USER_EDIT_ATOM && ver != 0xF {
+            latest = Some(at);
+        }
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    latest
+}
+
+/// Resolve `[MS-PPT] §2.1.2` PersistDirectory from `Current User` / `UserEditAtom` chain.
+/// Returns `Some((persist_map, doc_pid, chain_complete))`, or `None` when no `UserEditAtom` exists.
+fn parse_persist_dir(
+    stream: &[u8],
+    current_user: Option<&[u8]>,
+) -> Option<(HashMap<u32, usize>, u32, bool)> {
+    let start = current_user
+        .and_then(current_user_edit_offset)
+        .filter(|&off| user_edit_at(stream, off).is_some())
+        .or_else(|| find_latest_user_edit(stream))?;
+    let mut map = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut doc_pid = None;
+    let mut cur = Some(start);
+    let mut complete = true;
+    for _ in 0..MAX_EDIT_CHAIN {
+        let Some(off) = cur else {
+            break;
+        };
+        if !seen.insert(off) {
+            complete = false;
+            break;
+        }
+        let Some((last_edit, persist_off, dpid)) = user_edit_at(stream, off) else {
+            complete = false;
+            break;
+        };
+        if doc_pid.is_none() {
+            doc_pid = Some(dpid);
+        }
+        let p_off = persist_off as usize;
+        let Some((ver, _, kind, body, _)) = record(stream, p_off) else {
+            complete = false;
+            break;
+        };
+        let declared = stream
+            .get(p_off + 4..p_off + 8)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(u32::from_le_bytes)
+            .unwrap_or(u32::MAX) as usize;
+        if kind != PERSIST_DIRECTORY_ATOM || ver == 0xF || p_off + 8 + declared > stream.len() {
+            complete = false;
+            break;
+        }
+        let mut pos = 0usize;
+        while pos + 4 <= body.len() {
+            let word = u32::from_le_bytes(body[pos..pos + 4].try_into().unwrap());
+            let pid = word & 0x000F_FFFF;
+            let count = (word >> 20) as usize;
+            pos += 4;
+            for i in 0..count {
+                let Some(chunk) = body.get(pos..pos + 4) else {
+                    complete = false;
+                    break;
+                };
+                let entry_off = u32::from_le_bytes(chunk.try_into().unwrap()) as usize;
+                map.entry(pid.wrapping_add(i as u32)).or_insert(entry_off);
+                pos += 4;
+            }
+        }
+        cur = (last_edit != 0).then_some(last_edit as usize);
+    }
+    Some((map, doc_pid.unwrap_or(1), complete))
+}
+
+fn parse_bstore(shapes: &mut Shapes, body: &[u8], pic_slots: &HashMap<u32, usize>) {
+    shapes.has_bstore = true;
+    let mut live = HashMap::new();
+    let mut at = 0usize;
+    let mut fbse_idx = 0usize;
+    while at < body.len() {
+        let Some(head) = body.get(at..at + 8) else {
+            shapes.drawing_complete = false;
+            break;
+        };
+        let rec_type = u16::from_le_bytes([head[2], head[3]]);
+        let rec_len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(end) = (at + 8)
+            .checked_add(rec_len)
+            .filter(|&end| end <= body.len())
+        else {
+            shapes.drawing_complete = false;
+            break;
+        };
+        let entry = &body[at + 8..end];
+        if rec_type == FBSE {
+            if entry.len() >= 36 {
+                let size = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
+                let fo_delay = u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
+                if size > 0
+                    && let Some(&slot) = pic_slots.get(&fo_delay)
+                {
+                    live.insert(fbse_idx, slot);
+                    shapes.bstore_all.entry(fbse_idx).or_default().push(slot);
+                }
+            }
+            fbse_idx += 1;
+        }
+        at = end;
+    }
+    shapes.bstore_live = live;
+}
+
+fn strict_record(stream: &[u8], off: usize) -> Option<(u16, u16, u16, &[u8])> {
+    let head = stream.get(off..off.checked_add(8)?)?;
+    let word = u16::from_le_bytes([head[0], head[1]]);
+    let kind = u16::from_le_bytes([head[2], head[3]]);
+    let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+    let end = (off + 8).checked_add(length)?;
+    if end > stream.len() {
+        return None;
+    }
+    Some((word & 0xF, word >> 4, kind, &stream[off + 8..end]))
 }
 
 struct Frame<'a> {
@@ -438,28 +661,32 @@ struct Frame<'a> {
     zero_size: bool,
     /// Whether this container holds drawing shapes whose truncation must fail closed.
     drawing: bool,
+    /// Whether visible shapes inside this container may enter `shapes.shown`.
+    allow_shown: bool,
 }
 
-/// Each record is read once, however deep it stands. Slides, groups and shapes are known by their
-/// type, and other records are opened when they hold records, as office_oxide walks them.
-#[cfg(test)]
-fn walk(stream: &[u8]) -> Shapes {
-    walk_with_pictures(stream, &HashMap::new())
+struct WalkCtx {
+    hidden: Option<usize>,
+    slide: Option<usize>,
+    drawing: bool,
+    allow_shown: bool,
 }
 
-fn walk_with_pictures(stream: &[u8], pic_slots: &HashMap<u32, usize>) -> Shapes {
-    let mut shapes = Shapes {
-        drawing_complete: true,
-        ..Shapes::default()
-    };
-    let mut units = 0;
+fn walk_container(
+    shapes: &mut Shapes,
+    units: &mut usize,
+    pic_slots: &HashMap<u32, usize>,
+    data: &[u8],
+    ctx: WalkCtx,
+) {
     let mut stack = vec![Frame {
-        data: stream,
+        data,
         at: 0,
-        hidden: None,
-        slide: None,
+        hidden: ctx.hidden,
+        slide: ctx.slide,
         zero_size: false,
-        drawing: false,
+        drawing: ctx.drawing,
+        allow_shown: ctx.allow_shown,
     }];
     while let Some(top) = stack.last_mut() {
         let Some((version, _, kind, body, next)) = record(top.data, top.at) else {
@@ -484,72 +711,53 @@ fn walk_with_pictures(stream: &[u8], pic_slots: &HashMap<u32, usize>) -> Shapes 
             }
         }
         top.at = next;
-        let (hidden, slide, zero_size, drawing) =
-            (top.hidden, top.slide, top.zero_size, top.drawing);
-        let (hidden, slide, zero_size, drawing) = match kind {
+        let (hidden, slide, zero_size, drawing, allow_shown) = (
+            top.hidden,
+            top.slide,
+            top.zero_size,
+            top.drawing,
+            top.allow_shown,
+        );
+        let (hidden, slide, zero_size, drawing, allow_shown) = match kind {
             BSTORE => {
-                shapes.has_bstore = true;
-                let mut live = HashMap::new();
-                let mut at = 0usize;
-                let mut fbse_idx = 0usize;
-                while at < body.len() {
-                    let Some(head) = body.get(at..at + 8) else {
-                        shapes.drawing_complete = false;
-                        break;
-                    };
-                    let rec_type = u16::from_le_bytes([head[2], head[3]]);
-                    let rec_len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-                    let Some(end) = (at + 8)
-                        .checked_add(rec_len)
-                        .filter(|&end| end <= body.len())
-                    else {
-                        shapes.drawing_complete = false;
-                        break;
-                    };
-                    let entry = &body[at + 8..end];
-                    if rec_type == FBSE {
-                        if entry.len() >= 36 {
-                            let size =
-                                u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
-                            let fo_delay =
-                                u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
-                            if size > 0
-                                && let Some(&slot) = pic_slots.get(&fo_delay)
-                            {
-                                live.insert(fbse_idx, slot);
-                                shapes.bstore_all.entry(fbse_idx).or_default().push(slot);
-                            }
-                        }
-                        fbse_idx += 1;
-                    }
-                    at = end;
-                }
-                shapes.bstore_live = live;
+                parse_bstore(shapes, body, pic_slots);
                 continue;
             }
             SLIDE => {
                 shapes.slides.push(Vec::new());
                 let hides = slide_hidden(body).then_some(SLIDE_HIDES);
-                (hidden.or(hides), Some(shapes.slides.len() - 1), false, true)
+                let next_hidden = hidden.or(hides);
+                (
+                    next_hidden,
+                    Some(shapes.slides.len() - 1),
+                    false,
+                    true,
+                    next_hidden.is_none(),
+                )
             }
-            DRAWING | DG_CONTAINER => (hidden, slide, zero_size, true),
+            NOTES | HANDOUT => (Some(SLIDE_HIDES), None, false, true, false),
+            DRAWING | DG_CONTAINER => (hidden, slide, zero_size, true, allow_shown),
             GROUP => {
                 let own = group_hidden(body);
                 let zero = zero_size || group_zero_size(body);
                 (
-                    hidden.or_else(|| own.then(|| unit(&mut units))),
+                    hidden.or_else(|| own.then(|| unit(units))),
                     slide,
                     zero,
                     true,
+                    allow_shown,
                 )
             }
             SHAPE => {
                 let (pictures, own, _) = shape(body);
-                let hides = hidden.or_else(|| own.then(|| unit(&mut units)));
-                let clipped = zero_size || shape_zero_size(body) || shape_cropped(body);
+                let hides = hidden.or_else(|| own.then(|| unit(units)));
+                let clipped = zero_size
+                    || !shape_has_anchor(body)
+                    || shape_zero_size(body)
+                    || shape_cropped(body);
                 for picture in pictures {
                     shapes.named.insert(picture);
-                    if hides.is_none() {
+                    if allow_shown && hides.is_none() {
                         shapes.shown.insert(picture);
                     }
                     if clipped {
@@ -561,7 +769,7 @@ fn walk_with_pictures(stream: &[u8], pic_slots: &HashMap<u32, usize>) -> Shapes 
                 }
                 continue;
             }
-            _ if version == 0xF => (hidden, slide, zero_size, drawing),
+            _ if version == 0xF => (hidden, slide, zero_size, drawing, allow_shown),
             _ => continue,
         };
         stack.push(Frame {
@@ -571,8 +779,237 @@ fn walk_with_pictures(stream: &[u8], pic_slots: &HashMap<u32, usize>) -> Shapes 
             slide,
             zero_size,
             drawing,
+            allow_shown,
         });
     }
+}
+
+/// Each record is read once, however deep it stands. Slides, groups and shapes are known by their
+/// type, and other records are opened when they hold records, as office_oxide walks them.
+#[cfg(test)]
+fn walk(stream: &[u8]) -> Shapes {
+    walk_with_pictures(stream, &HashMap::new(), None)
+}
+
+fn walk_with_pictures(
+    stream: &[u8],
+    pic_slots: &HashMap<u32, usize>,
+    current_user: Option<&[u8]>,
+) -> Shapes {
+    let mut shapes = Shapes {
+        drawing_complete: true,
+        ..Shapes::default()
+    };
+    let mut units = 0;
+
+    if let Some((persist, doc_pid, chain_ok)) = parse_persist_dir(stream, current_user) {
+        if !chain_ok {
+            shapes.drawing_complete = false;
+        }
+        let Some(&doc_off) = persist.get(&doc_pid) else {
+            shapes.drawing_complete = false;
+            return shapes;
+        };
+        let Some((ver, _, kind, doc_body)) = strict_record(stream, doc_off) else {
+            shapes.drawing_complete = false;
+            return shapes;
+        };
+        if kind != DOCUMENT || ver != 0xF {
+            shapes.drawing_complete = false;
+            return shapes;
+        }
+
+        let mut live_slides: Vec<(u32, u32)> = Vec::new();
+        let mut live_masters: Vec<(u32, u32)> = Vec::new();
+        let mut live_notes: Vec<u32> = Vec::new();
+
+        // Walk DocumentContainer for DrawingGroup->BStoreContainer and SlideListWithText lists.
+        let mut doc_stack = vec![doc_body];
+        while let Some(buf) = doc_stack.pop() {
+            for (cver, cinst, ckind, cbody) in records(buf) {
+                match ckind {
+                    BSTORE => parse_bstore(&mut shapes, cbody, pic_slots),
+                    SLIDE_LIST_WITH_TEXT => {
+                        for (_, _, rkind, rbody) in records(cbody) {
+                            if rkind == SLIDE_PERSIST_ATOM && rbody.len() >= 16 {
+                                let pid = u32::from_le_bytes(rbody[0..4].try_into().unwrap());
+                                let sid = u32::from_le_bytes(rbody[12..16].try_into().unwrap());
+                                match cinst {
+                                    0 => live_slides.push((pid, sid)),
+                                    1 => live_masters.push((pid, sid)),
+                                    2 => live_notes.push(pid),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ if cver == 0xF => doc_stack.push(cbody),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut live_offsets = HashSet::new();
+        live_offsets.insert(doc_off);
+        let mut active_masters = HashSet::new();
+
+        // 1. Live slides (SlideListWithText instance 0).
+        for &(pid, _) in &live_slides {
+            let Some(&off) = persist.get(&pid) else {
+                shapes.drawing_complete = false;
+                continue;
+            };
+            let Some((sver, _, skind, sbody)) = strict_record(stream, off) else {
+                shapes.drawing_complete = false;
+                continue;
+            };
+            if skind != SLIDE || sver != 0xF {
+                shapes.drawing_complete = false;
+                continue;
+            }
+            live_offsets.insert(off);
+            shapes.slides.push(Vec::new());
+            let idx = shapes.slides.len() - 1;
+            let hides = slide_hidden(sbody).then_some(SLIDE_HIDES);
+            if hides.is_none()
+                && let Some(mid) = slide_master_ref(sbody)
+            {
+                active_masters.insert(mid);
+            }
+            walk_container(
+                &mut shapes,
+                &mut units,
+                pic_slots,
+                sbody,
+                WalkCtx {
+                    hidden: hides,
+                    slide: Some(idx),
+                    drawing: true,
+                    allow_shown: true,
+                },
+            );
+        }
+
+        // Expand active masters transitively through title masters following a main master.
+        for _ in 0..live_masters.len() {
+            let before = active_masters.len();
+            for &(pid, sid) in &live_masters {
+                if !active_masters.contains(&sid) {
+                    continue;
+                }
+                if let Some(&off) = persist.get(&pid)
+                    && let Some((_, _, _, mbody)) = strict_record(stream, off)
+                    && let Some(parent_mid) = slide_master_ref(mbody)
+                {
+                    active_masters.insert(parent_mid);
+                }
+            }
+            if active_masters.len() == before {
+                break;
+            }
+        }
+
+        // 2. Live masters (SlideListWithText instance 1): visible only if referenced by a visible slide.
+        for &(pid, sid) in &live_masters {
+            let Some(&off) = persist.get(&pid) else {
+                shapes.drawing_complete = false;
+                continue;
+            };
+            let Some((mver, _, mkind, mbody)) = strict_record(stream, off) else {
+                shapes.drawing_complete = false;
+                continue;
+            };
+            if !matches!(mkind, MAIN_MASTER | SLIDE) || mver != 0xF {
+                shapes.drawing_complete = false;
+                continue;
+            }
+            live_offsets.insert(off);
+            let active = active_masters.contains(&sid);
+            let hides = (!active).then_some(SLIDE_HIDES);
+            walk_container(
+                &mut shapes,
+                &mut units,
+                pic_slots,
+                mbody,
+                WalkCtx {
+                    hidden: hides,
+                    slide: None,
+                    drawing: true,
+                    allow_shown: active,
+                },
+            );
+        }
+
+        // 3. Live notes (SlideListWithText instance 2): never shown on slides.
+        for &pid in &live_notes {
+            let Some(&off) = persist.get(&pid) else {
+                continue;
+            };
+            if let Some((nver, _, nkind, nbody)) = strict_record(stream, off)
+                && nkind == NOTES
+                && nver == 0xF
+            {
+                live_offsets.insert(off);
+                walk_container(
+                    &mut shapes,
+                    &mut units,
+                    pic_slots,
+                    nbody,
+                    WalkCtx {
+                        hidden: Some(SLIDE_HIDES),
+                        slide: None,
+                        drawing: true,
+                        allow_shown: false,
+                    },
+                );
+            }
+        }
+
+        // 4. Non-live / stale incremental-save containers and handouts: collect into `named` ONLY
+        //    so any picture referenced only by stale slides/notes/handouts is stripped from leftovers.
+        let mut at = 0usize;
+        while let Some((rver, _, rkind, rbody, next)) = record(stream, at) {
+            if !live_offsets.contains(&at)
+                && rver == 0xF
+                && matches!(rkind, SLIDE | MAIN_MASTER | NOTES | HANDOUT)
+            {
+                walk_container(
+                    &mut shapes,
+                    &mut units,
+                    pic_slots,
+                    rbody,
+                    WalkCtx {
+                        hidden: Some(SLIDE_HIDES),
+                        slide: None,
+                        drawing: false,
+                        allow_shown: false,
+                    },
+                );
+            }
+            if next <= at {
+                break;
+            }
+            at = next;
+        }
+        return shapes;
+    }
+
+    // No UserEditAtom found: if a Current User stream was present, persist resolution failed -> fail closed.
+    if current_user.is_some() {
+        shapes.drawing_complete = false;
+    }
+    walk_container(
+        &mut shapes,
+        &mut units,
+        pic_slots,
+        stream,
+        WalkCtx {
+            hidden: None,
+            slide: None,
+            drawing: false,
+            allow_shown: false,
+        },
+    );
     shapes
 }
 

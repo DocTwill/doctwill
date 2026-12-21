@@ -673,3 +673,153 @@ def test_pptx_vml_ole_object_preview_reads_uncropped_and_withholds_cropped_hidde
     assert "HIDDEN_OLE_EMF" not in doc.content
     assert "ZEROSIZE_OLE_EMF" not in doc.content
     assert any("parts of them may be hidden" in w or "parts of it may be hidden" in w for w in doc.warnings)
+
+
+def test_binary_ppt_withholds_hidden_group_notes_unused_master_tiny_and_stale_metafiles(tmp_path):
+    from test_hidden_pictures import compound_file, padded, ppt_holder, ppt_record
+
+    def slide_atom(master_id, flags=0x0007):
+        body = struct.pack("<i8sIIH2s", 0, bytes(8), master_id, 0, flags, bytes(2))
+        return ppt_record(0x03EF, body, instance=0, version=2)
+
+    def slide_show_info(hidden=False):
+        body = bytearray(16)
+        body[10] = 0x04 if hidden else 0x01
+        return ppt_record(0x03F9, bytes(body), instance=0, version=0)
+
+    def persist_atom(persist_id, slide_id):
+        return ppt_record(0x03F3, struct.pack("<IIIII", persist_id, 0, 0, slide_id, 0), instance=0, version=0)
+
+    def user_edit(last_edit, persist_dir_off, doc_pid):
+        return ppt_record(0x0FF5, struct.pack("<IIIIIII", 256, 0, last_edit, persist_dir_off, doc_pid, 10, 1))
+
+    def persist_dir(entries):
+        body = b"".join(struct.pack("<II", (1 << 20) | pid, off) for pid, off in entries)
+        return ppt_record(0x1772, body)
+
+    def current_user(edit_off):
+        body = struct.pack("<IIIIHHBB", 20, 0xE391C05F, edit_off, 1, 0x03F4, 0, 3, 0) + b"a"
+        return ppt_record(0x0FF6, body)
+
+    def fbse(uid, size, fo_delay):
+        body = bytearray(36)
+        body[0] = 2
+        body[2:18] = uid
+        struct.pack_into("<III", body, 20, size, 1, fo_delay)
+        return ppt_record(0xF007, bytes(body), instance=2, version=2)
+
+    def group_hidden_shape(pib):
+        grp_head = ppt_holder(
+            0xF004,
+            ppt_record(0xF00A, struct.pack("<II", 2000, 0x01), instance=0, version=2),
+            ppt_record(0xF00B, struct.pack("<HI", 0x03BF, 0x20002), instance=1, version=3),
+            ppt_record(0xF010, struct.pack("<hhhh", 10, 10, 400, 300)),
+        )
+        child = ppt_holder(
+            0xF004,
+            ppt_record(0xF00A, struct.pack("<II", 2001, 0xA02), instance=75, version=2),
+            ppt_record(0xF00B, struct.pack("<HI", 0x4104, pib), instance=1, version=3),
+            ppt_record(0xF00F, struct.pack("<iiii", 0, 0, 300, 200)),
+        )
+        return ppt_holder(0xF003, grp_head, child)
+
+    def drawing_of(*shapes):
+        patriarch = ppt_holder(0xF004, ppt_record(0xF00A, struct.pack("<II", 1, 0x05), instance=0, version=2))
+        return ppt_holder(0x040C, ppt_holder(0xF002, ppt_holder(0xF003, patriarch, *shapes)))
+
+    # 1. Tiny (<1 pt) ClientAnchor + hidden group shape on visible slide -> both withheld
+    b_vis = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENpptok")), uid=b"\x11" * 16)
+    b_tiny = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKppttiny")), uid=b"\x12" * 16)
+    b_grp = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptgrp")), uid=b"\x13" * 16)
+    b_notes = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptnotes")), uid=b"\x14" * 16)
+    b_umaster = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptunusedmaster")), uid=b"\x15" * 16)
+    b_amaster = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENpptactivemaster")), uid=b"\x16" * 16)
+    b_stale = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptstale")), uid=b"\x17" * 16)
+
+    blips = [b_vis, b_tiny, b_grp, b_notes, b_umaster, b_amaster, b_stale]
+    pics = b"".join(blips)
+    fbses = []
+    off = 0
+    for b in blips:
+        fbses.append(fbse(b[8:24], len(b), off))
+        off += len(b)
+    bstore = ppt_holder(0xF001, *fbses)
+
+    # Active master (slide_id=0x80000001) has visible pic (pib=6)
+    active_master = ppt_holder(0x03F8, slide_atom(0, 0), drawing_of(ppt_picture_shape(6)))
+    # Unused master (slide_id=0x80000002, used only by hidden slide 2) has pic (pib=5)
+    unused_master = ppt_holder(0x03F8, slide_atom(0, 0), drawing_of(ppt_picture_shape(5)))
+    # Notes container (0x03F0) for hidden slide 2 has pic (pib=4)
+    notes_hidden = ppt_holder(0x03F0, drawing_of(ppt_picture_shape(4)))
+    # Visible slide 1 (uses active_master 0x80000001) with visible (1), tiny (2), hidden group (3)
+    s1 = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000001, 0x0007),
+        slide_show_info(False),
+        drawing_of(
+            ppt_picture_shape(1),
+            ppt_picture_shape(2, anchor=(10, 10, 14, 14)),
+            group_hidden_shape(3),
+        ),
+    )
+    # Stale Save 1 copy of slide 2 (WAS visible with pib=7!) superseded by Save 2 hidden slide 2!
+    s2_stale = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000002, 0x0007),
+        slide_show_info(False),
+        drawing_of(ppt_picture_shape(7)),
+    )
+    s2_live_hidden = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000002, 0x0007),
+        slide_show_info(True),
+        drawing_of(ppt_picture_shape(7)),
+    )
+    doc_rec = ppt_holder(
+        0x03E8,
+        ppt_holder(0x040B, ppt_holder(0xF000, bstore)),
+        ppt_record(
+            0x0FF0, persist_atom(2, 0x80000001) + persist_atom(3, 0x80000002), instance=1, version=0xF
+        ),
+        ppt_record(0x0FF0, persist_atom(4, 256) + persist_atom(5, 257), instance=0, version=0xF),
+        ppt_record(0x0FF0, persist_atom(6, 257), instance=2, version=0xF),
+    )
+    stream = bytearray()
+
+    def put_rec(rec):
+        pos = len(stream)
+        stream.extend(rec)
+        return pos
+
+    off_doc = put_rec(doc_rec)
+    off_am = put_rec(active_master)
+    off_um = put_rec(unused_master)
+    off_s1 = put_rec(s1)
+    _off_s2_stale = put_rec(s2_stale)
+    off_s2_live = put_rec(s2_live_hidden)
+    off_notes = put_rec(notes_hidden)
+    off_pd = put_rec(
+        persist_dir([(1, off_doc), (2, off_am), (3, off_um), (4, off_s1), (5, off_s2_live), (6, off_notes)])
+    )
+    off_ue = put_rec(user_edit(0, off_pd, 1))
+
+    deck = compound_file(
+        {
+            "PowerPoint Document": padded(bytes(stream)),
+            "Pictures": padded(pics),
+            "Current User": padded(current_user(off_ue)),
+        }
+    )
+    doc = doctwill.load_bytes("gates.ppt", deck)
+    assert "SEENpptok" in doc.content
+    assert "SEENpptactivemaster" in doc.content
+    for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
+        assert leak not in doc.content, f"leaked {leak} in load(): {doc.content!r}"
+    out_file = tmp_path / "gates.ppt"
+    out_file.write_bytes(deck)
+    r = next(iter(doctwill.ingest(str(out_file))))
+    ing_all = "\n".join(p.get("text", "") for p in r.chunks)
+    units_all = "\n".join(str(dict(u)) for p in r.chunks for u in p.units)
+    assert "SEENpptok" in ing_all and "SEENpptactivemaster" in ing_all
+    for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
+        assert leak not in ing_all and leak not in units_all, f"leaked {leak} in ingest()"

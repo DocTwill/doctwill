@@ -17,6 +17,7 @@ const DOCUMENT: u32 = 0x03E8;
 const SLIDE: u32 = 0x03EE;
 const NOTES: u32 = 0x03F0;
 const MAIN_MASTER: u32 = 0x03F8;
+const SLIDE_SHOW_INFO: u32 = 0x03F9;
 const SLIDE_LIST: u32 = 0x07D0;
 const SLIDE_LIST_USER_INST: u32 = 10;
 const TEXT_BODY: u32 = 0x0FA2;
@@ -29,6 +30,7 @@ const MAX_DEPTH: usize = 32;
 struct SlideData {
     runs: Vec<(Option<u32>, String)>,
     notes: Vec<String>,
+    hidden: bool,
 }
 
 struct WalkFrame<'a> {
@@ -91,7 +93,12 @@ pub(crate) fn try_parse(out: &mut Builder, bytes: &[u8], session: &mut Session) 
     out.field("slide_count", slides.len());
 
     let mut notes_count = 0usize;
+    let mut hidden_slides = 0usize;
     for (index, slide) in slides.into_iter().enumerate() {
+        if slide.hidden {
+            hidden_slides += 1;
+            continue;
+        }
         let note_text = join_notes(&slide.notes);
         if !note_text.is_empty() {
             notes_count += 1;
@@ -122,6 +129,7 @@ pub(crate) fn try_parse(out: &mut Builder, bytes: &[u8], session: &mut Session) 
             }
         }
     }
+    crate::visibility::left_out(out, "slides", hidden_slides);
     crate::visibility::left_out(out, "notes", notes_count);
     Ok(true)
 }
@@ -170,6 +178,7 @@ fn collect_slides(stream: &[u8], encoding: &'static encoding_rs::Encoding) -> Ve
 fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) -> SlideData {
     let mut runs = Vec::new();
     let mut notes = Vec::new();
+    let mut hidden = false;
     let mut stack = vec![WalkFrame {
         buf: slide_body,
         at: 0,
@@ -186,6 +195,12 @@ fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) ->
             continue;
         }
         match rt {
+            SLIDE_SHOW_INFO if frame.depth == 0 && body.len() >= 20 => {
+                let flags = u32::from_le_bytes(body[16..20].try_into().unwrap());
+                if flags & 0x04 != 0 {
+                    hidden = true;
+                }
+            }
             NOTES if ver == CONTAINER => {
                 stack.push(WalkFrame {
                     buf: body,
@@ -239,7 +254,11 @@ fn extract_slide(slide_body: &[u8], encoding: &'static encoding_rs::Encoding) ->
             _ => {}
         }
     }
-    SlideData { runs, notes }
+    SlideData {
+        runs,
+        notes,
+        hidden,
+    }
 }
 
 fn join_notes(notes: &[String]) -> String {
@@ -250,4 +269,62 @@ fn join_notes(notes: &[String]) -> String {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(rt: u32, ver: u32, inst: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + body.len());
+        out.extend(rt.to_le_bytes());
+        out.extend(ver.to_le_bytes());
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(inst.to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn hidden_ppt95_slide_and_its_notes_are_omitted() {
+        let text_atom = |s: &str| rec(TEXT_ATOM, 0, TEXT_ATOM_INST, s.as_bytes());
+        let visible_slide = rec(
+            SLIDE,
+            CONTAINER,
+            0,
+            &[
+                text_atom("SEEN95"),
+                rec(NOTES, CONTAINER, 0, &text_atom("SEENnote95")),
+            ]
+            .concat(),
+        );
+        let mut ss_info = vec![0u8; 24];
+        ss_info[16..20].copy_from_slice(&0x05u32.to_le_bytes()); // manual + hidden
+        let hidden_slide = rec(
+            SLIDE,
+            CONTAINER,
+            0,
+            &[
+                rec(SLIDE_SHOW_INFO, 1, 14, &ss_info),
+                text_atom("LEAK95slide"),
+                rec(NOTES, CONTAINER, 0, &text_atom("LEAK95note")),
+            ]
+            .concat(),
+        );
+        let stream = rec(
+            DOCUMENT,
+            CONTAINER,
+            0,
+            &rec(
+                SLIDE_LIST,
+                CONTAINER,
+                SLIDE_LIST_USER_INST,
+                &[visible_slide, hidden_slide].concat(),
+            ),
+        );
+        let slides = collect_slides(&stream, encoding_rs::WINDOWS_1252);
+        assert_eq!(slides.len(), 2);
+        assert!(!slides[0].hidden);
+        assert!(slides[1].hidden);
+    }
 }
