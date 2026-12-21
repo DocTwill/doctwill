@@ -1925,6 +1925,34 @@ fn html_hidden_text_that_nothing_on_the_page_shows_is_left_out_and_counted() {
 }
 
 #[test]
+fn html_visibility_collapse_hides_rows_and_blocks_while_allowing_visible_descendants() {
+    let doc = read(
+        "page.html",
+        "<table><thead><tr><th>Item</th><th>Qty</th></tr></thead><tbody>\
+         <tr><td>Bolt</td><td>4</td></tr>\
+         <tr style=\"visibility: collapse\"><td>CollapsedRowSecret</td><td>9</td></tr>\
+         </tbody></table>\
+         <div style=\"visibility:collapse\">CollapsedBlockSecret \
+         <span style=\"visibility:visible\">ShownChild</span></div>",
+    );
+    assert!(doc.content.contains("Bolt"), "{}", doc.content);
+    assert!(doc.content.contains("ShownChild"), "{}", doc.content);
+    assert!(
+        !doc.content.contains("CollapsedRowSecret"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        !doc.content.contains("CollapsedBlockSecret"),
+        "{}",
+        doc.content
+    );
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(doc.tables[0].rows, 2);
+    assert_eq!(unseen(&doc), r#"{"rows":1,"text":1}"#);
+}
+
+#[test]
 fn html_hidden_text_that_a_control_or_a_role_shows_is_read() {
     let doc = read(
         "page.html",

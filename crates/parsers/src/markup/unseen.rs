@@ -1,5 +1,6 @@
 //! What of a page nobody can bring to the screen. An element that hides itself, by the `hidden`
-//! attribute or by a style `display:none` or `visibility:hidden` written on it, is left out with
+//! attribute or by a style `display:none`, `visibility:hidden`, or `visibility:collapse` written
+//! on it, is left out with
 //! all it holds, unless the page says how a person shows it: a control that shows names it from
 //! outside of it (`aria-controls`, `href="#…"`, `data-target`, `data-bs-target`, `popovertarget`
 //! or `commandfor`), or the page's own program names its id as a quoted word (`'more'`,
@@ -93,7 +94,11 @@ fn rules(style: Option<&str>) -> (bool, Option<bool>) {
             none = value.eq_ignore_ascii_case("none");
         } else if key.eq_ignore_ascii_case("visibility") {
             visible = match value {
-                _ if value.eq_ignore_ascii_case("hidden") => Some(false),
+                _ if value.eq_ignore_ascii_case("hidden")
+                    || value.eq_ignore_ascii_case("collapse") =>
+                {
+                    Some(false)
+                }
                 _ if value.eq_ignore_ascii_case("visible") => Some(true),
                 _ => None,
             };
