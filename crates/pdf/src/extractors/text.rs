@@ -4022,6 +4022,12 @@ impl<'doc> TextExtractor<'doc> {
             std::mem::swap(&mut self.spans, drawing);
         }
 
+        // Merge consecutive rotated glyph spans emitted in separate `BT..ET`
+        // blocks (e.g. SolidWorks/AutoCAD/Matplotlib rotated dimensions and
+        // axis labels) while spans are still in content-stream draw order,
+        // before `sort_spans_by_reading_order` flips +90° runs backward.
+        self.merge_rotated_glyph_spans();
+
         // A diagonal run has no horizontal baseline. Separate it before
         // columns, raised letters and overprints are decided, even when
         // the same words are painted at the same origin in both directions.
@@ -5663,6 +5669,120 @@ impl<'doc> TextExtractor<'doc> {
             }
             i += 1;
         }
+    }
+
+    /// Strict intra-word merge for consecutive rotated (`rotation != 0`)
+    /// spans emitted in separate `BT ... Tm (ch) Tj ET` blocks (e.g.
+    /// SolidWorks/AutoCAD/Matplotlib rotated dimensions and axis labels).
+    ///
+    /// Runs while `self.spans` is still in content-stream draw order, before
+    /// `sort_spans_by_reading_order` sorts by page-Y descending (which flips
+    /// +90° runs backward and interleaves side-by-side rotated tokens).
+    /// Projects origin displacement onto the span's own writing axis so
+    /// parallel rotated lines and out-of-order subscripts never merge, and
+    /// refuses to cross whitespace (preserving piece-by-piece labels like
+    /// `Percent `, `of all `, `loans`).
+    fn merge_rotated_glyph_spans(&mut self) {
+        if self.inside_placed_pdf
+            || self.spans.len() < 2
+            || !self.spans.iter().any(|s| s.rotation_degrees != 0.0)
+        {
+            return;
+        }
+        let spans = std::mem::take(&mut self.spans);
+        let mut out = Vec::with_capacity(spans.len());
+        let mut current: Option<TextSpan> = None;
+
+        for span in spans {
+            let Some(mut cur) = current.take() else {
+                current = Some(span);
+                continue;
+            };
+            let same_face = match (
+                self.span_fonts[cur.sequence].as_ref(),
+                self.span_fonts[span.sequence].as_ref(),
+            ) {
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b)
+                        && (cur.mcid_scope != span.mcid_scope || cur.font_name == span.font_name)
+                }
+                (None, None) => cur.font_name == span.font_name,
+                _ => false,
+            };
+            let can_merge = cur.wmode == 0
+                && span.wmode == 0
+                && !cur.mirrored
+                && !span.mirrored
+                && cur.rotation_degrees != 0.0
+                && (cur.rotation_degrees - span.rotation_degrees).abs() < 1.0
+                && same_face
+                && (cur.font_size - span.font_size).abs() < 0.01
+                && cur.font_weight == span.font_weight
+                && cur.is_italic == span.is_italic
+                && cur.mcid == span.mcid
+                && cur.mcid_scope == span.mcid_scope
+                && cur.artifact_type == span.artifact_type
+                && (cur.text_rise - span.text_rise).abs() < 0.01
+                && !cur.text.is_empty()
+                && !span.text.is_empty()
+                && !cur
+                    .text
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace)
+                && !span.text.chars().next().is_some_and(char::is_whitespace)
+                && !crate::text::bidi::looks_rtl(&cur.text)
+                && !crate::text::bidi::looks_rtl(&span.text);
+            if can_merge {
+                let rad = cur.rotation_degrees.to_radians();
+                let (ux, uy) = (rad.cos(), rad.sin());
+                let dx = span.bbox.x - cur.bbox.x;
+                let dy = span.bbox.y - cur.bbox.y;
+                let along = ux * dx + uy * dy;
+                let perp = -uy * dx + ux * dy;
+                let fs = cur.font_size.max(span.font_size);
+                let perp_tol = (0.08 * fs).max(0.5);
+                let rot_gap = along - cur.bbox.width;
+                if along.is_finite()
+                    && perp.abs() <= perp_tol
+                    && along > 0.0
+                    && rot_gap >= -0.25 * fs
+                    && rot_gap <= 0.22 * fs
+                {
+                    let cur_chars = cur.text.chars().count();
+                    let span_chars = span.text.chars().count();
+                    let pad = if fs > 0.0 { fs * 0.25 } else { 1.0 };
+                    if cur.char_widths.is_empty() && cur_chars > 0 {
+                        let per = (cur.bbox.width / cur_chars as f32).max(0.0);
+                        cur.char_widths.resize(cur_chars, per);
+                    } else if cur.char_widths.len() != cur_chars {
+                        cur.char_widths.resize(cur_chars, pad);
+                    }
+                    if let Some(last_w) = cur.char_widths.last_mut() {
+                        *last_w = (*last_w + rot_gap).max(0.0);
+                    }
+                    cur.text.push_str(&span.text);
+                    cur.bbox.width = (along + span.bbox.width).max(cur.bbox.width);
+                    cur.bbox.height = cur.bbox.height.max(span.bbox.height);
+                    let merged_chars = cur.text.chars().count();
+                    if span.char_widths.is_empty() && span_chars > 0 {
+                        let per = (span.bbox.width / span_chars as f32).max(0.0);
+                        cur.char_widths.extend(std::iter::repeat_n(per, span_chars));
+                    } else {
+                        cur.char_widths.extend_from_slice(&span.char_widths);
+                        cur.char_widths.resize(merged_chars, pad);
+                    }
+                    current = Some(cur);
+                    continue;
+                }
+            }
+            out.push(cur);
+            current = Some(span);
+        }
+        if let Some(cur) = current {
+            out.push(cur);
+        }
+        self.spans = out;
     }
 
     /// This matches the behavior of industry-standard PDF tools.

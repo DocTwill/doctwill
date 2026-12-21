@@ -276,3 +276,25 @@ def test_glyph_by_glyph_rotated_axis_title_stays_one_forward_word(tmp_path: Path
     doc = doctwill.load(document(tmp_path / f"axis_{way}.pdf", content))
     assert word in doc.content, doc.content
     assert "stt" not in doc.content and "wageM" not in doc.content, doc.content
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_per_glyph_bt_et_rotated_dimension_merges_forward(tmp_path: Path, way):
+    """CAD exporters (SolidWorks/AutoCAD) draw each glyph of a 90-degree
+    rotated dimension in its own `BT ... Tm (ch) Tj ET` block. Adjacent
+    rotated glyph spans on the exact same writing axis must merge forward into
+    '40,00' and '10H9' instead of reversing to '00 0 4' / '9 H01'."""
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    # Helvetica advances at 12pt: digits=6.672, comma=3.336, H=8.664
+    widths = {"4": 6.672, "0": 6.672, ",": 3.336, "1": 6.672, "H": 8.664, "9": 6.672}
+    ops = []
+    for x, token in ((420.0, "40,00"), (460.0, "10H9")):
+        y = 400.0
+        for ch in token:
+            ops.append(b"BT /F 12 Tf 0 %d %d 0 %.1f %.3f Tm (%s) Tj ET" % (b, c, x, y, ch.encode()))
+            y += widths[ch] if way == "up" else -widths[ch]
+    lines = [f"Drawing specification note {i:02d} on the upright sheet." for i in range(15)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"cad_{way}.pdf", content))
+    assert "40,00" in doc.content, doc.content
+    assert "10H9" in doc.content, doc.content
