@@ -301,7 +301,7 @@ fn read(
         out.field("incomplete", true);
     }
     let visibility = index.sheets;
-    if index.repaired.is_some() {
+    if index.metadata_repaired {
         out.warn("Normalized a nonstandard worksheet visibility flag or incomplete dimension hint. Cell addresses are unchanged.".into());
         out.field("worksheet_metadata_repaired", true);
     }
