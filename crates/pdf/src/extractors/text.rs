@@ -2260,8 +2260,12 @@ impl TjBuffer {
         let combined = state.ctm.multiply(&state.text_matrix);
         let effective_font_size =
             state.font_size * (combined.d * combined.d + combined.b * combined.b).sqrt();
-        // Pre-compute horizontal scale for converting text-space widths to user space
-        let user_h_scale = (combined.a * combined.a + combined.c * combined.c).sqrt();
+        // Pre-compute horizontal scale for converting text-space widths to user
+        // space per ISO 32000-1 §9.4.4 (`T_rm = T_m × CTM`, mapping `(1, 0)` to
+        // `(rm.a, rm.b)`). Using `hypot(a, c)` conflated synthetic oblique shear
+        // (`c`) with horizontal advance, inflating widths by ~3% per character.
+        let rm = state.text_matrix.multiply(&state.ctm);
+        let user_h_scale = rm.a.hypot(rm.b);
         let font_weight = match &cached_font {
             Some(f) if f.is_bold() => FontWeight::Bold,
             _ => FontWeight::Normal,
