@@ -824,3 +824,37 @@ def test_odf_prose_hyperlinks_render_external_targets():
     )
     deck = load("odp", slide)
     assert "[Deck link](https://example.org/deck)" in deck.content
+
+
+def test_ods_cell_annotations_are_counted_as_hidden_notes():
+    styles = (
+        '<style:style style:name="ta_hid" style:family="table">'
+        '<style:table-properties table:display="false"/></style:style>'
+    )
+
+    def note(body):
+        return f"<office:annotation><dc:creator>Kim</dc:creator>{p(body)}</office:annotation>"
+
+    empty_note = "<office:annotation><dc:creator>Kim</dc:creator><text:p/></office:annotation>"
+    shown = table(
+        tag("table-column"),
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        row("Name", "Value", "HiddenCol"),
+        row(
+            tag("table-cell", note("Visible note") + p("Pump")),
+            tag("table-cell", note("Blank cell note")),
+            tag("table-cell", note("Hidden col note") + p("SecretCol")),
+        ),
+        row(tag("table-cell", empty_note + p("Plain"))),
+        row(tag("table-cell", note("Hidden row note") + p("SecretRow")), visibility="collapse"),
+    )
+    hidden_sheet = table(
+        row(tag("table-cell", note("Hidden sheet note") + p("Away"))),
+        name="Secret",
+        style_name="ta_hid",
+    )
+    doc = load("ods", shown + hidden_sheet, styles=styles)
+    assert doc.metadata["hidden_content"]["notes"] == 4
+    assert doc.metadata["hidden_content"]["sheets"] == 1
+    assert "note" not in doc.content.lower() and "Pump" in doc.content and "Plain" in doc.content
