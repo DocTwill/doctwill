@@ -84,6 +84,10 @@ pub(super) fn arrange(
                     text = updated;
                     changed = true;
                 }
+                if let Some(updated) = resolve_alternate_content(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
                 if let Some(updated) = enrich_slide_xml(&text, limits)? {
                     text = updated;
                     changed = true;
@@ -114,7 +118,7 @@ pub(super) fn arrange(
             };
             let needs_post = has_enrichment_candidate(&text) || has_ole;
             let backup = needs_post.then(|| text.clone());
-            if let Ok(updated) = prepare(text, &name, skipped, hidden) {
+            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
                 let mut changed = updated.is_some();
                 let mut body = updated.or(backup);
                 if let Some(ref current) = body
@@ -162,7 +166,11 @@ pub(super) fn prepare_diagram(
     word: bool,
 ) -> Result<Option<String>> {
     let mut text = None;
-    if let Some(updated) = diagram_order(xml) {
+    if let Some(updated) = resolve_alternate_content(xml, limits)? {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if let Some(updated) = diagram_order(current) {
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
@@ -405,7 +413,8 @@ fn prepare(
     name: &str,
     skipped: &mut Vec<String>,
     hidden: &mut Concealed,
-) -> quick_xml::Result<Option<String>> {
+    limits: &doctwill_core::Limits,
+) -> Result<quick_xml::Result<Option<String>>> {
     let loose = package::ampersands(&xml);
     let mut renamed = loose.is_some();
     xml = loose.unwrap_or(xml);
@@ -416,24 +425,249 @@ fn prepare(
         xml = whole;
         renamed = true;
     }
+    if let Some(resolved) = resolve_alternate_content(&xml, limits)? {
+        xml = resolved;
+        renamed = true;
+    }
     let quiet = quiet(&xml);
     if let Some((root, tag, _)) = &quiet {
         xml.replace_range(root.clone(), tag);
     }
-    let updated = slide(&xml, hidden)?;
+    let updated = match slide(&xml, hidden) {
+        Ok(updated) => updated,
+        Err(err) => return Ok(Err(err)),
+    };
     if quiet.as_ref().is_some_and(|(_, _, guessed)| *guessed) {
         skipped.push(format!(
             "Left out {name}: it does not say clearly whether it shows."
         ));
         hidden.guessed = true;
     }
-    Ok(updated.or((renamed || quiet.is_some()).then_some(xml)))
+    Ok(Ok(updated.or((renamed || quiet.is_some()).then_some(xml))))
 }
 
 const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 const SLIDE_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const SLIDE_STRICT_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
+const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+fn understood_slide_mce_namespace(uri: &str) -> bool {
+    matches!(
+        uri,
+        SLIDE_NS
+            | SLIDE_STRICT_NS
+            | DRAWING_NS
+            | DRAWING_STRICT_NS
+            | "http://schemas.microsoft.com/office/drawing/2010/main"
+            | "http://schemas.microsoft.com/office/drawing/2014/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2010/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2012/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2015/09/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2016/06/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2017/10/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2018/08/main"
+            | "http://schemas.openxmlformats.org/drawingml/2006/picture"
+            | "http://purl.oclc.org/ooxml/drawingml/picture"
+            | "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            | "http://purl.oclc.org/ooxml/drawingml/diagram"
+            | "http://schemas.openxmlformats.org/drawingml/2006/chart"
+            | "http://purl.oclc.org/ooxml/drawingml/chart"
+            | "http://schemas.microsoft.com/office/drawing/2007/8/2/chart"
+            | "http://schemas.microsoft.com/office/drawing/2012/chart"
+            | "http://schemas.microsoft.com/office/drawing/2014/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/9/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/10/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/11/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/12/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/13/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/14/chartex"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/math"
+            | "http://purl.oclc.org/ooxml/officeDocument/math"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    )
+}
+
+fn understood_slide_mce_prefix(branch: Node<'_, '_>, prefix: &str) -> bool {
+    match branch.lookup_namespace_uri(Some(prefix)) {
+        Some(uri) => understood_slide_mce_namespace(uri),
+        None => matches!(
+            prefix,
+            "a14"
+                | "a16"
+                | "c14"
+                | "c15"
+                | "cx"
+                | "cx1"
+                | "cx2"
+                | "cx3"
+                | "cx4"
+                | "cx5"
+                | "cx6"
+                | "cx7"
+                | "cx8"
+                | "p14"
+                | "p15"
+                | "p159"
+        ),
+    }
+}
+
+fn has_xmlns_decl(open_tag: &str, prefix: Option<&str>) -> bool {
+    let needle = match prefix {
+        Some(p) => format!("xmlns:{p}="),
+        None => "xmlns=".to_owned(),
+    };
+    open_tag.match_indices(&needle).any(|(idx, _)| {
+        idx > 0
+            && open_tag
+                .as_bytes()
+                .get(idx - 1)
+                .is_some_and(u8::is_ascii_whitespace)
+    })
+}
+
+/// Evaluate ECMA-376 Part 3 `<mc:AlternateContent>` blocks in PowerPoint slides,
+/// notes slides, and SmartArt data models: select the first `<mc:Choice>` whose
+/// `Requires` prefixes all resolve to understood namespaces, otherwise `<mc:Fallback>`,
+/// carrying over local `xmlns` declarations onto unwrapped child elements.
+fn resolve_alternate_content(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
+    if memmem::find(xml.as_bytes(), b"AlternateContent").is_none() {
+        return Ok(None);
+    }
+    const MAX_PASSES: usize = 8;
+    let mut owned: Option<String> = None;
+    for _ in 0..MAX_PASSES {
+        let current = owned.as_deref().unwrap_or(xml);
+        if memmem::find(current.as_bytes(), b"AlternateContent").is_none() {
+            break;
+        }
+        let doc = match crate::tree::parse(current) {
+            Ok(doc) => doc,
+            Err(error @ Error::Limit(..)) => return Err(error),
+            Err(_) => break,
+        };
+        let mut edits = Edits::new();
+        let mut through = 0usize;
+        let mut extra = 0usize;
+        for node in doc.descendants().filter(Node::is_element) {
+            if node.range().start < through || !node.has_tag_name((MC_NS, "AlternateContent")) {
+                continue;
+            }
+            let branches = || node.children().filter(Node::is_element);
+            let supported = |branch: &Node<'_, '_>| {
+                branch.has_tag_name((MC_NS, "Choice"))
+                    && branch.attribute("Requires").is_some_and(|names| {
+                        !names.trim().is_empty()
+                            && names
+                                .split_whitespace()
+                                .all(|name| understood_slide_mce_prefix(*branch, name))
+                    })
+            };
+            let selected = branches()
+                .find(supported)
+                .or_else(|| branches().find(|b| b.has_tag_name((MC_NS, "Fallback"))));
+            let replacement = match selected {
+                None => String::new(),
+                Some(branch) => {
+                    let mut all_children = branch.children();
+                    let Some(first) = all_children.next() else {
+                        through = node.range().end;
+                        edits.push((node.range(), String::new()));
+                        continue;
+                    };
+                    let last = all_children.next_back().unwrap_or(first);
+                    let parent = node.parent();
+                    let mut local_ns: Vec<(Option<&str>, &str)> = Vec::new();
+                    let mut seen_prefixes: Vec<&str> = Vec::new();
+                    let mut seen_default = false;
+                    for ns in branch.namespaces() {
+                        match ns.name() {
+                            Some("xml") => continue,
+                            Some(pfx) => {
+                                if seen_prefixes.contains(&pfx) {
+                                    continue;
+                                }
+                                seen_prefixes.push(pfx);
+                                if parent.and_then(|p| p.lookup_namespace_uri(Some(pfx)))
+                                    != Some(ns.uri())
+                                {
+                                    local_ns.push((Some(pfx), ns.uri()));
+                                }
+                            }
+                            None => {
+                                if seen_default {
+                                    continue;
+                                }
+                                seen_default = true;
+                                let parent_default = parent
+                                    .and_then(|p| p.lookup_namespace_uri(None))
+                                    .unwrap_or("");
+                                if parent_default != ns.uri() {
+                                    local_ns.push((None, ns.uri()));
+                                }
+                            }
+                        }
+                    }
+                    if local_ns.is_empty() {
+                        current[first.range().start..last.range().end].to_owned()
+                    } else {
+                        let mut out = String::with_capacity(last.range().end - first.range().start);
+                        for ch in branch.children() {
+                            if !ch.is_element() {
+                                out.push_str(&current[ch.range()]);
+                                continue;
+                            }
+                            let ch_xml = &current[ch.range()];
+                            let Some(open_end) = ch_xml.find('>') else {
+                                out.push_str(ch_xml);
+                                continue;
+                            };
+                            let open_tag = &ch_xml[..open_end];
+                            let name_end = open_tag[1..]
+                                .find([' ', '\t', '\r', '\n', '/'])
+                                .map_or(open_end, |i| i + 1);
+                            let mut decls = String::new();
+                            for &(pfx, uri) in &local_ns {
+                                if !has_xmlns_decl(open_tag, pfx) {
+                                    decls.push(' ');
+                                    match pfx {
+                                        Some(p) => {
+                                            decls.push_str("xmlns:");
+                                            decls.push_str(p);
+                                        }
+                                        None => decls.push_str("xmlns"),
+                                    }
+                                    decls.push_str("=\"");
+                                    decls.push_str(&escape(uri));
+                                    decls.push('"');
+                                }
+                            }
+                            out.push_str(&ch_xml[..name_end]);
+                            out.push_str(&decls);
+                            out.push_str(&ch_xml[name_end..]);
+                        }
+                        out
+                    }
+                }
+            };
+            extra = extra.saturating_add(replacement.len().saturating_sub(node.range().len()));
+            if current.len().saturating_add(extra) > limits.max_archive_bytes {
+                return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+            }
+            through = node.range().end;
+            edits.push((node.range(), replacement));
+        }
+        if edits.is_empty() {
+            break;
+        }
+        owned = Some(package::splice(current, edits));
+    }
+    Ok(owned)
+}
 
 fn drawing_node(node: Node<'_, '_>) -> bool {
     matches!(

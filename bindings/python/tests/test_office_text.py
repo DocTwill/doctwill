@@ -1951,3 +1951,131 @@ def test_docx_sdt_custom_xml_data_binding_resolves_stale_surface():
     assert "MISSING_STORE_SURFACE" in doc.content
     assert "KEEP_PLACEHOLDER" in doc.content
     assert "SECRET_BOUND_VAL" not in doc.content and "STALE_SECRET" not in doc.content
+
+
+def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
+    mc_ns = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    a14_ns = "http://schemas.microsoft.com/office/drawing/2010/main"
+    m_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    dgm_ns = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    am3d_ns = "http://schemas.microsoft.com/office/drawing/2017/model3d"
+    # Slide 1: inline <mc:AlternateContent> math inside <a:p>, SmartArt with MCE pt, and unknown vendor fallback
+    inline_math_sp = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="EqBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        f'<p:txBody><a:bodyPr/><a:p xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}" xmlns:m="{m_ns}">'
+        "<a:r><a:t>Value </a:t></a:r>"
+        "<mc:AlternateContent>"
+        '<mc:Choice Requires="a14"><a14:m><m:oMath>'
+        "<m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+        "</m:oMath></a14:m></mc:Choice>"
+        "<mc:Fallback><a:r><a:t>FALLBACK_INLINE_EQ</a:t></a:r></mc:Fallback>"
+        "</mc:AlternateContent>"
+        "<a:r><a:t> done.</a:t></a:r>"
+        "</a:p></p:txBody></p:sp>"
+    )
+    smartart_frame = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm1"/>'
+        "</a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    unsupported_fallback = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        '<mc:Choice xmlns:am3d="' + am3d_ns + '" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Model3D"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:sp><p:nvSpPr><p:cNvPr id="4" name="FallbackBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>FALLBACK_3D_TEXT</a:t></a:r></a:p></p:txBody></p:sp>"
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    # Unsupported 3D models whose fallbacks are pictures: slide 2 has alt text, slide 3 has no alt text
+    slide2_3d_pic = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        f'<mc:Choice xmlns:am3d="{am3d_ns}" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="3D" descr="Cube"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:pic><p:nvPicPr><p:cNvPr id="5" name="3D" descr="Cube"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rImg1"/></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr></p:pic>'
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    slide3_3d_pic = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        f'<mc:Choice xmlns:am3d="{am3d_ns}" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="3D"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:pic><p:nvPicPr><p:cNvPr id="6" name="3D"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rImg1"/></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr></p:pic>'
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    data1 = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{DRAWING}">'
+        "<dgm:ptLst>"
+        '<dgm:pt modelId="doc" type="doc"/>'
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}">'
+        '<mc:Choice Requires="a14"><dgm:pt modelId="n1"><dgm:t><a:bodyPr/><a:p>'
+        f'<a14:m><m:oMath xmlns:m="{m_ns}"><m:sSup><m:e><m:r><m:t>a</m:t></m:r></m:e>'
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></a14:m>"
+        "</a:p></dgm:t></dgm:pt></mc:Choice>"
+        '<mc:Fallback xmlns=""><dgm:pt modelId="n1"><dgm:t><a:bodyPr/><a:p>'
+        "<a:r><a:t>FALLBACK_SMARTART_EQ</a:t></a:r>"
+        "</a:p></dgm:t></dgm:pt></mc:Fallback>"
+        "</mc:AlternateContent>"
+        "</dgm:ptLst>"
+        '<dgm:cxnLst><dgm:cxn modelId="c1" type="parOf" srcId="doc" destId="n1" srcOrd="0"/></dgm:cxnLst>'
+        "</dgm:dataModel>"
+    )
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{SLIDES}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rS1"/><p:sldId id="257" r:id="rS2"/><p:sldId id="258" r:id="rS3"/></p:sldIdLst>'
+        "</p:presentation>"
+    )
+    s1 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{inline_math_sp}{smartart_frame}{unsupported_fallback}</p:spTree></p:cSld></p:sld>'
+    s2 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{slide2_3d_pic}</p:spTree></p:cSld></p:sld>'
+    s3 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{slide3_3d_pic}</p:spTree></p:cSld></p:sld>'
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": s1,
+            "ppt/slides/slide2.xml": s2,
+            "ppt/slides/slide3.xml": s3,
+            "ppt/diagrams/data1.xml": data1,
+            "ppt/media/cube.png": png_1x1,
+        },
+        {
+            "ppt/presentation.xml": [
+                ("rS1", "slide", "slides/slide1.xml"),
+                ("rS2", "slide", "slides/slide2.xml"),
+                ("rS3", "slide", "slides/slide3.xml"),
+            ],
+            "ppt/slides/slide1.xml": [("rDgm1", "diagramData", "../diagrams/data1.xml")],
+            "ppt/slides/slide2.xml": [("rImg1", "image", "../media/cube.png")],
+            "ppt/slides/slide3.xml": [("rImg1", "image", "../media/cube.png")],
+        },
+    )
+    doc = read(raw, "pptx_mce.pptx")
+    assert "Value x^{2} done." in doc.content
+    assert "FALLBACK_INLINE_EQ" not in doc.content
+    assert "a^{2}" in doc.content
+    assert "FALLBACK_SMARTART_EQ" not in doc.content
+    assert "FALLBACK_3D_TEXT" in doc.content
+    assert "*Cube*" in doc.content
+    assert any("slide 3: only pictures" in w for w in doc.warnings)
+    assert not any("No text or picture in slide" in w for w in doc.warnings)
