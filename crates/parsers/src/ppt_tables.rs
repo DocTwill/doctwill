@@ -15,7 +15,7 @@
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
-    ir::{Element, InlineContent, List, Table, TableCell, TableRow},
+    ir::{Element, InlineContent, List, Paragraph, Table, TableCell, TableRow, TextSpan},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -42,6 +42,9 @@ const TERTIARY_FOPT: u16 = 0xF122;
 const FLAGS: u16 = 0x03BF;
 const HIDDEN: u32 = 0x0002_0002;
 const IS_TABLE: u16 = 0x039F;
+/// `[MS-ODRAW]` §2.3.21.1 `gtextUNICODE` (WordArt UTF-16LE text) and §2.3.21.16 `fGtext` flags.
+const GTEXT_UNICODE: u16 = 0x00C0;
+const GTEXT_FLAGS: u16 = 0x00FF;
 const MSOSPT_LINE: u16 = 20;
 const ENCRYPTED: u32 = 0xF3D1_C4DF;
 const MAX_EDITS: usize = 1024;
@@ -62,13 +65,16 @@ struct TableSpec {
     cells: Vec<(String, usize, usize, usize, usize)>,
 }
 
-/// Reconstruct `fIsTable` tables on each slide of `ir` from the raw `.ppt`/`.pps` bytes.
+/// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
+/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes.
 pub(crate) fn apply(bytes: &[u8], ir: &mut DocumentIR) {
     let Some((main, current_user)) = open_streams(bytes) else {
         return;
     };
-    // Fast pre-check: `0x039F` in little-endian (`9F 03`) must appear in `PowerPoint Document`.
-    if !main.windows(2).any(|w| w == [0x9F, 0x03]) {
+    let has_tables = memchr::memmem::find(&main, &[0x9F, 0x03]).is_some();
+    let has_wordart = memchr::memmem::find(&main, &[0xC0, 0xC0]).is_some()
+        || memchr::memmem::find(&main, &[0xC0, 0x80]).is_some();
+    if !has_tables && !has_wordart {
         return;
     }
     if let Some(cu) = &current_user
@@ -83,15 +89,21 @@ pub(crate) fn apply(bytes: &[u8], ir: &mut DocumentIR) {
         if section.hidden || slide_hidden(slide_body) {
             continue;
         }
-        let specs = slide_tables(slide_body);
-        if specs.is_empty() {
-            continue;
-        }
+        let (specs, wordart) = slide_extras(slide_body, has_tables, has_wordart);
         let mut cursor = 0usize;
         for spec in specs {
             if let Some(next) = apply_table(section, cursor, &spec) {
                 cursor = next;
             }
+        }
+        if !wordart.is_empty() {
+            let insert_at = section
+                .elements
+                .iter()
+                .position(|el| matches!(el, Element::Image(_) | Element::Endnote(_)))
+                .unwrap_or(section.elements.len());
+            let extra = wordart.into_iter().map(wordart_paragraph);
+            section.elements.splice(insert_at..insert_at, extra);
         }
     }
 }
@@ -430,9 +442,99 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
     })
 }
 
-/// Walk a slide container in exact depth-first stream order and return every visible `fIsTable` grid.
-fn slide_tables(slide_body: &[u8]) -> Vec<TableSpec> {
-    let mut out = Vec::new();
+/// Extract visible `[MS-ODRAW]` `gtextUNICODE` (`0x00C0`) WordArt text from a shape,
+/// skipping hidden/zero-size shapes, shapes with `fGtext = 0`, and shapes that already
+/// carry `ClientTextbox` prose.
+fn shape_wordart(body: &[u8]) -> Option<String> {
+    if shape_is_hidden(body) || crate::ppt_pictures::shape_zero_size(body) {
+        return None;
+    }
+    let mut disabled = false;
+    let mut raw: Option<&[u8]> = None;
+    let mut at = 0;
+    while let Some((_, inst, kind, data, next)) = next_record(body, at) {
+        at = next;
+        if !matches!(kind, FOPT | 0xF121 | TERTIARY_FOPT) {
+            continue;
+        }
+        let entries = usize::from(inst);
+        let Some(mut extra_off) = entries.checked_mul(6) else {
+            continue;
+        };
+        if extra_off > data.len() {
+            continue;
+        }
+        for entry in data.as_chunks::<6>().0.iter().take(entries) {
+            let pid_raw = u16::from_le_bytes([entry[0], entry[1]]);
+            let pid = pid_raw & 0x3FFF;
+            let complex = pid_raw & 0x8000 != 0;
+            let val = u32::from_le_bytes([entry[2], entry[3], entry[4], entry[5]]);
+            // [MS-ODRAW] §2.3.21.16 GeometryTextBooleanProperties (0x00FF):
+            // fGtext = bit 14 (0x0000_4000), fUsefGtext = bit 30 (0x4000_0000).
+            if pid == GTEXT_FLAGS
+                && !complex
+                && (val & 0x4000_0000) != 0
+                && (val & 0x0000_4000) == 0
+            {
+                disabled = true;
+            }
+            if complex {
+                let len = val as usize;
+                let Some(end) = extra_off.checked_add(len) else {
+                    break;
+                };
+                if end > data.len() {
+                    break;
+                }
+                if pid == GTEXT_UNICODE {
+                    raw = Some(&data[extra_off..end]);
+                }
+                extra_off = end;
+            }
+        }
+    }
+    if disabled {
+        return None;
+    }
+    let raw = raw?;
+    if !extract_shape_norm(body).is_empty() {
+        return None;
+    }
+    let (pairs, _) = raw.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+    let decoded = String::from_utf16_lossy(&units);
+    let cleaned = decoded.trim_end_matches('\0');
+    let lines: Vec<&str> = cleaned
+        .split(['\r', '\n', '\u{000B}'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn wordart_paragraph(text: String) -> Element {
+    let mut content = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            content.push(InlineContent::LineBreak);
+        }
+        content.push(InlineContent::Text(TextSpan::plain(line)));
+    }
+    Element::Paragraph(Paragraph {
+        content,
+        ..Paragraph::default()
+    })
+}
+
+/// Walk a slide container in exact depth-first stream order and return every visible
+/// `fIsTable` grid and every visible Escher WordArt text string.
+fn slide_extras(
+    slide_body: &[u8],
+    want_tables: bool,
+    want_wordart: bool,
+) -> (Vec<TableSpec>, Vec<String>) {
+    let mut tables = Vec::new();
+    let mut wordart = Vec::new();
     let mut stack = vec![(slide_body, 0usize)];
     while let Some((buf, at)) = stack.pop() {
         let Some((ver, _, kind, body, next)) = next_record(buf, at) else {
@@ -441,10 +543,10 @@ fn slide_tables(slide_body: &[u8]) -> Vec<TableSpec> {
         stack.push((buf, next));
         match kind {
             GROUP => {
-                // Check group header shape (first SHAPE child): skip hidden groups, check fIsTable.
+                // Check group header shape (first SHAPE child): skip hidden/zero-size groups, check fIsTable.
                 let mut gat = 0;
                 let mut first = true;
-                let mut group_hidden = false;
+                let mut skip_group = false;
                 let mut is_table = false;
                 let mut cells = Vec::new();
                 while let Some((_, _, ckind, cbody, cnext)) = next_record(body, gat) {
@@ -452,11 +554,12 @@ fn slide_tables(slide_body: &[u8]) -> Vec<TableSpec> {
                     if ckind == SHAPE {
                         if first {
                             first = false;
-                            if shape_is_hidden(cbody) {
-                                group_hidden = true;
+                            if shape_is_hidden(cbody) || crate::ppt_pictures::shape_zero_size(cbody)
+                            {
+                                skip_group = true;
                                 break;
                             }
-                            is_table = shape_is_table(cbody);
+                            is_table = want_tables && shape_is_table(cbody);
                             if !is_table {
                                 break;
                             }
@@ -465,23 +568,27 @@ fn slide_tables(slide_body: &[u8]) -> Vec<TableSpec> {
                         }
                     }
                 }
-                if group_hidden {
+                if skip_group {
                     continue;
                 }
                 if is_table {
                     if let Some(spec) = build_table_spec(cells) {
-                        out.push(spec);
+                        tables.push(spec);
                     }
                     continue;
                 }
                 stack.push((body, 0));
             }
-            SHAPE => {}
+            SHAPE => {
+                if want_wordart && let Some(text) = shape_wordart(body) {
+                    wordart.push(text);
+                }
+            }
             _ if ver == 0xF => stack.push((body, 0)),
             _ => {}
         }
     }
-    out
+    (tables, wordart)
 }
 
 fn push_inlines_norm(out: &mut String, inlines: &[InlineContent]) {

@@ -177,3 +177,56 @@ def test_ppt_table_with_border_lines_and_merged_cells_reconstructs_table():
     assert len(doc_m.tables) == 1
     assert 'colspan="2"' in doc_m.content and 'rowspan="2"' in doc_m.content
     assert "Metric Group" in doc_m.content and "Thermal" in doc_m.content and "Acoustic" in doc_m.content
+
+
+def ppt_wordart_shape(spid, text, *, hidden=False, gtext_disabled=False):
+    raw = (text + "\x00").encode("utf-16le")
+    entries = [(0x00C0 | 0xC000, len(raw))]
+    if gtext_disabled:
+        # [MS-ODRAW] §2.3.21.16: fUsefGtext (bit 30) = 1, fGtext (bit 14) = 0.
+        entries.append((0x00FF, 0x4000_0000))
+    else:
+        entries.append((0x00FF, 0x4000_4000))
+    if hidden:
+        entries.append((0x03BF, 0x0002_0002))
+    entries.sort(key=lambda pair: pair[0] & 0x3FFF)
+    table = b"".join(struct.pack("<HI", pid, val) for pid, val in entries) + raw
+    fsp = ppt_record(0xF00A, struct.pack("<II", spid, 0xA00), instance=136, version=2)
+    fopt = ppt_record(0xF00B, table, instance=len(entries), version=3)
+    anc = ppt_record(0xF010, struct.pack("<4h", 100, 100, 2000, 800))
+    return ppt_holder(0xF004, fsp, fopt, anc)
+
+
+def test_ppt_escher_wordart_gtextunicode_is_extracted_and_respects_hidden():
+    persist = ppt_record(0x03F3, struct.pack("<IIiII", 2, 0, 1, 256, 0))
+    document = ppt_holder(0x03E8, ppt_record(0x0FF0, persist, version=0xF))
+    root_fsp = ppt_record(0xF00A, struct.pack("<II", 1024, 5), instance=0, version=2)
+    hidden_grp_fsp = ppt_record(0xF00A, struct.pack("<II", 2000, 1), instance=0, version=2)
+    hidden_grp_fopt = ppt_record(0xF00B, struct.pack("<HI", 0x03BF, 0x0002_0002), instance=1, version=3)
+    hidden_grp = ppt_holder(
+        0xF003,
+        ppt_holder(0xF004, hidden_grp_fsp, hidden_grp_fopt),
+        ppt_wordart_shape(2001, "HIDDEN_GROUP_ART"),
+    )
+    shapes = [
+        ppt_holder(0xF004, root_fsp),
+        ppt_wordart_shape(1025, "בדיקה\r\nLaunch Banner"),
+        ppt_wordart_shape(1026, "HIDDEN_SHAPE_ART", hidden=True),
+        ppt_wordart_shape(1027, "DISABLED_ART", gtext_disabled=True),
+        hidden_grp,
+    ]
+    drawing = ppt_holder(0x040C, ppt_holder(0xF002, ppt_holder(0xF003, *shapes)))
+    slide = ppt_holder(0x03EE, ppt_record(0x03EF, bytes(24), version=2), drawing)
+    stream = document + slide
+    stream += ppt_record(0x1772, struct.pack("<III", 1 | 2 << 20, 0, len(document)))
+    edit = len(stream)
+    stream += ppt_record(
+        0x0FF5, struct.pack("<IHBBIIIIHH", 256, 0, 0, 3, 0, len(document) + len(slide), 1, 3, 1, 0)
+    )
+    user = ppt_record(0x0FF6, struct.pack("<IIIHHBBHI", 0x14, CLEAR, edit, 0, 0x03F4, 3, 0, 0, 8))
+    raw = compound_file({"PowerPoint Document": padded(stream), "Current User": user.ljust(4096, b"\0")})
+    doc = doctwill.load_bytes("wordart.ppt", raw)
+    assert "בדיקה" in doc.content
+    assert "Launch Banner" in doc.content
+    for banned in ("HIDDEN_SHAPE_ART", "DISABLED_ART", "HIDDEN_GROUP_ART"):
+        assert banned not in doc.content
