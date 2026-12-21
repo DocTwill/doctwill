@@ -358,6 +358,13 @@ impl Style {
     fn continues(&self, other: &Self) -> bool {
         self.script == other.script && self.link == other.link
     }
+    /// Same emphasis and link, whatever the script.
+    fn outer_eq(&self, other: &Self) -> bool {
+        self.bold == other.bold
+            && self.italic == other.italic
+            && self.strike == other.strike
+            && self.link == other.link
+    }
 }
 
 struct Piece {
@@ -427,7 +434,10 @@ fn ordinals(pieces: Vec<Piece>) -> Vec<Piece> {
 fn whole_words(mut pieces: Vec<Piece>) -> Vec<Piece> {
     for i in 1..pieces.len() {
         let (left, right) = pieces.split_at_mut(i);
-        let (a, b) = (&mut left[i - 1], &mut right[0]);
+        let Some(prev) = (0..i).rev().find(|&k| !left[k].text.is_empty()) else {
+            continue;
+        };
+        let (a, b) = (&mut left[prev], &mut right[0]);
         let apart = a.fixed || b.fixed || !a.style.continues(&b.style);
         if apart || a.style.link.is_some() || a.style.script.is_some() {
             continue;
@@ -626,21 +636,34 @@ fn write(pieces: &[Piece]) -> String {
         blank: true,
     };
     let mut at = 0;
-    for Piece { style, text, fixed } in pieces {
-        let end = at + text.len();
+    let mut i = 0;
+    while i < pieces.len() {
+        let style = &pieces[i].style;
+        let grouped = !pieces[i].fixed && (style.emphasised() || style.link.is_some());
+        let mut j = i + 1;
+        if grouped {
+            while j < pieces.len() && !pieces[j].fixed && style.outer_eq(&pieces[j].style) {
+                j += 1;
+            }
+        }
+        let group = &pieces[i..j];
+        let start = at;
+        let end = start + group.iter().map(|p| p.text.len()).sum::<usize>();
+        let whole = &raw[start..end];
         // Delimiters next to a space are not read as emphasis.
-        let core = text.trim();
-        if *fixed || core.is_empty() {
-            out.push(text);
+        let core = whole.trim();
+        if pieces[i].fixed || core.is_empty() {
+            out.push(whole);
             at = end;
+            i = j;
             continue;
         }
-        let first = at + text.len() - text.trim_start().len();
+        let first = start + whole.len() - whole.trim_start().len();
         let last = first + core.len();
-        out.push(&raw[at..first]);
-        at = end;
+        out.push(&raw[start..first]);
         let url = style.link.as_deref();
-        let shown = url.is_some_and(|url| evident(&raw, first..last, url));
+        let has_script = group.iter().any(|p| p.style.script.is_some());
+        let shown = !has_script && url.is_some_and(|url| evident(&raw, first..last, url));
         let link = url.filter(|_| !shown);
         let emphasis = match (style.bold, style.italic) {
             (true, true) => "***",
@@ -649,22 +672,40 @@ fn write(pieces: &[Piece]) -> String {
             _ => "",
         };
         let strike = if style.strike { "~~" } else { "" };
+        let wrapped = style.emphasised() || link.is_some();
         if link.is_some() {
             out.text.push('[');
         }
         out.text.push_str(emphasis);
         out.text.push_str(strike);
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("<{tag}>"));
-        }
-        if shown {
-            out.push(core);
-        } else {
-            let wrapped = style.emphasised() || link.is_some();
-            out.escape(first..last, wrapped, link.is_some());
-        }
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("</{tag}>"));
+        let mut pos = start;
+        for piece in group {
+            let p_end = pos + piece.text.len();
+            let seg_start = pos.max(first);
+            let seg_end = p_end.min(last);
+            pos = p_end;
+            if seg_start >= seg_end {
+                continue;
+            }
+            if let Some(tag) = piece.style.script {
+                let seg = &raw[seg_start..seg_end];
+                let inner = seg.trim();
+                if inner.is_empty() {
+                    out.push(seg);
+                    continue;
+                }
+                let s_first = seg_start + seg.len() - seg.trim_start().len();
+                let s_last = s_first + inner.len();
+                out.push(&raw[seg_start..s_first]);
+                out.text.push_str(&format!("<{tag}>"));
+                out.escape(s_first..s_last, wrapped, link.is_some());
+                out.text.push_str(&format!("</{tag}>"));
+                out.push(&raw[s_last..seg_end]);
+            } else if shown {
+                out.push(&raw[seg_start..seg_end]);
+            } else {
+                out.escape(seg_start..seg_end, wrapped, link.is_some());
+            }
         }
         out.text.push_str(strike);
         out.text.push_str(emphasis);
@@ -676,6 +717,8 @@ fn write(pieces: &[Piece]) -> String {
             out.text.push_str(&format!("]({url})"));
         }
         out.push(&raw[last..end]);
+        at = end;
+        i = j;
     }
     out.text
 }

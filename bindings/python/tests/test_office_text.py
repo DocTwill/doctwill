@@ -668,6 +668,34 @@ def test_omml_math_preserves_operators_delimiters_and_structure():
     assert "VanishMath" not in "\n".join(lines)
 
 
+def test_mid_word_multi_style_emphasis_and_bold_scripts_stay_clean():
+    body = (
+        paragraph(run("j") + run("um", "<w:i/>") + run("ped", "<w:b/><w:i/>"))
+        + paragraph(
+            run("H", "<w:b/>")
+            + run("2", '<w:b/><w:vertAlign w:val="subscript"/>')
+            + run("O", "<w:b/>")
+            + run(" and ")
+            + run("établiss", "<w:b/>")
+            + run("nts", '<w:b/><w:vertAlign w:val="superscript"/>')
+            + run(" de", "<w:b/>")
+        )
+        + paragraph(
+            '<w:hyperlink r:id="w">'
+            + run("H")
+            + run("2", '<w:vertAlign w:val="subscript"/>')
+            + run("O")
+            + "</w:hyperlink>"
+        )
+    )
+    lines = [ln for ln in read(word(body, [("w", "https://example.org/water")])).content.splitlines() if ln]
+    assert lines == [
+        "jumped",
+        "**H<sub>2</sub>O** and **établiss<sup>nts</sup> de**",
+        "[H<sub>2</sub>O](https://example.org/water)",
+    ]
+
+
 def test_long_runs_of_markup_take_linear_time():
     plain = "&gt; " * 100_000 + "*" * 200_000
     letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))
