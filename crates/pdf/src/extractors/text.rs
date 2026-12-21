@@ -1122,6 +1122,177 @@ impl Bases {
     }
 }
 
+/// Contiguous horizontal text runs on each baseline, built lazily for raised
+/// superscript verification in [`TextExtractor::snap_superscript_baselines`].
+///
+/// Prevents oversized / vertically-stretched glyphs (e.g. a 126 pt grouping
+/// brace `{` or a 36 pt display numeral) from vacuuming adjacent body-prose
+/// lines — or the leading glyphs of glyph-by-glyph prose lines — onto their
+/// baseline as if they were raised superscripts.
+struct LineCluster {
+    y: f32,
+    left: f32,
+    right: f32,
+    font_size: f32,
+    nonspace_chars: usize,
+}
+
+struct RaisedClusters {
+    /// Same-baseline contiguous prose clusters (gap <= 0.65 em), sorted by `y`
+    /// ascending.
+    lines: Vec<LineCluster>,
+    /// Index into `lines` for each span (`usize::MAX` for non-finite / rotated).
+    span_line: Vec<usize>,
+    /// Left edge of each span's tightly joined word (intra-word gap <= 0.15 em).
+    word_left: Vec<f32>,
+}
+
+impl RaisedClusters {
+    fn new(snapshot: &[(f32, f32, f32, f32)], by_order: &[usize], spans: &[TextSpan]) -> Self {
+        let n = spans.len();
+        let mut span_line = vec![usize::MAX; n];
+        let mut word_left = vec![0.0f32; n];
+        let mut lines: Vec<LineCluster> = Vec::new();
+        let mut band: Vec<usize> = Vec::new();
+        let mut band_y = f32::NAN;
+
+        let flush = |band: &mut Vec<usize>,
+                     lines: &mut Vec<LineCluster>,
+                     span_line: &mut [usize],
+                     word_left: &mut [f32]| {
+            if band.is_empty() {
+                return;
+            }
+            band.sort_by(|&a, &b| {
+                crate::utils::safe_float_cmp(snapshot[a].0, snapshot[b].0).then_with(|| a.cmp(&b))
+            });
+            let mut cur_line: Option<usize> = None;
+            let mut prev_right = f32::NEG_INFINITY;
+            let mut prev_fs = 0.0f32;
+            let mut cur_word_left = 0.0f32;
+            let mut prev_word_right = f32::NEG_INFINITY;
+            let mut prev_nonspace = false;
+
+            for &idx in band.iter() {
+                let (x, y, raw_w, fs) = snapshot[idx];
+                let w = raw_w.max(0.0);
+                let right = x + w;
+                let nonspace = spans[idx]
+                    .text
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .count();
+                let same_size = cur_line.is_some() && fs >= prev_fs * 0.85 && fs <= prev_fs * 1.18;
+                let max_fs = prev_fs.max(fs);
+                let gap = x - prev_right;
+
+                if let Some(li) = cur_line {
+                    if same_size && gap <= max_fs * 0.65 && gap >= -max_fs {
+                        let line = &mut lines[li];
+                        if x >= line.right - max_fs * 0.3 {
+                            line.nonspace_chars += nonspace;
+                        }
+                        line.right = line.right.max(right);
+                        span_line[idx] = li;
+                        let word_gap = x - prev_word_right;
+                        if nonspace > 0
+                            && prev_nonspace
+                            && word_gap <= max_fs * 0.15
+                            && word_gap >= -max_fs * 0.35
+                        {
+                            word_left[idx] = cur_word_left;
+                        } else {
+                            cur_word_left = x;
+                            word_left[idx] = x;
+                        }
+                        prev_right = prev_right.max(right);
+                        prev_word_right = right;
+                        prev_fs = fs;
+                        prev_nonspace = nonspace > 0;
+                        continue;
+                    }
+                }
+
+                let li = lines.len();
+                lines.push(LineCluster {
+                    y,
+                    left: x,
+                    right,
+                    font_size: fs,
+                    nonspace_chars: nonspace,
+                });
+                span_line[idx] = li;
+                cur_line = Some(li);
+                cur_word_left = x;
+                word_left[idx] = x;
+                prev_right = right;
+                prev_word_right = right;
+                prev_fs = fs;
+                prev_nonspace = nonspace > 0;
+            }
+            band.clear();
+        };
+
+        for &idx in by_order {
+            let (x, y, w, fs) = snapshot[idx];
+            if !x.is_finite()
+                || !y.is_finite()
+                || !w.is_finite()
+                || !fs.is_finite()
+                || fs <= 0.0
+                || spans[idx].wmode != 0
+                || spans[idx].rotation_degrees != 0.0
+            {
+                continue;
+            }
+            if !band.is_empty() && (y - band_y).abs() > PLACE_SLACK_PT {
+                flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+            }
+            if band.is_empty() {
+                band_y = y;
+            }
+            band.push(idx);
+        }
+        flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+
+        Self {
+            lines,
+            span_line,
+            word_left,
+        }
+    }
+
+    /// True when another baseline of comparable-sized text also sits beside
+    /// base `j` within its vertical extent `[by, by + bfs]`, proving `j` is a
+    /// multi-line display/grouping glyph (brace, drop-cap, oversized numeral)
+    /// rather than the base of an inline superscript.
+    fn has_stacked_line_beside(
+        &self,
+        cand_y: f32,
+        sfs: f32,
+        by: f32,
+        bfs: f32,
+        base_right: f32,
+    ) -> bool {
+        let min_sep = sfs * 0.9;
+        let min_fs = sfs * 0.8;
+        let max_fs = sfs * 1.25;
+        let x_lo = base_right - bfs * 0.25;
+        let x_hi = base_right + bfs;
+        let matches = |c: &LineCluster| {
+            c.font_size >= min_fs && c.font_size <= max_fs && c.left >= x_lo && c.left <= x_hi
+        };
+        let below_lo = self.lines.partition_point(|c| c.y < by - PLACE_SLACK_PT);
+        let below_hi = self.lines.partition_point(|c| c.y <= cand_y - min_sep);
+        if below_lo < below_hi && self.lines[below_lo..below_hi].iter().any(matches) {
+            return true;
+        }
+        let above_lo = self.lines.partition_point(|c| c.y < cand_y + min_sep);
+        let above_hi = self.lines.partition_point(|c| c.y <= by + bfs);
+        above_lo < above_hi && self.lines[above_lo..above_hi].iter().any(matches)
+    }
+}
+
 /// True when any drawn glyph run puts ink inside the horizontal gap between
 /// `left` and `right`, overlapping their vertical band.
 ///
@@ -4595,6 +4766,7 @@ impl<'doc> TextExtractor<'doc> {
                 .iter()
                 .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite()))
         .then(|| Bases::new(&snapshot));
+        let raised: std::cell::OnceCell<RaisedClusters> = std::cell::OnceCell::new();
         let mut near = Vec::new();
         let mut moves: Vec<(usize, f32)> = Vec::new();
         for i in 0..n {
@@ -4656,7 +4828,41 @@ impl<'doc> TextExtractor<'doc> {
                     // excluded by the size-ratio gate above (they
                     // typically share font_size with their base
                     // letter, failing `bfs > sfs * 1.15`).
-                    if dx < -bfs * 0.25 || dx > bfs {
+                    //
+                    // Reject non-script prose standing beside a tall or
+                    // vertically-stretched glyph (grouping braces `{`/`}`,
+                    // oversized section numerals, display letters): a real
+                    // superscript is at least a quarter of its base's size,
+                    // belongs to a short contiguous run whose word starts
+                    // next to a non-blank base, and does not share the
+                    // base's vertical span with stacked sibling lines.
+                    if dx < -bfs * 0.25
+                        || dx > bfs
+                        || sfs < bfs * 0.25
+                        || !upright(i)
+                        || !upright(j)
+                        || spans[j].text.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let rc =
+                        raised.get_or_init(|| RaisedClusters::new(&snapshot, &by_order, spans));
+                    let line_idx = rc.span_line[i];
+                    if line_idx == usize::MAX {
+                        continue;
+                    }
+                    let line = &rc.lines[line_idx];
+                    let word_dx = rc.word_left[i] - base_right;
+                    if word_dx < -bfs * 0.25
+                        || word_dx > bfs
+                        || line.right - line.left > sfs * 10.0
+                        || line.nonspace_chars > 16
+                    {
+                        continue;
+                    }
+                    if bfs >= sfs * 2.0
+                        && rc.has_stacked_line_beside(line.y, sfs, by, bfs, base_right)
+                    {
                         continue;
                     }
                 } else {
