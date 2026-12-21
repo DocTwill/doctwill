@@ -266,7 +266,15 @@ pub(super) fn open(
     // also supply media slices. A Bytes clone keeps that allocation shared.
     let read =
         |bytes| Document::from_reader_with(Cursor::new(bytes), kind, settings).map_err(invalid);
-    let document = read(bytes.clone());
+    let mut bytes = bytes;
+    let mut document = read(bytes.clone());
+    if kind == Office::Docx
+        && matches!(&document, Err(Error::Invalid(msg)) if msg.contains("integer parse error"))
+        && let Ok(Some(patched)) = repair_docx_decimals(&bytes)
+    {
+        bytes = bytes::Bytes::from(patched);
+        document = read(bytes.clone());
+    }
     let (order, styles, fixed) = if let Ok(doc) = &document {
         if let Some(deck) = doc.as_pptx() {
             (
@@ -356,6 +364,115 @@ pub(super) fn open(
     let document = read(copy.into());
     fixed_text.hidden = before.saturating_sub(texts(&document));
     document
+}
+
+/// Cold-path recovery when `office_oxide::docx` rejects decimal, whitespace-padded,
+/// or scientific-notation measurement attributes (e.g. `w:before=" 240.5 "`,
+/// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
+/// without altering any text or visibility elements.
+#[cold]
+fn repair_docx_decimals(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?);
+    let names: Vec<String> = package
+        .file_names()
+        .flatten()
+        .filter(|n| {
+            n.starts_with("word/")
+                && n.ends_with(".xml")
+                && !n.starts_with("word/media/")
+                && !n.starts_with("word/embeddings/")
+                && !n.starts_with("word/theme/")
+                && !n.starts_with("word/charts/")
+                && !n.starts_with("word/diagrams/")
+        })
+        .map(|n| n.into_owned())
+        .collect();
+    let mut parts = HashMap::new();
+    for name in names {
+        let Ok(Some(xml)) = package::text(&mut package, &name) else {
+            continue;
+        };
+        if let Some(fixed) = normalize_wml_measurements(&xml) {
+            parts.insert(name, fixed);
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    package::replace(&mut package, &parts).map(Some)
+}
+
+fn wml_measurement_unsigned(elem: &str, attr: &str) -> Option<bool> {
+    match (elem, attr) {
+        ("spacing", "before" | "after" | "line" | "beforeLines" | "afterLines")
+        | (
+            "ind",
+            "firstLine" | "hanging" | "leftChars" | "rightChars" | "firstLineChars"
+            | "hangingChars",
+        )
+        | ("sz" | "szCs" | "trHeight" | "defaultTabStop" | "kern" | "w", "val")
+        | ("tblW" | "tcW" | "gridCol", "w")
+        | ("pgSz", "w" | "h")
+        | ("pgMar", "left" | "right" | "header" | "footer" | "gutter")
+        | (
+            "top" | "bottom" | "left" | "right" | "insideH" | "insideV" | "between",
+            "sz" | "space",
+        )
+        | ("cols", "space" | "num")
+        | ("docGrid", "linePitch" | "charSpace") => Some(true),
+        ("spacing" | "position", "val")
+        | ("ind", "left" | "right" | "start" | "end")
+        | ("tblInd", "w")
+        | ("pgMar", "top" | "bottom")
+        | ("tab", "pos") => Some(false),
+        _ => None,
+    }
+}
+
+fn normalize_wml_measurements(xml: &str) -> Option<String> {
+    let doc = crate::tree::parse(xml).ok()?;
+    let mut edits = package::Edits::new();
+    for node in doc.descendants().filter(Node::is_element) {
+        if !matches!(node.tag_name().namespace(), Some(ns::WML | ns::STRICT_WML)) {
+            continue;
+        }
+        let elem = node.tag_name().name();
+        for attr in node.attributes() {
+            let Some(unsigned) = wml_measurement_unsigned(elem, attr.name()) else {
+                continue;
+            };
+            let raw = attr.value();
+            if (unsigned && raw.parse::<u32>().is_ok()) || (!unsigned && raw.parse::<i32>().is_ok())
+            {
+                continue;
+            }
+            let trimmed = raw
+                .trim()
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+            let parsed = if let Ok(f) = trimmed.parse::<f64>()
+                && f.is_finite()
+            {
+                f.round().clamp(i32::MIN as f64, i32::MAX as f64) as i64
+            } else if trimmed.contains(',')
+                && let Ok(f) = trimmed.replace(',', ".").parse::<f64>()
+                && f.is_finite()
+            {
+                f.round().clamp(i32::MIN as f64, i32::MAX as f64) as i64
+            } else if let Some(hex) = raw
+                .trim()
+                .strip_prefix("0x")
+                .or_else(|| raw.trim().strip_prefix("0X"))
+                && let Ok(v) = i64::from_str_radix(hex, 16)
+            {
+                v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+            } else {
+                0
+            };
+            let rounded = if unsigned && parsed < 0 { 0 } else { parsed };
+            edits.push((attr.range_value(), rounded.to_string()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
 
 /// What is missing from the fixed text of the layouts and masters.

@@ -1403,3 +1403,30 @@ def test_pptx_field_hyperlinks_are_preserved():
     assert "[**2026-12-21**](https://example.org/date)" in doc.content
     assert "[Q4 Release](https://example.org/release)" in doc.content
     assert "[1](https://example.org/release)" not in doc.content
+
+
+def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
+    body = (
+        "<w:p>"
+        '<w:pPr><w:spacing w:before=" 240.5 " w:after="1e3" w:line="259.2"/>'
+        '<w:ind w:left="-120.5" w:firstLine="1.5e2" w:hanging="141.99999999999994"/></w:pPr>'
+        '<w:r><w:rPr><w:sz w:val="22.5"/></w:rPr><w:t>Decimal formatting prose.</w:t></w:r>'
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET_VANISHED</w:t></w:r>"
+        "</w:p>"
+        '<w:p><w:pPr><w:spacing w:before="240,5" w:after="0x10"/></w:pPr>'
+        "<w:r><w:t>Locale comma and hex.</w:t></w:r></w:p>"
+        '<w:tbl><w:tblGrid><w:gridCol w:w="4500.5"/><w:gridCol w:w="4500.5"/></w:tblGrid>'
+        '<w:tr><w:trPr><w:trHeight w:val="400.7"/></w:trPr>'
+        '<w:tc><w:tcPr><w:tcW w:w="4500.5" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col1</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:tcPr><w:tcW w:w="4500.5" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col2</w:t></w:r></w:p></w:tc>'
+        "</w:tr></w:tbl>"
+    )
+    styles = (
+        '<w:style w:type="paragraph" w:styleId="Body"><w:pPr>'
+        '<w:spacing w:before=".5"/><w:ind w:left="720.5"/></w:pPr></w:style>'
+    )
+    doc = read(word(body, styles=styles), "decimals.docx")
+    assert "Decimal formatting prose." in doc.content
+    assert "Locale comma and hex." in doc.content
+    assert "| Col1 | Col2 |" in doc.content
+    assert "SECRET_VANISHED" not in doc.content
