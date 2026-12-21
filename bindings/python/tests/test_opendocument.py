@@ -732,3 +732,52 @@ def test_what_a_file_hides_is_counted_without_names_or_values():
     for fmt, body in (("ods", table(row("a"))), ("odt", p("a")), ("odp", slide.format("dp1", p("a")))):
         doc = load(fmt, body, styles)
         assert "hidden_content" not in doc.metadata and "secret" not in doc.content and not doc.warnings
+
+
+def test_odt_master_page_headers_and_footers():
+    common = (
+        '<office:automatic-styles><style:style style:name="MT1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style></office:automatic-styles>'
+        "<office:master-styles>"
+        '<style:master-page style:name="First_20_Page" style:next-style-name="Standard">'
+        '<style:header><text:h text:outline-level="1">Title Banner</text:h></style:header>'
+        "<style:footer><text:p>First Footer</text:p></style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Standard">'
+        "<style:header>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + '<text:p>Shown<text:span text:style-name="MT1"> HiddenHeader</text:span></text:p>'
+        + "</style:header>"
+        # Duplicate text in header-left is read once; display="false" is skipped
+        "<style:header-left>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + "<text:p>Shown</text:p>"
+        + "</style:header-left>"
+        '<style:header-first style:display="false"><text:p>DisabledFirstHeader</text:p></style:header-first>'
+        "<style:footer>"
+        "<text:p>Page <text:page-number>1</text:page-number> of <text:page-count>2</text:page-count></text:p>"
+        "<text:p>FooterNotice</text:p>"
+        "</style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Unused_20_Page">'
+        "<style:header><text:p>UnusedHeader</text:p></style:header>"
+        "<style:footer><text:p>UnusedFooter</text:p></style:footer>"
+        "</style:master-page>"
+        "</office:master-styles>"
+    )
+    styles = '<style:style style:name="P1" style:family="paragraph" style:master-page-name="First_20_Page"/>'
+    body = '<text:p text:style-name="P1">Body paragraph.</text:p>'
+    doc = load("odt", body, styles=styles, common=common)
+    # Active headers appear before body; active footers appear after body; headings in headers become plain text
+    assert "Title Banner" in doc.content and "# Title Banner" not in doc.content
+    assert "HeaderLeft" in doc.content and doc.content.count("HeaderLeft") == 1
+    assert "Shown" in doc.content and doc.content.count("Shown") == 1
+    assert "First Footer" in doc.content and "FooterNotice" in doc.content
+    assert doc.content.index("Title Banner") < doc.content.index("Body paragraph.")
+    assert doc.content.index("Body paragraph.") < doc.content.index("First Footer")
+    # Excluded: unused master page, display="false", hidden span, page-number-only line
+    for absent in ("UnusedHeader", "UnusedFooter", "DisabledFirstHeader", "HiddenHeader", "Page 1 of 2"):
+        assert absent not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+    assert any(b["source"]["type"] == "header" for b in doc.blocks)
+    assert any(b["source"]["type"] == "footer" for b in doc.blocks)
