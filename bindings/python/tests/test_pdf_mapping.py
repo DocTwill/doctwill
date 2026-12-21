@@ -421,6 +421,47 @@ def test_winansi_latin_in_simple_cjk_font_stays_winansi(tmp_path):
     assert not doc.warnings
 
 
+def test_unembedded_identity_cidfonttype2_uses_width_proven_opentype_post_gids(tmp_path):
+    # OpenType post Format 1.0 standard GIDs: 1=.null(0), 3=space, 19..28=0..9,
+    # 36..61=A..Z, 68..93=a..z, 106=agrave, 112=eacute, 113=egrave.
+    w = [500] * 136
+    w[0], w[1], w[2], w[3] = 778, 0, 250, 250
+    w[10] = 180  # quotesingle
+    w[15], w[17] = 250, 250  # comma, period
+    w[48], w[58], w[80] = 889, 944, 778  # M, W, m
+    w[36], w[38], w[40] = 722, 667, 611  # A, C, E
+    w[68], w[72], w[76], w[79], w[81], w[82], w[88] = 444, 444, 278, 278, 500, 500, 500
+    for g in (98, 99, 102, 103, 104):
+        w[g] = 722
+    w[100], w[101] = 667, 611
+    for g in range(105, 116):
+        w[g] = 444
+    for g in range(116, 120):
+        w[g] = 278
+    for g in range(120, 130):
+        w[g] = 500
+    w_arr = b"[0[%s]]" % b" ".join(b"%d" % v for v in w)
+    desc = (
+        b"<</Type/Font/Subtype/CIDFontType2/BaseFont/TimesNewRoman"
+        b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+        b"/DW 1000/W" + w_arr + b">>"
+    )
+    font = b"/Subtype/Type0/BaseFont/TimesNewRoman/Encoding/Identity-H/DescendantFonts[" + desc + b"]"
+    text = "Je certifie, à l'assuré (père) 2026."
+    gid_map = {"à": 106, "é": 112, "è": 113}
+    hex_codes = "".join(f"{gid_map.get(ch, ord(ch) - 29):04X}" for ch in text).encode()
+    doc = doctwill.load(page(tmp_path / "post258.pdf", font, b"<%s> Tj" % hex_codes))
+    assert doc.content.strip() == text
+
+    # Subsetted font (ABCDEF+ prefix) must NOT guess GIDs from standard order.
+    sub_desc = desc.replace(b"/TimesNewRoman", b"/ABCDEF+TimesNewRoman")
+    sub_font = (
+        b"/Subtype/Type0/BaseFont/ABCDEF+TimesNewRoman/Encoding/Identity-H/DescendantFonts[" + sub_desc + b"]"
+    )
+    sub_doc = doctwill.load(page(tmp_path / "post258_sub.pdf", sub_font, b"<%s> Tj" % hex_codes))
+    assert sub_doc.content.strip() == ""
+
+
 def test_a_utf8_looking_string_cannot_override_explicit_mappings(tmp_path):
     font = b"/Subtype/TrueType/BaseFont/Sign/Encoding/WinAnsiEncoding/ToUnicode 7 0 R"
     tu = to_unicode(b"2 beginbfchar\n<CE> <0041>\n<91> <0042>\nendbfchar")

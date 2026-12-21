@@ -32,6 +32,390 @@ pub struct Std14Flags {
     pub is_italic: bool,
 }
 
+/// Whether an unembedded Type0 Identity-H CIDFontType2 font without `/ToUnicode`
+/// is proven by its `/W` glyph widths to follow the OpenType `post` Table Format
+/// 1.0 standard 258-glyph Macintosh TrueType order (used by Windows/Mac core
+/// TrueType fonts such as Times New Roman, Arial, Courier New, Georgia, Verdana).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StandardTrueTypeGids {
+    None,
+    AsciiOnly,
+    Post258,
+}
+
+/// OpenType `post` Table Format 1.0 standard 258 Macintosh TrueType glyph names
+/// (indices 0..=257), used by unembedded Windows/Mac core TrueType CIDFonts.
+const OPENTYPE_POST_STANDARD_GLYPHS: [&str; 258] = [
+    ".notdef",
+    ".null",
+    "nonmarkingreturn",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quotesingle",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "grave",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "Adieresis",
+    "Aring",
+    "Ccedilla",
+    "Eacute",
+    "Ntilde",
+    "Odieresis",
+    "Udieresis",
+    "aacute",
+    "agrave",
+    "acircumflex",
+    "adieresis",
+    "atilde",
+    "aring",
+    "ccedilla",
+    "eacute",
+    "egrave",
+    "ecircumflex",
+    "edieresis",
+    "iacute",
+    "igrave",
+    "icircumflex",
+    "idieresis",
+    "ntilde",
+    "oacute",
+    "ograve",
+    "ocircumflex",
+    "odieresis",
+    "otilde",
+    "uacute",
+    "ugrave",
+    "ucircumflex",
+    "udieresis",
+    "dagger",
+    "degree",
+    "cent",
+    "sterling",
+    "section",
+    "bullet",
+    "paragraph",
+    "germandbls",
+    "registered",
+    "copyright",
+    "trademark",
+    "acute",
+    "dieresis",
+    "notequal",
+    "AE",
+    "Oslash",
+    "infinity",
+    "plusminus",
+    "lessequal",
+    "greaterequal",
+    "yen",
+    "mu",
+    "partialdiff",
+    "summation",
+    "product",
+    "pi",
+    "integral",
+    "ordfeminine",
+    "ordmasculine",
+    "Omega",
+    "ae",
+    "oslash",
+    "questiondown",
+    "exclamdown",
+    "logicalnot",
+    "radical",
+    "florin",
+    "approxequal",
+    "Delta",
+    "guillemotleft",
+    "guillemotright",
+    "ellipsis",
+    "nonbreakingspace",
+    "Agrave",
+    "Atilde",
+    "Otilde",
+    "OE",
+    "oe",
+    "endash",
+    "emdash",
+    "quotedblleft",
+    "quotedblright",
+    "quoteleft",
+    "quoteright",
+    "divide",
+    "lozenge",
+    "ydieresis",
+    "Ydieresis",
+    "fraction",
+    "currency",
+    "guilsinglleft",
+    "guilsinglright",
+    "fi",
+    "fl",
+    "daggerdbl",
+    "periodcentered",
+    "quotesinglbase",
+    "quotedblbase",
+    "perthousand",
+    "Acircumflex",
+    "Ecircumflex",
+    "Aacute",
+    "Edieresis",
+    "Egrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Igrave",
+    "Oacute",
+    "Ocircumflex",
+    "apple",
+    "Ograve",
+    "Uacute",
+    "Ucircumflex",
+    "Ugrave",
+    "dotlessi",
+    "circumflex",
+    "tilde",
+    "macron",
+    "breve",
+    "dotaccent",
+    "ring",
+    "cedilla",
+    "hungarumlaut",
+    "ogonek",
+    "caron",
+    "Lslash",
+    "lslash",
+    "Scaron",
+    "scaron",
+    "Zcaron",
+    "zcaron",
+    "brokenbar",
+    "Eth",
+    "eth",
+    "Yacute",
+    "yacute",
+    "Thorn",
+    "thorn",
+    "minus",
+    "multiply",
+    "onesuperior",
+    "twosuperior",
+    "threesuperior",
+    "onehalf",
+    "onequarter",
+    "threequarters",
+    "franc",
+    "Gbreve",
+    "gbreve",
+    "Idotaccent",
+    "Scedilla",
+    "scedilla",
+    "Cacute",
+    "cacute",
+    "Ccaron",
+    "ccaron",
+    "dcroat",
+];
+
+fn detect_standard_truetype_gids(font: &FontInfo, has_font_program: bool) -> StandardTrueTypeGids {
+    if font.subtype != "Type0"
+        || font.cid_font_type.as_deref() != Some("CIDFontType2")
+        || font.to_unicode.is_some()
+        || has_font_program
+        || font.embedded_font_data.is_some()
+        || !matches!(font.encoding, Encoding::Identity)
+        || !matches!(font.cid_to_gid_map, None | Some(CIDToGIDMap::Identity))
+    {
+        return StandardTrueTypeGids::None;
+    }
+    if font
+        .cid_system_info
+        .as_ref()
+        .is_some_and(|info| !info.ordering.is_empty() && info.ordering != "Identity")
+    {
+        return StandardTrueTypeGids::None;
+    }
+    // Reject subsetted fonts (6 uppercase ASCII letters + '+'): their GIDs may
+    // be arbitrarily renumbered by the subsetter.
+    if font
+        .base_font
+        .split_once('+')
+        .is_some_and(|(p, _)| p.len() == 6 && p.bytes().all(|b| b.is_ascii_uppercase()))
+    {
+        return StandardTrueTypeGids::None;
+    }
+    let Some(widths) = font.cid_widths.as_ref() else {
+        return StandardTrueTypeGids::None;
+    };
+    let w = |gid: u16| widths.get(&gid).copied().filter(|v| v.is_finite());
+    // GID 1 (.null) must be 0 if present, and GID 3 (space) must be positive.
+    if w(1).is_some_and(|v| v != 0.0) || !w(3).is_some_and(|v| v > 0.0) {
+        return StandardTrueTypeGids::None;
+    }
+
+    let proportional_ok = (|| -> bool {
+        let Some(n) = w(81).filter(|&v| v > 0.0) else {
+            return false;
+        };
+        let digits: Vec<f32> = (19..=28).filter_map(w).filter(|&v| v > 0.0).collect();
+        if digits.len() < 8 {
+            return false;
+        }
+        let d0 = digits[0];
+        if digits.iter().any(|&v| (v - d0).abs() > 1.5) {
+            return false;
+        }
+        let narrow: Vec<f32> = [15, 17, 76, 79].into_iter().filter_map(w).collect();
+        if narrow.len() < 3 || narrow.iter().any(|&v| v <= 0.0 || v > 0.75 * n) {
+            return false;
+        }
+        let wide: Vec<f32> = [48, 58, 80].into_iter().filter_map(w).collect();
+        if wide.len() < 2 || wide.iter().any(|&v| v < 1.25 * n) {
+            return false;
+        }
+        true
+    })();
+
+    let mono_ok = !proportional_ok
+        && w(1) == Some(0.0)
+        && (font.flags.is_some_and(|f| (f & 1) != 0)
+            || font.base_font.contains("Courier")
+            || font.base_font.contains("Mono")
+            || font.base_font.contains("Consolas")
+            || font.base_font.contains("Fixed"))
+        && {
+            let ascii: Vec<f32> = (3..=97).filter_map(w).collect();
+            ascii.len() >= 80
+                && (300.0..=800.0).contains(&ascii[0])
+                && ascii.iter().all(|&v| (v - ascii[0]).abs() <= 1.5)
+        };
+
+    if !proportional_ok && !mono_ok {
+        return StandardTrueTypeGids::None;
+    }
+
+    // Verify OpenType post 258 accented Latin slots match their base letters'
+    // widths before enabling GIDs 98..=257.
+    const ACCENT_PAIRS: [(u16, u16); 10] = [
+        (98, 36),  // Adieresis / A
+        (100, 38), // Ccedilla / C
+        (101, 40), // Eacute / E
+        (105, 68), // aacute / a
+        (106, 68), // agrave / a
+        (112, 72), // eacute / e
+        (113, 72), // egrave / e
+        (116, 76), // iacute / i
+        (121, 82), // oacute / o
+        (126, 88), // uacute / u
+    ];
+    let mut checked = 0usize;
+    let mut matched = 0usize;
+    for (acc, base) in ACCENT_PAIRS {
+        if let (Some(wa), Some(wb)) = (w(acc), w(base)) {
+            if wb > 0.0 {
+                checked += 1;
+                if (wa - wb).abs() <= 0.15 * wb {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    if checked >= 3 && matched == checked {
+        StandardTrueTypeGids::Post258
+    } else {
+        StandardTrueTypeGids::AsciiOnly
+    }
+}
+
 /// Font information extracted from a PDF font dictionary.
 #[derive(Debug, Clone)]
 pub struct FontInfo {
@@ -54,6 +438,9 @@ pub struct FontInfo {
     pub(crate) substituted: bool,
     /// Text slots identified in a TeX Type 3 bitmap font.
     tex_slots: Option<HashMap<u8, String>>,
+    /// Width-proven OpenType `post` Format 1.0 GID mapping for unembedded
+    /// Type0 Identity-H CIDFontType2 fonts without `/ToUnicode`.
+    standard_tt_gids: StandardTrueTypeGids,
     pub(super) blank_procedures: Vec<u8>,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
@@ -1711,10 +2098,11 @@ impl FontInfo {
             && !has_font_program
             && !symbolic
             && matches!(&encoding,Encoding::Standard(n) if n=="SymbolicBuiltIn");
-        Ok(FontInfo {
+        let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
             tex_slots,
+            standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
             base_font,
             subtype,
@@ -1763,7 +2151,9 @@ impl FontInfo {
             cid_vertical_metrics,
             cid_default_vertical_metrics,
             cjk_substitution,
-        })
+        };
+        info.standard_tt_gids = detect_standard_truetype_gids(&info, has_font_program);
+        Ok(info)
     }
 
     /// Parse encoding from an encoding object.
@@ -4522,7 +4912,29 @@ impl FontInfo {
                 }
             }
         }
-        self.program_text(self.cid_gid(cid)?)
+        let gid = self.cid_gid(cid)?;
+        self.program_text(gid)
+            .or_else(|| self.standard_tt_gid_text(gid))
+    }
+
+    fn standard_tt_gid_text(&self, gid: u16) -> Option<String> {
+        match self.standard_tt_gids {
+            StandardTrueTypeGids::None => None,
+            StandardTrueTypeGids::AsciiOnly => (3..=97)
+                .contains(&gid)
+                .then(|| char::from((gid + 29) as u8).to_string()),
+            StandardTrueTypeGids::Post258 => {
+                if (3..=97).contains(&gid) {
+                    return Some(char::from((gid + 29) as u8).to_string());
+                }
+                let name = *OPENTYPE_POST_STANDARD_GLYPHS.get(usize::from(gid))?;
+                match name {
+                    ".notdef" | ".null" | "nonmarkingreturn" | "apple" => None,
+                    "nonbreakingspace" => Some(" ".to_owned()),
+                    _ => super::character_mapper::glyph_name_to_unicode(name),
+                }
+            }
+        }
     }
 
     pub(super) fn cid_gid(&self, cid: u16) -> Option<u16> {
