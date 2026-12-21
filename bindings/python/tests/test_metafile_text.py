@@ -675,6 +675,124 @@ def test_pptx_vml_ole_object_preview_reads_uncropped_and_withholds_cropped_hidde
     assert any("parts of them may be hidden" in w or "parts of it may be hidden" in w for w in doc.warnings)
 
 
+def test_pptx_vml_ole_preview_gates_all_crops_vml_zero_and_hidden_vml_group(tmp_path):
+    from test_office_text import OFFICE, package, replaced
+
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def ole_frame(fid, spid, cx=914400, cy=457200):
+        return (
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{fid}" name="Obj{fid}"/>'
+            "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
+            f'<p:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+            f'<p:oleObj spid="{spid}" name="Chart" r:id="rOle{fid}" progId="MSGraph.Chart.8"><p:embed/></p:oleObj>'
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+        )
+
+    cases = [
+        (
+            "s1",
+            "SEENvmloleok",
+            '<v:shape id="s1" style="width:200pt;height:100pt"><v:imagedata o:relid="r1"/></v:shape>',
+        ),
+        (
+            "s2",
+            "LEAKcropbot",
+            '<v:shape id="s2" style="width:200pt;height:100pt"><v:imagedata o:relid="r2" cropbottom="10000f"/></v:shape>',
+        ),
+        (
+            "s3",
+            "LEAKcropleft",
+            '<v:shape id="s3" style="width:200pt;height:100pt"><v:imagedata o:relid="r3" cropleft="10000f"/></v:shape>',
+        ),
+        (
+            "s4",
+            "LEAKcropright",
+            '<v:shape id="s4" style="width:200pt;height:100pt"><v:imagedata o:relid="r4" cropright="10000f"/></v:shape>',
+        ),
+        (
+            "s5",
+            "LEAKvmlzero",
+            '<v:shape id="s5" style="WIDTH: 0; HEIGHT: 0"><v:imagedata o:relid="r5"/></v:shape>',
+        ),
+        (
+            "s6",
+            "LEAKvmlgrpvis",
+            '<v:group style="visibility:hidden"><v:shape id="s6" style="width:200pt;height:100pt"><v:imagedata o:relid="r6"/></v:shape></v:group>',
+        ),
+        (
+            "s7",
+            "LEAKvmlgrpzero",
+            '<v:group style="width:0;height:0"><v:shape id="s7" style="width:200pt;height:100pt"><v:imagedata o:relid="r7"/></v:shape></v:group>',
+        ),
+    ]
+    frames = "".join(ole_frame(i + 2, spid) for i, (spid, _, _) in enumerate(cases))
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        + frames
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">'
+        + "".join(snippet for _, _, snippet in cases)
+        + "</xml>"
+    )
+    vml_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="r{i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/img{i + 1}.emf"/>'
+            for i in range(len(cases))
+        )
+        + "</Relationships>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    parts = {
+        "ppt/presentation.xml": pres,
+        "ppt/slides/slide1.xml": slide,
+        "ppt/drawings/vmlDrawing1.vml": vml,
+        "ppt/drawings/_rels/vmlDrawing1.vml.rels": vml_rels,
+    }
+    for i, (_, label, _) in enumerate(cases):
+        parts[f"ppt/media/img{i + 1}.emf"] = emf(font(1, 20), ink(0), run(10, 40, label))
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        parts,
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rVml", "vmlDrawing", "../drawings/vmlDrawing1.vml")],
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Default Extension="emf" ContentType="image/x-emf"/>'
+            '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            "</Types>",
+        ),
+    )
+    out_file = tmp_path / "ole_vml_gates.pptx"
+    out_file.write_bytes(raw)
+    doc = doctwill.load(str(out_file))
+    assert "SEENvmloleok" in doc.content
+    r = next(iter(doctwill.ingest(str(out_file))))
+    ing_all = "\n".join(p.get("text", "") for p in r.chunks)
+    units_all = "\n".join(str(dict(u)) for p in r.chunks for u in p.units)
+    assert "SEENvmloleok" in ing_all
+    for _, label, _ in cases[1:]:
+        assert label not in doc.content, f"leaked {label} in load()"
+        assert label not in ing_all and label not in units_all, f"leaked {label} in ingest()"
+
+
 def test_binary_ppt_withholds_hidden_group_notes_unused_master_tiny_and_stale_metafiles(tmp_path):
     from test_hidden_pictures import compound_file, padded, ppt_holder, ppt_record
 

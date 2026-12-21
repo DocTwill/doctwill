@@ -114,7 +114,7 @@ pub(super) fn arrange(
             let zero_ole_spids = if has_ole {
                 zero_size_ole_spids(&text)
             } else {
-                std::collections::HashSet::new()
+                Some(std::collections::HashSet::new())
             };
             let needs_post = has_enrichment_candidate(&text) || has_ole;
             let backup = needs_post.then(|| text.clone());
@@ -128,8 +128,9 @@ pub(super) fn arrange(
                     changed = true;
                 }
                 if let Some(ref current) = body
+                    && let Some(ref zero_spids) = zero_ole_spids
                     && let Some((patched_slide, rels_path, patched_rels)) =
-                        attach_vml_ole_previews(package, &name, current, &zero_ole_spids, limits)?
+                        attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
                 {
                     body = Some(patched_slide);
                     parts.insert(rels_path, patched_rels);
@@ -981,7 +982,7 @@ fn vml_style_props(style: &str) -> (bool, bool) {
         match key.as_str() {
             "visibility" if val == "hidden" => hidden = true,
             "display" if val == "none" => hidden = true,
-            "width" | "height" if vml_number(&val) == Some(0.0) => zero_size = true,
+            "width" | "height" if vml_number(&val).is_some_and(|n| n <= 0.0) => zero_size = true,
             _ => {}
         }
     }
@@ -990,19 +991,22 @@ fn vml_style_props(style: &str) -> (bool, bool) {
 
 /// Record `<p:oleObj spid="...">` values whose `<p:graphicFrame><p:xfrm>`,
 /// enclosing `<p:grpSp><p:grpSpPr><a:xfrm>`, or `imgW`/`imgH` attributes have
-/// zero width or height before `prepare()` strips slide transform positions.
-fn zero_size_ole_spids(slide_xml: &str) -> std::collections::HashSet<String> {
+/// zero or negative width/height before `prepare()` strips slide transform positions.
+/// Returns `None` when the slide XML cannot be parsed so callers fail closed.
+fn zero_size_ole_spids(slide_xml: &str) -> Option<std::collections::HashSet<String>> {
+    let fixed = package::ampersands(slide_xml);
+    let source = fixed.as_deref().unwrap_or(slide_xml);
+    let doc = crate::tree::parse(source).ok()?;
     let mut out = std::collections::HashSet::new();
-    let Ok(doc) = crate::tree::parse(slide_xml) else {
-        return out;
-    };
     let ext_zero = |xfrm: Node<'_, '_>| {
         xfrm.children()
             .find(|c| c.is_element() && c.tag_name().name() == "ext")
             .is_some_and(|ext| {
-                ["cx", "cy"]
-                    .iter()
-                    .any(|k| ext.attribute(*k).and_then(vml_number) == Some(0.0))
+                ["cx", "cy"].iter().any(|k| {
+                    ext.attribute(*k)
+                        .and_then(vml_number)
+                        .is_some_and(|n| n <= 0.0)
+                })
             })
     };
     for ole in doc.descendants().filter(Node::is_element) {
@@ -1012,9 +1016,11 @@ fn zero_size_ole_spids(slide_xml: &str) -> std::collections::HashSet<String> {
         let Some(spid) = ole.attribute("spid") else {
             continue;
         };
-        let attr_zero = ["imgW", "imgH"]
-            .iter()
-            .any(|k| ole.attribute(*k).and_then(vml_number) == Some(0.0));
+        let attr_zero = ["imgW", "imgH"].iter().any(|k| {
+            ole.attribute(*k)
+                .and_then(vml_number)
+                .is_some_and(|n| n <= 0.0)
+        });
         let ancestor_zero = ole.ancestors().skip(1).any(|a| {
             if !a.is_element() {
                 return false;
@@ -1039,7 +1045,7 @@ fn zero_size_ole_spids(slide_xml: &str) -> std::collections::HashSet<String> {
             out.insert(spid.to_owned());
         }
     }
-    out
+    Some(out)
 }
 
 /// PowerPoint 2007 stores `<p:oleObj spid="...">` preview images in the slide's
@@ -1093,9 +1099,16 @@ fn attach_vml_ole_previews(
             if !matches!(shape.tag_name().name(), "shape" | "rect") {
                 continue;
             }
-            let (hidden, zero_size) = shape
-                .attribute("style")
-                .map_or((false, false), vml_style_props);
+            let (mut hidden, mut zero_size) = (false, false);
+            for anc in shape.ancestors().filter(|a| {
+                a.is_element() && matches!(a.tag_name().name(), "shape" | "rect" | "group")
+            }) {
+                let (h, z) = anc
+                    .attribute("style")
+                    .map_or((false, false), vml_style_props);
+                hidden |= h;
+                zero_size |= z;
+            }
             if hidden {
                 continue;
             }
