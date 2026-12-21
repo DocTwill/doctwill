@@ -92,3 +92,14 @@ def test_a_cut_deck_is_read_as_before(tmp_path):
         doctwill.load(str(path))
     except doctwill.DocumentError:
         pass
+
+
+def test_a_corrupt_tail_record_in_slide_list_still_pads_earlier_empty_slots(tmp_path):
+    # A malformed record later in SlideListWithText (whose length runs past the container)
+    # causes office_oxide to stop at that record while still reading all earlier slides.
+    # Earlier empty TextHeaderAtom slots must still be padded so OutlineTextRefAtom resolves.
+    corrupt_tail = struct.pack("<HHI", 0, 0x0FAA, 0x0010_0000) + b"\x00" * 16
+    entry = [header(0), header(1), chars("First bullet line\rSecond bullet line"), corrupt_tail]
+    text = read(tmp_path, deck(entry, [1]))
+    assert "Seasonal wheat yields" in text
+    assert "First bullet line" in text and "Second bullet line" in text

@@ -37,20 +37,28 @@ struct Record {
     body: Range<usize>,
 }
 
-/// The records that fill `range` exactly, or `None` when one runs past it: such a file is read as
-/// it is.
-fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
+/// Valid records from the start of `range` until the first record that would run past `range.end`,
+/// matching how `office_oxide` walks `SlideListWithText`, plus whether `range` was completely read.
+fn records_prefix(data: &[u8], range: Range<usize>) -> (Vec<Record>, bool) {
     let mut out = Vec::new();
     let mut at = range.start;
     while at < range.end {
-        let head = data.get(at..at.checked_add(HEADER)?)?;
+        let Some(head) = at
+            .checked_add(HEADER)
+            .filter(|&end| end <= range.end)
+            .and_then(|end| data.get(at..end))
+        else {
+            return (out, false);
+        };
         let word = u16::from_le_bytes([head[0], head[1]]);
         let kind = u16::from_le_bytes([head[2], head[3]]);
         let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        let end = (at + HEADER).checked_add(length)?;
-        if end > range.end {
-            return None;
-        }
+        let Some(end) = (at + HEADER)
+            .checked_add(length)
+            .filter(|&end| end <= range.end)
+        else {
+            return (out, false);
+        };
         out.push(Record {
             at,
             container: word & 0xF == 0xF,
@@ -59,7 +67,14 @@ fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
         });
         at = end;
     }
-    Some(out)
+    (out, true)
+}
+
+/// The records that fill `range` exactly, or `None` when one runs past it: such a file is read as
+/// it is.
+fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
+    let (out, complete) = records_prefix(data, range);
+    complete.then_some(out)
 }
 
 fn long(data: &[u8], at: usize) -> Option<u32> {
@@ -91,7 +106,8 @@ fn padded(stream: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
         {
             let before = slots.len();
             let mut open = None;
-            for record in records(stream, list.body.clone())? {
+            let (items, complete) = records_prefix(stream, list.body.clone());
+            for record in items {
                 match record.kind {
                     TEXT_HEADER | SLIDE_PERSIST => {
                         slots.extend(open.take());
@@ -103,7 +119,9 @@ fn padded(stream: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
                     _ => {}
                 }
             }
-            slots.extend(open);
+            if complete {
+                slots.extend(open);
+            }
             grown.push((list.at, slots.len() - before));
         }
         grown.push((document.at, slots.len() - inside));
