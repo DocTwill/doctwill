@@ -543,7 +543,28 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
             at = end;
             continue;
         }
-        require!(local.len() >= 30);
+        if local.len() < 30 {
+            require!(archive.is_none() && !names.is_empty());
+            if local.len() >= 8 {
+                let flags = short(local, 6);
+                if flags & 0x2041 != 0 {
+                    return Err(password());
+                }
+                require!(flags & !0x80e == 0);
+            }
+            if local.len() >= 10 {
+                require!(matches!(short(local, 8), 0 | 8));
+            }
+            if local.len() >= 22 {
+                require!(long(local, 18) != u32::MAX as usize);
+            }
+            if local.len() >= 26 {
+                require!(long(local, 22) != u32::MAX as usize);
+            }
+            faults.push("truncated trailing entry".into());
+            at = input.len();
+            break;
+        }
         let flags = short(local, 6);
         if flags & 0x2041 != 0 {
             return Err(password());
@@ -554,7 +575,21 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
         let (crc, packed, size) = (long(local, 14), long(local, 18), long(local, 22));
         let end = 30 + short(local, 26) as usize;
         let start = end + short(local, 28) as usize;
-        require!(start <= local.len() && packed != u32::MAX as usize && size != u32::MAX as usize);
+        require!(packed != u32::MAX as usize && size != u32::MAX as usize);
+        if start > local.len() {
+            require!(archive.is_none() && !names.is_empty());
+            if end <= local.len() {
+                let Some((name, key)) = plain_name(&local[30..end]) else {
+                    return Ok(None);
+                };
+                require!(names.insert(key.clone()) && mend::dispensable(format, &key));
+                lost.insert(name.to_owned(), String::new());
+            } else {
+                faults.push("truncated trailing entry".into());
+            }
+            at = input.len();
+            break;
+        }
         let Some((name, key)) = plain_name(&local[30..end]) else {
             return Ok(None);
         };
@@ -721,7 +756,10 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
     if let Some(zip) = archive {
         require!(zip.central_directory_start() == at as u64 && zip.len() == names.len());
     } else {
-        require!(at == input.len() || input[at..].starts_with(b"PK\x01\x02"));
+        let tail = &input[at..];
+        let cut_sig = !tail.is_empty()
+            && (b"PK\x03\x04".starts_with(tail) || b"PK\x01\x02".starts_with(tail));
+        require!(tail.is_empty() || tail.starts_with(b"PK\x01\x02") || cut_sig);
         faults.insert(0, "missing or damaged ZIP directory".into());
     }
     let mut copy = writer.finish().map_err(invalid)?.into_inner();
