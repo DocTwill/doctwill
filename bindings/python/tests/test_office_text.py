@@ -1229,3 +1229,31 @@ def test_docx_locked_canvas_and_drawing_canvas_text_is_extracted():
     assert "WordCanvasBox" in doc.content
     for banned in ("HIDDEN_SHAPE", "HIDDEN_GROUP", "HIDDEN_DRAWING"):
         assert banned not in doc.content
+
+
+def test_docx_resultless_eq_and_macrobutton_fields_are_extracted():
+    body = (
+        "<w:p><w:fldSimple w:instr='EQ \\* jc2 \\o\\ad(\\s\\up 10(とうきょう),東京)'/></w:p>"
+        '<w:p><w:fldSimple w:instr="MACROBUTTON NoMacro [Document Title]"/></w:p>'
+        "<w:p>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> EQ \\f(a + b, 2) </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+        "<w:p>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> MACROBUTTON GetDate [Alt+R for Date] </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+        "<w:p>"
+        '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:instrText>MACROBUTTON NoMacro SECRET_HIDDEN</w:instrText></w:r>"
+        '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+    )
+    doc = read(word(body), "fields.docx")
+    assert "東京(とうきょう)" in doc.content
+    assert "[Document Title]" in doc.content
+    assert "(a + b)/2" in doc.content
+    assert "[Alt+R for Date]" in doc.content
+    assert "SECRET_HIDDEN" not in doc.content

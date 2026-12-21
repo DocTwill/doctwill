@@ -769,3 +769,56 @@ fn word6_single_byte_codepage_follows_font_charset_and_run_language() {
     let fr = build(&[b'C', b'a', b'f', 0xe9], 0x00, &[0x5d, 1, 0]);
     assert_eq!(lines(&fr), ["# Café"]);
 }
+
+#[test]
+fn resultless_eq_and_macrobutton_fields_show_their_display_text() {
+    let ruby =
+        "\x13EQ \\* jc2 \\* \"Font:MS Mincho\" \\* hps11 \\o\\ad(\\s\\up 10(とうきょう),東京)\x15";
+    let eq = "\x13 EQ x = \\f(a + b, 2) \x15";
+    let btn = "\x13 MACROBUTTON NoMacro [Document Title] \x15";
+    let nested = "\x13 IF \x13 EQ \\f(1,2)\x15 = 1 \"y\" \"n\" \x14kept\x15";
+    let secret = "\x13 MACROBUTTON NoMacro SECRET_VANISHED \x15";
+    let doc = load(make_with(
+        &[
+            (ruby, 0, 0, false),
+            (eq, 0, 0, false),
+            (btn, 0, 0, false),
+            (nested, 0, 0, false),
+            (secret, 0, 0, false),
+        ],
+        vec![],
+        &[],
+        |doc, table| {
+            doc[0x2e2..0x2f2].fill(0);
+            // Mark the 5th paragraph (secret MACROBUTTON) as sprmCFVanish=1.
+            let mut off = 2048usize;
+            for row in [ruby, eq, btn, nested] {
+                off += (row.encode_utf16().count() + 1) * 2;
+            }
+            let secret_end = off + (secret.encode_utf16().count() + 1) * 2;
+            let mut page = [0u8; 512];
+            put(&mut page, 0, 2048);
+            put(&mut page, 4, off);
+            put(&mut page, 8, secret_end);
+            page[511] = 2;
+            page[13] = 200; // CHPX for run 1 (off..secret_end) at offset 400
+            page[400..404].copy_from_slice(&[3, 0x3c, 0x08, 1]);
+            doc[3584..4096].copy_from_slice(&page);
+            let mut bte = [0u8; 12];
+            put(&mut bte, 0, 2048);
+            put(&mut bte, 4, secret_end);
+            put(&mut bte, 8, 7);
+            append(doc, table, 0xfa, &bte);
+        },
+    ));
+    assert_eq!(
+        lines(&doc),
+        [
+            "# 東京(とうきょう)",
+            "x = (a + b)/2",
+            "[Document Title]",
+            "kept"
+        ]
+    );
+    assert!(!doc.content.contains("SECRET_VANISHED"));
+}

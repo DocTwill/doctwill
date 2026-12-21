@@ -6,6 +6,8 @@ mod containers;
 mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
+#[path = "office_fields.rs"]
+mod fields;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]

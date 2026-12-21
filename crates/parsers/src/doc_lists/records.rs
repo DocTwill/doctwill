@@ -787,6 +787,211 @@ pub(super) fn paragraphs(
     (cp == text_len && !visible && spans.is_empty()).then_some((count, conflict))
 }
 
+/// Expand resultless visible Word fields (`EQ` phonetic guides/equations and
+/// `MACROBUTTON` display text) in place in the `WordDocument` stream by
+/// rewriting the trailing instruction slots to `\x14` + display text.
+/// Preserves stream length and every CP/FC offset so CHPX/PAPX formatting,
+/// vanished-text blanking, and tracked deletions stay exact.
+pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
+    if !crate::office::fields::has_doc_keyword(doc) {
+        return false;
+    }
+    let Some(stories) = Stories::read(doc, table) else {
+        return false;
+    };
+    let Some(text_len) = stories.parts.last().map(|p| p.1) else {
+        return false;
+    };
+    if text_len == 0 || text_len > doc.len().saturating_mul(2) {
+        return false;
+    }
+    let Some(mut clx) = part(doc, table, 0x1a2) else {
+        return false;
+    };
+    while clx.first() == Some(&1) {
+        let Some(head) = take(&mut clx, 3) else {
+            return false;
+        };
+        let Some(size) = word(head, 1) else {
+            return false;
+        };
+        if take(&mut clx, size as usize).is_none() {
+            return false;
+        }
+    }
+    if take(&mut clx, 1).and_then(|b| b.first()) != Some(&2) {
+        return false;
+    }
+    let Some(size) = take(&mut clx, 4)
+        .and_then(|b| long(b, 0))
+        .map(|n| n as usize)
+    else {
+        return false;
+    };
+    let Some(plc) = take(&mut clx, size) else {
+        return false;
+    };
+    let Some(pieces) = size.checked_sub(4).map(|n| n / 12) else {
+        return false;
+    };
+
+    struct OpenField {
+        in_result: bool,
+        all_wide: bool,
+        slots: Vec<(usize, u8)>,
+        units: Vec<u16>,
+    }
+
+    let boundaries: Vec<usize> = stories.parts.iter().map(|p| p.1).collect();
+    let mut part_idx = 0usize;
+    let mut stack: Vec<OpenField> = Vec::new();
+    let mut uses: Option<Vec<u8>> = None;
+    let mut modified = false;
+    let mut cp = 0usize;
+
+    for i in 0..pieces {
+        if cp == text_len {
+            break;
+        }
+        if long(plc, i * 4).map(|n| n as usize) != Some(cp) {
+            break;
+        }
+        let Some(raw_end) = long(plc, i * 4 + 4).map(|n| n as usize) else {
+            break;
+        };
+        let end = text_len.min(raw_end);
+        let Some(count) = end.checked_sub(cp) else {
+            break;
+        };
+        let pcd = (pieces + 1) * 4 + i * 8;
+        let Some(fc) = long(plc, pcd + 2) else {
+            break;
+        };
+        let (base, width) = if fc & 0x40000000 != 0 {
+            ((fc & 0x3fffffff) / 2, 1usize)
+        } else {
+            (fc, 2usize)
+        };
+        for j in 0..count {
+            while part_idx < boundaries.len() && cp >= boundaries[part_idx] {
+                stack.clear();
+                part_idx += 1;
+            }
+            cp += 1;
+            let Some(at) = (base as usize).checked_add(j * width) else {
+                return modified;
+            };
+            let Some(ch) = doc.get(at..).and_then(|s| s.get(..width)) else {
+                return modified;
+            };
+            let unit = if width == 1 {
+                ch[0] as u16
+            } else {
+                u16::from_le_bytes([ch[0], ch[1]])
+            };
+            match unit {
+                0x13 => {
+                    stack.push(OpenField {
+                        in_result: false,
+                        all_wide: true,
+                        slots: Vec::new(),
+                        units: Vec::new(),
+                    });
+                }
+                0x14 => {
+                    if let Some(top) = stack.last_mut() {
+                        top.in_result = true;
+                    }
+                }
+                0x15 => {
+                    let Some(field) = stack.pop() else {
+                        continue;
+                    };
+                    if field.in_result
+                        || !stack.iter().all(|f| f.in_result)
+                        || field.slots.len() < 2
+                    {
+                        continue;
+                    }
+                    let instr = String::from_utf16_lossy(&field.units);
+                    let Some(rendered) =
+                        crate::office::fields::format_visible_field(&instr, field.all_wide)
+                    else {
+                        continue;
+                    };
+                    let out_units: Vec<u16> = rendered.encode_utf16().collect();
+                    let needed = match out_units.len().checked_add(1) {
+                        Some(n) if n <= field.slots.len() => n,
+                        _ => continue,
+                    };
+                    if uses.is_none() {
+                        let Some(u) = shared_bytes(plc, pieces, text_len, doc.len()) else {
+                            return modified;
+                        };
+                        uses = Some(u);
+                    }
+                    let shared = uses.as_deref().unwrap_or_default();
+                    if !shared.is_empty()
+                        && field
+                            .slots
+                            .iter()
+                            .any(|&(s, w)| shared[s..s + w as usize].contains(&2))
+                    {
+                        continue;
+                    }
+                    let sep_idx = field.slots.len() - needed;
+                    let text_slots = &field.slots[sep_idx + 1..];
+                    if !text_slots
+                        .iter()
+                        .zip(&out_units)
+                        .all(|(&(_, w), &u)| w == 2 || u <= 0xff)
+                    {
+                        continue;
+                    }
+                    for &(s, w) in &field.slots[..sep_idx] {
+                        if w == 1 {
+                            doc[s] = b' ';
+                        } else {
+                            doc[s..s + 2].copy_from_slice(&0x0020u16.to_le_bytes());
+                        }
+                    }
+                    let (sep_at, sep_w) = field.slots[sep_idx];
+                    if sep_w == 1 {
+                        doc[sep_at] = 0x14;
+                    } else {
+                        doc[sep_at..sep_at + 2].copy_from_slice(&0x0014u16.to_le_bytes());
+                    }
+                    for (&(s, w), &u) in text_slots.iter().zip(&out_units) {
+                        if w == 1 {
+                            doc[s] = u as u8;
+                        } else {
+                            doc[s..s + 2].copy_from_slice(&u.to_le_bytes());
+                        }
+                    }
+                    modified = true;
+                }
+                _ => {
+                    let enclosing_visible =
+                        stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
+                    if enclosing_visible
+                        && let Some(top) = stack.last_mut()
+                        && !top.in_result
+                    {
+                        if top.slots.len() >= 65_536 {
+                            top.in_result = true;
+                        } else {
+                            top.all_wide &= width == 2;
+                            top.slots.push((at, width as u8));
+                            top.units.push(unit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    modified
+}
+
 fn shared_bytes(plc: &[u8], pieces: usize, text_len: usize, len: usize) -> Option<Vec<u8>> {
     if pieces < 2 {
         return Some(Vec::new());

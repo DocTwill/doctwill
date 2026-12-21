@@ -97,8 +97,12 @@ impl Labels {
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
+        let expanded = records::expand_visible_fields(&mut doc, &table);
         if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
         {
+            if expanded {
+                self.text = Some((doc, 0));
+            }
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -157,13 +161,16 @@ impl Labels {
         if let Some((count, conflict)) = complete {
             self.pictures = anchors.resolve(&doc, &table, &data);
             self.conflict = conflict;
-            self.text = (count > 0).then_some((doc, count));
+            self.text = (count > 0 || expanded).then_some((doc, count));
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
             self.conflict = may_hide;
             if numbered {
                 return None;
+            }
+            if expanded && !may_hide {
+                self.text = Some((doc, 0));
             }
         }
         Some(())

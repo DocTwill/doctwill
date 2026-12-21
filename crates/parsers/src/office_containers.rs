@@ -69,17 +69,21 @@ impl Content {
         let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
         let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
         let canvas = has_canvas(xml);
+        let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
+            || memmem::find(xml.as_bytes(), b"instrText").is_some())
+            && super::fields::has_utf8_keyword(xml);
         if !ruby
             && !math
             && !ptab
             && !canvas
+            && !fields
             && !misplaced
             && !textual_branch(xml)
             && !loose_break(xml)
         {
             return Ok(None);
         }
-        if (ruby || math || canvas) && self.styles.is_none() {
+        if (ruby || math || canvas || fields) && self.styles.is_none() {
             self.styles = package::text(package, "word/styles.xml")
                 .ok()
                 .flatten()
@@ -108,6 +112,14 @@ impl Content {
                 "lockedCanvas" if locked_canvas(node) => {
                     through = node.range().end;
                     self.locked_canvas(node, xml, &mut edits)?;
+                }
+                "fldSimple" if fields && word(node) => {
+                    if self.simple_field(node, &mut edits)? {
+                        through = node.range().end;
+                    }
+                }
+                "p" if fields && word(node) => {
+                    self.complex_fields(node, &mut edits)?;
                 }
                 "ruby" if word(node) => {
                     let Some(run) = node
@@ -383,6 +395,150 @@ impl Content {
         self.charge(replacement.len().saturating_sub(range.len()))?;
         edits.push((range, replacement));
         Ok(())
+    }
+
+    /// Expand a resultless `<w:fldSimple w:instr="EQ ...|MACROBUTTON ..."/>`
+    /// into a visible Word run. Returns true if replaced.
+    fn simple_field(&mut self, node: Node<'_, '_>, edits: &mut Edits) -> Result<bool> {
+        let Some(instr) = package::attribute(node, "instr") else {
+            return Ok(false);
+        };
+        // Only fill in when the field carries no cached text of its own.
+        let mut has_run = false;
+        let mut all_hidden = true;
+        for desc in node.descendants().skip(1).filter(|n| word(*n)) {
+            if desc.has_tag_name("r") {
+                has_run = true;
+                if !self.hidden(desc) {
+                    all_hidden = false;
+                }
+            } else if desc.has_tag_name("t") && !desc.text().unwrap_or_default().trim().is_empty() {
+                return Ok(false);
+            }
+        }
+        if has_run && all_hidden {
+            return Ok(false);
+        }
+        let Some(rendered) = super::fields::format_visible_field(instr, true) else {
+            return Ok(false);
+        };
+        let prefix = package::prefix(node);
+        let replacement = format!(
+            "<{prefix}r><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}r>",
+            escape(&rendered)
+        );
+        self.charge(replacement.len().saturating_sub(node.range().len()))?;
+        edits.push((node.range(), replacement));
+        Ok(true)
+    }
+
+    /// Expand resultless complex fields (`<w:fldChar begin>..<w:instrText>..<w:fldChar end>`)
+    /// inside one paragraph when they are visible `EQ` or `MACROBUTTON` fields.
+    fn complex_fields(&mut self, para: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+        let mut runs = Vec::new();
+        collect_para_runs(para, &mut runs, 0);
+        if !runs.iter().any(|r| {
+            r.children()
+                .any(|c| word(c) && matches!(c.tag_name().name(), "fldChar" | "instrText"))
+        }) {
+            return Ok(());
+        }
+        struct ComplexField {
+            in_result: bool,
+            has_result: bool,
+            any_visible_instr: bool,
+            instr: String,
+        }
+        let prefix = package::prefix(para);
+        let mut stack: Vec<ComplexField> = Vec::new();
+        for run in runs {
+            let hidden = self.hidden(run);
+            for child in run.children().filter(|n| word(*n)) {
+                match child.tag_name().name() {
+                    "fldChar" => match package::attribute(child, "fldCharType") {
+                        Some("begin") => stack.push(ComplexField {
+                            in_result: false,
+                            has_result: false,
+                            any_visible_instr: false,
+                            instr: String::new(),
+                        }),
+                        Some("separate") => {
+                            if let Some(top) = stack.last_mut() {
+                                top.in_result = true;
+                            }
+                        }
+                        Some("end") => {
+                            let Some(field) = stack.pop() else {
+                                continue;
+                            };
+                            if field.has_result
+                                || !field.any_visible_instr
+                                || !stack.iter().all(|f| f.in_result)
+                            {
+                                continue;
+                            }
+                            let Some(rendered) =
+                                super::fields::format_visible_field(&field.instr, true)
+                            else {
+                                continue;
+                            };
+                            let sep = if field.in_result {
+                                String::new()
+                            } else {
+                                format!(
+                                    "<{prefix}r><{prefix}fldChar {prefix}fldCharType=\"separate\"/></{prefix}r>"
+                                )
+                            };
+                            let insertion = format!(
+                                "{sep}<{prefix}r><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}r>",
+                                escape(&rendered)
+                            );
+                            self.charge(insertion.len())?;
+                            let at = run.range().start;
+                            edits.push((at..at, insertion));
+                        }
+                        _ => {}
+                    },
+                    "instrText" => {
+                        let outer_visible = stack.len() <= 1
+                            || stack[..stack.len() - 1].iter().all(|f| f.in_result);
+                        if !hidden
+                            && outer_visible
+                            && let Some(top) = stack.last_mut()
+                            && !top.in_result
+                        {
+                            top.any_visible_instr = true;
+                            top.instr.push_str(child.text().unwrap_or_default());
+                        }
+                    }
+                    "t" => {
+                        if !hidden
+                            && let Some(top) = stack.last_mut()
+                            && top.in_result
+                            && !child.text().unwrap_or_default().is_empty()
+                        {
+                            top.has_result = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_para_runs<'a, 'i>(container: Node<'a, 'i>, out: &mut Vec<Node<'a, 'i>>, depth: usize) {
+    if depth >= 32 {
+        return;
+    }
+    for child in container.children().filter(|n| word(*n)) {
+        match child.tag_name().name() {
+            "r" => out.push(child),
+            "ins" | "moveTo" | "sdt" | "sdtContent" | "customXml" | "smartTag" | "hyperlink"
+            | "dir" | "bdo" => collect_para_runs(child, out, depth + 1),
+            _ => {}
+        }
     }
 }
 
