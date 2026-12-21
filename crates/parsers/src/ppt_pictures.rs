@@ -303,7 +303,7 @@ fn group_hidden(body: &[u8]) -> bool {
 }
 
 /// Whether a shape has positive crop on any edge ([MS-ODRAW] §2.3.23.1–4).
-fn shape_cropped(body: &[u8]) -> bool {
+pub(crate) fn shape_cropped(body: &[u8]) -> bool {
     let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
     properties(tables).any(|(property, complex, value)| {
         (CROP_TOP..=CROP_RIGHT).contains(&property) && !complex && (value as i32) > 0
@@ -311,7 +311,7 @@ fn shape_cropped(body: &[u8]) -> bool {
 }
 
 /// Whether a non-patriarch shape's anchor has zero or negative width or height.
-fn shape_zero_size(body: &[u8]) -> bool {
+pub(crate) fn shape_zero_size(body: &[u8]) -> bool {
     let patriarch = records(body)
         .find(|record| record.2 == FSP)
         .and_then(|record| record.3.get(4).copied())

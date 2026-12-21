@@ -482,6 +482,7 @@ fn read(
     }
     if let Some(labels) = labels {
         even = labels.even();
+        session.cut = Some(labels.cut(document.as_doc()));
         labels.apply(&mut ir, out);
     }
     reports::remove(&document, &mut ir);

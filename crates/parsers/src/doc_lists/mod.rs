@@ -61,6 +61,13 @@ impl Labels {
         self.even
     }
 
+    pub(super) fn cut(
+        &self,
+        doc: Option<&office_oxide::doc::DocDocument>,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.pictures.cut(doc)
+    }
+
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
             return Some(());
