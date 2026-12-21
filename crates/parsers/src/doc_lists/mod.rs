@@ -66,7 +66,15 @@ impl Labels {
             return Some(());
         };
         let mut doc = file.open_stream("WordDocument").ok()?;
-        if word(&doc, 0)? != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
+        let magic = word(&doc, 0)?;
+        if magic == 0xa5dc {
+            if let Some(lid) = records::word6_lid(&doc) {
+                doc[6..8].copy_from_slice(&lid.to_le_bytes());
+                self.text = Some((doc, 0));
+            }
+            return Some(());
+        }
+        if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
             return Some(());
         }
         let numbered = long(&doc, 0x2e6).unwrap_or(0) != 0 || long(&doc, 0x2ee).unwrap_or(0) != 0;
@@ -165,8 +173,10 @@ impl Labels {
             };
             if replace().is_ok() {
                 *bytes = copy;
-                crate::visibility::left_out(out, "text", count);
-            } else {
+                if count > 0 {
+                    crate::visibility::left_out(out, "text", count);
+                }
+            } else if count > 0 {
                 self.conflict = true;
             }
         }

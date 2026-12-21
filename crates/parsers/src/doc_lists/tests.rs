@@ -694,3 +694,78 @@ fn doc_headers_and_footers_respect_facing_pages_and_title_page() {
         ]
     );
 }
+
+#[test]
+fn word6_single_byte_codepage_follows_font_charset_and_run_language() {
+    let build = |text: &[u8], chs: u8, chpx_grp: &[u8]| {
+        let mut doc = vec![0u8; 2048];
+        // Word 6.0 / Word 95 FIB: wIdent=0xA5DC, nFib=0x0068, lid=0x0409 (en-US).
+        doc[0..2].copy_from_slice(&0xa5dcu16.to_le_bytes());
+        doc[2..4].copy_from_slice(&0x0068u16.to_le_bytes());
+        doc[6..8].copy_from_slice(&0x0409u16.to_le_bytes());
+        let fc_min = 512usize;
+        let fc_mac = fc_min + text.len() + 1;
+        put(&mut doc, 0x18, fc_min);
+        put(&mut doc, 0x1c, fc_mac);
+        put(&mut doc, 0x34, text.len() + 1);
+        doc[fc_min..fc_min + text.len()].copy_from_slice(text);
+        doc[fc_min + text.len()] = b'\r';
+
+        // Word 6 Sttbfffn at 0xD0: [u16 cbTotal], font 0 (chs=0), font 1 (chs).
+        let mut ffn = Vec::new();
+        ffn.extend_from_slice(&0u16.to_le_bytes());
+        for (c, name) in [(0u8, b"Times\0".as_slice()), (chs, b"Local\0".as_slice())] {
+            let mut rec = vec![0u8; 5];
+            rec[3] = c;
+            rec.extend_from_slice(name);
+            ffn.push(rec.len() as u8);
+            ffn.extend_from_slice(&rec);
+        }
+        let len = ffn.len() as u16;
+        ffn[0..2].copy_from_slice(&len.to_le_bytes());
+        let ffn_at = 700usize;
+        doc[ffn_at..ffn_at + ffn.len()].copy_from_slice(&ffn);
+        put(&mut doc, 0xd0, ffn_at);
+        put(&mut doc, 0xd4, ffn.len());
+
+        // Word 6 CHPX FKP on page 2 (offset 1024) + PlcBteChpx at offset 800.
+        let mut page = [0u8; 512];
+        put(&mut page, 0, fc_min);
+        put(&mut page, 4, fc_mac);
+        page[8] = 200; // CHPX at byte offset 400
+        page[400] = chpx_grp.len() as u8;
+        page[401..401 + chpx_grp.len()].copy_from_slice(chpx_grp);
+        page[511] = 1;
+        doc[1024..1536].copy_from_slice(&page);
+
+        let bte_at = 800usize;
+        put(&mut doc, bte_at, fc_min);
+        put(&mut doc, bte_at + 4, fc_mac);
+        doc[bte_at + 8..bte_at + 10].copy_from_slice(&2u16.to_le_bytes());
+        put(&mut doc, 0xb8, bte_at);
+        put(&mut doc, 0xbc, 10);
+
+        let mut bytes = Vec::new();
+        {
+            let mut file = cfb::CompoundFile::create(Cursor::new(&mut bytes)).unwrap();
+            file.create_stream("/WordDocument")
+                .unwrap()
+                .write_all(&doc)
+                .unwrap();
+        }
+        load(bytes)
+    };
+
+    // CP1251 "Привет" with sprmCFtc=1 -> font[1].chs=0xCC (RUSSIAN_CHARSET).
+    let ru = build(&[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], 0xcc, &[0x5d, 1, 0]);
+    assert_eq!(lines(&ru), ["# Привет"]);
+    assert!(!ru.metadata.fields.contains_key("hidden_content"));
+
+    // CP1250 "před" with sprmCLid=0x0405 (Czech).
+    let cz = build(&[b'p', 0xf8, b'e', b'd'], 0x00, &[0x61, 0x05, 0x04]);
+    assert_eq!(lines(&cz), ["# před"]);
+
+    // CP1252 "Café" stays Windows-1252 when no non-Western charset/lid applies.
+    let fr = build(&[b'C', b'a', b'f', 0xe9], 0x00, &[0x5d, 1, 0]);
+    assert_eq!(lines(&fr), ["# Café"]);
+}

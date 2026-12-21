@@ -157,6 +157,165 @@ pub(super) fn margins(doc: &[u8], table: &[u8]) -> (bool, Vec<bool>) {
     (even, title_pages)
 }
 
+/// Canonical single-byte non-Western LCID for a Windows LCID, or `None` for
+/// Western European (Windows-1252) and multi-byte/unmapped languages.
+fn non_western_lid(lid: u16) -> Option<u16> {
+    Some(match lid & 0x03ff {
+        0x19 | 0x02 | 0x22 | 0x23 => 0x0419, // 1251 Cyrillic
+        0x15 | 0x05 | 0x1b | 0x0e | 0x24 | 0x1a | 0x18 => 0x0415, // 1250 Central European
+        0x08 => 0x0408,                      // 1253 Greek
+        0x1f => 0x041f,                      // 1254 Turkish
+        0x0d => 0x040d,                      // 1255 Hebrew
+        0x01 => 0x0401,                      // 1256 Arabic
+        0x25..=0x27 => 0x0425,               // 1257 Baltic
+        0x2a => 0x042a,                      // 1258 Vietnamese
+        0x1e => 0x041e,                      // 874 Thai
+        _ => return None,
+    })
+}
+
+/// Canonical single-byte non-Western LCID for a Windows `LOGFONT` charset
+/// byte (`FFN.chs`), or `None` for Western/symbol/OEM/CJK charsets.
+fn charset_lid(chs: u8) -> Option<u16> {
+    Some(match chs {
+        0xa1 => 0x0408, // GREEK_CHARSET, 1253
+        0xa2 => 0x041f, // TURKISH_CHARSET, 1254
+        0xa3 => 0x042a, // VIETNAMESE_CHARSET, 1258
+        0xb1 => 0x040d, // HEBREW_CHARSET, 1255
+        0xb2 => 0x0401, // ARABIC_CHARSET, 1256
+        0xba => 0x0425, // BALTIC_CHARSET, 1257
+        0xcc => 0x0419, // RUSSIAN_CHARSET, 1251
+        0xde => 0x041e, // THAI_CHARSET, 874
+        0xee => 0x0415, // EASTEUROPE_CHARSET, 1250
+        _ => return None,
+    })
+}
+
+/// Decode `sprmCFtc` (0x5D), `sprmCLid` (0x61), and `sprmCFSpec` (0x75) from
+/// a Word 6.0 / Word 95 single-byte-opcode CHPX `grpprl`.
+fn word6_chpx(mut grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
+    let (mut ftc, mut lid, mut special) = (None, None, false);
+    while let Some(&op) = grp.first() {
+        grp = &grp[1..];
+        let size = match op {
+            83 => 0,
+            65..=67 | 71 | 75 | 85..=92 | 94 | 98 | 100 | 102 | 104 | 117 | 118 => 1,
+            69 | 72 | 80 | 93 | 96 | 97 | 99 | 101 | 107 | 109 | 110 => 2,
+            73 | 95 => 3,
+            70 => 4,
+            68 | 74 | 81 | 82 | 103 | 105 | 106 | 108 => usize::from(take(&mut grp, 1)?[0]),
+            _ => return None,
+        };
+        let val = take(&mut grp, size)?;
+        match op {
+            93 => ftc = word(val, 0),
+            97 => lid = word(val, 0),
+            117 => special = val[0] != 0,
+            _ => {}
+        }
+    }
+    Some((ftc, lid, special))
+}
+
+/// Infer the effective single-byte non-Western LCID for a Word 6.0 / Word 95
+/// document whose FIB `lid` defaults to Windows-1252, using its font table
+/// (`Sttbfffn`, FIB 0xD0) and character runs (`PlcBteChpx`, FIB 0xB8).
+pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
+    if doc.len() < 0x180 || word(doc, 0)? != 0xa5dc {
+        return None;
+    }
+    let flags = word(doc, 0x0a)?;
+    // Skip encrypted, 2-byte (`fExtChar`), or Macintosh-charset files.
+    if flags & 0x1100 != 0 || word(doc, 0x14)? == 0x0100 {
+        return None;
+    }
+    if non_western_lid(word(doc, 0x06)?).is_some() {
+        return None;
+    }
+    // Parse Word 6 Sttbfffn at 0xD0: [u16 cbTotal] followed by [u8 cb, FFN...].
+    let mut fonts = Vec::new();
+    let (fc_ffn, lcb_ffn) = (long(doc, 0xd0)? as usize, long(doc, 0xd4)? as usize);
+    if lcb_ffn > 2
+        && let Some(ffn) = doc.get(fc_ffn..fc_ffn.checked_add(lcb_ffn)?)
+    {
+        let mut pos = 2usize;
+        while pos < ffn.len() {
+            let cb = usize::from(ffn[pos]);
+            if cb == 0 || pos + 1 + cb > ffn.len() {
+                break;
+            }
+            fonts.push(ffn.get(pos + 4).copied().unwrap_or(0));
+            pos += 1 + cb;
+        }
+    }
+    let (fc_min, fc_mac) = (long(doc, 0x18)? as usize, long(doc, 0x1c)? as usize);
+    let (fc_bte, lcb_bte) = (long(doc, 0xb8)? as usize, long(doc, 0xbc)? as usize);
+    if fc_mac <= fc_min || lcb_bte < 10 || !(lcb_bte - 4).is_multiple_of(6) {
+        return None;
+    }
+    let bte = doc.get(fc_bte..fc_bte.checked_add(lcb_bte)?)?;
+    let pages = (lcb_bte - 4) / 6;
+    let mut votes: HashMap<u16, usize> = HashMap::new();
+    let mut western = 0usize;
+    for i in 0..pages {
+        let pn = usize::from(word(bte, (pages + 1) * 4 + i * 2)?);
+        let Some(page) = doc.get(pn.checked_mul(512)?..pn.checked_add(1)?.checked_mul(512)?) else {
+            continue;
+        };
+        let crun = usize::from(page[511]);
+        if (crun + 1) * 4 + crun > 511 {
+            continue;
+        }
+        for r in 0..crun {
+            let fc0 = (long(page, r * 4)? as usize).max(fc_min);
+            let fc1 = (long(page, (r + 1) * 4)? as usize).min(fc_mac);
+            if fc1 <= fc0 {
+                continue;
+            }
+            let Some(slice) = doc.get(fc0..fc1) else {
+                continue;
+            };
+            let hi = slice.iter().filter(|&&b| b >= 0x80).count();
+            if hi == 0 {
+                continue;
+            }
+            let boff = usize::from(page[(crun + 1) * 4 + r]);
+            let (ftc, run_lid, special) = if boff == 0 {
+                (None, None, false)
+            } else {
+                let at = boff * 2;
+                let cb = usize::from(*page.get(at)?);
+                page.get(at + 1..at + 1 + cb)
+                    .and_then(word6_chpx)
+                    .unwrap_or((None, None, false))
+            };
+            if special {
+                continue;
+            }
+            let inferred = ftc
+                .and_then(|id| fonts.get(usize::from(id)).copied())
+                .and_then(charset_lid)
+                .or_else(|| run_lid.and_then(non_western_lid))
+                .or_else(|| {
+                    ftc.is_none()
+                        .then(|| fonts.first().copied().and_then(charset_lid))
+                        .flatten()
+                });
+            if let Some(lid) = inferred {
+                *votes.entry(lid).or_insert(0) += hi;
+            } else {
+                western += hi;
+            }
+        }
+    }
+    let total = western + votes.values().sum::<usize>();
+    votes
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .filter(|&(_, count)| count * 2 > total)
+        .map(|(lid, _)| lid)
+}
+
 /// [MS-DOC] §2.4.6.5: in a paragraph style, the first LPUpx after
 /// xstzName is a PAPX. Resolve base styles once, in inheritance order.
 fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
