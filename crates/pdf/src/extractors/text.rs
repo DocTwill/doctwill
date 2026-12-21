@@ -877,8 +877,13 @@ pub(crate) fn is_monospace_font(font_name: &str) -> bool {
         "consolas",
         "menlo",
         "fira code",
+        "firacode",
         "fira mono",
+        "firamono",
         "source code",
+        "sourcecode",
+        "jetbrains",
+        "cascadia",
         "inconsolata",
         "cmtt",   // pdfTeX Computer Modern Typewriter
         "lmmono", // Latin Modern Mono (pdfTeX)
@@ -2261,6 +2266,14 @@ impl TjBuffer {
                     || name.contains("CONSOLAS")
                     || name.contains("MONO")
                     || name.contains("FIXED")
+                    || name.contains("FIRACODE")
+                    || name.contains("FIRA CODE")
+                    || name.contains("SOURCECODE")
+                    || name.contains("SOURCE CODE")
+                    || name.contains("INCONSOLATA")
+                    || name.contains("MENLO")
+                    || name.contains("JETBRAINS")
+                    || name.contains("CASCADIA")
             });
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters

@@ -2013,7 +2013,22 @@ impl MarkdownOutputConverter {
                     let numeric_punct = matches!(plain_last, Some('.' | ',' | ':'))
                         && plain_before_last.is_some_and(|c| c.is_ascii_digit())
                         && next_first.is_some_and(|c| c.is_ascii_digit());
+                    // Touching `.` / `:` in code or qualified identifiers
+                    // (`bufio.NewReader`, `ctx.AES4Strings`, `std::Vec`,
+                    // `0:indLF`) sits at zero horizontal gap across a font
+                    // switch; never inject a sentence-break space inside it.
+                    let touching_code_punct = {
+                        let em = prev.span.font_size.max(span.span.font_size).max(1.0);
+                        let raw_gap = span.span.bbox.x - (prev.span.bbox.x + prev.span.bbox.width);
+                        matches!(plain_last, Some('.' | ':'))
+                            && (-em * 0.25..=em * 0.03).contains(&raw_gap)
+                            && (prev.span.is_monospace
+                                || span.span.is_monospace
+                                || prev.span.text.trim() == "."
+                                || prev.span.text.trim() == ":")
+                    };
                     let punct_boundary = !numeric_punct
+                        && !touching_code_punct
                         && prev_last
                             .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
                         && next_first.is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());

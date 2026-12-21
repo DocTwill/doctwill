@@ -145,3 +145,70 @@ def test_decimal_point_in_italic_math_font_stays_plain_between_digits(tmp_path):
     assert "0.193" in doc.content, doc.content
     assert "1.045" in doc.content, doc.content
     assert "*.*" not in doc.content, doc.content
+
+
+def test_type3_monospace_code_preserves_touching_dots_and_parens(tmp_path):
+    """Chrome/Skia emits syntax-highlighted monospace code as chunked Type3
+    fonts sharing a `/FontDescriptor /FontName /FiraCode-Regular` (no
+    `/BaseFont`), placing `.` and `(` in separate font spans at zero gap.
+    Resolving `/FontDescriptor /FontName` for Type3, recognizing `FiraCode`,
+    and guarding touching `.`/`:` in `punct_boundary` keeps `bufio.NewReader(rs)`
+    intact without dropping punctuation or injecting a space after `.`."""
+    fd = b"<</Type/FontDescriptor/FontName/FiraCode-Regular/Flags 4/CapHeight 750/StemV 188>>"
+    tu8 = stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n"
+        b"1 begincodespacerange <00><FF> endcodespacerange\n"
+        b"13 beginbfchar "
+        b"<01><0062><02><0075><03><0066><04><0069><05><006F>"
+        b"<06><004E><07><0065><08><0077><09><0052><0A><0061>"
+        b"<0B><0064><0C><0072><0D><0073> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    tu5 = stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n"
+        b"1 begincodespacerange <00><FF> endcodespacerange\n"
+        b"4 beginbfchar <01><002E><02><0028><03><0029><04><002C> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    gproc = stream(b"600 0 d0")
+    f8 = (
+        b"<</Type/Font/Subtype/Type3/FontMatrix[.001 0 0 .001 0 0]/FirstChar 0/LastChar 13"
+        b"/FontBBox[0 -200 600 800]/ToUnicode 8 0 R/FontDescriptor 7 0 R"
+        b"/Widths[600 600 600 600 600 600 600 600 600 600 600 600 600 600]"
+        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0 /g0]>>>>"
+    )
+    f5 = (
+        b"<</Type/Font/Subtype/Type3/FontMatrix[.001 0 0 .001 0 0]/FirstChar 0/LastChar 4"
+        b"/FontBBox[0 -200 600 800]/ToUnicode 9 0 R/FontDescriptor 7 0 R"
+        b"/Widths[600 600 600 600 600]"
+        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0 /g0]>>>>"
+    )
+    # 10pt * 0.600 = 6.0pt per glyph (zero gap across font switches).
+    content = (
+        b"BT /F8 10 Tf 72 700 Td <0102030405> Tj "
+        b"/F5 10 Tf 30 0 Td <01> Tj "
+        b"/F8 10 Tf 6 0 Td <06070809070A0B070C> Tj "
+        b"/F5 10 Tf 54 0 Td <02> Tj "
+        b"/F8 10 Tf 6 0 Td <0C0D> Tj "
+        b"/F5 10 Tf 12 0 Td <0304> Tj ET\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F8 5 0 R/F5 6 0 R>>>>>>"
+        ),
+        4: stream(content),
+        5: f8,
+        6: f5,
+        7: fd,
+        8: tu8,
+        9: tu5,
+        10: gproc,
+    }
+    out = doctwill.load(write(tmp_path / "type3_firacode.pdf", objects)).content
+    assert "bufio.NewReader(rs)," in out, out
+    assert "bufio. NewReader" not in out, out

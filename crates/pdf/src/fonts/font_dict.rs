@@ -1114,8 +1114,10 @@ impl FontInfo {
             reason: "Font object is not a dictionary".to_string(),
         })?;
 
-        // Extract BaseFont (required)
-        let base_font = font_dict
+        // Extract BaseFont (required on Type1/TrueType/Type0; Type3 omits
+        // /BaseFont per ISO 32000-1 §9.6.5 Table 112 and may name its face in
+        // /FontDescriptor /FontName).
+        let mut base_font = font_dict
             .get("BaseFont")
             .and_then(|obj| obj.as_name())
             .unwrap_or("Unknown")
@@ -1206,56 +1208,64 @@ impl FontInfo {
             raw_ascent,
             raw_descent,
             mut has_font_program,
-        ) = if let Some(descriptor_ref) = font_dict
-            .get("FontDescriptor")
-            .and_then(|obj| obj.as_reference())
-        {
-            // Load the FontDescriptor object
-            if let Ok(descriptor_obj) = doc.load_object(descriptor_ref) {
-                if let Some(descriptor_dict) = descriptor_obj.as_dict() {
-                    let weight = descriptor_dict
-                        .get("FontWeight")
-                        .and_then(|weight_obj| weight_obj.as_integer())
-                        .map(|w| w as i32);
-
-                    let descriptor_flags = descriptor_dict
-                        .get("Flags")
-                        .and_then(|flags_obj| flags_obj.as_integer())
-                        .map(|f| f as i32);
-
-                    let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
-                        sv_obj
-                            .as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| sv_obj.as_integer().map(|i| i as f32))
-                    });
-
-                    let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
-                        obj.as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| obj.as_integer().map(|i| i as f32))
-                    });
-
-                    let descent_value = descriptor_dict.get("Descent").and_then(|obj| {
-                        obj.as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| obj.as_integer().map(|i| i as f32))
-                    });
-
-                    // Load embedded font data from FontFile2 (TrueType), FontFile (Type 1), or FontFile3 (CFF/OpenType)
-                    // IMPORTANT: Track whether font is TrueType or CFF - only TrueType fonts have cmaps!
-                    //
-                    // Key presence is recorded separately from extraction
-                    // success: a present-but-undecodable font program means
-                    // the document intended to be self-contained, which
-                    // downstream gates (CJK predefined-CIDFont substitution)
-                    // must distinguish from "no program at all".
-                    let has_font_program = descriptor_dict.contains_key("FontFile2")
-                        || descriptor_dict.contains_key("FontFile3")
-                        || descriptor_dict.contains_key("FontFile");
-                    let (embedded_font, is_truetype_font) = if let Some(ff2_obj) =
-                        descriptor_dict.get("FontFile2")
+        ) = if let Some(descriptor_obj) = font_dict.get("FontDescriptor").and_then(|obj| {
+            if let Some(descriptor_ref) = obj.as_reference() {
+                doc.load_object(descriptor_ref).ok()
+            } else {
+                Some(obj.clone())
+            }
+        }) {
+            if let Some(descriptor_dict) = descriptor_obj.as_dict() {
+                if base_font == "Unknown" {
+                    if let Some(fn_name) = descriptor_dict.get("FontName").and_then(|o| o.as_name())
                     {
+                        if !fn_name.is_empty() {
+                            base_font = fn_name.to_string();
+                        }
+                    }
+                }
+                let weight = descriptor_dict
+                    .get("FontWeight")
+                    .and_then(|weight_obj| weight_obj.as_integer())
+                    .map(|w| w as i32);
+
+                let descriptor_flags = descriptor_dict
+                    .get("Flags")
+                    .and_then(|flags_obj| flags_obj.as_integer())
+                    .map(|f| f as i32);
+
+                let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
+                    sv_obj
+                        .as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| sv_obj.as_integer().map(|i| i as f32))
+                });
+
+                let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
+                    obj.as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| obj.as_integer().map(|i| i as f32))
+                });
+
+                let descent_value = descriptor_dict.get("Descent").and_then(|obj| {
+                    obj.as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| obj.as_integer().map(|i| i as f32))
+                });
+
+                // Load embedded font data from FontFile2 (TrueType), FontFile (Type 1), or FontFile3 (CFF/OpenType)
+                // IMPORTANT: Track whether font is TrueType or CFF - only TrueType fonts have cmaps!
+                //
+                // Key presence is recorded separately from extraction
+                // success: a present-but-undecodable font program means
+                // the document intended to be self-contained, which
+                // downstream gates (CJK predefined-CIDFont substitution)
+                // must distinguish from "no program at all".
+                let has_font_program = descriptor_dict.contains_key("FontFile2")
+                    || descriptor_dict.contains_key("FontFile3")
+                    || descriptor_dict.contains_key("FontFile");
+                let (embedded_font, is_truetype_font) =
+                    if let Some(ff2_obj) = descriptor_dict.get("FontFile2") {
                         log::info!("Font '{}' has FontFile2 entry (TrueType)", base_font);
                         program_ref = ff2_obj.as_reference();
                         let font_data = ff2_obj
@@ -1389,19 +1399,16 @@ impl FontInfo {
                         (None, false)
                     };
 
-                    (
-                        weight,
-                        descriptor_flags,
-                        stem_v_value,
-                        embedded_font,
-                        is_truetype_font,
-                        ascent_value,
-                        descent_value,
-                        has_font_program,
-                    )
-                } else {
-                    (None, None, None, None, false, None, None, false)
-                }
+                (
+                    weight,
+                    descriptor_flags,
+                    stem_v_value,
+                    embedded_font,
+                    is_truetype_font,
+                    ascent_value,
+                    descent_value,
+                    has_font_program,
+                )
             } else {
                 (None, None, None, None, false, None, None, false)
             }
