@@ -41,9 +41,9 @@ the last entry says which commit the release became.
    benchmark's own files.
 
    *Changed on 21 December, before any request was sent, at the owner's word:* the answers are asked again tonight for
-   every reader, because an audit changed the search index for all readers alike, and the answering server of our own
-   (NTU) alone would take about 13 hours. So the requests are answered on machines rented from vast.ai that run the same
-   model and engine. Each request (one question and the passages found for it) goes to them; our setup writes no
+   every reader, because an audit changed the search index for every reader cut into windows alike, and our own
+   answering server alone would take about 13 hours. So the requests are answered on machines rented from vast.ai that
+   run the same model and engine. Each request (one question and the passages found for it) goes to them; our setup writes no
    request to their disks, no file of the benchmark is copied there, and the machines are destroyed after the run. The
    Gemini Embedding 2 trial sends the texts and questions that it encodes to Google's Vertex AI, as its first round did.
 
