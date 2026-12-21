@@ -119,8 +119,8 @@ Words that are really there, average over the files for which the reader gave wo
 | Excel with macros | **89.7 %** | – | 62.0 % | 62.9 % | 33.8 % | 53.9 % | – |
 
 Counted over all words together, a few very large files decide the result; most of all where a reader cuts the largest
-workbooks short or does not read them, and in PowerPoint, where Tika with its default settings also prints slide masters
-and speaker notes. Words found, over all words:
+workbooks short or does not read them, and in PowerPoint, where Tika with its default settings also prints slide
+masters. Words found, over all words:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
