@@ -185,3 +185,47 @@ def test_tagged_ordered_list_and_note_labels_do_not_get_bullet_prefix(tmp_path):
     assert "- (a)" not in doc.content, doc.content
     assert "- 1" not in lines, doc.content
     assert "Footnote body text." in doc.content, doc.content
+
+
+def test_scrambled_same_line_mcids_inside_one_tagged_block_read_left_to_right(tmp_path):
+    """Acrobat's auto-tagger can list MCIDs of one single horizontal LTR line
+    out of visual order inside one `<Span>` (e.g. `/K [ 4 2 0 1 3 5 ]`). When
+    all pieces share one tagged block and one horizontal baseline and form a
+    contiguous LTR line, they must be sorted left-to-right."""
+    # Exact Helvetica advances at 18pt / 14pt:
+    # "Range" (14pt): R(722)+a(556)+n(556)+g(556)+e(556) = 2946 -> 41.24pt -> x=72..113.24
+    # "R" (14pt): 722 -> 10.11pt -> x=113.24..123.35
+    # "s in Class" (14pt): s(500)+ (278)+i(222)+n(556)+ (278)+C(722)+l(222)+a(556)+s(500)+s(500) = 4334 -> 60.68pt -> x=123.35..184.03
+    # "R" (14pt): 722 -> 10.11pt -> x=184.03..194.14
+    # "oom appli" (14pt): o(556)+o(556)+m(833)+ (278)+a(556)+p(556)+p(556)+l(222)+i(222) = 4335 -> 60.69pt -> x=194.14..254.83
+    # "C" (14pt): 722 -> 10.11pt -> x=254.83..264.94
+    # "ation" (14pt): x=264.94
+    content = (
+        b"/Span<</MCID 0>>BDC BT /F 14 Tf 72 700 Td (Range) Tj ET EMC\n"
+        b"/Span<</MCID 1>>BDC BT /F 14 Tf 113.24 700 Td (R) Tj ET EMC\n"
+        b"/Span<</MCID 2>>BDC BT /F 14 Tf 123.35 700 Td (s in Class) Tj ET EMC\n"
+        b"/Span<</MCID 3>>BDC BT /F 14 Tf 184.03 700 Td (R) Tj ET EMC\n"
+        b"/Span<</MCID 4>>BDC BT /F 14 Tf 194.14 700 Td (oom appli) Tj ET EMC\n"
+        b"/Span<</MCID 5>>BDC BT /F 14 Tf 254.83 700 Td (C) Tj ET EMC\n"
+        b"/Span<</MCID 6>>BDC BT /F 14 Tf 264.94 700 Td (ation) Tj ET EMC\n"
+        b"/P<</MCID 7>>BDC BT /F 11 Tf 72 660 Td (Submit application by email.) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 14 0 R]>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/K 13 0 R>>",
+        # Scrambled MCID order inside one <Span>, exactly like Acrobat XFA output:
+        13: b"<</Type/StructElem/S/Span/P 12 0 R/Pg 3 0 R/K[5 3 1 0 2 4 6]>>",
+        14: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 7>>",
+    }
+    doc = doctwill.load(write(tmp_path / "scrambled_span.pdf", objects))
+    assert "RangeRs in ClassRoom appliCation" in doc.content, doc.content
+    assert "Submit application by email." in doc.content, doc.content

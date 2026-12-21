@@ -19387,6 +19387,10 @@ impl PdfDocument {
         // documents are no-ops.
         self.apply_actualtext_to_ordered_spans(page_index, &mut ordered_spans);
 
+        // Repair single-line LTR tagged blocks whose MCIDs were listed out of
+        // visual X order by an auto-tagger (e.g. Acrobat XFA small-caps spans).
+        Self::repair_scrambled_tagged_ltr_lines(&mut ordered_spans);
+
         // Tag spans inside /Link annotations with their URI.
         self.apply_link_annotations_to_ordered_spans(page_index, &mut ordered_spans, reading_frame);
 
@@ -19400,6 +19404,104 @@ impl PdfDocument {
         let markdown = converter.convert_with_tables(&ordered_spans, &tables, &pipeline_config)?;
 
         Ok(Self::join_soft_hyphen_wraps(&markdown))
+    }
+
+    /// Repair scrambled same-baseline LTR spans inside a single tagged block.
+    ///
+    /// Auto-taggers (such as Adobe Acrobat adding XFA fields over an InDesign
+    /// PDF) occasionally list the MCIDs of one single horizontal line out of
+    /// visual order inside one `<Span>`/`<P>` (`block_id`), e.g.
+    /// `/K [10 8 6 4 3 5 7 9 11]`, ripping individual small-caps letters out
+    /// above the rest of the line. When a contiguous same-`block_id`,
+    /// same-baseline horizontal LTR slice has a strict backwards X jump and its
+    /// X-sorted non-whitespace spans form one contiguous line (no column
+    /// gutter), restore visual left-to-right order.
+    fn repair_scrambled_tagged_ltr_lines(ordered_spans: &mut [crate::pipeline::OrderedTextSpan]) {
+        use crate::pipeline::ReadingOrderSource;
+        let is_eligible = |s: &crate::pipeline::OrderedTextSpan| -> bool {
+            let r = &s.span;
+            s.block_id.is_some()
+                && s.order_info.source == ReadingOrderSource::StructureTree
+                && r.wmode == 0
+                && r.rotation_degrees.abs() < 1.0
+                && !r.mirrored
+                && !r.rtl_draw_logical
+                && !r.rtl_keep_order
+                && r.bbox.x.is_finite()
+                && r.bbox.y.is_finite()
+                && r.bbox.width.is_finite()
+                && r.font_size.is_finite()
+                && r.font_size > 0.0
+                && !crate::text::bidi::looks_rtl(&r.text)
+        };
+
+        let mut i = 0;
+        let mut any_reordered = false;
+        while i < ordered_spans.len() {
+            let Some(bid) = ordered_spans[i].block_id else {
+                i += 1;
+                continue;
+            };
+            let y_ref = ordered_spans[i].span.bbox.y;
+            let mut max_fs = ordered_spans[i].span.font_size.max(0.0);
+            let mut j = i + 1;
+            while j < ordered_spans.len() && ordered_spans[j].block_id == Some(bid) {
+                let s = &ordered_spans[j];
+                let next_max_fs = max_fs.max(s.span.font_size);
+                if !s.span.bbox.y.is_finite()
+                    || !y_ref.is_finite()
+                    || (s.span.bbox.y - y_ref).abs() > 0.35 * next_max_fs.max(1.0)
+                {
+                    break;
+                }
+                max_fs = next_max_fs;
+                j += 1;
+            }
+
+            let slice = &mut ordered_spans[i..j];
+            let first_role = slice[0].struct_role;
+            if slice.len() >= 2
+                && slice
+                    .iter()
+                    .all(|s| is_eligible(s) && s.struct_role == first_role)
+            {
+                let ink_indices: Vec<usize> = slice
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.span.text.trim().is_empty())
+                    .map(|(k, _)| k)
+                    .collect();
+                if ink_indices.len() >= 2
+                    && ink_indices
+                        .windows(2)
+                        .any(|w| slice[w[0]].span.bbox.x > slice[w[1]].span.bbox.x + 1.0)
+                {
+                    let mut sorted_ink = ink_indices;
+                    sorted_ink.sort_by(|&a, &b| {
+                        crate::utils::safe_float_cmp(slice[a].span.bbox.x, slice[b].span.bbox.x)
+                            .then_with(|| a.cmp(&b))
+                    });
+                    let contiguous = sorted_ink.windows(2).all(|w| {
+                        let left = &slice[w[0]].span;
+                        let right = &slice[w[1]].span;
+                        right.bbox.x - (left.bbox.x + left.bbox.width) <= 2.5 * max_fs
+                    });
+                    if contiguous {
+                        slice.sort_by(|a, b| {
+                            crate::utils::safe_float_cmp(a.span.bbox.x, b.span.bbox.x)
+                                .then_with(|| a.reading_order.cmp(&b.reading_order))
+                        });
+                        any_reordered = true;
+                    }
+                }
+            }
+            i = j;
+        }
+        if any_reordered {
+            for (idx, s) in ordered_spans.iter_mut().enumerate() {
+                s.reading_order = idx;
+            }
+        }
     }
 
     /// Build the resource-name → colour-space-object map from a resolved
