@@ -481,7 +481,25 @@ class DocumentGraph:
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
                 if not lines and measure(prefix + unit) > max_size:
-                    for part in _split(unit, prefix, max_size, measure):
+                    split_body, split_prefix = unit, prefix
+                    if b.kind == "procedure" and unit.startswith("Macro "):
+                        body_lines = unit.split("\n")
+                        kept = [body_lines[0]]
+                        consumed = 1
+                        while consumed < len(body_lines):
+                            nxt = body_lines[consumed]
+                            if nxt.startswith(("Starts ", "Called by ")) or nxt.endswith(
+                                ("that changed", "were selected", "were double-clicked", "were right-clicked")
+                            ):
+                                kept.append(nxt)
+                                consumed += 1
+                            else:
+                                break
+                        preamble = "\n".join(kept)
+                        rest = "\n".join(body_lines[consumed:])
+                        if rest and measure(prefix + preamble + "\n" + rest[:1]) <= max_size // 4:
+                            split_body, split_prefix = rest, prefix + preamble + "\n"
+                    for part in _split(split_body, split_prefix, max_size, measure):
                         lines.append(part)
                         members.append(b)
                         if first_row:

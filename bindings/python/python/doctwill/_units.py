@@ -153,6 +153,11 @@ def units(packet, primary=None, size=UNIT, measure=None):
         table_of[first : last + 1] = [-1] * (last + 1 - first)
         columns[-1] = names if tokens(names) <= size // 2 else ""
         written[-1] = names
+    # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
+    # later search units so every split stretch keeps the macro name, what starts it, and any active
+    # enclosing condition or loop header.
+    proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
+    proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
         a < b
@@ -161,6 +166,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             or bool(spans and owner[i] is None)
             or (rule is not None and i <= rule)
             or i in marks
+            or i in proc_headers
         )
         for i, (a, b) in enumerate(lines)
     ]
@@ -213,10 +219,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         used = 0
 
     def carry_heading():
-        """Keep the trailing context in order, with its already measured cost."""
+        """Keep the trailing context or dangling procedure condition in order, with its measured cost."""
         nonlocal current, used
         split = len(current)
-        while split and current[split - 1][4]:
+        while split and (current[split - 1][4] or current[split - 1][5] in proc_openers):
             split -= 1
         carry = current[split:]
         del current[split:]
@@ -230,7 +236,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         """The room of a unit that starts at line i, after the heading above it, unless the unit starts
         with one of its own or that heading is long, and the column names of its table."""
         nonlocal heading, room
-        heading = "" if context[i] or tokens(above) > size // 4 else above
+        if i in proc_scopes and not context[i]:
+            heading = proc_scopes[i]
+        else:
+            heading = "" if context[i] or tokens(above) > size // 4 else above
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
         room -= tokens(names) + 1 if names else 0
@@ -251,6 +260,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
             and owner[i] is not None
             and owner[i] == current[-1][3]
             and not context[i]
+            and i not in proc_openers
+            and current[-1][5] not in proc_headers
+            and current[-1][5] not in proc_openers
             and used + n < room
         ):
             current[-1][1] = b
@@ -282,12 +294,94 @@ def units(packet, primary=None, size=UNIT, measure=None):
         else:
             current.append([a, b, n, owner[i], context[i], i])
             used += n + 1
-        if context[i] and i not in marks:
+        if i in proc_headers:
+            above = proc_headers[i]
+        elif context[i] and i not in marks:
             above = text[a:b]
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
     return result
+
+
+def _procedure_headers(packet, text, lines, limit, tokens):
+    """Map header and trigger lines of each macro or source block to the preamble repeated on later units."""
+    kind = packet.get("kind")
+    if kind not in {"procedure", "code"}:
+        return {}
+    headers = {}
+    i = 0
+    while i < len(lines):
+        a, b = lines[i]
+        line = text[a:b]
+        if kind == "code" and line.startswith("Source of "):
+            headers[i] = line
+            i += 1
+            continue
+        if kind == "procedure" and line.startswith("Macro "):
+            parts = [line]
+            end = i + 1
+            while end < len(lines):
+                ca, cb = lines[end]
+                nxt = text[ca:cb]
+                if nxt.startswith(("Starts ", "Called by ", "Gets ", "Shares ")) or nxt.endswith(
+                    ("that changed", "were selected", "were double-clicked", "were right-clicked")
+                ):
+                    if nxt != "Starts from Excel’s Macros dialog":
+                        candidate = "\n".join([*parts, nxt])
+                        if tokens(candidate) <= limit:
+                            parts.append(nxt)
+                    end += 1
+                else:
+                    break
+            joined = "\n".join(parts)
+            for j in range(i, end):
+                headers[j] = joined
+            i = end
+            continue
+        i += 1
+    return headers
+
+
+def _procedure_scopes(packet, text, lines, proc_headers, limit, tokens):
+    """For each line inside a procedure block, compute the macro preamble plus active enclosing
+    branch/loop opener lines (e.g. `• for ...:`, `• if ...:`) within `limit`, and return the set of
+    block-opener line indexes so a split never strands an opener at the end of a unit."""
+    if packet.get("kind") != "procedure":
+        return {}, set()
+    scopes = {}
+    openers = set()
+    base = ""
+    stack: list[tuple[int, str]] = []
+    for i, (a, b) in enumerate(lines):
+        line = text[a:b]
+        if i in proc_headers:
+            base = proc_headers[i]
+            if line.startswith("Macro "):
+                stack.clear()
+            continue
+        stripped = line.lstrip(" ")
+        if not stripped.startswith("• "):
+            if base and tokens(base) <= limit:
+                scopes[i] = base
+            continue
+        indent = len(line) - len(stripped)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if base or stack:
+            chosen = []
+            # Prefer innermost condition/loop headers first while keeping outer-to-inner order.
+            for _, opener in reversed(stack):
+                trial = "\n".join(([base] if base else []) + [opener, *chosen])
+                if tokens(trial) <= limit:
+                    chosen.insert(0, opener)
+            joined = "\n".join(([base] if base else []) + chosen)
+            if joined and tokens(joined) <= limit:
+                scopes[i] = joined
+        if stripped.rstrip().endswith(":"):
+            openers.add(i)
+            stack.append((indent, line))
+    return scopes, openers
 
 
 def _distinguish(pieces, primary, lettering, size, tokens):

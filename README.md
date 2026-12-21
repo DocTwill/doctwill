@@ -93,16 +93,15 @@ F7: =MAX(0,E7-D7) → 4
 
 Macro Purchasing.CreateOrder (lines 1–9) · sub
 Starts when you click the button “Create order” at H3 on sheet Stock
-• for each iteration, reads column F of sheet Stock, in a row found at run time (line 5)
-• if the condition holds during the loop, calls AddLine (line 5)
-…
-• writes to Order!B2 (line 7)
+• for each r from 4 to 7 (line 4):
+  • if To order (column F of sheet Stock, row r) is more than 0, calls AddLine with r (line 5)
+    Purchasing.AddLine (lines 11–16). This procedure writes Part (column A of sheet Stock, row r) to column A of sheet Order, row n.
+• writes today's date to Date (Order!B2) (line 7)
 • shows a message “The order is ready. Check it before you send it.” (line 8)
-Line 5 has unresolved actions or runtime values.
+The names of columns stand in row 3 of sheet Stock.
 ~~~
 
-A macro's description says what the macro reads, writes and starts, and which button starts it; it does not yet say
-under which conditions or with which values. A formula's result is the one that Excel stored. Hidden sheets, rows,
+A macro's description says what the macro tests, repeats, reads, writes and starts, with column names and what triggers it (worksheet buttons, Ribbon controls, workbook/sheet/form events and UserForm control captions); pass `include_macro_source=True` to include the VBA source behind it. Passages also carry conditional formatting, data validation, linked controls, named values/formulas, and sanitized Power Query (`DataMashup`) definitions. A formula's result is the one that Excel stored. Hidden sheets, rows,
 columns and values stay out of the text; the document counts the hidden sheets, and the hidden rows and columns that
 hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
@@ -317,7 +316,7 @@ Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, 
 | PDF | Text in reading order, headings, tables with and without lines, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in order, tables, grouped shapes; charts of PPTX as tables of the values that the file stores for them, while a chart in PPT and PPS stays an embedded object and one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas and macros of XLSX and XLSM |
+| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |

@@ -29,7 +29,7 @@ from ._native import (
 from ._row_units import separate_tables
 from ._title import lead, title
 from ._units import place
-from ._workflows import add_workflows
+from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
 from .layout import DocumentGraph, _native_graph, _pages, _slides
@@ -257,12 +257,20 @@ def _renamed(value, key=None):
 
 def _linked(doc, name, size, count):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
-    flows = doc.metadata["workflows"]
-    if not (flows["procedures"] or flows["controls"]):
+    flows = doc.metadata.get("workflows")
+    if not flows or not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
     graph = DocumentGraph(name.name, doc.metadata["sha256"])
-    sheets = {name: graph.add("sheet", name, {"sheet": name}) for name in doc.metadata["sheet_names"]}
+    sheet_names = list(doc.metadata.get("sheet_names") or ())
+    if not sheet_names:
+        sheet_names = list(
+            dict.fromkeys(
+                s for b in doc.blocks if isinstance(b.get("source"), dict) and (s := b["source"].get("sheet"))
+            )
+        )
+    sheets = {sheet: graph.add("sheet", sheet, {"sheet": sheet}) for sheet in sheet_names}
     add_workflows(graph, flows)
+    add_source(graph, flows, size, count_tokens)
     for block in graph.blocks:
         if block.kind != "procedure":
             continue
@@ -286,7 +294,7 @@ def _linked(doc, name, size, count):
                     sheet=sheet,
                     range=cells,
                 )
-    packets = _packets(doc, graph, size, frozenset({"procedure", "control"}))
+    packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}))
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
     budget = max(4096, size * 8)
@@ -331,7 +339,16 @@ def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
     )
 
 
-def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_calls=32):
+def _one(
+    name,
+    data,
+    size,
+    ocr,
+    video=None,
+    max_video_seconds=None,
+    max_video_calls=32,
+    include_macro_source=False,
+):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
     fmt, notice = route(path.name, data)
@@ -356,9 +373,13 @@ def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_ca
             video=video,
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
+            include_macro_source=include_macro_source,
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
         return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
+    if fmt == "xls":
+        options["include_workflows"] = True
+        options["include_macro_source"] = include_macro_source
     if fmt in ("ppt", "pps"):
         doc, notes = Loader(**options)._deck(reader_name.name, data)
     else:
@@ -385,10 +406,15 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
         return result
+    linked = []
     try:
         graph = _graph(doc, data, reader_name, ocr, notes)
         graph.filename = path.name
         result.chunks = _packets(doc, graph, size)
+        if meta.get("format") == "xls" and "workflows" in meta:
+            linked = _linked(doc, reader_name, size, len(result.chunks))
+            for chunk in linked:
+                chunk["document"]["name"] = path.name
         result.warnings.extend(graph.warnings)
         if noted := {b.source["slide"] for b in graph.blocks if b.kind == "notes"}:
             # A slide that shows only its speaker notes has text in the passages. hidden_content still counts the
@@ -401,7 +427,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         graph = DocumentGraph(path.name, meta["sha256"])
         _native_graph(graph, reader_name, None, doc)
         result.chunks = _packets(doc, graph, size)
-    if not result.chunks and not meta.get("incomplete_svg"):
+    if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
         meta.get("incomplete")
@@ -415,6 +441,8 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "partial"
         if not result.warnings:
             result.warnings.append("Review incomplete context or packet limitations.")
+    if linked:
+        result.chunks.extend(linked)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 
@@ -429,6 +457,7 @@ def ingest(
     max_video_calls: int = 32,
     workers: int | None = None,
     max_batch_bytes: int | None = None,
+    include_macro_source: bool = False,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
 
@@ -436,6 +465,10 @@ def ingest(
     TAR or iterable of individual inputs. chunk_size bounds passage text in
     ordinary o200k tokens (minimum 4, default 4096). Metadata is separate.
     Use packet.units for search or records() for one index text per packet.
+
+    include_macro_source adds the VBA source of macro workbooks with its line
+    numbers, behind the description of each macro. Source code can hold
+    passwords, server names and paths, so it is off by default.
 
     OCR and video readings are off by default. The optional recording limits
     are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
@@ -449,7 +482,11 @@ def ingest(
         stream = _parsed(
             source,
             Loader(
-                ocr=ocr, video=video, max_video_seconds=max_video_seconds, max_video_calls=max_video_calls
+                ocr=ocr,
+                video=video,
+                max_video_seconds=max_video_seconds,
+                max_video_calls=max_video_calls,
+                include_macro_source=include_macro_source,
             ),
             workers,
             max_batch_bytes,

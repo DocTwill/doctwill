@@ -387,7 +387,7 @@ class AgentDocument:
                         "id": self._ids[node.id],
                         "kind": node.kind,
                         "source": node.source,
-                        "summary": node.text,
+                        "summary": node.attributes.get("summary") or node.text,
                         "references": self._dependencies(node),
                         "targets": [self._ids[e["target"]] for e in edges],
                         "unresolved": node.attributes.get("unresolved", 0)
@@ -660,9 +660,11 @@ class AgentDocument:
             return
         item["limitations"].append("incomplete evidence: increase max_size before answering")
         for field in ("drawing", "context", "program", "data"):
+            if field not in item:
+                continue
+            item.pop(field)
             if _fits(item, max_size, measure):
                 break
-            item.pop(field, None)
         if not _fits(item, max_size, measure):
             raise ValueError("max_size cannot hold the text and its citations")
         yield item
@@ -892,24 +894,61 @@ class AgentDocument:
                 return 1, -i
             return 2, -i
 
+        # Pack context nodes in priority order using per-item token estimates so large
+        # reference lists stay linear instead of re-encoding the full packet per candidate.
+        exact = getattr(measure, "_counter", None) or measure
+        base = {**packet, "context_nodes": [], "context_omitted": len(refs)}
         chosen = {}
-        for i in sorted(range(len(refs)), key=priority):
-            ref = refs[i]
-            options = [ref]
-            if "value" in ref and "source" in ref:
-                options.append({k: v for k, v in ref.items() if k not in ("kind", "title")})
-            else:
-                options.append({k: ref[k] for k in ("id", "title", "signal") if k in ref})
-            for option in options:
-                candidate = {**chosen, i: option}
+        if _fits(base, budget, measure):
+            used = exact(_encode(base))
+            order = sorted(range(len(refs)), key=priority)
+            kept_order = []
+            resyncs = 0
+            last_resync_used = -1
+            for i in order:
+                ref = refs[i]
+                options = [ref]
+                if "value" in ref and "source" in ref:
+                    options.append({k: v for k, v in ref.items() if k not in ("kind", "title")})
+                else:
+                    options.append({k: ref[k] for k in ("id", "title", "signal") if k in ref})
+                picked = None
+                for option in options:
+                    step = exact(_encode(option)) + 1
+                    if used + step <= budget:
+                        picked = (option, step)
+                        break
+                if picked is None and resyncs < 3 and chosen and used != last_resync_used:
+                    trial = {
+                        **packet,
+                        "context_nodes": [chosen[n] for n in sorted(chosen)],
+                        "context_omitted": len(refs) - len(chosen),
+                    }
+                    real = exact(_encode(trial))
+                    resyncs += 1
+                    last_resync_used = real
+                    if real < used:
+                        used = real
+                        for option in options:
+                            step = exact(_encode(option)) + 1
+                            if used + step <= budget:
+                                picked = (option, step)
+                                break
+                if picked is not None:
+                    chosen[i], step = picked
+                    used += step
+                    kept_order.append(i)
+                elif used >= budget - 4:
+                    break
+            while chosen:
                 trial = {
                     **packet,
-                    "context_nodes": [candidate[n] for n in sorted(candidate)],
-                    "context_omitted": len(refs) - len(candidate),
+                    "context_nodes": [chosen[n] for n in sorted(chosen)],
+                    "context_omitted": len(refs) - len(chosen),
                 }
                 if _fits(trial, budget, measure):
-                    chosen = candidate
                     break
+                chosen.pop(kept_order.pop())
         compact = [chosen[n] for n in sorted(chosen)]
         # A workbook row with lots of formula edges can still be partitioned.
         # Split only when the complete primary record itself was not clipped.

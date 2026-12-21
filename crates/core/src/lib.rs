@@ -287,6 +287,10 @@ pub struct Options {
     pub include_formulas: bool,
     /// Collect static spreadsheet workflow evidence, without running any macros.
     pub include_workflows: bool,
+    /// Add the source code of each macro to the workflow evidence, with its line numbers. Code can
+    /// hold passwords, server names and paths. The source of a locked project or of a hidden sheet
+    /// stays out.
+    pub include_macro_source: bool,
     /// Retain nonempty cells and merge anchors before Markdown escaping.
     pub include_table_cells: bool,
 }

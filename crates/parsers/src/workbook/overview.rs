@@ -341,6 +341,114 @@ impl Entry {
     }
 }
 
+/// Whether a defined-name expression references any hidden sheet, cell, table or hidden name.
+pub(super) fn concealed_expr(
+    labels: &Labels<'_>,
+    parts: &Parts,
+    structured: &Tables,
+    expr: &str,
+) -> bool {
+    let mut pending = vec![(expr, 0u8)];
+    let mut left = 2048usize;
+    while let Some((text, depth)) = pending.pop() {
+        if depth > 8 || text.len() > 8192 {
+            return true;
+        }
+        for (token, _) in pieces(text) {
+            let Some(next) = left.checked_sub(1) else {
+                return true;
+            };
+            left = next;
+            match token {
+                Token::Name { sheet, name } => {
+                    let scope = sheet.and_then(unquoted);
+                    if let Some(scope) = &scope
+                        && parts.hides(scope)
+                    {
+                        return true;
+                    }
+                    if let Some(found) = parts.name(scope.as_deref().unwrap_or(""), name) {
+                        if found.hidden {
+                            return true;
+                        }
+                        pending.push((&found.text, depth + 1));
+                    }
+                }
+                Token::Place { sheet, first, last } => {
+                    let Some(sheet) = sheet else {
+                        return true;
+                    };
+                    if parts.file(sheet).is_some() {
+                        continue;
+                    }
+                    let Some(name) = unquoted(sheet) else {
+                        return true;
+                    };
+                    if parts.hides(&name) {
+                        return true;
+                    }
+                    let Some(on) = labels.sheet(&name) else {
+                        return true;
+                    };
+                    let (start, end) = super::calculations::span(first, last);
+                    if labels.visibility(on, calamine::Dimensions { start, end })
+                        != Visibility::Visible
+                    {
+                        return true;
+                    }
+                }
+                Token::Table(sheet, table) => {
+                    if sheet
+                        .and_then(unquoted)
+                        .is_some_and(|name| parts.hides(&name))
+                    {
+                        return true;
+                    }
+                    let Some((on, area)) = structured.resolve(table, 0, (0, 0)) else {
+                        return true;
+                    };
+                    if labels.visibility(on, area) != Visibility::Visible {
+                        return true;
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    false
+}
+
+/// Visible defined names that hold constants or formulas rather than a fixed cell range.
+fn named_formulas(labels: &Labels<'_>, parts: &Parts, structured: &Tables) -> Option<Entry> {
+    let mut items = Vec::new();
+    for name in parts.names() {
+        let text = name.text.trim();
+        if text.is_empty() || text.starts_with('#') || name.place().is_some() {
+            continue;
+        }
+        if concealed_expr(labels, parts, structured, text) {
+            continue;
+        }
+        items.push(format!(
+            "{} (={})",
+            clip(&name.name, NAME),
+            clip(text, WORDS)
+        ));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    let line = format!("Named values and formulas: {}", some(&items, NAMES));
+    let proof = labels
+        .book
+        .sheets
+        .first()
+        .map(|s| json!({"sheet": s.name}))
+        .into_iter()
+        .collect();
+    Some(Entry { line, proof })
+}
+
 /// The names of cells that show, with their cells.
 fn names(labels: &Labels<'_>, parts: &Parts) -> Option<Entry> {
     let names = parts.names().filter_map(|name| {
@@ -366,6 +474,7 @@ pub(super) fn passage(
     document: &Document,
     tables: &[Vec<Table<'_>>],
     structured: &Tables,
+    queries: &[super::queries::Summary],
 ) {
     let fields = &document.metadata.fields;
     let none = Value::Null;
@@ -382,7 +491,7 @@ pub(super) fn passage(
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let diagrams = tabs.get(sheets.len()..).unwrap_or_default();
-    if sheets.len() + diagrams.len() < 2 && procedures.is_empty() {
+    if sheets.len() + diagrams.len() < 2 && procedures.is_empty() && queries.is_empty() {
         return;
     }
     let mut files = std::collections::BTreeMap::new();
@@ -419,9 +528,10 @@ pub(super) fn passage(
             json!({"sheet":name}),
         ));
     }
-    // Macros that start by themselves are the ones that nobody looks for.
+    // Macros that start by themselves (or from Ribbon customUI) are listed in the overview.
     let bound = controls
         .iter()
+        .filter(|control| !text(control, "sheet").is_empty())
         .map(|control| (text(control, "module"), text(control, "procedure")));
     let bound: HashSet<_> = bound.collect();
     let when = |p: &Value| -> Vec<String> {
@@ -429,7 +539,12 @@ pub(super) fn passage(
         triggers.map(str::to_owned).collect()
     };
     let starts = |p: &&Value| {
-        !bound.contains(&own(p)) && when(p).iter().any(|when| when.starts_with("when "))
+        !bound.contains(&own(p))
+            && when(p).iter().any(|when| {
+                when.starts_with("when ")
+                    || when.starts_with("before ")
+                    || when.starts_with("after ")
+            })
     };
     let starts: Vec<_> = procedures.iter().filter(starts).collect();
     let (first, rest) = starts.split_at(starts.len().min(THINGS));
@@ -468,6 +583,26 @@ pub(super) fn passage(
         entries.push(Entry { line, proof });
     }
     entries.extend(names(labels, parts));
+    entries.extend(named_formulas(labels, parts, structured));
+    if !queries.is_empty() {
+        let items: Vec<String> = queries
+            .iter()
+            .map(|q| match &q.target {
+                Some(target) => format!("{} (to {target})", clip(&q.name, NAME)),
+                None => clip(&q.name, NAME),
+            })
+            .collect();
+        let proof: Vec<Value> = queries
+            .iter()
+            .take(COLUMNS)
+            .map(|q| json!({"part": q.part, "query": q.name}))
+            .collect();
+        let line = format!(
+            "Power Query and data connections: {}",
+            some(&items, COLUMNS)
+        );
+        entries.push(Entry { line, proof });
+    }
     if !files.is_empty() {
         let (files, mut proof): (Vec<_>, Vec<_>) = files.into_iter().unzip();
         let line = format!("Values from other files: {}", some(&files, COLUMNS));

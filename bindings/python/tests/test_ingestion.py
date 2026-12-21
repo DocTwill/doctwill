@@ -24,6 +24,7 @@ def test_one_policy_for_zip_and_directory(tmp_path):
         "max_video_calls",
         "workers",
         "max_batch_bytes",
+        "include_macro_source",
     ]
     assert signature.parameters["chunk_size"].default == 4096
     assert signature.parameters["ocr"].default is None

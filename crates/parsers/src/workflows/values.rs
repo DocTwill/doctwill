@@ -2,7 +2,10 @@
 //! checking it. In particular a missing operand never exposes a quoted fragment.
 use super::lex::{Syntax, Words};
 use regex::Regex;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 const TEXT: usize = 1024;
 pub(super) const HOME: &str = "[workbook folder]";
@@ -11,6 +14,10 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
 ).unwrap()
 });
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
 
 pub(super) fn safe(s: &str) -> bool {
     if s.contains(char::REPLACEMENT_CHARACTER)
@@ -29,14 +36,127 @@ pub(super) fn safe(s: &str) -> bool {
         })
 }
 
+/// A variable or a parameter whose name says that it holds something that nobody should read. Short
+/// names count only as a whole word: `pw`, `strPin`.
+pub(super) fn private(name: &str) -> bool {
+    if !safe(name) {
+        return true;
+    }
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in name.chars() {
+        if matches!(c, '_' | '.') || c.is_ascii_digit() || c.is_uppercase() && small {
+            words.push(String::new());
+        }
+        small = c.is_lowercase();
+        if c.is_alphabetic() {
+            words.last_mut().unwrap().extend(c.to_lowercase());
+        }
+    }
+    // Names come here in small letters too, so that `strpin` has to fall apart without them.
+    let short = |word: &str| {
+        matches!(
+            word,
+            "pw" | "pass" | "psw" | "pswd" | "pin" | "kw" | "mdp" | "clave" | "login"
+        )
+    };
+    let kinds = [
+        "str", "txt", "my", "user", "usr", "new", "old", "db", "sql", "admin",
+    ];
+    words.iter().any(|word| {
+        let rest = |kind: &str| word.strip_prefix(kind).is_some_and(short);
+        short(word) || kinds.iter().any(|kind| rest(kind))
+    })
+}
+
 pub(super) fn public(s: &str) -> bool {
     safe(s) && !s.contains(['\\', '/', '=']) && !s.contains(HOME)
+}
+
+/// Whether a formula string written by a macro is local and safe to include in prose.
+/// Permits Excel operators, R1C1 relative integer offsets (`RC[1]`, `R[-1]C[2]`), and short
+/// public string literals, while blocking external workbook refs (`[other.xlsx]`), hyperlinks,
+/// web/RTD calls, file paths, secrets, and long opaque tokens.
+fn safe_formula(s: &str) -> bool {
+    if !s.starts_with('=')
+        || s.len() > 240
+        || s.contains(char::REPLACEMENT_CHARACTER)
+        || s.contains(['\\', '\n', '\r'])
+        || s.contains("://")
+        || s.contains("//")
+        || s.chars().any(|c| c.is_control() && !c.is_whitespace())
+    {
+        return false;
+    }
+    let compact: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
+        .collect();
+    if SECRET.is_match(&compact) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    for blocked in ["hyperlink(", "webservice(", "rtd(", "call(", "register.id("] {
+        if lower.contains(blocked) {
+            return false;
+        }
+    }
+    if s.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let mut chars = s[1..].chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut lit = String::new();
+                let mut closed = false;
+                for ch in chars.by_ref() {
+                    if ch == '"' {
+                        closed = true;
+                        break;
+                    }
+                    lit.push(ch);
+                }
+                if !closed || lit.len() > 32 || !public(&lit) {
+                    return false;
+                }
+            }
+            '[' => {
+                // Allow only signed R1C1 relative integer offsets (`[1]`, `[-2]`), never `[book.xlsx]`.
+                let mut inner = String::new();
+                let mut closed = false;
+                for ch in chars.by_ref() {
+                    if ch == ']' {
+                        closed = true;
+                        break;
+                    }
+                    inner.push(ch);
+                }
+                let digits_part = inner.strip_prefix('-').unwrap_or(&inner);
+                if !closed
+                    || digits_part.is_empty()
+                    || digits_part.len() > 6
+                    || !digits(digits_part)
+                {
+                    return false;
+                }
+            }
+            ']' => return false,
+            _ if c.is_alphanumeric() || "=(),:+-*/.^%<>& $!_'".contains(c) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 #[derive(Default)]
 pub(super) struct Values {
     pub local: HashMap<String, String>,
     pub constants: HashMap<String, String>,
+    /// Constants whose value has no words here.
+    pub unknown: HashSet<String>,
 }
 
 impl Values {
@@ -61,25 +181,29 @@ impl Values {
             .or_else(|| self.constants.get(k))
             .map(String::as_str)
     }
-    /// A plain value or a purely local arithmetic formula. Strings embedded
-    /// in formulas, linked files, queries and hyperlinks stay out.
+    /// A plain value or a safe local Excel formula (including comparisons, R1C1 offsets and short
+    /// public literals). External workbook links, hyperlinks, web/RTD calls, paths and secrets stay out.
     pub fn written(&self, t: &Words, formula: bool) -> String {
         let Some(s) = self.text(t) else {
             return String::new();
         };
-        if s.starts_with('=')
-            && formula
-            && safe(&s)
-            && s.chars()
-                .all(|c| c.is_alphanumeric() || "=(),:+-*/. $".contains(c))
-            && !s[1..].contains('=')
-        {
+        if s.starts_with('=') && formula && safe_formula(&s) {
             return format!(" with formula {s}");
         }
         if !public(&s) || !s.contains(|c: char| !c.is_control()) {
             return String::new();
         }
         format!(" with value “{s}”")
+    }
+    /// A value that is known without running the macro, as a reader sees it.
+    pub fn shown(&self, t: &Words) -> Option<String> {
+        let text = self.text(t).filter(|s| public(s))?;
+        let number = text.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+        Some(match text.trim() {
+            "" => return None,
+            _ if number => text,
+            _ => format!("“{text}”"),
+        })
     }
     pub fn text(&self, t: &Words) -> Option<String> {
         self.expression(t, false)
@@ -122,7 +246,12 @@ impl Values {
                     value.push(' ');
                     1
                 }
-                (k, _, _) if !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()) => {
+                // The sign of a fraction is a word of its own.
+                (k, ".", d) if digits(k) && digits(d) => {
+                    value.push_str(&format!("{k}.{d}"));
+                    3
+                }
+                (k, _, _) if digits(k) => {
                     value.push_str(k);
                     1
                 }
@@ -147,7 +276,7 @@ impl Values {
     }
     pub fn assignment(&mut self, name: &str, t: &Words, constant: bool) {
         self.local.remove(name);
-        if !safe(name) {
+        if private(name) {
             return;
         }
         if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {

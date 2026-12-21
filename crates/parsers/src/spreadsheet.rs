@@ -335,7 +335,17 @@ fn read(
         .collect();
     let (mut shapes, whole) = super::sheet_shapes::read(out, bytes, session, &names, &visibility)?;
     if session.options.include_workflows {
-        super::workflows::inspect(out, bytes, &visibility, &names, &shapes, whole);
+        let named = session.book.is_some();
+        super::workflows::inspect(
+            out,
+            bytes,
+            &visibility,
+            &names,
+            &shapes,
+            whole,
+            named,
+            session.options.include_macro_source,
+        );
     }
     let mut worksheet_merges = serde_json::Map::new();
     let mut remaining = out.limits.max_cells;

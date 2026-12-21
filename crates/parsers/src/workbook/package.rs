@@ -46,6 +46,56 @@ impl<'a> Package<'a> {
         text
     }
 
+    /// Read an optional XML part (UTF-8 or UTF-16 with BOM) without marking unrelated parts lost.
+    pub fn optional_xml(&mut self, path: &str) -> Option<String> {
+        let index = crate::sheet_media::find(&self.zip, path)?;
+        let exact = self.zip.name_for_index(index)?.ok()?.into_owned();
+        let bytes = crate::tree::bytes(&mut self.zip, &exact).ok()?;
+        let text = match bytes.as_slice() {
+            [0xff, 0xfe, rest @ ..] => encoding_rs::UTF_16LE
+                .decode_without_bom_handling_and_without_replacement(rest)?
+                .into_owned(),
+            [0xfe, 0xff, rest @ ..] => encoding_rs::UTF_16BE
+                .decode_without_bom_handling_and_without_replacement(rest)?
+                .into_owned(),
+            _ => String::from_utf8(bytes).ok()?,
+        };
+        if text.len() > self.left {
+            return None;
+        }
+        self.left -= text.len();
+        Some(text)
+    }
+
+    pub fn has(&self, path: &str) -> bool {
+        crate::sheet_media::find(&self.zip, path).is_some()
+    }
+
+
+    pub fn remaining(&self) -> usize {
+        self.left
+    }
+
+    /// Custom XML item parts in package order, skipping `itemProps` and `_rels`.
+    pub fn custom_xml_parts(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for name in self.zip.file_names().flatten() {
+            let clean = name.trim_start_matches('/');
+            let lower = clean.to_ascii_lowercase();
+            if lower.starts_with("customxml/")
+                && lower.ends_with(".xml")
+                && !lower.contains("_rels/")
+                && !lower
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|file| file.starts_with("itemprops"))
+            {
+                found.push(clean.to_owned());
+            }
+        }
+        found
+    }
+
     /// The relationships of a part in the order of its file.
     pub fn links(&mut self, part: &str) -> Vec<Link> {
         let Some((folder, name)) = part.rsplit_once('/') else {

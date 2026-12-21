@@ -1,9 +1,12 @@
 //! Passages of what is drawn on the sheets: texts, charts with their values, and text read in
 //! pictures.
+use super::labels::{Labels, Visibility};
 use super::model::Sheet;
-use super::packet::{CELL, Maker, Packet, node};
+use super::packet::{CELL, Maker, Packet, node, range};
+use super::parts::{self, Parts};
 use super::rows::clip;
-use crate::spreadsheet::address;
+use crate::spreadsheet::{address, area};
+use calamine::Dimensions;
 use doctwill_core::{Block, Document, Kind, Source, is_amount};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -60,14 +63,21 @@ fn is_read(block: &Block) -> bool {
 }
 
 /// What text boxes, other shapes and controls say. Those of a sheet share a passage, and each is
-/// cited by its own cell. An object that starts a macro has a passage with that macro, so its text
-/// is not told here again.
+/// cited by its own cell. An object that starts a macro has a passage with that macro, and a form
+/// control linked to cells has a passage of its own, so neither is told here again.
 pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
     let from = maker.packets.len();
     let head = clip(&sheet.name, 160);
-    for shape in sheet.shapes.iter().filter(|shape| shape.action.is_none()) {
+    for shape in sheet
+        .shapes
+        .iter()
+        .filter(|shape| shape.action.is_none() && shape.link.is_none() && shape.range.is_none())
+    {
         let lines = shape.lines.iter().flat_map(|line| line.split('\n'));
         let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+        if lines.is_empty() {
+            continue;
+        }
         if shape.is_picture() {
             lines[0].insert_str(0, "Picture: ");
         }
@@ -85,6 +95,228 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
             maker.packets.push(Packet {
                 category: "prose",
                 kind: "text",
+                context: vec![sheet.name.clone()],
+                units: maker.units_of(&text),
+                text,
+                evidence: vec![evidence],
+                nodes: vec![node(
+                    id,
+                    "sheet",
+                    &sheet.name,
+                    "native",
+                    json!({"sheet": sheet.name}),
+                )],
+                lead: head.clone(),
+                cost: (used, 2 * used + proof),
+                ..Default::default()
+            });
+        }
+    }
+    maker.join(from);
+}
+
+enum ControlTarget {
+    Cells(usize, Dimensions),
+    Hidden,
+    Else,
+}
+
+fn control_target(
+    labels: &Labels<'_>,
+    parts: &Parts,
+    index: usize,
+    formula: &str,
+) -> ControlTarget {
+    let expr = formula.trim().trim_start_matches('=').trim();
+    if expr.is_empty() {
+        return ControlTarget::Else;
+    }
+    let check = |on: usize, dims: Dimensions| {
+        if labels.visibility(on, dims) == Visibility::Hidden {
+            ControlTarget::Hidden
+        } else {
+            ControlTarget::Cells(on, dims)
+        }
+    };
+    if let Some(dims) = area(expr) {
+        return check(index, dims);
+    }
+    let sheet_name = &labels.book.sheets[index].name;
+    let resolved = parts::place(expr).or_else(|| {
+        let named = parts.name(sheet_name, expr)?;
+        if named.hidden {
+            return Some((String::new(), Dimensions::default()));
+        }
+        named.place().filter(|_| !parts::moves(&named.text))
+    });
+    match resolved {
+        Some((name, _)) if name.is_empty() || parts.hides(&name) => ControlTarget::Hidden,
+        Some((name, dims)) => match labels.sheet(&name) {
+            Some(on) => check(on, dims),
+            None => ControlTarget::Else,
+        },
+        None => ControlTarget::Else,
+    }
+}
+
+fn describe_link(labels: &Labels<'_>, index: usize, target: ControlTarget) -> String {
+    let ControlTarget::Cells(on, dims) = target else {
+        return match target {
+            ControlTarget::Hidden => "a hidden cell".into(),
+            _ => "another cell or formula".into(),
+        };
+    };
+    let other = &labels.book.sheets[on];
+    let mut place = range(dims.start, dims.end);
+    if on != index {
+        place = format!("{}!{place}", other.name);
+    }
+    let label = if dims.start == dims.end {
+        labels.name(on, dims.start.0, dims.start.1).say()
+    } else {
+        None
+    };
+    let now = (dims.start == dims.end && !labels.hides(on, dims.start))
+        .then(|| other.at(dims.start.0, dims.start.1))
+        .flatten()
+        .map(|cell| clip(other.shown(cell), 80))
+        .filter(|s| !s.is_empty());
+    let detail = match now {
+        Some(val) => format!("{place}, now {val}"),
+        None => place,
+    };
+    match label {
+        Some(name) => format!("{name} ({detail})"),
+        None => detail,
+    }
+}
+
+fn describe_range(labels: &Labels<'_>, index: usize, target: ControlTarget) -> String {
+    let ControlTarget::Cells(on, dims) = target else {
+        return match target {
+            ControlTarget::Hidden => "a hidden range".into(),
+            _ => "another range".into(),
+        };
+    };
+    let other = &labels.book.sheets[on];
+    let mut place = range(dims.start, dims.end);
+    if on != index {
+        place = format!("{}!{place}", other.name);
+    }
+    let label = (dims.start.1 == dims.end.1)
+        .then(|| labels.column(on, dims.start.1, dims.start.0, dims.end.0))
+        .flatten();
+    let mut values = Vec::new();
+    let mut more = labels.visibility(on, dims) != Visibility::Visible;
+    let mut row = dims.start.0;
+    for seen in 0.. {
+        let at = other.cells.partition_point(|cell| cell.row < row);
+        let Some(next) = other.cells.get(at).filter(|cell| cell.row <= dims.end.0) else {
+            break;
+        };
+        if seen == 256 || values.len() > 24 {
+            more = true;
+            break;
+        }
+        for cell in other.row(next.row, dims.start.1, dims.end.1) {
+            if labels.hides(on, (cell.row, cell.column)) {
+                continue;
+            }
+            let shown = clip(other.shown(cell), 80);
+            if !shown.is_empty() {
+                values.push(shown);
+                if values.len() > 24 {
+                    more = true;
+                    break;
+                }
+            }
+        }
+        row = next.row + 1;
+    }
+    values.truncate(24);
+    if more && !values.is_empty() {
+        values.push("…".into());
+    }
+    let listed = values.join(", ");
+    let place = match label {
+        Some(name) => format!("{name} ({place})"),
+        None => place,
+    };
+    if listed.is_empty() {
+        place
+    } else {
+        format!("{place}: {listed}")
+    }
+}
+
+/// Passages for visible form and ActiveX controls linked to worksheet cells or input ranges.
+pub(super) fn controls(
+    maker: &mut Maker<'_>,
+    labels: &Labels<'_>,
+    parts: &Parts,
+    index: usize,
+    id: &str,
+) {
+    let sheet = &labels.book.sheets[index];
+    let from = maker.packets.len();
+    let head = format!("{} › Controls", clip(&sheet.name, 160));
+    for shape in sheet
+        .shapes
+        .iter()
+        .filter(|shape| shape.link.is_some() || shape.range.is_some())
+    {
+        let kind = match shape.kind.as_deref() {
+            Some("Checkbox") => "Check box",
+            Some("Drop") => "Drop-down list",
+            Some("List") => "List box",
+            Some("Radio") => "Option button",
+            Some("Scroll") => "Scroll bar",
+            Some("Spin") => "Spin button",
+            _ => "Control",
+        };
+        let label = shape.label();
+        let title = if label.is_empty() {
+            kind.to_owned()
+        } else {
+            format!("{kind} “{}”", clip(&label, 120))
+        };
+        let at = shape
+            .at
+            .map(|(row, column)| format!(" at {}", address(row, column)))
+            .unwrap_or_default();
+        let mut details = Vec::new();
+        if let Some(fmla_range) = &shape.range {
+            let target = control_target(labels, parts, index, fmla_range);
+            details.push(format!(
+                "options from {}",
+                describe_range(labels, index, target)
+            ));
+        }
+        if let Some(fmla_link) = &shape.link {
+            let target = control_target(labels, parts, index, fmla_link);
+            details.push(format!(
+                "linked to {}",
+                describe_link(labels, index, target)
+            ));
+        }
+        if let Some(action) = &shape.action {
+            let target = action.strip_prefix("[0]!").unwrap_or(action);
+            details.push(format!("starts {}", clip(target, 120)));
+        }
+        let line = format!("{title}{at}: {}", details.join("; "));
+        for (n, (text, _)) in maker.pack(&head, &[line]).into_iter().enumerate() {
+            let mut evidence = json!({"id": maker.id(), "sheet": sheet.name});
+            if let Some((row, column)) = shape.at {
+                evidence["cell"] = json!(address(row, column));
+            }
+            if n > 0 {
+                evidence["part"] = json!(n + 1);
+            }
+            let used = maker.count(&text) + 1;
+            let proof = 2 * CELL + maker.count(&sheet.name);
+            maker.packets.push(Packet {
+                category: "prose",
+                kind: "rule",
                 context: vec![sheet.name.clone()],
                 units: maker.units_of(&text),
                 text,

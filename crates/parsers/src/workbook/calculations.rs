@@ -140,7 +140,7 @@ pub(super) fn span(first: Corner, last: Corner) -> (Position, Position) {
 }
 
 /// A name that could be read together with the signs of the formula stands between quotes.
-fn apart(name: String) -> String {
+pub(super) fn apart(name: String) -> String {
     let signs = [
         '+', '-', '−', '–', '*', '/', '=', '×', '÷', '(', '&', '<', '>',
     ];
@@ -152,7 +152,8 @@ fn apart(name: String) -> String {
 }
 
 /// A name, an address, and what else there is to say about the cells. Where there are words for
-/// them, the address is an aside.
+/// them, the address is an aside. For an unnamed cross-sheet range with row/column labels, keep
+/// the sheet name outside the aside so search can still find the referenced sheet.
 fn compose(name: Option<String>, written: &str, extent: Option<String>) -> String {
     let name = name.map(|s| apart(whole(&s)));
     let extent = extent.map(|s| whole(&s));
@@ -161,7 +162,12 @@ fn compose(name: Option<String>, written: &str, extent: Option<String>) -> Strin
             format!("{name} ({}{extent})", aside(&format!("{written}: ")))
         }
         (Some(name), None) => name + &aside(&format!(" ({written})")),
-        (None, Some(extent)) => aside(&format!("{written} (")) + &extent + &aside(")"),
+        (None, Some(extent)) => match written.rsplit_once('!') {
+            Some((sheet, cells)) => {
+                format!("{sheet}{} ({extent})", aside(&format!("!{cells}")))
+            }
+            None => aside(&format!("{written} (")) + &extent + &aside(")"),
+        },
         (None, None) => written.to_owned(),
     }
 }

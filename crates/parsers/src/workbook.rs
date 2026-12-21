@@ -7,6 +7,7 @@
 mod calculations;
 mod drawn;
 mod expression;
+mod formatting;
 mod formula;
 mod labels;
 mod layout;
@@ -17,6 +18,7 @@ mod overview;
 mod package;
 mod packet;
 mod parts;
+mod queries;
 mod regions;
 mod rows;
 mod rules;
@@ -41,6 +43,7 @@ impl<'a> Notes<'a> {
     pub(crate) fn open(bytes: &'a [u8]) -> Option<Self> {
         package::Package::open(bytes).map(Self)
     }
+
 
     /// The cells of one sheet part that hold a note or a comment.
     pub(crate) fn cells(&mut self, part: &str) -> impl Iterator<Item = (u32, u32)> {
@@ -110,7 +113,7 @@ impl Workbook {
 
 /// Writes the passages of a workbook that `spreadsheet::xlsx` has read.
 pub(crate) fn describe(
-    document: Document,
+    mut document: Document,
     book: Book,
     bytes: &[u8],
     size: usize,
@@ -157,12 +160,27 @@ pub(crate) fn describe(
     let mut package = package::Package::open(bytes);
     let parts = package.as_mut().map(parts::read).unwrap_or_default();
     let labels = labels::Labels::new(&book, &tables);
+    crate::workflows::name(&mut document.metadata.fields, Some(&labels));
+    let dxfs = if book.sheets.iter().any(|s| {
+        book.hidden
+            .get(&s.name)
+            .is_some_and(|h| !h.unclear && h.rest.contains("conditionalFormatting"))
+    }) {
+        package
+            .as_mut()
+            .map(formatting::read_dxfs)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = &ids[sheet.name.as_str()];
         if let Some(package) = &mut package {
             notes::passages(&mut maker, &labels, package, index, id);
         }
+        drawn::controls(&mut maker, &labels, &parts, index, id);
         rules::passages(&mut maker, &labels, &parts, &structured, index, id);
+        formatting::passages(&mut maker, &labels, &parts, &structured, &dxfs, index, id);
     }
     let mut untold = 0;
     let mut bytes = book.description_limit;
@@ -174,7 +192,28 @@ pub(crate) fn describe(
             untold += calculations.passages(&mut maker, index, id, &mut room, &mut bytes);
         }
     }
-    overview::passage(&mut maker, &labels, &parts, &document, &tables, &structured);
+    let mut query_lost = Vec::new();
+    let queries = match &mut package {
+        Some(package) => queries::passages(
+            &mut maker,
+            &labels,
+            &parts,
+            &structured,
+            package,
+            &ids,
+            &mut query_lost,
+        ),
+        None => Vec::new(),
+    };
+    overview::passage(
+        &mut maker,
+        &labels,
+        &parts,
+        &document,
+        &tables,
+        &structured,
+        &queries,
+    );
     maker.finish();
     if document.metadata.fields.contains_key("package_recovered") {
         for packet in &mut maker.packets {
@@ -184,6 +223,7 @@ pub(crate) fn describe(
     let mut lost = lost(&document, &book);
     let unread = package.into_iter().flat_map(|package| package.lost);
     lost.extend(unread.map(|part| format!("{part} cannot be read.")));
+    lost.extend(query_lost);
     if untold > 0 {
         let reason = if bytes == 0 {
             format!(

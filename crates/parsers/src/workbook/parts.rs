@@ -89,6 +89,18 @@ impl Parts {
         self.away.contains(&sheet.to_lowercase())
     }
 
+    /// Whether the workbook hides any sheet.
+    pub fn has_hidden_sheets(&self) -> bool {
+        !self.away.is_empty()
+    }
+
+    /// Every defined name matching `name` regardless of scope or visibility.
+    pub fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Name> {
+        self.names
+            .iter()
+            .filter(move |item| item.name.eq_ignore_ascii_case(name))
+    }
+
     /// What a name stands for in a formula of this sheet, or after the name of this sheet.
     pub fn name(&self, sheet: &str, name: &str) -> Option<&Name> {
         let own = self.tabs.get(&sheet.to_lowercase());

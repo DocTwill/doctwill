@@ -331,3 +331,24 @@ def test_only_a_button_is_called_a_button(tmp_path):
         "Option button “Bar”",
         "Button “Los”",
     ]
+
+
+def test_named_constants_and_formulas_appear_when_visible_and_stay_out_when_hidden(tmp_path):
+    def build(book, bold):
+        costs(book, bold, hidden=True)
+        book.define_name("FlatHandlingFee", "=25.5")
+        book.define_name("CurrencyCode", '="EUR"')
+        book.define_name("ActiveRows", "=OFFSET(Plan!$A$4,0,0,COUNTA(Plan!$A:$A)-1,1)")
+        book.define_name("SecretFormula", "=OFFSET('X-HIDDEN'!$A$1,0,0,5,1)")
+        book.define_name("IndirectSecret", "=Geheim*2")
+
+    doc = read(tmp_path, build)
+    (packet,) = overview(doc)
+    text = packet["text"]
+    assert "Named values and formulas:" in text
+    assert "FlatHandlingFee (=25.5)" in text
+    assert 'CurrencyCode (="EUR")' in text
+    assert "ActiveRows (=OFFSET(Plan!$A$4,0,0,COUNTA(Plan!$A:$A)-1,1))" in text
+    assert "SecretFormula" not in text
+    assert "IndirectSecret" not in text
+    assert "X-HIDDEN" not in text

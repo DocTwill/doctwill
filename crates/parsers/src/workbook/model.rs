@@ -271,7 +271,9 @@ impl Book {
                 + sheet.stored.values().map(String::capacity).sum::<usize>()
                 + sheet.merged.capacity() * size_of::<Dimensions>();
             for shape in &sheet.shapes {
-                bytes += shape.lines.iter().map(String::capacity).sum::<usize>();
+                bytes += shape.lines.iter().map(String::capacity).sum::<usize>()
+                    + shape.link.as_ref().map_or(0, String::capacity)
+                    + shape.range.as_ref().map_or(0, String::capacity);
             }
             for block in &sheet.blocks {
                 bytes += block.rows.capacity() * size_of::<u32>();

@@ -265,3 +265,32 @@ def test_more_formulas_than_anybody_writes_are_not_all_told_in_words(tmp_path):
         w.startswith("3 formula groups lack descriptions") and "100000 different calculations" in w
         for w in doc.warnings
     )
+
+
+def test_cross_sheet_lookups_keep_sheet_name_in_search_text(tmp_path):
+    def build(book, bold):
+        grid = book.add_worksheet("RateGrid")
+        grid.write_row("A1", ["Tier", 60, 180], bold)
+        grid.write_row("A2", ["A", 0.045, 0.05])
+        grid.write_row("A3", ["B", 0.055, 0.06])
+        model = book.add_worksheet("LoanModel")
+        model.write_row("A1", ["Loan", "Tier", "Months", "Rate", "Fallback"], bold)
+        model.write_row("A2", ["L1", "A", 180])
+        model.write_formula(
+            "D2",
+            "=INDEX(RateGrid!$B$2:$C$3,MATCH(B2,RateGrid!$A$2:$A$3,0),MATCH(C2,RateGrid!$B$1:$C$1,0))",
+            None,
+            0.05,
+        )
+        model.write_formula(
+            "E2",
+            '=XLOOKUP(B2,RateGrid!$A$2:$A$3,RateGrid!$B$2:$B$3,"Missing",0,1)',
+            None,
+            0.045,
+        )
+
+    doc = read(tmp_path, build)
+    (packet,) = [p for p in passages(doc) if p["context"][0] == "LoanModel"]
+    assert "at the row where" in packet["text"] and "and the column where" in packet["text"]
+    assert "or “Missing” where there is none" in packet["text"]
+    assert "RateGrid" in packet["index_text"]
