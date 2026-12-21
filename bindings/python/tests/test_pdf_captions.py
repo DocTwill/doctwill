@@ -337,7 +337,11 @@ def test_address_of_a_link_is_not_lost(tmp_path):
 
     result = read(tmp_path / "link.pdf", draw)
     linked = re.findall(rf"\[([^\]]*)\]\({re.escape(address)}\)", result.doc.content)
-    assert letters("".join(linked)) == letters(TAGS.sub("", TRIAL[0]).removeprefix("Figure 2."))
+    # Only the words inside x=200..420 belong to the link; "Height of the plants in the"
+    # (left of x=200) and "< 0.01) for both" (right of x=420) stay plain text.
+    assert letters("".join(linked)) == letters("second week of the trial (p < 0.05) and in the last week (p")
+    assert "Height of the plants in the [" in result.doc.content
+    assert "< 0.01) for both" in result.doc.content
     assert letters(result.doc.content.replace(address, "")) == result.drawn
 
 

@@ -10274,7 +10274,7 @@ impl PdfDocument {
     pub(crate) fn apply_link_annotations_to_ordered_spans(
         &self,
         page_index: usize,
-        ordered: &mut [crate::pipeline::OrderedTextSpan],
+        ordered: &mut Vec<crate::pipeline::OrderedTextSpan>,
         frame: Option<ReadingFrame>,
     ) {
         use crate::annotation_types::AnnotationSubtype;
@@ -10317,29 +10317,208 @@ impl PdfDocument {
         if links.is_empty() {
             return;
         }
-        for s in ordered.iter_mut() {
-            let b = &s.span.bbox;
+
+        let is_cjk_unit = |c: char| {
+            matches!(
+                c,
+                '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}'
+            )
+        };
+
+        let mut any_split = false;
+        let mut out: Vec<crate::pipeline::OrderedTextSpan> = Vec::with_capacity(ordered.len());
+
+        for mut s in ordered.drain(..) {
+            let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
-            // A span is linked when its bbox overlaps the annotation rectangle.
-            // Overlap (rather than centre-in-rect) keeps the link when adjacent
-            // runs are merged into one wide span the small link rect only
-            // partially covers — the URL is preserved rather than lost.
-            // Modified by DocTwill: the rectangle that covers most of the span
-            // wins. A link drawn per line can reach a little into the line
-            // above or below, and the first rectangle found then gave a line
-            // the address of its neighbour.
-            let mut best: Option<(f32, &std::sync::Arc<str>)> = None;
+            // Collect all link rects overlapping this span, with vertical overlap
+            // and total overlap area.
+            let mut overlapping: Vec<([f32; 4], f32, f32, &std::sync::Arc<str>)> = Vec::new();
             for (r, uri) in &links {
                 let wide = sx1.min(r[2]) - sx0.max(r[0]);
                 let high = sy1.min(r[3]) - sy0.max(r[1]);
-                if wide > 0.0 && high > 0.0 && best.is_none_or(|(area, _)| wide * high > area) {
-                    best = Some((wide * high, uri));
+                if wide > 0.0 && high > 0.0 {
+                    overlapping.push((*r, high, wide * high, uri));
                 }
             }
-            if let Some((_, uri)) = best {
-                s.link_uri = Some(uri.clone());
+            if overlapping.is_empty() {
+                out.push(s);
+                continue;
+            }
+
+            // Can we inspect per-word horizontal ownership to split partial-line
+            // links? Keep rotated, vertical, mirrored, RTL, or ActualText spans
+            // on the whole-span overlap rule.
+            let can_split = s.span.rotation_degrees.abs() < 1.0
+                && s.span.wmode == 0
+                && !s.span.mirrored
+                && s.actualtext_replacement.is_none()
+                && !crate::text::bidi::looks_rtl(&s.span.text)
+                && b.width > 0.0
+                && b.width.is_finite();
+
+            if can_split {
+                let chars: Vec<(usize, char)> = s.span.text.char_indices().collect();
+                let n = chars.len();
+                // Compute per-character horizontal [x0, x1] bounds from exact
+                // glyph offsets when present, else char_widths, else linear.
+                let edges: Vec<(f32, f32)> =
+                    if s.span.char_x_offsets.len() == n && s.span.char_widths.len() == n {
+                        s.span
+                            .char_x_offsets
+                            .iter()
+                            .zip(&s.span.char_widths)
+                            .map(|(&x, &w)| (x, x + w.max(0.0)))
+                            .collect()
+                    } else if s.span.char_widths.len() == n {
+                        let sum: f32 = s.span.char_widths.iter().sum();
+                        let scale = if sum > 0.0 { b.width / sum } else { 0.0 };
+                        let mut x = sx0;
+                        s.span
+                            .char_widths
+                            .iter()
+                            .map(|&w| {
+                                let w_s = (w * scale).max(0.0);
+                                let e = (x, x + w_s);
+                                x += w_s;
+                                e
+                            })
+                            .collect()
+                    } else if n > 0 {
+                        let step = b.width / n as f32;
+                        (0..n)
+                            .map(|i| (sx0 + step * i as f32, sx0 + step * (i + 1) as f32))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+
+                // Group characters into atomic words (whitespace-delimited runs,
+                // or single CJK ideographs): (byte_start, char_start, x0, x1, has_alnum).
+                let mut words: Vec<(usize, usize, f32, f32, bool)> = Vec::new();
+                let mut in_word = false;
+                for (ci, &(bi, ch)) in chars.iter().enumerate() {
+                    if ch.is_whitespace() {
+                        in_word = false;
+                    } else if is_cjk_unit(ch) {
+                        words.push((bi, ci, edges[ci].0, edges[ci].1, true));
+                        in_word = false;
+                    } else if in_word {
+                        if let Some(w) = words.last_mut() {
+                            w.3 = w.3.max(edges[ci].1);
+                            w.4 |= ch.is_alphanumeric();
+                        }
+                    } else {
+                        words.push((bi, ci, edges[ci].0, edges[ci].1, ch.is_alphanumeric()));
+                        in_word = true;
+                    }
+                }
+
+                if words.len() >= 2 {
+                    // Best link covering a word's midpoint, preferring the link
+                    // with the largest vertical overlap on this baseline (so a
+                    // neighbouring line's link reaching into descenders loses to
+                    // this line's own link).
+                    let word_owner = |wx0: f32, wx1: f32| -> Option<std::sync::Arc<str>> {
+                        let mid = (wx0 + wx1) * 0.5;
+                        overlapping
+                            .iter()
+                            .filter(|(r, _, _, _)| r[0] - 1.0 <= mid && mid <= r[2] + 1.0)
+                            .max_by(|a, b| {
+                                crate::utils::safe_float_cmp(a.1, b.1)
+                                    .then_with(|| crate::utils::safe_float_cmp(a.2, b.2))
+                            })
+                            .map(|(_, _, _, uri)| (*uri).clone())
+                    };
+
+                    // Build runs of consecutive words sharing the same owner:
+                    // (byte_start, char_start, owner, has_alnum).
+                    // Never split off a bare punctuation-only sub-span (e.g. "<"),
+                    // which downstream Markdown filtering would treat as noise.
+                    let mut runs: Vec<(usize, usize, Option<std::sync::Arc<str>>, bool)> =
+                        Vec::new();
+                    for &(bi, ci, wx0, wx1, has_alnum) in &words {
+                        let owner = word_owner(wx0, wx1);
+                        if let Some(prev) = runs.last_mut() {
+                            if !has_alnum {
+                                continue;
+                            }
+                            if !prev.3 {
+                                prev.2 = owner;
+                                prev.3 = true;
+                                continue;
+                            }
+                            if prev.2.as_deref() == owner.as_deref() {
+                                continue;
+                            }
+                        }
+                        runs.push((bi, ci, owner, has_alnum));
+                    }
+
+                    if runs.len() >= 2 {
+                        // Keep any leading whitespace before the first word on run 0.
+                        runs[0].0 = 0;
+                        runs[0].1 = 0;
+                        any_split = true;
+                        let total_bytes = s.span.text.len();
+                        let has_x = s.span.char_x_offsets.len() == n;
+                        let has_w = s.span.char_widths.len() == n;
+                        for ri in 0..runs.len() {
+                            let (b_from, c_from, ref uri, _) = runs[ri];
+                            let (b_to, c_to) = runs
+                                .get(ri + 1)
+                                .map(|r| (r.0, r.1))
+                                .unwrap_or((total_bytes, n));
+                            let mut part = s.clone();
+                            part.span.text = s.span.text[b_from..b_to].to_string();
+                            let seg_x0 = edges.get(c_from).map(|e| e.0).unwrap_or(sx0);
+                            let seg_x1 = c_to
+                                .checked_sub(1)
+                                .and_then(|last| edges.get(last))
+                                .map(|e| e.1)
+                                .unwrap_or(sx1);
+                            part.span.bbox.x = seg_x0;
+                            part.span.bbox.width = (seg_x1 - seg_x0).max(0.1);
+                            if has_x {
+                                part.span.char_x_offsets =
+                                    s.span.char_x_offsets[c_from..c_to].to_vec();
+                            }
+                            if has_w {
+                                part.span.char_widths = s.span.char_widths[c_from..c_to].to_vec();
+                            }
+                            if ri > 0 {
+                                part.span.split_boundary_before = false;
+                            }
+                            part.link_uri = uri.clone();
+                            out.push(part);
+                        }
+                        continue;
+                    }
+                    if let [(_, _, owner, _)] = runs.as_slice() {
+                        s.link_uri = owner.clone();
+                        out.push(s);
+                        continue;
+                    }
+                }
+            }
+
+            // Fallback (single-word, non-horizontal, RTL, or partial-word link):
+            // the rectangle covering the largest area of the span wins.
+            if let Some((_, _, _, uri)) = overlapping
+                .iter()
+                .max_by(|a, b| crate::utils::safe_float_cmp(a.2, b.2))
+            {
+                s.link_uri = Some((*uri).clone());
+            }
+            out.push(s);
+        }
+
+        if any_split {
+            for (idx, span) in out.iter_mut().enumerate() {
+                span.reading_order = idx;
             }
         }
+        *ordered = out;
     }
 
     pub(crate) fn apply_actualtext_to_ordered_spans(
