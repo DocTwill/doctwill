@@ -429,7 +429,12 @@ pub(super) fn passage(
         triggers.map(str::to_owned).collect()
     };
     let starts = |p: &&Value| {
-        !bound.contains(&own(p)) && when(p).iter().any(|when| when.starts_with("when "))
+        !bound.contains(&own(p))
+            && when(p).iter().any(|when| {
+                when.starts_with("when ")
+                    || when.starts_with("before ")
+                    || when.starts_with("after ")
+            })
     };
     let starts: Vec<_> = procedures.iter().filter(starts).collect();
     let (first, rest) = starts.split_at(starts.len().min(THINGS));

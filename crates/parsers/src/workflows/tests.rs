@@ -1864,3 +1864,114 @@ fn long_and_deep_expressions_end_without_words() {
     assert!(p[0].steps.iter().all(|step| step.text.len() < 2000));
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+#[test]
+fn workbook_worksheet_form_and_activex_events_are_described() {
+    let mut ctx = Context {
+        workbook: "thisworkbook".into(),
+        forms: ["frmorder".into()].into(),
+        ..Context::default()
+    };
+    ctx.owners.insert("sheet1".into(), "Orders".into());
+    ctx.sheet_modules.insert("orders".into(), "Sheet1".into());
+    let modules = [
+        project::Module {
+            name: "ThisWorkbook".into(),
+            standard: false,
+            form: false,
+            code: r#"Private Sub Workbook_AfterSave(ByVal Success As Boolean)
+If Success Then Sheets("Orders").Range("A1").Value = "Saved"
+End Sub
+Private Sub Workbook_SheetCalculate(ByVal Sh As Object)
+Sheets("Orders").Range("A2").Value = 1
+End Sub"#
+                .into(),
+        },
+        project::Module {
+            name: "Sheet1".into(),
+            standard: false,
+            form: false,
+            code: r#"Private Sub Worksheet_TableUpdate(ByVal Target As TableObject)
+Sheets("Orders").Range("A3").Value = 2
+End Sub
+Private Sub chkTax_Change()
+Sheets("Orders").Range("A4").Value = 3
+End Sub"#
+                .into(),
+        },
+        project::Module {
+            name: "frmOrder".into(),
+            standard: false,
+            form: true,
+            code: r#"Private Sub UserForm_Activate()
+txtNote.Value = "open"
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+Sheets("Orders").Range("A5").Value = 4
+End Sub
+Private Sub cboShip_Change()
+txtLead.Value = "2"
+End Sub
+Private Sub txtQty_AfterUpdate()
+txtLead.Value = "3"
+End Sub"#
+                .into(),
+        },
+    ];
+    let (mut items, symbols) = analysis::procedures(&modules, &ctx, MAX_PART).unwrap();
+    let shapes = vec![vec![crate::sheet_shapes::Shape {
+        at: Some((0, 4)),
+        lines: vec!["Include Tax".into()],
+        action: None,
+        control: Some("chkTax".into()),
+        kind: Some("Checkbox".into()),
+    }]];
+    let buttons = super::controls(&["Orders".into()], &shapes, &ctx, &mut items, &symbols);
+    describe::describe(&mut items, &ctx, MAX_PART).unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0]["procedure"], "chkTax_Change");
+    let by_name: HashMap<_, _> = items
+        .iter()
+        .map(|p| (p.id(), p.description.as_str()))
+        .collect();
+    for (id, expected) in [
+        (
+            "ThisWorkbook.Workbook_AfterSave",
+            "Starts after the workbook is saved",
+        ),
+        (
+            "ThisWorkbook.Workbook_SheetCalculate",
+            "Starts after Excel recalculates a worksheet",
+        ),
+        (
+            "Sheet1.Worksheet_TableUpdate",
+            "Starts after a table updates on sheet Orders",
+        ),
+        (
+            "Sheet1.chkTax_Change",
+            "Starts when you change the control “Include Tax” at E1 on sheet Orders",
+        ),
+        (
+            "frmOrder.UserForm_Activate",
+            "Starts when form frmOrder becomes active",
+        ),
+        (
+            "frmOrder.UserForm_QueryClose",
+            "Starts before form frmOrder closes",
+        ),
+        (
+            "frmOrder.cboShip_Change",
+            "Starts when cboShip changes on form frmOrder",
+        ),
+        (
+            "frmOrder.txtQty_AfterUpdate",
+            "Starts after txtQty is updated on form frmOrder",
+        ),
+    ] {
+        assert!(
+            by_name[id].contains(expected),
+            "{id}: expected {expected} in {}",
+            by_name[id]
+        );
+    }
+}

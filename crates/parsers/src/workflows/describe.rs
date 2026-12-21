@@ -113,15 +113,47 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
     let owner = p.module.to_lowercase();
     let name = p.name.to_lowercase();
     if context.forms.contains(&owner) && !p.standard {
-        if let Some(control) = name.strip_suffix("_click") {
-            return (!control.is_empty()).then_some(format!(
-                "when you click {} on form {}",
-                p.name.get(..p.name.len().checked_sub(6)?)?,
-                p.module
-            ));
+        if let Some(rest) = name.strip_prefix("userform_") {
+            let when = match rest {
+                "initialize" => format!("when form {} initializes", p.module),
+                "activate" => format!("when form {} becomes active", p.module),
+                "deactivate" => format!("when form {} loses focus", p.module),
+                "queryclose" => format!("before form {} closes", p.module),
+                "terminate" => format!("when form {} closes", p.module),
+                "resize" => format!("when form {} is resized", p.module),
+                "click" => format!("when you click form {}", p.module),
+                _ => return None,
+            };
+            return Some(when);
         }
-        if name == "userform_initialize" {
-            return Some(format!("when form {} initializes", p.module));
+        let suffixes: &[(&str, &str)] = &[
+            ("_click", "when you click {ctrl} on form {form}"),
+            ("_dblclick", "when you double-click {ctrl} on form {form}"),
+            ("_change", "when {ctrl} changes on form {form}"),
+            ("_afterupdate", "after {ctrl} is updated on form {form}"),
+            ("_beforeupdate", "before {ctrl} is updated on form {form}"),
+            ("_enter", "when you enter {ctrl} on form {form}"),
+            ("_exit", "when you leave {ctrl} on form {form}"),
+            ("_keydown", "when a key is pressed in {ctrl} on form {form}"),
+            (
+                "_keypress",
+                "when a key is pressed in {ctrl} on form {form}",
+            ),
+            ("_keyup", "when a key is pressed in {ctrl} on form {form}"),
+            ("_spinup", "when you spin {ctrl} up on form {form}"),
+            ("_spindown", "when you spin {ctrl} down on form {form}"),
+        ];
+        for &(suffix, pattern) in suffixes {
+            if name.ends_with(suffix)
+                && let Some(ctrl) = p
+                    .name
+                    .len()
+                    .checked_sub(suffix.len())
+                    .and_then(|end| p.name.get(..end))
+                    .filter(|ctrl| !ctrl.is_empty())
+            {
+                return Some(pattern.replace("{ctrl}", ctrl).replace("{form}", &p.module));
+            }
         }
     }
     let when = if owner == context.workbook && !p.standard {
@@ -129,14 +161,28 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
             "workbook_open" => "when the workbook opens",
             "workbook_beforeclose" => "before the workbook closes",
             "workbook_beforesave" => "before the workbook is saved",
+            "workbook_aftersave" => "after the workbook is saved",
             "workbook_beforeprint" => "before the workbook is printed",
             "workbook_activate" => "when the workbook becomes active",
             "workbook_deactivate" => "when the workbook loses focus",
             "workbook_windowactivate" => "when a workbook window becomes active",
             "workbook_windowdeactivate" => "when a workbook window loses focus",
             "workbook_sheetchange" => "when cells change on a worksheet",
+            "workbook_sheetselectionchange" => "when the selection changes on a worksheet",
+            "workbook_sheetbeforedoubleclick" => "when you double-click on a worksheet",
+            "workbook_sheetbeforerightclick" => "when you right-click on a worksheet",
+            "workbook_sheetcalculate" => "after Excel recalculates a worksheet",
             "workbook_sheetactivate" => "when a sheet becomes active",
+            "workbook_sheetdeactivate" => "when you leave a worksheet",
+            "workbook_sheetfollowhyperlink" => "when you follow a hyperlink on a worksheet",
+            "workbook_sheetpivottableupdate" => "after a pivot table updates on a worksheet",
+            "workbook_sheettableupdate" => "after a table updates on a worksheet",
+            "workbook_sheetbeforedelete" => "before a worksheet is deleted",
             "workbook_newsheet" => "when a sheet is created",
+            "workbook_newchart" => "when a chart is created",
+            "workbook_modelchange" => "when the data model changes",
+            "workbook_pivottableopenconnection" => "after a pivot table opens its connection",
+            "workbook_pivottablecloseconnection" => "after a pivot table closes its connection",
             _ => return None,
         }
     } else if let Some(sheet) = context.owners.get(&owner).filter(|_| !p.standard) {
@@ -146,6 +192,9 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
             "worksheet_change" => "when cells change on",
             "worksheet_selectionchange" => "when the selection changes on",
             "worksheet_pivottableupdate" => "after a pivot table updates on",
+            "worksheet_pivottableaftervaluechange" => "after a pivot table value changes on",
+            "worksheet_pivottablechangesync" => "after a pivot table changes on",
+            "worksheet_tableupdate" => "after a table updates on",
             "worksheet_beforedoubleclick" => "when you double-click on",
             "worksheet_beforerightclick" => "when you right-click on",
             "worksheet_calculate" => "after Excel recalculates",
@@ -157,6 +206,8 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
         match name.as_str() {
             "auto_open" => "when the workbook opens",
             "auto_close" => "when the workbook closes",
+            "auto_activate" => "when the workbook becomes active",
+            "auto_deactivate" => "when the workbook loses focus",
             _ => return None,
         }
     } else {

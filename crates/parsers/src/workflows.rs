@@ -50,7 +50,7 @@ fn read_part(zip: &mut Package<'_>, path: &str) -> Result<Vec<u8>> {
 }
 
 /// Keep the caption and the exact anchor of a visible control with the procedure
-/// it starts. The XML name, not the caption, determines an ActiveX Click handler.
+/// it starts. The XML name, not the caption, determines an ActiveX event handler.
 fn controls(
     names: &[String],
     shapes: &[Vec<Shape>],
@@ -58,49 +58,72 @@ fn controls(
     procedures: &mut [analysis::Procedure],
     symbols: &analysis::Symbols,
 ) -> Vec<Value> {
+    const ACTIVEX_EVENTS: &[(&str, &str)] = &[
+        ("Click", "when you click the control"),
+        ("DblClick", "when you double-click the control"),
+        ("Change", "when you change the control"),
+        ("GotFocus", "when the control gets focus"),
+        ("LostFocus", "when the control loses focus"),
+        ("SpinUp", "when you spin up the control"),
+        ("SpinDown", "when you spin down the control"),
+    ];
     let mut buttons = vec![];
     for (sheet, shapes) in names.iter().zip(shapes) {
         let module = context.sheet_modules.get(&sheet.to_lowercase());
         for shape in shapes {
-            let (target, index, kind) = if let Some(action) = &shape.action {
-                let target = action.strip_prefix("[0]!").unwrap_or(action);
-                let index = symbols.lookup("", target);
-                (
-                    target.to_owned(),
-                    index,
-                    shape.kind.as_deref().unwrap_or("Shape"),
-                )
-            } else if let (Some(control), Some(module)) = (&shape.control, module) {
-                let target = format!("{module}.{control}_Click");
-                let Some(index) = symbols.lookup("", &target) else {
-                    continue;
-                };
-                (target, Some(index), "ActiveX")
-            } else {
-                continue;
-            };
             let cell = shape.at.map(|(r, c)| crate::spreadsheet::address(r, c));
             let label = shape.label();
-            let mut button =
-                json!({"sheet":sheet,"label":label,"target":target,"cell":cell,"kind":kind});
-            if let Some(i) = index {
-                let proc = &mut procedures[i];
-                button["module"] = json!(proc.module);
-                button["procedure"] = json!(proc.name);
-                let at = cell.map(|s| format!(" at {s}")).unwrap_or_default();
-                let what = if kind == "Button" {
-                    "button"
-                } else {
-                    "control"
-                };
-                proc.triggers.push(format!(
-                    "when you click the {what} “{label}”{at} on sheet {sheet}"
-                ));
-                if !proc.sheets.contains(sheet) {
-                    proc.sheets.push(sheet.clone());
+            let at = cell
+                .as_ref()
+                .map(|s| format!(" at {s}"))
+                .unwrap_or_default();
+            if let Some(action) = &shape.action {
+                let target = action.strip_prefix("[0]!").unwrap_or(action).to_owned();
+                let index = symbols.lookup("", &target);
+                let kind = shape.kind.as_deref().unwrap_or("Shape");
+                let mut button =
+                    json!({"sheet":sheet,"label":label,"target":target,"cell":cell,"kind":kind});
+                if let Some(i) = index {
+                    let proc = &mut procedures[i];
+                    button["module"] = json!(proc.module);
+                    button["procedure"] = json!(proc.name);
+                    let what = if kind == "Button" {
+                        "button"
+                    } else {
+                        "control"
+                    };
+                    proc.triggers.push(format!(
+                        "when you click the {what} “{label}”{at} on sheet {sheet}"
+                    ));
+                    if !proc.sheets.contains(sheet) {
+                        proc.sheets.push(sheet.clone());
+                    }
+                }
+                buttons.push(button);
+            } else if let (Some(control), Some(module)) = (&shape.control, module) {
+                for &(suffix, phrase) in ACTIVEX_EVENTS {
+                    let target = format!("{module}.{control}_{suffix}");
+                    let Some(i) = symbols.lookup("", &target) else {
+                        continue;
+                    };
+                    let proc = &mut procedures[i];
+                    let mut button = json!({
+                        "sheet": sheet,
+                        "label": label,
+                        "target": target,
+                        "cell": cell,
+                        "kind": "ActiveX",
+                    });
+                    button["module"] = json!(proc.module);
+                    button["procedure"] = json!(proc.name);
+                    proc.triggers
+                        .push(format!("{phrase} “{label}”{at} on sheet {sheet}"));
+                    if !proc.sheets.contains(sheet) {
+                        proc.sheets.push(sheet.clone());
+                    }
+                    buttons.push(button);
                 }
             }
-            buttons.push(button);
         }
     }
     buttons
