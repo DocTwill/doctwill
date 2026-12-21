@@ -217,6 +217,69 @@ def test_cff_charset_without_and_with_a_pdf_encoding(tmp_path, encoding, expecte
     assert not doc.warnings
 
 
+def cff_predefined_program(*, num_glyphs=229, encoding_id=None, charset_id=None):
+    """Name-keyed Type 1C with predefined (or omitted default) Encoding and charset."""
+
+    def index(*items):
+        if not items:
+            return b"\x00\x00"
+        offsets = [1]
+        for item in items:
+            offsets.append(offsets[-1] + len(item))
+        off_size = 1 if offsets[-1] < 256 else 2
+        fmt = ">B" if off_size == 1 else ">H"
+        return pack(">HB", len(items), off_size) + b"".join(pack(fmt, o) for o in offsets) + b"".join(items)
+
+    def cff_int(val):
+        return b"\x1d" + pack(">i", val)
+
+    prefix = bytes([1, 0, 4, 2]) + index(b"PredefFace")
+    strings_and_subrs = b"\x00\x00\x00\x00"
+    ink = bytes([139, 139, 21, 239, 139, 139, 239, 39, 139, 5, 14])
+    glyphs = index(b"\x0e", *(ink for _ in range(num_glyphs - 1)))
+
+    def top_dict(charstrings_offset):
+        body = b""
+        if encoding_id is not None:
+            body += bytes([139 + encoding_id, 16])
+        if charset_id is not None:
+            body += bytes([139 + charset_id, 15])
+        body += cff_int(charstrings_offset) + b"\x11"
+        return index(body)
+
+    dummy_top = top_dict(0)
+    charstrings_offset = len(prefix) + len(dummy_top) + len(strings_and_subrs)
+    return prefix + top_dict(charstrings_offset) + strings_and_subrs + glyphs
+
+
+@pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        (b"", "§ 1307.22 Disposal"),
+        (b"/Encoding<</Differences[68/Alpha]>>", "§ 1307.22 Αisposal"),
+    ],
+)
+def test_cff_default_isoadobe_and_standard_encoding(tmp_path, encoding, expected):
+    font = b"/Subtype/Type1/BaseFont/PredefFace/FontDescriptor 7 0 R" + encoding
+    data = stream(cff_predefined_program(), b"/Subtype/Type1C")
+    descriptor = b"<</Type/FontDescriptor/FontName/PredefFace/Flags 34/FontFile3 8 0 R>>"
+    doc = doctwill.load(
+        page(tmp_path / "cff-isoadobe.pdf", font, b"(\\247 1307.22 Disposal) Tj", {7: descriptor, 8: data})
+    )
+    assert doc.content.strip() == expected
+    assert not doc.warnings
+
+
+def test_cff_predefined_expert_encoding_and_charset(tmp_path):
+    # Predefined ExpertEncoding (1) + Expert charset (1): 0x57='fi', 0x58='fl', 0x2C=',', 0x3A=':'.
+    font = b"/Subtype/Type1/BaseFont/PredefExpert/FontDescriptor 7 0 R"
+    data = stream(cff_predefined_program(num_glyphs=166, encoding_id=1, charset_id=1), b"/Subtype/Type1C")
+    descriptor = b"<</Type/FontDescriptor/FontName/PredefExpert/Flags 34/FontFile3 8 0 R>>"
+    doc = doctwill.load(page(tmp_path / "cff-expert.pdf", font, b"<572C583A> Tj", {7: descriptor, 8: data}))
+    assert doc.content.strip() == "fi,fl:"
+    assert not doc.warnings
+
+
 def test_an_explicit_unicode_value_wins_over_a_punctuation_name(tmp_path):
     font = type3([b"period"]) + b"/ToUnicode 8 0 R"
     shape = stream(b"600 0 d0 0 0 300 700 re f")
