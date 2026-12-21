@@ -16,9 +16,30 @@ const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 // The shared drawing reader understands wps:wsp, including its text box.
 const SHAPE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+const GROUP: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+const CANVAS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+const LOCKED_CANVAS: &str = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas";
+const LOCKED_CANVAS_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/lockedCanvas";
+const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const DRAWING_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+const WP_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+const WP_DRAWING_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 fn word(node: Node<'_, '_>) -> bool {
     matches!(node.tag_name().namespace(), Some(WORD | STRICT))
+}
+
+fn drawing(node: Node<'_, '_>) -> bool {
+    matches!(node.tag_name().namespace(), Some(DRAWING | DRAWING_STRICT))
+}
+
+fn locked_canvas(node: Node<'_, '_>) -> bool {
+    matches!(
+        node.tag_name().namespace(),
+        Some(LOCKED_CANVAS | LOCKED_CANVAS_STRICT)
+    )
 }
 
 pub(super) struct Content {
@@ -47,10 +68,18 @@ impl Content {
         let ruby = memmem::find(xml.as_bytes(), b"ruby").is_some();
         let math = memmem::find(xml.as_bytes(), b"oMath").is_some();
         let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
-        if !ruby && !math && !ptab && !misplaced && !textual_branch(xml) && !loose_break(xml) {
+        let canvas = has_canvas(xml);
+        if !ruby
+            && !math
+            && !ptab
+            && !canvas
+            && !misplaced
+            && !textual_branch(xml)
+            && !loose_break(xml)
+        {
             return Ok(None);
         }
-        if (ruby || math) && self.styles.is_none() {
+        if (ruby || math || canvas) && self.styles.is_none() {
             self.styles = package::text(package, "word/styles.xml")
                 .ok()
                 .flatten()
@@ -72,6 +101,13 @@ impl Content {
             match node.tag_name().name() {
                 "AlternateContent" if node.tag_name().namespace() == Some(MC) => {
                     alternative(node, &mut edits);
+                }
+                "wpc" if node.tag_name().namespace() == Some(CANVAS) => {
+                    self.word_canvas(node, xml, &mut edits)?;
+                }
+                "lockedCanvas" if locked_canvas(node) => {
+                    through = node.range().end;
+                    self.locked_canvas(node, xml, &mut edits)?;
                 }
                 "ruby" if word(node) => {
                     let Some(run) = node
@@ -248,6 +284,399 @@ impl Content {
             }
         }
         Ok(())
+    }
+
+    /// Whether a drawing canvas is hidden by its own `cNvPr`, an enclosing
+    /// group, an enclosing `wp:docPr hidden="1"`, or a vanished Word run.
+    fn drawing_hidden(&self, node: Node<'_, '_>) -> bool {
+        if crate::visibility::hides(node) {
+            return true;
+        }
+        for ancestor in node.ancestors().skip(1) {
+            if matches!(
+                ancestor.tag_name().namespace(),
+                Some(WP_DRAWING | WP_DRAWING_STRICT)
+            ) && matches!(ancestor.tag_name().name(), "inline" | "anchor")
+                && ancestor.children().any(|child| {
+                    child.is_element()
+                        && child.tag_name().name() == "docPr"
+                        && child
+                            .attribute("hidden")
+                            .is_some_and(crate::visibility::flagged)
+                })
+            {
+                return true;
+            }
+            if word(ancestor) && ancestor.has_tag_name("r") && self.hidden(ancestor) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// WordprocessingCanvas (`<wpc:wpc>`) groups Word shapes and pictures inside
+    /// a drawing canvas. Rename its wrapper to `wgp` so `office_oxide`'s
+    /// `parse_graphic` descends into it while preserving namespace declarations.
+    fn word_canvas(&mut self, node: Node<'_, '_>, xml: &str, edits: &mut Edits) -> Result<()> {
+        if self.drawing_hidden(node) {
+            return Ok(());
+        }
+        let range = node.range();
+        let slice = &xml[range.clone()];
+        let Some(open_gt) = slice.find('>') else {
+            return Ok(());
+        };
+        if slice[..open_gt].ends_with('/') {
+            return Ok(());
+        }
+        let Some(close_start) = slice.rfind("</") else {
+            return Ok(());
+        };
+        let name_end = slice[1..open_gt]
+            .find(|c: char| c.is_ascii_whitespace())
+            .map_or(open_gt, |i| 1 + i);
+        let open_rep = format!("<_wgp:wgp xmlns:_wgp=\"{GROUP}\"");
+        let close_rep = "</_wgp:wgp>".to_owned();
+        let growth = open_rep
+            .len()
+            .saturating_sub(name_end)
+            .saturating_add(close_rep.len().saturating_sub(slice.len() - close_start));
+        self.charge(growth)?;
+        edits.push((range.start..range.start + name_end, open_rep));
+        edits.push((range.start + close_start..range.end, close_rep));
+        Ok(())
+    }
+
+    /// DrawingML Locked Canvas (`<lc:lockedCanvas>`, ECMA-376 §20.3) holds
+    /// DrawingML `<a:sp>/<a:txSp>/<a:txBody>` shapes, tables and `<a:pic>`
+    /// images that `office_oxide`'s DOCX reader skips. Translate visible text
+    /// into a `<wps:wsp><wps:txbx><w:txbxContent>` sibling alongside any
+    /// preserved `<a:pic>` elements inside a `wgp` wrapper.
+    fn locked_canvas(&mut self, node: Node<'_, '_>, xml: &str, edits: &mut Edits) -> Result<()> {
+        if self.drawing_hidden(node) {
+            return Ok(());
+        }
+        let word_ancestor = node.ancestors().skip(1).find(|n| word(*n));
+        let prefix = word_ancestor.map_or_else(String::new, package::prefix);
+        let mut pics = String::new();
+        let mut blocks = String::new();
+        collect_canvas_children(node, xml, &prefix, &mut pics, &mut blocks, 0);
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let range = node.range();
+        let slice = &xml[range.clone()];
+        let open_attrs = slice
+            .find('>')
+            .map(|gt| {
+                let head = slice[..gt].trim_end_matches('/');
+                head[1..]
+                    .find(|c: char| c.is_ascii_whitespace())
+                    .map_or("", |i| &head[1 + i..])
+            })
+            .unwrap_or("");
+        let replacement = format!(
+            "<_wgp:wgp xmlns:_wgp=\"{GROUP}\"{open_attrs}>{pics}\
+             <wsp xmlns=\"{SHAPE}\"><txbx><{prefix}txbxContent>{blocks}</{prefix}txbxContent></txbx></wsp>\
+             </_wgp:wgp>"
+        );
+        self.charge(replacement.len().saturating_sub(range.len()))?;
+        edits.push((range, replacement));
+        Ok(())
+    }
+}
+
+fn has_canvas(xml: &str) -> bool {
+    has_element_tag(xml, b"lockedCanvas") || has_element_tag(xml, b"wpc")
+}
+
+/// True only when `name` appears as an XML opening element local name (not an
+/// `xmlns:prefix="..."` declaration or `uri="...name"` attribute value).
+fn has_element_tag(xml: &str, name: &[u8]) -> bool {
+    let bytes = xml.as_bytes();
+    memmem::find_iter(bytes, name).any(|at| {
+        if at == 0 {
+            return false;
+        }
+        if !matches!(
+            bytes.get(at + name.len()),
+            Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+        ) {
+            return false;
+        }
+        match bytes[at - 1] {
+            b'<' => true,
+            b':' => {
+                let mut i = at - 1;
+                while i > 0
+                    && (bytes[i - 1].is_ascii_alphanumeric()
+                        || matches!(bytes[i - 1], b'_' | b'-' | b'.'))
+                {
+                    i -= 1;
+                }
+                i > 0 && bytes[i - 1] == b'<'
+            }
+            _ => false,
+        }
+    })
+}
+
+fn collect_canvas_children(
+    container: Node<'_, '_>,
+    xml: &str,
+    prefix: &str,
+    pics: &mut String,
+    blocks: &mut String,
+    depth: usize,
+) {
+    if depth >= 64 {
+        return;
+    }
+    for child in container.children().filter(Node::is_element) {
+        if !drawing(child) || crate::visibility::hides(child) {
+            continue;
+        }
+        match child.tag_name().name() {
+            "grpSp" => collect_canvas_children(child, xml, prefix, pics, blocks, depth + 1),
+            "pic" => pics.push_str(&xml[child.range()]),
+            "sp" => {
+                let shape_link = shape_hlink_id(child);
+                for sub in child.children().filter(Node::is_element) {
+                    if !drawing(sub) {
+                        continue;
+                    }
+                    match sub.tag_name().name() {
+                        "txBody" => append_txbody(sub, prefix, shape_link, blocks),
+                        "txSp" => {
+                            if let Some(body) = sub
+                                .children()
+                                .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("txBody"))
+                            {
+                                append_txbody(body, prefix, shape_link, blocks);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "txSp" => {
+                if let Some(body) = child
+                    .children()
+                    .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("txBody"))
+                {
+                    append_txbody(body, prefix, None, blocks);
+                }
+            }
+            "graphicFrame" => {
+                if let Some(tbl) = child
+                    .descendants()
+                    .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("tbl"))
+                {
+                    append_drawing_table(tbl, prefix, blocks);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn shape_hlink_id<'a>(sp: Node<'a, '_>) -> Option<&'a str> {
+    let nv = sp
+        .children()
+        .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("nvSpPr"))?;
+    let cnv = nv
+        .children()
+        .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("cNvPr"))?;
+    let hlink = cnv
+        .children()
+        .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("hlinkClick"))?;
+    hlink_id(hlink)
+}
+
+fn hlink_id<'a>(hlink: Node<'a, '_>) -> Option<&'a str> {
+    if hlink
+        .attribute("action")
+        .is_some_and(|a| a.starts_with("ppaction://"))
+    {
+        return None;
+    }
+    let rid = hlink
+        .attribute((REL, "id"))
+        .or_else(|| hlink.attribute((REL_STRICT, "id")))
+        .or_else(|| hlink.attribute("id"))?;
+    (!rid.is_empty()).then_some(rid)
+}
+
+fn append_txbody(body: Node<'_, '_>, prefix: &str, shape_link: Option<&str>, out: &mut String) {
+    for p in body
+        .children()
+        .filter(|n| n.is_element() && drawing(*n) && n.has_tag_name("p"))
+    {
+        append_drawing_para(p, prefix, shape_link, out);
+    }
+}
+
+fn append_drawing_para(p: Node<'_, '_>, prefix: &str, shape_link: Option<&str>, out: &mut String) {
+    let mut inner = String::new();
+    for item in p.children().filter(Node::is_element) {
+        if drawing(item) {
+            match item.tag_name().name() {
+                "r" | "fld" => append_drawing_run(item, prefix, shape_link, &mut inner),
+                "br" => inner.push_str(&format!("<{prefix}r><{prefix}br/></{prefix}r>")),
+                "tab" => inner.push_str(&format!("<{prefix}r><{prefix}tab/></{prefix}r>")),
+                _ => {}
+            }
+        } else if super::math::is_math(item)
+            && matches!(item.tag_name().name(), "oMathPara" | "oMath")
+        {
+            let formatted = super::math::format(item, &|_| false);
+            inner.push_str(&math_xml(prefix, &formatted, true));
+        } else if item.tag_name().name() == "m"
+            && let Some(omath) = item.children().find(|n| {
+                n.is_element()
+                    && super::math::is_math(*n)
+                    && matches!(n.tag_name().name(), "oMathPara" | "oMath")
+            })
+        {
+            let formatted = super::math::format(omath, &|_| false);
+            inner.push_str(&math_xml(prefix, &formatted, true));
+        }
+    }
+    if !inner.is_empty() {
+        out.push_str(&format!("<{prefix}p>{inner}</{prefix}p>"));
+    }
+}
+
+fn append_drawing_run(
+    item: Node<'_, '_>,
+    prefix: &str,
+    shape_link: Option<&str>,
+    out: &mut String,
+) {
+    let Some(t) = item
+        .children()
+        .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("t"))
+    else {
+        return;
+    };
+    let text = t.text().unwrap_or_default();
+    if text.is_empty() {
+        return;
+    }
+    let mut rpr_xml = String::new();
+    let mut link = shape_link;
+    if let Some(rpr) = item
+        .children()
+        .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("rPr"))
+    {
+        if rpr.attribute("b").is_some_and(crate::visibility::flagged) {
+            rpr_xml.push_str(&format!("<{prefix}b/>"));
+        }
+        if rpr.attribute("i").is_some_and(crate::visibility::flagged) {
+            rpr_xml.push_str(&format!("<{prefix}i/>"));
+        }
+        if matches!(rpr.attribute("strike"), Some("sngStrike" | "dblStrike")) {
+            rpr_xml.push_str(&format!("<{prefix}strike/>"));
+        }
+        if let Some(base) = rpr
+            .attribute("baseline")
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            if base > 0 {
+                rpr_xml.push_str(&format!("<{prefix}vertAlign {prefix}val=\"superscript\"/>"));
+            } else if base < 0 {
+                rpr_xml.push_str(&format!("<{prefix}vertAlign {prefix}val=\"subscript\"/>"));
+            }
+        }
+        if let Some(hlink) = rpr
+            .children()
+            .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("hlinkClick"))
+        {
+            link = hlink_id(hlink);
+        }
+    }
+    let run_xml = if rpr_xml.is_empty() {
+        format!(
+            "<{prefix}r><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}r>",
+            escape(text)
+        )
+    } else {
+        format!(
+            "<{prefix}r><{prefix}rPr>{rpr_xml}</{prefix}rPr><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}r>",
+            escape(text)
+        )
+    };
+    if let Some(rid) = link {
+        out.push_str(&format!(
+            "<{prefix}hyperlink r:id=\"{}\" xmlns:r=\"{REL}\">{run_xml}</{prefix}hyperlink>",
+            escape(rid)
+        ));
+    } else {
+        out.push_str(&run_xml);
+    }
+}
+
+fn append_drawing_table(tbl: Node<'_, '_>, prefix: &str, out: &mut String) {
+    let mut rows = String::new();
+    for tr in tbl
+        .children()
+        .filter(|n| n.is_element() && drawing(*n) && n.has_tag_name("tr"))
+    {
+        let mut cells = String::new();
+        for tc in tr
+            .children()
+            .filter(|n| n.is_element() && drawing(*n) && n.has_tag_name("tc"))
+        {
+            if tc
+                .attribute("hMerge")
+                .is_some_and(crate::visibility::flagged)
+            {
+                continue;
+            }
+            let mut tc_pr = String::new();
+            if let Some(span) = tc
+                .attribute("gridSpan")
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|&n| n > 1)
+            {
+                tc_pr.push_str(&format!("<{prefix}gridSpan {prefix}val=\"{span}\"/>"));
+            }
+            if tc
+                .attribute("vMerge")
+                .is_some_and(crate::visibility::flagged)
+            {
+                tc_pr.push_str(&format!("<{prefix}vMerge/>"));
+            } else if tc
+                .attribute("rowSpan")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|n| n > 1)
+            {
+                tc_pr.push_str(&format!("<{prefix}vMerge {prefix}val=\"restart\"/>"));
+            }
+            let mut cell_body = String::new();
+            if let Some(body) = tc
+                .children()
+                .find(|n| n.is_element() && drawing(*n) && n.has_tag_name("txBody"))
+            {
+                append_txbody(body, prefix, None, &mut cell_body);
+            }
+            if cell_body.is_empty() {
+                cell_body.push_str(&format!("<{prefix}p/>"));
+            }
+            if tc_pr.is_empty() {
+                cells.push_str(&format!("<{prefix}tc>{cell_body}</{prefix}tc>"));
+            } else {
+                cells.push_str(&format!(
+                    "<{prefix}tc><{prefix}tcPr>{tc_pr}</{prefix}tcPr>{cell_body}</{prefix}tc>"
+                ));
+            }
+        }
+        if !cells.is_empty() {
+            rows.push_str(&format!("<{prefix}tr>{cells}</{prefix}tr>"));
+        }
+    }
+    if !rows.is_empty() {
+        out.push_str(&format!("<{prefix}tbl>{rows}</{prefix}tbl>"));
     }
 }
 

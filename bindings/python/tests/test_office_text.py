@@ -1157,3 +1157,75 @@ def test_pptx_shape_hyperlinks_and_inline_tabs_are_preserved():
     assert "[Override](https://example.org/override)" in doc.content
     assert "Next Slide" in doc.content and "ppaction" not in doc.content
     assert "ColLeftColRight" not in doc.content and "ColLeft" in doc.content and "ColRight" in doc.content
+
+
+def test_docx_locked_canvas_and_drawing_canvas_text_is_extracted():
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    lc = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+    wpc = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"
+    vml = "urn:schemas-microsoft-com:vml"
+    locked = (
+        f'<lc:lockedCanvas xmlns:lc="{lc}" xmlns:a="{DRAWING}">'
+        '<a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="2" name="Title"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p>"
+        '<a:r><a:rPr b="1"/><a:t>ATHENA</a:t></a:r>'
+        '<a:r><a:rPr><a:hlinkClick r:id="link1"/></a:rPr><a:t>Portal</a:t></a:r>'
+        "</a:p></a:txBody></a:txSp></a:sp>"
+        '<a:sp><a:nvSpPr><a:cNvPr id="3" name="Secret" hidden="1"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_SHAPE</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        '<a:grpSp><a:nvGrpSpPr><a:cNvPr id="4" name="Grp" hidden="1"/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="5" name="InHiddenGrp"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_GROUP</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        "</a:grpSp>"
+        '<a:sp><a:nvSpPr><a:cNvPr id="6" name="Sub"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>Proyecto</a:t></a:r><a:br/><a:r><a:t>Alpha</a:t></a:r></a:p>"
+        "</a:txBody></a:txSp></a:sp>"
+        "</lc:lockedCanvas>"
+    )
+    drawing_locked = (
+        f'<w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="10" name="Canvas"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{lc}">{locked}</a:graphicData></a:graphic>'
+        "</wp:inline></w:drawing>"
+    )
+    hidden_drawing = (
+        f'<w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="11" name="HiddenCanvas" hidden="1"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{lc}">'
+        f'<lc:lockedCanvas xmlns:lc="{lc}" xmlns:a="{DRAWING}">'
+        '<a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="9" name="X"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_DRAWING</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        "</lc:lockedCanvas></a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+    # Choice + Fallback both holding the same lockedCanvas must emit its text once.
+    alt_block = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:v="{vml}">'
+        f'<mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="{wp}"><wp:docPr id="1" name="Box"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{wps}">'
+        f"<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r>{drawing_locked}</w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        "</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>"
+        f'<mc:Fallback><w:pict><v:shape id="Box"><v:textbox><w:txbxContent>'
+        f"<w:p><w:r>{drawing_locked}</w:r></w:p>"
+        "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    wpc_block = (
+        f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="20" name="Wpc"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{wpc}">'
+        f'<wpc:wpc xmlns:wpc="{wpc}" xmlns:wps="{wps}">'
+        "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>WordCanvasBox</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        "</wpc:wpc></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+    raw = word(
+        alt_block + f"<w:p><w:r>{hidden_drawing}</w:r></w:p>" + wpc_block,
+        links=[("link1", "https://example.org/athena")],
+    )
+    doc = read(raw, "canvas.docx")
+    assert doc.content.count("ATHENA") == 1
+    assert "[Portal](https://example.org/athena)" in doc.content
+    assert "Proyecto" in doc.content and "Alpha" in doc.content
+    assert "WordCanvasBox" in doc.content
+    for banned in ("HIDDEN_SHAPE", "HIDDEN_GROUP", "HIDDEN_DRAWING"):
+        assert banned not in doc.content
