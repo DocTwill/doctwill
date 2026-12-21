@@ -8,7 +8,7 @@ layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules. Every n
 measured with 0.3.1, the version that `pip install` gives. The rules were fixed before the first held-out score
 ([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md)) and, for the fourth question set and its block on macros, before
 any score of that set ([CONDITIONS-030.md](../benchmarks/claims/CONDITIONS-030.md)); every later change is dated there
-(one rule was not kept, see [Answers to questions](#answers-to-questions)).
+(two rules were not kept, see [Answers to questions](#answers-to-questions)).
 
 ## The README's numbers: PDF and Office files only
 
@@ -222,11 +222,13 @@ with the excerpt that it gives for it; the text of `load()` and of the other rea
 The search sees each window without the marks that are not words (the rules of a table and the bars between its cells,
 the asterisks of bold text, quotation marks, brackets, braces and backticks), the same for every reader that is cut into
 windows; the answering model gets the window as the reader wrote it. `ingest()`'s search units are left as they are. We
-broke one rule: on 21 December, after this version had been scored, we changed three things together, for every reader
-alike. The search no longer sees marks that are not words, the grader recognises refusals in more languages, and the
-main number counts only questions that the file answers. These changes turned two results: searching all files, the text
-of `load()` moved from behind Tika beyond the measuring error to within it; given the right file, Tika's lead over
-`ingest()` on the first draw of the new public files moved from within the error to beyond it.
+broke two rules. The newly collected documents were to be graded once; files of them were opened after the first time,
+and they have been graded 7 times. And on 21 December, after this version had been scored, we changed three things
+together, for every reader alike: the search no longer sees marks that are not words, the grader recognises refusals in
+more languages, and the main number counts only questions that the file answers. These changes turned two results:
+searching all files, the text of `load()` moved from behind Tika beyond the measuring error to within it; given the
+right file, Tika's lead over `ingest()` on the first draw of the new public files moved from within the error to beyond
+it.
 
 ### How often each set was read
 
@@ -249,8 +251,8 @@ Four sets of files stand side by side, the blind one first. Each carries a label
   general rules with made-up tests: Arabic written backwards, the accented letters of bitmap fonts left out, and the
   text of placed graphics left out.
 
-How often the answers of each set have been graded, counted from the graded files on disk, earlier versions included:
-the second draw 3 times, the first draw 5, the held-out benchmark files 7 and the newly collected documents 7.
+How often the answers of each set have been graded in this test, earlier versions included: the second draw 3 times, the
+first draw 5, the held-out benchmark files 7 and the newly collected documents 7.
 
 Every set is computed by the same rule, with 2,000 resamplings of each format's files for the intervals. The main number
 is the mean of the five main formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text, tables and charts), each
@@ -424,6 +426,8 @@ Each format on its own, not in the mean, counted by its questions:
 | PPT, second draw, whole index | 46 questions | 56.5 | 45.7 | 43.5 | 47.8 | 0.0 | 43.5 | – |
 | PPT, first draw, file known | 48 questions | 79.2 | 79.2 | 83.3 | 83.3 | 0.0 | 85.4 | – |
 | PPT, first draw, whole index | 48 questions | 62.5 | 41.7 | 50.0 | 43.8 | 0.0 | 45.8 | – |
+
+0.0 also stands where a reader does not support the format: MarkItDown reads no DOC and no PPT.
 
 ### Questions without text, new public files
 
