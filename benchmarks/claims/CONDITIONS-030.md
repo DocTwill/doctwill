@@ -11,6 +11,13 @@ the last entry says which commit the release became.
 1. **The reader** is DocTwill 0.3.0 as people install it: tag v0.3.0 = cd5aca9f, the wheel on PyPI. Nothing in the
    reader, the questions, the prompt, the answering model, the grader or the scoring changes after the first score,
    whatever it says.
+   *Not kept on 21 December:* 0.3.1 was scored on all four sets between 07:08 and 07:29. After that, an audit of the
+   benchmark led to three changes for every reader alike, made together between 13:15 and 13:27 and dated in
+   [CONDITIONS.md](CONDITIONS.md): the index no longer sees marks that are not words, the main number counts answerable
+   questions only, and the grader recognises refusals in more languages. All answers were then asked again and graded
+   by 16:25. These changes turned two results: searching all files, the text of `load()` moved from behind Tika beyond
+   the measuring error to within it; given the right file, Tika's lead over `ingest()` on the first draw of the new
+   public files moved from within the error to beyond it.
 2. **The other readers** keep their versions and their recorded outputs. They read only what they have not read:
    nothing, since their texts of all new public files exist.
 3. **The questions:** the three sets as they are (benchmark questions, newly collected documents, third set of 994

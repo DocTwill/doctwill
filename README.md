@@ -282,15 +282,21 @@ run](benchmarks/speed/README.md)). Seconds, the median time of a file and the me
   answered by one open model (Qwen3.8 Flash Next) from the first three search hits. The rules were fixed before the
   first held-out score ([CONDITIONS.md](benchmarks/claims/CONDITIONS.md)) and, for the fourth question set and its block
   on macros, before any score of that set ([CONDITIONS-030.md](benchmarks/claims/CONDITIONS-030.md)); every later change
-  is dated there.
+  is dated there. We broke one rule: on 21 December, after this version had been scored, we changed three things
+  together, for every reader alike. The search no longer sees marks that are not words, the grader recognises refusals
+  in more languages, and the main number counts only questions that the file answers. These changes turned two results:
+  searching all files, the text of `load()` moved from behind Tika beyond the measuring error to within it; given the
+  right file, Tika's lead over `ingest()` on the first draw of the new public files moved from within the error to
+  beyond it.
 - Not all files were new to us: 54,133 of the 104,049 public files were also used to find and repair faults during
   development, the files of the speed test come from that half, and the scores of three of the four question sets were
   known while the work went on. [How often each set was read](docs/results.md#how-often-each-set-was-read)
 - Of the four question sets, one is blind for these numbers: its 705 questions with an answer in their file, on 300 PDF
   and Office files of the new public files, were written by two AI sessions that have not worked on the reader, every
-  repair of 0.3.1 was written before any answer to them was graded, and 0.3.1 read them once. There `ingest()` answers
-  40.4 % searching all files and 58.8 % given the right file, Tika 38.9 % and 64.0 %; given the right file Tika is ahead
-  beyond the measuring error, searching all files the difference lies within it.
+  repair of 0.3.1 was written before any answer to them was graded, and they were graded twice with 0.3.1, the second
+  time after the change of method above. There `ingest()` answers 40.4 % searching all files and 58.8 % given the right
+  file, Tika 38.9 % and 64.0 %; given the right file Tika is ahead beyond the measuring error, searching all files the
+  difference lies within it.
 
 ## What happens with broken files?
 

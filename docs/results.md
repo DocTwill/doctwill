@@ -7,7 +7,8 @@ DocTwill and five other readers read the same files: [Apache Tika](https://tika.
 layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules. Every number of DocTwill on this page was
 measured with 0.3.1, the version that `pip install` gives. The rules were fixed before the first held-out score
 ([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md)) and, for the fourth question set and its block on macros, before
-any score of that set ([CONDITIONS-030.md](../benchmarks/claims/CONDITIONS-030.md)); every later change is dated there.
+any score of that set ([CONDITIONS-030.md](../benchmarks/claims/CONDITIONS-030.md)); every later change is dated there
+(one rule was not kept, see [Answers to questions](#answers-to-questions)).
 
 ## The README's numbers: PDF and Office files only
 
@@ -175,7 +176,8 @@ Tika in points, paired by question, with its 95 % interval. Each set carries a l
 it:
 
 - **New public files, second draw**: blind: written by two AI sessions that have not worked on the reader; every repair
-  was written before any answer was graded; read once.
+  was written before any answer was graded. Its answers have been graded twice with this version, the second time after
+  the change of method.
 - **New public files, first draw**: not blind: its scores were known while later work was done.
 - **Benchmark files, held out**: not blind: held out from development by their hash, but its scores were known and chose
   part of the work.
@@ -219,7 +221,12 @@ the answer. *Whole index* (searching all files): in all files at once. A hit of 
 with the excerpt that it gives for it; the text of `load()` and of the other readers is cut into windows of 256 words.
 The search sees each window without the marks that are not words (the rules of a table and the bars between its cells,
 the asterisks of bold text, quotation marks, brackets, braces and backticks), the same for every reader that is cut into
-windows; the answering model gets the window as the reader wrote it. `ingest()`'s search units are left as they are.
+windows; the answering model gets the window as the reader wrote it. `ingest()`'s search units are left as they are. We
+broke one rule: on 21 December, after this version had been scored, we changed three things together, for every reader
+alike. The search no longer sees marks that are not words, the grader recognises refusals in more languages, and the
+main number counts only questions that the file answers. These changes turned two results: searching all files, the text
+of `load()` moved from behind Tika beyond the measuring error to within it; given the right file, Tika's lead over
+`ingest()` on the first draw of the new public files moved from within the error to beyond it.
 
 ### How often each set was read
 
@@ -228,7 +235,8 @@ Four sets of files stand side by side, the blind one first. Each carries a label
 
 - **New public files, second draw** (1,120 questions on 410 files, 120 of them in the block on formulas and macros of
   workbooks; 705 with an answer in their file in the mean of the five main formats, on 300 files): blind: written by two
-  AI sessions that have not worked on the reader; every repair was written before any answer was graded; read once.
+  AI sessions that have not worked on the reader; every repair was written before any answer was graded. Its answers
+  have been graded twice with this version, the second time after the change of method.
 - **New public files, first draw** (994 questions on 395 files; 675 with an answer in their file in the mean of the five
   main formats, on 298 files): not blind: its scores were known while later work was done.
 - **Benchmark files, held out** (files of the benchmark corpus held out by their SHA-256; 535 questions with an answer
@@ -240,6 +248,9 @@ Four sets of files stand side by side, the blind one first. Each carries a label
   work. After its first reading the files that lost words were opened, and three faults of their PDFs were repaired by
   general rules with made-up tests: Arabic written backwards, the accented letters of bitmap fonts left out, and the
   text of placed graphics left out.
+
+How often the answers of each set have been graded, counted from the graded files on disk, earlier versions included:
+the second draw 3 times, the first draw 5, the held-out benchmark files 7 and the newly collected documents 7.
 
 Every set is computed by the same rule, with 2,000 resamplings of each format's files for the intervals. The main number
 is the mean of the five main formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text, tables and charts), each
@@ -555,13 +566,11 @@ Words of a file's own XML that a reader left out without a notice, per 1,000 wor
 | Reader | DOCX | PPTX | XLSX | XLSM |
 | --- | ---: | ---: | ---: | ---: |
 | DocTwill `load()` | 0.17 | 0.22 | 0.00048 | 0.0050 |
+| DocTwill `ingest()` | 0.49 | 3.1 | 0.56 | 0.42 |
 | Apache Tika 3.3.1 | 0.29 | 0.83 | 0.099 | 0.45 |
 | Xberg 1.5.5 | 4.2 | 3.2 | 1.3 | 8.5 |
 | MarkItDown 0.1.10 | 4.8 | 14 | 16 | 46 |
 | Docling 2.159.0 † | 12 | 20 | 17 | 270 |
-
-`ingest()` has no row: its run did not record what it leaves out on purpose (hidden sheets, rows and columns), so this
-count would take those words as lost without a notice.
 
 One notice excuses every missing word of its file, and the readers give notices very differently: `load()` gives one on
 67 % of the XLSM files, Tika on 6 %, Xberg on 16 %, MarkItDown on 5 %, Docling on 12 %. On the files for which no reader
