@@ -1930,6 +1930,49 @@ fn mail_reads_rfc1896_text_enriched_parts() {
 }
 
 #[test]
+fn mail_reads_vcard_attachments_and_skips_binary_photos() {
+    let raw = concat!(
+        "Subject: Contact\r\n",
+        "Content-Type: multipart/mixed; boundary=v\r\n\r\n",
+        "--v\r\nContent-Type: text/plain\r\n\r\nPlease reach Bob.\r\n",
+        "--v\r\nContent-Type: text/vcard; charset=utf-8; name=bob.vcf\r\n",
+        "Content-Disposition: attachment; filename=bob.vcf\r\n\r\n",
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:Bob Meridian\r\n",
+        "ORG:Meridian Labs;R&D\r\n",
+        "TITLE:Lead Engineer\r\n",
+        "item1.EMAIL;TYPE=WORK:bob@meridian.test\r\n",
+        "TEL;TYPE=CELL:+1-555-0123\r\n",
+        "ADR:;;100 Main St;Zurich;;8001;CH\r\n",
+        "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/\r\n",
+        "NOTE:Call after 14:00\\, UTC.\r\n",
+        "END:VCARD\r\n",
+        "--v--\r\n",
+    );
+    let doc = read("card.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "Please reach Bob.",
+        "## bob.vcf",
+        "Name: Bob Meridian",
+        "Organization: Meridian Labs, R&D",
+        "Title: Lead Engineer",
+        "Email: bob@meridian.test",
+        "Phone: +1-555-0123",
+        "Address: 100 Main St, Zurich, 8001, CH",
+        "Note: Call after 14:00, UTC.",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+    assert!(!doc.content.contains("/9j/4AAQ"), "{}", doc.content);
+}
+
+#[test]
 fn decoded_bytes_are_shared_across_attached_messages() {
     let mut loader = Loader::default();
     loader.options.limits.max_archive_bytes = 9;

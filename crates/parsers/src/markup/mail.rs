@@ -268,6 +268,8 @@ impl Reader<'_, '_> {
                 text = Cow::Owned(unflow(raw, delete));
             } else if is(part, "text", "calendar") {
                 text = Cow::Owned(calendar(raw));
+            } else if is(part, "text", "vcard") || is(part, "text", "x-vcard") {
+                text = Cow::Owned(vcard(raw));
             } else if is(part, "text", "enriched") {
                 text = Cow::Owned(enriched(raw));
             } else if raw.contains('\r') {
@@ -292,6 +294,8 @@ fn readable(part: &MessagePart) -> bool {
         || is(part, "text", "html")
         || is(part, "text", "enriched")
         || is(part, "text", "calendar")
+        || is(part, "text", "vcard")
+        || is(part, "text", "x-vcard")
         || is(part, "text", "csv")
         || is(part, "text", "tab-separated-values")
         || is(part, "text", "markdown")
@@ -395,6 +399,140 @@ fn enriched(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Unfold RFC 6350 `text/vcard` / `text/x-vcard` cards and extract human-readable
+/// contact fields while skipping binary payloads (`PHOTO`, `KEY`, `LOGO`, `SOUND`).
+fn vcard(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        if let Some(rest) = line.strip_prefix([' ', '\t'])
+            && let Some(prev) = lines.last_mut()
+        {
+            prev.push_str(rest);
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    let mut cards: Vec<String> = Vec::new();
+    let mut in_card = false;
+    let mut fields: Vec<String> = Vec::new();
+    let mut has_fn = false;
+    let mut fallback_name: Option<String> = None;
+    let flush = |cards: &mut Vec<String>,
+                 fields: &mut Vec<String>,
+                 has_fn: &mut bool,
+                 fallback_name: &mut Option<String>| {
+        if !*has_fn && let Some(name) = fallback_name.take() {
+            fields.insert(0, format!("Name: {name}"));
+        }
+        *has_fn = false;
+        *fallback_name = None;
+        if !fields.is_empty() {
+            cards.push(fields.join("\n"));
+            fields.clear();
+        }
+    };
+    let split_semicolons = |val: &str| {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut escaped = false;
+        for (i, b) in val.bytes().enumerate() {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b';' {
+                out.push(unescape_ics(val[start..i].trim()));
+                start = i + 1;
+            }
+        }
+        out.push(unescape_ics(val[start..].trim()));
+        out
+    };
+    let join_structured = |val: &str| {
+        split_semicolons(val)
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for line in &lines {
+        let Some((head, value)) = split_ics_property(line) else {
+            continue;
+        };
+        let mut parts = split_ics_params(head).into_iter();
+        let raw_name = parts.next().unwrap_or_default().trim();
+        let name = raw_name.rsplit('.').next().unwrap_or(raw_name);
+        let params: Vec<&str> = parts.collect();
+        if name.eq_ignore_ascii_case("BEGIN") && value.trim().eq_ignore_ascii_case("VCARD") {
+            flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+            in_card = true;
+            continue;
+        }
+        if name.eq_ignore_ascii_case("END") && value.trim().eq_ignore_ascii_case("VCARD") {
+            flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+            in_card = false;
+            continue;
+        }
+        if !in_card {
+            continue;
+        }
+        let binary = params.iter().any(|p| {
+            let p = p.trim();
+            p.eq_ignore_ascii_case("ENCODING=B")
+                || p.eq_ignore_ascii_case("ENCODING=BASE64")
+                || p.eq_ignore_ascii_case("BASE64")
+        });
+        if binary {
+            continue;
+        }
+        let val = value.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match name.to_ascii_uppercase().as_str() {
+            "FN" => {
+                has_fn = true;
+                fields.push(format!("Name: {}", unescape_ics(val)));
+            }
+            "N" if fallback_name.is_none() => {
+                let parts = split_semicolons(val);
+                let family = parts.first().map(String::as_str).unwrap_or("");
+                let given = parts.get(1).map(String::as_str).unwrap_or("");
+                let additional = parts.get(2).map(String::as_str).unwrap_or("");
+                let combined: Vec<&str> = [given, additional, family]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !combined.is_empty() {
+                    fallback_name = Some(combined.join(" "));
+                }
+            }
+            "ORG" => {
+                let org = join_structured(val);
+                if !org.is_empty() {
+                    fields.push(format!("Organization: {org}"));
+                }
+            }
+            "TITLE" => fields.push(format!("Title: {}", unescape_ics(val))),
+            "ROLE" => fields.push(format!("Role: {}", unescape_ics(val))),
+            "EMAIL" => fields.push(format!("Email: {}", unescape_ics(val))),
+            "TEL" => fields.push(format!("Phone: {}", unescape_ics(val))),
+            "ADR" => {
+                let addr = join_structured(val);
+                if !addr.is_empty() {
+                    fields.push(format!("Address: {addr}"));
+                }
+            }
+            "URL" => fields.push(format!("URL: {}", unescape_ics(val))),
+            "NOTE" => fields.push(format!("Note: {}", unescape_ics(val))),
+            "BDAY" => fields.push(format!("Birthday: {}", unescape_ics(val))),
+            _ => {}
+        }
+    }
+    flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+    cards.join("\n\n")
 }
 
 /// Unfold RFC 5545 §3.1 lines and extract readable fields from VEVENT, VTODO,
