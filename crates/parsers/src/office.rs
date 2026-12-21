@@ -1,3 +1,5 @@
+#[path = "office_altchunk.rs"]
+mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
 #[path = "office_containers.rs"]
@@ -107,6 +109,7 @@ fn read(
     let mut aligned = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
+    let mut chunks = altchunk::Chunks::default();
     let mut even = false;
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
@@ -275,6 +278,7 @@ fn read(
                 out.field("incomplete", true);
             }
             marks = found.marks;
+            chunks = found.chunks;
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
@@ -602,6 +606,7 @@ fn read(
         out.field("slide_count", count);
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
+    writer.chunks = chunks;
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
@@ -763,6 +768,7 @@ fn render(
     };
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
+    let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
         let trimmed = text.trim_matches('*');
         let kind = if kind == Kind::Text
@@ -776,6 +782,9 @@ fn render(
         };
         out.block(&text, kind, source.clone(), level)?;
         out.escaped();
+    }
+    for chunk in alt_chunks {
+        writer.chunks.emit(chunk, out, session, &source, None)?;
     }
     for chart in charts {
         session.charts.emit(chart, out, &source, None)?;
@@ -806,6 +815,7 @@ fn render_table(
     }
     let mut nested = Vec::new();
     let mut charts = Vec::new();
+    let mut alt_chunks = Vec::new();
     let mut literals = std::collections::HashMap::new();
     let height = table.rows.len();
     let mut occupied = Vec::new();
@@ -880,6 +890,12 @@ fn render_table(
             };
             let (text, found) = session.charts.cut(&text);
             charts.extend(found.into_iter().map(|chart| (r + 1, column + 1, chart)));
+            let (text, found_chunks) = writer.chunks.cut(&text);
+            alt_chunks.extend(
+                found_chunks
+                    .into_iter()
+                    .map(|chunk| (r + 1, column + 1, chunk)),
+            );
             if out.include_table_cells {
                 let marked = plain_text
                     .as_deref()
@@ -889,9 +905,11 @@ fn render_table(
                     && let Some(plain) = word::literal(&mut ir, marked)
                 {
                     let (plain, _) = session.charts.cut(&plain);
+                    let (plain, _) = writer.chunks.cut(&plain);
                     literals.insert((r + 1, column + 1), plain.into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
+                    let (plain, _) = writer.chunks.cut(&plain);
                     literals.insert(
                         (r + 1, column + 1),
                         numbering::shown(&plain).trim().to_owned(),
@@ -920,6 +938,14 @@ fn render_table(
         for (row, column, chart) in charts {
             let parent = Some((table_index, row, column));
             session.charts.emit(chart, out, &source, parent)?;
+        }
+        for (row, column, chunk) in alt_chunks {
+            let parent = Some(doctwill_core::ParentCell {
+                table_index,
+                row,
+                column,
+            });
+            writer.chunks.emit(chunk, out, session, &source, parent)?;
         }
         for (row, column, mut element) in nested {
             let Element::Table(child) = &mut element else {

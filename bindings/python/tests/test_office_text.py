@@ -1257,3 +1257,82 @@ def test_docx_resultless_eq_and_macrobutton_fields_are_extracted():
     assert "(a + b)/2" in doc.content
     assert "[Alt+R for Date]" in doc.content
     assert "SECRET_HIDDEN" not in doc.content
+
+
+def test_docx_altchunk_mht_html_rtf_and_text_preserve_structure():
+    mht = (
+        "Subject: Ignored Mail Subject\r\n"
+        "MIME-Version: 1.0\r\n"
+        'Content-Type: multipart/related; type="text/html"; boundary="B1"\r\n'
+        "\r\n"
+        "--B1\r\n"
+        'Content-Type: text/html; charset="utf-8"\r\n'
+        "Content-Transfer-Encoding: quoted-printable\r\n"
+        "\r\n"
+        "<!DOCTYPE html><html><head><title>HiddenTitle</title></head><body>"
+        "<p>MHT paragraph with <strong>bold</strong> text."
+        '<span style=3D"display:none">MHT_HIDDEN</span></p>'
+        "<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apples</td><td>42</td></tr></table>"
+        "</body></html>\r\n"
+        "--B1--\r\n"
+    )
+    html = (
+        "<!DOCTYPE html><html><head><title>HtmlHeadTitle</title></head><body>"
+        "<p>HTML prose <em>italic</em>.</p>"
+        "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>V1</td><td>V2</td></tr></table>"
+        "</body></html>"
+    )
+    rtf = r"{\rtf1\ansi RTF chunk prose {\v RTF_HIDDEN} end.}"
+    txt = "Plain text chunk line."
+    body = (
+        "<w:p><w:r><w:t>BeforeAll</w:t></w:r></w:p>"
+        '<w:altChunk r:id="cMht"/>'
+        '<w:altChunk r:id="cHtml"/>'
+        '<w:altChunk r:id="cRtf"/>'
+        '<w:altChunk r:id="cTxt"/>'
+        "<w:p><w:r><w:t>AfterAll</w:t></w:r></w:p>"
+    )
+    parts = {
+        "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+        "word/chunk.mht": mht,
+        "word/chunk.html": html,
+        "word/chunk.rtf": rtf,
+        "word/chunk.txt": txt,
+    }
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        parts,
+        {
+            "word/document.xml": [
+                ("cMht", "aFChunk", "/word/chunk.mht"),
+                ("cHtml", "aFChunk", "chunk.html"),
+                ("cRtf", "aFChunk", "chunk.rtf"),
+                ("cTxt", "aFChunk", "chunk.txt"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/chunk.mht" ContentType="message/rfc822"/>'
+            '<Override PartName="/word/chunk.html" ContentType="text/html"/>'
+            '<Override PartName="/word/chunk.rtf" ContentType="application/rtf"/>'
+            '<Override PartName="/word/chunk.txt" ContentType="text/plain"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "altchunks.docx")
+    assert "BeforeAll" in doc.content and "AfterAll" in doc.content
+    assert "MHT paragraph with **bold** text." in doc.content
+    assert "HTML prose *italic*." in doc.content
+    assert "RTF chunk prose" in doc.content and "end." in doc.content
+    assert "Plain text chunk line." in doc.content
+    assert len(doc.tables) == 2
+    assert "| Item | Qty |" in doc.content and "| Apples | 42 |" in doc.content
+    assert "| ColA | ColB |" in doc.content and "| V1 | V2 |" in doc.content
+    for banned in ("MHT_HIDDEN", "RTF_HIDDEN", "Ignored Mail Subject", "HiddenTitle", "HtmlHeadTitle"):
+        assert banned not in doc.content
+    assert doc.content.index("BeforeAll") < doc.content.index("MHT paragraph") < doc.content.index("AfterAll")

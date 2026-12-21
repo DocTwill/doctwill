@@ -28,6 +28,8 @@ pub(super) struct Found {
     pub even: bool,
     /// Parts with text that the package names and does not have, or that hold no text at all.
     pub lost: Vec<String>,
+    /// Inline `<w:altChunk>` parts queued for native parsing at render time.
+    pub chunks: super::altchunk::Chunks,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -78,6 +80,9 @@ pub(super) fn prepare(
     let prepared = content.rewrite(package, &xml, misplaced)?;
     rewritten |= prepared.is_some();
     let xml = prepared.unwrap_or(xml);
+    let chunked = found.chunks.rewrite(package, PART, &xml, limits)?;
+    rewritten |= chunked.is_some();
+    let xml = chunked.unwrap_or(xml);
     // The text boxes of list items follow their paragraph, as those of others.
     let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
@@ -105,6 +110,9 @@ pub(super) fn prepare(
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         changed |= prepared.is_some();
         let xml = prepared.unwrap_or(xml);
+        let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
+        changed |= chunked.is_some();
+        let xml = chunked.unwrap_or(xml);
         // Notes and comments hold links as the body does, nested ones too.
         let links = nested_links(&xml);
         changed |= !links.is_empty();

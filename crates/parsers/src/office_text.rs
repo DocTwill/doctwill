@@ -36,6 +36,7 @@ pub(super) struct Writer {
     labels: HashMap<(bool, u32), String>,
     given: HashMap<String, u32>,
     taken: HashSet<String>,
+    pub(super) chunks: super::altchunk::Chunks,
 }
 
 impl Writer {
@@ -47,6 +48,7 @@ impl Writer {
             labels: HashMap::new(),
             given: HashMap::new(),
             taken: HashSet::new(),
+            chunks: super::altchunk::Chunks::default(),
         }
     }
 
