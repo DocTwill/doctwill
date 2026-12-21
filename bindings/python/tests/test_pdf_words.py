@@ -455,3 +455,22 @@ def test_scaled_1tf_glyph_by_glyph_td_batches_upright_rotated_and_shadow(tmp_pat
     assert "Zones inondables" in out, out
     assert "Saint-Sauveur" in out, out
     assert "i i" not in out and "lit" not in out.replace("Municipalité", ""), out
+
+
+def test_invisible_ocr_courier_with_horizontal_scaling_preserves_word_spaces(tmp_path):
+    """Scanned OCR text layers (PubMed Central / Archive.org / ABBYY) emit
+    invisible (`3 Tr`) Courier words compressed with `Tz` (~50-65%) and positioned
+    word-by-word with `Td`. Space detection must scale by `Tz` and must not apply
+    visible monospace's 1.2x Courier cell-width margin to invisible OCR text."""
+    ocr = (
+        b"BT 3 Tr 50 700 Td /F2 9.90 Tf 58.00 Tz (an) Tj "
+        b"59.90 Tz -0.36 Ts 10.20 0 Td (adjustable) Tj "
+        b"62.40 Tz -0.42 Ts 37.86 0 Td (pressure) Tj "
+        b"63.47 Tz -0.48 Ts 31.80 0 Td (timing) Tj "
+        b"49.49 Tz -0.54 Ts 24.72 0 Td (circuit,) Tj "
+        b"/F2 9.80 Tf 63.27 Tz 25.86 0 Td (the) Tj "
+        b"58.00 Tz 13.50 0 Td (valve) Tj ET\n"
+    )
+    path = page(tmp_path / "ocr_courier_tz.pdf", ocr, {6: COURIER}, fonts=b"/F2 6 0 R")
+    out = doctwill.load(path).content
+    assert "an adjustable pressure timing circuit, the valve" in out, out

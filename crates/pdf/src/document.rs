@@ -8737,6 +8737,7 @@ impl PdfDocument {
                 rtl_keep_order: false,
                 mirrored: false,
                 page_rotation_applied: 0,
+                is_invisible: false,
             });
         }
 
@@ -8911,6 +8912,7 @@ impl PdfDocument {
                 rtl_keep_order: false,
                 mirrored: false,
                 page_rotation_applied: 0,
+                is_invisible: false,
             });
         }
 
@@ -17286,6 +17288,7 @@ impl PdfDocument {
                 rtl_keep_order: false,
                 mirrored: false,
                 page_rotation_applied: 0,
+                is_invisible: false,
             })
             .collect())
     }

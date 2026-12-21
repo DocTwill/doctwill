@@ -912,6 +912,7 @@ fn extract_cell(
                         rtl_keep_order: false,
                         mirrored: false,
                         page_rotation_applied: 0,
+                        is_invisible: false,
                     });
                     prev_block = Some(block);
                     break;

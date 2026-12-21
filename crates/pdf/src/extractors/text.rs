@@ -1388,6 +1388,8 @@ fn should_insert_space(
     next_bbox: Option<&crate::geometry::Rect>,
     prev_font_size: f32,
     next_font_size: f32,
+    horizontal_scaling: f32,
+    is_invisible: bool,
 ) -> SpaceDecision {
     // PHASE 10: PDF Spec-Compliant Space Detection
     // Per ISO 32000-1:2008 Section 9.4.3 and 9.4.4
@@ -1569,18 +1571,33 @@ fn should_insert_space(
     // - Strong geometric signal alone is sufficient (gap > 2× threshold)
 
     // Rule 1: TJ Offset Signal (Section 9.4.3) - PDF-spec explicit signal
-    // Calculate font-aware geometric threshold for consensus checking
+    // Calculate font-aware geometric threshold for consensus checking.
+    // Per ISO 32000-1 §9.3.4, horizontal scaling (`Tz`) scales glyph advances
+    // (including space width). Invisible OCR text layers (`3 Tr` / `7 Tr` /
+    // `GlyphLessFont`) frequently use Courier purely for positioning; treat
+    // them as proportional rather than applying visible monospace's 1.2×
+    // Courier cell-width margin.
+    let h_scale = if horizontal_scaling.is_finite() && horizontal_scaling > 0.0 {
+        (horizontal_scaling / 100.0).clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let invisible_mono_ocr = is_invisible
+        && (is_monospace_font(font_name) || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
     let geometric_threshold = if let Some(font_info) = font {
         // Font found: use space glyph width for calculation
-        let space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
-        let space_width_pt = (space_width_units / 1000.0) * font_size;
+        let mut space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
+        if invisible_mono_ocr {
+            space_width_units = space_width_units.min(300.0);
+        }
+        let space_width_pt = (space_width_units / 1000.0) * font_size * h_scale;
         // monospace fonts emit one show-text
         // op per glyph at one-em-advance positioning, so the gap
         // between glyphs in normal tokens briefly exceeds the
         // proportional-font threshold. Use a 1.2× ratio for monospace
         // so spurious spaces around punctuation in code listings
         // (`function add (a , b )` → `function add(a, b)`) don't fire.
-        let mut word_margin_ratio = if is_monospace_font(font_name) {
+        let mut word_margin_ratio = if !is_invisible && is_monospace_font(font_name) {
             1.2
         } else {
             WORD_MARGIN // 50% of space width (proportional default)
@@ -1619,7 +1636,7 @@ fn should_insert_space(
             font_name,
             font_size
         );
-        font_size * 0.25
+        font_size * 0.25 * h_scale
     };
 
     // suppress space insertion at AGL-
@@ -2097,6 +2114,8 @@ struct TjBuffer {
     is_italic: bool,
     /// Whether the font is monospaced (from FixedPitch flag or name heuristic).
     is_monospace: bool,
+    /// Whether the run was emitted in an invisible / glyphless OCR mode.
+    is_invisible: bool,
     /// Per-character advance widths in text-space units (before user_h_scale).
     char_widths: Vec<f32>,
     /// Pre-computed user-space position (CTM applied to text matrix origin).
@@ -2274,6 +2293,7 @@ impl TjBuffer {
             font_weight,
             is_italic,
             is_monospace,
+            is_invisible: is_invisible_or_glyphless,
             char_widths: Vec::new(),
             user_pos_x: user_pos.x,
             user_pos_y: user_pos.y,
@@ -6422,6 +6442,8 @@ impl<'doc> TextExtractor<'doc> {
                         Some(&span.bbox),
                         current.font_size,
                         span.font_size,
+                        current.horizontal_scaling,
+                        current.is_invisible,
                     );
 
                     // #847 M2: narrow-word-gap rescue. The fixed intra-word
@@ -6694,6 +6716,11 @@ impl<'doc> TextExtractor<'doc> {
                     gap,
                     current.text.len()
                 );
+
+                // Keep trailing word's Tz and visibility so the next boundary's
+                // space width matches the word that precedes it.
+                current.horizontal_scaling = span.horizontal_scaling;
+                current.is_invisible = span.is_invisible;
 
                 // Put modified current back
                 current_span = Some(current);
@@ -9189,6 +9216,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: buffer.keep_order,
             mirrored: buffer.mirrored,
             page_rotation_applied: 0,
+            is_invisible: buffer.is_invisible,
         };
         self.push_span(span, buffer.cached_font);
         Ok(())
@@ -9766,6 +9794,11 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
+            is_invisible: matches!(state.render_mode, 3 | 7)
+                || state
+                    .font
+                    .as_ref()
+                    .is_some_and(|f| f.base_font.to_ascii_uppercase().contains("GLYPHLESS")),
         };
 
         self.push_span(span, state.font.clone());
@@ -10407,6 +10440,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: false,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
+            is_invisible: matches!(state.render_mode, 3 | 7),
         };
         log::trace!(
             "PUSH space span with offset_semantic={}",
@@ -10818,7 +10852,7 @@ impl<'doc> TextExtractor<'doc> {
                     offset_semantic: false,
                     char_spacing: 0.0, // Tc - per ISO 32000-1:2008 Section 9.3.1
                     word_spacing: 0.0, // Tw - per ISO 32000-1:2008 Section 9.3.1
-                    horizontal_scaling: 100.0, // Tz - per ISO 32000-1:2008 Section 9.3.1
+                    horizontal_scaling: buffer.horizontal_scaling, // Tz - per ISO 32000-1:2008 Section 9.3.1
                     is_italic: is_italic_buf,
                     is_monospace: buffer.is_monospace,
                     primary_detected: false,
@@ -10840,6 +10874,7 @@ impl<'doc> TextExtractor<'doc> {
                     rtl_keep_order: buffer.keep_order,
                     mirrored: buffer.mirrored,
                     page_rotation_applied: 0,
+                    is_invisible: buffer.is_invisible,
                 };
                 log::trace!(
                     "FLUSH_TJ_SPAN_BUFFER creating span: text='{}', offset_semantic={} (space-only spans marked as offset_semantic)",
