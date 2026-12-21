@@ -614,7 +614,7 @@ impl MarkdownOutputConverter {
     ///    glues the first item to the intro sentence).
     fn is_paragraph_break(&self, current: &OrderedTextSpan, previous: &OrderedTextSpan) -> bool {
         let line_height = current.span.font_size.max(previous.span.font_size);
-        let gap = (previous.span.bbox.y - current.span.bbox.y).abs();
+        let gap = super::baseline_distance(&previous.span, &current.span);
         if gap > line_height * self.paragraph_gap_ratio {
             return true;
         }
@@ -624,8 +624,7 @@ impl MarkdownOutputConverter {
         // list item. The ordered-marker detection is conservative
         // (single digit/letter at line start) so figure captions
         // ("1.1 Foo") and years ("1986") are not promoted to lists.
-        let line_changed =
-            (previous.span.bbox.y - current.span.bbox.y).abs() > current.span.font_size * 0.5;
+        let line_changed = gap > current.span.font_size * 0.5;
         if line_changed {
             let cur_text = current.span.text.trim_start();
             let cur_starts_list = Self::is_bullet_span(cur_text)
@@ -1560,7 +1559,9 @@ impl MarkdownOutputConverter {
 
             // Check for paragraph break or line break
             let mut same_line = prev_span
-                .map(|prev| (span.span.bbox.y - prev.span.bbox.y).abs() < span.span.font_size * 0.5)
+                .map(|prev| {
+                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                })
                 .unwrap_or(true);
 
             // Close a soft-hyphen wrap, using the same geometry the text
@@ -2945,9 +2946,24 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
 }
 
 fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
+    if (prev.span.rotation_degrees - current.span.rotation_degrees).abs() > 0.5 {
+        return true;
+    }
+    let font_size = current.span.font_size.max(prev.span.font_size).max(1.0);
+    if prev.span.rotation_degrees.abs() > 0.5 {
+        let (sin, cos) = prev.span.rotation_degrees.to_radians().sin_cos();
+        let dx = current.span.bbox.x - prev.span.bbox.x;
+        let dy = current.span.bbox.y - prev.span.bbox.y;
+        let along = dx * cos + dy * sin;
+        let perp = (-dx * sin + dy * cos).abs();
+        if along + font_size * 2.0 < 0.0 {
+            return !(perp > font_size * 0.5 && perp < font_size * 2.0);
+        }
+        let gap = along - prev.span.bbox.width;
+        return gap > (font_size * 3.0).max(30.0);
+    }
     let prev_right = prev.span.bbox.x + prev.span.bbox.width;
     let cur_left = current.span.bbox.x;
-    let font_size = current.span.font_size.max(prev.span.font_size).max(1.0);
 
     // Right-to-left text reads with *decreasing* X, so the backward-X "column
     // wrap" heuristic below (which assumes left-to-right flow) is inverted for

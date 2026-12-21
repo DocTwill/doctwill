@@ -459,6 +459,27 @@ fn is_strong_ltr_char(c: char) -> bool {
     c.is_alphabetic() && !is_rtl_char(c)
 }
 
+/// Perpendicular distance between two spans' baselines in page space.
+///
+/// For upright horizontal text (`rotation_degrees == 0`), this is simply
+/// `|current.bbox.y - prev.bbox.y|`. For rotated runs sharing an angle `θ`
+/// (e.g. parallel `±90°` lines at distinct `x` starting at the same `y`), it
+/// projects `(dx, dy)` onto the normal `(-sin θ, cos θ)` perpendicular to the
+/// writing axis `(cos θ, sin θ)`. Spans on different writing axes
+/// (`|Δθ| > 0.5°`) never share a baseline and return `f32::INFINITY`.
+pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
+    if prev.rotation_degrees == 0.0 && current.rotation_degrees == 0.0 {
+        return (current.bbox.y - prev.bbox.y).abs();
+    }
+    if (prev.rotation_degrees - current.rotation_degrees).abs() > 0.5 {
+        return f32::INFINITY;
+    }
+    let (sin, cos) = current.rotation_degrees.to_radians().sin_cos();
+    let dx = current.bbox.x - prev.bbox.x;
+    let dy = current.bbox.y - prev.bbox.y;
+    (-sin * dx + cos * dy).abs()
+}
+
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
@@ -470,8 +491,14 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
         return true;
     }
     let font_size = prev.font_size.max(current.font_size).max(1.0);
-    let prev_end_x = prev.bbox.x + prev.bbox.width;
-    let gap = current.bbox.x - prev_end_x;
+    let (along, gap) = if prev.rotation_degrees.abs() > 0.5 {
+        let (sin, cos) = prev.rotation_degrees.to_radians().sin_cos();
+        let along = (current.bbox.x - prev.bbox.x) * cos + (current.bbox.y - prev.bbox.y) * sin;
+        (along, along - prev.bbox.width)
+    } else {
+        let along = current.bbox.x - prev.bbox.x;
+        (along, along - prev.bbox.width)
+    };
     let threshold = font_size * 0.15;
     // Sub-em gaps are inter-glyph kerning — no space needed.  ANY gap
     // larger than that, including gaps >5 em (column boundaries on
@@ -520,11 +547,17 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     // The test needs positive evidence rather than the absence of contrary
     // evidence, so it applies only where some strong left-to-right character is
     // present and no right-to-left one is.
-    let steps_backward = (current.bbox.x + current.bbox.width <= prev.bbox.x || gap < -backward_em)
-        && !prev.text.chars().any(is_rtl_char)
-        && !current.text.chars().any(is_rtl_char)
-        && (prev.text.chars().any(is_strong_ltr_char)
-            || current.text.chars().any(is_strong_ltr_char));
+    let steps_backward = if prev.rotation_degrees.abs() > 0.5 {
+        along < -font_size * 0.25
+            && !prev.text.chars().any(is_rtl_char)
+            && !current.text.chars().any(is_rtl_char)
+    } else {
+        (along + current.bbox.width <= 0.0 || gap < -backward_em)
+            && !prev.text.chars().any(is_rtl_char)
+            && !current.text.chars().any(is_rtl_char)
+            && (prev.text.chars().any(is_strong_ltr_char)
+                || current.text.chars().any(is_strong_ltr_char))
+    };
     if gap <= threshold && !steps_backward {
         return false;
     }
@@ -566,7 +599,7 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
 /// The 0.5 × font-size threshold is the same line test used throughout.
 pub(crate) fn spans_are_stacked(prev: &TextSpan, current: &TextSpan) -> bool {
     let font_size = prev.font_size.max(current.font_size).max(1.0);
-    (current.bbox.y - prev.bbox.y).abs() >= font_size * 0.5
+    baseline_distance(prev, current) >= font_size * 0.5
 }
 
 /// Return the index of the table whose bounding box contains the span's

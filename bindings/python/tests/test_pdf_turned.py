@@ -298,3 +298,26 @@ def test_per_glyph_bt_et_rotated_dimension_merges_forward(tmp_path: Path, way):
     doc = doctwill.load(document(tmp_path / f"cad_{way}.pdf", content))
     assert "40,00" in doc.content, doc.content
     assert "10H9" in doc.content, doc.content
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_parallel_rotated_lines_starting_at_same_y_do_not_glue_together(tmp_path: Path, way):
+    """Two parallel 90-degree rotated lines at different X baselines that start
+    at the same Y coordinate must not concatenate without whitespace into
+    'NorthsideMap' when markdown conversion checks baseline alignment."""
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    y0 = 200.0 if way == "up" else 550.0
+    ops = [
+        b"BT /F 20 Tf 0 %d %d 0 500 %.1f Tm (Northside) Tj ET" % (b, c, y0),
+        b"BT /F 20 Tf 0 %d %d 0 472 %.1f Tm (Map 12 - Flood Zones) Tj ET" % (b, c, y0),
+        b"BT /F 12 Tf 0 %d %d 0 420 %.1f Tm (16,00) Tj ET" % (b, c, y0),
+        b"BT /F 12 Tf 0 %d %d 0 420 %.1f Tm (mm) Tj ET" % (b, c, y0 + (40.0 if way == "up" else -40.0)),
+    ]
+    lines = [f"Cartographic survey legend entry {i:02d}." for i in range(12)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"parallel_rot_{way}.pdf", content))
+    assert "NorthsideMap" not in doc.content, doc.content
+    assert "ZonesNorthside" not in doc.content, doc.content
+    assert "Northside" in doc.content and "Map 12 - Flood Zones" in doc.content, doc.content
+    assert "16,00mm" not in doc.content and "mm16,00" not in doc.content, doc.content
+    assert "16,00" in doc.content and "mm" in doc.content, doc.content
