@@ -1901,6 +1901,8 @@ struct TjBuffer {
     font_name: Option<String>,
     /// Fill color RGB when buffer started
     fill_color_rgb: (f32, f32, f32),
+    /// Font size (Tfs) in text-space units when buffer started
+    font_size: f32,
     /// Character spacing (Tc) when buffer started
     char_space: f32,
     /// Word spacing (Tw) when buffer started
@@ -2090,6 +2092,7 @@ impl TjBuffer {
             start_matrix: state.text_matrix,
             font_name: state.font_name.clone(),
             fill_color_rgb: state.fill_color_rgb,
+            font_size: state.font_size,
             char_space: state.char_space,
             word_space: state.word_space,
             horizontal_scaling: state.horizontal_scaling,
@@ -8760,6 +8763,30 @@ impl<'doc> TextExtractor<'doc> {
             .find_map(|ctx| ctx.artifact_type.clone())
     }
 
+    /// When a run carries strong negative character spacing (`Tc <= -0.15 * Tfs`),
+    /// ISO 32000-1 §9.4.4 applies `Tc` after the final glyph too, pulling the pen
+    /// backward into the final glyph's ink. Restore that trailing `-Tc * Th` on
+    /// the emitted span's bounding box and final `char_width` so adjacent runs
+    /// (e.g. small-caps transitions or zero-advance digit runs) do not see a
+    /// phantom gap past the final glyph.
+    fn restore_trailing_negative_tc(buffer: &mut TjBuffer) {
+        if buffer.wmode == 0
+            && buffer.font_size > 0.0
+            && buffer.char_space <= -0.15 * buffer.font_size
+            && buffer
+                .unicode
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            let restore = -buffer.char_space * (buffer.horizontal_scaling / 100.0);
+            buffer.accumulated_width += restore;
+            if let Some(last_w) = buffer.char_widths.last_mut() {
+                *last_w += restore;
+            }
+        }
+    }
+
     /// Flush accumulated TJ buffer into a single TextSpan.
     ///
     /// This creates one span for the entire buffer content, properly calculating
@@ -9110,6 +9137,9 @@ impl<'doc> TextExtractor<'doc> {
 
         // Flush remaining buffer
         if !buffer.is_empty() {
+            if matches!(array.last(), Some(TextElement::String(_))) {
+                Self::restore_trailing_negative_tc(&mut buffer);
+            }
             self.flush_tj_buffer(buffer)?;
         }
 
@@ -10378,6 +10408,7 @@ impl<'doc> TextExtractor<'doc> {
     fn flush_tj_span_buffer(&mut self) -> Result<()> {
         if let Some(mut buffer) = self.tj_span_buffer.take() {
             if !buffer.is_empty() {
+                Self::restore_trailing_negative_tc(&mut buffer);
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
                 let total_width = buffer.accumulated_width * buffer.user_h_scale;

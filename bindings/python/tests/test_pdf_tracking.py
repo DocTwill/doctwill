@@ -181,3 +181,30 @@ def test_negative_tc_cancelled_by_tj_in_single_word_array(tmp_path):
     text = " ".join(doctwill.load(str(write(tmp_path / "neg_tc.pdf", objects))).content.split())
     assert "RANGERS" in text, text
     assert "THE CAT" in text, text
+
+
+def test_negative_tc_tj_array_preserves_last_glyph_ink_edge(tmp_path):
+    """When negative `Tc` is cancelled by `TJ` moves between interior glyphs,
+    the final glyph has no following `TJ` offset, so its advance is shortened
+    by `Tc`. The emitted span's right edge must still reach the final glyph's
+    ink edge so an immediately following run (`R` after `ANGE`) is not split
+    into `'RANGE RS'` by a phantom gap."""
+    content = (
+        b"BT /F1 1 Tf "
+        b"21 0 0 21 72 700 Tm (R) Tj "
+        b"-0.385 Tc 14.7 0 0 14.7 87.162 700 Tm [(A)-385(N)-385(G)-385(E)] TJ "
+        b"0 Tc 14.7 0 0 14.7 128.822 700 Tm (R) Tj "
+        b"14.7 0 0 14.7 139.435 700 Tm (S) Tj ET"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        **HELVETICA,
+    }
+    text = " ".join(doctwill.load(str(write(tmp_path / "neg_tc_edge.pdf", objects))).content.split())
+    assert "RANGERS" in text, text
