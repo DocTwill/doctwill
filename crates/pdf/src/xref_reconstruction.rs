@@ -210,8 +210,14 @@ fn find_trailer<R: Read + Seek>(
     // miss /Encrypt entries added in later revisions.
     // The chosen /Root-bearing trailer plus the byte offset it was parsed
     // from (RE_TRAILER yields matches in ascending file order, so a later
-    // offset = a more recent incremental update).
-    let mut best_trailer: Option<(Object, usize)> = None;
+    // offset = a more recent incremental update). Prefer a trailer whose /Root
+    // actually resolves in `xref` to a loadable catalog with a loadable /Pages
+    // dictionary, so a corrupted/truncated incremental update appended after a
+    // valid revision does not shadow the working revision. Keep the last raw
+    // /Root-bearing trailer as a fallback for files whose /Root or /Pages lives
+    // inside a compressed object stream or encrypted container.
+    let mut best_valid_trailer: Option<(Object, usize)> = None;
+    let mut best_fallback_trailer: Option<(Object, usize)> = None;
     // /Encrypt /ID /Info salvaged from /Root-less parsed trailers, each
     // tracked with the offset it came from. If no /Root-bearing trailer
     // exists and we synthesize a minimal one, an encrypted file's /Encrypt
@@ -234,10 +240,21 @@ fn find_trailer<R: Read + Seek>(
                 // parameters / first xref chain, not the trailing trailer
                 // (issue #509). Accepting a /Root-less trailer here would
                 // short-circuit Catalog discovery and fail downstream with
-                // "Trailer missing /Root entry". The *last* /Root-bearing
+                // "Trailer missing /Root entry". The *last* valid /Root-bearing
                 // trailer still wins for /Root itself.
-                if obj.as_dict().is_some_and(|d| d.get("Root").is_some()) {
-                    best_trailer = Some((obj, trailer_start));
+                if let Some(root_val) = obj.as_dict().and_then(|d| d.get("Root")) {
+                    if root_val
+                        .as_reference()
+                        .is_some_and(|r| catalog_has_live_pages(reader, xref, r))
+                    {
+                        best_valid_trailer = Some((obj, trailer_start));
+                    } else {
+                        log::debug!(
+                            "Parsed trailer at offset {} has /Root that does not resolve to a live Catalog+/Pages; keeping only as fallback",
+                            trailer_start
+                        );
+                        best_fallback_trailer = Some((obj, trailer_start));
+                    }
                 } else {
                     if let Some(d) = obj.as_dict() {
                         for key in ["Encrypt", "ID", "Info"] {
@@ -261,16 +278,9 @@ fn find_trailer<R: Read + Seek>(
             }
         }
     }
-    if let Some((mut trailer, best_off)) = best_trailer {
-        // Merge salvaged /Encrypt /ID /Info from /Root-less trailers using
-        // most-recent-occurrence-wins (ISO 32000-1 §7.5.5): a salvaged value
-        // overrides the /Root-bearing trailer's only when it was parsed from
-        // a *later* offset (a newer incremental update — e.g. a sparse
-        // trailer that adds encryption or rotates the file ID), and always
-        // fills a key the /Root-bearing trailer lacks. An earlier /Root-less
-        // value never clobbers a newer explicit one.
+    let merge_salvaged = |trailer: &mut Object, best_off: usize| {
         if !salvaged.is_empty() {
-            if let Object::Dictionary(d) = &mut trailer {
+            if let Object::Dictionary(d) = trailer {
                 for (key, (value, off)) in &salvaged {
                     match d.get(key) {
                         Some(_) if *off <= best_off => {} // existing is newer/equal
@@ -281,9 +291,40 @@ fn find_trailer<R: Read + Seek>(
                 }
             }
         }
-        log::info!("Successfully parsed trailer dictionary (last /Root-bearing occurrence)");
+    };
+    if let Some((mut trailer, best_off)) = best_valid_trailer {
+        // Merge salvaged /Encrypt /ID /Info from /Root-less trailers using
+        // most-recent-occurrence-wins (ISO 32000-1 §7.5.5).
+        merge_salvaged(&mut trailer, best_off);
+        log::info!("Successfully parsed trailer dictionary (last valid /Root-bearing occurrence)");
         // A parsed /Root-bearing trailer needs no synthesis.
         return Ok((trailer, Vec::new()));
+    }
+
+    let salvaged_values: HashMap<String, Object> = salvaged
+        .iter()
+        .map(|(k, (v, _))| (k.clone(), v.clone()))
+        .collect();
+
+    if let Some((mut fallback, fallback_off)) = best_fallback_trailer {
+        merge_salvaged(&mut fallback, fallback_off);
+        let is_encrypted = fallback
+            .as_dict()
+            .is_some_and(|d| d.get("Encrypt").is_some());
+        if !is_encrypted {
+            // The trailer's /Root did not resolve to a live Catalog+/Pages.
+            // Prefer a live Catalog or synthesized page tree recovered from
+            // surviving objects if one exists; otherwise keep the fallback
+            // trailer (e.g. compressed /Root or standard error reporting).
+            if let Ok(rebuilt) = reconstruct_minimal_trailer(reader, xref, &salvaged_values) {
+                log::info!(
+                    "Recovered live catalog via object scan after unresolvable trailer /Root"
+                );
+                return Ok(rebuilt);
+            }
+        }
+        log::info!("Using fallback /Root-bearing trailer dictionary");
+        return Ok((fallback, Vec::new()));
     }
 
     // No /Root-bearing trailer found — synthesize one by scanning objects
@@ -292,8 +333,6 @@ fn find_trailer<R: Read + Seek>(
     log::info!(
         "No /Root-bearing trailer found; reconstructing minimal trailer via Catalog scan..."
     );
-    let salvaged_values: HashMap<String, Object> =
-        salvaged.into_iter().map(|(k, (v, _))| (k, v)).collect();
     reconstruct_minimal_trailer(reader, xref, &salvaged_values)
 }
 
@@ -311,8 +350,11 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     log::debug!("Scanning objects to find catalog...");
 
     // We need to find the catalog object
-    // The catalog is an object with /Type /Catalog
+    // The catalog is an object with /Type /Catalog. Prefer a catalog whose
+    // /Pages reference actually resolves to a loadable dictionary in `xref`,
+    // keeping any other /Type /Catalog only as a fallback.
     let mut catalog_ref = None;
+    let mut fallback_catalog_ref = None;
 
     // Scan objects looking for the catalog. `all_object_numbers()` is
     // `HashMap`-backed, so iterating it directly is nondeterministic: a
@@ -340,9 +382,18 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
             match load_object_at_offset(reader, entry.offset) {
                 Ok(obj) => {
                     if is_catalog(&obj) {
-                        log::info!("Found catalog: object {} gen {}", obj_num, entry.generation);
-                        catalog_ref = Some((obj_num, entry.generation));
-                        break;
+                        if catalog_obj_has_live_pages(reader, xref, &obj) {
+                            log::info!(
+                                "Found catalog: object {} gen {}",
+                                obj_num,
+                                entry.generation
+                            );
+                            catalog_ref = Some((obj_num, entry.generation));
+                            break;
+                        }
+                        if fallback_catalog_ref.is_none() {
+                            fallback_catalog_ref = Some((obj_num, entry.generation));
+                        }
                     }
                 }
                 Err(e) => {
@@ -358,16 +409,22 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
         }
     }
 
-    // No Catalog anywhere in the surviving objects. This is the truncated-file
-    // case (a web crawl capped mid-stream, an incremental update lost its tail):
-    // the Catalog and page-tree root lived at the end and are gone, but the page
-    // objects themselves survived. Rebuild a Catalog from those pages rather than
-    // declaring the whole document a total loss. `synthetic` carries the objects
-    // we invent - they have no byte offset, so the caller injects them into the
-    // object cache.
+    // No live Catalog anywhere in the surviving objects. This is the
+    // truncated-file case (a web crawl capped mid-stream, an incremental update
+    // lost its tail): the Catalog and page-tree root lived at the end and are
+    // gone, but the page objects themselves survived. Rebuild a Catalog from
+    // those pages rather than declaring the whole document a total loss.
+    // `synthetic` carries the objects we invent - they have no byte offset, so
+    // the caller injects them into the object cache.
     let (root_ref, synthetic) = match catalog_ref {
         Some((cat_num, cat_gen)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
-        None => synthesize_catalog_from_pages(reader, xref)?,
+        None => match synthesize_catalog_from_pages(reader, xref) {
+            Ok(rebuilt) => rebuilt,
+            Err(err) => match fallback_catalog_ref {
+                Some((cat_num, cat_gen)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
+                None => return Err(err),
+            },
+        },
     };
 
     // Create minimal trailer dictionary
@@ -753,4 +810,53 @@ fn is_catalog(obj: &Object) -> bool {
         }
     }
     false
+}
+
+/// Check whether a loaded catalog dictionary's `/Pages` entry is inline or
+/// resolves in `xref` to a loadable dictionary.
+fn catalog_obj_has_live_pages<R: Read + Seek>(
+    reader: &mut R,
+    xref: &CrossRefTable,
+    root: &Object,
+) -> bool {
+    let Some(dict) = root.as_dict() else {
+        return false;
+    };
+    let Some(pages) = dict.get("Pages") else {
+        return false;
+    };
+    match pages {
+        Object::Dictionary(_) => true,
+        Object::Reference(pages_ref) => {
+            let Some(p_entry) = xref.get(pages_ref.id) else {
+                return false;
+            };
+            if !p_entry.in_use || p_entry.generation != pages_ref.gen {
+                return false;
+            }
+            load_object_at_offset(reader, p_entry.offset)
+                .ok()
+                .is_some_and(|o| o.as_dict().is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Check whether `root_ref` resolves in `xref` to a loadable dictionary whose
+/// `/Pages` entry also resolves to a loadable dictionary.
+fn catalog_has_live_pages<R: Read + Seek>(
+    reader: &mut R,
+    xref: &CrossRefTable,
+    root_ref: ObjectRef,
+) -> bool {
+    let Some(entry) = xref.get(root_ref.id) else {
+        return false;
+    };
+    if !entry.in_use || entry.generation != root_ref.gen {
+        return false;
+    }
+    let Ok(root) = load_object_at_offset(reader, entry.offset) else {
+        return false;
+    };
+    catalog_obj_has_live_pages(reader, xref, &root)
 }
