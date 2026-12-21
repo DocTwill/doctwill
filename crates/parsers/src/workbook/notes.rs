@@ -79,8 +79,7 @@ pub(super) fn passages(
     let Some(hidden) = labels.book.hidden.get(&sheet.name) else {
         return;
     };
-    // Every note has a box in the older drawing of its sheet.
-    if !hidden.cut && !hidden.rest.contains("legacyDrawing") {
+    if !hidden.has_notes {
         return;
     }
     let from = maker.packets.len();

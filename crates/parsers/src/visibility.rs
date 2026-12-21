@@ -76,6 +76,8 @@ pub(crate) struct Hidden {
     /// after the cells could not be parsed to the end of the root.
     pub unfinished: bool,
     pub uses_strings: bool,
+    /// Whether the sheet's relationships declare a notes or threaded comments part.
+    pub has_notes: bool,
 }
 impl Hidden {
     /// Hidden rows and hidden columns, each in ascending order.
@@ -774,6 +776,17 @@ pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetI
         if let Some(span) = info.dimension.take() {
             dimensions.insert(part.clone(), span);
         }
+        drop(stream);
+        info.has_notes = part
+            .rsplit_once('/')
+            .map(|(folder, name)| format!("{folder}/_rels/{name}.rels"))
+            .filter(|rels_part| crate::sheet_media::find(&archive, rels_part).is_some())
+            .is_some_and(
+                |rels_part| match crate::tree::text(&mut archive, &rels_part) {
+                    Ok(xml) => xml.contains("/comments") || xml.contains("/threadedComment"),
+                    Err(_) => info.cut || info.rest.contains("legacyDrawing"),
+                },
+            );
         info.part = part;
         info.objects = objects;
         result.insert(name.to_owned(), info);

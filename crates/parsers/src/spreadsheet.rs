@@ -657,10 +657,10 @@ fn read(
         if let Some(book) = &mut session.book {
             book.drawn(drawn..out.doc.blocks.len());
         }
-        // Every note has a box in the older drawing of its sheet, as the passages read them.
-        // The text leaves out every note of the sheet; the passages hold those of shown cells
-        // and lack those of hidden rows and columns. Each count tells what its output lacks.
-        if hidden.cut || hidden.rest.contains("legacyDrawing") {
+        // The text leaves out every note or threaded comment of the sheet; the passages hold
+        // those of shown cells and lack those of hidden rows and columns. Each count tells what
+        // its output lacks.
+        if hidden.has_notes {
             let notes = notes.get_or_insert_with(|| crate::workbook::Notes::open(bytes));
             if let Some(notes) = notes {
                 let passages = session.book.is_some();
