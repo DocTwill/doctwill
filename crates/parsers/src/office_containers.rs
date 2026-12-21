@@ -68,6 +68,8 @@ pub(super) struct Content {
     pub left: u64,
     limit: usize,
     styles: Option<StyleSheet>,
+    /// Custom XML parts keyed by uppercase `ds:itemID`, loaded lazily on `<w:dataBinding>`.
+    custom_xml: Option<std::collections::HashMap<String, String>>,
     /// Footnote/endnote ids removed inside tracked-deleted table rows.
     pub deleted_notes: [std::collections::HashSet<u32>; 2],
 }
@@ -78,6 +80,7 @@ impl Content {
             left,
             limit,
             styles: None,
+            custom_xml: None,
             deleted_notes: Default::default(),
         }
     }
@@ -97,6 +100,7 @@ impl Content {
         let hmerge = memmem::find(xml.as_bytes(), b"hMerge").is_some();
         let del_row = has_deleted_row(xml);
         let decorative = has_element_tag(xml, b"decorative");
+        let binding = memmem::find(xml.as_bytes(), b"dataBinding").is_some();
         let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
             || memmem::find(xml.as_bytes(), b"instrText").is_some())
             && super::fields::has_utf8_keyword(xml);
@@ -107,12 +111,16 @@ impl Content {
             && !hmerge
             && !del_row
             && !decorative
+            && !binding
             && !fields
             && !misplaced
             && !needs_alternate_resolution(xml)
             && !loose_break(xml)
         {
             return Ok(None);
+        }
+        if binding && self.custom_xml.is_none() {
+            self.load_custom_xml(package);
         }
         if (ruby || math || canvas || fields) && self.styles.is_none() {
             self.styles = package::text(package, "word/styles.xml")
@@ -170,6 +178,11 @@ impl Content {
                 }
                 "cNvPr" if decorative && is_decorative_props(node) => {
                     blank_description_attrs(node, &mut edits);
+                }
+                "sdt" if binding && word(node) => {
+                    if self.resolve_sdt_binding(node, xml, &mut edits)? {
+                        through = node.range().end;
+                    }
                 }
                 "ruby" if word(node) => {
                     let Some(run) = node
@@ -1401,6 +1414,353 @@ impl Content {
         }
         Ok(false)
     }
+
+    fn load_custom_xml(&mut self, package: &mut Package<'_>) {
+        let mut stores = std::collections::HashMap::new();
+        let mut loaded = 0usize;
+        let item_parts: Vec<String> = package
+            .file_names()
+            .flatten()
+            .filter(|n| {
+                n.starts_with("customXml/")
+                    && n.ends_with(".xml")
+                    && !n.contains("/_rels/")
+                    && !n
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .starts_with("itemprops")
+            })
+            .map(|n| n.into_owned())
+            .collect();
+        for item in item_parts {
+            let Ok(prop_links) =
+                crate::sheet_media::links(&mut package.zip, &item, "customXmlProps")
+            else {
+                continue;
+            };
+            let mut item_id = None;
+            for prop_part in prop_links.values() {
+                let Ok(Some(pxml)) = package::text(package, prop_part) else {
+                    continue;
+                };
+                if let Ok(pdoc) = crate::tree::parse(&pxml)
+                    && let Some(id) = package::attribute(pdoc.root_element(), "itemID")
+                    && !id.trim().is_empty()
+                {
+                    item_id = Some(id.trim().to_ascii_uppercase());
+                    break;
+                }
+            }
+            let Some(sid) = item_id else {
+                continue;
+            };
+            let Ok(Some(ixml)) = package::text(package, &item) else {
+                continue;
+            };
+            loaded = loaded.saturating_add(ixml.len());
+            if loaded > self.limit {
+                break;
+            }
+            stores.entry(sid).or_insert(ixml);
+        }
+        for (sid, part) in [
+            (
+                "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}",
+                "docProps/core.xml",
+            ),
+            ("{6668398D-A668-4E3E-A5EB-62B293D839F1}", "docProps/app.xml"),
+        ] {
+            if !stores.contains_key(sid)
+                && let Ok(Some(pxml)) = package::text(package, part)
+                && loaded.saturating_add(pxml.len()) <= self.limit
+            {
+                loaded += pxml.len();
+                stores.insert(sid.to_owned(), pxml);
+            }
+        }
+        self.custom_xml = Some(stores);
+    }
+
+    /// Resolve a Word `<w:sdt>` carrying `<w:sdtPr><w:dataBinding>` against the
+    /// bound `customXml/item*.xml` store when the XPath is a simple absolute path
+    /// resolving to non-empty text, replacing stale `<w:sdtContent>` surface text
+    /// while preserving paragraph/run formatting and `<w:vanish/>` visibility.
+    fn resolve_sdt_binding(
+        &mut self,
+        sdt: Node<'_, '_>,
+        xml: &str,
+        edits: &mut Edits,
+    ) -> Result<bool> {
+        let Some(stores) = self.custom_xml.as_ref().filter(|m| !m.is_empty()) else {
+            return Ok(false);
+        };
+        let Some(pr) = sdt.children().find(|n| word(*n) && n.has_tag_name("sdtPr")) else {
+            return Ok(false);
+        };
+        let Some(content) = sdt
+            .children()
+            .find(|n| word(*n) && n.has_tag_name("sdtContent"))
+        else {
+            return Ok(false);
+        };
+        let Some(db) = pr
+            .children()
+            .find(|n| word(*n) && n.has_tag_name("dataBinding"))
+        else {
+            return Ok(false);
+        };
+        // Skip typed controls whose rendered representation is not plain XML text.
+        if pr.children().filter(Node::is_element).any(|c| {
+            matches!(
+                c.tag_name().name(),
+                "date"
+                    | "picture"
+                    | "docPartObj"
+                    | "docPartList"
+                    | "citation"
+                    | "bibliography"
+                    | "equation"
+                    | "group"
+                    | "repeatingSection"
+                    | "repeatingSectionItem"
+                    | "checkbox"
+            )
+        }) {
+            return Ok(false);
+        }
+        // Keep structural / nested content intact.
+        if content.descendants().skip(1).any(|d| {
+            word(d)
+                && matches!(
+                    d.tag_name().name(),
+                    "sdt" | "tbl" | "tr" | "tc" | "drawing" | "pict" | "object"
+                )
+        }) {
+            return Ok(false);
+        }
+        let Some(store_id) = package::attribute(db, "storeItemID") else {
+            return Ok(false);
+        };
+        let Some(xpath) = package::attribute(db, "xpath") else {
+            return Ok(false);
+        };
+        let Some(store_xml) = stores.get(&store_id.trim().to_ascii_uppercase()) else {
+            return Ok(false);
+        };
+        let prefix_mappings = package::attribute(db, "prefixMappings").unwrap_or_default();
+        let Some(raw_val) = resolve_simple_xpath(store_xml, xpath, prefix_mappings) else {
+            return Ok(false);
+        };
+        if raw_val.trim().is_empty() {
+            return Ok(false);
+        }
+        let value = if let Some(dd) = pr
+            .children()
+            .find(|n| word(*n) && n.has_tag_name("dropDownList"))
+        {
+            match find_list_display_text(dd, raw_val.trim()) {
+                Some(display) => display,
+                None => return Ok(false),
+            }
+        } else if let Some(cb) = pr
+            .children()
+            .find(|n| word(*n) && n.has_tag_name("comboBox"))
+        {
+            find_list_display_text(cb, raw_val.trim()).unwrap_or(raw_val)
+        } else {
+            raw_val
+        };
+        if value.trim().is_empty() {
+            return Ok(false);
+        }
+        let pfx = package::prefix(content);
+        let first_p = content.children().find(|n| word(*n) && n.has_tag_name("p"));
+        let rpr_xml = content
+            .descendants()
+            .find(|n| word(*n) && n.has_tag_name("r"))
+            .and_then(|r| r.children().find(|c| word(*c) && c.has_tag_name("rPr")))
+            .or_else(|| pr.children().find(|c| word(*c) && c.has_tag_name("rPr")))
+            .map(|rpr| &xml[rpr.range()])
+            .unwrap_or_default();
+        let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+        let mut runs_xml = String::new();
+        runs_xml.push('<');
+        runs_xml.push_str(&pfx);
+        runs_xml.push_str("r>");
+        runs_xml.push_str(rpr_xml);
+        for (i, line) in normalized.split('\n').enumerate() {
+            if i > 0 {
+                runs_xml.push('<');
+                runs_xml.push_str(&pfx);
+                runs_xml.push_str("br/>");
+            }
+            runs_xml.push('<');
+            runs_xml.push_str(&pfx);
+            runs_xml.push_str("t xml:space=\"preserve\">");
+            runs_xml.push_str(&escape(line));
+            runs_xml.push_str("</");
+            runs_xml.push_str(&pfx);
+            runs_xml.push_str("t>");
+        }
+        runs_xml.push_str("</");
+        runs_xml.push_str(&pfx);
+        runs_xml.push_str("r>");
+
+        let block_level = first_p.is_some()
+            || sdt.parent_element().is_some_and(|p| {
+                word(p)
+                    && matches!(
+                        p.tag_name().name(),
+                        "body"
+                            | "tc"
+                            | "txbxContent"
+                            | "hdr"
+                            | "ftr"
+                            | "footnote"
+                            | "endnote"
+                            | "comment"
+                    )
+            });
+        let replacement = if block_level {
+            let ppr_xml = first_p
+                .and_then(|p_node| {
+                    p_node
+                        .children()
+                        .find(|c| word(*c) && c.has_tag_name("pPr"))
+                })
+                .map(|ppr| &xml[ppr.range()])
+                .unwrap_or_default();
+            format!("<{pfx}sdtContent><{pfx}p>{ppr_xml}{runs_xml}</{pfx}p></{pfx}sdtContent>")
+        } else {
+            format!("<{pfx}sdtContent>{runs_xml}</{pfx}sdtContent>")
+        };
+        self.charge(replacement.len().saturating_sub(content.range().len()))?;
+        edits.push((content.range(), replacement));
+        Ok(true)
+    }
+}
+
+fn find_list_display_text(list_pr: Node<'_, '_>, target_val: &str) -> Option<String> {
+    for item in list_pr
+        .children()
+        .filter(|n| word(*n) && n.has_tag_name("listItem"))
+    {
+        if package::attribute(item, "value") == Some(target_val) {
+            if let Some(disp) = package::attribute(item, "displayText").filter(|s| !s.is_empty()) {
+                return Some(disp.to_owned());
+            }
+            return Some(target_val.to_owned());
+        }
+    }
+    None
+}
+
+fn parse_prefix_mappings(mappings: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut rest = mappings;
+    while let Some(pos) = rest.find("xmlns:") {
+        rest = &rest[pos + 6..];
+        let Some(eq) = rest.find('=') else {
+            break;
+        };
+        let pfx = rest[..eq].trim();
+        rest = rest[eq + 1..].trim_start();
+        let Some(quote) = rest.chars().next().filter(|&c| c == '\'' || c == '"') else {
+            continue;
+        };
+        rest = &rest[1..];
+        let Some(end) = rest.find(quote) else {
+            break;
+        };
+        if !pfx.is_empty() {
+            out.insert(pfx.to_owned(), rest[..end].to_owned());
+        }
+        rest = &rest[end + 1..];
+    }
+    out
+}
+
+/// Evaluate a simple absolute OOXML data-binding XPath (`/a/b[1]/c` or `/a/b/@attr`)
+/// against a Custom XML part. Returns `None` for non-path expressions, unknown prefixes,
+/// or unmatched nodes so callers safely preserve existing surface text.
+fn resolve_simple_xpath(xml: &str, xpath: &str, prefix_mappings: &str) -> Option<String> {
+    let path = xpath.trim();
+    let rest = path.strip_prefix('/')?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
+    }
+    let ns = parse_prefix_mappings(prefix_mappings);
+    let doc = crate::tree::parse(xml).ok()?;
+    let steps: Vec<&str> = rest.split('/').collect();
+    if steps.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    let mut cur = doc.root_element();
+    for (si, &step) in steps.iter().enumerate() {
+        if let Some(attr_spec) = step.strip_prefix('@') {
+            if si + 1 != steps.len() || si == 0 {
+                return None;
+            }
+            let (apfx, alocal) = match attr_spec.split_once(':') {
+                Some((p, l)) => (Some(p), l),
+                None => (None, attr_spec),
+            };
+            let want_ns = match apfx {
+                Some(p) => Some(ns.get(p)?.as_str()),
+                None => None,
+            };
+            let val = cur
+                .attributes()
+                .find(|a| a.name() == alocal && want_ns.is_none_or(|u| a.namespace() == Some(u)))?;
+            return Some(val.value().to_owned());
+        }
+        let (name_part, idx) = if let Some((base, pred)) = step.split_once('[') {
+            let num = pred.strip_suffix(']')?;
+            let n: usize = num.parse().ok()?;
+            if n == 0 {
+                return None;
+            }
+            (base, n)
+        } else {
+            (step, 1)
+        };
+        let (pfx, local) = match name_part.split_once(':') {
+            Some((p, l)) => (Some(p), l),
+            None => (None, name_part),
+        };
+        if local.is_empty()
+            || !local
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return None;
+        }
+        let want_ns = match pfx {
+            Some(p) => Some(ns.get(p)?.as_str()),
+            None => None,
+        };
+        let matches_el = |el: Node<'_, '_>| {
+            el.is_element()
+                && el.tag_name().name() == local
+                && want_ns.is_none_or(|u| el.tag_name().namespace() == Some(u))
+        };
+        if si == 0 {
+            if idx != 1 || !matches_el(cur) {
+                return None;
+            }
+        } else {
+            cur = cur.children().filter(|&c| matches_el(c)).nth(idx - 1)?;
+        }
+    }
+    let mut out = String::new();
+    for d in cur.descendants().filter(Node::is_text) {
+        if let Some(t) = d.text() {
+            out.push_str(t);
+        }
+    }
+    Some(out)
 }
 
 fn has_deleted_row(xml: &str) -> bool {

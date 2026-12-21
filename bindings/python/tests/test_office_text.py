@@ -1858,3 +1858,96 @@ def test_docx_footnote_and_endnote_with_deleted_reference_are_omitted():
     assert "ROW_DELETED_FOOTNOTE" not in doc.content
     assert "DELETED_ENDNOTE" not in doc.content
     assert "[^1-2]" not in doc.content
+
+
+def test_docx_sdt_custom_xml_data_binding_resolves_stale_surface():
+    ds_ns = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
+    sid = "{6A0C3C7E-3B1F-4E21-9C5A-7E2D1F0B2A23}"
+    item_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<probe xmlns="urn:example:bind">'
+        "<inline>LIVE_INLINE_VAL</inline>"
+        "<multi>LINE_ONE\nLINE_TWO</multi>"
+        "<choice>v2</choice>"
+        "<combo>FREE_COMBO_VAL</combo>"
+        "<empty/>"
+        "<secret>SECRET_BOUND_VAL</secret>"
+        "</probe>"
+    )
+    props_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><ds:datastoreItem xmlns:ds="{ds_ns}" ds:itemID="{sid}"/>'
+    )
+    item_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>'
+        "</Relationships>"
+    )
+    pm = "xmlns:p='urn:example:bind'"
+    body = (
+        # 1. Inline bound text control with stale surface
+        "<w:p><w:r><w:t>Inline: </w:t></w:r><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:inline[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>STALE_INLINE</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 2. Block-level multi-line bound text control preserving paragraph style
+        "<w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:multi[1]" w:storeItemID="{sid}"/><w:text w:multiLine="1"/>'
+        '</w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        "<w:r><w:t>STALE_MULTI</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        # 3. DropDownList mapping internal value to displayText
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:choice[1]" w:storeItemID="{sid}"/>'
+        '<w:dropDownList><w:listItem w:displayText="First Option" w:value="v1"/>'
+        '<w:listItem w:displayText="Second Option" w:value="v2"/></w:dropDownList>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>First Option</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 4. ComboBox with free text not in list
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:combo[1]" w:storeItemID="{sid}"/>'
+        '<w:comboBox><w:listItem w:displayText="Preset" w:value="p1"/></w:comboBox>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>STALE_COMBO</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 5. Missing storeItemID keeps surface text
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:inline[1]" w:storeItemID="{{00000000-0000-0000-0000-000000000000}}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>MISSING_STORE_SURFACE</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 6. Empty XML node keeps placeholder
+        "<w:p><w:sdt><w:sdtPr><w:showingPlcHdr/>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:empty[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>KEEP_PLACEHOLDER</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 7. Vanished bound SDT stays hidden
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:secret[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:rPr><w:vanish/></w:rPr><w:t>STALE_SECRET</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+    )
+    styles = '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/styles.xml": f'<w:styles xmlns:w="{WORD}">{styles}</w:styles>',
+            "customXml/item1.xml": item_xml,
+            "customXml/itemProps1.xml": props_xml,
+            "customXml/_rels/item1.xml.rels": item_rels,
+        },
+        {"word/document.xml": [("rStyles", "styles", "styles.xml")]},
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "sdt_binding.docx")
+    assert "Inline: LIVE_INLINE_VAL\n" in doc.content
+    assert "STALE_INLINE" not in doc.content
+    assert "## LINE_ONE" in doc.content and "LINE_TWO" in doc.content
+    assert "LINE_TWOLINE_ONE" not in doc.content
+    assert "STALE_MULTI" not in doc.content
+    assert "Second Option" in doc.content and "First Option" not in doc.content
+    assert "\nFREE_COMBO_VAL\n" in doc.content and "STALE_COMBO" not in doc.content
+    assert "MISSING_STORE_SURFACE" in doc.content
+    assert "KEEP_PLACEHOLDER" in doc.content
+    assert "SECRET_BOUND_VAL" not in doc.content and "STALE_SECRET" not in doc.content
