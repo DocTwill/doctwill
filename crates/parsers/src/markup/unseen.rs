@@ -174,7 +174,7 @@ pub(super) fn hiding(hidden: Option<&str>, style: Option<&str>) -> Option<Hiding
 }
 
 /// The visibility that a style gives an element, if it gives one.
-fn visibility(style: Option<&str>) -> Option<bool> {
+pub(super) fn visibility(style: Option<&str>) -> Option<bool> {
     rules(style).1
 }
 

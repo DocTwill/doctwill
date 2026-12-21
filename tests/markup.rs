@@ -2467,3 +2467,43 @@ fn html_inline_svg_skips_non_rendered_definitions() {
         assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
     }
 }
+
+#[test]
+fn html_inline_svg_respects_display_and_visibility_presentation_attributes() {
+    let doc = read(
+        "svg_attrs.html",
+        "<p>Lead</p>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\">\
+           <text>SvgVisible</text>\
+           <g display=\"none\"><text visibility=\"visible\">DisplayNoneSubtree</text></g>\
+           <g visibility=\"hidden\">\
+             <text>VisHiddenGroup</text>\
+             <text visibility=\"visible\">VisRevivedChild</text>\
+           </g>\
+           <text visibility=\"collapse\">VisCollapsedText</text>\
+           <text>Prefix <tspan display=\"none\">HiddenTspan</tspan>\
+             <tspan visibility=\"hidden\">HiddenSpan<tspan visibility=\"visible\">ShownSpan</tspan></tspan>\
+           </text>\
+         </svg>\
+         <svg display=\"none\"><text>WholeSvgHidden</text></svg>",
+    );
+    for shown in [
+        "Lead",
+        "SvgVisible",
+        "VisRevivedChild",
+        "Prefix",
+        "ShownSpan",
+    ] {
+        assert!(doc.content.contains(shown), "{shown}: {}", doc.content);
+    }
+    for hidden in [
+        "DisplayNoneSubtree",
+        "VisHiddenGroup",
+        "VisCollapsedText",
+        "HiddenTspan",
+        "HiddenSpan",
+        "WholeSvgHidden",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+}
