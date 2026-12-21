@@ -60,12 +60,17 @@ fn declared(zip: &mut Package<'_>) -> Option<(Format, String)> {
         return None;
     }
     let format = match kind {
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" => {
-            Format::Docx
-        }
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml" => {
-            Format::Pptx
-        }
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+        | "application/vnd.ms-word.document.macroEnabled.main+xml"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+        | "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"
+        | "application/vnd.ms-word.template.macroEnabled.main+xml" => Format::Docx,
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+        | "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
+        | "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
+        | "application/vnd.ms-powerpoint.template.macroEnabled.main+xml"
+        | "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
+        | "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml" => Format::Pptx,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" => {
             Format::Xlsx
         }
