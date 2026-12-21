@@ -854,15 +854,39 @@ fn render_table(
                 sections: vec![section],
                 ..Default::default()
             };
-            let text = cell_text(&ir);
+            let has_links = text::has_cell_links(&ir.sections[0].elements);
+            let plain_text = (has_links && out.include_table_cells).then(|| cell_text(&ir));
+            let text = if has_links {
+                if out.include_table_cells {
+                    let mut linked = ir.clone();
+                    text::link_cells(&mut linked.sections[0].elements);
+                    cell_text(&linked)
+                } else {
+                    text::link_cells(&mut ir.sections[0].elements);
+                    cell_text(&ir)
+                }
+            } else {
+                cell_text(&ir)
+            };
             let (text, found) = session.charts.cut(&text);
             charts.extend(found.into_iter().map(|chart| (r + 1, column + 1, chart)));
-            if out.include_table_cells
-                && matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
-                && let Some(plain) = word::literal(&mut ir, text.contains(numbering::OPEN))
-            {
-                let (plain, _) = session.charts.cut(&plain);
-                literals.insert((r + 1, column + 1), plain.into_owned());
+            if out.include_table_cells {
+                let marked = plain_text
+                    .as_deref()
+                    .unwrap_or(&text)
+                    .contains(numbering::OPEN);
+                if matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
+                    && let Some(plain) = word::literal(&mut ir, marked)
+                {
+                    let (plain, _) = session.charts.cut(&plain);
+                    literals.insert((r + 1, column + 1), plain.into_owned());
+                } else if let Some(plain_text) = plain_text {
+                    let (plain, _) = session.charts.cut(&plain_text);
+                    literals.insert(
+                        (r + 1, column + 1),
+                        numbering::shown(&plain).trim().to_owned(),
+                    );
+                }
             }
             values.push(numbering::shown(&text).trim().to_owned());
             values.resize_with(end, String::new);

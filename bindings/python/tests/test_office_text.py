@@ -696,6 +696,32 @@ def test_mid_word_multi_style_emphasis_and_bold_scripts_stay_clean():
     ]
 
 
+def test_table_cells_keep_external_hyperlink_urls_and_plain_cell_values():
+    links = [
+        ("spec", "https://example.org/spec?id=7"),
+        ("same", "https://example.org/direct"),
+    ]
+    cell1 = paragraph(
+        run("See ")
+        + '<w:hyperlink r:id="spec">'
+        + run("Part ")
+        + run("A")
+        + "</w:hyperlink>"
+        + run(" and ")
+        + '<w:hyperlink w:anchor="Local">'
+        + run("Section 2")
+        + "</w:hyperlink>"
+    )
+    cell2 = paragraph('<w:hyperlink r:id="same">' + run("https://example.org/direct") + "</w:hyperlink>")
+    doc = read(word(table([cell1, cell2]), links), include_table_cells=True)
+    expected = "| See [Part A](https://example.org/spec?id=7) and Section 2 | https://example.org/direct |"
+    assert expected in doc.content
+    assert [c["text"] for c in doc.tables[0]["cells"]] == [
+        "See Part A and Section 2",
+        "https://example.org/direct",
+    ]
+
+
 def test_long_runs_of_markup_take_linear_time():
     plain = "&gt; " * 100_000 + "*" * 200_000
     letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))

@@ -248,6 +248,127 @@ impl Writer {
     }
 }
 
+/// Whether any element inside a table cell carries an external hyperlink.
+pub(super) fn has_cell_links(elements: &[Element]) -> bool {
+    let mut open: Vec<&[Element]> = vec![elements];
+    let mut lists: Vec<&List> = Vec::new();
+    loop {
+        if let Some(list) = lists.pop() {
+            for item in &list.items {
+                open.push(&item.content);
+                lists.extend(&item.nested);
+            }
+            continue;
+        }
+        let Some(items) = open.pop() else {
+            return false;
+        };
+        for element in items {
+            let content = match element {
+                Element::Paragraph(p) => &p.content,
+                Element::Heading(h) => &h.content,
+                Element::List(list) => {
+                    lists.push(list);
+                    continue;
+                }
+                Element::TextBox(frame) => {
+                    open.push(&frame.content);
+                    continue;
+                }
+                _ => continue,
+            };
+            if content.iter().any(|item| {
+                matches!(
+                    item,
+                    InlineContent::Text(span)
+                        if span.hyperlink.as_deref().and_then(target).is_some()
+                )
+            }) {
+                return true;
+            }
+        }
+    }
+}
+
+/// Format external hyperlinks in a table cell as `[label](url)`, preserving
+/// leading/trailing whitespace and omitting redundant self-evident URLs.
+pub(super) fn link_cells(elements: &mut [Element]) {
+    for element in elements {
+        match element {
+            Element::Paragraph(p) => link_inlines(&mut p.content),
+            Element::Heading(h) => link_inlines(&mut h.content),
+            Element::List(list) => link_list(list),
+            Element::TextBox(frame) => link_cells(&mut frame.content),
+            _ => {}
+        }
+    }
+}
+
+fn link_list(list: &mut List) {
+    for item in &mut list.items {
+        link_cells(&mut item.content);
+        if let Some(nested) = &mut item.nested {
+            link_list(nested);
+        }
+    }
+}
+
+fn link_inlines(content: &mut Vec<InlineContent>) {
+    let raw: String = content
+        .iter()
+        .filter_map(|item| match item {
+            InlineContent::Text(span) => Some(span.text.as_str()),
+            InlineContent::LineBreak => Some("\n"),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(content.len());
+    let mut at = 0usize;
+    let mut items = std::mem::take(content).into_iter().peekable();
+    while let Some(item) = items.next() {
+        let InlineContent::Text(mut span) = item else {
+            if matches!(item, InlineContent::LineBreak) {
+                at += 1;
+            }
+            out.push(item);
+            continue;
+        };
+        let Some(url) = span.hyperlink.as_deref().and_then(target) else {
+            at += span.text.len();
+            out.push(InlineContent::Text(span));
+            continue;
+        };
+        let start = at;
+        at += span.text.len();
+        while let Some(InlineContent::Text(next)) = items.peek()
+            && next.hyperlink.as_deref().and_then(target).as_deref() == Some(url.as_str())
+        {
+            if let Some(InlineContent::Text(next)) = items.next() {
+                at += next.text.len();
+                span.text.push_str(&next.text);
+            }
+        }
+        let core = span.text.trim();
+        if !core.is_empty() {
+            let lead = span.text.len() - span.text.trim_start().len();
+            let first = start + lead;
+            let last = first + core.len();
+            if !evident(&raw, first..last, &url) {
+                let encoded = url
+                    .replace('(', "%28")
+                    .replace(')', "%29")
+                    .replace(' ', "%20");
+                let trailing = &span.text[lead + core.len()..];
+                let leading = &span.text[..lead];
+                span.text = format!("{leading}[{core}]({encoded}){trailing}");
+            }
+        }
+        span.hyperlink = None;
+        out.push(InlineContent::Text(span));
+    }
+    *content = out;
+}
+
 /// RTF and Word render a comment with the same label and escapes.
 pub(crate) fn comment_marker(author: &str) -> String {
     let author = author.split_whitespace().collect::<Vec<_>>().join(" ");
