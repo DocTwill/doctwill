@@ -163,6 +163,7 @@ pub(crate) fn describe(
         if let Some(package) = &mut package {
             notes::passages(&mut maker, &labels, package, index, id);
         }
+        drawn::controls(&mut maker, &labels, &parts, index, id);
         rules::passages(&mut maker, &labels, &parts, &structured, index, id);
     }
     let mut untold = 0;

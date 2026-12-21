@@ -581,3 +581,39 @@ End Sub"""
     assert "Hidden Export" not in json.dumps([dict(c) for c in doc.chunks], ensure_ascii=False)
     (ov,) = [p for p in doc.chunks if p["kind"] == "workbook"]
     assert "ribbon button “Export Ledger” on tab Finance Tools" in ov["text"]
+
+
+def test_form_control_cell_links_and_ranges_respect_visibility(tmp_path):
+    rows = cells(
+        (1, {"A": "Option", "B": "Flag", "C": "Pick"}),
+        (2, {"A": "North", "B": "TRUE", "C": 1}),
+        (3, {"A": "South"}),
+        (4, {"A": "East"}),
+    )
+    controls = vml(
+        control("Checkbox", "Include VAT", "4, 0, 1, 0, 5, 0, 2, 0", marks="<x:FmlaLink>$B$2</x:FmlaLink>"),
+        control(
+            "Drop",
+            "",
+            "4, 0, 3, 0, 5, 0, 4, 0",
+            marks="<x:FmlaLink>$C$2</x:FmlaLink><x:FmlaRange>$A$2:$A$4</x:FmlaRange>",
+        ),
+        control(
+            "Checkbox",
+            "Secret Toggle",
+            "4, 0, 5, 0, 5, 0, 6, 0",
+            marks="<x:FmlaLink>Vault!$A$1</x:FmlaLink>",
+        ),
+    )
+    data = book(rows=rows, controls=controls, more=[("Vault", "hidden")])
+    path = tmp_path / "controls.xlsx"
+    path.write_bytes(data)
+    (doc,) = doctwill.ingest(path)
+    assert doc.status == "ok", doc.warnings
+    (ctrl_pkt,) = [p for p in doc.chunks if p["kind"] == "rule" and "› Controls" in p["text"]]
+    text = ctrl_pkt["text"]
+    assert "Check box “Include VAT” at E2: linked to" in text and "B2, now TRUE" in text
+    assert "Drop-down list at E4: options from Option (A2:A4): North, South, East" in text
+    assert "linked to" in text and "C2, now 1" in text
+    assert "Check box “Secret Toggle” at E6: linked to a hidden cell" in text
+    assert "Vault" not in text

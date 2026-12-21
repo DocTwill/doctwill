@@ -1925,6 +1925,7 @@ End Sub"#
         action: None,
         control: Some("chkTax".into()),
         kind: Some("Checkbox".into()),
+        ..Default::default()
     }]];
     let buttons = super::controls(&["Orders".into()], &shapes, &ctx, &mut items, &symbols);
     describe::describe(&mut items, &ctx, MAX_PART).unwrap();
