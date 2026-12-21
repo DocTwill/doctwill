@@ -26,7 +26,7 @@ const LISTED: usize = 48;
 const SEEN: usize = 512;
 const WORK: usize = 64 * SEEN;
 /// Areas of one rule to tell. Others are cited by the sheet alone.
-const AREAS: usize = 12;
+pub(super) const AREAS: usize = 12;
 /// Bytes of one hint or message. Excel takes 255 letters.
 const HINT: usize = 1024;
 
@@ -150,7 +150,7 @@ fn read(xml: &str) -> Vec<Rule> {
 }
 
 /// The cells of a rule, for what its formulas mean in each of them.
-struct Stand {
+pub(super) struct Stand {
     several: bool,
     /// The cell that the formulas are written for. Programs do not agree on it where the first of
     /// several areas is not the one at the top left.
@@ -161,7 +161,7 @@ struct Stand {
 }
 
 impl Stand {
-    fn new(areas: &[Dimensions]) -> Self {
+    pub(super) fn new(areas: &[Dimensions]) -> Self {
         let top = areas.iter().map(|area| area.start.0).min();
         let left = areas.iter().map(|area| area.start.1).min();
         let first = areas.first().map(|area| area.start);
@@ -174,11 +174,11 @@ impl Stand {
     }
 
     /// Whether a formula means something else in each cell of the rule.
-    fn moves(&self, formula: &str) -> bool {
+    pub(super) fn moves(&self, formula: &str) -> bool {
         self.several && moves(formula)
     }
 
-    fn written(&self, formula: &str) -> String {
+    pub(super) fn written(&self, formula: &str) -> String {
         match self.first.filter(|_| self.moves(formula)) {
             Some((row, column)) => {
                 format!("={formula} (written for {})", address(row, column))
@@ -196,7 +196,7 @@ enum Source {
     Else,
 }
 
-struct Speaker<'a> {
+pub(super) struct Speaker<'a> {
     labels: &'a Labels<'a>,
     parts: &'a Parts,
     tables: &'a Tables,
@@ -204,18 +204,36 @@ struct Speaker<'a> {
     sheet: &'a Sheet,
     /// Rows that were looked at for the values of lists.
     work: Cell<usize>,
-    redacted: Cell<bool>,
+    pub(super) redacted: Cell<bool>,
 }
 
-impl Speaker<'_> {
-    fn concealed(&self, description: &str) -> String {
+impl<'a> Speaker<'a> {
+    pub(super) fn new(
+        labels: &'a Labels<'a>,
+        parts: &'a Parts,
+        tables: &'a Tables,
+        index: usize,
+        sheet: &'a Sheet,
+    ) -> Self {
+        Self {
+            labels,
+            parts,
+            tables,
+            index,
+            sheet,
+            work: Cell::new(0),
+            redacted: Cell::new(false),
+        }
+    }
+
+    pub(super) fn concealed(&self, description: &str) -> String {
         self.redacted.set(true);
         description.to_owned()
     }
     /// Validation formulas are instructions, not text shown in the formula
     /// bar. Suppress the entire expression when a dependency is concealed.
     /// Bound indirect names by depth and total tokens, including cycles.
-    fn private(&self, formula: &str, stand: &Stand) -> bool {
+    pub(super) fn private(&self, formula: &str, stand: &Stand) -> bool {
         let mut pending = vec![(formula, 0u8)];
         let mut left = 8192usize;
         let caller = stand.first.unwrap_or_default();
@@ -339,7 +357,7 @@ impl Speaker<'_> {
     }
 
     /// The cells of a rule, those with the same name together: `Region (B2:B5, B9), E4`.
-    fn places(&self, areas: &[Dimensions]) -> String {
+    pub(super) fn places(&self, areas: &[Dimensions]) -> String {
         let mut found: Vec<(Option<String>, String)> = Vec::new();
         for area in areas.iter().take(AREAS) {
             let name = self.name(area, areas.len() == 1);
@@ -476,7 +494,7 @@ impl Speaker<'_> {
     }
 
     /// A limit as the sheet would show it.
-    fn limit(&self, formula: &str, date: bool, stand: &Stand) -> String {
+    pub(super) fn limit(&self, formula: &str, date: bool, stand: &Stand) -> String {
         if let Ok(number) = formula.parse::<f64>() {
             let date = date.then(|| self.labels.book.dates.write(number)).flatten();
             return date.unwrap_or_else(|| formula.to_owned());
@@ -562,7 +580,7 @@ fn remark([title, text]: &[String; 2]) -> Option<String> {
 }
 
 /// Whether an area stands right below another one in the same columns.
-fn goes_on(above: &Dimensions, area: &Dimensions) -> bool {
+pub(super) fn goes_on(above: &Dimensions, area: &Dimensions) -> bool {
     (above.start.1, above.end.1) == (area.start.1, area.end.1) && area.start.0 == above.end.0 + 1
 }
 

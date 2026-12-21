@@ -7,6 +7,7 @@
 mod calculations;
 mod drawn;
 mod expression;
+mod formatting;
 mod formula;
 mod labels;
 mod layout;
@@ -159,6 +160,18 @@ pub(crate) fn describe(
     let parts = package.as_mut().map(parts::read).unwrap_or_default();
     let labels = labels::Labels::new(&book, &tables);
     crate::workflows::name(&mut document.metadata.fields, Some(&labels));
+    let dxfs = if book.sheets.iter().any(|s| {
+        book.hidden
+            .get(&s.name)
+            .is_some_and(|h| !h.unclear && h.rest.contains("conditionalFormatting"))
+    }) {
+        package
+            .as_mut()
+            .map(formatting::read_dxfs)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = &ids[sheet.name.as_str()];
         if let Some(package) = &mut package {
@@ -166,6 +179,7 @@ pub(crate) fn describe(
         }
         drawn::controls(&mut maker, &labels, &parts, index, id);
         rules::passages(&mut maker, &labels, &parts, &structured, index, id);
+        formatting::passages(&mut maker, &labels, &parts, &structured, &dxfs, index, id);
     }
     let mut untold = 0;
     let mut bytes = book.description_limit;
