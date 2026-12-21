@@ -134,9 +134,12 @@ pub struct EncryptDict {
     pub user_encryption: Option<Vec<u8>>, // UE
     /// Encrypted permissions (Perms entry, for V=5/R=6)
     pub perms: Option<Vec<u8>>, // Perms (encrypted permissions)
-    /// Stream crypt filter method (CFM from /CF dictionary, for V=4).
-    /// "V2" = RC4-128, "AESV2" = AES-128. None means not specified (defaults to AES-128).
+    /// Stream crypt filter method (CFM from /CF dictionary, for V>=4).
+    /// "None" = /Identity or /CFM /None (unencrypted), "V2" = RC4-128,
+    /// "AESV2" = AES-128, "AESV3" = AES-256. None means not specified.
     pub stream_crypt_method: Option<String>,
+    /// String crypt filter method (CFM from /CF dictionary for /StrF, for V>=4).
+    pub string_crypt_method: Option<String>,
 }
 
 impl EncryptDict {
@@ -226,24 +229,33 @@ impl EncryptDict {
             .and_then(|o| o.as_string())
             .map(|s| s.to_vec());
 
-        // V=4: Parse /CF crypt filter dictionary to determine the actual algorithm.
-        // /StmF names the crypt filter for streams; look up its /CFM entry.
-        // CFM "V2" = RC4-128, "AESV2" = AES-128 (PDF Spec Table 25).
-        let stream_crypt_method = if version == 4 {
-            let stm_filter_name = dict
-                .get("StmF")
-                .and_then(|o| o.as_name())
-                .unwrap_or("Identity");
+        // V>=4: Parse /CF crypt filter dictionary for /StmF and /StrF
+        // (ISO 32000-1 §7.6.5 Tables 20 & 25).
+        // The predefined filter name `/Identity` (or `/CFM /None`) means no
+        // encryption for that object class (e.g. embedded-file-only encryption
+        // with `/EFF /StdCF`, `/StmF /Identity`, `/StrF /Identity`).
+        let resolve_cf = |key: &str| -> Option<String> {
+            if version < 4 {
+                return None;
+            }
+            let filter_name = match dict.get(key).and_then(|o| o.as_name()) {
+                Some(name) => name,
+                None if dict.get("CF").is_some() && dict.get("EFF").is_some() => "Identity",
+                None => return None,
+            };
+            if filter_name == "Identity" {
+                return Some("None".to_string());
+            }
             dict.get("CF")
                 .and_then(|cf| cf.as_dict())
-                .and_then(|cf_dict| cf_dict.get(stm_filter_name))
+                .and_then(|cf_dict| cf_dict.get(filter_name))
                 .and_then(|filter_obj| filter_obj.as_dict())
                 .and_then(|filter_dict| filter_dict.get("CFM"))
                 .and_then(|cfm| cfm.as_name())
                 .map(|s| s.to_string())
-        } else {
-            None
         };
+        let stream_crypt_method = resolve_cf("StmF");
+        let string_crypt_method = resolve_cf("StrF");
 
         Ok(EncryptDict {
             filter,
@@ -259,42 +271,45 @@ impl EncryptDict {
             user_encryption,
             perms,
             stream_crypt_method,
+            string_crypt_method,
         })
     }
 
-    /// Determine the encryption algorithm from V and R values.
-    ///
-    /// PDF Spec: Table 20 - Encryption dictionary entries
-    pub fn algorithm(&self) -> Result<Algorithm> {
+    fn resolve_algorithm(&self, crypt_method: Option<&str>) -> Result<Algorithm> {
         match (self.version, self.revision) {
             (1, 2) => Ok(Algorithm::RC4_40),
             (2, 3) => Ok(Algorithm::Rc4_128),
-            (4, _) => {
-                // V=4 means crypt-filter-based encryption. The actual algorithm
-                // is determined by /CFM in the /CF dictionary (PDF Spec Table 25):
-                //   "V2" = RC4-128
-                //   "AESV2" = AES-128
-                match self.stream_crypt_method.as_deref() {
-                    Some("V2") => {
-                        log::info!("V=4 R={}: CFM=V2 → RC4-128", self.revision);
-                        Ok(Algorithm::Rc4_128)
-                    }
-                    Some("AESV2") | None => {
-                        // None: /CF missing or unparseable — default to AES-128
-                        // for backward compatibility.
-                        Ok(Algorithm::Aes128)
-                    }
-                    Some(other) => {
-                        log::warn!(
-                            "V=4 R={}: unknown CFM '{}', falling back to AES-128",
-                            self.revision,
-                            other
-                        );
-                        Ok(Algorithm::Aes128)
-                    }
+            (4, _) => match crypt_method {
+                Some("None") => Ok(Algorithm::None),
+                Some("V2") => {
+                    log::info!("V=4 R={}: CFM=V2 → RC4-128", self.revision);
+                    Ok(Algorithm::Rc4_128)
                 }
-            }
-            (5, 5) | (5, 6) => Ok(Algorithm::Aes256),
+                Some("AESV2") | None => Ok(Algorithm::Aes128),
+                Some("AESV3") => Ok(Algorithm::Aes256),
+                Some(other) => {
+                    log::warn!(
+                        "V=4 R={}: unknown CFM '{}', falling back to AES-128",
+                        self.revision,
+                        other
+                    );
+                    Ok(Algorithm::Aes128)
+                }
+            },
+            (5, 5) | (5, 6) => match crypt_method {
+                Some("None") => Ok(Algorithm::None),
+                Some("V2") => Ok(Algorithm::Rc4_128),
+                Some("AESV2") => Ok(Algorithm::Aes128),
+                Some("AESV3") | None => Ok(Algorithm::Aes256),
+                Some(other) => {
+                    log::warn!(
+                        "V=5 R={}: unknown CFM '{}', falling back to AES-256",
+                        self.revision,
+                        other
+                    );
+                    Ok(Algorithm::Aes256)
+                }
+            },
             // Lenient: V determines algorithm, R may be non-standard
             (1, r) => {
                 log::warn!("Non-standard encryption V=1, R={}, using RC4-40", r);
@@ -309,6 +324,18 @@ impl EncryptDict {
                 self.version, self.revision
             ))),
         }
+    }
+
+    /// Determine the stream encryption algorithm from V, R, and /StmF.
+    ///
+    /// PDF Spec: Table 20 - Encryption dictionary entries
+    pub fn algorithm(&self) -> Result<Algorithm> {
+        self.resolve_algorithm(self.stream_crypt_method.as_deref())
+    }
+
+    /// Determine the string encryption algorithm from V, R, and /StrF.
+    pub fn string_algorithm(&self) -> Result<Algorithm> {
+        self.resolve_algorithm(self.string_crypt_method.as_deref())
     }
 
     /// Get the effective key length in bytes.
@@ -528,6 +555,7 @@ impl EncryptDictBuilder {
                     user_encryption: Some(user_encryption),
                     perms: None,
                     stream_crypt_method: None,
+                    string_crypt_method: None,
                 },
                 // The key /UE and /OE wrap. Streams must use this one.
                 Some(file_key),
@@ -571,6 +599,7 @@ impl EncryptDictBuilder {
                 user_encryption: None,
                 perms: None,
                 stream_crypt_method: None,
+                string_crypt_method: None,
             },
             // R<=4 derives the key from the password, the owner hash, the
             // permissions and the file id, so the writer recomputes the same
