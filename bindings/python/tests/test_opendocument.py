@@ -905,3 +905,61 @@ def test_odf_embedded_mathml_formulas_are_read_and_hidden_ones_stay_out():
     deck = pack("odp", odp_body, {"Formula-1/content.xml": math_frac})
     assert "(a)/(b)" in deck.content and not deck.warnings
     assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+
+def test_odp_slide_footer_declarations_and_static_master_frames():
+    common = (
+        "<office:master-styles>"
+        '<style:master-page style:name="Corp">'
+        '<draw:frame presentation:class="header"><draw:text-box>'
+        "<text:p>MasterHeader</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="date-time"><draw:text-box>'
+        "<text:p>FOSDEM 2026</text:p></draw:text-box></draw:frame>"
+        "<draw:frame><draw:text-box><text:p>StaticBrandBanner</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="title"><draw:text-box>'
+        "<text:p>Click to edit Master title style</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="footer" presentation:placeholder="true"><draw:text-box>'
+        "<text:p>PlaceholderFooter</text:p></draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    styles = (
+        '<style:style style:name="dp_show" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-header="true" '
+        'presentation:display-footer="true" presentation:display-date-time="true"/></style:style>'
+        '<style:style style:name="dp_noftr" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-footer="false" '
+        'presentation:display-date-time="false"/></style:style>'
+        '<style:style style:name="dp_nobg" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/></style:style>'
+    )
+    body = (
+        '<presentation:footer-decl presentation:name="ftr1">Confidential Deck</presentation:footer-decl>'
+        '<presentation:date-time-decl presentation:name="dtd1" presentation:source="fixed">'
+        "Q4 Review</presentation:date-time-decl>"
+        '<draw:page draw:name="s1" draw:style-name="dp_show" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideOne</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_noftr" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideTwo</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s3" draw:style-name="dp_nobg" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1">'
+        "<draw:frame><draw:text-box><text:p>SlideThree</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, styles=styles, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2, 3)
+    }
+    assert "Confidential Deck" in by_slide[1] and "Q4 Review" in by_slide[1]
+    assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
+    assert "StaticBrandBanner" in by_slide[1]
+    assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
+    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    assert by_slide[3] == ["SlideThree"]
+    assert "Click to edit Master title style" not in doc.content
+    assert "PlaceholderFooter" not in doc.content

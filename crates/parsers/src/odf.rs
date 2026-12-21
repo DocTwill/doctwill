@@ -1075,6 +1075,7 @@ pub(super) fn parse(
         comments: format == Format::Odt,
         masters: HashMap::new(),
         pages: HashMap::new(),
+        decls: HashMap::new(),
         slide: 0,
         element: 0,
         margin: None,
@@ -1083,10 +1084,12 @@ pub(super) fn parse(
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         pictures.session.cut = Some(Some(HashSet::new()));
     }
-    if let Some(shared) = shared.as_ref().filter(|_| format == Format::Odp) {
-        for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
-            if let Some(name) = attr(master, "name") {
-                reader.masters.insert(name, master);
+    if format == Format::Odp {
+        if let Some(shared) = shared.as_ref() {
+            for master in shared.descendants().filter(|n| tag(*n) == "master-page") {
+                if let Some(name) = attr(master, "name") {
+                    reader.masters.insert(name, master);
+                }
             }
         }
         for page in tree
@@ -1095,6 +1098,20 @@ pub(super) fn parse(
         {
             if let Some(name) = page.parent().and_then(|style| attr(style, "name")) {
                 reader.pages.insert(name, page);
+            }
+        }
+        for node in body.descendants().filter(|n| n.is_element()) {
+            let kind = match tag(node) {
+                "header-decl" => "header",
+                "footer-decl" => "footer",
+                "date-time-decl" => "date-time",
+                _ => continue,
+            };
+            if let Some(name) = attr(node, "name") {
+                let text = node.text().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    reader.decls.insert((kind, name), text);
+                }
             }
         }
     }
@@ -1225,6 +1242,7 @@ struct Reader<'a, 's, 'v, 'p> {
     comments: bool,
     masters: HashMap<&'a str, Element<'a>>,
     pages: HashMap<&'a str, Element<'a>>,
+    decls: HashMap<(&'static str, &'a str), &'a str>,
     slide: usize,
     element: usize,
     margin: Option<Source>,
@@ -1503,34 +1521,62 @@ impl<'a> Reader<'a, '_, '_, '_> {
         Ok(())
     }
 
-    /// Only the static content of the slide's active master. The notes master and the placeholder
-    /// examples beside it are not slide evidence.
+    /// Active slide header/footer/date-time declarations and static non-placeholder content of the
+    /// slide's active master. The notes master and placeholder templates are not slide evidence.
     fn master(&mut self, out: &mut Builder, page: Element<'a>) -> Result<()> {
-        let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
-        else {
-            return Ok(());
-        };
         let style = attr(page, "style-name").and_then(|key| self.pages.get(key));
         let disabled = |key| style.and_then(|p| attr(*p, key)) == Some("false");
         if disabled("background-objects-visible") {
             return Ok(());
         }
+        let mut seen: HashSet<String> = HashSet::new();
+        let slide = self.slide;
+        for (kind, use_attr, switch) in [
+            ("header", "use-header-name", "display-header"),
+            ("footer", "use-footer-name", "display-footer"),
+            ("date-time", "use-date-time-name", "display-date-time"),
+        ] {
+            if !disabled(switch)
+                && let Some(name) = attr(page, use_attr)
+                && let Some(&text) = self.decls.get(&(kind, name))
+                && seen.insert(text.to_owned())
+            {
+                out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+            }
+        }
+        let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
+        else {
+            return Ok(());
+        };
         // Styles of the slides can have the same names.
         let styles = Styles::default();
         for frame in master.children().filter(|n| tag(*n) == "frame") {
-            let switch = match attr(frame, "class") {
-                Some("header") => "display-header",
-                Some("footer") => "display-footer",
-                _ => continue,
-            };
-            if disabled(switch) || attr(frame, "placeholder") == Some("true") {
+            if styles.gone(frame) || attr(frame, "placeholder") == Some("true") {
                 continue;
             }
+            let allow = match attr(frame, "class") {
+                Some("header") => !disabled("display-header"),
+                Some("footer") => !disabled("display-footer"),
+                Some("date-time") => !disabled("display-date-time"),
+                None => true,
+                Some(_) => false,
+            };
+            if !allow {
+                continue;
+            }
+            let untyped = attr(frame, "class").is_none();
             for p in frame.descendants().filter(|n| tag(*n) == "p") {
+                if untyped && is_page_number_line(p) {
+                    continue;
+                }
                 let text = styles.paragraph(p, &mut Vec::new(), 0, true)?.text;
-                if !text.trim().is_empty() {
-                    let slide = self.slide;
-                    out.block(text.trim(), Kind::Text, Source::Slide { slide }, None)?;
+                let trimmed = text.trim();
+                let is_field_stub = trimmed.starts_with('<')
+                    && trimmed.ends_with('>')
+                    && !trimmed.contains(char::is_whitespace);
+                if !trimmed.is_empty() && !(untyped && is_field_stub) && seen.insert(trimmed.into())
+                {
+                    out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
                 }
             }
         }
