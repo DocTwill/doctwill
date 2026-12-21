@@ -10,10 +10,13 @@ use super::package::{self, Edits, Package};
 use super::xml::Tags;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
+use memchr::memmem;
 use quick_xml::{
     Reader,
+    escape::escape,
     events::{BytesStart, Event},
 };
+use roxmltree::Node;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
@@ -75,13 +78,30 @@ pub(super) fn arrange(
             xml => xml?,
         };
         if !name.starts_with("ppt/slides/") && !diagram {
-            if let Some(updated) = xml.as_deref().and_then(super::names::canonical) {
-                parts.insert(name, updated);
+            if let Some(mut text) = xml {
+                let mut changed = false;
+                if let Some(updated) = super::names::canonical(&text) {
+                    text = updated;
+                    changed = true;
+                }
+                if let Some(updated) = resolve_alternate_content(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
+                if let Some(updated) = enrich_slide_xml(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
+                if changed {
+                    parts.insert(name, text);
+                }
             }
             continue;
         }
         if diagram {
-            if let Some(updated) = xml.as_deref().and_then(diagram_breaks) {
+            if let Some(text) = xml
+                && let Some(updated) = prepare_diagram(&text, limits, false)?
+            {
                 parts.insert(name, updated);
             }
             continue;
@@ -89,9 +109,38 @@ pub(super) fn arrange(
         if let Some(text) = &xml {
             media.slide(package, limits, &name, text);
         }
-        if let Some(Ok(updated)) = xml.map(|xml| prepare(xml, &name, skipped, hidden)) {
-            parts.extend(updated.map(|xml| (name, xml)));
-            continue;
+        if let Some(text) = xml {
+            let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
+            let zero_ole_spids = if has_ole {
+                zero_size_ole_spids(&text)
+            } else {
+                Some(std::collections::HashSet::new())
+            };
+            let needs_post = has_enrichment_candidate(&text) || has_ole;
+            let backup = needs_post.then(|| text.clone());
+            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
+                let mut changed = updated.is_some();
+                let mut body = updated.or(backup);
+                if let Some(ref current) = body
+                    && let Some(enriched) = enrich_slide_xml(current, limits)?
+                {
+                    body = Some(enriched);
+                    changed = true;
+                }
+                if let Some(ref current) = body
+                    && let Some(ref zero_spids) = zero_ole_spids
+                    && let Some((patched_slide, rels_path, patched_rels)) =
+                        attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
+                {
+                    body = Some(patched_slide);
+                    parts.insert(rels_path, patched_rels);
+                    changed = true;
+                }
+                if changed && let Some(body) = body {
+                    parts.insert(name, body);
+                }
+                continue;
+            }
         }
         // A slide that cannot be followed stays as stored, for the shared reader to judge. That
         // one would tell what the slide hides.
@@ -104,6 +153,222 @@ pub(super) fn arrange(
         }
     }
     Ok(parts)
+}
+
+/// Prepare a SmartArt data part (`word/diagrams/data*.xml` or `ppt/diagrams/data*.xml`):
+/// reorder `<dgm:pt>` points into `<dgm:cxnLst>` `parOf` reading order, separate runs
+/// across `<a:br/>` line breaks, apply slide XML enrichment (math, tabs, fields), and
+/// for Word SmartArt flatten each `<a:p>` into its own `<dgm:t>` because
+/// `office_oxide::docx::diagram_text_lines` matches `<dgm:t>` with `trim_text(true)`
+/// and would otherwise glue runs and paragraphs together.
+pub(super) fn prepare_diagram(
+    xml: &str,
+    limits: &doctwill_core::Limits,
+    word: bool,
+) -> Result<Option<String>> {
+    let mut text = None;
+    if let Some(updated) = resolve_alternate_content(xml, limits)? {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if let Some(updated) = diagram_order(current) {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if !word && let Some(updated) = diagram_breaks(current) {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if let Some(updated) = enrich_slide_xml(current, limits)? {
+        text = Some(updated);
+    }
+    if word {
+        let current = text.as_deref().unwrap_or(xml);
+        if let Some(updated) = flatten_word_diagram_text(current) {
+            text = Some(updated);
+        }
+    }
+    Ok(text)
+}
+
+/// Flatten each `<dgm:t>` in a Word SmartArt data part into one `<dgm:t>` per
+/// non-empty `<a:p>` paragraph with exact run spacing, `<a:br/>` -> space, and
+/// `<a:tab/>` -> tab preserved before `office_oxide::docx::diagram_text_lines`
+/// runs with `trim_text(true)`.
+fn flatten_word_diagram_text(xml: &str) -> Option<String> {
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "dataModel" {
+        return None;
+    }
+    let mut edits = Edits::new();
+    for node in root.descendants().filter(Node::is_element) {
+        if node.tag_name().name() != "t"
+            || !node
+                .parent_element()
+                .is_some_and(|p| p.tag_name().name() == "pt")
+        {
+            continue;
+        }
+        let mut paras: Vec<String> = Vec::new();
+        for p in node
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "p")
+        {
+            let mut line = String::new();
+            for ch in p.children().filter(Node::is_element) {
+                match ch.tag_name().name() {
+                    "r" | "fld" => {
+                        for item in ch.children().filter(Node::is_element) {
+                            match item.tag_name().name() {
+                                "t" => line.push_str(item.text().unwrap_or_default()),
+                                "tab" => line.push('\t'),
+                                "br" => line.push(' '),
+                                _ => {}
+                            }
+                        }
+                    }
+                    "br" if !line.is_empty() && !line.ends_with([' ', '\t']) => line.push(' '),
+                    "tab" => line.push('\t'),
+                    _ => {}
+                }
+            }
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                paras.push(trimmed.to_owned());
+            }
+        }
+        if paras.is_empty() {
+            continue;
+        }
+        let pfx = package::prefix(node);
+        let mut replacement = String::new();
+        for para in &paras {
+            replacement.push('<');
+            replacement.push_str(&pfx);
+            replacement.push_str("t>");
+            replacement.push_str(&escape(para));
+            replacement.push_str("</");
+            replacement.push_str(&pfx);
+            replacement.push_str("t>");
+        }
+        edits.push((node.range(), replacement));
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// Reorder `<dgm:pt>` elements inside `<dgm:ptLst>` into depth-first pre-order
+/// following `<dgm:cxnLst>` `parOf` parent-child connections sorted by `srcOrd`
+/// (ECMA-376 Part 1 §21.4.3). Pure permutation of existing point slices: never
+/// grows the XML and never drops any point.
+fn diagram_order(xml: &str) -> Option<String> {
+    if memmem::find(xml.as_bytes(), b"cxnLst").is_none()
+        || memmem::find(xml.as_bytes(), b"ptLst").is_none()
+    {
+        return None;
+    }
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "dataModel" {
+        return None;
+    }
+    let pt_lst = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "ptLst")?;
+    let cxn_lst = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "cxnLst")?;
+    let mut pts = Vec::new();
+    for ch in pt_lst.children().filter(Node::is_element) {
+        if ch.tag_name().name() != "pt" {
+            return None;
+        }
+        pts.push(ch);
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(pts.len());
+    for (i, pt) in pts.iter().enumerate() {
+        if let Some(id) = pt.attribute("modelId") {
+            by_id.entry(id).or_insert(i);
+        }
+    }
+    let mut children: HashMap<usize, Vec<(u32, usize, usize)>> = HashMap::new();
+    let mut has_parent = vec![false; pts.len()];
+    for (cxn_idx, cxn) in cxn_lst
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "cxn")
+        .enumerate()
+    {
+        if !matches!(cxn.attribute("type"), None | Some("parOf")) {
+            continue;
+        }
+        let (Some(src), Some(dest)) = (cxn.attribute("srcId"), cxn.attribute("destId")) else {
+            continue;
+        };
+        let (Some(&s), Some(&d)) = (by_id.get(src), by_id.get(dest)) else {
+            continue;
+        };
+        let ord = cxn
+            .attribute("srcOrd")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        children.entry(s).or_default().push((ord, cxn_idx, d));
+        has_parent[d] = true;
+    }
+    if children.is_empty() {
+        return None;
+    }
+    for kids in children.values_mut() {
+        kids.sort_unstable_by_key(|&(ord, cxn_idx, _)| (ord, cxn_idx));
+    }
+    let mut visited = vec![false; pts.len()];
+    let mut order = Vec::with_capacity(pts.len());
+    let dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
+        let mut stack = vec![start];
+        while let Some(u) = stack.pop() {
+            if visited[u] {
+                continue;
+            }
+            visited[u] = true;
+            order.push(u);
+            if let Some(kids) = children.get(&u) {
+                for &(_, _, v) in kids.iter().rev() {
+                    if !visited[v] {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+    };
+    for (i, pt) in pts.iter().enumerate() {
+        if pt.attribute("type") == Some("doc") && !visited[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    for i in 0..pts.len() {
+        if !visited[i] && !has_parent[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    for i in 0..pts.len() {
+        if !visited[i] {
+            dfs(i, &mut visited, &mut order);
+        }
+    }
+    if order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
+        return None;
+    }
+    let span_start = pts[0].range().start;
+    let span_end = pts[pts.len() - 1].range().end;
+    let mut out = String::with_capacity(xml.len());
+    out.push_str(&xml[..span_start]);
+    for idx in order {
+        out.push_str(&xml[pts[idx].range()]);
+    }
+    out.push_str(&xml[span_end..]);
+    Some(out)
 }
 
 /// A SmartArt point is a DrawingML text body. The shared reader joins all
@@ -149,7 +414,8 @@ fn prepare(
     name: &str,
     skipped: &mut Vec<String>,
     hidden: &mut Concealed,
-) -> quick_xml::Result<Option<String>> {
+    limits: &doctwill_core::Limits,
+) -> Result<quick_xml::Result<Option<String>>> {
     let loose = package::ampersands(&xml);
     let mut renamed = loose.is_some();
     xml = loose.unwrap_or(xml);
@@ -160,18 +426,870 @@ fn prepare(
         xml = whole;
         renamed = true;
     }
+    if let Some(resolved) = resolve_alternate_content(&xml, limits)? {
+        xml = resolved;
+        renamed = true;
+    }
     let quiet = quiet(&xml);
     if let Some((root, tag, _)) = &quiet {
         xml.replace_range(root.clone(), tag);
     }
-    let updated = slide(&xml, hidden)?;
+    let updated = match slide(&xml, hidden) {
+        Ok(updated) => updated,
+        Err(err) => return Ok(Err(err)),
+    };
     if quiet.as_ref().is_some_and(|(_, _, guessed)| *guessed) {
         skipped.push(format!(
             "Left out {name}: it does not say clearly whether it shows."
         ));
         hidden.guessed = true;
     }
-    Ok(updated.or((renamed || quiet.is_some()).then_some(xml)))
+    Ok(Ok(updated.or((renamed || quiet.is_some()).then_some(xml))))
+}
+
+const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+const SLIDE_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const SLIDE_STRICT_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
+const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+fn understood_slide_mce_namespace(uri: &str) -> bool {
+    matches!(
+        uri,
+        SLIDE_NS
+            | SLIDE_STRICT_NS
+            | DRAWING_NS
+            | DRAWING_STRICT_NS
+            | "http://schemas.microsoft.com/office/drawing/2010/main"
+            | "http://schemas.microsoft.com/office/drawing/2014/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2010/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2012/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2015/09/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2016/06/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2017/10/main"
+            | "http://schemas.microsoft.com/office/powerpoint/2018/08/main"
+            | "http://schemas.openxmlformats.org/drawingml/2006/picture"
+            | "http://purl.oclc.org/ooxml/drawingml/picture"
+            | "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+            | "http://purl.oclc.org/ooxml/drawingml/diagram"
+            | "http://schemas.openxmlformats.org/drawingml/2006/chart"
+            | "http://purl.oclc.org/ooxml/drawingml/chart"
+            | "http://schemas.microsoft.com/office/drawing/2007/8/2/chart"
+            | "http://schemas.microsoft.com/office/drawing/2012/chart"
+            | "http://schemas.microsoft.com/office/drawing/2014/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/9/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/10/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/11/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/12/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/13/chartex"
+            | "http://schemas.microsoft.com/office/drawing/2016/5/14/chartex"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/math"
+            | "http://purl.oclc.org/ooxml/officeDocument/math"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    )
+}
+
+fn understood_slide_mce_prefix(branch: Node<'_, '_>, prefix: &str) -> bool {
+    match branch.lookup_namespace_uri(Some(prefix)) {
+        Some(uri) => understood_slide_mce_namespace(uri),
+        None => matches!(
+            prefix,
+            "a14"
+                | "a16"
+                | "c14"
+                | "c15"
+                | "cx"
+                | "cx1"
+                | "cx2"
+                | "cx3"
+                | "cx4"
+                | "cx5"
+                | "cx6"
+                | "cx7"
+                | "cx8"
+                | "p14"
+                | "p15"
+                | "p159"
+        ),
+    }
+}
+
+fn has_xmlns_decl(open_tag: &str, prefix: Option<&str>) -> bool {
+    let needle = match prefix {
+        Some(p) => format!("xmlns:{p}="),
+        None => "xmlns=".to_owned(),
+    };
+    open_tag.match_indices(&needle).any(|(idx, _)| {
+        idx > 0
+            && open_tag
+                .as_bytes()
+                .get(idx - 1)
+                .is_some_and(u8::is_ascii_whitespace)
+    })
+}
+
+/// Evaluate ECMA-376 Part 3 `<mc:AlternateContent>` blocks in PowerPoint slides,
+/// notes slides, and SmartArt data models: select the first `<mc:Choice>` whose
+/// `Requires` prefixes all resolve to understood namespaces, otherwise `<mc:Fallback>`,
+/// carrying over local `xmlns` declarations onto unwrapped child elements.
+fn resolve_alternate_content(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
+    if memmem::find(xml.as_bytes(), b"AlternateContent").is_none() {
+        return Ok(None);
+    }
+    const MAX_PASSES: usize = 8;
+    let mut owned: Option<String> = None;
+    for _ in 0..MAX_PASSES {
+        let current = owned.as_deref().unwrap_or(xml);
+        if memmem::find(current.as_bytes(), b"AlternateContent").is_none() {
+            break;
+        }
+        let doc = match crate::tree::parse(current) {
+            Ok(doc) => doc,
+            Err(error @ Error::Limit(..)) => return Err(error),
+            Err(_) => break,
+        };
+        let mut edits = Edits::new();
+        let mut through = 0usize;
+        let mut extra = 0usize;
+        for node in doc.descendants().filter(Node::is_element) {
+            if node.range().start < through || !node.has_tag_name((MC_NS, "AlternateContent")) {
+                continue;
+            }
+            let branches = || node.children().filter(Node::is_element);
+            let supported = |branch: &Node<'_, '_>| {
+                branch.has_tag_name((MC_NS, "Choice"))
+                    && branch.attribute("Requires").is_some_and(|names| {
+                        !names.trim().is_empty()
+                            && names
+                                .split_whitespace()
+                                .all(|name| understood_slide_mce_prefix(*branch, name))
+                    })
+            };
+            let selected = branches()
+                .find(supported)
+                .or_else(|| branches().find(|b| b.has_tag_name((MC_NS, "Fallback"))));
+            let replacement = match selected {
+                None => String::new(),
+                Some(branch) => {
+                    let mut all_children = branch.children();
+                    let Some(first) = all_children.next() else {
+                        through = node.range().end;
+                        edits.push((node.range(), String::new()));
+                        continue;
+                    };
+                    let last = all_children.next_back().unwrap_or(first);
+                    let parent = node.parent();
+                    let mut local_ns: Vec<(Option<&str>, &str)> = Vec::new();
+                    let mut seen_prefixes: Vec<&str> = Vec::new();
+                    let mut seen_default = false;
+                    for ns in branch.namespaces() {
+                        match ns.name() {
+                            Some("xml") => continue,
+                            Some(pfx) => {
+                                if seen_prefixes.contains(&pfx) {
+                                    continue;
+                                }
+                                seen_prefixes.push(pfx);
+                                if parent.and_then(|p| p.lookup_namespace_uri(Some(pfx)))
+                                    != Some(ns.uri())
+                                {
+                                    local_ns.push((Some(pfx), ns.uri()));
+                                }
+                            }
+                            None => {
+                                if seen_default {
+                                    continue;
+                                }
+                                seen_default = true;
+                                let parent_default = parent
+                                    .and_then(|p| p.lookup_namespace_uri(None))
+                                    .unwrap_or("");
+                                if parent_default != ns.uri() {
+                                    local_ns.push((None, ns.uri()));
+                                }
+                            }
+                        }
+                    }
+                    if local_ns.is_empty() {
+                        current[first.range().start..last.range().end].to_owned()
+                    } else {
+                        let mut out = String::with_capacity(last.range().end - first.range().start);
+                        for ch in branch.children() {
+                            if !ch.is_element() {
+                                out.push_str(&current[ch.range()]);
+                                continue;
+                            }
+                            let ch_xml = &current[ch.range()];
+                            let Some(open_end) = ch_xml.find('>') else {
+                                out.push_str(ch_xml);
+                                continue;
+                            };
+                            let open_tag = &ch_xml[..open_end];
+                            let name_end = open_tag[1..]
+                                .find([' ', '\t', '\r', '\n', '/'])
+                                .map_or(open_end, |i| i + 1);
+                            let mut decls = String::new();
+                            for &(pfx, uri) in &local_ns {
+                                if !has_xmlns_decl(open_tag, pfx) {
+                                    decls.push(' ');
+                                    match pfx {
+                                        Some(p) => {
+                                            decls.push_str("xmlns:");
+                                            decls.push_str(p);
+                                        }
+                                        None => decls.push_str("xmlns"),
+                                    }
+                                    decls.push_str("=\"");
+                                    decls.push_str(&escape(uri));
+                                    decls.push('"');
+                                }
+                            }
+                            out.push_str(&ch_xml[..name_end]);
+                            out.push_str(&decls);
+                            out.push_str(&ch_xml[name_end..]);
+                        }
+                        out
+                    }
+                }
+            };
+            extra = extra.saturating_add(replacement.len().saturating_sub(node.range().len()));
+            if current.len().saturating_add(extra) > limits.max_archive_bytes {
+                return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+            }
+            through = node.range().end;
+            edits.push((node.range(), replacement));
+        }
+        if edits.is_empty() {
+            break;
+        }
+        owned = Some(package::splice(current, edits));
+    }
+    Ok(owned)
+}
+
+fn drawing_node(node: Node<'_, '_>) -> bool {
+    matches!(
+        node.tag_name().namespace(),
+        Some(DRAWING_NS | DRAWING_STRICT_NS)
+    )
+}
+
+fn slide_node(node: Node<'_, '_>) -> bool {
+    matches!(
+        node.tag_name().namespace(),
+        Some(SLIDE_NS | SLIDE_STRICT_NS)
+    )
+}
+
+fn has_enrichment_candidate(xml: &str) -> bool {
+    let bytes = xml.as_bytes();
+    memmem::find(bytes, b"oMath").is_some()
+        || memmem::find(bytes, b"hlinkClick").is_some()
+        || super::containers::has_element_tag(xml, b"decorative")
+        || memmem::find(bytes, b":tab/").is_some()
+        || memmem::find(bytes, b":tab>").is_some()
+        || memmem::find(bytes, b"<tab/").is_some()
+        || memmem::find(bytes, b"<tab>").is_some()
+}
+
+fn hlink_self_closing(hlink: Node<'_, '_>, xml: &str) -> Option<String> {
+    let rid = hlink
+        .attributes()
+        .find(|a| a.name() == "id")
+        .map(|a| a.value())?;
+    if rid.is_empty() {
+        return None;
+    }
+    if hlink
+        .attribute("action")
+        .is_some_and(|a| a.to_ascii_lowercase().starts_with("ppaction://"))
+    {
+        return None;
+    }
+    let raw = xml.get(hlink.range())?;
+    let open_end = raw.find('>')?;
+    if raw[..open_end].ends_with('/') {
+        Some(raw[..=open_end].to_owned())
+    } else {
+        Some(format!("{}/>", &raw[..open_end]))
+    }
+}
+
+fn shape_hlink_tag(sp: Node<'_, '_>, xml: &str) -> Option<String> {
+    let nv = sp
+        .children()
+        .find(|n| n.is_element() && slide_node(*n) && n.tag_name().name() == "nvSpPr")?;
+    let cnv = nv
+        .children()
+        .find(|n| n.is_element() && slide_node(*n) && n.tag_name().name() == "cNvPr")?;
+    let hlink = cnv
+        .children()
+        .find(|n| n.is_element() && drawing_node(*n) && n.tag_name().name() == "hlinkClick")?;
+    hlink_self_closing(hlink, xml)
+}
+
+fn math_run_hidden(run: Node<'_, '_>) -> bool {
+    run.children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "rPr")
+        .flat_map(|rpr| rpr.children())
+        .any(|p| {
+            p.is_element()
+                && p.tag_name().name() == "vanish"
+                && p.attribute("val")
+                    .or_else(|| {
+                        p.attributes()
+                            .find(|a| a.name() == "val")
+                            .map(|a| a.value())
+                    })
+                    .is_none_or(|v| truth(v) != Some(false))
+        })
+}
+
+/// Format OMML equations (`<a14:m><m:oMathPara>`/`<m:oMath>`), preserve inline `<a:tab/>`
+/// elements inside DrawingML paragraphs, and propagate shape-level `<p:cNvPr><a:hlinkClick>`
+/// hyperlinks to text runs inside `<p:sp>` that lack their own run-level hyperlink.
+fn enrich_slide_xml(xml: &str, limits: &doctwill_core::Limits) -> Result<Option<String>> {
+    if !has_enrichment_candidate(xml) {
+        return Ok(None);
+    }
+    let doc = match crate::tree::parse(xml) {
+        Ok(doc) => doc,
+        Err(error @ Error::Limit(..)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let mut edits = Edits::new();
+    let mut through = 0usize;
+    let mut extra = 0usize;
+    let mut charge = |added: usize| -> Result<()> {
+        extra = extra.saturating_add(added);
+        if xml.len().saturating_add(extra) > limits.max_archive_bytes {
+            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+        }
+        Ok(())
+    };
+
+    for node in doc.descendants().filter(Node::is_element) {
+        if node.range().start < through {
+            continue;
+        }
+        let name = node.tag_name().name();
+        if name == "cNvPr" && super::containers::is_decorative_props(node) {
+            super::containers::blank_description_attrs(node, &mut edits);
+            continue;
+        }
+        if matches!(name, "oMathPara" | "oMath") && super::math::is_math(node) {
+            let Some(para) = node
+                .ancestors()
+                .skip(1)
+                .find(|n| drawing_node(*n) && n.tag_name().name() == "p")
+            else {
+                continue;
+            };
+            let prefix = package::prefix(para);
+            let target = node
+                .parent_element()
+                .filter(|p| {
+                    p.tag_name().name() == "m"
+                        && p.children()
+                            .filter(Node::is_element)
+                            .all(|c| super::math::is_math(c))
+                })
+                .unwrap_or(node);
+            let formatted = if target == node {
+                super::math::format(node, &math_run_hidden)
+            } else {
+                let parts: Vec<String> = target
+                    .children()
+                    .filter(|c| c.is_element() && super::math::is_math(*c))
+                    .map(|c| super::math::format(c, &math_run_hidden))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                parts.join(" ")
+            };
+            let replacement = if formatted.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<{prefix}r><{prefix}t>{}</{prefix}t></{prefix}r>",
+                    escape(&formatted)
+                )
+            };
+            charge(replacement.len().saturating_sub(target.range().len()))?;
+            through = target.range().end;
+            edits.push((target.range(), replacement));
+        } else if name == "tab"
+            && drawing_node(node)
+            && node
+                .parent_element()
+                .is_some_and(|p| drawing_node(p) && p.tag_name().name() == "p")
+        {
+            let prefix = package::prefix(node);
+            let replacement = format!(
+                "<{prefix}r><{prefix}t xml:space=\"preserve\">&#x9;</{prefix}t></{prefix}r>"
+            );
+            charge(replacement.len().saturating_sub(node.range().len()))?;
+            through = node.range().end;
+            edits.push((node.range(), replacement));
+        } else if name == "fld"
+            && drawing_node(node)
+            && !node
+                .attribute("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("slidenum"))
+            && let Some(t_node) = node
+                .children()
+                .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "t")
+            && !t_node.text().unwrap_or_default().is_empty()
+        {
+            let rpr = node
+                .children()
+                .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "rPr");
+            let own_hlink = rpr.and_then(|r| {
+                r.children().find(|c| {
+                    c.is_element() && drawing_node(*c) && c.tag_name().name() == "hlinkClick"
+                })
+            });
+            let own_external = own_hlink.is_some_and(|h| {
+                !h.attribute("action")
+                    .is_some_and(|a| a.starts_with("ppaction://"))
+                    && h.attributes()
+                        .find(|a| a.name() == "id")
+                        .is_some_and(|a| !a.value().is_empty())
+            });
+            let inherited = if own_hlink.is_none() {
+                node.ancestors()
+                    .skip(1)
+                    .find(|a| a.is_element() && slide_node(*a) && a.tag_name().name() == "sp")
+                    .and_then(|sp| shape_hlink_tag(sp, xml))
+            } else {
+                None
+            };
+            if own_external || inherited.is_some() {
+                let prefix = package::prefix(node);
+                let rpr_xml = match (rpr, inherited) {
+                    (Some(r), None) => xml[r.range()].to_owned(),
+                    (Some(r), Some(hlink_tag)) => {
+                        let slice = &xml[r.range()];
+                        if let Some(open) = slice.strip_suffix("/>") {
+                            let qname = slice[1..]
+                                .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                                .next()
+                                .unwrap_or("a:rPr");
+                            format!("{open}>{hlink_tag}</{qname}>")
+                        } else if let Some(close_rel) = slice.rfind("</") {
+                            format!("{}{hlink_tag}{}", &slice[..close_rel], &slice[close_rel..])
+                        } else {
+                            slice.to_owned()
+                        }
+                    }
+                    (None, Some(hlink_tag)) => format!("<{prefix}rPr>{hlink_tag}</{prefix}rPr>"),
+                    (None, None) => String::new(),
+                };
+                let replacement =
+                    format!("<{prefix}r>{rpr_xml}{}</{prefix}r>", &xml[t_node.range()]);
+                charge(replacement.len().saturating_sub(node.range().len()))?;
+                through = node.range().end;
+                edits.push((node.range(), replacement));
+            }
+        } else if name == "sp"
+            && slide_node(node)
+            && let Some(hlink_tag) = shape_hlink_tag(node, xml)
+            && let Some(tx_body) = node
+                .children()
+                .find(|c| c.is_element() && slide_node(*c) && c.tag_name().name() == "txBody")
+        {
+            for run in tx_body
+                .descendants()
+                .filter(|n| n.is_element() && drawing_node(*n) && n.tag_name().name() == "r")
+            {
+                let has_text = run
+                    .children()
+                    .any(|c| c.is_element() && drawing_node(c) && c.tag_name().name() == "t");
+                if !has_text {
+                    continue;
+                }
+                if let Some(rpr) = run
+                    .children()
+                    .find(|c| c.is_element() && drawing_node(*c) && c.tag_name().name() == "rPr")
+                {
+                    let has_own_link = rpr.children().any(|c| {
+                        c.is_element() && drawing_node(c) && c.tag_name().name() == "hlinkClick"
+                    });
+                    if has_own_link {
+                        continue;
+                    }
+                    let slice = &xml[rpr.range()];
+                    if let Some(open) = slice.strip_suffix("/>") {
+                        let qname = slice[1..]
+                            .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                            .next()
+                            .unwrap_or("a:rPr");
+                        let replacement = format!("{open}>{hlink_tag}</{qname}>");
+                        charge(replacement.len().saturating_sub(slice.len()))?;
+                        edits.push((rpr.range(), replacement));
+                    } else if let Some(close_rel) = slice.rfind("</") {
+                        let at = rpr.range().start + close_rel;
+                        charge(hlink_tag.len())?;
+                        edits.push((at..at, hlink_tag.clone()));
+                    }
+                } else {
+                    let slice = &xml[run.range()];
+                    if !slice.ends_with("/>")
+                        && let Some(open_end) = slice.find('>')
+                    {
+                        let prefix = package::prefix(run);
+                        let at = run.range().start + open_end + 1;
+                        let insertion = format!("<{prefix}rPr>{hlink_tag}</{prefix}rPr>");
+                        charge(insertion.len())?;
+                        edits.push((at..at, insertion));
+                    }
+                }
+            }
+        }
+    }
+    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+}
+
+struct VmlPreview {
+    target: String,
+    cropped: bool,
+    zero_size: bool,
+}
+
+fn vml_number(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let end = value
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
+        .unwrap_or(value.len());
+    value[..end].parse().ok()
+}
+
+fn vml_positive(value: Option<&str>) -> bool {
+    value.is_some_and(|v| vml_number(v).is_some_and(|n| n > 0.0))
+}
+
+fn vml_style_props(style: &str) -> (bool, bool) {
+    let mut hidden = false;
+    let mut zero_size = false;
+    for item in style.split(';') {
+        let Some((k, v)) = item.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "visibility" if val == "hidden" => hidden = true,
+            "display" if val == "none" => hidden = true,
+            "width" | "height" if vml_number(&val).is_some_and(|n| n <= 0.0) => zero_size = true,
+            _ => {}
+        }
+    }
+    (hidden, zero_size)
+}
+
+/// Record `<p:oleObj spid="...">` values whose `<p:graphicFrame><p:xfrm>`,
+/// enclosing `<p:grpSp><p:grpSpPr><a:xfrm>`, or `imgW`/`imgH` attributes have
+/// zero or negative width/height before `prepare()` strips slide transform positions.
+/// Returns `None` when the slide XML cannot be parsed so callers fail closed.
+fn zero_size_ole_spids(slide_xml: &str) -> Option<std::collections::HashSet<String>> {
+    let fixed = package::ampersands(slide_xml);
+    let source = fixed.as_deref().unwrap_or(slide_xml);
+    let doc = crate::tree::parse(source).ok()?;
+    let mut out = std::collections::HashSet::new();
+    let ext_zero = |xfrm: Node<'_, '_>| {
+        xfrm.children()
+            .find(|c| c.is_element() && c.tag_name().name() == "ext")
+            .is_some_and(|ext| {
+                ["cx", "cy"].iter().any(|k| {
+                    ext.attribute(*k)
+                        .and_then(vml_number)
+                        .is_some_and(|n| n <= 0.0)
+                })
+            })
+    };
+    for ole in doc.descendants().filter(Node::is_element) {
+        if !slide_node(ole) || ole.tag_name().name() != "oleObj" {
+            continue;
+        }
+        let Some(spid) = ole.attribute("spid") else {
+            continue;
+        };
+        let attr_zero = ["imgW", "imgH"].iter().any(|k| {
+            ole.attribute(*k)
+                .and_then(vml_number)
+                .is_some_and(|n| n <= 0.0)
+        });
+        let ancestor_zero = ole.ancestors().skip(1).any(|a| {
+            if !a.is_element() {
+                return false;
+            }
+            match a.tag_name().name() {
+                "graphicFrame" => a
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "xfrm")
+                    .is_some_and(ext_zero),
+                "grpSp" => a
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "grpSpPr")
+                    .and_then(|pr| {
+                        pr.children()
+                            .find(|c| c.is_element() && c.tag_name().name() == "xfrm")
+                    })
+                    .is_some_and(ext_zero),
+                _ => false,
+            }
+        });
+        if attr_zero || ancestor_zero {
+            out.insert(spid.to_owned());
+        }
+    }
+    Some(out)
+}
+
+/// PowerPoint 2007 stores `<p:oleObj spid="...">` preview images in the slide's
+/// `vmlDrawing*.vml` part rather than an inline `<p:pic>` child. Resolve each
+/// visible VML preview matching an `<p:oleObj spid>` that lacks an inline `<a:blip>`,
+/// attach it as `<p:pic>` + slide image relationship, and carry over VML crop and
+/// zero-size flags so `office_cut` stays fail-closed on cropped/zero-size metafiles.
+fn attach_vml_ole_previews(
+    package: &mut Package<'_>,
+    slide_part: &str,
+    slide_xml: &str,
+    zero_ole_spids: &std::collections::HashSet<String>,
+    limits: &doctwill_core::Limits,
+) -> Result<Option<(String, String, String)>> {
+    if memmem::find(slide_xml.as_bytes(), b"oleObj").is_none() {
+        return Ok(None);
+    }
+    let Ok(vml_links) = crate::sheet_media::links(&mut package.zip, slide_part, "vmlDrawing")
+    else {
+        return Ok(None);
+    };
+    if vml_links.is_empty() {
+        return Ok(None);
+    }
+    let Some((dir, file)) = slide_part.rsplit_once('/') else {
+        return Ok(None);
+    };
+    let rels_path = format!("{dir}/_rels/{file}.rels");
+    let Ok(Some(rels_xml)) = package::text(package, &rels_path) else {
+        return Ok(None);
+    };
+    let Some(rels_close) = rels_xml.rfind("</Relationships>") else {
+        return Ok(None);
+    };
+
+    let mut previews: HashMap<String, VmlPreview> = HashMap::new();
+    for vml_part in vml_links.values() {
+        let Ok(Some(vml_xml)) = package::text(package, vml_part) else {
+            continue;
+        };
+        let Ok(img_links) = crate::sheet_media::links(&mut package.zip, vml_part, "image") else {
+            continue;
+        };
+        if img_links.is_empty() {
+            continue;
+        }
+        let Ok(vdoc) = crate::tree::parse(&vml_xml) else {
+            continue;
+        };
+        for shape in vdoc.descendants().filter(Node::is_element) {
+            if !matches!(shape.tag_name().name(), "shape" | "rect") {
+                continue;
+            }
+            let (mut hidden, mut zero_size) = (false, false);
+            for anc in shape.ancestors().filter(|a| {
+                a.is_element() && matches!(a.tag_name().name(), "shape" | "rect" | "group")
+            }) {
+                let (h, z) = anc
+                    .attribute("style")
+                    .map_or((false, false), vml_style_props);
+                hidden |= h;
+                zero_size |= z;
+            }
+            if hidden {
+                continue;
+            }
+            let Some(img) = shape
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "imagedata")
+            else {
+                continue;
+            };
+            let Some(rid) = crate::sheet_media::attribute(img, "relid")
+                .or_else(|| crate::sheet_media::attribute(img, "id"))
+            else {
+                continue;
+            };
+            let Some(media_part) = img_links.get(rid) else {
+                continue;
+            };
+            let Some(rel_under_ppt) = media_part.strip_prefix("ppt/") else {
+                continue;
+            };
+            if package.index_for_name(media_part).is_none() {
+                continue;
+            }
+            let cropped = ["croptop", "cropbottom", "cropleft", "cropright"]
+                .iter()
+                .any(|k| vml_positive(img.attribute(*k)));
+            let target = format!("../{rel_under_ppt}");
+            for key in [
+                shape.attribute("id"),
+                crate::sheet_media::attribute(shape, "spid"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !key.is_empty() {
+                    previews.entry(key.to_owned()).or_insert(VmlPreview {
+                        target: target.clone(),
+                        cropped,
+                        zero_size,
+                    });
+                }
+            }
+        }
+    }
+    if previews.is_empty() {
+        return Ok(None);
+    }
+
+    let doc = match crate::tree::parse(slide_xml) {
+        Ok(doc) => doc,
+        Err(error @ Error::Limit(..)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let root = doc.root_element();
+    const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const DRAWING_STRICT_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+    const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const REL_STRICT_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+    let (a_pfx, need_a_ns) = match root
+        .lookup_prefix(DRAWING_NS)
+        .or_else(|| root.lookup_prefix(DRAWING_STRICT_NS))
+    {
+        Some("") => (String::new(), false),
+        Some(p) => (format!("{p}:"), false),
+        None => ("a:".to_owned(), true),
+    };
+    let (r_pfx, need_r_ns) = match root
+        .lookup_prefix(REL_NS)
+        .or_else(|| root.lookup_prefix(REL_STRICT_NS))
+        .filter(|p| !p.is_empty())
+    {
+        Some(p) => (format!("{p}:"), false),
+        None => ("r:".to_owned(), true),
+    };
+    let img_rel_type = if rels_xml.contains("http://purl.oclc.org/ooxml/officeDocument/") {
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/image"
+    } else {
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    };
+
+    let mut edits = Edits::new();
+    let mut new_rels = String::new();
+    let mut next_id = 0usize;
+    let mut added_bytes = 0usize;
+
+    for ole in doc.descendants().filter(Node::is_element) {
+        if !slide_node(ole) || ole.tag_name().name() != "oleObj" {
+            continue;
+        }
+        let Some(spid) = ole.attribute("spid") else {
+            continue;
+        };
+        let Some(preview) = previews.get(spid) else {
+            continue;
+        };
+        let graphic_data = ole
+            .ancestors()
+            .skip(1)
+            .find(|n| n.is_element() && n.tag_name().name() == "graphicData");
+        if graphic_data.is_some_and(|gd| {
+            gd.descendants()
+                .any(|d| d.is_element() && d.tag_name().name() == "blip")
+        }) {
+            continue;
+        }
+        let rid = loop {
+            let candidate = format!("rIdDtOle{next_id}");
+            next_id += 1;
+            if !rels_xml.contains(&candidate) {
+                break candidate;
+            }
+        };
+        let rel_entry = format!(
+            "<Relationship Id=\"{rid}\" Type=\"{img_rel_type}\" Target=\"{}\"/>",
+            escape(&preview.target)
+        );
+        let p_pfx = package::prefix(ole);
+        let mut extra_ns = String::new();
+        if need_a_ns {
+            extra_ns.push_str(" xmlns:a=\"");
+            extra_ns.push_str(DRAWING_NS);
+            extra_ns.push('"');
+        }
+        if need_r_ns {
+            extra_ns.push_str(" xmlns:r=\"");
+            extra_ns.push_str(REL_NS);
+            extra_ns.push('"');
+        }
+        let src_rect = if preview.cropped {
+            format!("<{a_pfx}srcRect l=\"1\"/>")
+        } else {
+            String::new()
+        };
+        let sp_pr = if preview.zero_size || zero_ole_spids.contains(spid) {
+            format!(
+                "<{p_pfx}spPr><{a_pfx}xfrm><{a_pfx}off x=\"0\" y=\"0\"/><{a_pfx}ext cx=\"0\" cy=\"0\"/></{a_pfx}xfrm></{p_pfx}spPr>"
+            )
+        } else {
+            format!("<{p_pfx}spPr/>")
+        };
+        let pic_xml = format!(
+            "<{p_pfx}pic{extra_ns}><{p_pfx}nvPicPr><{p_pfx}cNvPr id=\"0\" name=\"\"/><{p_pfx}cNvPicPr/><{p_pfx}nvPr/></{p_pfx}nvPicPr>\
+             <{p_pfx}blipFill><{a_pfx}blip {r_pfx}embed=\"{rid}\"/>{src_rect}</{p_pfx}blipFill>{sp_pr}</{p_pfx}pic>"
+        );
+        added_bytes = added_bytes
+            .saturating_add(pic_xml.len())
+            .saturating_add(rel_entry.len());
+        if slide_xml
+            .len()
+            .saturating_add(rels_xml.len())
+            .saturating_add(added_bytes)
+            > limits.max_archive_bytes
+        {
+            return Err(Error::Limit("max_archive_bytes", limits.max_archive_bytes));
+        }
+        let raw_ole = &slide_xml[ole.range()];
+        if raw_ole.ends_with("/>") {
+            let qname = raw_ole[1..]
+                .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                .next()
+                .unwrap_or("p:oleObj");
+            let end_pos = ole.range().end;
+            edits.push((end_pos - 2..end_pos, format!(">{pic_xml}</{qname}>")));
+        } else if let Some(close_rel) = raw_ole.rfind("</") {
+            let at = ole.range().start + close_rel;
+            edits.push((at..at, pic_xml));
+        } else {
+            continue;
+        }
+        new_rels.push_str(&rel_entry);
+    }
+
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let patched_slide = package::splice(slide_xml, edits);
+    let mut patched_rels = String::with_capacity(rels_xml.len() + new_rels.len());
+    patched_rels.push_str(&rels_xml[..rels_close]);
+    patched_rels.push_str(&new_rels);
+    patched_rels.push_str(&rels_xml[rels_close..]);
+    Ok(Some((patched_slide, rels_path, patched_rels)))
 }
 
 /// Whether a slide says that it or a shape on it does not show. This looks at the bytes alone, so

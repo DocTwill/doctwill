@@ -1,3 +1,5 @@
+#[path = "office_altchunk.rs"]
+mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
 #[path = "office_containers.rs"]
@@ -6,6 +8,8 @@ mod containers;
 mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
+#[path = "office_fields.rs"]
+mod fields;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -14,6 +18,8 @@ pub(crate) mod main;
 mod margins;
 #[path = "office_marks.rs"]
 mod marks;
+#[path = "office_math.rs"]
+mod math;
 #[path = "office_mend.rs"]
 mod mend;
 #[path = "office_names.rs"]
@@ -103,6 +109,7 @@ fn read(
     let mut aligned = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
+    let mut chunks = altchunk::Chunks::default();
     let mut even = false;
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
@@ -271,6 +278,7 @@ fn read(
                 out.field("incomplete", true);
             }
             marks = found.marks;
+            chunks = found.chunks;
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
@@ -473,6 +481,9 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
+    if kind == Office::Ppt && crate::ppt95::try_parse(out, &bytes, session)? {
+        return Ok(());
+    }
     let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
@@ -491,6 +502,7 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
     let name = &out.doc.metadata.filename;
     let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
@@ -521,7 +533,12 @@ fn read(
         return Err(invalid(mend::SKIPPED));
     }
     if let Some(labels) = labels {
+        even = labels.even();
+        session.cut = Some(labels.cut(document.as_doc()));
         labels.apply(&mut ir, out);
+    }
+    if let Some(ppt_raw) = ppt_raw.as_deref() {
+        crate::ppt_tables::apply(ppt_raw, &mut ir);
     }
     reports::remove(&document, &mut ir);
     let origins: Vec<_> = document
@@ -612,6 +629,9 @@ fn read(
             .collect(),
         _ => Vec::new(),
     };
+    if kind == Office::Ppt {
+        session.cut = Some(shapes.cut(document.as_ppt()));
+    }
     let unseen = shapes.place(document.as_ppt());
     // Only legacy worksheets are read again. The rest is freed before writing.
     let document = records.is_some().then_some(document);
@@ -631,11 +651,12 @@ fn read(
         out.field("slide_count", count);
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
+    writer.chunks = chunks;
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
     let mut silent = silent::Silent::default();
-    let mut margins = margins::Margins::new(kind == Office::Docx, even);
+    let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         let shows = silent.note(&mut section, index + 1, slides);
@@ -792,6 +813,7 @@ fn render(
     };
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
+    let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
         let trimmed = text.trim_matches('*');
         let kind = if kind == Kind::Text
@@ -805,6 +827,9 @@ fn render(
         };
         out.block(&text, kind, source.clone(), level)?;
         out.escaped();
+    }
+    for chunk in alt_chunks {
+        writer.chunks.emit(chunk, out, session, &source, None)?;
     }
     for chart in charts {
         session.charts.emit(chart, out, &source, None)?;
@@ -835,6 +860,7 @@ fn render_table(
     }
     let mut nested = Vec::new();
     let mut charts = Vec::new();
+    let mut alt_chunks = Vec::new();
     let mut literals = std::collections::HashMap::new();
     let height = table.rows.len();
     let mut occupied = Vec::new();
@@ -893,15 +919,47 @@ fn render_table(
                 sections: vec![section],
                 ..Default::default()
             };
-            let text = cell_text(&ir);
+            let has_links = text::has_cell_links(&ir.sections[0].elements);
+            let plain_text = (has_links && out.include_table_cells).then(|| cell_text(&ir));
+            let text = if has_links {
+                if out.include_table_cells {
+                    let mut linked = ir.clone();
+                    text::link_cells(&mut linked.sections[0].elements);
+                    cell_text(&linked)
+                } else {
+                    text::link_cells(&mut ir.sections[0].elements);
+                    cell_text(&ir)
+                }
+            } else {
+                cell_text(&ir)
+            };
             let (text, found) = session.charts.cut(&text);
             charts.extend(found.into_iter().map(|chart| (r + 1, column + 1, chart)));
-            if out.include_table_cells
-                && matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
-                && let Some(plain) = word::literal(&mut ir, text.contains(numbering::OPEN))
-            {
-                let (plain, _) = session.charts.cut(&plain);
-                literals.insert((r + 1, column + 1), plain.into_owned());
+            let (text, found_chunks) = writer.chunks.cut(&text);
+            alt_chunks.extend(
+                found_chunks
+                    .into_iter()
+                    .map(|chunk| (r + 1, column + 1, chunk)),
+            );
+            if out.include_table_cells {
+                let marked = plain_text
+                    .as_deref()
+                    .unwrap_or(&text)
+                    .contains(numbering::OPEN);
+                if matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
+                    && let Some(plain) = word::literal(&mut ir, marked)
+                {
+                    let (plain, _) = session.charts.cut(&plain);
+                    let (plain, _) = writer.chunks.cut(&plain);
+                    literals.insert((r + 1, column + 1), plain.into_owned());
+                } else if let Some(plain_text) = plain_text {
+                    let (plain, _) = session.charts.cut(&plain_text);
+                    let (plain, _) = writer.chunks.cut(&plain);
+                    literals.insert(
+                        (r + 1, column + 1),
+                        numbering::shown(&plain).trim().to_owned(),
+                    );
+                }
             }
             values.push(numbering::shown(&text).trim().to_owned());
             values.resize_with(end, String::new);
@@ -925,6 +983,14 @@ fn render_table(
         for (row, column, chart) in charts {
             let parent = Some((table_index, row, column));
             session.charts.emit(chart, out, &source, parent)?;
+        }
+        for (row, column, chunk) in alt_chunks {
+            let parent = Some(doctwill_core::ParentCell {
+                table_index,
+                row,
+                column,
+            });
+            writer.chunks.emit(chunk, out, session, &source, parent)?;
         }
         for (row, column, mut element) in nested {
             let Element::Table(child) = &mut element else {

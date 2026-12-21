@@ -118,6 +118,7 @@ fn no_size(blip: Node<'_, '_>) -> bool {
         let shape = child(node, "spPr").or_else(|| child(node, "grpSpPr"));
         if shape
             .and_then(|s| child(s, "xfrm"))
+            .or_else(|| child(node, "xfrm"))
             .and_then(|x| child(x, "ext"))
             .is_some_and(empty)
         {

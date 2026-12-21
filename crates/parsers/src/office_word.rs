@@ -28,6 +28,8 @@ pub(super) struct Found {
     pub even: bool,
     /// Parts with text that the package names and does not have, or that hold no text at all.
     pub lost: Vec<String>,
+    /// Inline `<w:altChunk>` parts queued for native parsing at render time.
+    pub chunks: super::altchunk::Chunks,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -78,6 +80,9 @@ pub(super) fn prepare(
     let prepared = content.rewrite(package, &xml, misplaced)?;
     rewritten |= prepared.is_some();
     let xml = prepared.unwrap_or(xml);
+    let chunked = found.chunks.rewrite(package, PART, &xml, limits)?;
+    rewritten |= chunked.is_some();
+    let xml = chunked.unwrap_or(xml);
     // The text boxes of list items follow their paragraph, as those of others.
     let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
@@ -105,6 +110,9 @@ pub(super) fn prepare(
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         changed |= prepared.is_some();
         let xml = prepared.unwrap_or(xml);
+        let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
+        changed |= chunked.is_some();
+        let xml = chunked.unwrap_or(xml);
         // Notes and comments hold links as the body does, nested ones too.
         let links = nested_links(&xml);
         changed |= !links.is_empty();
@@ -153,7 +161,7 @@ pub(super) fn prepare(
     let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
-    if xml.contains("noteReference") {
+    if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
         const SETTINGS: &str = "word/settings.xml";
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
@@ -163,7 +171,11 @@ pub(super) fn prepare(
             }
             Err(_) => None,
         };
-        let (shown, custom) = notes::marks(&xml, settings.as_deref().unwrap_or_default());
+        let (shown, custom) = notes::marks(
+            &xml,
+            settings.as_deref().unwrap_or_default(),
+            &content.deleted_notes,
+        );
         found.marks = shown;
         edits.extend(custom);
     }
@@ -174,6 +186,22 @@ pub(super) fn prepare(
         &xml,
         &mut found.pictures,
     ));
+    // Reorder Word SmartArt diagram points into hierarchy reading order and
+    // preserve explicit line breaks / equations inside diagram text bodies.
+    let diagram_names: Vec<String> = package
+        .file_names()
+        .flatten()
+        .filter(|n| n.starts_with("word/diagrams/") && n.ends_with(".xml"))
+        .map(|n| n.into_owned())
+        .collect();
+    for name in diagram_names {
+        let Ok(Some(dxml)) = package::text(package, &name) else {
+            continue;
+        };
+        if let Some(updated) = super::slides::prepare_diagram(&dxml, limits, true)? {
+            parts.insert(name, updated);
+        }
+    }
     if edits.is_empty() && !rewritten && parts.is_empty() {
         return Ok(None);
     }

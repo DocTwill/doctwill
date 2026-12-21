@@ -26,6 +26,8 @@ pub(super) struct Labels {
     pages: dense::Pages,
     text: Option<(Vec<u8>, usize)>,
     conflict: bool,
+    even: bool,
+    title_pages: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -46,6 +48,8 @@ impl Labels {
             return Self {
                 pages: labels.pages,
                 conflict: labels.conflict,
+                even: labels.even,
+                title_pages: labels.title_pages,
                 skipped: true,
                 ..Self::default()
             };
@@ -53,12 +57,31 @@ impl Labels {
         labels
     }
 
+    pub(super) fn even(&self) -> bool {
+        self.even
+    }
+
+    pub(super) fn cut(
+        &self,
+        doc: Option<&office_oxide::doc::DocDocument>,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.pictures.cut(doc)
+    }
+
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
             return Some(());
         };
         let mut doc = file.open_stream("WordDocument").ok()?;
-        if word(&doc, 0)? != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
+        let magic = word(&doc, 0)?;
+        if magic == 0xa5dc {
+            if let Some(lid) = records::word6_lid(&doc) {
+                doc[6..8].copy_from_slice(&lid.to_le_bytes());
+                self.text = Some((doc, 0));
+            }
+            return Some(());
+        }
+        if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
             return Some(());
         }
         let numbered = long(&doc, 0x2e6).unwrap_or(0) != 0 || long(&doc, 0x2ee).unwrap_or(0) != 0;
@@ -72,9 +95,14 @@ impl Labels {
             return None;
         };
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
+        (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
+        let expanded = records::expand_visible_fields(&mut doc, &table);
         if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
         {
+            if expanded {
+                self.text = Some((doc, 0));
+            }
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -85,6 +113,8 @@ impl Labels {
             &mut doc,
             &table,
             &data,
+            self.even,
+            &self.title_pages,
             &mut anchors,
             |kind, story, props, visible, hidden| {
                 if !numbered || *available == 0 {
@@ -132,14 +162,20 @@ impl Labels {
         );
         if let Some((count, conflict)) = complete {
             self.pictures = anchors.resolve(&doc, &table, &data);
+            if conflict {
+                self.pictures.fail_closed();
+            }
             self.conflict = conflict;
-            self.text = (count > 0).then_some((doc, count));
+            self.text = (count > 0 || expanded).then_some((doc, count));
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
             self.conflict = may_hide;
             if numbered {
                 return None;
+            }
+            if expanded && !may_hide {
+                self.text = Some((doc, 0));
             }
         }
         Some(())
@@ -156,8 +192,10 @@ impl Labels {
             };
             if replace().is_ok() {
                 *bytes = copy;
-                crate::visibility::left_out(out, "text", count);
-            } else {
+                if count > 0 {
+                    crate::visibility::left_out(out, "text", count);
+                }
+            } else if count > 0 {
                 self.conflict = true;
             }
         }
@@ -178,7 +216,11 @@ impl Labels {
     pub(super) fn apply(self, ir: &mut DocumentIR, out: &mut Builder) {
         self.pictures.strip(ir, out);
         let mut slots: [Slots<'_>; 7] = Default::default();
-        for section in &mut ir.sections {
+        for (index, section) in ir.sections.iter_mut().enumerate() {
+            if !self.title_pages.get(index).copied().unwrap_or(false) {
+                section.first_page_header = None;
+                section.first_page_footer = None;
+            }
             for element in &mut section.elements {
                 match element {
                     Element::Footnote(n) => slots[Part::Footnote as usize].visit(&mut n.content),

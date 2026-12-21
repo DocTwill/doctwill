@@ -1674,6 +1674,9 @@ fn write<'a>(
     {
         return crate::odf::parse_flat(out, format, text);
     }
+    if crate::wordml::is_wordml(root) {
+        return crate::wordml::parse(out, root);
+    }
     let mut walk = Walk {
         links: citations::Xml::new(text, out.limits.max_blocks),
         left: out.limits.max_cells,

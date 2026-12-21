@@ -1,6 +1,5 @@
 //! Slides without text, and Word documents whose body has none.
-//! The headers and footers of a .doc file are read only then: its reader
-//! cannot tell which of them a page shows.
+//! Active headers and footers of Word documents are read with their sections.
 use super::{render, text::Writer};
 use crate::visibility::{flagged, truth};
 use crate::{

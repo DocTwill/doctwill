@@ -108,6 +108,16 @@ class DocumentFormat(Enum):
     EMZ = "emz"
     WMZ = "wmz"
     SVGZ = "svgz"
+    DOT = "dot"
+    POT = "pot"
+    DOCM = "docm"
+    DOTX = "dotx"
+    DOTM = "dotm"
+    PPTM = "pptm"
+    POTX = "potx"
+    POTM = "potm"
+    PPSX = "ppsx"
+    PPSM = "ppsm"
 
 
 class OutputFormat(Enum):

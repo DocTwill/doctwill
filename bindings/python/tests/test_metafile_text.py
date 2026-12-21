@@ -737,3 +737,455 @@ def test_rtf_metafiles_read_uncropped_text_and_withhold_cropped_or_zero_size():
     ).encode("ascii")
     sty_doc = doctwill.load_bytes("sty.rtf", sty_rtf)
     assert "Keep" in sty_doc.content and "LEAKhidden" not in sty_doc.content
+
+
+def ppt_emf_blip(raw, uid=bytes(16)):
+    from test_hidden_pictures import ppt_record
+
+    header = pack("I4i2iIBB", len(raw), 0, 0, 320, 160, 320, 160, len(raw), 0xFE, 0xFE)
+    return ppt_record(0xF01A, uid + header + raw, instance=0x3D4)
+
+
+def ppt_picture_shape(pib, crop=None, anchor=(10, 10, 400, 300)):
+    from test_hidden_pictures import ppt_holder, ppt_record
+
+    props = [(0x4104, pib)]
+    if crop is not None:
+        props.append(crop)
+    table = b"".join(struct.pack("<HI", k, v) for k, v in props)
+    top, left, right, bottom = anchor
+    parts = [
+        ppt_record(0xF00A, struct.pack("<II", 1024, 0xA00), instance=75, version=2),
+        ppt_record(0xF00B, table, instance=len(props), version=3),
+        ppt_record(0xF010, struct.pack("<hhhh", top, left, right, bottom)),
+    ]
+    return ppt_holder(0xF004, *parts)
+
+
+def test_binary_ppt_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size():
+    from test_hidden_pictures import compound_file, padded, ppt_slide
+
+    drawing = emf(font(1, 20), run(10, 40, "SEENppt"))
+    deck_ok = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1))),
+            "Pictures": padded(ppt_emf_blip(drawing)),
+        }
+    )
+    doc = doctwill.load_bytes("chart.ppt", deck_ok)
+    assert "Intro" in doc.content and "SEENppt" in doc.content
+    assert HIDDEN not in doc.warnings and "incomplete" not in doc.metadata
+
+    # Cropped via cropFromRight (0x0103) -> withheld.
+    cropped_emf = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcrop"))
+    deck_crop = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, crop=(0x0103, 6554)))),
+            "Pictures": padded(ppt_emf_blip(cropped_emf)),
+        }
+    )
+    silent(deck_crop, "crop.ppt")
+
+    # Drawn at zero width via ClientAnchor -> withheld.
+    zero_emf = emf(font(1, 20), run(10, 40, "LEAKzero"))
+    deck_zero = compound_file(
+        {
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, anchor=(10, 10, 10, 300)))),
+            "Pictures": padded(ppt_emf_blip(zero_emf)),
+        }
+    )
+    silent(deck_zero, "zero.ppt")
+
+
+def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():
+    from test_hidden_pictures import compound_file, padded, ppt_holder, ppt_record, ppt_slide
+
+    cropped_blip = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKfbse")), uid=b"\x01" * 16)
+    clean_blip = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENfbse")), uid=b"\x02" * 16)
+
+    def fbse(uid, size, fo_delay):
+        body = bytearray(36)
+        body[0] = 2 if size else 0
+        body[2:18] = uid
+        struct.pack_into("<III", body, 20, size, 1 if size else 0, fo_delay)
+        return ppt_record(0xF007, bytes(body), instance=2 if size else 0, version=2)
+
+    # FBSE #0 is an empty/deleted slot; FBSE #1 (pib=2) points to Pictures[0] (cropped);
+    # FBSE #2 (pib=3) points to Pictures[1] (uncropped).
+    uid0 = cropped_blip[8:24]
+    uid1 = clean_blip[8:24]
+    bstore = ppt_holder(
+        0xF001,
+        fbse(bytes(16), 0, 0),
+        fbse(uid0, len(cropped_blip), 0),
+        fbse(uid1, len(clean_blip), len(cropped_blip)),
+    )
+    doc_container = ppt_holder(0x03E8, ppt_holder(0x040B, ppt_holder(0xF000, bstore)))
+    slide = ppt_slide(
+        "Intro",
+        ppt_picture_shape(2, crop=(0x0103, 6554)),
+        ppt_picture_shape(3),
+    )
+    deck = compound_file(
+        {
+            "PowerPoint Document": padded(doc_container + slide),
+            "Pictures": padded(cropped_blip + clean_blip),
+        }
+    )
+    doc = doctwill.load_bytes("fbse.ppt", deck)
+    assert "SEENfbse" in doc.content and "LEAKfbse" not in doc.content
+    assert HIDDEN in doc.warnings
+
+
+def test_pptx_vml_ole_object_preview_reads_uncropped_and_withholds_cropped_hidden_zero_size():
+    from test_office_text import OFFICE, package, replaced
+
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def ole_frame(fid, spid, cx=914400, cy=457200):
+        return (
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{fid}" name="Obj{fid}"/>'
+            "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
+            f'<p:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+            f'<p:oleObj spid="{spid}" name="Chart" r:id="rOle{fid}" progId="MSGraph.Chart.8"><p:embed/></p:oleObj>'
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+        )
+
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        + ole_frame(2, "_x0000_s1026")
+        + ole_frame(3, "_x0000_s1027")
+        + ole_frame(4, "_x0000_s1028")
+        + ole_frame(5, "_x0000_s1029", cx=0, cy=457200)
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">'
+        '<v:shape id="_x0000_s1026" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId1"/></v:shape>'
+        '<v:shape id="_x0000_s1027" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId2" croptop="10000f"/></v:shape>'
+        '<v:shape id="_x0000_s1028" style="position:absolute;width:200pt;height:100pt;visibility:hidden">'
+        '<v:imagedata o:relid="rId3"/></v:shape>'
+        '<v:shape id="_x0000_s1029" style="position:absolute;width:200pt;height:100pt">'
+        '<v:imagedata o:relid="rId4"/></v:shape>'
+        "</xml>"
+    )
+    vml_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.emf"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.emf"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image3.emf"/>'
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image4.emf"/>'
+        "</Relationships>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": slide,
+            "ppt/drawings/vmlDrawing1.vml": vml,
+            "ppt/drawings/_rels/vmlDrawing1.vml.rels": vml_rels,
+            "ppt/media/image1.emf": emf(font(1, 20), ink(0), run(10, 40, "VISIBLE_OLE_EMF")),
+            "ppt/media/image2.emf": emf(font(1, 20), ink(0), run(10, 40, "CROPPED_OLE_EMF")),
+            "ppt/media/image3.emf": emf(font(1, 20), ink(0), run(10, 40, "HIDDEN_OLE_EMF")),
+            "ppt/media/image4.emf": emf(font(1, 20), ink(0), run(10, 40, "ZEROSIZE_OLE_EMF")),
+        },
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rVml", "vmlDrawing", "../drawings/vmlDrawing1.vml")],
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Default Extension="emf" ContentType="image/x-emf"/>'
+            '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = doctwill.load_bytes("ole_vml.pptx", raw)
+    assert "VISIBLE_OLE_EMF" in doc.content
+    assert "CROPPED_OLE_EMF" not in doc.content
+    assert "HIDDEN_OLE_EMF" not in doc.content
+    assert "ZEROSIZE_OLE_EMF" not in doc.content
+    assert any("parts of them may be hidden" in w or "parts of it may be hidden" in w for w in doc.warnings)
+
+
+def test_pptx_vml_ole_preview_gates_all_crops_vml_zero_and_hidden_vml_group(tmp_path):
+    from test_office_text import OFFICE, package, replaced
+
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def ole_frame(fid, spid, cx=914400, cy=457200):
+        return (
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{fid}" name="Obj{fid}"/>'
+            "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
+            f'<p:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">'
+            f'<p:oleObj spid="{spid}" name="Chart" r:id="rOle{fid}" progId="MSGraph.Chart.8"><p:embed/></p:oleObj>'
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+        )
+
+    cases = [
+        (
+            "s1",
+            "SEENvmloleok",
+            '<v:shape id="s1" style="width:200pt;height:100pt"><v:imagedata o:relid="r1"/></v:shape>',
+        ),
+        (
+            "s2",
+            "LEAKcropbot",
+            '<v:shape id="s2" style="width:200pt;height:100pt"><v:imagedata o:relid="r2" cropbottom="10000f"/></v:shape>',
+        ),
+        (
+            "s3",
+            "LEAKcropleft",
+            '<v:shape id="s3" style="width:200pt;height:100pt"><v:imagedata o:relid="r3" cropleft="10000f"/></v:shape>',
+        ),
+        (
+            "s4",
+            "LEAKcropright",
+            '<v:shape id="s4" style="width:200pt;height:100pt"><v:imagedata o:relid="r4" cropright="10000f"/></v:shape>',
+        ),
+        (
+            "s5",
+            "LEAKvmlzero",
+            '<v:shape id="s5" style="WIDTH: 0; HEIGHT: 0"><v:imagedata o:relid="r5"/></v:shape>',
+        ),
+        (
+            "s6",
+            "LEAKvmlgrpvis",
+            '<v:group style="visibility:hidden"><v:shape id="s6" style="width:200pt;height:100pt"><v:imagedata o:relid="r6"/></v:shape></v:group>',
+        ),
+        (
+            "s7",
+            "LEAKvmlgrpzero",
+            '<v:group style="width:0;height:0"><v:shape id="s7" style="width:200pt;height:100pt"><v:imagedata o:relid="r7"/></v:shape></v:group>',
+        ),
+    ]
+    frames = "".join(ole_frame(i + 2, spid) for i, (spid, _, _) in enumerate(cases))
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        + frames
+        + "</p:spTree></p:cSld></p:sld>"
+    )
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">'
+        + "".join(snippet for _, _, snippet in cases)
+        + "</xml>"
+    )
+    vml_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="r{i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/img{i + 1}.emf"/>'
+            for i in range(len(cases))
+        )
+        + "</Relationships>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    parts = {
+        "ppt/presentation.xml": pres,
+        "ppt/slides/slide1.xml": slide,
+        "ppt/drawings/vmlDrawing1.vml": vml,
+        "ppt/drawings/_rels/vmlDrawing1.vml.rels": vml_rels,
+    }
+    for i, (_, label, _) in enumerate(cases):
+        parts[f"ppt/media/img{i + 1}.emf"] = emf(font(1, 20), ink(0), run(10, 40, label))
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        parts,
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rVml", "vmlDrawing", "../drawings/vmlDrawing1.vml")],
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Default Extension="emf" ContentType="image/x-emf"/>'
+            '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            "</Types>",
+        ),
+    )
+    out_file = tmp_path / "ole_vml_gates.pptx"
+    out_file.write_bytes(raw)
+    doc = doctwill.load(str(out_file))
+    assert "SEENvmloleok" in doc.content
+    r = next(iter(doctwill.ingest(str(out_file))))
+    ing_all = "\n".join(p.get("text", "") for p in r.chunks)
+    units_all = "\n".join(str(dict(u)) for p in r.chunks for u in p.units)
+    assert "SEENvmloleok" in ing_all
+    for _, label, _ in cases[1:]:
+        assert label not in doc.content, f"leaked {label} in load()"
+        assert label not in ing_all and label not in units_all, f"leaked {label} in ingest()"
+
+
+def test_binary_ppt_withholds_hidden_group_notes_unused_master_tiny_and_stale_metafiles(tmp_path):
+    from test_hidden_pictures import compound_file, padded, ppt_holder, ppt_record
+
+    def slide_atom(master_id, flags=0x0007):
+        body = struct.pack("<i8sIIH2s", 0, bytes(8), master_id, 0, flags, bytes(2))
+        return ppt_record(0x03EF, body, instance=0, version=2)
+
+    def slide_show_info(hidden=False):
+        body = bytearray(16)
+        body[10] = 0x04 if hidden else 0x01
+        return ppt_record(0x03F9, bytes(body), instance=0, version=0)
+
+    def persist_atom(persist_id, slide_id):
+        return ppt_record(0x03F3, struct.pack("<IIIII", persist_id, 0, 0, slide_id, 0), instance=0, version=0)
+
+    def user_edit(last_edit, persist_dir_off, doc_pid):
+        return ppt_record(0x0FF5, struct.pack("<IIIIIII", 256, 0, last_edit, persist_dir_off, doc_pid, 10, 1))
+
+    def persist_dir(entries):
+        body = b"".join(struct.pack("<II", (1 << 20) | pid, off) for pid, off in entries)
+        return ppt_record(0x1772, body)
+
+    def current_user(edit_off):
+        body = struct.pack("<IIIIHHBB", 20, 0xE391C05F, edit_off, 1, 0x03F4, 0, 3, 0) + b"a"
+        return ppt_record(0x0FF6, body)
+
+    def fbse(uid, size, fo_delay):
+        body = bytearray(36)
+        body[0] = 2
+        body[2:18] = uid
+        struct.pack_into("<III", body, 20, size, 1, fo_delay)
+        return ppt_record(0xF007, bytes(body), instance=2, version=2)
+
+    def group_hidden_shape(pib):
+        grp_head = ppt_holder(
+            0xF004,
+            ppt_record(0xF00A, struct.pack("<II", 2000, 0x01), instance=0, version=2),
+            ppt_record(0xF00B, struct.pack("<HI", 0x03BF, 0x20002), instance=1, version=3),
+            ppt_record(0xF010, struct.pack("<hhhh", 10, 10, 400, 300)),
+        )
+        child = ppt_holder(
+            0xF004,
+            ppt_record(0xF00A, struct.pack("<II", 2001, 0xA02), instance=75, version=2),
+            ppt_record(0xF00B, struct.pack("<HI", 0x4104, pib), instance=1, version=3),
+            ppt_record(0xF00F, struct.pack("<iiii", 0, 0, 300, 200)),
+        )
+        return ppt_holder(0xF003, grp_head, child)
+
+    def drawing_of(*shapes):
+        patriarch = ppt_holder(0xF004, ppt_record(0xF00A, struct.pack("<II", 1, 0x05), instance=0, version=2))
+        return ppt_holder(0x040C, ppt_holder(0xF002, ppt_holder(0xF003, patriarch, *shapes)))
+
+    # 1. Tiny (<1 pt) ClientAnchor + hidden group shape on visible slide -> both withheld
+    b_vis = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENpptok")), uid=b"\x11" * 16)
+    b_tiny = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKppttiny")), uid=b"\x12" * 16)
+    b_grp = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptgrp")), uid=b"\x13" * 16)
+    b_notes = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptnotes")), uid=b"\x14" * 16)
+    b_umaster = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptunusedmaster")), uid=b"\x15" * 16)
+    b_amaster = ppt_emf_blip(emf(font(1, 20), run(10, 40, "SEENpptactivemaster")), uid=b"\x16" * 16)
+    b_stale = ppt_emf_blip(emf(font(1, 20), run(10, 40, "LEAKpptstale")), uid=b"\x17" * 16)
+
+    blips = [b_vis, b_tiny, b_grp, b_notes, b_umaster, b_amaster, b_stale]
+    pics = b"".join(blips)
+    fbses = []
+    off = 0
+    for b in blips:
+        fbses.append(fbse(b[8:24], len(b), off))
+        off += len(b)
+    bstore = ppt_holder(0xF001, *fbses)
+
+    # Active master (slide_id=0x80000001) has visible pic (pib=6)
+    active_master = ppt_holder(0x03F8, slide_atom(0, 0), drawing_of(ppt_picture_shape(6)))
+    # Unused master (slide_id=0x80000002, used only by hidden slide 2) has pic (pib=5)
+    unused_master = ppt_holder(0x03F8, slide_atom(0, 0), drawing_of(ppt_picture_shape(5)))
+    # Notes container (0x03F0) for hidden slide 2 has pic (pib=4)
+    notes_hidden = ppt_holder(0x03F0, drawing_of(ppt_picture_shape(4)))
+    # Visible slide 1 (uses active_master 0x80000001) with visible (1), tiny (2), hidden group (3)
+    s1 = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000001, 0x0007),
+        slide_show_info(False),
+        drawing_of(
+            ppt_picture_shape(1),
+            ppt_picture_shape(2, anchor=(10, 10, 14, 14)),
+            group_hidden_shape(3),
+        ),
+    )
+    # Stale Save 1 copy of slide 2 (WAS visible with pib=7!) superseded by Save 2 hidden slide 2!
+    s2_stale = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000002, 0x0007),
+        slide_show_info(False),
+        drawing_of(ppt_picture_shape(7)),
+    )
+    s2_live_hidden = ppt_holder(
+        0x03EE,
+        slide_atom(0x80000002, 0x0007),
+        slide_show_info(True),
+        drawing_of(ppt_picture_shape(7)),
+    )
+    doc_rec = ppt_holder(
+        0x03E8,
+        ppt_holder(0x040B, ppt_holder(0xF000, bstore)),
+        ppt_record(
+            0x0FF0, persist_atom(2, 0x80000001) + persist_atom(3, 0x80000002), instance=1, version=0xF
+        ),
+        ppt_record(0x0FF0, persist_atom(4, 256) + persist_atom(5, 257), instance=0, version=0xF),
+        ppt_record(0x0FF0, persist_atom(6, 257), instance=2, version=0xF),
+    )
+    stream = bytearray()
+
+    def put_rec(rec):
+        pos = len(stream)
+        stream.extend(rec)
+        return pos
+
+    off_doc = put_rec(doc_rec)
+    off_am = put_rec(active_master)
+    off_um = put_rec(unused_master)
+    off_s1 = put_rec(s1)
+    _off_s2_stale = put_rec(s2_stale)
+    off_s2_live = put_rec(s2_live_hidden)
+    off_notes = put_rec(notes_hidden)
+    off_pd = put_rec(
+        persist_dir([(1, off_doc), (2, off_am), (3, off_um), (4, off_s1), (5, off_s2_live), (6, off_notes)])
+    )
+    off_ue = put_rec(user_edit(0, off_pd, 1))
+
+    deck = compound_file(
+        {
+            "PowerPoint Document": padded(bytes(stream)),
+            "Pictures": padded(pics),
+            "Current User": padded(current_user(off_ue)),
+        }
+    )
+    doc = doctwill.load_bytes("gates.ppt", deck)
+    assert "SEENpptok" in doc.content
+    assert "SEENpptactivemaster" in doc.content
+    for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
+        assert leak not in doc.content, f"leaked {leak} in load(): {doc.content!r}"
+    out_file = tmp_path / "gates.ppt"
+    out_file.write_bytes(deck)
+    r = next(iter(doctwill.ingest(str(out_file))))
+    ing_all = "\n".join(p.get("text", "") for p in r.chunks)
+    units_all = "\n".join(str(dict(u)) for p in r.chunks for u in p.units)
+    assert "SEENpptok" in ing_all and "SEENpptactivemaster" in ing_all
+    for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
+        assert leak not in ing_all and leak not in units_all, f"leaked {leak} in ingest()"

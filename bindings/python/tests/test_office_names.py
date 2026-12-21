@@ -216,3 +216,121 @@ def test_relationship_id_is_not_an_extension_with_the_same_local_name(uri):
     found = []
     walk_xml(io.BytesIO(xml), "part", Clock(WorkbookLimits()), lambda _, a: found.append(a.get("r:id")))
     assert found == [None, None, "picture", "manual"]
+
+
+def test_word_and_powerpoint_templates_macros_and_slideshows(tmp_path):
+    from pathlib import Path
+
+    from test_hidden_pictures import compound_file, padded, ppt_slide
+
+    w_src = word(paragraph(run("WordTemplateBody")))
+    p_src = deck(shape("SlideShowBody"))
+
+    def relocate(raw, old_main, new_main, old_ct, new_ct):
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(out, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "_rels/.rels":
+                    data = data.replace(old_main.encode(), new_main.encode())
+                elif name == "[Content_Types].xml":
+                    data = data.replace(f"/{old_main}".encode(), f"/{new_main}".encode()).replace(
+                        old_ct.encode(), new_ct.encode()
+                    )
+                elif name == old_main:
+                    name = new_main
+                elif name == old_main.replace("/", "/_rels/", 1) + ".rels":
+                    name = new_main.replace("/", "/_rels/", 1) + ".rels"
+                dst.writestr(name, data)
+        return out.getvalue()
+
+    w_ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    p_ct = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+    ooxml_cases = [
+        (
+            "a.docm",
+            w_src,
+            "word/document.xml",
+            "word/doc2.xml",
+            w_ct,
+            "application/vnd.ms-word.document.macroEnabled.main+xml",
+            "WordTemplateBody",
+        ),
+        (
+            "b.dotx",
+            w_src,
+            "word/document.xml",
+            "word/doc2.xml",
+            w_ct,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+            "WordTemplateBody",
+        ),
+        (
+            "c.dotm",
+            w_src,
+            "word/document.xml",
+            "word/doc2.xml",
+            w_ct,
+            "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
+            "WordTemplateBody",
+        ),
+        (
+            "d.pptm",
+            p_src,
+            "ppt/presentation.xml",
+            "ppt/pres2.xml",
+            p_ct,
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+            "SlideShowBody",
+        ),
+        (
+            "e.potx",
+            p_src,
+            "ppt/presentation.xml",
+            "ppt/pres2.xml",
+            p_ct,
+            "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+            "SlideShowBody",
+        ),
+        (
+            "f.potm",
+            p_src,
+            "ppt/presentation.xml",
+            "ppt/pres2.xml",
+            p_ct,
+            "application/vnd.ms-powerpoint.template.macroEnabled.main+xml",
+            "SlideShowBody",
+        ),
+        (
+            "g.ppsx",
+            p_src,
+            "ppt/presentation.xml",
+            "ppt/pres2.xml",
+            p_ct,
+            "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml",
+            "SlideShowBody",
+        ),
+        (
+            "h.ppsm",
+            p_src,
+            "ppt/presentation.xml",
+            "ppt/pres2.xml",
+            p_ct,
+            "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml",
+            "SlideShowBody",
+        ),
+    ]
+    for fname, raw, old_m, new_m, old_ct, new_ct, expected in ooxml_cases:
+        relocated = relocate(raw, old_m, new_m, old_ct, new_ct)
+        (tmp_path / fname).write_bytes(relocated)
+        doc = doctwill.load(tmp_path / fname)
+        assert expected in doc.content and not doc.warnings
+
+    # Legacy PowerPoint template (.pot) discovered in folder batch ingest.
+    pot_bytes = compound_file({"PowerPoint Document": padded(ppt_slide("LegacyPotTitle"))})
+    (tmp_path / "i.pot").write_bytes(pot_bytes)
+
+    items = doctwill.ingest(tmp_path)
+    names = sorted(Path(item.path).name for item in items)
+    assert names == ["a.docm", "b.dotx", "c.dotm", "d.pptm", "e.potx", "f.potm", "g.ppsx", "h.ppsm", "i.pot"]
+    assert all(item.status == "ok" for item in items)

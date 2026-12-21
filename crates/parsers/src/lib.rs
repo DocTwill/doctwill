@@ -75,8 +75,10 @@ mod powerbi;
 pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
+mod ppt95;
 mod ppt_outline;
 mod ppt_pictures;
+mod ppt_tables;
 mod properties;
 pub mod route;
 mod ruled;
@@ -93,6 +95,7 @@ mod uncached;
 mod unseen;
 mod without_text;
 mod word_pictures;
+mod wordml;
 pub mod workbook;
 mod xml_salvage;
 use doctwill_core::{Builder, Format, Result, invalid};

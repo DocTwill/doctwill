@@ -36,6 +36,7 @@ pub(super) struct Writer {
     labels: HashMap<(bool, u32), String>,
     given: HashMap<String, u32>,
     taken: HashSet<String>,
+    pub(super) chunks: super::altchunk::Chunks,
 }
 
 impl Writer {
@@ -47,6 +48,7 @@ impl Writer {
             labels: HashMap::new(),
             given: HashMap::new(),
             taken: HashSet::new(),
+            chunks: super::altchunk::Chunks::default(),
         }
     }
 
@@ -58,7 +60,7 @@ impl Writer {
         if let Some(label) = self.labels.get(&(endnote, id)) {
             return format!("[^{label}]");
         }
-        let shown = self.shown.0[usize::from(endnote)].get(&id);
+        let shown = self.shown.shown[usize::from(endnote)].get(&id);
         // A label ends at a bracket and holds no space.
         let shown =
             shown.map(|mark| mark.replace(|c: char| c.is_whitespace() || "[]^".contains(c), ""));
@@ -198,6 +200,10 @@ impl Writer {
     }
 
     fn note(&mut self, note: &mut Note, endnote: bool) -> String {
+        if note.marker.is_none() && self.shown.deleted_only[usize::from(endnote)].contains(&note.id)
+        {
+            return String::new();
+        }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
         if body.is_empty() {
@@ -213,6 +219,12 @@ impl Writer {
         // name of their kind.
         if note.author.is_none() && !kind.starts_with("Comment") {
             return body;
+        }
+        if kind.eq_ignore_ascii_case("comment") || kind.starts_with("Comment (") {
+            return format!(
+                "{} {body}",
+                comment_marker(note.author.as_deref().unwrap_or_default())
+            );
         }
         format!("{} {body}", note_marker(kind))
     }
@@ -240,6 +252,127 @@ impl Writer {
         pieces.retain(|piece| !piece.text.is_empty());
         pieces
     }
+}
+
+/// Whether any element inside a table cell carries an external hyperlink.
+pub(super) fn has_cell_links(elements: &[Element]) -> bool {
+    let mut open: Vec<&[Element]> = vec![elements];
+    let mut lists: Vec<&List> = Vec::new();
+    loop {
+        if let Some(list) = lists.pop() {
+            for item in &list.items {
+                open.push(&item.content);
+                lists.extend(&item.nested);
+            }
+            continue;
+        }
+        let Some(items) = open.pop() else {
+            return false;
+        };
+        for element in items {
+            let content = match element {
+                Element::Paragraph(p) => &p.content,
+                Element::Heading(h) => &h.content,
+                Element::List(list) => {
+                    lists.push(list);
+                    continue;
+                }
+                Element::TextBox(frame) => {
+                    open.push(&frame.content);
+                    continue;
+                }
+                _ => continue,
+            };
+            if content.iter().any(|item| {
+                matches!(
+                    item,
+                    InlineContent::Text(span)
+                        if span.hyperlink.as_deref().and_then(target).is_some()
+                )
+            }) {
+                return true;
+            }
+        }
+    }
+}
+
+/// Format external hyperlinks in a table cell as `[label](url)`, preserving
+/// leading/trailing whitespace and omitting redundant self-evident URLs.
+pub(super) fn link_cells(elements: &mut [Element]) {
+    for element in elements {
+        match element {
+            Element::Paragraph(p) => link_inlines(&mut p.content),
+            Element::Heading(h) => link_inlines(&mut h.content),
+            Element::List(list) => link_list(list),
+            Element::TextBox(frame) => link_cells(&mut frame.content),
+            _ => {}
+        }
+    }
+}
+
+fn link_list(list: &mut List) {
+    for item in &mut list.items {
+        link_cells(&mut item.content);
+        if let Some(nested) = &mut item.nested {
+            link_list(nested);
+        }
+    }
+}
+
+fn link_inlines(content: &mut Vec<InlineContent>) {
+    let raw: String = content
+        .iter()
+        .filter_map(|item| match item {
+            InlineContent::Text(span) => Some(span.text.as_str()),
+            InlineContent::LineBreak => Some("\n"),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(content.len());
+    let mut at = 0usize;
+    let mut items = std::mem::take(content).into_iter().peekable();
+    while let Some(item) = items.next() {
+        let InlineContent::Text(mut span) = item else {
+            if matches!(item, InlineContent::LineBreak) {
+                at += 1;
+            }
+            out.push(item);
+            continue;
+        };
+        let Some(url) = span.hyperlink.as_deref().and_then(target) else {
+            at += span.text.len();
+            out.push(InlineContent::Text(span));
+            continue;
+        };
+        let start = at;
+        at += span.text.len();
+        while let Some(InlineContent::Text(next)) = items.peek()
+            && next.hyperlink.as_deref().and_then(target).as_deref() == Some(url.as_str())
+        {
+            if let Some(InlineContent::Text(next)) = items.next() {
+                at += next.text.len();
+                span.text.push_str(&next.text);
+            }
+        }
+        let core = span.text.trim();
+        if !core.is_empty() {
+            let lead = span.text.len() - span.text.trim_start().len();
+            let first = start + lead;
+            let last = first + core.len();
+            if !evident(&raw, first..last, &url) {
+                let encoded = url
+                    .replace('(', "%28")
+                    .replace(')', "%29")
+                    .replace(' ', "%20");
+                let trailing = &span.text[lead + core.len()..];
+                let leading = &span.text[..lead];
+                span.text = format!("{leading}[{core}]({encoded}){trailing}");
+            }
+        }
+        span.hyperlink = None;
+        out.push(InlineContent::Text(span));
+    }
+    *content = out;
 }
 
 /// RTF and Word render a comment with the same label and escapes.
@@ -352,6 +485,13 @@ impl Style {
     fn continues(&self, other: &Self) -> bool {
         self.script == other.script && self.link == other.link
     }
+    /// Same emphasis and link, whatever the script.
+    fn outer_eq(&self, other: &Self) -> bool {
+        self.bold == other.bold
+            && self.italic == other.italic
+            && self.strike == other.strike
+            && self.link == other.link
+    }
 }
 
 struct Piece {
@@ -421,7 +561,10 @@ fn ordinals(pieces: Vec<Piece>) -> Vec<Piece> {
 fn whole_words(mut pieces: Vec<Piece>) -> Vec<Piece> {
     for i in 1..pieces.len() {
         let (left, right) = pieces.split_at_mut(i);
-        let (a, b) = (&mut left[i - 1], &mut right[0]);
+        let Some(prev) = (0..i).rev().find(|&k| !left[k].text.is_empty()) else {
+            continue;
+        };
+        let (a, b) = (&mut left[prev], &mut right[0]);
         let apart = a.fixed || b.fixed || !a.style.continues(&b.style);
         if apart || a.style.link.is_some() || a.style.script.is_some() {
             continue;
@@ -620,21 +763,34 @@ fn write(pieces: &[Piece]) -> String {
         blank: true,
     };
     let mut at = 0;
-    for Piece { style, text, fixed } in pieces {
-        let end = at + text.len();
+    let mut i = 0;
+    while i < pieces.len() {
+        let style = &pieces[i].style;
+        let grouped = !pieces[i].fixed && (style.emphasised() || style.link.is_some());
+        let mut j = i + 1;
+        if grouped {
+            while j < pieces.len() && !pieces[j].fixed && style.outer_eq(&pieces[j].style) {
+                j += 1;
+            }
+        }
+        let group = &pieces[i..j];
+        let start = at;
+        let end = start + group.iter().map(|p| p.text.len()).sum::<usize>();
+        let whole = &raw[start..end];
         // Delimiters next to a space are not read as emphasis.
-        let core = text.trim();
-        if *fixed || core.is_empty() {
-            out.push(text);
+        let core = whole.trim();
+        if pieces[i].fixed || core.is_empty() {
+            out.push(whole);
             at = end;
+            i = j;
             continue;
         }
-        let first = at + text.len() - text.trim_start().len();
+        let first = start + whole.len() - whole.trim_start().len();
         let last = first + core.len();
-        out.push(&raw[at..first]);
-        at = end;
+        out.push(&raw[start..first]);
         let url = style.link.as_deref();
-        let shown = url.is_some_and(|url| evident(&raw, first..last, url));
+        let has_script = group.iter().any(|p| p.style.script.is_some());
+        let shown = !has_script && url.is_some_and(|url| evident(&raw, first..last, url));
         let link = url.filter(|_| !shown);
         let emphasis = match (style.bold, style.italic) {
             (true, true) => "***",
@@ -643,22 +799,40 @@ fn write(pieces: &[Piece]) -> String {
             _ => "",
         };
         let strike = if style.strike { "~~" } else { "" };
+        let wrapped = style.emphasised() || link.is_some();
         if link.is_some() {
             out.text.push('[');
         }
         out.text.push_str(emphasis);
         out.text.push_str(strike);
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("<{tag}>"));
-        }
-        if shown {
-            out.push(core);
-        } else {
-            let wrapped = style.emphasised() || link.is_some();
-            out.escape(first..last, wrapped, link.is_some());
-        }
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("</{tag}>"));
+        let mut pos = start;
+        for piece in group {
+            let p_end = pos + piece.text.len();
+            let seg_start = pos.max(first);
+            let seg_end = p_end.min(last);
+            pos = p_end;
+            if seg_start >= seg_end {
+                continue;
+            }
+            if let Some(tag) = piece.style.script {
+                let seg = &raw[seg_start..seg_end];
+                let inner = seg.trim();
+                if inner.is_empty() {
+                    out.push(seg);
+                    continue;
+                }
+                let s_first = seg_start + seg.len() - seg.trim_start().len();
+                let s_last = s_first + inner.len();
+                out.push(&raw[seg_start..s_first]);
+                out.text.push_str(&format!("<{tag}>"));
+                out.escape(s_first..s_last, wrapped, link.is_some());
+                out.text.push_str(&format!("</{tag}>"));
+                out.push(&raw[s_last..seg_end]);
+            } else if shown {
+                out.push(&raw[seg_start..seg_end]);
+            } else {
+                out.escape(seg_start..seg_end, wrapped, link.is_some());
+            }
         }
         out.text.push_str(strike);
         out.text.push_str(emphasis);
@@ -670,6 +844,8 @@ fn write(pieces: &[Piece]) -> String {
             out.text.push_str(&format!("]({url})"));
         }
         out.push(&raw[last..end]);
+        at = end;
+        i = j;
     }
     out.text
 }
@@ -817,5 +993,41 @@ mod tests {
                 "{raw:?} {between:?} {bits:b}"
             );
         }
+    }
+
+    #[test]
+    fn comment_notes_normalize_author_and_case() {
+        let mut writer = Writer::new(true, notes::Marks::default());
+        let make = |marker: &str, author: Option<&str>, text: &str| {
+            Element::Endnote(Note {
+                id: 1,
+                marker: Some(marker.to_owned()),
+                author: author.map(str::to_owned),
+                content: vec![Element::Paragraph(office_oxide::ir::Paragraph {
+                    content: vec![InlineContent::Text(TextSpan::plain(text))],
+                    ..Default::default()
+                })],
+            })
+        };
+        assert_eq!(
+            writer.markdown(&mut make("Comment ()", Some(""), "empty")),
+            "**Comment:** empty"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some("Alice"), "doc signed")),
+            "**Comment (Alice):** doc signed"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some(""), "doc empty author")),
+            "**Comment:** doc empty author"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", None, "doc merged")),
+            "doc merged"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("footnote", None, "doc footnote")),
+            "doc footnote"
+        );
     }
 }

@@ -564,6 +564,164 @@ def test_a_link_inside_a_link_of_a_note_or_comment_keeps_its_text():
     assert doc.content.count("Beyond Clinical Care") == 3
 
 
+def test_comments_omit_empty_authors_and_keep_real_ones():
+    comment = '<w:comment w:id="{0}"{1}>{2}</w:comment>'.format
+    body = paragraph(
+        run("Draft")
+        + '<w:r><w:commentReference w:id="1"/></w:r>'
+        + '<w:r><w:commentReference w:id="2"/></w:r>'
+        + '<w:r><w:commentReference w:id="3"/></w:r>'
+    )
+    comments = (
+        comment(1, ' w:author=""', paragraph("Unattributed note"))
+        + comment(2, ' w:author="  "', paragraph("Blank author note"))
+        + comment(3, ' w:author="Alice  Smith"', paragraph("Signed note"))
+    )
+    lines = read(word(body, comments=comments)).content.splitlines()
+    assert "**Comment:** Unattributed note" in lines
+    assert "**Comment:** Blank author note" in lines
+    assert "**Comment (Alice Smith):** Signed note" in lines
+    assert "Comment ()" not in "\n".join(lines)
+
+
+def test_omml_math_preserves_operators_delimiters_and_structure():
+    M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+    def mr(t):
+        return f"<m:r><m:t>{t}</m:t></m:r>"
+
+    def omath(inner):
+        return f'<m:oMath xmlns:m="{M}">{inner}</m:oMath>'
+
+    nobar = (
+        '<m:f><m:fPr><m:type m:val="noBar"/></m:fPr>'
+        + f"<m:num>{mr('n')}</m:num><m:den>{mr('k')}</m:den></m:f>"
+    )
+    brackets = (
+        '<m:d><m:dPr><m:begChr m:val="["/><m:sepChr m:val=";"/><m:endChr m:val="]"/></m:dPr>'
+        f"<m:e>{mr('1')}</m:e><m:e>{mr('2')}</m:e></m:d>"
+    )
+    half = f'<m:d><m:dPr><m:begChr m:val=""/><m:endChr m:val="|"/></m:dPr><m:e>{mr("y")}</m:e></m:d>'
+    sigma = (
+        '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+        f"<m:sub>{mr('i=1')}</m:sub><m:sup>{mr('n')}</m:sup><m:e>{mr('a')}</m:e></m:nary>"
+    )
+    lim = (
+        f"<m:func><m:fName><m:limLow><m:e>{mr('lim')}</m:e><m:lim>{mr('n→∞')}</m:lim></m:limLow>"
+        f"</m:fName><m:e>{mr('a')}</m:e></m:func>"
+    )
+    phant = f'<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr><m:e>{mr("PhantomHidden")}</m:e></m:phant>'
+    body = (
+        paragraph(
+            run("Energy ")
+            + omath(mr("E=") + mr("m") + f"<m:sSup><m:e>{mr('c')}</m:e><m:sup>{mr('2')}</m:sup></m:sSup>")
+        )
+        + paragraph(
+            omath(
+                f"<m:f><m:num>{mr('x+y')}</m:num><m:den>{mr('2')}</m:den></m:f>"
+                + mr(" + ")
+                + f"<m:f><m:num>{mr('Alpha')}</m:num><m:den>{mr('Beta')}</m:den></m:f>"
+                + mr(" + ")
+                + nobar
+            )
+        )
+        + paragraph(
+            omath(
+                f"<m:sSubSup><m:e>{mr('x')}</m:e><m:sub>{mr('0')}</m:sub><m:sup>{mr('n')}</m:sup></m:sSubSup>"
+                + mr(" ")
+                + f'<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:e>{mr("u")}</m:e></m:rad>'
+                + mr(" ")
+                + f"<m:rad><m:deg>{mr('3')}</m:deg><m:e>{mr('v')}</m:e></m:rad>"
+            )
+        )
+        + paragraph(omath(mr("f") + f"<m:d><m:e>{mr('x')}</m:e></m:d>" + mr(" ") + brackets + mr(" ") + half))
+        + paragraph(
+            omath(
+                sigma
+                + mr(" ")
+                + f"<m:nary><m:naryPr/><m:e>{mr('t')}</m:e></m:nary>"
+                + mr(" ")
+                + f"<m:func><m:fName>{mr('sin')}</m:fName><m:e>{mr('x')}</m:e></m:func>"
+                + mr(" ")
+                + lim
+            )
+        )
+        + paragraph(
+            omath(
+                f"<m:m><m:mr><m:e>{mr('a')}</m:e><m:e>{mr('b')}</m:e></m:mr>"
+                f"<m:mr><m:e>{mr('c')}</m:e><m:e>{mr('d')}</m:e></m:mr></m:m>"
+                + phant
+                + "<m:r><w:rPr><w:vanish/></w:rPr><m:t>VanishMath</m:t></m:r>"
+            )
+        )
+    )
+    lines = [ln for ln in read(word(body)).content.splitlines() if ln]
+    assert lines == [
+        "Energy E=mc^{2}",
+        "(x+y)/2 + Alpha/Beta + (n, k)",
+        "x_{0}^{n} √(u) √[3] (v)",
+        "f(x) [1;2] y|",
+        "∑_{i=1}^{n} a ∫ t sin x lim_{n→∞} a",
+        "[a b] [c d]",
+    ]
+    assert "PhantomHidden" not in "\n".join(lines)
+    assert "VanishMath" not in "\n".join(lines)
+
+
+def test_mid_word_multi_style_emphasis_and_bold_scripts_stay_clean():
+    body = (
+        paragraph(run("j") + run("um", "<w:i/>") + run("ped", "<w:b/><w:i/>"))
+        + paragraph(
+            run("H", "<w:b/>")
+            + run("2", '<w:b/><w:vertAlign w:val="subscript"/>')
+            + run("O", "<w:b/>")
+            + run(" and ")
+            + run("établiss", "<w:b/>")
+            + run("nts", '<w:b/><w:vertAlign w:val="superscript"/>')
+            + run(" de", "<w:b/>")
+        )
+        + paragraph(
+            '<w:hyperlink r:id="w">'
+            + run("H")
+            + run("2", '<w:vertAlign w:val="subscript"/>')
+            + run("O")
+            + "</w:hyperlink>"
+        )
+    )
+    lines = [ln for ln in read(word(body, [("w", "https://example.org/water")])).content.splitlines() if ln]
+    assert lines == [
+        "jumped",
+        "**H<sub>2</sub>O** and **établiss<sup>nts</sup> de**",
+        "[H<sub>2</sub>O](https://example.org/water)",
+    ]
+
+
+def test_table_cells_keep_external_hyperlink_urls_and_plain_cell_values():
+    links = [
+        ("spec", "https://example.org/spec?id=7"),
+        ("same", "https://example.org/direct"),
+    ]
+    cell1 = paragraph(
+        run("See ")
+        + '<w:hyperlink r:id="spec">'
+        + run("Part ")
+        + run("A")
+        + "</w:hyperlink>"
+        + run(" and ")
+        + '<w:hyperlink w:anchor="Local">'
+        + run("Section 2")
+        + "</w:hyperlink>"
+    )
+    cell2 = paragraph('<w:hyperlink r:id="same">' + run("https://example.org/direct") + "</w:hyperlink>")
+    doc = read(word(table([cell1, cell2]), links), include_table_cells=True)
+    expected = "| See [Part A](https://example.org/spec?id=7) and Section 2 | https://example.org/direct |"
+    assert expected in doc.content
+    assert [c["text"] for c in doc.tables[0]["cells"]] == [
+        "See Part A and Section 2",
+        "https://example.org/direct",
+    ]
+
+
 def test_long_runs_of_markup_take_linear_time():
     plain = "&gt; " * 100_000 + "*" * 200_000
     letters = "".join(run("a", "<w:b/>" if i % 2 else "<w:i/>") for i in range(40_000))
@@ -877,3 +1035,1047 @@ def test_a_slide_that_does_not_say_whether_it_shows_is_hidden(tmp_path, value, s
     for warnings in (doc.warnings, graph.warnings):
         assert any("whether it shows" in warning for warning in warnings) is (shows is None)
     assert read.status == ("partial" if shows is None else "ok")
+
+
+def test_pptx_omml_math_formats_structure_and_omits_hidden_runs():
+    math_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    mc_ns = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    a14_ns = "http://schemas.microsoft.com/office/drawing/2010/main"
+    word_ns = WORD
+    eq = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}">'
+        '<mc:Choice Requires="a14">'
+        '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Eq"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p><a14:m>"
+        f'<m:oMathPara xmlns:m="{math_ns}" xmlns:w="{word_ns}"><m:oMath>'
+        "<m:f><m:num><m:r><m:t>E</m:t></m:r></m:num>"
+        "<m:den><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:den></m:f>"
+        "<m:r><m:t>=</m:t></m:r>"
+        "<m:rad><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>"
+        "<m:r><w:rPr><w:vanish/></w:rPr><m:t>SECRET</m:t></m:r>"
+        "</m:oMath></m:oMathPara></a14:m></a:p></p:txBody></p:sp>"
+        "</mc:Choice></mc:AlternateContent>"
+    )
+    doc = read(deck(eq), "math.pptx")
+    assert "E/c^{2}=√(x)" in doc.content
+    assert "SECRET" not in doc.content
+
+
+@pytest.mark.parametrize("ext", ["doc", "xml"])
+def test_wordprocessingml_2003_xml_reads_prose_tables_and_hides_vanished_text(ext):
+    wml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        b'<?mso-application progid="Word.Document"?>\n'
+        b'<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml" '
+        b'xmlns:wx="http://schemas.microsoft.com/office/word/2003/auxHint" '
+        b'xmlns:o="urn:schemas-microsoft-com:office:office" '
+        b'xmlns:aml="http://schemas.microsoft.com/aml/2001/core">'
+        b"<o:DocumentProperties><o:Title>MetaTitleOnly</o:Title><o:Author>MetaAuthor</o:Author></o:DocumentProperties>"
+        b"<w:styles>"
+        b'<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        b'<w:style w:type="character" w:styleId="HiddenChar"><w:rPr><w:vanish w:val="on"/></w:rPr></w:style>'
+        b"</w:styles>"
+        b"<w:body><wx:sect>"
+        b'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Annual Report</w:t></w:r></w:p>'
+        b"<w:p>"
+        b"<w:r><w:rPr><w:b/></w:rPr><w:t>Summary</w:t></w:r>"
+        b"<w:r><w:t>: see </w:t></w:r>"
+        b'<w:hlink w:dest="https://example.org/spec"><w:r><w:t>Spec</w:t></w:r></w:hlink>'
+        b"<w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET_DIRECT</w:t></w:r>"
+        b"<w:r><w:t> and </w:t></w:r>"
+        b'<w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>SECRET_STYLE</w:t></w:r>'
+        b'<aml:annotation aml:id="1" w:type="Word.Deletion"><w:r><w:delText>OLD_DELETED</w:delText></w:r></aml:annotation>'
+        b'<aml:annotation aml:id="2" aml:author="Alice" w:type="Word.Comment">'
+        b"<aml:content><w:p><w:r><w:t>Check figures</w:t></w:r></w:p></aml:content></aml:annotation>"
+        b"</w:p>"
+        b"<w:p><w:r><w:t>Intro before inline table</w:t></w:r>"
+        b"<w:tbl><w:tr>"
+        b'<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Quarter</w:t></w:r></w:p></w:tc>'
+        b"</w:tr><w:tr>"
+        b"<w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc>"
+        b"<w:tc><w:p><w:r><w:t>120</w:t></w:r></w:p></w:tc>"
+        b"</w:tr></w:tbl></w:p>"
+        b'<w:sectPr><w:hdr w:type="odd"><w:p><w:r><w:t>Running Header</w:t></w:r></w:p></w:hdr>'
+        b'<w:hdr w:type="even"><w:p><w:r><w:t>UnusedEvenHeader</w:t></w:r></w:p></w:hdr></w:sectPr>'
+        b"</wx:sect></w:body></w:wordDocument>"
+    )
+    doc = doctwill.load_bytes(f"report.{ext}", wml)
+    assert "# Annual Report" in doc.content
+    assert "**Summary**" in doc.content
+    assert "[Spec](https://example.org/spec)" in doc.content
+    assert "Running Header" in doc.content
+    assert "Comment (Alice)" in doc.content and "Check figures" in doc.content
+    assert len(doc.tables) == 1
+    assert 'colspan="2"' in doc.content and "Quarter" in doc.content
+    assert "Q1" in doc.content and "120" in doc.content
+    for banned in (
+        "SECRET_DIRECT",
+        "SECRET_STYLE",
+        "OLD_DELETED",
+        "UnusedEvenHeader",
+        "/wordDocument/styles",
+    ):
+        assert banned not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 2}
+
+
+def test_pptx_shape_hyperlinks_and_inline_tabs_are_preserved():
+    linked_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Btn"><a:hlinkClick r:id="ext1"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/>"
+        "<a:p><a:r><a:t>Download Report</a:t></a:r></a:p>"
+        '<a:p><a:r><a:rPr><a:hlinkClick r:id="ext2"/></a:rPr><a:t>Override</a:t></a:r></a:p>'
+        "</p:txBody></p:sp>"
+    )
+    action_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="6" name="Next">'
+        '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>Next Slide</a:t></a:r></a:p></p:txBody></p:sp>"
+    )
+    tab_shape = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="7" name="Tabs"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/>"
+        "<a:p><a:r><a:t>ColLeft</a:t></a:r><a:tab/><a:r><a:t>ColRight</a:t></a:r></a:p>"
+        "</p:txBody></p:sp>"
+    )
+    raw = deck(linked_shape + action_shape + tab_shape)
+    extra_rels = (
+        f'<Relationship Id="ext1" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/report" TargetMode="External"/>'
+        f'<Relationship Id="ext2" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/override" TargetMode="External"/>'
+    )
+    raw = replaced(
+        raw,
+        "ppt/slides/_rels/slide1.xml.rels",
+        lambda x: x.replace("</Relationships>", extra_rels + "</Relationships>"),
+    )
+    doc = read(raw, "links.pptx")
+    assert "[Download Report](https://example.org/report)" in doc.content
+    assert "[Override](https://example.org/override)" in doc.content
+    assert "Next Slide" in doc.content and "ppaction" not in doc.content
+    assert "ColLeftColRight" not in doc.content and "ColLeft" in doc.content and "ColRight" in doc.content
+
+
+def test_docx_locked_canvas_and_drawing_canvas_text_is_extracted():
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    lc = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+    wpc = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"
+    vml = "urn:schemas-microsoft-com:vml"
+    locked = (
+        f'<lc:lockedCanvas xmlns:lc="{lc}" xmlns:a="{DRAWING}">'
+        '<a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="2" name="Title"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p>"
+        '<a:r><a:rPr b="1"/><a:t>ATHENA</a:t></a:r>'
+        '<a:r><a:rPr><a:hlinkClick r:id="link1"/></a:rPr><a:t>Portal</a:t></a:r>'
+        "</a:p></a:txBody></a:txSp></a:sp>"
+        '<a:sp><a:nvSpPr><a:cNvPr id="3" name="Secret" hidden="1"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_SHAPE</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        '<a:grpSp><a:nvGrpSpPr><a:cNvPr id="4" name="Grp" hidden="1"/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="5" name="InHiddenGrp"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_GROUP</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        "</a:grpSp>"
+        '<a:sp><a:nvSpPr><a:cNvPr id="6" name="Sub"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>Proyecto</a:t></a:r><a:br/><a:r><a:t>Alpha</a:t></a:r></a:p>"
+        "</a:txBody></a:txSp></a:sp>"
+        "</lc:lockedCanvas>"
+    )
+    drawing_locked = (
+        f'<w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="10" name="Canvas"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{lc}">{locked}</a:graphicData></a:graphic>'
+        "</wp:inline></w:drawing>"
+    )
+    hidden_drawing = (
+        f'<w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="11" name="HiddenCanvas" hidden="1"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{lc}">'
+        f'<lc:lockedCanvas xmlns:lc="{lc}" xmlns:a="{DRAWING}">'
+        '<a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr/>'
+        '<a:sp><a:nvSpPr><a:cNvPr id="9" name="X"/><a:cNvSpPr/></a:nvSpPr><a:spPr/>'
+        "<a:txSp><a:txBody><a:bodyPr/><a:p><a:r><a:t>HIDDEN_DRAWING</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>"
+        "</lc:lockedCanvas></a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+    # Choice + Fallback both holding the same lockedCanvas must emit its text once.
+    alt_block = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:v="{vml}">'
+        f'<mc:Choice Requires="wps"><w:drawing><wp:anchor xmlns:wp="{wp}"><wp:docPr id="1" name="Box"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{wps}">'
+        f"<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r>{drawing_locked}</w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        "</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>"
+        f'<mc:Fallback><w:pict><v:shape id="Box"><v:textbox><w:txbxContent>'
+        f"<w:p><w:r>{drawing_locked}</w:r></w:p>"
+        "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    wpc_block = (
+        f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:docPr id="20" name="Wpc"/>'
+        f'<a:graphic xmlns:a="{DRAWING}"><a:graphicData uri="{wpc}">'
+        f'<wpc:wpc xmlns:wpc="{wpc}" xmlns:wps="{wps}">'
+        "<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>WordCanvasBox</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        "</wpc:wpc></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+    raw = word(
+        alt_block + f"<w:p><w:r>{hidden_drawing}</w:r></w:p>" + wpc_block,
+        links=[("link1", "https://example.org/athena")],
+    )
+    doc = read(raw, "canvas.docx")
+    assert doc.content.count("ATHENA") == 1
+    assert "[Portal](https://example.org/athena)" in doc.content
+    assert "Proyecto" in doc.content and "Alpha" in doc.content
+    assert "WordCanvasBox" in doc.content
+    for banned in ("HIDDEN_SHAPE", "HIDDEN_GROUP", "HIDDEN_DRAWING"):
+        assert banned not in doc.content
+
+
+def test_docx_resultless_eq_and_macrobutton_fields_are_extracted():
+    body = (
+        "<w:p><w:fldSimple w:instr='EQ \\* jc2 \\o\\ad(\\s\\up 10(とうきょう),東京)'/></w:p>"
+        '<w:p><w:fldSimple w:instr="MACROBUTTON NoMacro [Document Title]"/></w:p>'
+        "<w:p>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> EQ \\f(a + b, 2) </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+        "<w:p>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> MACROBUTTON GetDate [Alt+R for Date] </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+        "<w:p>"
+        '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:instrText>MACROBUTTON NoMacro SECRET_HIDDEN</w:instrText></w:r>"
+        '<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+    )
+    doc = read(word(body), "fields.docx")
+    assert "東京(とうきょう)" in doc.content
+    assert "[Document Title]" in doc.content
+    assert "(a + b)/2" in doc.content
+    assert "[Alt+R for Date]" in doc.content
+    assert "SECRET_HIDDEN" not in doc.content
+
+
+def test_docx_altchunk_mht_html_rtf_and_text_preserve_structure():
+    mht = (
+        "Subject: Ignored Mail Subject\r\n"
+        "MIME-Version: 1.0\r\n"
+        'Content-Type: multipart/related; type="text/html"; boundary="B1"\r\n'
+        "\r\n"
+        "--B1\r\n"
+        'Content-Type: text/html; charset="utf-8"\r\n'
+        "Content-Transfer-Encoding: quoted-printable\r\n"
+        "\r\n"
+        "<!DOCTYPE html><html><head><title>HiddenTitle</title></head><body>"
+        "<p>MHT paragraph with <strong>bold</strong> text."
+        '<span style=3D"display:none">MHT_HIDDEN</span></p>'
+        "<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Apples</td><td>42</td></tr></table>"
+        "</body></html>\r\n"
+        "--B1--\r\n"
+    )
+    html = (
+        "<!DOCTYPE html><html><head><title>HtmlHeadTitle</title></head><body>"
+        "<p>HTML prose <em>italic</em>.</p>"
+        "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>V1</td><td>V2</td></tr></table>"
+        "</body></html>"
+    )
+    rtf = r"{\rtf1\ansi RTF chunk prose {\v RTF_HIDDEN} end.}"
+    txt = "Plain text chunk line."
+    body = (
+        "<w:p><w:r><w:t>BeforeAll</w:t></w:r></w:p>"
+        '<w:altChunk r:id="cMht"/>'
+        '<w:altChunk r:id="cHtml"/>'
+        '<w:altChunk r:id="cRtf"/>'
+        '<w:altChunk r:id="cTxt"/>'
+        "<w:p><w:r><w:t>AfterAll</w:t></w:r></w:p>"
+    )
+    parts = {
+        "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+        "word/chunk.mht": mht,
+        "word/chunk.html": html,
+        "word/chunk.rtf": rtf,
+        "word/chunk.txt": txt,
+    }
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        parts,
+        {
+            "word/document.xml": [
+                ("cMht", "aFChunk", "/word/chunk.mht"),
+                ("cHtml", "aFChunk", "chunk.html"),
+                ("cRtf", "aFChunk", "chunk.rtf"),
+                ("cTxt", "aFChunk", "chunk.txt"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/chunk.mht" ContentType="message/rfc822"/>'
+            '<Override PartName="/word/chunk.html" ContentType="text/html"/>'
+            '<Override PartName="/word/chunk.rtf" ContentType="application/rtf"/>'
+            '<Override PartName="/word/chunk.txt" ContentType="text/plain"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "altchunks.docx")
+    assert "BeforeAll" in doc.content and "AfterAll" in doc.content
+    assert "MHT paragraph with **bold** text." in doc.content
+    assert "HTML prose *italic*." in doc.content
+    assert "RTF chunk prose" in doc.content and "end." in doc.content
+    assert "Plain text chunk line." in doc.content
+    assert len(doc.tables) == 2
+    assert "| Item | Qty |" in doc.content and "| Apples | 42 |" in doc.content
+    assert "| ColA | ColB |" in doc.content and "| V1 | V2 |" in doc.content
+    for banned in ("MHT_HIDDEN", "RTF_HIDDEN", "Ignored Mail Subject", "HiddenTitle", "HtmlHeadTitle"):
+        assert banned not in doc.content
+    assert doc.content.index("BeforeAll") < doc.content.index("MHT paragraph") < doc.content.index("AfterAll")
+
+
+def test_docx_legacy_hmerge_table_cells_produce_colspan():
+    tbl = (
+        "<w:tbl>"
+        "<w:tr>"
+        '<w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>SpanThree</w:t></w:r></w:p></w:tc>'
+        "<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"
+        '<w:tc><w:tcPr><w:hMerge w:val="continue"/></w:tcPr><w:p/></w:tc>'
+        "</w:tr>"
+        "<w:tr>"
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>LeftTall</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>RightTwo</w:t></w:r></w:p></w:tc>'
+        "<w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Mid</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>End</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "</w:tbl>"
+    )
+    doc = read(word(tbl), "hmerge.docx")
+    assert len(doc.tables) == 1
+    assert 'colspan="3"' in doc.content
+    assert 'colspan="2"' in doc.content
+    assert 'rowspan="2"' in doc.content
+    assert (
+        "SpanThree" in doc.content
+        and "RightTwo" in doc.content
+        and "Mid" in doc.content
+        and "End" in doc.content
+    )
+
+
+def test_pptx_field_hyperlinks_are_preserved():
+    own_link_fld = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="8" name="DateBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p>"
+        '<a:fld id="{1}" type="datetime"><a:rPr b="1"><a:hlinkClick r:id="fld1"/></a:rPr>'
+        "<a:t>2026-12-21</a:t></a:fld>"
+        "</a:p></p:txBody></p:sp>"
+    )
+    inherited_fld = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="9" name="FooterBtn"><a:hlinkClick r:id="fld2"/></p:cNvPr>'
+        "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>"
+        "<p:txBody><a:bodyPr/><a:p>"
+        '<a:fld id="{2}" type="datetime"><a:t>Q4 Release</a:t></a:fld>'
+        '<a:fld id="{3}" type="slidenum"><a:t>1</a:t></a:fld>'
+        "</a:p></p:txBody></p:sp>"
+    )
+    raw = deck(own_link_fld + inherited_fld)
+    extra_rels = (
+        f'<Relationship Id="fld1" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/date" TargetMode="External"/>'
+        f'<Relationship Id="fld2" Type="{OFFICE}/hyperlink" '
+        'Target="https://example.org/release" TargetMode="External"/>'
+    )
+    raw = replaced(
+        raw,
+        "ppt/slides/_rels/slide1.xml.rels",
+        lambda x: x.replace("</Relationships>", extra_rels + "</Relationships>"),
+    )
+    doc = read(raw, "field_links.pptx")
+    assert "[**2026-12-21**](https://example.org/date)" in doc.content
+    assert "[Q4 Release](https://example.org/release)" in doc.content
+    assert "[1](https://example.org/release)" not in doc.content
+
+
+def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
+    body = (
+        "<w:p>"
+        '<w:pPr><w:spacing w:before=" 240.5 " w:after="1e3" w:line="259.2"/>'
+        '<w:ind w:left="-120.5" w:firstLine="1.5e2" w:hanging="141.99999999999994"/></w:pPr>'
+        '<w:r><w:rPr><w:sz w:val="22.5"/></w:rPr><w:t>Decimal formatting prose.</w:t></w:r>'
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET_VANISHED</w:t></w:r>"
+        "</w:p>"
+        '<w:p><w:pPr><w:spacing w:before="240,5" w:after="0x10"/></w:pPr>'
+        "<w:r><w:t>Locale comma and hex.</w:t></w:r></w:p>"
+        '<w:tbl><w:tblGrid><w:gridCol w:w="4500.5"/><w:gridCol w:w="4500.5"/></w:tblGrid>'
+        '<w:tr><w:trPr><w:trHeight w:val="400.7"/></w:trPr>'
+        '<w:tc><w:tcPr><w:tcW w:w="4500.5" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col1</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:tcPr><w:tcW w:w="4500.5" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col2</w:t></w:r></w:p></w:tc>'
+        "</w:tr></w:tbl>"
+    )
+    styles = (
+        '<w:style w:type="paragraph" w:styleId="Body"><w:pPr>'
+        '<w:spacing w:before=".5"/><w:ind w:left="720.5"/></w:pPr></w:style>'
+    )
+    doc = read(word(body, styles=styles), "decimals.docx")
+    assert "Decimal formatting prose." in doc.content
+    assert "Locale comma and hex." in doc.content
+    assert "| Col1 | Col2 |" in doc.content
+    assert "SECRET_VANISHED" not in doc.content
+
+
+def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():
+    html_chunk = (
+        "<html><head><title>LeakedChunkTitle</title></head><body><p>HTML_CHUNK_BODY</p></body></html>"
+    )
+    txt_chunk = "PLAIN_LINE_1\r\nPLAIN_LINE_2\r\n"
+    flat_opc = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">'
+        '<pkg:part pkg:name="/_rels/.rels" pkg:contentType="application/vnd.openxmlformats-package.relationships+xml">'
+        "<pkg:xmlData>"
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        "</Relationships></pkg:xmlData></pkg:part>"
+        '<pkg:part pkg:name="/word/document.xml" pkg:contentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml">'
+        "<pkg:xmlData>"
+        f'<w:document xmlns:w="{WORD}"><w:body>'
+        "<w:p><w:r><w:t>FLAT_OPC_BODY</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+        "</pkg:xmlData></pkg:part></pkg:package>"
+    )
+    inner_docx = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": (
+                f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>'
+                "<w:p><w:r><w:t>NESTED_DOCX_PROSE</w:t></w:r></w:p>"
+                '<w:altChunk r:id="nHtml"/>'
+                "</w:body></w:document>"
+            ),
+            "word/nested.html": "<html><body><p>NESTED_HTML_PROSE</p></body></html>",
+        },
+        {"word/document.xml": [("nHtml", "aFChunk", "nested.html")]},
+    )
+    body = (
+        '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Plain Heading</w:t></w:r></w:p>'
+        '<w:altChunk r:id="cTxt"/>'
+        '<w:altChunk r:id="cHtml"/>'
+        '<w:altChunk r:id="cFlat"/>'
+        '<w:altChunk r:id="cDocx"/>'
+        "<w:p><w:r><w:t>TAIL_MARKER</w:t></w:r></w:p>"
+    )
+    styles = '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/styles.xml": f'<w:styles xmlns:w="{WORD}">{styles}</w:styles>',
+            "word/chunk.txt": txt_chunk,
+            "word/chunk.html": html_chunk,
+            "word/chunk.xml": flat_opc,
+            "word/chunk.docx": inner_docx,
+        },
+        {
+            "word/document.xml": [
+                ("rStyles", "styles", "styles.xml"),
+                ("cTxt", "aFChunk", "chunk.txt"),
+                ("cHtml", "aFChunk", "chunk.html"),
+                ("cFlat", "aFChunk", "chunk.xml"),
+                ("cDocx", "aFChunk", "chunk.docx"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/word/chunk.txt" ContentType="text/plain"/>'
+            '<Override PartName="/word/chunk.html" ContentType="text/html"/>'
+            '<Override PartName="/word/chunk.xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/chunk.docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "altchunk_nested.docx")
+    assert "## Plain Heading\n\nPLAIN_LINE_1\nPLAIN_LINE_2" in doc.content
+    assert "Plain HeadingPLAIN_LINE_1" not in doc.content
+    assert "title" not in doc.metadata
+    assert "line_count" not in doc.metadata
+    assert "word_count" not in doc.metadata
+    for marker in (
+        "HTML_CHUNK_BODY",
+        "FLAT_OPC_BODY",
+        "NESTED_DOCX_PROSE",
+        "NESTED_HTML_PROSE",
+        "TAIL_MARKER",
+    ):
+        assert marker in doc.content
+    assert (
+        doc.content.index("PLAIN_LINE_1")
+        < doc.content.index("HTML_CHUNK_BODY")
+        < doc.content.index("FLAT_OPC_BODY")
+        < doc.content.index("NESTED_DOCX_PROSE")
+        < doc.content.index("NESTED_HTML_PROSE")
+        < doc.content.index("TAIL_MARKER")
+    )
+
+
+def test_docx_mce_alternate_content_requires_word_extensions_and_multi_prefix():
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    w14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    vml = "urn:schemas-microsoft-com:vml"
+
+    def wps_box(inner_p, pfx="wps"):
+        return (
+            f'<w:drawing><wp:inline xmlns:wp="{wp}" xmlns:a="{a}">'
+            '<wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Box"/>'
+            '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            f'<{pfx}:wsp><{pfx}:cNvSpPr txBox="1"/><{pfx}:spPr/>'
+            f"<{pfx}:txbx><w:txbxContent>{inner_p}</w:txbxContent></{pfx}:txbx>"
+            f"<{pfx}:bodyPr/></{pfx}:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>"
+        )
+
+    def vml_box(text):
+        return (
+            f'<w:pict xmlns:v="{vml}"><v:shape><v:textbox><w:txbxContent>'
+            f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+            "</w:txbxContent></v:textbox></v:shape></w:pict>"
+        )
+
+    # A: two understood choices (w14, then wps) -> pick first (w14)
+    case_a = (
+        f'<w:p><mc:AlternateContent xmlns:mc="{mc}" xmlns:w14="{w14}" xmlns:wps="{wps}">'
+        '<mc:Choice Requires="w14"><w:r><w:t>CASE_A_W14</w:t></w:r></mc:Choice>'
+        '<mc:Choice Requires="wps"><w:r><w:t>CASE_A_WPS</w:t></w:r></mc:Choice>'
+        "<mc:Fallback><w:r><w:t>CASE_A_FALLBACK</w:t></w:r></mc:Fallback>"
+        "</mc:AlternateContent></w:p>"
+    )
+    # B: drawing Choice requiring BOTH wps and unknown zz9 -> must use VML Fallback
+    case_b = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:zz9="urn:example:unknown">'
+        f'<mc:Choice Requires="wps zz9">{wps_box("<w:p><w:r><w:t>CASE_B_UNKNOWN_CHOICE</w:t></w:r></w:p>")}</mc:Choice>'
+        f"<mc:Fallback>{vml_box('CASE_B_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # C: nested AlternateContent inside a wps drawing box requiring w14
+    inner_mc = (
+        f'<mc:AlternateContent xmlns:mc="{mc}" xmlns:w14="{w14}">'
+        '<mc:Choice Requires="w14"><w:r><w:t>CASE_C_INNER_W14</w:t></w:r></mc:Choice>'
+        "<mc:Fallback><w:r><w:t>CASE_C_INNER_FALLBACK</w:t></w:r></mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+    case_c = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}">'
+        f'<mc:Choice Requires="wps">{wps_box(f"<w:p><w:r><w:t>CASE_C_OUTER </w:t></w:r>{inner_mc}</w:p>")}</mc:Choice>'
+        f"<mc:Fallback>{vml_box('CASE_C_OUTER_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # D: rebound prefix declared locally on mc:Choice
+    case_d = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}">'
+        f'<mc:Choice xmlns:s2010="{wps}" Requires="s2010">'
+        f"{wps_box('<w:p><w:r><w:t>CASE_D_REBOUND</w:t></w:r></w:p>', pfx='s2010')}</mc:Choice>"
+        f"<mc:Fallback>{vml_box('CASE_D_FALLBACK')}</mc:Fallback>"
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    # E: unsupported Choice with no Fallback -> empty
+    case_e = (
+        f'<w:p><w:r><mc:AlternateContent xmlns:mc="{mc}" xmlns:wps="{wps}" xmlns:zz9="urn:example:unknown">'
+        f'<mc:Choice Requires="zz9">{wps_box("<w:p><w:r><w:t>CASE_E_SHOULD_DROP</w:t></w:r></w:p>")}</mc:Choice>'
+        "</mc:AlternateContent></w:r></w:p>"
+    )
+    doc = read(word(case_a + case_b + case_c + case_d + case_e), "mce_requires.docx")
+    assert "CASE_A_W14" in doc.content
+    assert "CASE_A_WPS" not in doc.content and "CASE_A_FALLBACK" not in doc.content
+    assert "CASE_B_FALLBACK" in doc.content
+    assert "CASE_B_UNKNOWN_CHOICE" not in doc.content
+    assert "CASE_C_OUTER" in doc.content and "CASE_C_INNER_W14" in doc.content
+    assert "CASE_C_INNER_FALLBACK" not in doc.content and "CASE_C_OUTER_FALLBACK" not in doc.content
+    assert "CASE_D_REBOUND" in doc.content and "CASE_D_FALLBACK" not in doc.content
+    assert "CASE_E_SHOULD_DROP" not in doc.content
+
+
+def test_docx_tracked_deleted_table_rows_are_omitted():
+    # Table 1: plain row, tracked-deleted row, inserted row
+    tbl1 = (
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>PLAIN_ROW</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>PLAIN_VAL</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="2" w:author="A"><w:r><w:delText>DELETED_ROW</w:delText></w:r></w:del></w:p></w:tc>'
+        '<w:tc><w:p><w:del w:id="3" w:author="A"><w:r><w:delText>DELETED_VAL</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        '<w:tr><w:trPr><w:ins w:id="4" w:author="A"/></w:trPr>'
+        "<w:tc><w:p><w:r><w:t>INSERTED_ROW</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>INSERTED_VAL</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl>"
+    )
+    # Table 2: all rows tracked-deleted (inserted then deleted) -> table disappears cleanly
+    tbl2 = (
+        "<w:tbl>"
+        '<w:tr><w:trPr><w:ins w:id="5" w:author="A"/><w:del w:id="6" w:author="B"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="7" w:author="B"><w:r><w:delText>GONE_ALL</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        "</w:tbl>"
+    )
+    # Table 3: deleted row held vMerge restart; following kept row's continuation must not merge into row 0
+    tbl3 = (
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>TOP_CELL</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>TOP_RIGHT</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="8" w:author="A"/></w:trPr>'
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>'
+        '<w:p><w:del w:id="9" w:author="A"><w:r><w:delText>DEL_SPAN_START</w:delText></w:r></w:del></w:p></w:tc>'
+        '<w:tc><w:p><w:del w:id="10" w:author="A"><w:r><w:delText>DEL_RIGHT</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>KEPT_CONTINUATION</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>KEPT_RIGHT</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl>"
+    )
+    doc = read(word(tbl1 + tbl2 + tbl3), "deleted_rows.docx", include_table_cells=True)
+    assert len(doc.tables) == 2
+    assert doc.tables[0]["rows"] == 2
+    assert [(c["row"], c["column"], c["text"]) for c in doc.tables[0]["cells"]] == [
+        (1, 1, "PLAIN_ROW"),
+        (1, 2, "PLAIN_VAL"),
+        (2, 1, "INSERTED_ROW"),
+        (2, 2, "INSERTED_VAL"),
+    ]
+    assert "|  |" not in doc.content
+    assert "DELETED_ROW" not in doc.content and "GONE_ALL" not in doc.content
+    assert doc.tables[1]["rows"] == 2
+    assert [(c["row"], c["column"], c["rowspan"], c["text"]) for c in doc.tables[1]["cells"]] == [
+        (1, 1, 1, "TOP_CELL"),
+        (1, 2, 1, "TOP_RIGHT"),
+        (2, 1, 1, "KEPT_CONTINUATION"),
+        (2, 2, 1, "KEPT_RIGHT"),
+    ]
+
+
+def test_smartart_reorders_points_by_cxnlst_hierarchy_in_docx_and_pptx():
+    dgm_ns = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+
+    def pt(mid, text, ptype=None):
+        t_attr = f' type="{ptype}"' if ptype else ""
+        return (
+            f'<dgm:pt modelId="{mid}"{t_attr}><dgm:prSet/><dgm:spPr/>'
+            f"<dgm:t><a:bodyPr/><a:lstStyle/><a:p>{text}</a:p></dgm:t></dgm:pt>"
+        )
+
+    docx_dgm = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{a_ns}"><dgm:ptLst>'
+        + pt("{0}", "", "doc")
+        + pt("{3}", "<a:r><a:t>SMA_CHILD_TWO</a:t></a:r>")
+        + pt("{1}", "<a:r><a:t>SMA_ROOT </a:t></a:r><a:r><a:t>TITLE</a:t></a:r>")
+        + pt(
+            "{2}",
+            "<a:r><a:t>SMA_LINE_A</a:t></a:r><a:br/><a:r><a:t>SMA_LINE_B</a:t></a:r></a:p><a:p><a:r><a:t>SMA_PARA_2</a:t></a:r>",
+        )
+        + "</dgm:ptLst><dgm:cxnLst>"
+        + '<dgm:cxn modelId="{10}" srcId="{0}" destId="{1}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{12}" srcId="{1}" destId="{3}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{11}" srcId="{1}" destId="{2}" srcOrd="0" destOrd="0"/>'
+        + "</dgm:cxnLst></dgm:dataModel>"
+    )
+    body = (
+        "<w:p><w:r><w:drawing>"
+        f'<wp:inline xmlns:wp="{wp_ns}" xmlns:a="{a_ns}">'
+        '<wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Diagram 1"/>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm"/>'
+        "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+    docx_raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/diagrams/data1.xml": docx_dgm,
+        },
+        {"word/document.xml": [("rDgm", "diagramData", "diagrams/data1.xml")]},
+    )
+    docx_raw = replaced(
+        docx_raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(docx_raw, "smartart_order.docx")
+    assert "SMA_ROOT TITLE" in doc.content
+    assert "SMA_LINE_A SMA_LINE_B" in doc.content
+    assert "SMA_PARA_2" in doc.content
+    assert "SMA_LINE_BSMA_PARA_2" not in doc.content
+    assert (
+        doc.content.index("SMA_ROOT TITLE")
+        < doc.content.index("SMA_LINE_A SMA_LINE_B")
+        < doc.content.index("SMA_PARA_2")
+        < doc.content.index("SMA_CHILD_TWO")
+    )
+
+    pptx_dgm = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{a_ns}"><dgm:ptLst>'
+        + pt("{0}", "", "doc")
+        + pt("{1}", "<a:r><a:t>SUBJ_ONE</a:t></a:r>")
+        + pt("{2}", "<a:r><a:t>SUBJ_TWO</a:t></a:r>")
+        + pt("{3}", "<a:r><a:t>PT_1B</a:t></a:r>")
+        + pt("{4}", "<a:r><a:t>PT_2A</a:t></a:r>")
+        + pt("{5}", "<a:r><a:t>PT_1A</a:t></a:r>")
+        + "</dgm:ptLst><dgm:cxnLst>"
+        + '<dgm:cxn modelId="{10}" srcId="{0}" destId="{1}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{11}" srcId="{0}" destId="{2}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{12}" srcId="{1}" destId="{3}" srcOrd="1" destOrd="0"/>'
+        + '<dgm:cxn modelId="{13}" srcId="{1}" destId="{5}" srcOrd="0" destOrd="0"/>'
+        + '<dgm:cxn modelId="{14}" srcId="{2}" destId="{4}" srcOrd="0" destOrd="0"/>'
+        + "</dgm:cxnLst></dgm:dataModel>"
+    )
+    slide = (
+        f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a_ns}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="SmartArt"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm"/>'
+        "</a:graphicData></a:graphic></p:graphicFrame>"
+        "</p:spTree></p:cSld></p:sld>"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rSlide1"/></p:sldIdLst></p:presentation>'
+    )
+    pptx_raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": slide,
+            "ppt/diagrams/data1.xml": pptx_dgm,
+        },
+        {
+            "ppt/presentation.xml": [("rSlide1", "slide", "slides/slide1.xml")],
+            "ppt/slides/slide1.xml": [("rDgm", "diagramData", "../diagrams/data1.xml")],
+        },
+    )
+    pptx_raw = replaced(
+        pptx_raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            '<Override PartName="/ppt/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>'
+            "</Types>",
+        ),
+    )
+    deck = read(pptx_raw, "smartart_order.pptx")
+    assert (
+        deck.content.index("SUBJ_ONE")
+        < deck.content.index("PT_1A")
+        < deck.content.index("PT_1B")
+        < deck.content.index("SUBJ_TWO")
+        < deck.content.index("PT_2A")
+    )
+
+
+def test_docx_footnote_and_endnote_with_deleted_reference_are_omitted():
+    footnotes_xml = (
+        f'<w:footnotes xmlns:w="{WORD}">'
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="1"><w:p><w:r><w:t>LIVE_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="2"><w:p><w:r><w:t>DELETED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="3"><w:p><w:r><w:t>MOVED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="4"><w:p><w:r><w:t>ROW_DELETED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        "</w:footnotes>"
+    )
+    endnotes_xml = (
+        f'<w:endnotes xmlns:w="{WORD}">'
+        '<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>'
+        '<w:endnote w:id="1"><w:p><w:r><w:t>DELETED_ENDNOTE</w:t></w:r></w:p></w:endnote>'
+        '<w:endnote w:id="2"><w:p><w:r><w:t>LIVE_ENDNOTE</w:t></w:r></w:p></w:endnote>'
+        "</w:endnotes>"
+    )
+    body = (
+        '<w:p><w:r><w:t>Keep </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+        "<w:p><w:r><w:t>Gone </w:t></w:r>"
+        '<w:del w:id="10" w:author="A"><w:r><w:footnoteReference w:id="2"/></w:r></w:del>'
+        '<w:del w:id="11" w:author="A"><w:r><w:endnoteReference w:id="1"/></w:r></w:del></w:p>'
+        '<w:p><w:moveFrom w:id="12" w:author="A"><w:r><w:footnoteReference w:id="3"/></w:r></w:moveFrom>'
+        '<w:moveTo w:id="13" w:author="A"><w:r><w:t>Moved </w:t></w:r><w:r><w:footnoteReference w:id="3"/></w:r></w:moveTo></w:p>'
+        '<w:p><w:r><w:t>End </w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p>'
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>KEPT_CELL</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="14" w:author="A"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="15" w:author="A"><w:r><w:footnoteReference w:id="4"/></w:r></w:del></w:p></w:tc></w:tr>'
+        "</w:tbl>"
+    )
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/footnotes.xml": footnotes_xml,
+            "word/endnotes.xml": endnotes_xml,
+        },
+        {
+            "word/document.xml": [
+                ("rFn", "footnotes", "footnotes.xml"),
+                ("rEn", "endnotes", "endnotes.xml"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>'
+            '<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "deleted_notes.docx")
+    assert "[^1]: LIVE_FOOTNOTE" in doc.content
+    assert "[^2]: MOVED_FOOTNOTE" in doc.content
+    assert "[^i]: LIVE_ENDNOTE" in doc.content
+    assert "DELETED_FOOTNOTE" not in doc.content
+    assert "ROW_DELETED_FOOTNOTE" not in doc.content
+    assert "DELETED_ENDNOTE" not in doc.content
+    assert "[^1-2]" not in doc.content
+
+
+def test_docx_sdt_custom_xml_data_binding_resolves_stale_surface():
+    ds_ns = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
+    sid = "{6A0C3C7E-3B1F-4E21-9C5A-7E2D1F0B2A23}"
+    item_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<probe xmlns="urn:example:bind">'
+        "<inline>LIVE_INLINE_VAL</inline>"
+        "<multi>LINE_ONE\nLINE_TWO</multi>"
+        "<choice>v2</choice>"
+        "<combo>FREE_COMBO_VAL</combo>"
+        "<empty/>"
+        "<secret>SECRET_BOUND_VAL</secret>"
+        "</probe>"
+    )
+    props_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><ds:datastoreItem xmlns:ds="{ds_ns}" ds:itemID="{sid}"/>'
+    )
+    item_rels = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>'
+        "</Relationships>"
+    )
+    pm = "xmlns:p='urn:example:bind'"
+    body = (
+        # 1. Inline bound text control with stale surface
+        "<w:p><w:r><w:t>Inline: </w:t></w:r><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:inline[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>STALE_INLINE</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 2. Block-level multi-line bound text control preserving paragraph style
+        "<w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:multi[1]" w:storeItemID="{sid}"/><w:text w:multiLine="1"/>'
+        '</w:sdtPr><w:sdtContent><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        "<w:r><w:t>STALE_MULTI</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        # 3. DropDownList mapping internal value to displayText
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:choice[1]" w:storeItemID="{sid}"/>'
+        '<w:dropDownList><w:listItem w:displayText="First Option" w:value="v1"/>'
+        '<w:listItem w:displayText="Second Option" w:value="v2"/></w:dropDownList>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>First Option</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 4. ComboBox with free text not in list
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:combo[1]" w:storeItemID="{sid}"/>'
+        '<w:comboBox><w:listItem w:displayText="Preset" w:value="p1"/></w:comboBox>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>STALE_COMBO</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 5. Missing storeItemID keeps surface text
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:inline[1]" w:storeItemID="{{00000000-0000-0000-0000-000000000000}}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>MISSING_STORE_SURFACE</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 6. Empty XML node keeps placeholder
+        "<w:p><w:sdt><w:sdtPr><w:showingPlcHdr/>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:empty[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:t>KEEP_PLACEHOLDER</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        # 7. Vanished bound SDT stays hidden
+        "<w:p><w:sdt><w:sdtPr>"
+        f'<w:dataBinding w:prefixMappings="{pm}" w:xpath="/p:probe[1]/p:secret[1]" w:storeItemID="{sid}"/><w:text/>'
+        "</w:sdtPr><w:sdtContent><w:r><w:rPr><w:vanish/></w:rPr><w:t>STALE_SECRET</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+    )
+    styles = '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/styles.xml": f'<w:styles xmlns:w="{WORD}">{styles}</w:styles>',
+            "customXml/item1.xml": item_xml,
+            "customXml/itemProps1.xml": props_xml,
+            "customXml/_rels/item1.xml.rels": item_rels,
+        },
+        {"word/document.xml": [("rStyles", "styles", "styles.xml")]},
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "sdt_binding.docx")
+    assert "Inline: LIVE_INLINE_VAL\n" in doc.content
+    assert "STALE_INLINE" not in doc.content
+    assert "## LINE_ONE" in doc.content and "LINE_TWO" in doc.content
+    assert "LINE_TWOLINE_ONE" not in doc.content
+    assert "STALE_MULTI" not in doc.content
+    assert "Second Option" in doc.content and "First Option" not in doc.content
+    assert "\nFREE_COMBO_VAL\n" in doc.content and "STALE_COMBO" not in doc.content
+    assert "MISSING_STORE_SURFACE" in doc.content
+    assert "KEEP_PLACEHOLDER" in doc.content
+    assert "SECRET_BOUND_VAL" not in doc.content and "STALE_SECRET" not in doc.content
+
+
+def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
+    mc_ns = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    a14_ns = "http://schemas.microsoft.com/office/drawing/2010/main"
+    m_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    dgm_ns = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    am3d_ns = "http://schemas.microsoft.com/office/drawing/2017/model3d"
+    # Slide 1: inline <mc:AlternateContent> math inside <a:p>, SmartArt with MCE pt, and unknown vendor fallback
+    inline_math_sp = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="EqBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        f'<p:txBody><a:bodyPr/><a:p xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}" xmlns:m="{m_ns}">'
+        "<a:r><a:t>Value </a:t></a:r>"
+        "<mc:AlternateContent>"
+        '<mc:Choice Requires="a14"><a14:m><m:oMath>'
+        "<m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+        "</m:oMath></a14:m></mc:Choice>"
+        "<mc:Fallback><a:r><a:t>FALLBACK_INLINE_EQ</a:t></a:r></mc:Fallback>"
+        "</mc:AlternateContent>"
+        "<a:r><a:t> done.</a:t></a:r>"
+        "</a:p></p:txBody></p:sp>"
+    )
+    smartart_frame = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{dgm_ns}">'
+        f'<dgm:relIds xmlns:dgm="{dgm_ns}" r:dm="rDgm1"/>'
+        "</a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    unsupported_fallback = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        '<mc:Choice xmlns:am3d="' + am3d_ns + '" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Model3D"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:sp><p:nvSpPr><p:cNvPr id="4" name="FallbackBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/>'
+        "<p:txBody><a:bodyPr/><a:p><a:r><a:t>FALLBACK_3D_TEXT</a:t></a:r></a:p></p:txBody></p:sp>"
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    # Unsupported 3D models whose fallbacks are pictures: slide 2 has alt text, slide 3 has no alt text
+    slide2_3d_pic = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        f'<mc:Choice xmlns:am3d="{am3d_ns}" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="3D" descr="Cube"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:pic><p:nvPicPr><p:cNvPr id="5" name="3D" descr="Cube"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rImg1"/></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr></p:pic>'
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    slide3_3d_pic = (
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}">'
+        f'<mc:Choice xmlns:am3d="{am3d_ns}" Requires="am3d">'
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="3D"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{am3d_ns}"><am3d:model3d/></a:graphicData></a:graphic></p:graphicFrame>'
+        "</mc:Choice>"
+        "<mc:Fallback>"
+        '<p:pic><p:nvPicPr><p:cNvPr id="6" name="3D"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rImg1"/></p:blipFill>'
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr></p:pic>'
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    data1 = (
+        f'<dgm:dataModel xmlns:dgm="{dgm_ns}" xmlns:a="{DRAWING}">'
+        "<dgm:ptLst>"
+        '<dgm:pt modelId="doc" type="doc"/>'
+        f'<mc:AlternateContent xmlns:mc="{mc_ns}" xmlns:a14="{a14_ns}">'
+        '<mc:Choice Requires="a14"><dgm:pt modelId="n1"><dgm:t><a:bodyPr/><a:p>'
+        f'<a14:m><m:oMath xmlns:m="{m_ns}"><m:sSup><m:e><m:r><m:t>a</m:t></m:r></m:e>'
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></a14:m>"
+        "</a:p></dgm:t></dgm:pt></mc:Choice>"
+        '<mc:Fallback xmlns=""><dgm:pt modelId="n1"><dgm:t><a:bodyPr/><a:p>'
+        "<a:r><a:t>FALLBACK_SMARTART_EQ</a:t></a:r>"
+        "</a:p></dgm:t></dgm:pt></mc:Fallback>"
+        "</mc:AlternateContent>"
+        "</dgm:ptLst>"
+        '<dgm:cxnLst><dgm:cxn modelId="c1" type="parOf" srcId="doc" destId="n1" srcOrd="0"/></dgm:cxnLst>'
+        "</dgm:dataModel>"
+    )
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    pres = (
+        f'<p:presentation xmlns:p="{SLIDES}" xmlns:r="{OFFICE}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rS1"/><p:sldId id="257" r:id="rS2"/><p:sldId id="258" r:id="rS3"/></p:sldIdLst>'
+        "</p:presentation>"
+    )
+    s1 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{inline_math_sp}{smartart_frame}{unsupported_fallback}</p:spTree></p:cSld></p:sld>'
+    s2 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{slide2_3d_pic}</p:spTree></p:cSld></p:sld>'
+    s3 = f'<p:sld xmlns:p="{SLIDES}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}"><p:cSld><p:spTree>{slide3_3d_pic}</p:spTree></p:cSld></p:sld>'
+    raw = package(
+        "ppt/presentation.xml",
+        "presentationml.presentation",
+        {
+            "ppt/presentation.xml": pres,
+            "ppt/slides/slide1.xml": s1,
+            "ppt/slides/slide2.xml": s2,
+            "ppt/slides/slide3.xml": s3,
+            "ppt/diagrams/data1.xml": data1,
+            "ppt/media/cube.png": png_1x1,
+        },
+        {
+            "ppt/presentation.xml": [
+                ("rS1", "slide", "slides/slide1.xml"),
+                ("rS2", "slide", "slides/slide2.xml"),
+                ("rS3", "slide", "slides/slide3.xml"),
+            ],
+            "ppt/slides/slide1.xml": [("rDgm1", "diagramData", "../diagrams/data1.xml")],
+            "ppt/slides/slide2.xml": [("rImg1", "image", "../media/cube.png")],
+            "ppt/slides/slide3.xml": [("rImg1", "image", "../media/cube.png")],
+        },
+    )
+    doc = read(raw, "pptx_mce.pptx")
+    assert "Value x^{2} done." in doc.content
+    assert "FALLBACK_INLINE_EQ" not in doc.content
+    assert "a^{2}" in doc.content
+    assert "FALLBACK_SMARTART_EQ" not in doc.content
+    assert "FALLBACK_3D_TEXT" in doc.content
+    assert "*Cube*" in doc.content
+    assert any("slide 3: only pictures" in w for w in doc.warnings)
+    assert not any("No text or picture in slide" in w for w in doc.warnings)
