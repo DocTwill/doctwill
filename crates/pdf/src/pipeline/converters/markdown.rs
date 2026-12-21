@@ -880,6 +880,8 @@ impl MarkdownOutputConverter {
                 Self::is_bullet_span(&s.span.text)
                     || Self::starts_with_bullet(&s.span.text)
                     || Self::is_ordered_list_marker(t).is_some()
+                    || (s.struct_role == Some(StructRole::ListItemLabel)
+                        && super::is_standalone_ordered_list_marker(t).is_some())
             })
             .map(|s| s.span.bbox.x)
             .collect();
@@ -1497,9 +1499,14 @@ impl MarkdownOutputConverter {
             );
 
             // Whether this span's own text already carries an ordered marker
-            // (`1.`, `a)`). Ordered items must not also get a `- ` prefix.
-            let span_is_ordered =
-                Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+            // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
+            // Tagged <Lbl> spans often contain only the marker (`"1."`) without
+            // trailing space, so accept standalone markers inside list roles.
+            let span_is_ordered = Self::is_ordered_list_marker(span.span.text.trim_start())
+                .is_some()
+                || (is_list_item_role
+                    && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
+                        .is_some());
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
@@ -1601,7 +1608,12 @@ impl MarkdownOutputConverter {
                 // otherwise produce concatenated tokens like
                 // `andmight` from adjacent-column content sharing a
                 // baseline.
-                let column_gap = is_column_gap(prev, span);
+                // A tab between a list item's <Lbl> and its <LBody> on the same
+                // baseline is list indentation, never a column gutter.
+                let label_to_body = same_line
+                    && prev.struct_role == Some(StructRole::ListItemLabel)
+                    && span.struct_role == Some(StructRole::ListItemBody);
+                let column_gap = !label_to_body && is_column_gap(prev, span);
                 let line_truly_continuous = same_line && !column_gap;
                 let block_changed = match (span.block_id, prev.block_id) {
                     (Some(a), Some(b)) => a != b,
@@ -1731,8 +1743,7 @@ impl MarkdownOutputConverter {
                     // wrapped line).
                     let is_bullet = Self::is_bullet_span(&span.span.text)
                         || Self::starts_with_bullet(&span.span.text);
-                    let is_ordered =
-                        Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+                    let is_ordered = span_is_ordered;
                     // Tagged docs: each /LI gets its own `block_id`,
                     // so wrapped multi-line items share the same id
                     // and we should only fire on a TRANSITION

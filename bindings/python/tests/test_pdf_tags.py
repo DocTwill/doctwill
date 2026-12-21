@@ -127,3 +127,61 @@ def test_nested_divisions_keep_the_heading_and_paragraph_in_tag_order(tmp_path, 
     doc = doctwill.load(write(tmp_path / "nested.pdf", objects))
     assert doc.content.index("Weather") < doc.content.index("Rain in spring")
     assert any("flattened" in str(w) for w in doc.warnings) == (depth == 300)
+
+
+def test_tagged_ordered_list_and_note_labels_do_not_get_bullet_prefix(tmp_path):
+    """Tagged ordered list labels (<LI><Lbl>1.</Lbl>) and note labels (<Note><Lbl>1</Lbl>)
+    must not receive a spurious '- ' bullet prefix."""
+    content = (
+        b"/P<</MCID 0>>BDC BT /F 11 Tf 72 700 Td (Lead paragraph.) Tj ET EMC\n"
+        b"/Lbl<</MCID 1>>BDC BT /F 11 Tf 90 676 Td (1.) Tj ET EMC\n"
+        b"/LBody<</MCID 2>>BDC BT /F 11 Tf 108 676 Td (First step) Tj ET EMC\n"
+        b"/Lbl<</MCID 3>>BDC BT /F 11 Tf 90 658 Td (2.) Tj ET EMC\n"
+        b"/LBody<</MCID 4>>BDC BT /F 11 Tf 108 658 Td (Second step) Tj ET EMC\n"
+        b"/Lbl<</MCID 5>>BDC BT /F 11 Tf 90 640 Td ((a)) Tj ET EMC\n"
+        b"/LBody<</MCID 6>>BDC BT /F 11 Tf 108 640 Td (Lettered step) Tj ET EMC\n"
+        b"/Lbl<</MCID 7>>BDC BT /F 11 Tf 90 622 Td (\\225) Tj ET EMC\n"
+        b"/LBody<</MCID 8>>BDC BT /F 11 Tf 108 622 Td (Bullet step) Tj ET EMC\n"
+        b"/Lbl<</MCID 9>>BDC BT /F 10 Tf 72 100 Td (1) Tj ET EMC\n"
+        b"/P<</MCID 10>>BDC BT /F 10 Tf 86 100 Td (Footnote body text.) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 13 0 R 26 0 R]>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 0>>",
+        13: b"<</Type/StructElem/S/L/P 11 0 R/K[14 0 R 17 0 R 20 0 R 23 0 R]>>",
+        14: b"<</Type/StructElem/S/LI/P 13 0 R/K[15 0 R 16 0 R]>>",
+        15: b"<</Type/StructElem/S/Lbl/P 14 0 R/Pg 3 0 R/K 1>>",
+        16: b"<</Type/StructElem/S/LBody/P 14 0 R/Pg 3 0 R/K 2>>",
+        17: b"<</Type/StructElem/S/LI/P 13 0 R/K[18 0 R 19 0 R]>>",
+        18: b"<</Type/StructElem/S/Lbl/P 17 0 R/Pg 3 0 R/K 3>>",
+        19: b"<</Type/StructElem/S/LBody/P 17 0 R/Pg 3 0 R/K 4>>",
+        20: b"<</Type/StructElem/S/LI/P 13 0 R/K[21 0 R 22 0 R]>>",
+        21: b"<</Type/StructElem/S/Lbl/P 20 0 R/Pg 3 0 R/K 5>>",
+        22: b"<</Type/StructElem/S/LBody/P 20 0 R/Pg 3 0 R/K 6>>",
+        23: b"<</Type/StructElem/S/LI/P 13 0 R/K[24 0 R 25 0 R]>>",
+        24: b"<</Type/StructElem/S/Lbl/P 23 0 R/Pg 3 0 R/K 7>>",
+        25: b"<</Type/StructElem/S/LBody/P 23 0 R/Pg 3 0 R/K 8>>",
+        26: b"<</Type/StructElem/S/Note/P 11 0 R/K[27 0 R 28 0 R]>>",
+        27: b"<</Type/StructElem/S/Lbl/P 26 0 R/Pg 3 0 R/K 9>>",
+        28: b"<</Type/StructElem/S/P/P 26 0 R/Pg 3 0 R/K 10>>",
+    }
+    doc = doctwill.load(write(tmp_path / "lists_and_note.pdf", objects))
+    lines = [line.strip() for line in doc.content.splitlines() if line.strip()]
+    assert "1. First step" in lines, doc.content
+    assert "2. Second step" in lines, doc.content
+    assert "(a) Lettered step" in lines, doc.content
+    assert "- Bullet step" in lines, doc.content
+    assert "- 1. First step" not in doc.content, doc.content
+    assert "- 2. Second step" not in doc.content, doc.content
+    assert "- (a)" not in doc.content, doc.content
+    assert "- 1" not in lines, doc.content
+    assert "Footnote body text." in doc.content, doc.content

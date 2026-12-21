@@ -187,9 +187,17 @@ impl InheritedContext {
             _ => self.heading_level,
         };
         let list_role = match child {
-            StructType::Lbl => Some(ListRole::Lbl),
+            // Per ISO 32000-1 §14.8.4.3.3 & §14.8.4.4, <Lbl> is shared by list
+            // items (<LI>), footnotes (<Note>), captions, and bibliography
+            // entries. Only a <Lbl> inside a list item (<LI>) is a list label.
+            StructType::Lbl => self.list_role.map(|_| ListRole::Lbl),
             StructType::LBody => Some(ListRole::LBody),
-            StructType::LI => Some(self.list_role.unwrap_or(ListRole::LI)),
+            StructType::LI => Some(ListRole::LI),
+            // Non-list block containers reset list context so a <Note><Lbl>
+            // nested inside an <LI> does not inherit list-item role.
+            StructType::Note | StructType::Table | StructType::Figure | StructType::BibEntry => {
+                None
+            }
             // L starts list context but doesn't itself hold MCRs as items;
             // its LI children promote to ListRole::LI on descent.
             StructType::L => self.list_role,
