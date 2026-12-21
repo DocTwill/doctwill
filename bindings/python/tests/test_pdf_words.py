@@ -413,3 +413,45 @@ def test_standard14_non_ascii_and_differences_use_afm_widths(tmp_path):
     assert "domicilio actual" in out, out
     assert "BRACAMONTE" in out, out
     assert "disposición" in out, out
+
+
+def test_scaled_1tf_glyph_by_glyph_td_batches_upright_rotated_and_shadow(tmp_path):
+    """Producers like ArcGIS/Illustrator/Cairo set `/F 1 Tf` with a scaled `Tm`
+    and step each glyph with `tx 0 Td`. Intra-word `Td` moves must batch into
+    intact spans so upright words, 90-degree rotated labels, and drop-shadow
+    duplicates do not shatter into 1-char spans or leave `i`/`l`/`t` ghosts."""
+
+    def td_word(text_bytes, tm, kerns=None):
+        kerns = kerns or {}
+        extra_widths = {"-": 333, " ": 278}
+        ops = [b"BT /F1 1 Tf %b Tm" % tm]
+        for i, byte in enumerate(text_bytes):
+            ch = chr(byte)
+            ops.append(b"(%b) Tj" % bytes([byte]))
+            if i + 1 < len(text_bytes):
+                w = HELVETICA.get(ch, extra_widths.get(ch, 556)) / 1000.0 + kerns.get(i, 0.0)
+                ops.append(b"%.5f 0 Td" % w)
+        ops.append(b"ET\n")
+        return b" ".join(ops)
+
+    # 1. Upright 1 Tf scaled title with slight kerning before final 't' + number '250'.
+    title = td_word(b"d\xe9veloppement", b"14.16 0 0 14.16 80 700", kerns={11: 0.017})
+    num = td_word(b"250", b"9.84 0 0 9.84 400 700", kerns={0: -0.024, 1: 0.005})
+    # 2. Drop-shadow duplicated label at (-0.96, +0.96) pt offset.
+    shadow1 = td_word(b"Municipalit\xe9 de Saint-Sauveur", b"10.08 0 0 10.08 80 620")
+    shadow2 = td_word(b"Municipalit\xe9 de Saint-Sauveur", b"10.08 0 0 10.08 79.04 620.96")
+    # 3. 90-degree rotated labels drawn glyph-by-glyph with Td on an upright page.
+    rot1 = td_word(b"Zones inondables", b"0 14 -14 0 520 200")
+    rot2 = td_word(b"Saint-Sauveur", b"0 14 -14 0 545 200")
+    filler = b"".join(
+        b"BT /F1 10 Tf 80 %d Td (Upright map legend description line %02d.) Tj ET\n" % (580 - i * 18, i)
+        for i in range(25)
+    )
+    out = doctwill.load(
+        page(tmp_path / "td_glyphs.pdf", [title, num, shadow1, shadow2, rot1, rot2, filler])
+    ).content
+    assert "développement" in out, out
+    assert "250" in out, out
+    assert "Zones inondables" in out, out
+    assert "Saint-Sauveur" in out, out
+    assert "i i" not in out and "lit" not in out.replace("Municipalité", ""), out

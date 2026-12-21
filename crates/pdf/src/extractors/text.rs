@@ -6850,15 +6850,79 @@ impl<'doc> TextExtractor<'doc> {
                 state.glyph_matrix = state.text_matrix;
             }
             Operator::Td { tx, ty } => {
-                // Flush Tj buffer before changing text position
-                self.flush_tj_span_buffer()?;
-                let state = self.state_stack.current_mut();
                 // Per ISO 32000-1:2008 §9.4.2, Table 108:
                 // Tlm_new = T(tx,ty) × Tlm_old
                 // The translation is in text-line space, so it must be
                 // pre-multiplied to be scaled by the existing Tlm transform.
-                let tm = Matrix::translation(tx, ty);
-                state.text_line_matrix = tm.multiply(&state.text_line_matrix);
+                let state = self.state_stack.current();
+                let new_tlm = Matrix::translation(tx, ty).multiply(&state.text_line_matrix);
+                let cur_font_size = state.font_size;
+                let cur_char_space = state.char_space;
+                let cur_word_space = state.word_space;
+                let cur_h_scale = state.horizontal_scaling;
+                let cur_rise = if cur_font_size > 0.0 {
+                    state.text_rise / cur_font_size
+                } else {
+                    0.0
+                };
+                let cur_color = state.fill_color_rgb;
+                let cur_render = state.render_mode;
+                let cur_mcid = self.current_mcid;
+                let is_continuation = if self.merging_config.merge_tm_tj_runs
+                    && !self.inside_placed_pdf
+                    && ty.abs() <= 1e-4
+                    && cur_font_size > 0.0
+                {
+                    match self.tj_span_buffer {
+                        Some(ref mut buffer)
+                            if !buffer.is_empty()
+                                && !buffer.array_shown
+                                && buffer.wmode == 0
+                                && !buffer.replacement
+                                && buffer.mcid == cur_mcid
+                                && buffer.fill_color_rgb == cur_color
+                                && buffer.render_mode == cur_render
+                                && buffer.char_space == cur_char_space
+                                && buffer.word_space == cur_word_space
+                                && buffer.horizontal_scaling == cur_h_scale
+                                && buffer.text_rise == cur_rise
+                                && new_tlm.a == buffer.start_matrix.a
+                                && new_tlm.b == buffer.start_matrix.b
+                                && new_tlm.c == buffer.start_matrix.c
+                                && new_tlm.d == buffer.start_matrix.d
+                                && !buffer.unicode.chars().next_back().is_some_and(|c| {
+                                    crate::text::rtl_detector::is_rtl_text(c as u32)
+                                }) =>
+                        {
+                            match Self::td_intra_word_continuation(
+                                buffer.start_matrix,
+                                new_tlm.e,
+                                new_tlm.f,
+                                cur_font_size,
+                                buffer.accumulated_width,
+                            ) {
+                                Some(along) => {
+                                    let gap = along - buffer.accumulated_width;
+                                    if let Some(last_w) = buffer.char_widths.last_mut() {
+                                        *last_w = (*last_w + gap).max(0.0);
+                                    }
+                                    buffer.accumulated_width = along;
+                                    true
+                                }
+                                None => false,
+                            }
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                if !is_continuation {
+                    // Flush Tj buffer before changing text position
+                    self.flush_tj_span_buffer()?;
+                }
+                let state = self.state_stack.current_mut();
+                state.text_line_matrix = new_tlm;
                 state.text_matrix = state.text_line_matrix;
                 state.glyph_matrix = state.text_matrix;
             }
@@ -10152,6 +10216,38 @@ impl<'doc> TextExtractor<'doc> {
         }
         let gap = along - accumulated;
         (gap >= -0.25 * font_size && gap <= 0.22 * font_size).then_some(along)
+    }
+
+    /// Strict intra-word continuation for same-baseline `tx 0 Td` moves used by
+    /// glyph-by-glyph producers (ArcGIS, Illustrator, Cairo) that position each
+    /// character with `Td` under `/F 1 Tf` + scaled `Tm` (upright, tilted, or
+    /// quarter-turned). Keeps kerning/glyph-advance steps (`[-0.25..+0.14] em`)
+    /// inside one span while flushing on word-space moves (`>= 0.19 em`).
+    fn td_intra_word_continuation(
+        start: Matrix,
+        e: f32,
+        f: f32,
+        font_size: f32,
+        accumulated: f32,
+    ) -> Option<f32> {
+        if font_size <= 0.0 {
+            return None;
+        }
+        let axis = start.a.hypot(start.b);
+        if axis <= 1e-6 {
+            return None;
+        }
+        let (ux, uy) = (start.a / axis, start.b / axis);
+        let (dx, dy) = (e - start.e, f - start.f);
+        let along = (ux * dx + uy * dy) / axis;
+        let perp = -uy * dx + ux * dy;
+        let line_scale = start.c.hypot(start.d);
+        let perp_tol = (0.05 * font_size * line_scale).max(0.5);
+        if !along.is_finite() || perp.abs() > perp_tol || along <= 0.0 {
+            return None;
+        }
+        let gap = along - accumulated;
+        (gap >= -0.25 * font_size && gap <= 0.14 * font_size).then_some(along)
     }
 
     /// Note a word space where a `Tm` that continues the run at `along` (text
