@@ -1872,6 +1872,37 @@ fn mail_reads_bare_text_subtype_mdn_and_text_attachments() {
 }
 
 #[test]
+fn mail_reads_rfc1896_text_enriched_parts() {
+    let raw = concat!(
+        "Subject: Enriched Memo\r\n",
+        "Content-Type: text/enriched; charset=utf-8\r\n\r\n",
+        "<bold>Quarterly Update</bold>\r\n\r\n",
+        "<fontfamily><param>Helvetica</param>Value <<10\r\n",
+        "and wrapped</fontfamily><comment>HiddenNote</comment>\r\n\r\n",
+        "<nofill>\r\n",
+        "CodeLine1\r\n",
+        "CodeLine2\r\n",
+        "</nofill>\r\n",
+    );
+    let doc = read("memo.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    assert!(
+        doc.content
+            .contains("Quarterly Update\nValue <10 and wrapped"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("CodeLine1\nCodeLine2"),
+        "{}",
+        doc.content
+    );
+    assert!(!doc.content.contains("Helvetica"), "{}", doc.content);
+    assert!(!doc.content.contains("HiddenNote"), "{}", doc.content);
+    assert!(!doc.content.contains("<bold>"), "{}", doc.content);
+}
+
+#[test]
 fn decoded_bytes_are_shared_across_attached_messages() {
     let mut loader = Loader::default();
     loader.options.limits.max_archive_bytes = 9;

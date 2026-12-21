@@ -268,6 +268,8 @@ impl Reader<'_, '_> {
                 text = Cow::Owned(unflow(raw, delete));
             } else if is(part, "text", "calendar") {
                 text = Cow::Owned(calendar(raw));
+            } else if is(part, "text", "enriched") {
+                text = Cow::Owned(enriched(raw));
             } else if raw.contains('\r') {
                 text = Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"));
             }
@@ -288,6 +290,7 @@ impl Reader<'_, '_> {
 fn readable(part: &MessagePart) -> bool {
     is(part, "text", "plain")
         || is(part, "text", "html")
+        || is(part, "text", "enriched")
         || is(part, "text", "calendar")
         || is(part, "text", "csv")
         || is(part, "text", "tab-separated-values")
@@ -298,6 +301,100 @@ fn readable(part: &MessagePart) -> bool {
         || is(part, "message", "disposition-notification")
         || is(part, "message", "global-disposition-notification")
         || is(part, "message", "global-headers")
+}
+
+/// Render RFC 1896 `text/enriched` into plain text: unescape `<<`, strip
+/// formatting commands along with `<param>` and `<comment>` bodies, fold single
+/// line breaks outside `<nofill>`, and turn `n >= 2` line breaks into `n - 1`.
+fn enriched(raw: &str) -> String {
+    let text = if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut param_depth = 0usize;
+    let mut comment_depth = 0usize;
+    let mut nofill_depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let visible = param_depth == 0 && comment_depth == 0;
+        if bytes[i] == b'<' {
+            if bytes.get(i + 1) == Some(&b'<') {
+                if visible {
+                    out.push('<');
+                }
+                i += 2;
+                continue;
+            }
+            let end_limit = (i + 63).min(bytes.len());
+            if let Some(rel_end) = bytes[i + 1..end_limit].iter().position(|&b| b == b'>') {
+                let inner = &text[i + 1..i + 1 + rel_end];
+                let closing = inner.starts_with('/');
+                let name = inner.strip_prefix('/').unwrap_or(inner);
+                if !name.is_empty()
+                    && name.len() <= 60
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    if name.eq_ignore_ascii_case("param") {
+                        if closing {
+                            param_depth = param_depth.saturating_sub(1);
+                        } else {
+                            param_depth = param_depth.saturating_add(1);
+                        }
+                    } else if name.eq_ignore_ascii_case("comment") {
+                        if closing {
+                            comment_depth = comment_depth.saturating_sub(1);
+                        } else {
+                            comment_depth = comment_depth.saturating_add(1);
+                        }
+                    } else if name.eq_ignore_ascii_case("nofill") {
+                        if closing {
+                            nofill_depth = nofill_depth.saturating_sub(1);
+                        } else {
+                            nofill_depth = nofill_depth.saturating_add(1);
+                        }
+                    }
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+            if visible {
+                out.push('<');
+            }
+            i += 1;
+        } else if bytes[i] == b'\n' {
+            let mut count = 0usize;
+            while i < bytes.len() && bytes[i] == b'\n' {
+                count += 1;
+                i += 1;
+            }
+            if visible {
+                if nofill_depth > 0 {
+                    for _ in 0..count {
+                        out.push('\n');
+                    }
+                } else if count == 1 {
+                    if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                        out.push(' ');
+                    }
+                } else {
+                    for _ in 0..(count - 1).min(2) {
+                        out.push('\n');
+                    }
+                }
+            }
+        } else {
+            let rest = &text[i..];
+            let next = rest.find(['<', '\n']).unwrap_or(rest.len());
+            if visible {
+                out.push_str(&rest[..next]);
+            }
+            i += next;
+        }
+    }
+    out
 }
 
 /// Unfold RFC 5545 §3.1 lines and extract readable fields from VEVENT, VTODO,
@@ -531,7 +628,9 @@ fn shown(part: &MessagePart) -> bool {
     let attached = disposition.is_some_and(|d| d.is_attachment());
     let inline = disposition.is_some_and(|d| d.is_inline());
     let named = part.attachment_name().is_some();
-    (is(part, "text", "plain") || is(part, "text", "html")) && !attached && (inline || !named)
+    (is(part, "text", "plain") || is(part, "text", "html") || is(part, "text", "enriched"))
+        && !attached
+        && (inline || !named)
 }
 
 /// How a reader knows a part that is not read: by its file name, else by its
