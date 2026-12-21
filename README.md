@@ -245,12 +245,12 @@ over the files for which the reader gave words.
 Counted over all words together, a few very large files decide the result. Xberg, MarkItDown and Docling cut the largest
 workbooks short or do not read them, and give 22 %, 29 % and 51 % of all Excel words, DocTwill 100 % and Tika 99 %
 (0.2.0); these sums are on [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only). Tika
-ran with its default settings, which also print slide masters and speaker notes. Counted on the 73,056 PDF and Office
-files, among the 104,049 new public files, in which a person sees words. `ingest()` was not run on these files, and the
-count of words that are really there would take the words that it adds on purpose, such as formulas and macros in words,
-for words that are not there. Excel counts values the way the sheet shows them, so 12.5 % and not 0.125. In PDF,
-DocTwill leaves out page numbers and repeated page headers on purpose and lists them in `metadata["page_furniture"]`;
-that is part of its gap to Tika.
+ran with its default settings, which also print slide masters. Counted on the 73,056 PDF and Office files, among the
+104,049 new public files, in which a person sees words. `ingest()` was not run on these files, and the count of words
+that are really there would count the words that it adds on purpose, such as formulas and macros in words, as words that
+are not there. Excel counts values the way the sheet shows them, so 12.5 % and not 0.125. In PDF, DocTwill leaves out
+page numbers and repeated page headers on purpose and lists them in `metadata["page_furniture"]`; that is part of its
+gap to Tika.
 
 ### Speed
 

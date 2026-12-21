@@ -94,9 +94,9 @@ text in any reader:
 
 **Words found** (recall) and **words that are really there** (precision), counted on the 73,056 PDF and Office files of
 the new public files in which a person sees words (PDF 26,351, Word 19,818, PowerPoint 9,189, Excel 11,781, Excel with
-macros 5,917). `ingest()` was not run on these files either, and the count of words that are really there would take the
-words that it adds on purpose, such as formulas and macros in words and the headings and column names around a hit, for
-words that are not there: it counts each word only as often as a person sees it in the file.
+macros 5,917). `ingest()` was not run on these files either, and the count of words that are really there would count
+the words that it adds on purpose, such as formulas and macros in words and the headings and column names around a hit,
+as words that are not there: it counts each word only as often as a person sees it in the file.
 
 Words found, average over the files:
 
