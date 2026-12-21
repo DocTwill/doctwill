@@ -1911,23 +1911,43 @@ impl XYCutStrategy {
         // that exposed this has `no` five points after `is` and `file` ten
         // points after `no`: the corridor runs through the middle of a line.
         let band = |y: f32| (y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
-        // Per row: (left, ink right, has letters, font size), non-crossing.
-        let mut rows: std::collections::BTreeMap<i32, Vec<(f32, f32, bool, f32)>> =
+        let span_ink_right = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_end().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.left();
+            }
+            let raw_right = if trimmed == all {
+                s.bbox.right()
+            } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
+                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
+                    .clamp(s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
+            };
+            let max_ink = s.bbox.left() + trimmed as f32 * (s.font_size * 0.70).max(3.5);
+            raw_right.min(max_ink)
+        };
+        // Per row: (left, ink right, has letters, font size, is_crossing).
+        // Include crossing spans so a long left-side prose run (>55% of measure)
+        // followed by a short inline code/italic run at the right margin is still
+        // recognised as one continuous divided row; standalone banner headings
+        // have no right-side span and are skipped by `letters_left && letters_right`.
+        let mut rows: std::collections::BTreeMap<i32, Vec<(f32, f32, bool, f32, bool)>> =
             std::collections::BTreeMap::new();
         for (&i, &crossing) in indices.iter().zip(crosses.iter()) {
-            if crossing {
+            let s = &all_spans[i];
+            if s.text.trim().is_empty() {
                 continue;
             }
-            let s = &all_spans[i];
             let letters = s.text.chars().any(|c| c.is_alphabetic());
-            let chars = s.text.chars().filter(|c| !c.is_whitespace()).count().max(1) as f32;
-            let ink_right =
-                (s.bbox.left() + chars * (s.font_size * 0.45).max(2.5)).min(s.bbox.right());
+            let ink_right = span_ink_right(s);
             rows.entry(band(s.bbox.y)).or_default().push((
                 s.bbox.left(),
                 ink_right,
                 letters,
                 s.font_size,
+                crossing,
             ));
         }
         let (mut divided, mut divided_with_text) = (0usize, 0usize);
@@ -1939,14 +1959,37 @@ impl XYCutStrategy {
             }
             divided += 1;
             let continues_the_row = runs.iter().any(|r| {
-                if !r.2 || r.0 < corridor.0 || r.1 > corridor.1 {
+                if r.4 || !r.2 || r.0 < corridor.0 || r.1 > corridor.1 {
                     return false;
                 }
                 let word_space = 1.5 * r.3;
                 runs.iter()
-                    .any(|l| l.1 <= r.0 + 0.5 && r.0 - l.1 <= word_space && l.0 < r.0)
+                    .any(|l| !l.4 && l.1 <= r.0 + 0.5 && r.0 - l.1 <= word_space && l.0 < r.0)
             });
-            if continues_the_row {
+            // Single-column lines broken into adjacent spans by inline font
+            // switches (italic/bold/monospace code) often span well past the
+            // corridor rather than fitting inside it: the rightmost run starting
+            // left of `split_x` either crosses `split_x` itself or stops within
+            // one ordinary word space (`<= 0.75 em`) of the leftmost right-side
+            // run. Real two-column gutters are at least ~1.0 em wide.
+            let bridges_split = {
+                let left_edge = runs
+                    .iter()
+                    .filter(|r| r.0 < split_x)
+                    .max_by(|a, b| crate::utils::safe_float_cmp(a.1, b.1));
+                let right_edge = runs
+                    .iter()
+                    .filter(|r| r.0 >= split_x)
+                    .min_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+                if let (Some(l), Some(r)) = (left_edge, right_edge) {
+                    let em = l.3.max(r.3).max(1.0);
+                    let word_gap = 0.75 * em;
+                    l.1 >= split_x - word_gap && (r.0 - l.1) <= word_gap
+                } else {
+                    false
+                }
+            };
+            if continues_the_row || bridges_split {
                 divided_with_text += 1;
             }
         }
@@ -2616,5 +2659,127 @@ impl ReadingOrderStrategy for XYCutStrategy {
 
     fn name(&self) -> &'static str {
         "XYCutStrategy"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Rect;
+
+    fn span(text: &str, x: f32, y: f32, w: f32, fs: f32, seq: usize) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            bbox: Rect::new(x, y, w, fs),
+            font_size: fs,
+            sequence: seq,
+            ..TextSpan::default()
+        }
+    }
+
+    #[test]
+    fn single_column_prose_with_inline_code_and_listing_is_not_column_split() {
+        // A single-column technical page: full-measure prose lines broken into
+        // adjacent spans by inline monospace identifiers (gap 3-5 pt = 0.25-0.40 em),
+        // above a left-aligned code listing (narrower than 60% of measure) and a
+        // bottom discussion paragraph. XY-Cut must NOT slice the prose lines at a
+        // spurious mid-page projection trough and shove their right halves to the end.
+        let mut spans = Vec::new();
+        let mut seq = 0;
+        let mut push = |text: &str, x: f32, y: f32, w: f32, fs: f32| {
+            spans.push(span(text, x, y, w, fs, seq));
+            seq += 1;
+        };
+        // Running header with right-aligned page number
+        push("A.2. STRUCTURAL PATTERNS", 113.0, 735.0, 172.0, 12.0);
+        push("105", 484.0, 735.0, 18.0, 12.0);
+        // Top prose paragraph with inline code font switches (3-5 pt gaps)
+        push("Part.", 113.0, 703.0, 32.0, 12.0);
+        push("CheckFunctionality", 154.0, 703.0, 129.0, 12.0);
+        push("overrides the embedded", 288.0, 703.0, 135.0, 12.0);
+        push("DefaultCom-", 428.0, 703.0, 76.0, 12.0);
+        push("positePart.CheckFunctionality.", 113.0, 685.0, 211.0, 12.0);
+        push("CheckFunctionality", 328.0, 685.0, 129.0, 12.0);
+        push("prints a", 461.0, 685.0, 41.0, 12.0);
+        push(
+            "message on the console and then calls",
+            113.0,
+            667.0,
+            202.0,
+            12.0,
+        );
+        push("CheckFunctionality", 318.0, 667.0, 129.0, 12.0);
+        push("of the em-", 450.0, 667.0, 54.0, 12.0);
+        push(
+            "bedded type. The implementation of",
+            113.0,
+            649.0,
+            191.0,
+            12.0,
+        );
+        push("Engine", 307.0, 649.0, 43.0, 12.0);
+        push("and Tire are similar to Car,", 353.0, 649.0, 150.0, 12.0);
+        push("but omitted for brevity.", 113.0, 631.0, 123.0, 12.0);
+        // Dense left-aligned code listing (creates strong left density peak)
+        for i in 0..18 {
+            let y = 590.0 - i as f32 * 14.0;
+            push("engine.Add(NewPiston())", 113.0, y, 115.0, 8.0);
+        }
+        // Bottom paragraph with inline code word at the right margin
+        push("Discussion", 113.0, 190.0, 60.0, 12.0);
+        push(
+            "Like in Java, interfaces can be extended in Go too. This is",
+            185.0,
+            190.0,
+            317.0,
+            12.0,
+        );
+        push(
+            "done by one interface embedding another interface. Interfaces can embed",
+            113.0,
+            172.0,
+            389.0,
+            12.0,
+        );
+        push(
+            "multiple interfaces. In the example above the interface",
+            113.0,
+            154.0,
+            293.0,
+            12.0,
+        );
+        push("CompositePart", 409.0, 154.0, 93.0, 12.0);
+
+        let strat = XYCutStrategy::default();
+        let ordered = strat.apply(spans, &ReadingOrderContext::new()).unwrap();
+        let texts: Vec<&str> = ordered.iter().map(|s| s.span.text.as_str()).collect();
+        let pos_check = texts
+            .iter()
+            .position(|&t| t == "CheckFunctionality")
+            .unwrap();
+        let pos_overrides = texts
+            .iter()
+            .position(|&t| t == "overrides the embedded")
+            .unwrap();
+        let pos_default = texts.iter().position(|&t| t == "DefaultCom-").unwrap();
+        let pos_posite = texts
+            .iter()
+            .position(|&t| t == "positePart.CheckFunctionality.")
+            .unwrap();
+        assert_eq!(
+            pos_overrides,
+            pos_check + 1,
+            "line 1 was column-split: {texts:?}"
+        );
+        assert_eq!(
+            pos_default,
+            pos_overrides + 1,
+            "line 1 was column-split: {texts:?}"
+        );
+        assert_eq!(
+            pos_posite,
+            pos_default + 1,
+            "line 2 did not follow line 1: {texts:?}"
+        );
     }
 }
