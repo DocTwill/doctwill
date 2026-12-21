@@ -1059,3 +1059,61 @@ def test_pptx_omml_math_formats_structure_and_omits_hidden_runs():
     doc = read(deck(eq), "math.pptx")
     assert "E/c^{2}=√(x)" in doc.content
     assert "SECRET" not in doc.content
+
+
+@pytest.mark.parametrize("ext", ["doc", "xml"])
+def test_wordprocessingml_2003_xml_reads_prose_tables_and_hides_vanished_text(ext):
+    wml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        b'<?mso-application progid="Word.Document"?>\n'
+        b'<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml" '
+        b'xmlns:wx="http://schemas.microsoft.com/office/word/2003/auxHint" '
+        b'xmlns:o="urn:schemas-microsoft-com:office:office" '
+        b'xmlns:aml="http://schemas.microsoft.com/aml/2001/core">'
+        b"<o:DocumentProperties><o:Title>MetaTitleOnly</o:Title><o:Author>MetaAuthor</o:Author></o:DocumentProperties>"
+        b"<w:styles>"
+        b'<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        b'<w:style w:type="character" w:styleId="HiddenChar"><w:rPr><w:vanish w:val="on"/></w:rPr></w:style>'
+        b"</w:styles>"
+        b"<w:body><wx:sect>"
+        b'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Annual Report</w:t></w:r></w:p>'
+        b"<w:p>"
+        b"<w:r><w:rPr><w:b/></w:rPr><w:t>Summary</w:t></w:r>"
+        b"<w:r><w:t>: see </w:t></w:r>"
+        b'<w:hlink w:dest="https://example.org/spec"><w:r><w:t>Spec</w:t></w:r></w:hlink>'
+        b"<w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET_DIRECT</w:t></w:r>"
+        b"<w:r><w:t> and </w:t></w:r>"
+        b'<w:r><w:rPr><w:rStyle w:val="HiddenChar"/></w:rPr><w:t>SECRET_STYLE</w:t></w:r>'
+        b'<aml:annotation aml:id="1" w:type="Word.Deletion"><w:r><w:delText>OLD_DELETED</w:delText></w:r></aml:annotation>'
+        b'<aml:annotation aml:id="2" aml:author="Alice" w:type="Word.Comment">'
+        b"<aml:content><w:p><w:r><w:t>Check figures</w:t></w:r></w:p></aml:content></aml:annotation>"
+        b"</w:p>"
+        b"<w:p><w:r><w:t>Intro before inline table</w:t></w:r>"
+        b"<w:tbl><w:tr>"
+        b'<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Quarter</w:t></w:r></w:p></w:tc>'
+        b"</w:tr><w:tr>"
+        b"<w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc>"
+        b"<w:tc><w:p><w:r><w:t>120</w:t></w:r></w:p></w:tc>"
+        b"</w:tr></w:tbl></w:p>"
+        b'<w:sectPr><w:hdr w:type="odd"><w:p><w:r><w:t>Running Header</w:t></w:r></w:p></w:hdr>'
+        b'<w:hdr w:type="even"><w:p><w:r><w:t>UnusedEvenHeader</w:t></w:r></w:p></w:hdr></w:sectPr>'
+        b"</wx:sect></w:body></w:wordDocument>"
+    )
+    doc = doctwill.load_bytes(f"report.{ext}", wml)
+    assert "# Annual Report" in doc.content
+    assert "**Summary**" in doc.content
+    assert "[Spec](https://example.org/spec)" in doc.content
+    assert "Running Header" in doc.content
+    assert "Comment (Alice)" in doc.content and "Check figures" in doc.content
+    assert len(doc.tables) == 1
+    assert 'colspan="2"' in doc.content and "Quarter" in doc.content
+    assert "Q1" in doc.content and "120" in doc.content
+    for banned in (
+        "SECRET_DIRECT",
+        "SECRET_STYLE",
+        "OLD_DELETED",
+        "UnusedEvenHeader",
+        "/wordDocument/styles",
+    ):
+        assert banned not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 2}

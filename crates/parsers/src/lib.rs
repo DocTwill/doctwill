@@ -94,6 +94,7 @@ mod uncached;
 mod unseen;
 mod without_text;
 mod word_pictures;
+mod wordml;
 pub mod workbook;
 mod xml_salvage;
 use doctwill_core::{Builder, Format, Result, invalid};
