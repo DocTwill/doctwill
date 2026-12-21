@@ -44,7 +44,6 @@ impl<'a> Notes<'a> {
         package::Package::open(bytes).map(Self)
     }
 
-
     /// The cells of one sheet part that hold a note or a comment.
     pub(crate) fn cells(&mut self, part: &str) -> impl Iterator<Item = (u32, u32)> {
         notes::read(&mut self.0, part).into_keys()

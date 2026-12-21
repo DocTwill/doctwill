@@ -71,7 +71,6 @@ impl<'a> Package<'a> {
         crate::sheet_media::find(&self.zip, path).is_some()
     }
 
-
     pub fn remaining(&self) -> usize {
         self.left
     }
