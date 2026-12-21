@@ -6048,7 +6048,7 @@ impl<'doc> TextExtractor<'doc> {
                 );
                 current.text.push('.');
                 current.text.push_str(&span.text);
-            } else if cross_font_word_glue || small_caps_glue {
+            } else if cross_font_word_glue || (small_caps_glue && same_mcid) {
                 // Mid-word font/weight change: concatenate without any space
                 // or space-heuristic — these are same-word character runs.
                 //

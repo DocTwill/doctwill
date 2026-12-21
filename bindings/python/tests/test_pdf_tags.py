@@ -229,3 +229,31 @@ def test_scrambled_same_line_mcids_inside_one_tagged_block_read_left_to_right(tm
     doc = doctwill.load(write(tmp_path / "scrambled_span.pdf", objects))
     assert "RangeRs in ClassRoom appliCation" in doc.content, doc.content
     assert "Submit application by email." in doc.content, doc.content
+
+
+def test_small_caps_across_distinct_mcids_does_not_duplicate_tail(tmp_path):
+    """When a multi-char run (21pt 'Class') and a smaller touching run (14.7pt
+    'Room') sit in different MCIDs, `merge_spans` must not append 'Room' onto
+    'Class' via `small_caps_glue` while also emitting 'Room' as its own span
+    ('ClassRoomRoom')."""
+    # Helvetica "Class" at 21pt: C(722)+l(222)+a(556)+s(500)+s(500) = 2500 -> 52.5pt -> x=72..124.5
+    content = (
+        b"/Span<</MCID 0>>BDC BT /F 21 Tf 72 700 Td (Class) Tj ET EMC\n"
+        b"/Span<</MCID 1>>BDC BT /F 14.7 Tf 124.5 700 Td (Room) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K 12 0 R>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K[0 1]>>",
+    }
+    doc = doctwill.load(write(tmp_path / "small_caps_mcid.pdf", objects))
+    assert "ClassRoom" in doc.content, doc.content
+    assert "ClassRoomRoom" not in doc.content, doc.content
