@@ -271,7 +271,9 @@ impl Reader<'_, '_> {
             } else if is(part, "text", "vcard") || is(part, "text", "x-vcard") {
                 text = Cow::Owned(vcard(raw));
             } else if is(part, "text", "enriched") {
-                text = Cow::Owned(enriched(raw));
+                text = Cow::Owned(enriched(raw, false));
+            } else if is(part, "text", "richtext") {
+                text = Cow::Owned(enriched(raw, true));
             } else if raw.contains('\r') {
                 text = Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"));
             }
@@ -293,6 +295,7 @@ fn readable(part: &MessagePart) -> bool {
     is(part, "text", "plain")
         || is(part, "text", "html")
         || is(part, "text", "enriched")
+        || is(part, "text", "richtext")
         || is(part, "text", "calendar")
         || is(part, "text", "vcard")
         || is(part, "text", "x-vcard")
@@ -307,10 +310,11 @@ fn readable(part: &MessagePart) -> bool {
         || is(part, "message", "global-headers")
 }
 
-/// Render RFC 1896 `text/enriched` into plain text: unescape `<<`, strip
-/// formatting commands along with `<param>` and `<comment>` bodies, fold single
-/// line breaks outside `<nofill>`, and turn `n >= 2` line breaks into `n - 1`.
-fn enriched(raw: &str) -> String {
+/// Render RFC 1896 `text/enriched` (and RFC 1341 `text/richtext` when `richtext`
+/// is true) into plain text: unescape `<<` (or `<lt>`), strip formatting commands
+/// along with `<param>` and `<comment>` bodies, honor `<nofill>`/`<nl>`/`<np>`,
+/// and fold soft line breaks.
+fn enriched(raw: &str, richtext: bool) -> String {
     let text = if raw.contains('\r') {
         Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
@@ -325,7 +329,7 @@ fn enriched(raw: &str) -> String {
     while i < bytes.len() {
         let visible = param_depth == 0 && comment_depth == 0;
         if bytes[i] == b'<' {
-            if bytes.get(i + 1) == Some(&b'<') {
+            if !richtext && bytes.get(i + 1) == Some(&b'<') {
                 if visible {
                     out.push('<');
                 }
@@ -353,11 +357,21 @@ fn enriched(raw: &str) -> String {
                         } else {
                             comment_depth = comment_depth.saturating_add(1);
                         }
-                    } else if name.eq_ignore_ascii_case("nofill") {
+                    } else if name.eq_ignore_ascii_case("nofill")
+                        || (richtext && name.eq_ignore_ascii_case("verbatim"))
+                    {
                         if closing {
                             nofill_depth = nofill_depth.saturating_sub(1);
                         } else {
                             nofill_depth = nofill_depth.saturating_add(1);
+                        }
+                    } else if richtext && !closing && visible {
+                        if name.eq_ignore_ascii_case("lt") {
+                            out.push('<');
+                        } else if name.eq_ignore_ascii_case("nl") {
+                            out.push('\n');
+                        } else if name.eq_ignore_ascii_case("np") {
+                            out.push_str("\n\n");
                         }
                     }
                     i += rel_end + 2;
@@ -379,7 +393,7 @@ fn enriched(raw: &str) -> String {
                     for _ in 0..count {
                         out.push('\n');
                     }
-                } else if count == 1 {
+                } else if richtext || count == 1 {
                     if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
                         out.push(' ');
                     }
@@ -766,7 +780,10 @@ fn shown(part: &MessagePart) -> bool {
     let attached = disposition.is_some_and(|d| d.is_attachment());
     let inline = disposition.is_some_and(|d| d.is_inline());
     let named = part.attachment_name().is_some();
-    (is(part, "text", "plain") || is(part, "text", "html") || is(part, "text", "enriched"))
+    (is(part, "text", "plain")
+        || is(part, "text", "html")
+        || is(part, "text", "enriched")
+        || is(part, "text", "richtext"))
         && !attached
         && (inline || !named)
 }

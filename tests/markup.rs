@@ -1927,6 +1927,24 @@ fn mail_reads_rfc1896_text_enriched_parts() {
     assert!(!doc.content.contains("Helvetica"), "{}", doc.content);
     assert!(!doc.content.contains("HiddenNote"), "{}", doc.content);
     assert!(!doc.content.contains("<bold>"), "{}", doc.content);
+
+    let legacy = concat!(
+        "Subject: Legacy Richtext\r\n",
+        "Content-Type: text/richtext; charset=us-ascii\r\n\r\n",
+        "<bold>Richtext Title</bold><nl><nl>",
+        "Ratio <lt> 5\r\nand <italic>more</italic><comment>Hidden</comment><nl>",
+        "Tail.\r\n",
+    );
+    let rdoc = read("rich.eml", legacy);
+    assert!(rdoc.warnings.is_empty(), "{:?}", rdoc.warnings);
+    assert!(
+        rdoc.content
+            .contains("Richtext Title\n\nRatio < 5 and more\nTail."),
+        "{}",
+        rdoc.content
+    );
+    assert!(!rdoc.content.contains("Hidden"), "{}", rdoc.content);
+    assert!(!rdoc.content.contains("<nl>"), "{}", rdoc.content);
 }
 
 #[test]
