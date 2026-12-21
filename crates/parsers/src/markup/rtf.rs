@@ -189,6 +189,15 @@ struct Math {
 }
 
 #[derive(Default)]
+struct ShapeProps {
+    depth: usize,
+    hidden: bool,
+    gtext: Option<String>,
+    gtext_off: bool,
+    has_textbox: bool,
+}
+
+#[derive(Default)]
 struct Field {
     instruction: String,
     place: Place,
@@ -290,6 +299,8 @@ struct Reader<'a> {
     picture: Option<PictureBuf>,
     /// The name and value of the shape property being read.
     property: (String, String),
+    /// Active shape property scopes (for WordArt/Watermark `gtextUNICODE` & `fHidden`).
+    shape_props: Vec<ShapeProps>,
     reading: bool,
     /// Without OCR, collect embedded EMF/WMF metafiles to extract vector text.
     metafiles: bool,
@@ -356,6 +367,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         problem: None,
         picture: None,
         property: (String::new(), String::new()),
+        shape_props: vec![],
         reading: session.ocr(),
         metafiles: !session.ocr()
             && (memchr::memmem::find(bytes, b"emfblip").is_some()
@@ -533,6 +545,35 @@ impl Reader<'_> {
             self.flat.close();
             return Ok(());
         }
+        if self
+            .shape_props
+            .last()
+            .is_some_and(|shape| shape.depth == self.stack.len())
+            && let Some(shape) = self.shape_props.pop()
+            && let Some(text) = shape.gtext
+        {
+            if shape.hidden
+                || self.state.place == Place::Concealed
+                || self.state.look.hidden
+                || self.state.look.deleted
+            {
+                if matches!(self.state.end, End::Concealed) {
+                    self.omitted_text = true;
+                } else {
+                    self.hidden += 1;
+                }
+            } else if !shape.gtext_off && !shape.has_textbox {
+                self.room = self.room.checked_sub(text.len()).ok_or(Error::Limit(
+                    "max_output_bytes",
+                    self.limits.max_output_bytes,
+                ))?;
+                self.flow().frames.push(Block::Text {
+                    text,
+                    level: None,
+                    entry: None,
+                });
+            }
+        }
         let mut hides = false;
         match self.state.end {
             End::Nothing => {}
@@ -548,8 +589,26 @@ impl Reader<'_> {
             End::Property => {
                 // A shape with this property is neither displayed nor printed.
                 let (name, value) = std::mem::take(&mut self.property);
-                hides = name.trim() == "fHidden"
-                    && value.trim().parse::<i64>().is_ok_and(|value| value != 0);
+                let name = name.trim();
+                let val = value.trim();
+                if name == "fHidden" {
+                    hides = val.parse::<i64>().is_ok_and(|value| value != 0);
+                    if hides && let Some(shape) = self.shape_props.last_mut() {
+                        shape.hidden = true;
+                    }
+                } else if name == "fGtext" {
+                    if val.parse::<i64>().is_ok_and(|value| value == 0)
+                        && let Some(shape) = self.shape_props.last_mut()
+                    {
+                        shape.gtext_off = true;
+                    }
+                } else if name == "gtextUNICODE"
+                    && !val.is_empty()
+                    && !val.starts_with('\0')
+                    && let Some(shape) = self.shape_props.last_mut()
+                {
+                    shape.gtext = Some(val.to_owned());
+                }
             }
             End::Math => {
                 if let Some(math) = self.math.pop()
@@ -816,11 +875,18 @@ impl Reader<'_> {
             }
             // Writers put the properties of a shape before its text box.
             Place::Name | Place::Value => {
-                let kept = match self.state.place {
-                    Place::Name => &mut self.property.0,
-                    _ => &mut self.property.1,
+                let (kept, limit) = match self.state.place {
+                    Place::Name => (&mut self.property.0, 32),
+                    _ => {
+                        let limit = if self.property.0.trim() == "gtextUNICODE" {
+                            4096
+                        } else {
+                            32
+                        };
+                        (&mut self.property.1, limit)
+                    }
                 };
-                if kept.len() + text.len() > 32 {
+                if kept.len() + text.len() > limit {
                     // Longer than a name or value that hides a shape: it
                     // matches none.
                     kept.clear();
@@ -949,6 +1015,14 @@ impl Reader<'_> {
             return Ok(());
         }
         if matches!(self.state.place, Place::Omitted | Place::Concealed) {
+            if word == "sp"
+                && self.state.place == Place::Concealed
+                && self.shape_props.last().is_some_and(|shape| shape.hidden)
+            {
+                self.state.end = End::Property;
+                self.state.place = Place::Property;
+                return Ok(());
+            }
             if matches!(
                 word,
                 "pict" | "objdata" | "nonshppict" | "shppict" | "sp" | "shprslt"
@@ -1248,10 +1322,23 @@ impl Reader<'_> {
                 {
                     shape.has_shape = true;
                 }
+                if self
+                    .shape_props
+                    .last()
+                    .is_none_or(|shape| shape.depth < self.stack.len())
+                {
+                    self.shape_props.push(ShapeProps {
+                        depth: self.stack.len(),
+                        ..ShapeProps::default()
+                    });
+                }
                 Place::Shape
             }
             "shptxt" | "dptxbxtext" => {
                 if place == Place::Shape {
+                    if let Some(shape) = self.shape_props.last_mut() {
+                        shape.has_textbox = true;
+                    }
                     if self.state.look.hidden || self.state.look.deleted {
                         self.omit(self.state.look.deleted || self.state.look.hidden);
                     } else {

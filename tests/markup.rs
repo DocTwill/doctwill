@@ -1130,6 +1130,33 @@ fn rtf_reads_the_text_box_of_a_shape_unless_the_shape_is_hidden() {
 }
 
 #[test]
+fn rtf_reads_wordart_and_watermark_gtext_unless_hidden_or_disabled() {
+    let prop = |name: &str, value: &str| format!(r"{{\sp{{\sn {name}}}{{\sv {value}}}}}");
+    let shape = |a: (&str, &str), b: (&str, &str)| {
+        format!(
+            r"{{\shp{{\*\shpinst{}{}}}}}",
+            prop(a.0, a.1),
+            prop(b.0, b.1)
+        )
+    };
+    let doc = rtf(&format!(
+        r"{{\rtf1\ansi{{\header \pard{}}}{}{}{}{}Body text\par}}",
+        shape(("gtextUNICODE", "CONFIDENTIAL"), ("fGtext", "1")),
+        shape(("gtextUNICODE", "Quarterly Banner"), ("fHidden", "0")),
+        shape(("gtextUNICODE", "HiddenAfterGtext"), ("fHidden", "1")),
+        shape(("fHidden", "1"), ("gtextUNICODE", "HiddenBeforeGtext")),
+        shape(("gtextUNICODE", "DisabledGtext"), ("fGtext", "0")),
+    ));
+    assert!(doc.content.contains("Body text"), "{}", doc.content);
+    assert!(doc.content.contains("CONFIDENTIAL"), "{}", doc.content);
+    assert!(doc.content.contains("Quarterly Banner"), "{}", doc.content);
+    for hidden in ["HiddenAfterGtext", "HiddenBeforeGtext", "DisabledGtext"] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(unseen(&doc), r#"{"text":2}"#);
+}
+
+#[test]
 fn rtf_that_is_damaged_or_hostile_fails_cleanly() {
     let doc = rtf(r"{\rtf1\ansi Hello {\b world");
     assert_eq!(doc.content, "Hello **world**");
