@@ -1609,3 +1609,57 @@ def test_docx_mce_alternate_content_requires_word_extensions_and_multi_prefix():
     assert "CASE_C_INNER_FALLBACK" not in doc.content and "CASE_C_OUTER_FALLBACK" not in doc.content
     assert "CASE_D_REBOUND" in doc.content and "CASE_D_FALLBACK" not in doc.content
     assert "CASE_E_SHOULD_DROP" not in doc.content
+
+
+def test_docx_tracked_deleted_table_rows_are_omitted():
+    # Table 1: plain row, tracked-deleted row, inserted row
+    tbl1 = (
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>PLAIN_ROW</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>PLAIN_VAL</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="2" w:author="A"><w:r><w:delText>DELETED_ROW</w:delText></w:r></w:del></w:p></w:tc>'
+        '<w:tc><w:p><w:del w:id="3" w:author="A"><w:r><w:delText>DELETED_VAL</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        '<w:tr><w:trPr><w:ins w:id="4" w:author="A"/></w:trPr>'
+        "<w:tc><w:p><w:r><w:t>INSERTED_ROW</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>INSERTED_VAL</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl>"
+    )
+    # Table 2: all rows tracked-deleted (inserted then deleted) -> table disappears cleanly
+    tbl2 = (
+        "<w:tbl>"
+        '<w:tr><w:trPr><w:ins w:id="5" w:author="A"/><w:del w:id="6" w:author="B"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="7" w:author="B"><w:r><w:delText>GONE_ALL</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        "</w:tbl>"
+    )
+    # Table 3: deleted row held vMerge restart; following kept row's continuation must not merge into row 0
+    tbl3 = (
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>TOP_CELL</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>TOP_RIGHT</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="8" w:author="A"/></w:trPr>'
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>'
+        '<w:p><w:del w:id="9" w:author="A"><w:r><w:delText>DEL_SPAN_START</w:delText></w:r></w:del></w:p></w:tc>'
+        '<w:tc><w:p><w:del w:id="10" w:author="A"><w:r><w:delText>DEL_RIGHT</w:delText></w:r></w:del></w:p></w:tc></w:tr>'
+        "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>KEPT_CONTINUATION</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>KEPT_RIGHT</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl>"
+    )
+    doc = read(word(tbl1 + tbl2 + tbl3), "deleted_rows.docx", include_table_cells=True)
+    assert len(doc.tables) == 2
+    assert doc.tables[0]["rows"] == 2
+    assert [(c["row"], c["column"], c["text"]) for c in doc.tables[0]["cells"]] == [
+        (1, 1, "PLAIN_ROW"),
+        (1, 2, "PLAIN_VAL"),
+        (2, 1, "INSERTED_ROW"),
+        (2, 2, "INSERTED_VAL"),
+    ]
+    assert "|  |" not in doc.content
+    assert "DELETED_ROW" not in doc.content and "GONE_ALL" not in doc.content
+    assert doc.tables[1]["rows"] == 2
+    assert [(c["row"], c["column"], c["rowspan"], c["text"]) for c in doc.tables[1]["cells"]] == [
+        (1, 1, 1, "TOP_CELL"),
+        (1, 2, 1, "TOP_RIGHT"),
+        (2, 1, 1, "KEPT_CONTINUATION"),
+        (2, 2, 1, "KEPT_RIGHT"),
+    ]

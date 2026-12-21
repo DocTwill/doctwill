@@ -70,6 +70,7 @@ impl Content {
         let ptab = memmem::find(xml.as_bytes(), b"ptab").is_some();
         let canvas = has_canvas(xml);
         let hmerge = memmem::find(xml.as_bytes(), b"hMerge").is_some();
+        let del_row = has_deleted_row(xml);
         let fields = (memmem::find(xml.as_bytes(), b"fldSimple").is_some()
             || memmem::find(xml.as_bytes(), b"instrText").is_some())
             && super::fields::has_utf8_keyword(xml);
@@ -78,6 +79,7 @@ impl Content {
             && !ptab
             && !canvas
             && !hmerge
+            && !del_row
             && !fields
             && !misplaced
             && !needs_alternate_resolution(xml)
@@ -163,7 +165,11 @@ impl Content {
                     through = node.range().end;
                     edits.push((node.range(), replacement));
                 }
-                "tbl" if word(node) => self.table(node, xml, &mut edits)?,
+                "tbl" if word(node) => {
+                    if !del_row || !self.strip_deleted_rows(node, &mut edits)? {
+                        self.table(node, xml, &mut edits)?;
+                    }
+                }
                 // A break belongs in a run. Some generators write it in the
                 // paragraph itself, where the reader would skip it and join
                 // the words on either side; LibreOffice shows the break
@@ -1274,4 +1280,182 @@ impl Content {
         edits.push((last.range().end..node.range().end, String::new()));
         Ok(())
     }
+
+    /// Omit tracked-deleted table rows (`<w:tr><w:trPr><w:del .../></w:trPr>`,
+    /// ECMA-376 §17.13.5.6) so deleted rows do not emit blank `|  |` rows, and
+    /// promote any `<w:vMerge/>` continuation on the following kept row whose
+    /// vertical span began on a deleted row. Returns `Ok(true)` when the entire
+    /// `<w:tbl>` was deleted.
+    fn strip_deleted_rows(&mut self, tbl: Node<'_, '_>, edits: &mut Edits) -> Result<bool> {
+        let mut rows = Vec::new();
+        collect_table_rows(tbl, &mut rows);
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let mut deleted = Vec::new();
+        let mut kept = 0usize;
+        let mut broken_vmerge = std::collections::HashSet::new();
+        for &tr in &rows {
+            let start_col = row_grid_before(tr);
+            if tr_is_deleted(tr) {
+                let mut col = start_col;
+                for tc in row_cells(tr) {
+                    let span = cell_grid_span(tc);
+                    if matches!(cell_vmerge(tc), Some((_, true))) {
+                        for c in col..col + span {
+                            broken_vmerge.insert(c);
+                        }
+                    }
+                    col += span;
+                }
+                deleted.push(tr);
+            } else {
+                kept += 1;
+                if !broken_vmerge.is_empty() {
+                    let mut col = start_col;
+                    for tc in row_cells(tr) {
+                        let span = cell_grid_span(tc);
+                        if (col..col + span).any(|c| broken_vmerge.contains(&c)) {
+                            if let Some((vm, false)) = cell_vmerge(tc) {
+                                let pfx = package::prefix(vm);
+                                let replacement = format!("<{pfx}vMerge {pfx}val=\"restart\"/>");
+                                self.charge(replacement.len().saturating_sub(vm.range().len()))?;
+                                edits.push((vm.range(), replacement));
+                            }
+                            for c in col..col + span {
+                                broken_vmerge.remove(&c);
+                            }
+                        }
+                        col += span;
+                    }
+                }
+            }
+        }
+        if deleted.is_empty() {
+            return Ok(false);
+        }
+        if kept == 0 && !table_has_misplaced_content(tbl) {
+            edits.push((tbl.range(), String::new()));
+            return Ok(true);
+        }
+        for tr in deleted {
+            edits.push((tr.range(), String::new()));
+        }
+        Ok(false)
+    }
+}
+
+fn has_deleted_row(xml: &str) -> bool {
+    let bytes = xml.as_bytes();
+    if memmem::find(bytes, b"trPr").is_none() {
+        return false;
+    }
+    for at in memmem::find_iter(bytes, b"trPr") {
+        if at == 0 || !matches!(bytes[at - 1], b'<' | b':') {
+            continue;
+        }
+        let rest = &bytes[at + 4..];
+        let Some(gt) = memchr::memchr(b'>', rest) else {
+            return false;
+        };
+        if gt > 0 && rest[gt - 1] == b'/' {
+            continue;
+        }
+        let inner = &rest[gt + 1..];
+        let Some(close) = memmem::find(inner, b"trPr") else {
+            return false;
+        };
+        if memmem::find(&inner[..close], b"del").is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_table_rows<'a, 'input>(parent: Node<'a, 'input>, out: &mut Vec<Node<'a, 'input>>) {
+    for child in parent.children().filter(|n| word(*n)) {
+        match child.tag_name().name() {
+            "tr" => out.push(child),
+            "sdt" | "sdtContent" | "customXml" | "ins" | "moveTo" => {
+                collect_table_rows(child, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn tr_is_deleted(tr: Node<'_, '_>) -> bool {
+    tr.children()
+        .find(|n| word(*n) && n.has_tag_name("trPr"))
+        .is_some_and(|pr| pr.children().any(|c| word(c) && c.has_tag_name("del")))
+}
+
+fn row_grid_before(tr: Node<'_, '_>) -> usize {
+    tr.children()
+        .find(|n| word(*n) && n.has_tag_name("trPr"))
+        .and_then(|pr| {
+            pr.children()
+                .find(|c| word(*c) && c.has_tag_name("gridBefore"))
+        })
+        .and_then(|gb| package::attribute(gb, "val"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(0, |n| n.min(63))
+}
+
+fn row_cells<'a, 'input>(tr: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
+    let mut out = Vec::new();
+    fn walk<'a, 'input>(node: Node<'a, 'input>, out: &mut Vec<Node<'a, 'input>>) {
+        for ch in node.children().filter(|n| word(*n)) {
+            match ch.tag_name().name() {
+                "tc" => out.push(ch),
+                "sdt" | "sdtContent" | "customXml" | "ins" | "moveTo" => walk(ch, out),
+                _ => {}
+            }
+        }
+    }
+    walk(tr, &mut out);
+    out
+}
+
+fn cell_grid_span(tc: Node<'_, '_>) -> usize {
+    tc.children()
+        .find(|n| word(*n) && n.has_tag_name("tcPr"))
+        .and_then(|pr| {
+            pr.children()
+                .find(|c| word(*c) && c.has_tag_name("gridSpan"))
+        })
+        .and_then(|gs| package::attribute(gs, "val"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(1, |n| n.clamp(1, 63))
+}
+
+fn cell_vmerge<'a, 'input>(tc: Node<'a, 'input>) -> Option<(Node<'a, 'input>, bool)> {
+    let vm = tc
+        .children()
+        .find(|n| word(*n) && n.has_tag_name("tcPr"))?
+        .children()
+        .find(|c| word(*c) && c.has_tag_name("vMerge"))?;
+    let restart = package::attribute(vm, "val") == Some("restart");
+    Some((vm, restart))
+}
+
+fn table_has_misplaced_content(tbl: Node<'_, '_>) -> bool {
+    tbl.children().filter(|n| word(*n)).any(|ch| {
+        !matches!(
+            ch.tag_name().name(),
+            "tblPr"
+                | "tblGrid"
+                | "tr"
+                | "sdt"
+                | "customXml"
+                | "ins"
+                | "del"
+                | "moveTo"
+                | "moveFrom"
+                | "bookmarkStart"
+                | "bookmarkEnd"
+                | "commentRangeStart"
+                | "commentRangeEnd"
+        )
+    })
 }
