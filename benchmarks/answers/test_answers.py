@@ -1076,7 +1076,9 @@ def test_cleaned_index_projection_applies_to_every_windowed_reader_and_keeps_pas
     md = "| **Metric** | Value |\n| --- | --- |\n| Revenue | `42` |"
     project = panel.projector()
 
-    lib_clean = panel.window_library(rag, "docling", ["0a.pdf"], [("0a.pdf", md)], None, None, project=project)
+    lib_clean = panel.window_library(
+        rag, "docling", ["0a.pdf"], [("0a.pdf", md)], None, None, project=project
+    )
     assert lib_clean.texts == [md]
     assert "|" not in recorded[-1][0] and "---" not in recorded[-1][0] and "**" not in recorded[-1][0]
     assert "Metric" in recorded[-1][0] and "Revenue" in recorded[-1][0] and "42" in recorded[-1][0]
@@ -1134,7 +1136,8 @@ def test_panel_main_uses_cleaned_index_by_default_for_all_windowed_arms(tmp_path
     lane = tmp_path / "docs"
     lane.mkdir()
     (lane / "dev.jsonl").write_text(
-        json.dumps({"id": "q1", "file": "0a.pdf", "format": "pdf", "question": "Alpha?", "answer": "99"}) + "\n"
+        json.dumps({"id": "q1", "file": "0a.pdf", "format": "pdf", "question": "Alpha?", "answer": "99"})
+        + "\n"
     )
 
     rag_file = tmp_path / "rag.py"
@@ -1145,7 +1148,9 @@ def test_panel_main_uses_cleaned_index_by_default_for_all_windowed_arms(tmp_path
     native_calls = []
 
     class FakeLib:
-        def __init__(self, name, files, texts, owners, parents, vectors, markup, sizes=None, spans=None, leads=None):
+        def __init__(
+            self, name, files, texts, owners, parents, vectors, markup, sizes=None, spans=None, leads=None
+        ):
             self.name, self.files, self.texts = name, files, texts
             self.owners = np.asarray(owners, np.int64)
             self.parents = np.asarray(list(parents), np.int64)
@@ -1194,14 +1199,16 @@ def test_panel_main_uses_cleaned_index_by_default_for_all_windowed_arms(tmp_path
     monkeypatch.setattr(
         panel,
         "by_path",
-        lambda name, path: types.SimpleNamespace(
-            build=lambda d: {"commit": "abc", "modified": False},
-            sha256=lambda p: "0" * 64,
-            texts=lambda p: None,
-            write=lambda *a, **k: None,
-        )
-        if name == "bench_identity"
-        else real_by_path(name, path),
+        lambda name, path: (
+            types.SimpleNamespace(
+                build=lambda d: {"commit": "abc", "modified": False},
+                sha256=lambda p: "0" * 64,
+                texts=lambda p: None,
+                write=lambda *a, **k: None,
+            )
+            if name == "bench_identity"
+            else real_by_path(name, path)
+        ),
     )
 
     out_clean = tmp_path / "out_clean"
@@ -1315,7 +1322,10 @@ def test_e1_grade_aggregation_counts_answerable_only_and_never_credits_silent_un
     assert set(grade.groups(unans_declined)) == {("answerable", "no")}
     assert ("all", "all") in set(grade.groups(ans_ok))
 
-    summary = {(s["arm"], s["group"], s["name"]): s for s in grade.summarise([ans_ok, ans_miss, unans_declined, unans_wrong, unans_silent])}
+    summary = {
+        (s["arm"], s["group"], s["name"]): s
+        for s in grade.summarise([ans_ok, ans_miss, unans_declined, unans_wrong, unans_silent])
+    }
     assert summary["doctwill", "all", "all"]["questions"] == 1
     assert summary["doctwill", "all", "all"]["correct"] == 1
     assert summary["pymupdf4llm", "all", "all"]["questions"] == 1

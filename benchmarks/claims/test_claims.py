@@ -2175,7 +2175,9 @@ def test_e1_main_answers_count_answerable_only_and_unanswerable_stand_apart(tmp_
     reported apart as rightly declined (never crediting silent/no-passage readers) and wrongly answered."""
     panel = tmp_path / "panel"
     panel.mkdir()
-    _summary(panel / "summary.csv", {("all", "all"): ("questions", {"doctwill": (5, ""), "pymupdf4llm": (1, "")})})
+    _summary(
+        panel / "summary.csv", {("all", "all"): ("questions", {"doctwill": (5, ""), "pymupdf4llm": (1, "")})}
+    )
     verdicts = ("correct", "correct_cited")
     graded = []
     for fmt in build.FIVE:
@@ -2184,7 +2186,8 @@ def test_e1_main_answers_count_answerable_only_and_unanswerable_stand_apart(tmp_
             q = {"question_id": f"{fmt}-a{i}", "file": f"{fmt}-{i}", "format": fmt, "maker": f"m{i}"}
             q |= {"lane": "x", "type": "direct fact", "needs": "", "answerable": 1}
             graded.append(
-                q | {"arm": "doctwill", "scope": "known", "outcome": "correct", "rule": "exact", "passages": 3}
+                q
+                | {"arm": "doctwill", "scope": "known", "outcome": "correct", "rule": "exact", "passages": 3}
                 | dict.fromkeys(verdicts, 1)
             )
             pdf_ok = int(fmt == "pdf")
