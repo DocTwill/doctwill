@@ -63,7 +63,10 @@ that every reader read, median and largest, in MiB:
 
 **Files that failed** (an error, a time-out, a crash or a memory stop), of the 81,852 PDF and Office files of the
 104,049 new public files (30,000 PDFs for PyMuPDF4LLM; 594 of its 644 are time-outs). A file that a reader finished
-without finding text, such as a scan without OCR, is not counted here. `ingest()` was not counted on its own:
+without finding text, such as a scan without OCR, is not counted here. DocTwill read these files with `load()` only:
+`ingest()` uses the same reader with other settings, among them the formulas and macros of workbooks, the cells of
+tables and references to pictures in PDF, and then cuts the text into passages and adds words, so its failures cannot be
+taken from those of `load()` and are not known:
 
 | Failed | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -91,7 +94,9 @@ text in any reader:
 
 **Words found** (recall) and **words that are really there** (precision), counted on the 73,056 PDF and Office files of
 the new public files in which a person sees words (PDF 26,351, Word 19,818, PowerPoint 9,189, Excel 11,781, Excel with
-macros 5,917).
+macros 5,917). `ingest()` was not run on these files either, and the count of words that are really there would take the
+words that it adds on purpose, such as formulas and macros in words and the headings and column names around a hit, for
+words that are not there: it counts each word only as often as a person sees it in the file.
 
 Words found, average over the files:
 
@@ -158,7 +163,9 @@ Given the right file:
 | Excel with macros, 655 questions | 46.6 % | 47.6 % | 45.8 % | 32.2 % | 27.5 % | 22.6 % | – |
 | Average | 57.0 % | 56.7 % | 59.1 % | 52.7 % | 51.4 % | 44.6 % | – |
 
-**Layout of PDF pages** (olmOCR-bench; how it was run under [Layout of PDF pages](#layout-of-pdf-pages-olmocr-bench)):
+**Layout of PDF pages** (olmOCR-bench; how it was run under [Layout of PDF pages](#layout-of-pdf-pages-olmocr-bench)).
+olmOCR-bench scores the text of a PDF page, which is what `load()` gives; `ingest()`, which gives passages for search,
+was not run on it:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -141,11 +141,14 @@ Placed objects and tables carry their layout, layer and handles, so a person can
 
 Six document readers, the same public files: PDF, Word, PowerPoint and Excel. DocTwill has two columns: `load()`, whose
 text is also what `convert()` gives, and `ingest()`, whose passages are also what `convert(path, to="chunks")` gives.
-Every table has the same columns, and a dash means not measured. In each row, bold marks the highest share or the lowest
-time, memory or count as shown here, and equal values are all bold; rows of right answers have no bold, because no
-second judge graded the answers and the rules allow no claim on them. We ran PyMuPDF4LLM on PDF, the format it is made
-for: its numbers are those of PDF files. DocTwill's numbers were measured with 0.3.1, the rows marked 0.3.0 with 0.3.0,
-the rows marked 0.2.0 with the frozen build of 0.2.0; see [Before you trust these
+Every table has the same columns, and a dash means not measured. `ingest()` has dashes where it was not run: the
+failures and the words come from the frozen build of 0.2.0 reading the 104,049 new public files with `load()`, and
+olmOCR-bench scores the text of a PDF page, which is what `load()` gives, while `ingest()` gives passages for search. It
+was measured where its passages are what is used: right answers, time and memory. In each row, bold marks the highest
+share or the lowest time, memory or count as shown here, and equal values are all bold; rows of right answers have no
+bold, because no second judge graded the answers and the rules allow no claim on them. We ran PyMuPDF4LLM on PDF, the
+format it is made for: its numbers are those of PDF files. DocTwill's numbers were measured with 0.3.1, the rows marked
+0.3.0 with 0.3.0, the rows marked 0.2.0 with the frozen build of 0.2.0; see [Before you trust these
 numbers](#before-you-trust-these-numbers).
 
 The other readers: [Apache Tika](https://tika.apache.org/) 3.3.1, the Java toolkit that extracts text and metadata from
@@ -243,9 +246,11 @@ Counted over all words together, a few very large files decide the result. Xberg
 workbooks short or do not read them, and give 22 %, 29 % and 51 % of all Excel words, DocTwill 100 % and Tika 99 %
 (0.2.0); these sums are on [the README's numbers](docs/results.md#the-readmes-numbers-pdf-and-office-files-only). Tika
 ran with its default settings, which also print slide masters and speaker notes. Counted on the 73,056 PDF and Office
-files, among the 104,049 new public files, in which a person sees words. `ingest()` was not counted on its own. Excel
-counts values the way the sheet shows them, so 12.5 % and not 0.125. In PDF, DocTwill leaves out page numbers and
-repeated page headers on purpose and lists them in `metadata["page_furniture"]`; that is part of its gap to Tika.
+files, among the 104,049 new public files, in which a person sees words. `ingest()` was not run on these files, and the
+count of words that are really there would take the words that it adds on purpose, such as formulas and macros in words,
+for words that are not there. Excel counts values the way the sheet shows them, so 12.5 % and not 0.125. In PDF,
+DocTwill leaves out page numbers and repeated page headers on purpose and lists them in `metadata["page_furniture"]`;
+that is part of its gap to Tika.
 
 ### Speed
 
