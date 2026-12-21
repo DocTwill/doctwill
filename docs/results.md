@@ -1,61 +1,63 @@
 # Results against five other readers
 
-DocTwill, as frozen for 0.2.0, and five other readers read the same files: [Apache Tika](https://tika.apache.org/) 3.3.1,
+DocTwill and five other readers read the same files: [Apache Tika](https://tika.apache.org/) 3.3.1,
 [Xberg](https://github.com/xberg-io/xberg) 1.5.5 (formerly Kreuzberg), [MarkItDown](https://github.com/microsoft/markitdown)
 0.1.10, [Docling](https://github.com/docling-project/docling) 2.159.0 and [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/)
 2.2. † marks the two that read the page layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules.
-The rules for every number and claim of this page were fixed before the first held-out score:
+The first section gives the README's numbers, measured with DocTwill 0.3.1 as it says there; every later section names
+in its first sentence the version that it holds. The rules for every number and claim of this page were fixed before the first held-out score:
 [CONDITIONS.md](../benchmarks/claims/CONDITIONS.md).
 
 ## The README's numbers: PDF and Office files only
 
-The README's tables, each number with the counts behind it, measured with the frozen build of 0.2.0. DocTwill `load()`
-is `doctwill` in the files of the benchmark, `ingest()` is `doctwill-ingest`. A dash means not measured; PyMuPDF4LLM was
-run on PDF only.
+The README's tables, each number with the counts behind it, measured with 0.3.1; the failures and the words come from
+the frozen build of 0.2.0, whose reading of the 104,049 new public files was not repeated; the time and the memory come
+from 0.3.0. DocTwill `load()` is `doctwill` in the files of the benchmark, `ingest()` is `doctwill-ingest`. A dash means
+not measured; PyMuPDF4LLM was run on PDF only.
 
-**Time.** Seconds over the PDF and Office files that every reader read, by format (PDF 478, Word 381, PowerPoint 177,
-Excel 284, Excel with macros 133, PDF and Office 1,454 files); PyMuPDF4LLM on the PDF files alone:
+**Time.** Measured with 0.3.0. Seconds over the PDF and Office files that every reader read, by format (PDF 480, Word
+381, PowerPoint 177, Excel 284, Excel with macros 133, PDF and Office 1,456 files); PyMuPDF4LLM on the PDF files alone:
 
 | Seconds | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | **23.8 s** | 29.3 s | 24.1 s | 36.1 s | 505.6 s | 7,208 s | 1,221 s |
-| Word | **2.6 s** | 4.8 s | 8.7 s | **2.6 s** | 110.5 s | 341.7 s | – |
-| PowerPoint | 3.3 s | 7.0 s | 14.7 s | **1.1 s** | 12.9 s | 542.3 s | – |
-| Excel | **10.7 s** | 23.1 s | 22.3 s | 16.9 s | 333.1 s | 303.0 s | – |
-| Excel with macros | **7.0 s** | 29.9 s | 22.8 s | 15.2 s | 458.2 s | 559.9 s | – |
-| PDF and Office | **47.5 s** | 94.1 s | 92.7 s | 71.9 s | 1,420 s | 8,956 s | – |
+| PDF | 27.9 s | 34.2 s | **26.2 s** | 41.4 s | 577.2 s | 7,611 s | 1,160 s |
+| Word | **2.7 s** | 5.1 s | 9.6 s | 2.9 s | 127.1 s | 333.1 s | – |
+| PowerPoint | 3.5 s | 7.6 s | 16.2 s | **1.2 s** | 14.3 s | 534.3 s | – |
+| Excel | **10.5 s** | 23.7 s | 24.6 s | 18.7 s | 371.3 s | 297.8 s | – |
+| Excel with macros | **6.7 s** | 30.5 s | 24.9 s | 16.9 s | 514.8 s | 561.5 s | – |
+| PDF and Office | **51.3 s** | 101.1 s | 101.5 s | 81.0 s | 1,605 s | 9,338 s | – |
 
 Median time of a file:
 
 | Median ms | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | **16.8 ms** | 21.2 ms | 17.9 ms | 24.6 ms | 327.3 ms | 3,728.7 ms | 697.8 ms |
-| Word | **3.4 ms** | 5.4 ms | 11.5 ms | 4.0 ms | 100.3 ms | 88.9 ms | – |
-| PowerPoint | 8.3 ms | 21.0 ms | 43.8 ms | **4.1 ms** | 35.6 ms | 576.9 ms | – |
-| Excel | **2.1 ms** | 4.2 ms | 6.9 ms | 5.4 ms | 52.5 ms | 44.1 ms | – |
-| Excel with macros | **12.8 ms** | 34.6 ms | 45.0 ms | 32.5 ms | 510.8 ms | 517.4 ms | – |
-| PDF and Office | **6.8 ms** | 11.8 ms | 15.9 ms | 7.9 ms | 128.4 ms | 671.9 ms | – |
+| PDF | **18.1 ms** | 23.6 ms | 19.5 ms | 27.5 ms | 368.4 ms | 3,713.6 ms | 667.1 ms |
+| Word | **3.6 ms** | 5.9 ms | 12.5 ms | 4.4 ms | 113.6 ms | 83.8 ms | – |
+| PowerPoint | 8.5 ms | 23.9 ms | 47.0 ms | **4.5 ms** | 40.4 ms | 580.2 ms | – |
+| Excel | **2.1 ms** | 4.4 ms | 7.7 ms | 5.9 ms | 59.4 ms | 42.0 ms | – |
+| Excel with macros | **13.4 ms** | 35.6 ms | 48.7 ms | 36.2 ms | 582.9 ms | 448.8 ms | – |
+| PDF and Office | **7.3 ms** | 12.5 ms | 17.1 ms | 8.9 ms | 146.0 ms | 679.0 ms | – |
 
-**Memory.** Resident memory of a warm process while it reads a file, on the PDF and Office files that every reader read,
-median and largest, in MiB:
+**Memory.** Measured with 0.3.0. Resident memory of a warm process while it reads a file, on the PDF and Office files
+that every reader read, median and largest, in MiB:
 
 | Memory MiB | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | **299** | 429 | 854 | 1,040 | 631 | 3,030 | 803 |
-| Word | **297** | 425 | 889 | 1,040 | 566 | 2,840 | – |
-| PowerPoint | **304** | 450 | 899 | 1,040 | 717 | 2,811 | – |
-| Excel | **289** | 421 | 860 | 1,040 | 638 | 2,772 | – |
-| Excel with macros | **311** | 433 | 900 | 1,040 | 615 | 2,855 | – |
-| PDF and Office | **298** | 429 | 881 | 1,040 | 600 | 2,860 | – |
+| PDF | **305** | 432 | 837 | 1,042 | 643 | 3,248 | 794 |
+| Word | **297** | 429 | 853 | 1,042 | 567 | 3,076 | – |
+| PowerPoint | **308** | 454 | 861 | 1,042 | 715 | 3,075 | – |
+| Excel | **289** | 426 | 824 | 1,042 | 642 | 3,016 | – |
+| Excel with macros | **311** | 443 | 864 | 1,042 | 625 | 3,092 | – |
+| PDF and Office | **302** | 433 | 848 | 1,042 | 608 | 3,094 | – |
 
 | Largest MiB | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF | **1,181** | 1,240 | 3,460 | 1,273 | 8,763 | 5,600 | 1,637 |
-| Word | **1,181** | 1,450 | 3,686 | 1,266 | 8,764 | 4,288 | – |
-| PowerPoint | **688** | 1,042 | 3,457 | 1,265 | 8,549 | 4,220 | – |
-| Excel | **760** | 1,668 | 3,657 | 1,265 | 8,567 | 7,290 | – |
-| Excel with macros | **760** | 1,210 | 3,834 | 1,265 | 2,730 | 6,773 | – |
-| PDF and Office | **1,181** | 1,668 | 3,834 | 1,273 | 8,764 | 7,290 | – |
+| PDF | **1,185** | 1,245 | 3,311 | 1,222 | 8,763 | 5,800 | 1,645 |
+| Word | **1,186** | 1,461 | 3,310 | 1,214 | 8,764 | 4,618 | – |
+| PowerPoint | **765** | 1,053 | 3,288 | 1,214 | 8,550 | 4,022 | – |
+| Excel | **797** | 1,684 | 3,288 | 1,214 | 8,567 | 7,705 | – |
+| Excel with macros | **792** | 1,244 | 3,311 | 1,214 | 2,730 | 7,103 | – |
+| PDF and Office | **1,186** | 1,684 | 3,311 | 1,222 | 8,764 | 7,705 | – |
 
 **Files that failed** (an error, a time-out, a crash or a memory stop), of the 81,852 PDF and Office files of the
 104,049 new public files (30,000 PDFs for PyMuPDF4LLM; 594 of its 644 are time-outs). A file that a reader finished
@@ -136,36 +138,69 @@ all files:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF, 479 questions | 35.9 % | 36.7 % | 38.4 % | 36.3 % | 35.3 % | 35.5 % | 36.7 % |
-| Word, 291 questions | 54.0 % | 51.2 % | 55.3 % | 50.9 % | 48.8 % | 45.4 % | – |
-| PowerPoint, 300 questions | 38.3 % | 51.0 % | 47.3 % | 33.7 % | 38.0 % | 38.7 % | – |
-| Excel, 352 questions | 19.0 % | 31.0 % | 24.1 % | 12.2 % | 12.2 % | 11.1 % | – |
-| Excel with macros, 512 questions | 19.5 % | 28.7 % | 23.0 % | 11.5 % | 10.9 % | 11.5 % | – |
-| Average | 33.4 % | 39.7 % | 37.7 % | 28.9 % | 29.0 % | 28.4 % | – |
+| PDF, 634 questions | 36.9 % | 37.9 % | 40.4 % | 37.5 % | 34.9 % | 36.3 % | 37.1 % |
+| Word, 448 questions | 54.9 % | 52.2 % | 56.2 % | 52.2 % | 50.2 % | 47.8 % | – |
+| PowerPoint, 451 questions | 40.4 % | 51.2 % | 47.2 % | 33.3 % | 38.1 % | 38.6 % | – |
+| Excel, 503 questions | 22.5 % | 34.2 % | 26.8 % | 13.3 % | 11.9 % | 10.7 % | – |
+| Excel with macros, 655 questions | 20.2 % | 30.1 % | 24.7 % | 11.3 % | 10.8 % | 12.1 % | – |
+| Average | 35.0 % | 41.1 % | 39.1 % | 29.5 % | 29.2 % | 29.1 % | – |
 
 Given the right file:
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PDF, 479 questions | 47.0 % | 45.1 % | 49.5 % | 45.9 % | 44.7 % | 44.1 % | 48.6 % |
-| Word, 291 questions | 66.7 % | 62.5 % | 66.3 % | 67.0 % | 65.6 % | 58.1 % | – |
-| PowerPoint, 300 questions | 63.0 % | 66.0 % | 69.3 % | 60.0 % | 62.7 % | 60.7 % | – |
-| Excel, 352 questions | 52.3 % | 56.0 % | 54.8 % | 47.7 % | 48.0 % | 33.2 % | – |
-| Excel with macros, 512 questions | 42.6 % | 44.9 % | 42.0 % | 29.3 % | 25.4 % | 20.9 % | – |
-| Average | 54.3 % | 54.9 % | 56.4 % | 50.0 % | 49.3 % | 43.4 % | – |
-
-Each set on its own, with its error range and its difference to Tika, is under [Answers to
-questions](#answers-to-questions).
+| PDF, 634 questions | 48.4 % | 46.5 % | 52.2 % | 48.4 % | 45.6 % | 44.6 % | 49.7 % |
+| Word, 448 questions | 70.1 % | 65.6 % | 70.1 % | 70.1 % | 69.6 % | 61.6 % | – |
+| PowerPoint, 451 questions | 63.9 % | 64.5 % | 69.4 % | 61.6 % | 63.9 % | 60.5 % | – |
+| Excel, 503 questions | 55.9 % | 59.0 % | 57.9 % | 50.9 % | 50.3 % | 33.4 % | – |
+| Excel with macros, 655 questions | 46.6 % | 47.6 % | 45.8 % | 32.2 % | 27.5 % | 22.6 % | – |
+| Average | 57.0 % | 56.7 % | 59.1 % | 52.7 % | 51.4 % | 44.6 % | – |
 
 **Layout of PDF pages** (olmOCR-bench; how it was run under [Layout of PDF pages](#layout-of-pdf-pages-olmocr-bench)):
 
 |  | DocTwill `load()` | DocTwill `ingest()` | Tika | Xberg | MarkItDown | Docling | PyMuPDF4LLM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| olmOCR-bench, overall | 39.5 | – | 31.1 | 36.2 | 28.7 | **47.4** | 37.5 |
+| olmOCR-bench, overall | 39.7 | – | 31.1 | 36.2 | 28.7 | **47.4** | 37.5 |
+
+### Each set on its own
+
+Measured with 0.3.1: the mean of the five formats, each format once, and the difference to Tika in points, paired by
+question, with its 95 % interval. The questions of the blind set were written after 0.3.0 was frozen, every repair of
+0.3.1 was written before any answer to them was graded, and 0.3.1 read them once. The sections below hold the three sets
+of the frozen build of 0.2.0.
+
+Searching all files:
+
+| Set | Questions | DocTwill `load()` | DocTwill `ingest()` | Tika | `load()` minus Tika | `ingest()` minus Tika |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| New public files, second draw (blind) | 757 | 39.0 % | 44.5 % | 43.0 % | −4.0 (−6.9 to −1.2) | +1.5 (−2.3 to +5.3) |
+| Benchmark files, held out | 591 | 28.6 % | 30.1 % | 32.1 % | −3.5 (−7.5 to +0.4) | −2.0 (−6.8 to +2.8) |
+| Newly collected documents | 599 | 30.4 % | 37.0 % | 34.3 % | −3.9 (−6.8 to −1.4) | +2.7 (−0.5 to +5.7) |
+| New public files, first draw | 744 | 40.2 % | 49.4 % | 46.6 % | −6.4 (−9.7 to −3.4) | +2.8 (−1.0 to +6.8) |
+
+Given the right file:
+
+| Set | Questions | DocTwill `load()` | DocTwill `ingest()` | Tika | `load()` minus Tika | `ingest()` minus Tika |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| New public files, second draw (blind) | 757 | 63.7 % | 61.6 % | 66.5 % | −2.8 (−5.9 to +0.2) | −4.9 (−8.4 to −1.4) |
+| Benchmark files, held out | 591 | 53.7 % | 50.1 % | 53.3 % | +0.4 (−3.3 to +4.3) | −3.1 (−8.2 to +1.6) |
+| Newly collected documents | 599 | 49.2 % | 50.0 % | 50.5 % | −1.3 (−4.3 to +1.8) | −0.5 (−4.0 to +3.0) |
+| New public files, first draw | 744 | 65.6 % | 64.5 % | 68.2 % | −2.7 (−6.2 to +0.7) | −3.7 (−7.7 to +0.04) |
+
+**Formulas and macros of workbooks**, the blind set's own block: 120 questions from 53 makers, with Tika as installed
+and Tika with its extraction of macros switched on. `ingest()` minus Tika as installed: +11.2 (+5.2 to +17.9) given the
+right file, +6.3 (+0.9 to +12.6) searching all files; minus Tika with macros on, given the right file: −6.3 (−17.1 to
++5.5).
+
+| Scope | DocTwill `load()` | DocTwill `ingest()` | Tika | Tika, macros on |
+| --- | ---: | ---: | ---: | ---: |
+| Given the right file | 3.3 % | 12.1 % | 0.9 % | 18.4 % |
+| Searching all files | 0.5 % | 7.2 % | 0.9 % | – |
 
 ## Answers to questions
 
-One open model, Qwen3.8 Flash Next run in four bits, answered questions from the first three hits that a search finds in one
+This section holds the frozen build of 0.2.0 and the three question sets of that time; 0.3.1 on four sets stands under
+[Each set on its own](#each-set-on-its-own). One open model, Qwen3.8 Flash Next run in four bits, answered questions from the first three hits that a search finds in one
 reader's text, at most 1,600 characters each, and a fixed program graded the answers. The questions were written and checked
 by Claude agents, not by people. *File known*: the search runs in the one file that holds the answer. *Whole index*: in all
 files at once. A hit of `ingest()` is one of its search units with the excerpt that it gives for it; the text of `load()` and
@@ -185,7 +220,7 @@ Three sets of files stand side by side, the only blind one first:
 
 ### All question sets together
 
-The README counts the questions of all three sets together, 1,934 on the five main formats and 692 files, as plain shares, and its
+With 0.2.0 the README counted the questions of all three sets together, 1,934 on the five main formats and 692 files, as plain shares, and its
 average counts each format once. Decided on 20 December 2026, so that a reader of the README meets one number. The sets stand apart in
 the tables below, and no claim rests on this one. Differences to Tika are paired by question; their 95 % intervals come from 2,000
 resamplings of each format's files on its own (seed 29), as the other paired differences on this page.
@@ -203,14 +238,14 @@ resamplings of each format's files on its own (seed 29), as the other paired dif
 
 ### How often each set was read
 
-DocTwill's numbers on this page come from f017b3bd, the frozen build of 0.2.0. 0.2.0 and 0.2.1 add later repairs;
+DocTwill's numbers in the sections that name 0.2.0 come from f017b3bd, the frozen build of 0.2.0. 0.2.0 and 0.2.1 add later repairs;
 [New public files](#new-public-files) tells which two files they read that f017b3bd did not. Both give the same output as
 f017b3bd for all 6,605 benchmark files, and neither read the two sets of new files. 0.2.1 takes 1.4 % to 2.4 % more
 processor time on PDF (two runs on 470 PDFs of the benchmark files), because it first counts the memory that a second
 reading of complex pages would take.
 
 - **New public files**: drawn and asked after the freeze, read once with f017b3bd and graded once, by the same frozen program
-  with a table of makers for these files. This is the only blind set.
+  with a table of makers for these files. This is the only blind set of 0.2.0's numbers.
 - **Benchmark files, held out**: no file of them was opened while DocTwill was developed. But their scores were known from
   two earlier readings, with the builds 556a7654 and eb55c9d0, and the scores of the second reading, together with those of
   the new documents, chose the last work on the reader, on PDF and PPTX. The first of those readings is not comparable:
@@ -258,7 +293,7 @@ On PDF with the file known it answers 65.1 % on the new public files, third afte
 59.2 %); 54.4 % on the benchmark files, second after Tika's 55.9 %; and 43.3 % on the new documents, the
 most of all seven in both readings (DocTwill `ingest()` 38.3 % in both, `load()` 37.5 % in the last and 40.8 % in the first).
 
-**DocTwill's `ingest()` and Apache Tika are level in every comparison.** With the file known, `ingest()` lies below Tika in
+**Searching all files, DocTwill's `ingest()` and Apache Tika are level in every set; given the right file, `ingest()` answers a little less in every set, within the measuring error.** With the file known, `ingest()` lies below Tika in
 all three sets and in both readings of the new documents, by 0.6 to 3.6 points, and none of these gaps is
 larger than its uncertainty: every interval holds zero. **`load()`, searched over the whole index, trails Tika on the two
 sets of new files**: 40.1 % to 46.6 % on the new public files (paired -6.5 points, interval -9.7 to -3.4) and
@@ -408,7 +443,8 @@ reader. The other readers' numbers are the same in both readings, so only DocTwi
 
 ## Formulas and macros of XLSM workbooks
 
-A block of its own, as the rules say: the questions about formulas, macros, controls, named ranges and steps. Benchmark files:
+Measured with the frozen build of 0.2.0; the blind set's block of the README's numbers stands under [Each set on its
+own](#each-set-on-its-own). A block of its own, as the rules say: the questions about formulas, macros, controls, named ranges and steps. Benchmark files:
 
 | Scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -422,7 +458,7 @@ procedures of the held-out workbooks, and `ingest()` names 253.
 
 ## Drawings, DWG and DXF
 
-A feature of DocTwill without a ranking: the other readers read drawings as raw text, where at all. Benchmark files:
+Measured with the frozen build of 0.2.0. A feature of DocTwill without a ranking: the other readers read drawings as raw text, where at all. Benchmark files:
 
 | Scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -440,7 +476,7 @@ New public files, each format on its own and counted by its questions:
 
 ## Other formats, benchmark files
 
-Many of these formats have few questions; a single question moves their share by several points.
+Measured with the frozen build of 0.2.0. Many of these formats have few questions; a single question moves their share by several points.
 
 | Format, scope | Counted | DocTwill `ingest()` | DocTwill `load()` | Apache Tika 3.3.1 | Xberg 1.5.5 | MarkItDown 0.1.10 | Docling 2.159.0 † | PyMuPDF4LLM 2.2 †, PDF only |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -479,7 +515,8 @@ Many of these formats have few questions; a single question moves their share by
 
 ## Answers with Gemini Embedding 2
 
-The questions of the benchmark files and of the new documents were asked again with one change: the encoder that turns
+Measured with the frozen build of 0.2.0: the questions of the benchmark files and of the new documents were asked
+again with one change: the encoder that turns
 passages and questions into vectors for the search. In place of the small local encoder of the tables above (model2vec, a
 static encoder of 256 dimensions), Gemini Embedding 2 on Vertex AI ranked them (768 dimensions, the document form for
 passages and the query form for questions); with the file known it ranks the windows or units of that one file. Every
@@ -534,7 +571,7 @@ trails Tika over the whole index of the new documents, as above. As for every an
 
 ## New public files
 
-Five readers read all 104,049 public files in ten formats, PyMuPDF4LLM the 30,000 PDFs among them. One half
+Five readers, DocTwill as the frozen build of 0.2.0, read all 104,049 public files in ten formats, PyMuPDF4LLM the 30,000 PDFs among them. One half
 (54,133 files) was also used to find and repair faults before the freeze. The other half (49,916 files) was first
 opened for this reading. A file counts as read when the reader finished it, also when it found no text in it, as in a
 scan without OCR; a time-out counts only when it came again on a second reading. By half,
@@ -595,10 +632,13 @@ The third set of [answers to questions](#answers-to-questions) is about 395 file
 
 ## Layout of PDF pages: olmOCR-bench
 
-[olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench) by Ai2 is a public benchmark that anyone can run: data
+The scores of this section are those of the frozen build of 0.2.0; the overall scores that the README shows are in [the
+README's numbers](#the-readmes-numbers-pdf-and-office-files-only). [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench) by Ai2 is a public benchmark that anyone can run: data
 revision `54a96a6fb6a2`, scored with [allenai/olmocr](https://github.com/allenai/olmocr) at commit `f7cfe4c22098`, unchanged,
-on all 1,403 pages ([how it was run](../benchmarks/independent/README.md)). No reader used OCR, so scanned pages and
-formulas drawn as pictures cannot be read by any of them. The scores are the share of passed tests, with the
+on all 1,403 pages ([how it was run](../benchmarks/independent/README.md)). OCR was off in every reader, so scanned pages and
+formulas drawn as pictures cannot be read by any of them. How well a scan is read depends on the OCR model that you
+choose, so we did not measure it; two of the eight categories are scans, where every reader scores what an empty page
+scores; they narrow the gaps between the totals and change no order. The scores are the share of passed tests, with the
 scorer's interval for the overall score; they are shown, and no claim rests on them. The pages are not new to DocTwill: the
 last work on the layout of PDF pages was chosen partly by this benchmark's categories, and it measured the total over all
 pages at each step, from 36.5 before that work to 39.5 after it; only the 330 pages of the development split were looked at
@@ -617,7 +657,9 @@ Where another reader passes more tests than DocTwill: ArXiv, 0.0 against Xberg 2
 
 ## Speed and memory
 
-Every reader read the same 2,000 public files, drawn by their hash from the half of the new public files that was also
+This section holds the run of the frozen build of 0.2.0; the times and the memory that the README shows are in [the
+first section](#the-readmes-numbers-pdf-and-office-files-only). Every reader read the same 2,000 public files,
+drawn by their hash from the half of the new public files that was also
 used to find faults (no speed work was done on them), one at a time, on AWS m7i.2xlarge machines (8 vCPU on 4 cores, 32 GiB,
 nothing else on them): three for the fast readers, four for Docling on every fourth file, two for PyMuPDF4LLM on every
 second PDF. For the fast readers a file's time is the median of their three machines; Docling and PyMuPDF4LLM read each file
