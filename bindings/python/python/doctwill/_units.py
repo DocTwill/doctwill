@@ -153,6 +153,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
         table_of[first : last + 1] = [-1] * (last + 1 - first)
         columns[-1] = names if tokens(names) <= size // 2 else ""
         written[-1] = names
+    # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
+    # later search units so every split stretch keeps the macro name and what starts it.
+    proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
         a < b
@@ -161,6 +164,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             or bool(spans and owner[i] is None)
             or (rule is not None and i <= rule)
             or i in marks
+            or i in proc_headers
         )
         for i, (a, b) in enumerate(lines)
     ]
@@ -251,6 +255,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             and owner[i] is not None
             and owner[i] == current[-1][3]
             and not context[i]
+            and current[-1][5] not in proc_headers
             and used + n < room
         ):
             current[-1][1] = b
@@ -282,12 +287,53 @@ def units(packet, primary=None, size=UNIT, measure=None):
         else:
             current.append([a, b, n, owner[i], context[i], i])
             used += n + 1
-        if context[i] and i not in marks:
+        if i in proc_headers:
+            above = proc_headers[i]
+        elif context[i] and i not in marks:
             above = text[a:b]
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
     return result
+
+
+def _procedure_headers(packet, text, lines, limit, tokens):
+    """Map header and trigger lines of each macro or source block to the preamble repeated on later units."""
+    kind = packet.get("kind")
+    if kind not in {"procedure", "code"}:
+        return {}
+    headers = {}
+    i = 0
+    while i < len(lines):
+        a, b = lines[i]
+        line = text[a:b]
+        if kind == "code" and line.startswith("Source of "):
+            headers[i] = line
+            i += 1
+            continue
+        if kind == "procedure" and line.startswith("Macro "):
+            parts = [line]
+            end = i + 1
+            while end < len(lines):
+                ca, cb = lines[end]
+                nxt = text[ca:cb]
+                if nxt.startswith(("Starts ", "Called by ", "Gets ", "Shares ")) or nxt.endswith(
+                    ("that changed", "were selected", "were double-clicked", "were right-clicked")
+                ):
+                    if nxt != "Starts from Excel’s Macros dialog":
+                        candidate = "\n".join([*parts, nxt])
+                        if tokens(candidate) <= limit:
+                            parts.append(nxt)
+                    end += 1
+                else:
+                    break
+            joined = "\n".join(parts)
+            for j in range(i, end):
+                headers[j] = joined
+            i = end
+            continue
+        i += 1
+    return headers
 
 
 def _distinguish(pieces, primary, lettering, size, tokens):

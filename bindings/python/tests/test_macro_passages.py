@@ -456,3 +456,47 @@ def test_a_long_macro_keeps_program_evidence_and_bounded_context(tmp_path):
     procs2 = [p for p in doc2.chunks if p["kind"] == "procedure"]
     assert len(procs2) >= 2
     assert all(p["text"].strip() for p in procs2)
+
+
+def test_split_macro_units_and_chunks_keep_header_and_trigger(tmp_path):
+    branches = []
+    for n in range(1, 28):
+        kw = "If" if n == 1 else "ElseIf"
+        branches.append(
+            f'    {kw} Worksheets("Plan").Range("A2").Value = "Tier{n}" Then\n'
+            f'        Worksheets("Plan").Range("B2").Value = "Code-{n}"'
+        )
+    code = "Sub Classify()\n" + "\n".join(branches) + "\n    End If\nEnd Sub"
+    path = tmp_path / "classify.xlsm"
+    path.write_bytes(
+        macro_book(
+            modules(("Rules", "Module", code)),
+            controls=vml(control("Button", "Classify Tiers", macro="[0]!Rules.Classify")),
+        )
+    )
+    # Within one chunk, search units after the first repeat the macro name and button trigger.
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
+    assert len(proc.units) >= 2
+    for u in proc.units:
+        assert "Macro Rules.Classify" in u["text"]
+        assert "Classify Tiers" in u["text"]
+        assert "Macro Rules.Classify" in u["excerpt"]
+        assert "Classify Tiers" in u["excerpt"]
+        a, b = u["excerpt_span"]
+        assert u["excerpt"][u["lead"] :] == proc["text"][a:b]
+
+    # Source passages split into units also retain their "Source of macro ..." heading.
+    (listing,) = [p for p in doc.chunks if p["kind"] == "code"]
+    source_units = doctwill._units.units(listing, listing["text"])
+    assert len(source_units) >= 2
+    for idx_text, *_rest in source_units:
+        assert "Source of macro Rules.Classify" in idx_text
+
+    # Splitting one long macro across multiple chunks also keeps the header and trigger on every chunk.
+    (small,) = doctwill.ingest(path, chunk_size=350)
+    parts = [p for p in small.chunks if p["kind"] == "procedure"]
+    assert len(parts) >= 2
+    for part in parts:
+        assert "Macro Rules.Classify" in part["text"]
+        assert "Classify Tiers" in part["text"]
