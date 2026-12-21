@@ -448,8 +448,12 @@ impl<'a> Teller<'a> {
             };
             return Some((said(text, level)?, inner));
         }
-        if key == "err" && t.key(1) == "." && t.key(2) == "number" {
-            return Some((said("the number of the error", Level::Where)?, 3));
+        if key == "err" && t.key(1) == "." {
+            match t.key(2) {
+                "number" => return Some((said("the number of the error", Level::Where)?, 3)),
+                "description" => return Some((atom("the error message")?, 3)),
+                _ => {}
+            }
         }
         if t.key(1) == "." {
             return self.member(t, declared?, depth);
@@ -467,6 +471,9 @@ impl<'a> Teller<'a> {
         }
         if key == "err" && t.key(1) != "." {
             return Some((said("the number of the error", Level::Where)?, 1));
+        }
+        if matches!(key, "error" | "error$") && t.key(1) != "." && t.key(1) != "(" {
+            return Some((atom("the error message")?, 1));
         }
         // A constant shows its value, because its name alone does not say it.
         if let Some(value) = self.places.values.constants.get(key)

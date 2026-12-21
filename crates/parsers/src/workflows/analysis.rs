@@ -2758,6 +2758,25 @@ impl Line<'_> {
             self.add("quit", "closes Excel".into());
             return true;
         }
+        if app.key(0) == "addins" && app.key(1) == "(" {
+            let (inner, rest) = app[1..].arguments();
+            if rest.key(0) == "."
+                && rest.key(1) == "installed"
+                && rest.key(2) == "="
+                && matches!(rest.key(3), "true" | "false")
+                && let Some(name) = values
+                    .text(inner)
+                    .filter(|s| public(s) && !s.trim().is_empty())
+            {
+                let verb = if rest.key(3) == "true" {
+                    "enables"
+                } else {
+                    "disables"
+                };
+                self.add("setting", format!("{verb} add-in “{name}”"));
+                return true;
+            }
+        }
         if app.key(0) == "workbooks" && app.key(1) == "." && app.key(2) == "add" {
             self.state.switch(Book::New);
             self.add("workbook", "creates a new workbook".into());

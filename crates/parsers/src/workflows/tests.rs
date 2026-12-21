@@ -2147,3 +2147,48 @@ End Sub"#,
         "{desc}"
     );
 }
+
+#[test]
+fn safe_local_formulas_addins_and_error_message_are_described_while_secrets_stay_out() {
+    let procs = read(
+        r#"Sub Normalize()
+    Worksheets("Data").Range("H19").FormulaR1C1 = "=IF(RC[1]<>"""",IF(LEFT(RC[1],1)>""9"",VLOOKUP(LEFT(RC[1],1),R10C88:R15C89,2)&MID(RC[1],2,50),RC[1]),"""")"
+    Worksheets("Data").Range("A2").Formula = "=IF(B2>100,""High"",""Low"")"
+    Worksheets("Data").Range("A3").Formula = "=[secret.xlsx]Sheet1!A1"
+    Worksheets("Data").Range("A4").Formula = "=HYPERLINK(""https://example.com"",""go"")"
+    Worksheets("Data").Range("A5").Formula = "=IF(A1=""password=123"",1,0)"
+    AddIns("Analysis ToolPak").Installed = False
+    AddIns("Analysis ToolPak").Installed = True
+    MsgBox "Failed: " & Err.Description
+    MsgBox "Err: " + Error
+End Sub"#,
+    )
+    .unwrap();
+    let desc = &procs[0].description;
+    assert!(
+        desc.contains(
+            r#"with formula =IF(RC[1]<>"",IF(LEFT(RC[1],1)>"9",VLOOKUP(LEFT(RC[1],1),R10C88:R15C89,2)&MID(RC[1],2,50),RC[1]),"")"#
+        ),
+        "{desc}"
+    );
+    assert!(
+        desc.contains(r#"with formula =IF(B2>100,"High","Low")"#),
+        "{desc}"
+    );
+    assert!(!desc.contains("secret.xlsx"), "{desc}");
+    assert!(!desc.contains("example.com"), "{desc}");
+    assert!(!desc.contains("password"), "{desc}");
+    assert!(
+        desc.contains("disables add-in “Analysis ToolPak”"),
+        "{desc}"
+    );
+    assert!(desc.contains("enables add-in “Analysis ToolPak”"), "{desc}");
+    assert!(
+        desc.contains("shows a message “Failed: ” & the error message"),
+        "{desc}"
+    );
+    assert!(
+        desc.contains("shows a message “Err: ” + the error message"),
+        "{desc}"
+    );
+}

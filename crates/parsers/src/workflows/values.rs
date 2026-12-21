@@ -73,6 +73,84 @@ pub(super) fn public(s: &str) -> bool {
     safe(s) && !s.contains(['\\', '/', '=']) && !s.contains(HOME)
 }
 
+/// Whether a formula string written by a macro is local and safe to include in prose.
+/// Permits Excel operators, R1C1 relative integer offsets (`RC[1]`, `R[-1]C[2]`), and short
+/// public string literals, while blocking external workbook refs (`[other.xlsx]`), hyperlinks,
+/// web/RTD calls, file paths, secrets, and long opaque tokens.
+fn safe_formula(s: &str) -> bool {
+    if !s.starts_with('=')
+        || s.len() > 240
+        || s.contains(char::REPLACEMENT_CHARACTER)
+        || s.contains(['\\', '\n', '\r'])
+        || s.contains("://")
+        || s.contains("//")
+        || s.chars().any(|c| c.is_control() && !c.is_whitespace())
+    {
+        return false;
+    }
+    let compact: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
+        .collect();
+    if SECRET.is_match(&compact) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    for blocked in ["hyperlink(", "webservice(", "rtd(", "call(", "register.id("] {
+        if lower.contains(blocked) {
+            return false;
+        }
+    }
+    if s.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let mut chars = s[1..].chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut lit = String::new();
+                let mut closed = false;
+                for ch in chars.by_ref() {
+                    if ch == '"' {
+                        closed = true;
+                        break;
+                    }
+                    lit.push(ch);
+                }
+                if !closed || lit.len() > 32 || !public(&lit) {
+                    return false;
+                }
+            }
+            '[' => {
+                // Allow only signed R1C1 relative integer offsets (`[1]`, `[-2]`), never `[book.xlsx]`.
+                let mut inner = String::new();
+                let mut closed = false;
+                for ch in chars.by_ref() {
+                    if ch == ']' {
+                        closed = true;
+                        break;
+                    }
+                    inner.push(ch);
+                }
+                let digits_part = inner.strip_prefix('-').unwrap_or(&inner);
+                if !closed
+                    || digits_part.is_empty()
+                    || digits_part.len() > 6
+                    || !digits(digits_part)
+                {
+                    return false;
+                }
+            }
+            ']' => return false,
+            _ if c.is_alphanumeric() || "=(),:+-*/.^%<>& $!_'".contains(c) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 #[derive(Default)]
 pub(super) struct Values {
     pub local: HashMap<String, String>,
@@ -103,19 +181,13 @@ impl Values {
             .or_else(|| self.constants.get(k))
             .map(String::as_str)
     }
-    /// A plain value or a purely local arithmetic formula. Strings embedded
-    /// in formulas, linked files, queries and hyperlinks stay out.
+    /// A plain value or a safe local Excel formula (including comparisons, R1C1 offsets and short
+    /// public literals). External workbook links, hyperlinks, web/RTD calls, paths and secrets stay out.
     pub fn written(&self, t: &Words, formula: bool) -> String {
         let Some(s) = self.text(t) else {
             return String::new();
         };
-        if s.starts_with('=')
-            && formula
-            && safe(&s)
-            && s.chars()
-                .all(|c| c.is_alphanumeric() || "=(),:+-*/. $".contains(c))
-            && !s[1..].contains('=')
-        {
+        if s.starts_with('=') && formula && safe_formula(&s) {
             return format!(" with formula {s}");
         }
         if !public(&s) || !s.contains(|c: char| !c.is_control()) {
