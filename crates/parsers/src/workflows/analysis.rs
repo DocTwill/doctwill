@@ -2705,7 +2705,13 @@ impl Line<'_> {
 
     fn external(&mut self, t: &Words) -> bool {
         if t.key(1) == "." && t.key(2) == "show" && self.context.forms.contains(t.key(0)) {
-            self.add("form", format!("opens form {}", t.raw(0)));
+            let label = match self.context.form_titles.get(t.key(0)) {
+                Some(title) if !title.eq_ignore_ascii_case(t.raw(0)) => {
+                    format!("“{title}” ({})", t.raw(0))
+                }
+                _ => t.raw(0).to_owned(),
+            };
+            self.add("form", format!("opens form {label}"));
             self.state.forget();
             return true;
         }

@@ -1,12 +1,18 @@
 //! MS-OVBA 2.3.4.2 (dir), 2.3.4.3 (module streams) and 2.4.1 (compression).
 //! Bound expansion *while* decoding. Reading the entire project first and checking
 //! the size afterwards would let many directory entries expand the same bytes.
-use super::MAX_PART;
+use super::{MAX_PART, forms};
 use cfb::CompoundFile;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{Cursor, Read},
 };
+
+pub(super) struct Project {
+    pub modules: Vec<Module>,
+    pub access: Access,
+    pub forms: HashMap<String, forms::FormDesign>,
+}
 
 pub(super) struct Module {
     pub name: String,
@@ -181,7 +187,7 @@ fn decode(page: u16, bytes: &[u8]) -> Option<String> {
     )
 }
 
-pub(super) fn read(bytes: Vec<u8>) -> Option<(Vec<Module>, Access)> {
+pub(super) fn read(bytes: Vec<u8>) -> Option<Project> {
     read_in(&bytes, "")
 }
 
@@ -193,11 +199,11 @@ pub(super) fn has_xls_vba(bytes: &[u8]) -> bool {
 }
 
 /// Read the VBA project embedded inside a legacy `.xls` CFB file (`_VBA_PROJECT_CUR/`).
-pub(super) fn read_xls(bytes: &[u8]) -> Option<(Vec<Module>, Access)> {
+pub(super) fn read_xls(bytes: &[u8]) -> Option<Project> {
     read_in(bytes, "_VBA_PROJECT_CUR/")
 }
 
-fn read_in(bytes: &[u8], prefix: &str) -> Option<(Vec<Module>, Access)> {
+fn read_in(bytes: &[u8], prefix: &str) -> Option<Project> {
     let mut file = CompoundFile::open(Cursor::new(bytes)).ok()?;
     let mut left = MAX_PART * 2; // compressed streams, metadata and decoded source share this budget
     let directory = stream(&mut file, prefix, "dir", 0, &mut left)?;
@@ -269,7 +275,24 @@ fn read_in(bytes: &[u8], prefix: &str) -> Option<(Vec<Module>, Access)> {
         // Without this stream nothing says that the code may be shown, nor that it may not.
         None => Access::default(),
     };
-    Some((modules, access))
+    let mut form_designs = HashMap::new();
+    if !access.locked {
+        let cp = page?;
+        let mut form_budget = left.min(MAX_PART);
+        for module in &modules {
+            if module.form {
+                let design = forms::read(&mut file, prefix, &module.name, cp, &mut form_budget);
+                if design.caption.is_some() || !design.controls.is_empty() {
+                    form_designs.insert(module.name.to_lowercase(), design);
+                }
+            }
+        }
+    }
+    Some(Project {
+        modules,
+        access,
+        forms: form_designs,
+    })
 }
 
 #[cfg(test)]

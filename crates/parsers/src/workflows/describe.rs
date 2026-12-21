@@ -113,15 +113,21 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
     let owner = p.module.to_lowercase();
     let name = p.name.to_lowercase();
     if context.forms.contains(&owner) && !p.standard {
+        let form = match context.form_titles.get(&owner) {
+            Some(title) if !title.eq_ignore_ascii_case(&p.module) => {
+                format!("“{title}” ({})", p.module)
+            }
+            _ => p.module.clone(),
+        };
         if let Some(rest) = name.strip_prefix("userform_") {
             let when = match rest {
-                "initialize" => format!("when form {} initializes", p.module),
-                "activate" => format!("when form {} becomes active", p.module),
-                "deactivate" => format!("when form {} loses focus", p.module),
-                "queryclose" => format!("before form {} closes", p.module),
-                "terminate" => format!("when form {} closes", p.module),
-                "resize" => format!("when form {} is resized", p.module),
-                "click" => format!("when you click form {}", p.module),
+                "initialize" => format!("when form {form} initializes"),
+                "activate" => format!("when form {form} becomes active"),
+                "deactivate" => format!("when form {form} loses focus"),
+                "queryclose" => format!("before form {form} closes"),
+                "terminate" => format!("when form {form} closes"),
+                "resize" => format!("when form {form} is resized"),
+                "click" => format!("when you click form {form}"),
                 _ => return None,
             };
             return Some(when);
@@ -152,7 +158,18 @@ fn event(p: &Procedure, context: &Context) -> Option<String> {
                     .and_then(|end| p.name.get(..end))
                     .filter(|ctrl| !ctrl.is_empty())
             {
-                return Some(pattern.replace("{ctrl}", ctrl).replace("{form}", &p.module));
+                let ctrl_label = match context
+                    .form_captions
+                    .get(&(owner.clone(), ctrl.to_lowercase()))
+                {
+                    Some(cap) if !cap.eq_ignore_ascii_case(ctrl) => format!("“{cap}” ({ctrl})"),
+                    _ => ctrl.to_owned(),
+                };
+                return Some(
+                    pattern
+                        .replace("{ctrl}", &ctrl_label)
+                        .replace("{form}", &form),
+                );
             }
         }
     }

@@ -430,6 +430,10 @@ pub(super) type Outer = HashMap<String, (Held, String)>;
 pub(super) struct Context {
     pub owners: HashMap<String, String>,
     pub forms: std::collections::HashSet<String>,
+    /// UserForm caption from `\x03VBFrame`, keyed by lowercased form module name.
+    pub form_titles: HashMap<String, String>,
+    /// Visible UserForm control captions from MS-OFORMS, keyed by `(form_lower, control_lower)`.
+    pub form_captions: HashMap<(String, String), String>,
     pub sheet_modules: HashMap<String, String>,
     pub workbook: String,
     pub names: HashMap<String, Option<(String, String)>>,

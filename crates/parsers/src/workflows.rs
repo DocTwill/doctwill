@@ -6,6 +6,7 @@ use crate::{
 };
 mod analysis;
 mod describe;
+mod forms;
 mod lex;
 mod places;
 mod project;
@@ -394,28 +395,28 @@ pub(super) fn inspect(
                 .map(|_| "xl/vbaProject.bin".to_string())
         });
     if let Some(path) = project {
-        let source = read_part(&mut zip, &path)
+        let loaded = read_part(&mut zip, &path)
             .ok()
             .and_then(|bytes| quietly(|| project::read(bytes)).ok().flatten());
-        let (source, access) = source.unzip();
-        if let Some(modules) = &source {
-            context.forms = modules
-                .iter()
-                .filter(|m| m.form)
-                .map(|m| m.name.to_lowercase())
-                .collect();
+        if let Some(loaded) = &loaded {
+            register_forms(&mut context, &loaded.modules, &loaded.forms);
         }
-        if let Some(source) = source
-            && let Some((found, defs)) = analysis::procedures(&source, &context, limit)
+        if let Some(loaded) = loaded
+            && let Some((found, defs)) = analysis::procedures(&loaded.modules, &context, limit)
         {
             procedures = found;
             symbols = defs;
             status = "parsed";
             if with_source {
-                let access = access.unwrap_or_default();
-                declarations = code(out, &source, &access, &context, &mut procedures);
+                declarations = code(
+                    out,
+                    &loaded.modules,
+                    &loaded.access,
+                    &context,
+                    &mut procedures,
+                );
             }
-            modules = source.into_iter().map(|m| m.name).collect();
+            modules = loaded.modules.into_iter().map(|m| m.name).collect();
         } else {
             status = "unreadable"
         }
@@ -500,26 +501,26 @@ pub(super) fn inspect_xls(
     let mut symbols = analysis::Symbols::default();
     let limit = out.limits.max_output_bytes;
     if has_vba {
-        let source = quietly(|| project::read_xls(bytes)).ok().flatten();
-        let (source, access) = source.unzip();
-        if let Some(mods) = &source {
-            context.forms = mods
-                .iter()
-                .filter(|m| m.form)
-                .map(|m| m.name.to_lowercase())
-                .collect();
+        let loaded = quietly(|| project::read_xls(bytes)).ok().flatten();
+        if let Some(loaded) = &loaded {
+            register_forms(&mut context, &loaded.modules, &loaded.forms);
         }
-        if let Some(source) = source
-            && let Some((found, defs)) = analysis::procedures(&source, &context, limit)
+        if let Some(loaded) = loaded
+            && let Some((found, defs)) = analysis::procedures(&loaded.modules, &context, limit)
         {
             procedures = found;
             symbols = defs;
             status = "parsed";
             if with_source {
-                let access = access.unwrap_or_default();
-                declarations = code(out, &source, &access, &context, &mut procedures);
+                declarations = code(
+                    out,
+                    &loaded.modules,
+                    &loaded.access,
+                    &context,
+                    &mut procedures,
+                );
             }
-            modules = source.into_iter().map(|m| m.name).collect();
+            modules = loaded.modules.into_iter().map(|m| m.name).collect();
         } else {
             status = "unreadable";
         }
@@ -561,6 +562,30 @@ pub(super) fn inspect_xls(
         flows["declarations"] = json!(declarations);
     }
     name(&mut out.doc.metadata.fields, None);
+}
+
+fn register_forms(
+    context: &mut Context,
+    modules: &[project::Module],
+    designs: &HashMap<String, forms::FormDesign>,
+) {
+    context.forms = modules
+        .iter()
+        .filter(|m| m.form)
+        .map(|m| m.name.to_lowercase())
+        .collect();
+    for (form_key, design) in designs {
+        if let Some(cap) = &design.caption {
+            context.form_titles.insert(form_key.clone(), cap.clone());
+        }
+        for ctrl in &design.controls {
+            if let Some(cap) = &ctrl.caption {
+                context
+                    .form_captions
+                    .insert((form_key.clone(), ctrl.name.to_lowercase()), cap.clone());
+            }
+        }
+    }
 }
 
 /// Give each procedure its source, and return what the modules say outside of them.

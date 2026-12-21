@@ -430,6 +430,22 @@ fn caption(bytes: &[u8]) -> Option<Option<String>> {
         }
         _ => return Some(None),
     };
+    caption_body(numbers, wide, body)
+}
+
+/// Extract the caption of a persisted MS-OFORMS control record from a UserForm's `o` stream,
+/// selected by its `OleSiteConcrete.ClsidCacheIndex` (MS-OFORMS §2.2.10.10.1).
+pub(crate) fn oforms_caption(clsid_index: u16, body: &[u8]) -> Option<Option<String>> {
+    let (numbers, wide): (&Numbers, usize) = match clsid_index {
+        0x0011 => (BUTTON, 4),          // CommandButton
+        0x0015 => (LABEL, 4),           // Label
+        0x001a..=0x001c => (CHOICE, 8), // CheckBox, OptionButton, ToggleButton
+        _ => return Some(None),
+    };
+    caption_body(numbers, wide, body)
+}
+
+fn caption_body(numbers: &Numbers, wide: usize, body: &[u8]) -> Option<Option<String>> {
     let number = |at: usize| {
         let four = body.get(at..at + 4)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))

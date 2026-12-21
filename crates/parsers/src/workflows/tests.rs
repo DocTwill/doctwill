@@ -2031,3 +2031,75 @@ End Sub"#
     assert!(desc.contains("closes Excel"), "{desc}");
     assert!(desc.contains("stops all running macros"), "{desc}");
 }
+
+#[test]
+fn userform_titles_and_control_captions_appear_in_triggers_and_open_steps() {
+    let modules = vec![
+        project::Module {
+            name: "Launcher".into(),
+            standard: true,
+            form: false,
+            code: "Sub ShowDialog()\n    frmOrder.Show\nEnd Sub\n".into(),
+        },
+        project::Module {
+            name: "frmOrder".into(),
+            standard: false,
+            form: true,
+            code: concat!(
+                "Private Sub UserForm_Initialize()\n",
+                "    cboWarehouse.AddItem \"Tokyo\"\n",
+                "End Sub\n",
+                "Private Sub cmdSubmit_Click()\n",
+                "    Worksheets(\"Orders\").Range(\"A2\").Value = \"OK\"\n",
+                "End Sub\n",
+                "Private Sub CommandButton1_Click()\n",
+                "    Unload Me\n",
+                "End Sub\n",
+            )
+            .into(),
+        },
+    ];
+    let mut ctx = Context::default();
+    ctx.forms.insert("frmorder".into());
+    ctx.form_titles
+        .insert("frmorder".into(), "Order Entry".into());
+    ctx.form_captions.insert(
+        ("frmorder".into(), "cmdsubmit".into()),
+        "Submit Order".into(),
+    );
+    ctx.form_captions.insert(
+        ("frmorder".into(), "commandbutton1".into()),
+        "CommandButton1".into(),
+    );
+    let (mut items, _) = analysis::procedures(&modules, &ctx, MAX_PART).unwrap();
+    describe::describe(&mut items, &ctx, MAX_PART).unwrap();
+    let by_name: HashMap<_, _> = items
+        .iter()
+        .map(|p| (p.name.as_str(), p.description.as_str()))
+        .collect();
+    assert!(
+        by_name["ShowDialog"].contains("opens form “Order Entry” (frmOrder)"),
+        "{}",
+        by_name["ShowDialog"]
+    );
+    assert!(
+        by_name["UserForm_Initialize"]
+            .contains("Starts when form “Order Entry” (frmOrder) initializes"),
+        "{}",
+        by_name["UserForm_Initialize"]
+    );
+    assert!(
+        by_name["cmdSubmit_Click"].contains(
+            "Starts when you click “Submit Order” (cmdSubmit) on form “Order Entry” (frmOrder)"
+        ),
+        "{}",
+        by_name["cmdSubmit_Click"]
+    );
+    // When a control caption matches its name verbatim, avoid repeating it.
+    assert!(
+        by_name["CommandButton1_Click"]
+            .contains("Starts when you click CommandButton1 on form “Order Entry” (frmOrder)"),
+        "{}",
+        by_name["CommandButton1_Click"]
+    );
+}
