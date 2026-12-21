@@ -17,6 +17,7 @@ mod overview;
 mod package;
 mod packet;
 mod parts;
+mod queries;
 mod regions;
 mod rows;
 mod rules;
@@ -176,7 +177,28 @@ pub(crate) fn describe(
             untold += calculations.passages(&mut maker, index, id, &mut room, &mut bytes);
         }
     }
-    overview::passage(&mut maker, &labels, &parts, &document, &tables, &structured);
+    let mut query_lost = Vec::new();
+    let queries = match &mut package {
+        Some(package) => queries::passages(
+            &mut maker,
+            &labels,
+            &parts,
+            &structured,
+            package,
+            &ids,
+            &mut query_lost,
+        ),
+        None => Vec::new(),
+    };
+    overview::passage(
+        &mut maker,
+        &labels,
+        &parts,
+        &document,
+        &tables,
+        &structured,
+        &queries,
+    );
     maker.finish();
     if document.metadata.fields.contains_key("package_recovered") {
         for packet in &mut maker.packets {
@@ -186,6 +208,7 @@ pub(crate) fn describe(
     let mut lost = lost(&document, &book);
     let unread = package.into_iter().flat_map(|package| package.lost);
     lost.extend(unread.map(|part| format!("{part} cannot be read.")));
+    lost.extend(query_lost);
     if untold > 0 {
         let reason = if bytes == 0 {
             format!(

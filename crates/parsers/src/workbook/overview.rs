@@ -342,7 +342,12 @@ impl Entry {
 }
 
 /// Whether a defined-name expression references any hidden sheet, cell, table or hidden name.
-fn concealed_expr(labels: &Labels<'_>, parts: &Parts, structured: &Tables, expr: &str) -> bool {
+pub(super) fn concealed_expr(
+    labels: &Labels<'_>,
+    parts: &Parts,
+    structured: &Tables,
+    expr: &str,
+) -> bool {
     let mut pending = vec![(expr, 0u8)];
     let mut left = 2048usize;
     while let Some((text, depth)) = pending.pop() {
@@ -469,6 +474,7 @@ pub(super) fn passage(
     document: &Document,
     tables: &[Vec<Table<'_>>],
     structured: &Tables,
+    queries: &[super::queries::Summary],
 ) {
     let fields = &document.metadata.fields;
     let none = Value::Null;
@@ -485,7 +491,7 @@ pub(super) fn passage(
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let diagrams = tabs.get(sheets.len()..).unwrap_or_default();
-    if sheets.len() + diagrams.len() < 2 && procedures.is_empty() {
+    if sheets.len() + diagrams.len() < 2 && procedures.is_empty() && queries.is_empty() {
         return;
     }
     let mut files = std::collections::BTreeMap::new();
@@ -578,6 +584,25 @@ pub(super) fn passage(
     }
     entries.extend(names(labels, parts));
     entries.extend(named_formulas(labels, parts, structured));
+    if !queries.is_empty() {
+        let items: Vec<String> = queries
+            .iter()
+            .map(|q| match &q.target {
+                Some(target) => format!("{} (to {target})", clip(&q.name, NAME)),
+                None => clip(&q.name, NAME),
+            })
+            .collect();
+        let proof: Vec<Value> = queries
+            .iter()
+            .take(COLUMNS)
+            .map(|q| json!({"part": q.part, "query": q.name}))
+            .collect();
+        let line = format!(
+            "Power Query and data connections: {}",
+            some(&items, COLUMNS)
+        );
+        entries.push(Entry { line, proof });
+    }
     if !files.is_empty() {
         let (files, mut proof): (Vec<_>, Vec<_>) = files.into_iter().unzip();
         let line = format!("Values from other files: {}", some(&files, COLUMNS));

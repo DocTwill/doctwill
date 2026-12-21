@@ -32,7 +32,7 @@ fn expression(v: &Value) -> Option<String> {
 }
 
 // Connection properties and query text can both contain credentials.
-fn sensitive(s: &str) -> bool {
+pub(crate) fn sensitive(s: &str) -> bool {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)pass(word|wd|phrase)|\bpwd\b|secret|credentials?\b|credential\w*[\s\x22'\]]*[:=]|authorization|bearer\s|token\b|signature\b|",
@@ -70,13 +70,13 @@ fn sensitive(s: &str) -> bool {
         })
 }
 
-fn parameter(body: &str) -> bool {
+pub(crate) fn parameter(body: &str) -> bool {
     static MARK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\bIsParameterQuery\s*=\s*true\b").unwrap());
     MARK.is_match(body)
 }
 
-fn private_parameter(caption: &str, body: &str) -> bool {
+pub(crate) fn private_parameter(caption: &str, body: &str) -> bool {
     let mut words = String::new();
     let mut lower = false;
     for c in caption.chars() {
@@ -153,7 +153,7 @@ fn plain_literal(prefix: &str, key: Option<&str>, literal: &str) -> bool {
 
 // Only redact complete, isolated M literals. Doubled quotes are part of a
 // literal. Fall back to withholding the expression on ambiguous syntax.
-fn redact(body: &str) -> Option<String> {
+pub(crate) fn redact(body: &str) -> Option<String> {
     static LITERAL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?:(?P<key>\w+)\s*=\s*)?"(?:[^"]|"")*""#).unwrap());
     if body.contains("/*") {
