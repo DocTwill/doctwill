@@ -6778,54 +6778,63 @@ impl<'doc> TextExtractor<'doc> {
                                 && a == buffer.start_matrix.a
                                 && b == buffer.start_matrix.b
                                 && c == buffer.start_matrix.c
-                                && d == buffer.start_matrix.d
-                                // The raw-matrix band and forward test are kept
-                                // ANDed with the frame-correct rule rather than
-                                // replaced by it. Substituting reads better and
-                                // is what the writing-axis helper was built for,
-                                // but it changes what a quarter-turn run does:
-                                // the raw band collapses to its 0.5 pt floor
-                                // there, so rotated runs never merge today, and
-                                // letting them merge concatenates them in
-                                // content-stream order. That defeats the
-                                // writing-axis ordering the rotated line
-                                // grouping performs — a chart label drawing its
-                                // subscript last reads "H02" instead of "H2O".
-                                // Merging rotated runs is worth doing (a run set
-                                // glyph by glyph yields one span per glyph), but
-                                // only together with an ordering rule that
-                                // survives it, which is not this change.
-                                && (f - buffer.start_matrix.f).abs()
-                                    <= ((cur_font_size * buffer.start_matrix.d).abs() * 0.5)
-                                        .max(0.5)
-                                && e >= buffer.start_matrix.e =>
+                                && d == buffer.start_matrix.d =>
                         {
-                            match Self::run_continuation_along(
-                                buffer.start_matrix,
-                                buffer.wmode,
-                                e,
-                                f,
-                                cur_font_size,
-                                buffer.accumulated_width,
-                            ) {
-                                // Same line, same transform, forward along the
-                                // run → carry the visual extent forward.
-                                Some(along) => {
-                                    if buffer.unicode.chars().next_back().is_some_and(|c| {
-                                        crate::text::rtl_detector::is_rtl_text(c as u32)
-                                    }) {
-                                        let at = buffer.unicode.len();
-                                        match buffer.origins.last_mut() {
-                                            Some((prev, x)) if *prev == at => *x = along,
-                                            _ => buffer.origins.push((at, along)),
+                            let upright_ok = (f - buffer.start_matrix.f).abs()
+                                <= ((cur_font_size * buffer.start_matrix.d).abs() * 0.5).max(0.5)
+                                && e >= buffer.start_matrix.e;
+                            if upright_ok {
+                                match Self::run_continuation_along(
+                                    buffer.start_matrix,
+                                    buffer.wmode,
+                                    e,
+                                    f,
+                                    cur_font_size,
+                                    buffer.accumulated_width,
+                                ) {
+                                    // Same line, same transform, forward along the
+                                    // run → carry the visual extent forward.
+                                    Some(along) => {
+                                        if buffer.unicode.chars().next_back().is_some_and(|c| {
+                                            crate::text::rtl_detector::is_rtl_text(c as u32)
+                                        }) {
+                                            let at = buffer.unicode.len();
+                                            match buffer.origins.last_mut() {
+                                                Some((prev, x)) if *prev == at => *x = along,
+                                                _ => buffer.origins.push((at, along)),
+                                            }
                                         }
+                                        Self::note_word_space(buffer, along);
+                                        buffer.accumulated_width = along;
+                                        buffer.array_shown = false;
+                                        true
                                     }
-                                    Self::note_word_space(buffer, along);
-                                    buffer.accumulated_width = along;
-                                    buffer.array_shown = false;
-                                    true
+                                    None => false,
                                 }
-                                None => false,
+                            } else if b.abs() > 1e-4 || a < 0.0 {
+                                let trailing_space = buffer
+                                    .unicode
+                                    .chars()
+                                    .next_back()
+                                    .is_some_and(char::is_whitespace);
+                                match Self::rotated_glyph_continuation(
+                                    buffer.start_matrix,
+                                    buffer.wmode,
+                                    e,
+                                    f,
+                                    cur_font_size,
+                                    buffer.accumulated_width,
+                                    trailing_space,
+                                ) {
+                                    Some(along) => {
+                                        buffer.accumulated_width = along;
+                                        buffer.array_shown = false;
+                                        true
+                                    }
+                                    None => false,
+                                }
+                            } else {
+                                false
                             }
                         }
                         _ => false,
@@ -10105,6 +10114,44 @@ impl<'doc> TextExtractor<'doc> {
         // so the two agree by construction rather than by coincidence.
         let limit = ((font_size * 3.0).max(30.0) * axis.max(1e-6)).abs();
         (along - accumulated <= limit).then_some(along)
+    }
+
+    /// Strict intra-word continuation for rotated (`b != 0` or `a < 0`) `Tm`
+    /// runs drawn glyph-by-glyph (e.g. LibreOffice Calc / Matplotlib / Cairo
+    /// rotated chart axis titles).
+    ///
+    /// Requires the next glyph to sit strictly on the same baseline (never
+    /// absorbing lowered subscripts drawn out of order), advance monotonically
+    /// forward with an intra-word gap (`<= 0.22 * em`, never merging distinct
+    /// words across a space), and never continue past trailing whitespace.
+    /// Returns the new `accumulated_width` in text space.
+    fn rotated_glyph_continuation(
+        start: Matrix,
+        wmode: u8,
+        e: f32,
+        f: f32,
+        font_size: f32,
+        accumulated: f32,
+        trailing_space: bool,
+    ) -> Option<f32> {
+        if wmode != 0 || trailing_space || font_size <= 0.0 {
+            return None;
+        }
+        let axis = start.a.hypot(start.b);
+        if axis <= 1e-6 {
+            return None;
+        }
+        let (ux, uy) = (start.a / axis, start.b / axis);
+        let (dx, dy) = (e - start.e, f - start.f);
+        let along = (ux * dx + uy * dy) / axis;
+        let perp = -uy * dx + ux * dy;
+        let line_scale = start.c.hypot(start.d);
+        let perp_tol = (0.05 * font_size * line_scale).max(0.5);
+        if perp.abs() > perp_tol || along <= 0.0 {
+            return None;
+        }
+        let gap = along - accumulated;
+        (gap >= -0.25 * font_size && gap <= 0.22 * font_size).then_some(along)
     }
 
     /// Note a word space where a `Tm` that continues the run at `along` (text

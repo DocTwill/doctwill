@@ -255,3 +255,24 @@ def test_thousands_of_lines_along_the_side_take_linear_time(tmp_path: Path):
     # words of the page again, they took twenty times as long.
     without, drawn = seconds
     assert drawn < 6 * without + 1, seconds
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_glyph_by_glyph_rotated_axis_title_stays_one_forward_word(tmp_path: Path, way):
+    """A 90-degree rotated chart axis label drawn one glyph per Tm operator on
+    an otherwise upright page must batch into a single forward word instead of
+    splitting per letter and reversing to '**stt** **a** **w** **a** **g** **e** **M**'."""
+    word = "Megawatts"
+    advances = [8.247, 5.225, 5.988, 6.016, 8.220, 5.225, 4.519, 3.728, 5.000]
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    y = 400.0
+    ops = [b"BT"]
+    for ch, adv in zip(word, advances, strict=True):
+        ops.append(b"0 %d %d 0 240 %.3f Tm /F 10 Tf (%s) Tj" % (b, c, y, ch.encode()))
+        y += adv if way == "up" else -adv
+    ops.append(b"ET")
+    lines = [f"Line {i:02d} of the upright quarterly report prose." for i in range(15)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"axis_{way}.pdf", content))
+    assert word in doc.content, doc.content
+    assert "stt" not in doc.content and "wageM" not in doc.content, doc.content
