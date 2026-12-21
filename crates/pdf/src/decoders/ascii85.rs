@@ -15,6 +15,12 @@ pub struct Ascii85Decoder;
 
 impl StreamDecoder for Ascii85Decoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
+        // PostScript / Adobe ASCII85 producers occasionally include the `<~`
+        // prefix before the payload. `<` followed immediately by `~` can never
+        // be a valid ISO 32000-1 §7.4.3 group (a 1-char group is illegal), so
+        // stripping a leading `<~` after optional whitespace is unambiguous.
+        let input = input.trim_ascii_start();
+        let input = input.strip_prefix(b"<~").unwrap_or(input);
         let mut output = Vec::new();
         let mut acc: u32 = 0;
         let mut count = 0;

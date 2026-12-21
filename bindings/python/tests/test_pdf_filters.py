@@ -96,3 +96,25 @@ def test_flate_stream_with_bad_adler32_recovers_full_tail(tmp_path):
     assert "Body paragraph line 39" in doc.content, doc.content
     assert "TrailingSummaryMarker" in doc.content, doc.content
     assert "FinalLine" in doc.content, doc.content
+
+
+def test_ascii85_adobe_prefix_decodes_cleanly(tmp_path):
+    """PostScript/Adobe ASCII85 writers (e.g. Python `base64.a85encode(..., adobe=True)`)
+    wrap the payload in `<~...~>`. Because `<` followed by `~` can never be a
+    valid ISO 32000-1 §7.4.3 ASCII85 group, stripping a leading `<~` recovers
+    such streams cleanly instead of failing with an incomplete 1-char group."""
+    payload = b"BT /Plain 12 Tf 40 720 Td (Adobe ASCII85 prefix decoded: A85-OK) Tj ET\n"
+    encoded = base64.a85encode(payload, adobe=True)
+    assert encoded.startswith(b"<~") and encoded.endswith(b"~>")
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</Plain 5 0 R>>>>>>"
+        ),
+        4: b"<</Filter/ASCII85Decode/Length %d>>\nstream\n%b\nendstream" % (len(encoded), encoded),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    }
+    doc = doctwill.load(write(tmp_path / "adobe_a85.pdf", objects))
+    assert "Adobe ASCII85 prefix decoded: A85-OK" in doc.content, doc.content
