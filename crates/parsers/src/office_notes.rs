@@ -14,15 +14,20 @@ use quick_xml::{
     escape::unescape,
     events::{BytesStart, Event},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Footnotes come first, endnotes second.
 const KINDS: [&str; 2] = ["footnote", "endnote"];
 const FORMATS: [&str; 2] = ["decimal", "lowerRoman"];
 
-/// The marks that the document shows, by kind of note and id.
+/// The marks that the document shows, by kind of note and id, plus ids whose
+/// only references were tracked-deleted (`<w:del>`, `<w:moveFrom>`, or a
+/// tracked-deleted table row).
 #[derive(Default)]
-pub(super) struct Marks(pub(super) [HashMap<u32, String>; 2]);
+pub(super) struct Marks {
+    pub(super) shown: [HashMap<u32, String>; 2],
+    pub(super) deleted_only: [HashSet<u32>; 2],
+}
 
 /// What a section or the document says about the notes of one kind.
 #[derive(Clone, Default)]
@@ -146,20 +151,38 @@ fn stated(settings: &str) -> [Settings; 2] {
 
 /// The marks of the notes that the document part refers to, and the edits that
 /// take the text of custom marks out of it: the writer puts each mark where the
-/// reference stands. Nothing for markup that cannot be read.
-pub(super) fn marks(xml: &str, settings: &str) -> (Marks, Edits) {
-    found(xml, settings).unwrap_or_default()
+/// reference stands. `extra_deleted` carries note ids that appeared only in
+/// tracked-deleted table rows already stripped from `xml`. Nothing for markup
+/// that cannot be read.
+pub(super) fn marks(
+    xml: &str,
+    settings: &str,
+    extra_deleted: &[HashSet<u32>; 2],
+) -> (Marks, Edits) {
+    found(xml, settings, extra_deleted).unwrap_or_default()
 }
 
-fn found(xml: &str, settings: &str) -> Option<(Marks, Edits)> {
+fn found(xml: &str, settings: &str, extra_deleted: &[HashSet<u32>; 2]) -> Option<(Marks, Edits)> {
+    let has_extra = extra_deleted.iter().any(|set| !set.is_empty());
     if !xml.contains("noteReference") {
-        return None;
+        if !has_extra {
+            return None;
+        }
+        return Some((
+            Marks {
+                shown: Default::default(),
+                deleted_only: extra_deleted.clone(),
+            },
+            Edits::new(),
+        ));
     }
     let stated = stated(settings);
     let mut reader = Tags::new(xml, false);
     let (mut references, mut sections, mut edits) = (Vec::new(), Vec::new(), Edits::new());
     let (mut section, mut breaks, mut deleted, mut paragraphs) = (0, 0, 0usize, 0usize);
     let mut ends_section = false;
+    let mut live_ids: [HashSet<u32>; 2] = Default::default();
+    let mut deleted_ids: [HashSet<u32>; 2] = extra_deleted.clone();
     // The reference whose custom mark is being read, and whether a run with
     // its text has ended.
     let mut custom: Option<usize> = None;
@@ -193,10 +216,15 @@ fn found(xml: &str, settings: &str) -> Option<(Marks, Edits)> {
                     "lastRenderedPageBreak" => breaks += 1,
                     "br" if attribute(tag, "type").as_deref() == Some("page") => breaks += 1,
                     "pageBreakBefore" if is_on(setting(tag).as_deref()) => breaks += 1,
-                    "footnoteReference" | "endnoteReference" if deleted == 0 => {
+                    "footnoteReference" | "endnoteReference" => {
                         let kind = usize::from(name.as_ref() == "endnoteReference");
                         let id = attribute(tag, "id").and_then(|id| id.trim().parse::<i64>().ok());
                         let id = id.map_or(0, |id| id.clamp(0, i64::from(u32::MAX)) as u32);
+                        if deleted > 0 {
+                            deleted_ids[kind].insert(id);
+                            continue;
+                        }
+                        live_ids[kind].insert(id);
                         let follows = attribute(tag, "customMarkFollows");
                         let follows = follows.is_some_and(|v| is_on(Some(v.as_str())));
                         if follows {
@@ -253,7 +281,7 @@ fn found(xml: &str, settings: &str) -> Option<(Marks, Edits)> {
         new_pages[i] += new_pages[i - 1];
     }
     let mut marks = Marks::default();
-    for (kind, shown) in marks.0.iter_mut().enumerate() {
+    for (kind, shown) in marks.shown.iter_mut().enumerate() {
         // The next number and the section or page where its count began.
         let mut next: Option<(u32, Option<usize>)> = None;
         for reference in references.iter().filter(|r| r.kind == kind) {
@@ -284,6 +312,10 @@ fn found(xml: &str, settings: &str) -> Option<(Marks, Edits)> {
             shown.insert(reference.id, number(n, format));
             next = Some((n.saturating_add(1), began));
         }
+        marks.deleted_only[kind] = deleted_ids[kind]
+            .difference(&live_ids[kind])
+            .copied()
+            .collect();
     }
     Some((marks, edits))
 }
@@ -304,8 +336,8 @@ mod tests {
     }
 
     fn shown(xml: &str, settings: &str) -> [Vec<(u32, String)>; 2] {
-        let (marks, _) = marks(xml, settings);
-        marks.0.map(|kind| {
+        let (marks, _) = marks(xml, settings, &Default::default());
+        marks.shown.map(|kind| {
             let mut all: Vec<_> = kind.into_iter().collect();
             all.sort();
             all
@@ -331,10 +363,11 @@ mod tests {
         let custom = r#"<w:r><w:footnoteReference w:customMarkFollows="1" w:id="5"/><w:t>&#8224;</w:t></w:r>"#;
         let deleted = format!("<w:del>{}</w:del>", note("footnote", 6));
         let body = format!("<w:p>{deleted}{custom}{}</w:p>", note("footnote", 7));
-        let (marks, edits) = marks(&body, "");
-        assert_eq!(marks.0[0].get(&5).map(String::as_str), Some("†"));
-        assert_eq!(marks.0[0].get(&7).map(String::as_str), Some("1"));
-        assert!(!marks.0[0].contains_key(&6));
+        let (marks, edits) = marks(&body, "", &Default::default());
+        assert_eq!(marks.shown[0].get(&5).map(String::as_str), Some("†"));
+        assert_eq!(marks.shown[0].get(&7).map(String::as_str), Some("1"));
+        assert!(!marks.shown[0].contains_key(&6));
+        assert!(marks.deleted_only[0].contains(&6));
         let (at, _) = &edits[0];
         assert_eq!(&body[at.clone()], "<w:t>&#8224;</w:t>");
     }
@@ -358,7 +391,7 @@ mod tests {
     #[test]
     fn markup_that_cannot_be_read_gives_no_marks() {
         let custom = r#"<w:p><w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/><w:t>&bad;</w:t></w:r></w:p>"#;
-        let (marks, edits) = marks(custom, "");
-        assert!(marks.0[0].is_empty() && edits.is_empty());
+        let (marks, edits) = marks(custom, "", &Default::default());
+        assert!(marks.shown[0].is_empty() && edits.is_empty());
     }
 }

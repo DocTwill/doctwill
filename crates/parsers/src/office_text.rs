@@ -60,7 +60,7 @@ impl Writer {
         if let Some(label) = self.labels.get(&(endnote, id)) {
             return format!("[^{label}]");
         }
-        let shown = self.shown.0[usize::from(endnote)].get(&id);
+        let shown = self.shown.shown[usize::from(endnote)].get(&id);
         // A label ends at a bracket and holds no space.
         let shown =
             shown.map(|mark| mark.replace(|c: char| c.is_whitespace() || "[]^".contains(c), ""));
@@ -200,6 +200,10 @@ impl Writer {
     }
 
     fn note(&mut self, note: &mut Note, endnote: bool) -> String {
+        if note.marker.is_none() && self.shown.deleted_only[usize::from(endnote)].contains(&note.id)
+        {
+            return String::new();
+        }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
         if body.is_empty() {

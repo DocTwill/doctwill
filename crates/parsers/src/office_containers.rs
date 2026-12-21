@@ -46,6 +46,8 @@ pub(super) struct Content {
     pub left: u64,
     limit: usize,
     styles: Option<StyleSheet>,
+    /// Footnote/endnote ids removed inside tracked-deleted table rows.
+    pub deleted_notes: [std::collections::HashSet<u32>; 2],
 }
 
 impl Content {
@@ -54,6 +56,7 @@ impl Content {
             left,
             limit,
             styles: None,
+            deleted_notes: Default::default(),
         }
     }
 
@@ -1333,6 +1336,21 @@ impl Content {
         }
         if deleted.is_empty() {
             return Ok(false);
+        }
+        for tr in &deleted {
+            for desc in tr.descendants().filter(|n| word(*n)) {
+                let kind = match desc.tag_name().name() {
+                    "footnoteReference" => 0,
+                    "endnoteReference" => 1,
+                    _ => continue,
+                };
+                if let Some(id) = package::attribute(desc, "id")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .map(|id| id.clamp(0, i64::from(u32::MAX)) as u32)
+                {
+                    self.deleted_notes[kind].insert(id);
+                }
+            }
         }
         if kept == 0 && !table_has_misplaced_content(tbl) {
             edits.push((tbl.range(), String::new()));

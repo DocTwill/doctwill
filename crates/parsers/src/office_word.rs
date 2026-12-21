@@ -161,7 +161,7 @@ pub(super) fn prepare(
     let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
-    if xml.contains("noteReference") {
+    if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
         const SETTINGS: &str = "word/settings.xml";
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
@@ -171,7 +171,11 @@ pub(super) fn prepare(
             }
             Err(_) => None,
         };
-        let (shown, custom) = notes::marks(&xml, settings.as_deref().unwrap_or_default());
+        let (shown, custom) = notes::marks(
+            &xml,
+            settings.as_deref().unwrap_or_default(),
+            &content.deleted_notes,
+        );
         found.marks = shown;
         edits.extend(custom);
     }

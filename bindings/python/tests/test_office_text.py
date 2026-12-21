@@ -1792,3 +1792,69 @@ def test_smartart_reorders_points_by_cxnlst_hierarchy_in_docx_and_pptx():
         < deck.content.index("SUBJ_TWO")
         < deck.content.index("PT_2A")
     )
+
+
+def test_docx_footnote_and_endnote_with_deleted_reference_are_omitted():
+    footnotes_xml = (
+        f'<w:footnotes xmlns:w="{WORD}">'
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="1"><w:p><w:r><w:t>LIVE_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="2"><w:p><w:r><w:t>DELETED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="3"><w:p><w:r><w:t>MOVED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="4"><w:p><w:r><w:t>ROW_DELETED_FOOTNOTE</w:t></w:r></w:p></w:footnote>'
+        "</w:footnotes>"
+    )
+    endnotes_xml = (
+        f'<w:endnotes xmlns:w="{WORD}">'
+        '<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>'
+        '<w:endnote w:id="1"><w:p><w:r><w:t>DELETED_ENDNOTE</w:t></w:r></w:p></w:endnote>'
+        '<w:endnote w:id="2"><w:p><w:r><w:t>LIVE_ENDNOTE</w:t></w:r></w:p></w:endnote>'
+        "</w:endnotes>"
+    )
+    body = (
+        '<w:p><w:r><w:t>Keep </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+        "<w:p><w:r><w:t>Gone </w:t></w:r>"
+        '<w:del w:id="10" w:author="A"><w:r><w:footnoteReference w:id="2"/></w:r></w:del>'
+        '<w:del w:id="11" w:author="A"><w:r><w:endnoteReference w:id="1"/></w:r></w:del></w:p>'
+        '<w:p><w:moveFrom w:id="12" w:author="A"><w:r><w:footnoteReference w:id="3"/></w:r></w:moveFrom>'
+        '<w:moveTo w:id="13" w:author="A"><w:r><w:t>Moved </w:t></w:r><w:r><w:footnoteReference w:id="3"/></w:r></w:moveTo></w:p>'
+        '<w:p><w:r><w:t>End </w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p>'
+        "<w:tbl>"
+        "<w:tr><w:tc><w:p><w:r><w:t>KEPT_CELL</w:t></w:r></w:p></w:tc></w:tr>"
+        '<w:tr><w:trPr><w:del w:id="14" w:author="A"/></w:trPr>'
+        '<w:tc><w:p><w:del w:id="15" w:author="A"><w:r><w:footnoteReference w:id="4"/></w:r></w:del></w:p></w:tc></w:tr>'
+        "</w:tbl>"
+    )
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/footnotes.xml": footnotes_xml,
+            "word/endnotes.xml": endnotes_xml,
+        },
+        {
+            "word/document.xml": [
+                ("rFn", "footnotes", "footnotes.xml"),
+                ("rEn", "endnotes", "endnotes.xml"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>'
+            '<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "deleted_notes.docx")
+    assert "[^1]: LIVE_FOOTNOTE" in doc.content
+    assert "[^2]: MOVED_FOOTNOTE" in doc.content
+    assert "[^i]: LIVE_ENDNOTE" in doc.content
+    assert "DELETED_FOOTNOTE" not in doc.content
+    assert "ROW_DELETED_FOOTNOTE" not in doc.content
+    assert "DELETED_ENDNOTE" not in doc.content
+    assert "[^1-2]" not in doc.content
