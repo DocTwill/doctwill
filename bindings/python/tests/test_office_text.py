@@ -1430,3 +1430,104 @@ def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
     assert "Locale comma and hex." in doc.content
     assert "| Col1 | Col2 |" in doc.content
     assert "SECRET_VANISHED" not in doc.content
+
+
+def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():
+    html_chunk = (
+        "<html><head><title>LeakedChunkTitle</title></head><body><p>HTML_CHUNK_BODY</p></body></html>"
+    )
+    txt_chunk = "PLAIN_LINE_1\r\nPLAIN_LINE_2\r\n"
+    flat_opc = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<pkg:package xmlns:pkg="http://schemas.microsoft.com/office/2006/xmlPackage">'
+        '<pkg:part pkg:name="/_rels/.rels" pkg:contentType="application/vnd.openxmlformats-package.relationships+xml">'
+        "<pkg:xmlData>"
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        "</Relationships></pkg:xmlData></pkg:part>"
+        '<pkg:part pkg:name="/word/document.xml" pkg:contentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml">'
+        "<pkg:xmlData>"
+        f'<w:document xmlns:w="{WORD}"><w:body>'
+        "<w:p><w:r><w:t>FLAT_OPC_BODY</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+        "</pkg:xmlData></pkg:part></pkg:package>"
+    )
+    inner_docx = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": (
+                f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>'
+                "<w:p><w:r><w:t>NESTED_DOCX_PROSE</w:t></w:r></w:p>"
+                '<w:altChunk r:id="nHtml"/>'
+                "</w:body></w:document>"
+            ),
+            "word/nested.html": "<html><body><p>NESTED_HTML_PROSE</p></body></html>",
+        },
+        {"word/document.xml": [("nHtml", "aFChunk", "nested.html")]},
+    )
+    body = (
+        '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Plain Heading</w:t></w:r></w:p>'
+        '<w:altChunk r:id="cTxt"/>'
+        '<w:altChunk r:id="cHtml"/>'
+        '<w:altChunk r:id="cFlat"/>'
+        '<w:altChunk r:id="cDocx"/>'
+        "<w:p><w:r><w:t>TAIL_MARKER</w:t></w:r></w:p>"
+    )
+    styles = '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+    raw = package(
+        "word/document.xml",
+        "wordprocessingml.document",
+        {
+            "word/document.xml": f'<w:document xmlns:w="{WORD}" xmlns:r="{OFFICE}"><w:body>{body}</w:body></w:document>',
+            "word/styles.xml": f'<w:styles xmlns:w="{WORD}">{styles}</w:styles>',
+            "word/chunk.txt": txt_chunk,
+            "word/chunk.html": html_chunk,
+            "word/chunk.xml": flat_opc,
+            "word/chunk.docx": inner_docx,
+        },
+        {
+            "word/document.xml": [
+                ("rStyles", "styles", "styles.xml"),
+                ("cTxt", "aFChunk", "chunk.txt"),
+                ("cHtml", "aFChunk", "chunk.html"),
+                ("cFlat", "aFChunk", "chunk.xml"),
+                ("cDocx", "aFChunk", "chunk.docx"),
+            ]
+        },
+    )
+    raw = replaced(
+        raw,
+        "[Content_Types].xml",
+        lambda x: x.replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/word/chunk.txt" ContentType="text/plain"/>'
+            '<Override PartName="/word/chunk.html" ContentType="text/html"/>'
+            '<Override PartName="/word/chunk.xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/chunk.docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        ),
+    )
+    doc = read(raw, "altchunk_nested.docx")
+    assert "## Plain Heading\n\nPLAIN_LINE_1\nPLAIN_LINE_2" in doc.content
+    assert "Plain HeadingPLAIN_LINE_1" not in doc.content
+    assert "title" not in doc.metadata
+    assert "line_count" not in doc.metadata
+    assert "word_count" not in doc.metadata
+    for marker in (
+        "HTML_CHUNK_BODY",
+        "FLAT_OPC_BODY",
+        "NESTED_DOCX_PROSE",
+        "NESTED_HTML_PROSE",
+        "TAIL_MARKER",
+    ):
+        assert marker in doc.content
+    assert (
+        doc.content.index("PLAIN_LINE_1")
+        < doc.content.index("HTML_CHUNK_BODY")
+        < doc.content.index("FLAT_OPC_BODY")
+        < doc.content.index("NESTED_DOCX_PROSE")
+        < doc.content.index("NESTED_HTML_PROSE")
+        < doc.content.index("TAIL_MARKER")
+    )
