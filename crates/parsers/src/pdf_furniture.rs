@@ -237,20 +237,32 @@ impl<'a> Row<'a> {
     /// so only one at the end or one with its word can. A heading opens with
     /// its number set apart in bold or larger than the text, and a total that
     /// closes a table ends with its number in bold.
-    fn numbered(&self, larger: bool) -> Option<(bool, Option<usize>)> {
+    fn numbered(&self) -> Option<(bool, Option<usize>)> {
+        self.number(false, false)
+    }
+
+    /// The same for a line that is `larger` than the text. A number that
+    /// `counts` on from page to page beside the same words, where the page has
+    /// no other, is that of the page in any type, and also between them.
+    fn number(&self, larger: bool, counts: bool) -> Option<(bool, Option<usize>)> {
         let text = self.text.trim();
         if let Some((_, number)) = phrase(text) {
             return Some((true, number));
         }
-        let bold = self.bold();
+        let bold = !counts && self.bold();
+        let large = !counts && larger;
         let apart =
             |a: &TextSpan, b: &TextSpan| b.bbox.x - (a.bbox.x + a.bbox.width) >= QUAD * self.size;
         let number = |s: &TextSpan| self.level(s) && single(s.text.trim());
         match self.spans.as_slice() {
             [.., a, b] if number(b) && apart(a, b) => (!bold).then(|| (true, value(&b.text))),
-            [a, b, ..] if number(a) && apart(a, b) => (!bold && !larger).then_some((false, None)),
-            _ => {
-                let (end, at) = parted(text).filter(|_| !bold && !larger)?;
+            [a, b, ..] if number(a) && apart(a, b) => (!bold && !large).then_some((false, None)),
+            runs => {
+                let mut inner = runs.windows(3).filter(|_| counts);
+                if inner.any(|r| number(r[1]) && apart(r[0], r[1]) && apart(r[1], r[2])) {
+                    return Some((false, None));
+                }
+                let (end, at) = parted(text).filter(|_| !bold && !large)?;
                 Some((end, end.then(|| value(&text[at])).flatten()))
             }
         }
@@ -264,7 +276,7 @@ impl<'a> Row<'a> {
             word.chars().all(char::is_alphabetic)
                 && n.parse::<usize>().is_ok()
                 && !alone(&self.text)
-                && self.numbered(false).is_none()
+                && self.numbered().is_none()
                 && self.rect.x <= next.rect.x + PLACE
                 && next.rect.x < self.rect.right()
                 && next.rect.right() > self.rect.right()
@@ -292,8 +304,9 @@ impl<'a> Row<'a> {
         let text = self.text.trim();
         let said = self.marked();
         let not_larger = self.size <= NOT_LARGER * wide;
-        let number = self.numbered(!not_larger);
-        let apart = self.bare() || number.is_some() || said && self.numbered(false).is_some();
+        let counts = |c: &Copy| c.counts && c.mark.under(self);
+        let number = self.number(!not_larger, !numbered && again.iter().any(counts));
+        let apart = self.bare() || number.is_some() || said && self.numbered().is_some();
         // Where other pages have text of their own, only a page number shows
         // that a line runs on.
         let shows = |c: &&Copy| c.mark.under(self) && (!c.text || c.counts && apart);
@@ -363,7 +376,7 @@ impl<'a> Row<'a> {
         }
         // A Roman number has no value here.
         let own = |n: Option<usize>| n.is_none_or(|n| n == page + 1);
-        let own = self.numbered(false).is_some_and(|(last, n)| last && own(n));
+        let own = self.numbered().is_some_and(|(last, n)| last && own(n));
         if own && !only || margins.shared(self, page) {
             Leaves::Named
         } else {
@@ -830,22 +843,28 @@ fn spelled<'a>(rows: impl Iterator<Item = &'a Row<'a>>) -> String {
 /// Two lines that say the same words, but for one number that counts on by
 /// `distance`, not a year. Word by word, a page number stays apart from the
 /// number before it, as the number of an article, also where it gains a
-/// digit and the two would join into numbers that do not count on.
+/// digit and the two would join into numbers that do not count on. A sheet
+/// with two pages of a book has two numbers, one after the other, and both
+/// count on by twice as much.
 fn same_words(a: &[String], b: &[String], distance: usize) -> bool {
-    let mut changed = false;
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            if x == y {
-                return true;
-            }
-            let (Ok(x), Ok(y)) = (x.parse::<u128>(), y.parse::<u128>()) else {
+    let year = |v| (1900..2100).contains(&v);
+    let steps = |x: u128, y: u128, pages: usize| x.abs_diff(y) == (pages * distance) as u128;
+    let mut changed: Vec<(u128, u128)> = Vec::new();
+    let same = a.len() == b.len()
+        && a.iter().zip(b).filter(|(x, y)| x != y).all(|(x, y)| {
+            let (Ok(x), Ok(y)) = (x.parse(), y.parse()) else {
                 return false;
             };
-            let year = |v| (1900..2100).contains(&v);
-            !std::mem::replace(&mut changed, true)
-                && x.abs_diff(y) == distance as u128
-                && !(year(x) && year(y))
-        })
+            changed.push((x, y));
+            changed.len() <= 2 && !(year(x) && year(y))
+        });
+    same && match changed[..] {
+        [(x, y), (u, v)] => {
+            x.abs_diff(u) == 1 && y.abs_diff(v) == 1 && steps(x, y, 2) && steps(u, v, 2)
+        }
+        [(x, y)] => steps(x, y, 1),
+        _ => true,
+    }
 }
 
 /// The lines in the margins of every page, and those that the file tags as
@@ -1494,7 +1513,7 @@ impl Furniture {
             if numbered
                 && i + 1 < rows.len()
                 && !rows[i].marked()
-                && rows[i].numbered(false) == Some((true, Some(page + 1)))
+                && rows[i].numbered() == Some((true, Some(page + 1)))
                 && !again.iter().any(|c| c.mark.under(&rows[i]))
             {
                 continue;
@@ -2060,35 +2079,35 @@ mod tests {
 
     #[test]
     fn a_page_in_small_print_keeps_the_size_of_the_document() {
-        // References of 7.5 points, and a running foot of 8 points that opens
-        // with its page number apart, as on the page before: larger than the
-        // text of the page, as a heading, but not than the text of the
-        // document.
-        let mut spans: Vec<TextSpan> = (0..60)
-            .map(|i| {
-                let y = 700. - 9. * i as f32;
-                run(
-                    72.,
-                    y,
-                    7.5,
-                    &format!("Reference {i} of the list that ends the paper"),
-                )
-            })
-            .collect();
+        // References of 7.5 points, and a running foot of 8 points, as on the
+        // page before: larger than the text of the page, as a heading, but not
+        // than the text of the document.
+        let lines = (0..60).map(|i| {
+            let words = format!("Reference {i} of the list that ends the paper");
+            run(72., 700. - 9. * i as f32, 7.5, &words)
+        });
+        let lines: Vec<TextSpan> = lines.collect();
         let foot = |n: &str| {
-            [n, "Journal of Tests | 5:123"]
-                .iter()
-                .zip([72., 90.])
-                .map(|(words, x)| run(x, 30., 8., words))
+            let runs = [(72., n), (90., "Journal of Tests | 5:123")].into_iter();
+            let runs = runs.filter(|(_, words)| !words.is_empty());
+            runs.map(|(x, words)| run(x, 30., 8., words))
                 .collect::<Vec<_>>()
         };
-        spans.extend(foot("7"));
-        let band = |n| foot(n).into_iter().map(|s| (s.bbox, s.text)).collect();
-        let bands: Vec<Vec<(Rect, String)>> = vec![band("6"), band("7")];
-        let page = |text| Furniture::of(&spans, 1, PAGE, Some(bands.as_slice()), text);
-        assert!(page(None).lines.is_empty());
-        assert!(page(Some(7.5)).lines.is_empty());
-        assert_eq!(page(Some(10.)).lines.len(), 1);
+        let found = |[before, own]: [&str; 2]| {
+            let spans = [lines.clone(), foot(own)].concat();
+            let band = |n| {
+                foot(n)
+                    .into_iter()
+                    .map(|s| (s.bbox, s.text))
+                    .collect::<Vec<_>>()
+            };
+            let bands = [band(before), band(own)];
+            let page = |text| Furniture::of(&spans, 1, PAGE, Some(bands.as_slice()), text);
+            [None, Some(7.5), Some(10.)].map(|text| page(text).lines.len())
+        };
+        assert_eq!(found(["", ""]), [0, 0, 1]);
+        // A page number that counts on beside the words shows what they are.
+        assert_eq!(found(["6", "7"]), [1, 1, 1]);
     }
 
     #[test]

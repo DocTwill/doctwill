@@ -1327,6 +1327,67 @@ def test_a_head_of_cells_leaves_when_its_number_counts_on(tmp_path):
     assert not any(f"- {n} -" in doc.content for n in range(1, 7))
 
 
+def test_the_heads_of_two_pages_on_one_sheet_leave(tmp_path):
+    # Each sheet shows two pages of a book, so both numbers count on by two.
+    path = tmp_path / "book.pdf"
+    page = canvas(path, (792, 612))
+    lines = []
+    for n in range(1, 7):
+        page.setFont("Helvetica", 9)
+        page.drawString(60, 572, str(2 * n + 8))
+        page.drawString(100, 572, "The harbour and its people")
+        page.drawString(560, 572, "Ships of the north")
+        page.drawString(720, 572, str(2 * n + 9))
+        for side, x in (("left", 60), ("right", 430)):
+            said = [f"Line {i} on the {side} of sheet {n} tells of the harbour." for i in range(32)]
+            for i, line in enumerate(said):
+                page.drawString(x, 540 - 15 * i, line)
+            lines += said
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(line in doc.content for line in lines)
+    assert doc.content.count("The harbour and its people") == doc.content.count("Ships of the north") == 1
+    kept = " ".join(line for page, _, line in furniture(doc) if page > 1).split()
+    assert {str(n) for n in range(12, 22)} <= set(kept)
+
+
+@pytest.mark.parametrize("place", ["ends", "middle"])
+def test_a_large_head_leaves_when_its_number_counts_on(tmp_path, place):
+    # Each of four pages has a head of its own. The large title of an
+    # exercise counts on too, but its number belongs to its words.
+    path = tmp_path / "magazine.pdf"
+    page = canvas(path)
+    names = ["Harbour News", "Ships and Crews", "Letters"]
+    lines = []
+    for n in range(1, 13):
+        name = names[(n - 1) // 4]
+        page.setFont("Helvetica-Bold", 14)
+        if place == "middle":
+            page.drawString(72, 744, name)
+            page.drawString(290, 744, f"Page {n}")
+            page.drawString(470, 744, "June 2021")
+        elif n % 2:
+            page.drawString(330, 744, name)
+            page.drawString(520, 744, str(n))
+        else:
+            page.drawString(72, 744, str(n))
+            page.drawString(110, 744, name)
+        page.setFont("Helvetica", 18)
+        page.drawString(72, 700, f"Exercise {n}")
+        lines += text(page, n, top=670, count=36)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(line in doc.content for line in lines)
+    assert [doc.content.count(name) for name in names] == [1, 1, 1]
+    assert [re.search(rf"(?m)^#* *Exercise {n}$", doc.content) is not None for n in range(1, 13)] == [
+        True
+    ] * 12
+    kept = [line for _, _, line in furniture(doc)]
+    assert sum(any(name in line for name in names) for line in kept) == 9
+
+
 def test_the_foot_below_a_table_that_goes_on_leaves(tmp_path):
     # A browser draws the lines of the table down to the next page, behind the
     # clip that ends the table on this one. They pass between the two cells of
