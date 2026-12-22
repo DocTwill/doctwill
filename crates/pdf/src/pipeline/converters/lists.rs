@@ -7,8 +7,6 @@ use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 
 const BLANK: char = '\u{FDD0}';
-/// Dashes and stars that mark the items of a list inside another one.
-const SIGNS: [char; 8] = ['–', '—', '-', '−', '*', '∗', '·', '⋅'];
 /// How many spans above and below a marker can hold the next one like it.
 const NEAR: usize = 200;
 
@@ -118,31 +116,40 @@ impl Levels {
             && (start(spans, at, 0) - level.text).abs() > 0.5 * last.font_size
     }
 
-    /// The characters of a sign that marks an item although it can also be part of a text: a dash, a
-    /// star, or the letter o of a typewriter font, which word processors take for a small circle.
-    ///
-    /// Another line has to begin with the same sign at the same place, or the item stands inside
-    /// another one. At the margin one such sign can open a line of dialogue, and where the text of
-    /// an open item starts it can be the first one of a wrapped line.
+    /// The characters of a sign that marks an item although it can also be part of a text, where only
+    /// the items around it tell: it stands further in than the text of an open item. Where that text
+    /// starts, or where the words of the line above start, it can be the first one of a wrapped line.
     pub fn sign(&self, spans: &[&OrderedTextSpan], at: usize) -> Option<usize> {
         let span = &spans[at].span;
-        if !span.text.starts_with(SIGNS) && span.text.trim_end() != "o" {
+        if !self.open.first().is_some_and(|level| span.bbox.x > level.x) {
             return None;
         }
-        let (skip, _) = marker(&span.text)?;
+        let skip = super::marks::sign(&span.text)?;
+        if super::starts_with_bullet(&span.text) {
+            return None;
+        }
         let em = span.font_size.max(1.);
         let above = above(spans, at).unwrap_or(f32::MAX);
-        if above < 0.5 * em || start(spans, at, skip) < span.bbox.x + 0.3 * em {
-            return None;
-        }
-        let inside = || {
-            self.open.first().is_some_and(|level| span.bbox.x > level.x)
-                && (self.open.iter()).all(|level| (span.bbox.x - level.x).abs() > 0.3 * em)
-                && above < 3.5 * em
-                && span.bbox.y <= self.y + em
-                && !span.text.starts_with('o')
+        let inside = (0.5 * em..3.5 * em).contains(&above)
+            && start(spans, at, skip) >= span.bbox.x + 0.3 * em
+            && (self.open.iter()).all(|level| (span.bbox.x - level.x).abs() > 0.3 * em)
+            && span.bbox.y <= self.y + em
+            && (early(spans, at) || self.further_in(spans, at));
+        inside.then_some(skip)
+    }
+
+    /// Whether a line starts further in than the one above it, or that one begins with a sign as well.
+    fn further_in(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
+        let Some(last) = last(spans, at) else {
+            return true;
         };
-        (repeated(spans, at) || inside()).then_some(skip)
+        let em = last.font_size.max(1.);
+        let above = (spans[..at].iter().rev().map(|s| &s.span))
+            .take_while(|s| baseline_distance(s, last) < 0.5 * em)
+            .filter(|s| !s.text.trim().is_empty())
+            .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x))
+            .unwrap_or(last);
+        above.bbox.x < spans[at].span.bbox.x - 0.3 * em || marker(&above.text).is_some()
     }
 
     /// Whether a line below an item is not the rest of it: it starts further out than the text of
@@ -229,29 +236,6 @@ pub(super) fn above(spans: &[&OrderedTextSpan], at: usize) -> Option<f32> {
     last(spans, at).map(|last| baseline_distance(last, &spans[at].span))
 }
 
-/// Whether a line begins with a sign that another line near it begins with at the same place.
-fn repeated(spans: &[&OrderedTextSpan], at: usize) -> bool {
-    let head = |at: usize| {
-        let span = &spans[at].span;
-        let sign = span.text.chars().next()?;
-        let em = span.font_size.max(1.);
-        let apart = match sign {
-            '-' | '*' => marker(&span.text).is_some(),
-            'o' if span.text.trim_end() == "o" => beside(spans, at).is_some_and(|next| {
-                next.font_name != span.font_name && next.bbox.x - span.bbox.x > 1.1 * em
-            }),
-            _ => false,
-        };
-        let opens = apart && above(spans, at).is_none_or(|above| above >= 0.5 * em);
-        opens.then_some((sign, span.bbox.x, em))
-    };
-    let Some((sign, x, em)) = head(at) else {
-        return false;
-    };
-    let same = |(other, y, _): (char, f32, f32)| other == sign && (x - y).abs() < 0.3 * em;
-    near(spans, at).any(|other| head(other).is_some_and(same))
-}
-
 /// The places above and below a marker where another one can stand, the closest first.
 fn near(spans: &[&OrderedTextSpan], at: usize) -> impl Iterator<Item = usize> {
     let end = spans.len();
@@ -290,15 +274,13 @@ pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
 
 /// The characters of the marker at the start of a text, with its blanks, and its columns.
 fn marker(text: &str) -> Option<(usize, usize)> {
+    if let Some(skip) = super::marks::sign(text) {
+        return Some((skip, 2));
+    }
     let blank = |c: &char| c.is_whitespace();
     let lead = text.chars().take_while(blank).count();
     let rest = &text.trim_start();
-    let mut chars = rest.chars();
-    let sign = if super::starts_with_bullet(rest)
-        || rest.trim_end() == "o"
-        || chars.next().is_some_and(|c| SIGNS.contains(&c))
-            && chars.next().is_none_or(|c| blank(&c))
-    {
+    let sign = if rest.trim_end() == "o" {
         1
     } else if super::is_ordered_list_marker(rest).is_some()
         || super::is_standalone_ordered_list_marker(rest).is_some()
@@ -313,7 +295,7 @@ fn marker(text: &str) -> Option<(usize, usize)> {
 
 /// Where the text of a line starts behind the first characters of a span. Texts that run from
 /// right to left start at the other end.
-fn start(spans: &[&OrderedTextSpan], at: usize, skip: usize) -> f32 {
+pub(super) fn start(spans: &[&OrderedTextSpan], at: usize, skip: usize) -> f32 {
     let span = &spans[at].span;
     let count = span.text.chars().count();
     let next = beside(spans, at).filter(|_| skip >= count);
@@ -321,9 +303,15 @@ fn start(spans: &[&OrderedTextSpan], at: usize, skip: usize) -> f32 {
         return -(span.bbox.x + span.bbox.width);
     }
     if let Some(next) = next.filter(|next| next.bbox.x > span.bbox.x) {
-        return next.bbox.x;
+        return behind(next, 0);
     }
-    // The space before a line can be painted as blanks.
+    behind(span, skip)
+}
+
+/// Where the words of a span start behind its first characters. The space before a line, or behind a
+/// sign, can be painted as blanks.
+pub(super) fn behind(span: &TextSpan, skip: usize) -> f32 {
+    let count = span.text.chars().count();
     let lead = span.text.chars().take_while(|c| c.is_whitespace()).count();
     let skip = if lead < count { skip.max(lead) } else { skip };
     let skipped = match span.char_widths.len() == count {

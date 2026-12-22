@@ -110,7 +110,9 @@ impl Font {
     }
 
     pub fn name(self) -> &'static str {
-        FONTS.get(usize::from(self.0)).map_or("ZapfDingbats", |font| font.0)
+        FONTS
+            .get(usize::from(self.0))
+            .map_or("ZapfDingbats", |font| font.0)
     }
 
     /// Whether it has no letters at all. Symbol has those of Greek, digits and brackets.
@@ -201,6 +203,9 @@ mod tests {
             assert_eq!(Font::in_pdf(name), None, "{name}");
         }
         let dingbats = Font::in_pdf("ZapfDingbats").unwrap();
-        assert_eq!((dingbats.name(), dingbats.sign(0x6E)), ("ZapfDingbats", Some('■')));
+        assert_eq!(
+            (dingbats.name(), dingbats.sign(0x6E)),
+            ("ZapfDingbats", Some('■'))
+        );
     }
 }

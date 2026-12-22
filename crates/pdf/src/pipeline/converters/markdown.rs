@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Turn};
-use super::{lists, sections, OutputConverter};
+use super::{lists, marks, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
@@ -925,19 +925,6 @@ impl MarkdownOutputConverter {
         line.push_str("- ");
     }
 
-    /// Strip the leading bullet character from text, returning the rest.
-    fn strip_bullet(text: &str) -> &str {
-        let t = text.trim_start();
-        // Bullet characters are single Unicode code points; skip first char
-        if Self::starts_with_bullet(t) {
-            let mut chars = t.chars();
-            chars.next(); // skip bullet
-            chars.as_str().trim_start()
-        } else {
-            text
-        }
-    }
-
     /// Detect heading level from the span's font size relative to the
     /// document's body size (caller-provided, typically the mode of
     /// observed sizes). Ratios: H1 >=1.8x, H2 >=1.4x, H3 >=1.2x, or
@@ -1209,6 +1196,7 @@ impl MarkdownOutputConverter {
         if tables.is_empty() {
             super::tagged::keep_line_ends(&mut sorted);
         }
+        marks::lead(&mut sorted);
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -1328,6 +1316,8 @@ impl MarkdownOutputConverter {
 
         // Modified by DocTwill: an item is indented under the item that it stands in.
         let mut levels = lists::Levels::default();
+        let marks = marks::Marks::of(&sorted);
+        let mut item_line = None;
         let items = match config.output.detect_headings {
             true => sections::Items::of(&sorted, base_font_size),
             false => sections::Items::default(),
@@ -1383,8 +1373,15 @@ impl MarkdownOutputConverter {
             // (a raised superscript token with a matching bottom def).
             let footnote_marker_label = footnote_plan.inline_markers.get(&idx);
 
-            // Modified by DocTwill: a dash or star before an item inside another one is its marker.
-            let sign = levels.sign(&sorted, idx);
+            // Modified by DocTwill: the sign that begins an item, also a dash or star before an item
+            // inside another one.
+            let mark = marks.at(idx).or_else(|| {
+                let skip = levels.sign(&sorted, idx)?;
+                Some(marks::Mark { skip, shown: false })
+            });
+            if mark.is_some() {
+                item_line = Some(marks.line(idx));
+            }
 
             // Skip "noise" spans: isolated single-character fragments that
             // are purely punctuation/symbol (e.g. a bare "|" or "—" on its
@@ -1408,9 +1405,9 @@ impl MarkdownOutputConverter {
                 if char_count > 0
                     && char_count <= 2
                     && !t.chars().any(|c| c.is_alphanumeric())
-                    && !Self::is_bullet_span(t)
-                    && !Self::starts_with_bullet(t)
-                    && sign.is_none()
+                    && !(Self::starts_with_bullet(t) && !marks.idle(&sorted, idx))
+                    && !marks.leads(&sorted, idx)
+                    && mark.is_none()
                     && footnote_marker_label.is_none()
                 {
                     let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
@@ -1645,8 +1642,13 @@ impl MarkdownOutputConverter {
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
                 Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
-                // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
-                _ if config.output.detect_headings && !running && !items.contains(idx) => {
+                // Modified by DocTwill: a line of a longer text is no title, whatever its letters, and
+                // neither is an item with a sign.
+                _ if config.output.detect_headings
+                    && !running
+                    && !items.contains(idx)
+                    && item_line != Some(marks.line(idx)) =>
+                {
                     self.printed_level(&sorted, idx, base_font_size)
                 }
                 _ => None,
@@ -1676,9 +1678,7 @@ impl MarkdownOutputConverter {
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
-            let is_bullet = sign.is_some()
-                || Self::is_bullet_span(&span.span.text)
-                || Self::starts_with_bullet(&span.span.text);
+            let is_bullet = mark.is_some();
             let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
@@ -1915,7 +1915,8 @@ impl MarkdownOutputConverter {
                 let block_changed = block_changed && turn != Turn::Sure;
                 let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
                     || begins
-                    || self.is_paragraph_break(span, prev, turn);
+                    || self.is_paragraph_break(span, prev, turn)
+                    || is_bullet && !same_line && !is_md_list_item_line(&current_line);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
@@ -2058,14 +2059,32 @@ impl MarkdownOutputConverter {
             }
 
             // Standalone bullet-glyph span → markdown list marker.
-            let sign_alone = sign.is_some_and(|n| n >= span.span.text.chars().count());
-            if sign_alone || Self::is_bullet_span(&span.span.text) {
-                if !current_line.ends_with("- ") {
+            // Modified by DocTwill: where the tags call an item a heading, it is one.
+            let titled = span_heading_level.is_some();
+            if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
+                if !titled && !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
                     Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
+                if mark.shown {
+                    current_line.push_str(span.span.text.trim());
+                    current_line.push(' ');
+                }
+                prev_span = Some(span);
+                continue;
+            }
+            // The star of a note needs a blank before bold words, or it becomes one of their marks.
+            let marked = |s: &&OrderedTextSpan| self.is_bold(s, config) || self.is_italic(s);
+            if span.span.text.trim() == "*"
+                && marks.leads(&sorted, idx)
+                && sorted.get(idx + 1).is_some_and(marked)
+            {
+                if !current_line.is_empty() && !current_line.ends_with(' ') {
+                    current_line.push(' ');
+                }
+                current_line.push_str("* ");
                 prev_span = Some(span);
                 continue;
             }
@@ -2121,15 +2140,13 @@ impl MarkdownOutputConverter {
             let mut text = text_str.as_str();
 
             // Handle inline bullets (text starts with bullet char)
-            if is_bullet {
-                let stripped = if sign.is_some() {
-                    let mut rest = text.trim_start().chars();
-                    rest.next();
-                    rest.as_str().trim_start()
-                } else {
-                    Self::strip_bullet(text)
+            if let Some(mark) = mark {
+                let words = text.trim_start();
+                let stripped = match words.chars().next().filter(|_| !mark.shown) {
+                    Some(sign) => words.trim_start_matches(sign).trim_start(),
+                    None => words,
                 };
-                if !current_line.ends_with("- ") {
+                if !titled && !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
@@ -3283,7 +3300,7 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
         && cell(b)
 }
 
-fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
+pub(super) fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
     if (prev.span.rotation_degrees - current.span.rotation_degrees).abs() > 0.5 {
         return true;
     }

@@ -1,0 +1,115 @@
+"""The signs and numbers that the items of a list in a PDF file begin with, and the lines that only look like
+items: the lines of a dialogue, dates, rows of dots, boxes to tick and headings."""
+
+from pathlib import Path
+
+import doctwill
+import pytest
+from reportlab.pdfgen.canvas import Canvas
+from test_pdf_symbol_fonts import BEFORE, GOODS, document
+
+LIST = "\n".join(f"- {words}" for words in GOODS)
+# The items of a list whose sentences go on, as a dash often has them.
+PARTS = ["flour from the mill by the river;", "butter from the farm on the hill;", "honey from the garden."]
+
+
+def page(path: Path, runs):
+    """The Markdown of runs at (x, y from the top, font, size, words)."""
+    canvas = Canvas(str(path / "a.pdf"), pagesize=(612, 792), invariant=1)
+    for x, y, font, size, words in runs:
+        canvas.setFont(font, size)
+        canvas.drawString(x, 792 - y, words)
+    canvas.save()
+    return doctwill.load(path / "a.pdf").content
+
+
+def body(y, *lines, x=72):
+    return [(x, y + 14 * n, "Helvetica", 11, words) for n, words in enumerate(lines)]
+
+
+@pytest.mark.parametrize("sign", "•▪◦⦁●○■□❖➢►▶✓⁃")
+def test_one_line_with_the_sign_of_a_list_is_an_item(tmp_path: Path, sign):
+    text = document(tmp_path, [[BEFORE], [0, f"  {GOODS[0]}"], [BEFORE]], "ABCDEF+Garamond", sign)
+    kept = "□ " if sign == "□" else ""
+    assert f"\n- {kept}{GOODS[0]}\n" in text
+
+
+@pytest.mark.parametrize("sign", "*+·›»→⇒★−・")
+def test_a_sign_of_other_texts_marks_items_where_lines_show_a_list(tmp_path: Path, sign):
+    lines = [[BEFORE], *([0, f"  {words}"] for words in GOODS)]
+    assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", sign)
+
+
+def test_the_boxes_of_a_form_stay_beside_their_words(tmp_path: Path):
+    lines = [[BEFORE], [0, "  Flour from the mill"], [1, "  Honey from the garden"], [BEFORE]]
+    text = document(tmp_path, lines, "ABCDEF+Garamond", "☐☑")
+    assert "- ☐ Flour from the mill\n- ☑ Honey from the garden" in text
+
+
+def test_a_row_of_boxes_is_no_item(tmp_path: Path):
+    lines = [[BEFORE], [0, " every day  ", 0, " on Mondays  ", 0, " never"], [BEFORE]]
+    text = document(tmp_path, lines, "ABCDEF+Garamond", "☐")
+    assert "\n☐ every day ☐ on Mondays ☐ never\n" in text
+
+
+def test_a_sign_of_two_lines_apart_from_its_words_stands_before_them(tmp_path: Path):
+    """The sign is of another font and stands three points lower than its words."""
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS):
+        runs += [(90, 91 + 22 * n, "Helvetica", 11, words), (72, 94 + 22 * n, "Symbol", 12, "\u2022")]
+    assert LIST in page(tmp_path, runs).replace("\n\n-", "\n-")
+
+
+@pytest.mark.parametrize("dash", ["–", "—"])
+@pytest.mark.parametrize("kind", ["tab", "parts", "wrapped"])
+def test_dashes_mark_a_list_where_its_lines_show_one(tmp_path: Path, dash, kind):
+    runs, y = body(72, BEFORE), 86
+    for words in PARTS if kind == "parts" else GOODS:
+        if kind == "tab":
+            runs += [(72, y, "Helvetica", 11, dash), (90, y, "Helvetica", 11, words)]
+        elif kind == "parts":
+            runs.append((72, y, "Helvetica", 11, f"{dash} {words}"))
+        else:
+            runs.append(
+                (72, y, "Helvetica", 11, f"{dash} {words}, which came on Monday in the morning with the cart")
+            )
+            y += 14
+            runs.append(
+                (72 + (17.2 if dash == "—" else 9.2), y, "Helvetica", 11, "and is kept on the shelf.")
+            )
+        y += 14
+    text = page(tmp_path, runs)
+    for words in PARTS if kind == "parts" else GOODS:
+        assert f"\n- {words}" in text
+
+
+def test_the_lines_of_a_dialogue_keep_their_dashes(tmp_path: Path):
+    talk = [
+        "– Good morning. Is the kitchen of the lodge open today?",
+        "– It opens at eight, and the bread comes at nine.",
+        "– Then I shall wait at the gate.",
+    ]
+    text = page(tmp_path, body(72, "They met at the gate of the lodge, and one of them spoke first.", *talk))
+    for line in talk:
+        assert line in text
+    assert "\n- " not in text
+
+
+def test_the_words_between_dots_are_no_items(tmp_path: Path):
+    line = "•  Flour  •  Butter  •  Honey  •  Salt  •"
+    text = page(tmp_path, body(72, BEFORE, line, BEFORE))
+    assert "\n- " not in text
+
+
+@pytest.mark.parametrize("sign", ["•", "–"])
+def test_an_item_in_large_type_is_no_heading(tmp_path: Path, sign):
+    runs = body(72, *[BEFORE] * 6)
+    for n, words in enumerate(GOODS):
+        runs += [
+            (72, 180 + 24 * n, "Helvetica-Bold", 16, sign),
+            (92, 180 + 24 * n, "Helvetica-Bold", 16, words),
+        ]
+    text = page(tmp_path, runs)
+    assert "#" not in text
+    for words in GOODS:
+        assert f"- **{words}**" in text
