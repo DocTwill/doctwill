@@ -145,6 +145,13 @@ fn words(text: &str) -> u32 {
     next.count() as u32 + u32::from(bytes.first().is_some_and(|b| inner(*b)))
 }
 
+/// The name of a class or a product, as "LineTracing".
+fn camel(word: &str) -> bool {
+    let (second, third) = (word.chars().skip(1), word.chars().skip(2));
+    let mut letters = word.chars().zip(second).zip(third);
+    letters.any(|((a, b), c)| a.is_lowercase() && b.is_uppercase() && c.is_lowercase())
+}
+
 /// The parts of a word at the end of a line, one of which makes a compound.
 fn makes_compound(left: &str, right: &str) -> bool {
     let long = |part: &str| part.chars().nth(3).is_some();
@@ -336,6 +343,8 @@ fn plain(word: &str) -> String {
 struct Alone {
     /// In lower case.
     words: HashMap<String, u32>,
+    /// Those with a capital letter inside, which name a class or a product.
+    names: HashMap<String, u32>,
     /// As they are written.
     exact: HashMap<String, u32>,
     /// The lengths of these words by their first letter, for those in ASCII:
@@ -463,7 +472,11 @@ impl Alone {
                 *n += 1;
             }
             if let Some(n) = self.words.get_mut(lower(word).as_ref()) {
-                *n += 1;
+                if camel(word) {
+                    *self.names.entry(word.to_lowercase()).or_default() += 1;
+                } else {
+                    *n += 1;
+                }
             }
         }
     }
@@ -781,7 +794,12 @@ impl Wrapped {
     fn stays(&self, place: &Place, alone: &Alone, habits: &Habits) -> bool {
         let (left, right) = (place.left.to_lowercase(), place.right.to_lowercase());
         let forms = self.forms(&left, &right);
-        let whole = alone.of(&format!("{left}{right}"));
+        let word = format!("{left}{right}");
+        let mut whole = alone.of(&word);
+        // "LineTracing" is no proof that the file writes "line-tracing" in one piece.
+        if !place.right.starts_with(char::is_lowercase) {
+            whole += alone.names.get(&word).copied().unwrap_or(0);
+        }
         let parts = alone.parts(&left, &right);
         let known = alone.of(&right);
         if place.chain() {

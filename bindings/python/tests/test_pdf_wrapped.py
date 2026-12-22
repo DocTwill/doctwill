@@ -87,6 +87,19 @@ def test_a_word_that_only_ends_as_a_joining_word_is_joined(tmp_path):
     assert "later Ferdinand Sauerbruch" in text and "the under- and overground" in text
 
 
+def test_the_name_of_a_class_is_not_the_word_in_one_piece(tmp_path):
+    doc = page(
+        tmp_path / "class.pdf",
+        [
+            "The class LineTracing holds the settings, and LineTracing writes a log.",
+            "Good line-tracing needs a chart of ten metres, and each line-",
+            "tracing step takes two minutes.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "Good line-tracing needs" in text and "each line-tracing step" in text
+
+
 def test_names_and_addresses_keep_their_hyphens(tmp_path):
     doc = page(
         tmp_path / "names.pdf",
