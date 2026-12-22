@@ -528,6 +528,21 @@ fn titles<'a>(
     found
 }
 
+/// The titles that stand beside each other on a line of the page, each of one cell or more of it. A
+/// name in large type and one in small type at the two margins are no line of text.
+fn beside<'a>(row: &Line, titles: &[(String, &'a str)]) -> Option<Vec<&'a str>> {
+    let mut found = vec![];
+    let mut key = String::new();
+    for cell in &row.cells {
+        key.push_str(&bare(&cell.text));
+        if let Some((_, title)) = titles.iter().find(|title| title.0 == key) {
+            found.push(*title);
+            key.clear();
+        }
+    }
+    (key.is_empty() && found.len() > 1).then_some(found)
+}
+
 /// The paragraph that begins with the first of these lines and ends with one of them, and how many
 /// lines it has.
 fn paragraph<'a>(
@@ -857,12 +872,38 @@ pub(super) fn recover(
         above
     });
     let views = [current, painted.as_deref().unwrap_or_default()];
-    let titles = titles(&lines, &free.collect::<Vec<_>>(), views);
+    let free: Vec<_> = free.collect();
+    let titles = titles(&lines, &free, views);
+    let headings = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with('#'));
+        lines.map(clean_key).filter(|key| !key.is_empty()).collect()
+    };
+    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
+    // One that only one of the two readings shows can be a row of the table.
+    let mut wanted = headings(current);
+    if let Some(other) = painted.as_deref().map(headings) {
+        wanted.retain(|heading| holds(&other, heading));
+    }
+    let mut asides: HashMap<usize, String> = HashMap::new();
+    if !wanted.is_empty() {
+        let lines = views.into_iter().flat_map(str::lines).map(str::trim);
+        let lines = lines.filter(|line| line.starts_with('#')).take(TITLES);
+        let known: Vec<_> = lines.map(|title| (bare(unmarked(title)), title)).collect();
+        for (i, row) in rows.iter().enumerate().filter(|&(i, _)| free[i]) {
+            let found = beside(row, &known).filter(|found| {
+                let mut keys = found.iter().map(|title| clean_key(title));
+                keys.any(|key| wanted.contains(&key))
+            });
+            asides.extend(found.map(|found| (i, found.join("\n\n"))));
+        }
+    }
     let plain = |from: usize, to: usize, text: &mut String| {
         let mut at = from;
         let mut last = "";
         while at < to {
-            let title = titles.get(&at).map(|&title| (title, 1));
+            let title = titles.get(&at).copied();
+            let title = title.or_else(|| asides.get(&at).map(String::as_str));
+            let title = title.map(|title| (title, 1));
             let known = || known.iter().find_map(|k| paragraph(&lines[at..to], k));
             let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
             at += count;
@@ -956,17 +997,8 @@ pub(super) fn recover(
         plain(at, end, &mut text);
         at = end;
     }
-    // No heading goes into the table. One that only one of the two readings shows can be a row of it.
-    let headings = |text: &str| -> Vec<String> {
-        let lines = text.lines().filter(|line| line.starts_with('#'));
-        lines.map(clean_key).filter(|key| !key.is_empty()).collect()
-    };
-    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
+    // No heading goes into the table.
     let titles = headings(&text);
-    let mut wanted = headings(current);
-    if let Some(other) = painted.as_deref().map(headings) {
-        wanted.retain(|heading| holds(&other, heading));
-    }
     // The first view can join two numbers of a row to one that the page does not show.
     let shown = pdf_numbers::Values::in_text(current);
     let lost = |(value, _): (&str, usize)| values.contains(value);
