@@ -18,6 +18,8 @@ mod heads;
 pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
+#[path = "office_letters.rs"]
+mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
