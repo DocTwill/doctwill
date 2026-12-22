@@ -415,6 +415,21 @@ def test_an_excerpt_ends_in_a_long_line_at_a_sentence_end():
     assert count_tokens(text[a:b]) <= _units.EXCERPT
 
 
+def test_an_excerpt_that_reaches_up_to_the_row_that_opens_its_group_says_it_once():
+    """The names say with a sign that its text is merged, where the row has it in each column. Above it other rows
+    begin."""
+    question = "Who carries the lantern to the gate?"
+    text = "| Number | Letter | Text |\n| --- | --- | --- |\n"
+    text += "".join(f"| 1.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    text += f"| 2. | {question} | {question} |\n"
+    text += "".join(f"|  | {letter} | The master of the yard {letter} |\n" for letter in "ABCDEFGH")
+    text += "".join(f"| 3.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    start, end = text.index("|  | F |"), text.index("\n| 3.0 |")
+    names = "| Number | Letter | Text |"
+    a, _, kept = _units.widen(text, start, end, f"{names}\n| 2. | {question} | ← |")
+    assert text.startswith("| 2. |", a) and kept == names
+
+
 def test_pages_and_unplaced_slides_share_a_unit_while_it_fits():
     # A page ends where the paper ends, not where the writer's point ends: pages share units.
     packet, _ = _deck("page")

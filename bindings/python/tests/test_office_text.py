@@ -747,6 +747,30 @@ def test_signs_of_an_unknown_symbol_font_are_no_letters():
     assert "Elsewhere & Co, Ornaments" in notice and "Letters" not in notice
 
 
+def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line, link = '<w:u w:val="single"/>', '<w:hyperlink w:anchor="top">{}</w:hyperlink>'.format
+    before = '<w:rPrChange w:id="1"><w:rPr><w:u w:val="single"/></w:rPr></w:rPrChange>'
+    less, more, blank = run("&lt;", line), run("&gt;", line), run(" ", line)
+    texts = {
+        run("0° &lt; θ ") + less + run(" 5°"): "0° < θ ≤ 5°",
+        more + run("60%"): "≥60%",
+        run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
+        run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        # The words beside it are underlined too, or there is no line.
+        run("p &lt; 5", line): "p < 5",
+        run("p", line) + blank + less + run(" 5"): "p < 5",
+        run("q ") + less + blank + run("5", line): "q < 5",
+        run("&lt;", '<w:u w:val="none"/>') + run("6"): "<6",
+        run("&lt;", before) + run("7"): "<7",
+        run("&lt;&lt;", line) + run("8"): "<<8",
+        # The line belongs to a link.
+        link(less) + run(" 1 2 ") + link(more): "< 1 2 >",
+    }
+    body = "".join(map(paragraph, texts)) + table([paragraph(more + run("155.0"))])
+    assert read(word(body)).content.split("\n\n") == [*texts.values(), "| ≥155.0 |\n| --- |"]
+
+
 def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
 
@@ -771,9 +795,7 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
         ),
         run("Google ") + drawn("Symbol", "a", '<w:rtl w:val="0"/>'): "Google α",
         run("Sign ") + drawn("Symbol", "&lt; &amp;"): "Sign < &",
-        run("Other name ")
-        + drawn("SymbolMT", "m")
-        + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name μα",
+        run("Other name ") + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name α",
         # These are letters: of a font of letters, of the theme, of Arabic, and from before a change.
         run("A ") + drawn("Symbola", "m"): "A m",
         run("B ") + drawn("Symbol", "m", names='w:asciiTheme="minorHAnsi" w:ascii="{0}"'): "B m",
@@ -786,6 +808,31 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
     doc = read(word(body))
     assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ |\n| --- |"]
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+
+
+def test_letters_in_a_font_that_only_sounds_like_a_symbol_font():
+    """No font is called Wingdings2. Word takes another one, which has letters."""
+
+    def drawn(font, text):
+        return run(text, f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>')
+
+    font = '<w:font w:name="{}"><w:altName w:val="Calibri"/><w:charset w:val="{}"/></w:font>'.format
+    table = {"Wingdings2": "00", "SymbolMT": "00", "Wingdings3": "02", "WINGDINGS 2": "00", "Symbol": "00"}
+    lines = {
+        drawn("Wingdings2", "_ Wheelchair"): "_ Wheelchair",
+        drawn("SymbolMT", "300 mg/m²"): "300 mg/m²",
+        # A code is no letter, whatever the font.
+        drawn("Wingdings2", "\uf052") + run(" Bed"): "☑ Bed",
+        '<w:r><w:sym w:font="Wingdings2" w:char="F052"/></w:r>' + run(" Rail"): "☑ Rail",
+        run("5 ") + drawn("SymbolPS", "m") + run(" long"): "5 m long",
+        # These are symbol fonts, by their character set or by their name.
+        run("Up ") + drawn("Wingdings3", "h"): "Up 🡑",
+        drawn("WINGDINGS 2", "R") + run(" Mat"): "☑ Mat",
+        run("6 ") + drawn("Symbol", "m") + run("g"): "6 μg",
+    }
+    fonts = "".join(font(*entry) for entry in table.items())
+    doc = read(word("".join(map(paragraph, lines)), fontTable=fonts))
+    assert doc.content.replace("\\", "").split("\n\n") == list(lines.values())
 
 
 def test_notes_that_restart_keep_marks_of_their_own():
@@ -1230,22 +1277,21 @@ def slide_lines(*shapes, **options):
     return [line for line in read(deck("".join(shapes)), "a.pptx", **options).content.splitlines() if line]
 
 
-def test_shapes_keep_the_order_of_the_slide():
+def test_the_columns_of_a_slide_are_read_one_after_the_other():
     # Sorting by position would give Left, Right, 10, 20.
     left = [shape("Left", (0, 10, 40, 10)), shape("10", (0, 30, 40, 10))]
     right = [shape("Right", (60, 12, 40, 10)), shape("20", (60, 32, 40, 10))]
     assert slide_lines(*left, *right) == ["Left", "10", "Right", "20"]
-    assert slide_lines(group(*right), group(*left)) == ["Right", "20", "Left", "10"]
+    assert slide_lines(group(*right), group(*left)) == ["Left", "10", "Right", "20"]
     # A placeholder without a position of its own stays where it is.
     assert slide_lines(shape("Body", kind="body"), shape("Note", (0, 0, 40, 10))) == ["Body", "Note"]
 
 
-def test_a_drawing_listed_from_the_bottom_reads_from_the_top():
+def test_a_column_is_read_from_the_top_however_it_is_listed():
     words = ["Total", "12 %", "Pumps", "30 %", "Valves"]
     column = [shape(text, (0, 20 * i, 40, 15)) for i, text in enumerate(words)]
     assert slide_lines(*reversed(column)) == words
-    # One step up is no drawing: the order of the file stays.
-    assert slide_lines(*column[3:], *column[:3]) == words[3:] + words[:3]
+    assert slide_lines(*column[3:], *column[:3]) == words
 
 
 def test_every_title_and_no_hidden_shape_is_text():

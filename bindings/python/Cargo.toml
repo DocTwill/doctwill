@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+bytes = "1"
 foldhash = { version = "0.2", default-features = false }
 doctwill.workspace = true
 pythonize = "0.27"

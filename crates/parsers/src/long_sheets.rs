@@ -28,16 +28,18 @@ use std::{
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Sheets that do not fit are looked through up to so many times the limit, all of them together.
-const SEARCHED: u64 = 4;
+pub(super) const SEARCHED: u64 = 4;
 /// What stands before the cells of a sheet, what follows them, and a single tag or text may each
 /// take so much.
 const FRAME: usize = 16 << 20;
 /// A longer row counts as one that does not fit.
-const ROW: usize = 64 << 20;
+pub(super) const ROW: usize = 64 << 20;
+/// No sheet has so many elements in one another.
+const DEEP: usize = 1000;
 
 /// Stands behind the last row of a sheet that goes on in the file. The number in it changes with
 /// each process, so that no file can hold it.
-static END: LazyLock<String> =
+pub(super) static END: LazyLock<String> =
     LazyLock::new(|| format!("doctwill-{:x} end", RandomState::new().hash_one(0)));
 
 /// What stands behind that mark, if this is one: the number of the first row that is missing.
@@ -195,9 +197,9 @@ impl Part {
 }
 
 /// Ends where a single tag or text is longer than any real one.
-struct Steps<R> {
-    from: R,
-    left: usize,
+pub(super) struct Steps<R> {
+    pub from: R,
+    pub left: usize,
 }
 
 impl<R: BufRead> Read for Steps<R> {
@@ -571,6 +573,8 @@ fn copy<R: Read>(
         let mut over = false;
         match &event {
             Event::Eof | Event::DocType(_) => return Ok(None),
+            // The names of all open elements stay in memory.
+            Event::Start(_) if depth == DEEP => return Ok(None),
             Event::Start(_) => depth += 1,
             Event::End(_) if depth == 0 => break,
             Event::End(_) => {
@@ -696,6 +700,18 @@ mod tests {
         // Only the rows of a sheet that does not show are of interest.
         let whole = sheet(hidden, &[empty, value, formula].concat());
         assert_eq!(copied(&whole, 1000, false, 4096), Some(sheet(hidden, "")));
+    }
+
+    #[test]
+    fn elements_in_elements_beyond_those_of_any_sheet_are_not_followed() {
+        let sheet = |times: usize| {
+            let (begin, end) = ("<a>".repeat(times), "</a>".repeat(times));
+            format!("<worksheet><sheetData><row r=\"1\">{begin}{end}</row></sheetData></worksheet>")
+        };
+        for room in [0, 1 << 20] {
+            assert!(copied(&sheet(DEEP - 1), 200 + room, true, 4096).is_some());
+            assert_eq!(copied(&sheet(DEEP), 200 + room, true, 4096), None);
+        }
     }
 
     #[test]

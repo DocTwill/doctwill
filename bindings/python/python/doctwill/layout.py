@@ -18,7 +18,8 @@ from ._merged import chunk_html, pack
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
-_BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[^>]*>)*")
+# Any other `<` than that of a tag or a comment is text.
+_BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[a-z/!][^>]*>)*")
 # What tells where a block stands: its page, slide or sheet and its part of a drawing.
 _PLACE = ("page", "page_hint", "slide", "sheet", "layout", "layer", "insert")
 

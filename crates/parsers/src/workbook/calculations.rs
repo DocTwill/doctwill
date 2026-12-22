@@ -1415,7 +1415,7 @@ impl<'a> Calculations<'a> {
         if let Some(result) = sheet.at(first.0, first.1)
             && result.kind != Kind::Missing
         {
-            let (value, shown) = (sheet.value(result, book.dates), sheet.shown(result));
+            let (value, shown) = (sheet.value(result, book.dates), sheet.plain(result));
             // The rows retain the full cached value. Do not present a
             // shortened preview as the exact cached result.
             if !exact(&value) || !exact(shown) {
@@ -1457,7 +1457,7 @@ impl<'a> Calculations<'a> {
                         node["field"] = json!(name);
                     }
                     if let Some(value) = value {
-                        let value = on.shown(value);
+                        let value = on.plain(value);
                         if !exact(value) {
                             item["preview"] = json!(quote(value, VALUE));
                             limits.push(VALUE_LIMIT);

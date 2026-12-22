@@ -7,6 +7,9 @@ import doctwill
 import pytest
 
 
+NAMES = ("Yard", "Goods", "Stock", "Crates")
+
+
 def table(path, rows, names=()):
     """A table of HTML. `2*text` covers two columns, `6^text` six rows. `names` are those of the columns."""
 
@@ -101,13 +104,16 @@ def test_a_question_with_many_answers_stands_above_each_part_of_them(tmp_path, n
                 assert not said or asked, text
 
 
-@pytest.mark.parametrize("names", [(), ("Yard", "Goods", "Stock")])
-def test_a_row_with_a_value_in_each_column_is_named_by_its_label_alone(tmp_path, names):
+@pytest.mark.parametrize("names, wide", [((), False), (NAMES, False), (NAMES, True)])
+def test_a_row_with_a_value_above_each_other_is_named_by_its_label_alone(tmp_path, names, wide):
+    """Also where the rows below it hold one text over two columns, which begins below a value."""
     rows = [
-        [yard if not n else "", f"{yard} timber of the kind {n}", f"stacked in the shed number {n}"]
+        [yard if not n else "", f"{yard} timber of the kind {n}", f"stacked in the shed number {n}", f"{n}7"]
         for yard in ("North", "South")
         for n in range(80)
     ]
+    if wide:
+        rows = [[*row[:2], "", row[3]] if row[0] else ["", f"2*{row[1]}, {row[2]}", row[3]] for row in rows]
     packets = passages(table(tmp_path / "a.html", rows, names), 512)
     assert len(packets) > 4
     for text in [packet["text"] for packet in packets] + [u["excerpt"] for packet in packets for u in packet.units]:
@@ -115,9 +121,10 @@ def test_a_row_with_a_value_in_each_column_is_named_by_its_label_alone(tmp_path,
         lines = lines[1:] if names else lines
         for yard in ("North", "South"):
             own = [i for i, line in enumerate(lines) if f"{yard} timber" in line]
-            if own:
-                above = lines[own[0]] if lines[own[0]].startswith(f"| {yard} |") else lines[own[0] - 1]
-                assert re.match(rf"\| {yard} \|(  \|)?$|\| {yard} \| {yard} timber of the kind 0 \|", above), text
+            if own and lines[own[0]].startswith(f"| {yard} |"):
+                assert len(own) == 1 or f"{yard} timber of the kind 1" in lines[own[1]], text
+            elif own:
+                assert re.fullmatch(rf"\| {yard} \|(  \|)?", lines[own[0] - 1]), text
 
 
 def test_a_sum_below_other_rows_has_no_label(tmp_path):
@@ -162,3 +169,58 @@ def test_a_title_below_a_label_stands_once_above_the_rows_of_a_passage(tmp_path)
         for packet in passages(table(tmp_path / "a.html", rows, ("Crate", "Spring", "Autumn")), size):
             titles = [line for line in packet["text"].split("\n") if "Stock of the yard" in line]
             assert len(titles) == len(set(titles)), packet["text"]
+
+
+def body(text, names):
+    """The rows of the table in a passage or an excerpt, without its heading and the names of its columns."""
+    lines = [line for line in text.split("\n") if line.startswith("|") and line.strip("|- ")]
+    return lines[1:] if names else lines
+
+
+@pytest.mark.parametrize("names", [(), ("Number", "Letter", "Text")])
+def test_a_question_that_is_said_again_tells_how_far_it_reaches(tmp_path, names):
+    letters = [f"{a}{b}" for a in "AB" for b in "abcdefghijklm"]
+    packets = passages(table(tmp_path / "a.html", quiz(12, letters), names), 512)
+    again = 0
+    for packet in packets:
+        for text in (packet["text"], *(unit["excerpt"] for unit in packet.units)):
+            first, second, *_ = body(text, names)
+            q = re.match(r"\| (\d+)\. \|", first)
+            assert q, text[:300]
+            if f"Answer {q[1]}Aa," not in second:
+                assert first == f"| {q[1]}. | {question(q[1])} | ← |"
+                assert text.count(f"| {q[1]}. | Question") == 1
+                again += 1
+        assert not any("←" in unit["text"] for unit in packet.units)
+    assert again > 12
+
+
+def test_a_row_that_is_said_again_keeps_its_values_in_their_columns(tmp_path):
+    rows = []
+    for n in range(12):
+        rows += [[f"Pump {n}", f"2*for the harbour and quay {n}", "", f"7{n}"]]
+        rows += [["", f"oil {k}", f"water {k}", f"salt {k}", f"8{k}"] for k in range(30)]
+    packets = passages(table(tmp_path / "a.html", rows, ("Goods", "In", "Out", "Lost", "Stock")), 300)
+    again = [body(packet["text"], True)[0] for packet in packets]
+    again = [line for line in again if line.startswith("| Pump")]
+    assert len(again) > 12
+    for line in again:
+        n = re.match(r"\| Pump (\d+) ", line)[1]
+        here = f"for the harbour and quay {n}"
+        assert line in (f"| Pump {n} | {here} | {there} |  | 7{n} |" for there in ("←", here))
+    assert any("←" in line for line in again)
+
+
+def test_rows_that_a_cut_takes_along_say_how_the_long_text_beside_them_begins(tmp_path):
+    long = "The master of the harbour has read each of these questions aloud in the hall, and has weighed the answers "
+    long += "with care before they were printed for the school"
+    rows = quiz(60)
+    for q in range(0, 60, 3):
+        rows[6 * q].append(f"18^{long}")
+    for size in (512, 700, 1000):
+        packets = passages(table(tmp_path / "a.html", rows, ("Number", "Letter", "Text", "Remark")), size)
+        for q, (asked, said) in enumerate(where([packet["text"] for packet in packets], 60), 1):
+            assert set(said) <= set(asked), (q, asked, said)
+        for packet in packets:
+            remark = body(packet["text"], True)[0].strip("| ").rsplit(" | ", 1)[1]
+            assert long.startswith(remark.rstrip("…")) and len(remark) > 60, packet["text"][:500]

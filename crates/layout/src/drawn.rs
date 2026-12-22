@@ -1,7 +1,7 @@
 //! Tables that a plain text draws with signs. Programs print the results of a query in frames of
 //! `+---+`, or with lines of `----` or `====` below the names of the columns, and people copy them.
 use crate::{Lines, markdown};
-use doctwill_core::{Builder, Kind, Result, Shown, Source, Table, TableCell};
+use doctwill_core::{Builder, Kind, Result, Shown, Source, Table, TableCell, signs};
 use std::{borrow::Cow, ops::Range};
 
 /// No table that people read has more columns.
@@ -473,12 +473,13 @@ fn escape(text: &str) -> Cow<'_, str> {
         return text.into();
     }
     let mut out = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
+    for (i, c) in text.char_indices() {
+        let rest = &text.as_bytes()[i + c.len_utf8()..];
         match c {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
-            '<' => out.push_str("&lt;"),
-            '&' => out.push_str("&amp;"),
+            '<' if signs::opens_tag(rest) => out.push_str("&lt;"),
+            '&' if signs::opens_reference(rest) => out.push_str("&amp;"),
             '\n' => out.push_str("<br>"),
             _ => out.push(c),
         }

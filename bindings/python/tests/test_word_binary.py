@@ -84,8 +84,11 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     place = start if wide else 2 * start | 0x40000000
     if marks:
         stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f\x07")]
-        page += paragraph_page(stops, marks)
-        paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
+        firsts = range(0, len(marks), 8)
+        page += b"".join(paragraph_page(stops[i : i + 9], marks[i : i + 8]) for i in firsts)
+        places = [*(stops[i] for i in firsts), stops[-1]]
+        numbers = range((start + len(body)) // 512 + 1, (start + len(body)) // 512 + 1 + len(firsts))
+        paragraphs = struct.pack(f"<{len(places) + len(numbers)}I", *places, *numbers)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
     for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
@@ -228,6 +231,28 @@ def test_signs_of_an_unknown_symbol_font_of_word_97_are_no_letters(tmp_path, wid
 
 
 @pytest.mark.parametrize("wide", [False, True])
+def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_path, wide):
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line = struct.pack("<HB", 0x2A3E, 1)
+    texts = {
+        "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
+        "≥60%": [(">", line), ("60%", b"")],
+        "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        # The words beside it are underlined too, or there is no line.
+        "p < 5": [("p < 5", line)],
+        "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],
+        "r < 5": [("r", b""), (" < ", line), ("5", line)],
+        # The line belongs to a link.
+        "See > now": [("See \x13 REF top \x14", b""), (">", line), ("\x15 now", b"")],
+    }
+    runs = [run for text in texts.values() for run in [*text, ("\r", b"")]]
+    path = tmp_path / "limits.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    shown = [text.replace("θ", "o") for text in texts]
+    assert doctwill.load(path).content.replace("\\", "").split("\n\n") == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
     fonts = [
@@ -256,6 +281,14 @@ def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_p
     doc = doctwill.load(path)
     assert doc.content.lstrip("# ") == "5 μg, 6 µg, ≤ 7, “NHTSA’s” Box ◼ (❒ m)"
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+    # No font is called Wingdings2. Word takes another one, which has letters if the file does not say symbols.
+    fonts = ["Times New Roman", "Wingdings2", "SymbolMT", ("Wingdings3", 2), "wingdings 2"]
+    code = [drawn(1, "\uf052"), (" Bed, ", b"")] if wide else []
+    body = [drawn(1, "_ Chair, "), drawn(2, "300 mg/m², "), *code, drawn(3, "h"), (" ", b""), drawn(4, "R")]
+    path.write_bytes(word_97({BODY: [*body, ("\r", b"")]}, fonts, wide))
+    shown = doctwill.load(path).content.replace("\\", "")
+    assert shown == "_ Chair, 300 mg/m², " + "☑ Bed, " * wide + "🡑 ☑"
+    fonts = ["Times New Roman", "Symbol"]
     # More signs than a text with one byte a character has room for keep their letters.
     letters = "abcdefghijklmnopqrstuvwxyz"
     path.write_bytes(word_97({BODY: [drawn(1, letters), (" end\r", b"")]}, fonts, wide))
@@ -477,7 +510,7 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
-        ("NOTES\r", 0, "## NOTES"),
+        ("NOTES\r", 0, "### NOTES"),
         (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),

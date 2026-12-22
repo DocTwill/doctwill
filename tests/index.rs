@@ -38,6 +38,10 @@ fn table_rows_become_their_cells() {
             r"| C:\\tmp | a \| b | 5 &lt; 6 &amp; 7 | one<br>two |",
             r"C:\tmp  a | b  5 < 6 & 7  one two",
         ),
+        (
+            r"| R&D | p < 0.05 | a > b | &lt;b> | &amp;copy |",
+            "R&D  p < 0.05  a > b  <b>  &copy",
+        ),
         ("| **Total** | `a \\| b` |", "Total  `a \\| b`"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");
@@ -147,11 +151,22 @@ fn rows_of_merged_tables_become_their_cells() {
     let table = "<table>\n<tr><th rowspan=\"2\">Item</th><th colspan=\"2\">A &amp; B</th></tr>\n\
                  <tr><td>1 &lt; 2</td><td></td></tr>\n</table>\n<!-- Merged: R1C1:R2C1 -->";
     assert_eq!(index_text(table), "Item  A & B\n1 < 2");
+    let bare = "<tr><td>1 < 2 & 3 > 2</td><td><</td><td>&lt;b> <<br>&lt;/td></td></tr>";
+    assert_eq!(index_text(bare), "1 < 2 & 3 > 2  <  <b> < </td>");
     // Both ends can be cut, also inside a tag.
-    assert_eq!(
-        index_text("wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>C</td><td cols"),
-        "Item  B\nC"
-    );
+    for (cut, rest) in [
+        (
+            "wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>C</td><td cols",
+            "Item  B\nC",
+        ),
+        ("d>Item</td><td>B</td></tr>\n<tr><td>C</td><", "Item  B\nC"),
+        (
+            "and y > 3</td><td>B</td></tr>\n<tr><td>x < 5",
+            "and y > 3  B\nx < 5",
+        ),
+    ] {
+        assert_eq!(index_text(cut), rest);
+    }
     for foreign in [
         "<td>loose</td>",
         "<tr><td class=\"x\">a</td></tr>",
@@ -415,6 +430,7 @@ fn projection_is_stable_and_never_blank() {
         "ump | 5 |\n| Valve | 6 |\n| Se",
         "|x|\n| a | b |\n| c | d |",
         "<table>\n<tr><th>A &amp; B</th></tr>\n<tr><td>1 &lt; 2</td></tr>\n</table>",
+        "<table>\n<tr><th>A & B</th></tr>\n<tr><td>1 < 2 > 0</td></tr>\n</table>",
         "wspan=\"2\">Item</td><td>B</td></tr>\n<tr><td>1</td><td cols",
         "**Total** 12, **-5 °C** and (**a**).",
         "***Note:*** use **C++**",

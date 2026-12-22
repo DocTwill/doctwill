@@ -27,7 +27,7 @@ def test_office_tables_and_pixel_payloads(fixtures):
         doc = doctwill.load(fixtures / f"merged.{ext}", extract_images=True)
         assert "DRAFT-REMOVED" not in doc.content
         assert 'rowspan="2"' in doc.content and 'colspan="2"' in doc.content
-        assert "Area &amp; product" in doc.content
+        assert "Area & product" in doc.content
         assert len(doc.tables) == 1 and len(doc.tables[0]["merges"]) == 2
         assert len(doc.images) == 1
         assert base64.b64decode(doc.images[0]["data"]).startswith(b"\x89PNG")

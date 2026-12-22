@@ -6,6 +6,8 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_order import t, width
+from test_pdf_tagged_runs import tagged_page
 
 
 def report(path, *, angle=0, order="row", heading=True, count=12):
@@ -279,6 +281,152 @@ def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
     ]
 
 
+LEFT = [
+    "The boats of the harbour carry letters and",
+    "parcels to the island on every day of the year",
+    "on which the wind allows it. The first of them",
+    "leaves at six, and the last one comes back when",
+    "the lamps at the quay are lit.",
+]
+RIGHT = [
+    "The office at the quay is open from seven. It",
+    "weighs the parcels, sells the stamps and keeps",
+    "a list of what has come. Who misses a parcel",
+    "asks there first, and only then at the mill or",
+    "at the house of the baker.",
+]
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        # As they are printed; the titles last and from the bottom up; the foot first; the table last.
+        ["title", "second", "year", "table", "left", "right", "foot"],
+        ["table", "left", "right", "foot", "year", "second", "title"],
+        ["foot", "title", "second", "year", "table", "left", "right"],
+        ["left", "right", "foot", "title", "second", "year", "table"],
+        # Something else between the title and the line below it.
+        ["year", "second", "table", "title", "left", "right", "foot"],
+    ],
+    ids=["printed", "titles last", "foot first", "table last", "title in parts"],
+)
+def test_the_lines_around_a_table_keep_the_order_of_the_page(tmp_path, order):
+    path = tmp_path / "order.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    rows = [["Branch", "City", "Warehouse", "Runs", "Share", "Price"]]
+    for i in range(12):
+        rows.append(
+            [
+                f"Zone {i}",
+                f"Port lane {i + 1}",
+                f"W3-{i:02}",
+                f"{1200 + 3 * i}",
+                f"{10 + i}.25%",
+                f"$19.{20 + i}",
+            ]
+        )
+
+    def table():
+        for i, row in enumerate(rows):
+            page.setFont("Helvetica" if i else "Helvetica-Bold", 8)
+            for x, value in zip([56, 136, 279, 375, 458, 529], row, strict=True):
+                page.drawString(x, 640 - 15 * i, value)
+
+    def column(x, lines):
+        page.setFont("Helvetica", 10)
+        for i, line in enumerate(lines):
+            page.drawString(x, 400 - 13 * i, line)
+
+    def line(y, size, text):
+        page.setFont("Helvetica-Bold" if size > 14 else "Helvetica", size)
+        page.drawString(56, y, text)
+
+    parts = {
+        "title": lambda: line(740, 18, "Report of the harbour office"),
+        "second": lambda: line(714, 13, "Boats that serve the northern islands"),
+        "year": lambda: line(690, 10, "For the year that ended in June"),
+        "table": table,
+        "left": lambda: column(56, LEFT),
+        "right": lambda: column(320, RIGHT),
+        "foot": lambda: line(40, 9, "Page 19 of the report"),
+    }
+    for name in order:
+        parts[name]()
+    page.save()
+    text = doctwill.load(path).content
+    assert tables(text) == [rows]
+    assert [part.lstrip("# ") for part in text.split("\n\n") if not part.startswith("|")] == [
+        "Report of the harbour office",
+        "Boats that serve the northern islands",
+        "For the year that ended in June",
+        " ".join(LEFT),
+        " ".join(RIGHT),
+        "Page 19 of the report",
+    ]
+
+
+def test_a_title_that_one_reading_has_whole_is_not_written_in_pieces(tmp_path):
+    """The unit of the table is painted after the first line of the title and stands below the last one."""
+    path = tmp_path / "cargo.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    title = ["Cargo of the Ships", "Northern and Southern Harbours", "Reported by the Pilots"]
+    for i, line in enumerate(title, 1):
+        page.setFont("Helvetica-Bold", 15)
+        page.drawCentredString(306, 790 - 18 * i, line)
+        if i == 1:
+            page.setFont("Helvetica-Oblique", 7)
+            page.drawCentredString(306, 722, "All weights in thousands of tons")
+    rows = [["", *(str(2011 + k) for k in range(7))]]
+    for i in range(15):
+        rows.append([f"Boat {i + 1} of the fleet", *(f"{11 + i},{137 + 31 * k}" for k in range(7))])
+    page.setFont("Helvetica", 6)
+    pitch = page.stringWidth("11,137", "Helvetica", 6) + 5.4
+    for i, row in enumerate(rows):
+        page.drawString(40, 710 - 9 * i, row[0])
+        # Two rows of three are one run with wide blanks between the values.
+        run = row[1:] if i % 3 else []
+        blank = 5.4 - page.stringWidth(" ", "Helvetica", 6)
+        page.drawString(570 - 7 * pitch, 710 - 9 * i, " ".join(run), wordSpace=blank)
+        for k, value in enumerate(row[1:] if not run else []):
+            page.drawString(570 - pitch * (7 - k), 710 - 9 * i, value)
+    page.save()
+    doc = doctwill.load(path)
+    assert tables(doc.content) == [rows]
+    heads = [line.lstrip("# ") for line in doc.content.split("\n") if line.startswith("#")]
+    assert heads == [" ".join(title)]
+
+
+def test_the_second_pass_of_a_row_stands_in_the_blanks_of_the_first(tmp_path):
+    """The points go into the blanks before the last value, and the town in small type stands a little higher."""
+    path = tmp_path / "race.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    names = ["Aldby Ann", "Barrow Ben", "Corley Cid", "Denham Dot", "Elsdon Eve", "Formby Fay"]
+    rows = []
+    for i in range(24):
+        name, town = names[i * 5 % 6], ["", "Garton", "Hexham"][i % 3]
+        row = [str(i + 1), name, town, f"{9 + i % 3}/{11 + i % 7}", f"{249039 + 41 * i}"]
+        row += [
+            f"08.{10 + 2 * i}.{17 + i}",
+            f"{1187 - 3 * i}.{101 + 7 * i}",
+            f"{629 - 5 * i}.{10 + i}",
+            "0.00",
+        ]
+        rows.append(row)
+        y = 700 - 11 * i
+        page.setFont("Helvetica", 9)
+        for x, value in zip([45, 164, 210, 290, 360], [row[0], *row[3:7]], strict=True):
+            page.drawString(x, y, value)
+        page.drawString(480, y, " " * 12 + row[8])
+        page.setFont("Helvetica", 8)
+        page.drawString(482, y + 1.4, row[7])
+        page.setFont("Helvetica", 5)
+        page.drawString(125, y + 2.3, town)
+        page.setFont("Helvetica", 8)
+        page.drawString(62, y + 1.4, name)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 def test_labels_in_larger_type_over_narrow_columns_leave_the_rows_whole(tmp_path):
     """The columns stand so near to each other that one reading of the page takes each label for a heading."""
     path = tmp_path / "prices.pdf"
@@ -477,3 +625,71 @@ def test_row_order_preserves_touching_identifiers_across_font_switches(tmp_path)
     assert "bufToInt 64" not in out, out
     assert "bufio.NewReader(r0)" in out, out
     assert "bufio . NewReader" not in out, out
+
+
+@pytest.mark.parametrize("pitch", [12, 17, 24])
+def test_the_rows_of_a_tagged_statement_are_no_paragraph_for_each_value(tmp_path, pitch):
+    """A sheet that stands in a Word file as a drawing is one element. Its values are painted row by row."""
+    rows = [
+        ["", "2018", "2017", "2016", "2015"],
+        ["Interest and fees", "-18", "0", "0", "0"],
+        ["Other income", "1.016", "865", "1.642", "2.695"],
+        ["Staff and office", "-7.208", "-3.092", "-2.856", "-2.906"],
+        ["Result before tax", "-6.527", "-2.527", "-1.364", "-211"],
+        ["Employees", "5", "3", "4", "4"],
+        ["Capital required", "1.881", "-", "-", "-"],
+    ]
+    sheet = [
+        t(300 + 60 * column - width(text) if column else 72, 100 + pitch * line, text)
+        for line, row in enumerate(rows)
+        for column, text in enumerate(row)
+        if text
+    ]
+    note = "The group was founded in the spring of 2002."
+    elements = [t(72, 60, "Key figures of the group"), b"".join(sheet), t(72, 130 + pitch * len(rows), note)]
+    data = b"".join(b"/P <</MCID %d>> BDC\n%sEMC\n" % element for element in enumerate(elements))
+    doc = doctwill.load(tagged_page(tmp_path / "sheet.pdf", data, range(3)))
+    assert tables(doc.content) == [rows]
+    assert doc.content.startswith("Key figures of the group\n") and doc.content.endswith(note)
+
+
+@pytest.mark.parametrize("sizes", [(28, 14, 6), (24, 12, 3)])
+def test_two_titles_beside_each_other_leave_the_rows_whole(tmp_path, sizes):
+    """The name of the maker and that of the product stand at the two margins of a data sheet."""
+    sheet = [
+        ("", ["The card meets the rules of all countries", "in which the notebook is sold."]),
+        ("Antenna type", ["Two antennas with a wide range stand in the", "frame of the display"]),
+        ("Form factor", ["Short card of 30 mm"]),
+        ("Dimensions", ["1. Kind 22: 2.3 x 22.0 x 30.0 mm", "2. Kind 12: 1.7 x 12.0 x 16.0 mm"]),
+        ("Weight", ["1. Kind 22: 2.8 g", "2. Kind 12: 1.3 g"]),
+        ("Voltage", ["3.3 V, 9 % more or less"]),
+        ("Temperature", ["Running|14 to 158 F", "Stored|-40 to 176 F"]),
+        ("Humidity", ["Running|10 to 90 %", "Stored|5 to 95 %"]),
+        ("Altitude", ["Running|0 to 10,000 ft", "Stored|0 to 50,000 ft"]),
+        ("Light", ["Amber: radio off", "Dark: radio on"]),
+    ]
+    large, small, drop = sizes
+    path = tmp_path / "sheet.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", large)
+    page.drawString(27, 743, "QuickSpecs")
+    page.setFont("Helvetica-Bold", small)
+    page.drawRightString(567, 743 - drop, "Dragonfly Notebook")
+    page.setFont("Helvetica", 14)
+    page.drawString(27, 705, "Technical Specifications")
+    top = 680
+    for label, lines in sheet:
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(140, top, label)
+        for line in lines:
+            for x, text in zip((257, 364), line.split("|"), strict=False):
+                page.setFont("Helvetica-Bold" if "|" in line and x == 257 else "Helvetica", 9)
+                page.drawString(x, top, text)
+            top -= 14
+        top -= 4
+    page.save()
+    text = doctwill.load(path).content
+    assert text.startswith("# QuickSpecs\n\n## Dragonfly Notebook\n\n## Technical Specifications\n")
+    words = " ".join(text.replace("|", " ").split())
+    for label, lines in sheet:
+        assert f"{label} {lines[0].replace('|', ' ')}".strip() in words
