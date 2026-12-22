@@ -423,6 +423,17 @@ def test_a_sign_printed_for_the_box_is_the_box(tmp_path, state, sign):
     assert f"{sign} Married" in found
 
 
+@pytest.mark.parametrize("state, sign", [("Yes", "☒"), ("Off", "☐")])
+def test_the_last_letter_of_a_word_is_no_tick(tmp_path, state, sign):
+    """A box can be laid over the end of the word before it, and an x can end that word."""
+    words = [HEAD, (72, 700, 10, "Fax"), (72, 660, 10, "Ta"), (83.7, 660, 10, "x"), (74, 620, 10, "x")]
+    words.append((90, 620, 10, "Married"))
+    boxes = [box(84.7, y, f"/AS/{state}") for y in (699, 659)]
+    boxes.append(box(72, 619, "/AS/Off"))
+    read = said(form(tmp_path / "fax.pdf", words, boxes))
+    assert read == f"Application Fax {sign} Tax {sign} ☒ Married"
+
+
 def test_a_value_stands_for_the_whole_stroke_below_it(tmp_path):
     long = "This form is for those who live here and want to bring a guest of theirs to the house."
     words = [

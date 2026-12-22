@@ -160,6 +160,17 @@ impl Beside {
         on_page_words.contains(&own)
     }
 
+    /// Whether a run goes on with the word of another one that ends where it begins.
+    fn goes_on(&self, spans: &[TextSpan], run: usize, from: f32) -> bool {
+        let (y, size) = (spans[run].bbox.y, spans[run].font_size);
+        self.near(y - 0.3 * size, y + 0.3 * size).any(|i| {
+            let other = &spans[i];
+            let ends = other.text.ends_with(|c: char| c.is_alphanumeric());
+            let level = (other.bbox.y - y).abs() <= 0.3 * size;
+            i != run && ends && level && (other.bbox.right() - from).abs() < 0.15 * size
+        })
+    }
+
     /// The page can print the box of a button itself, or the tick in it. It becomes the sign of
     /// the button then, for there is one box to be seen.
     pub fn fill_box(&self, spans: &mut [TextSpan], place: &Rect, sign: char) -> bool {
@@ -171,16 +182,20 @@ impl Beside {
             let (at, None) = (inside.next()?, inside.next()) else {
                 return None;
             };
+            let c = signs[at];
+            let blank = |at: usize| signs.get(at).is_none_or(|c| c.is_whitespace());
+            let apart = blank(at + 1) && (at == 0 || blank(at - 1));
             // A font can give its box or its tick any sign, and no other sign is as wide.
             let own = || {
                 let edges = letters(run);
                 let wide = edges[at + 1] - edges[at] >= 0.4 * place.width.min(place.height);
-                let blank = |at: usize| signs.get(at).is_none_or(|c| c.is_whitespace());
-                let apart = blank(at + 1) && (at == 0 || blank(at - 1));
-                wide && apart && (!signs[at].is_alphanumeric() || is_symbol_font(&run.font_name))
+                wide && apart && (!c.is_alphanumeric() || is_symbol_font(&run.font_name))
             };
-            let c = signs[at];
-            (is_box(c) || is_tick(c) || own()).then_some((part.run, at, c))
+            // The letter that crosses a box ends "Fax" too, and a box can be laid over it.
+            let tick = is_tick(c)
+                && (!c.is_alphabetic()
+                    || apart && (at > 0 || !self.goes_on(spans, part.run, run.bbox.x)));
+            (is_box(c) || tick || own()).then_some((part.run, at, c))
         });
         let Some((run, at, c)) = mark else {
             return false;
