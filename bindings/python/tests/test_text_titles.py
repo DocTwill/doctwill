@@ -162,6 +162,65 @@ def test_other_numbered_lines_stay(text):
     assert titles(load(text)) == []
 
 
+def middle(*lines):
+    width = max(map(len, RFC.split("\n")))
+    return "".join(" " * ((width - len(line)) // 2) + line + "\n" for line in lines)
+
+
+def test_a_title_in_the_middle_of_the_page():
+    head, body = RFC.split("\n\n\n", 1)
+    title = "Care of Pumps with One Shaft and", "of Their Seals (pumps*)"
+    for page in (f"{head}\n\n\n{middle(*title)}\n{body}", f"{middle(*title)}\n\n{body}"):
+        doc = load(page)
+        assert titles(doc)[:2] == [(1, " ".join(title)), (2, "Status of This Memo")]
+        assert titles(doc)[2:] == titles(load(RFC))[1:]
+        # It is one heading of two lines, and nothing else changes.
+        lines = [line.lstrip() for line in page.split("\n")]
+        first = lines.index(title[0])
+        block = next(b for b in doc.blocks if b["kind"] == "heading")
+        assert (block["source"]["first"], block["source"]["last"]) == (first + 1, first + 2)
+        lines[first : first + 2] = [" ".join(title)]
+        assert [line.lstrip("# ") for line in doc.content.split("\n")] == lines
+        assert doc.metadata["line_count"] == page.count("\n") + 1
+    assert titles(load(f"{head}\r\n\r\n{middle('HTTP/3')}\r\n{body}"))[0] == (1, "HTTP/3")
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Beside the middle, a sentence, five lines, and a row of a table
+        ("        Care of Pumps",),
+        ("The pump of a mill needs care.",),
+        ("Care", "of", "all", "the", "Pumps"),
+        ("Pump   Seal   Shaft",),
+    ],
+)
+def test_other_lines_in_the_middle_stay(lines):
+    head, body = RFC.split("\n\n\n", 1)
+    doc = load(f"{head}\n\n{middle(*lines)}\n{body}")
+    assert titles(doc) == titles(load(RFC))
+    assert all(line.strip() in doc.content for line in lines)
+
+
+def test_a_line_in_the_middle_is_no_title_above_other_text():
+    for page in (
+        f"{middle('Care of Pumps')}\nOil the shaft\nevery week.\n",
+        f"{middle('Care of Pumps')}\nOil it.\n",
+    ):
+        assert titles(load(RFC.split("\n\n\n")[0] + "\n\n" + page)) == []
+
+
+def test_every_passage_of_a_memo_has_its_title(tmp_path):
+    path = tmp_path / "memo.txt"
+    head, body = RFC.split("\n\n\n", 1)
+    text = "   Oil the shaft of the pump every week, and look at the seals.\n" * 60
+    path.write_text(f"{head}\n\n{middle('Care of Pumps')}\n{body}\n4.  Rest\n\n{text}", encoding="utf-8")
+    (item,) = doctwill.ingest([path], chunk_size=512)
+    records = [text for text, _ in item.records()]
+    assert len(records) > 3
+    assert all("Care of Pumps" in text for text in records)
+
+
 def test_passages_name_the_section_of_a_text_file(tmp_path):
     path = tmp_path / "pumps.txt"
     body = "   Oil the shaft of the pump every week, and look at the seals.\n" * 40

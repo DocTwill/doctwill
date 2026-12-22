@@ -110,6 +110,8 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
         let start = out.doc.content.len();
         let mut kind = Kind::Text;
         let mut level = None;
+        // The title of the whole text and the number of its lines
+        let mut whole = None;
         if markdown {
             let next = rest.peek().map(|&(_, next)| next);
             if front {
@@ -142,6 +144,14 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                     level = Some(depth as u8);
                 }
             }
+        } else if headings == 0
+            && i < plain::OPENING
+            && before.is_none_or(|line| line.trim().is_empty())
+            && let Some((title, count)) = plain::centered(input, line, &mut rest)
+        {
+            lines += count - 1;
+            level = Some(1);
+            whole = Some((title, count));
         } else if let Some((depth, underlined)) = titles.level(before, line, &mut rest) {
             level = Some(depth as u8);
             rule = underlined;
@@ -156,17 +166,17 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
             kind = Kind::Heading;
             headings += 1;
         }
-        out.append(if !markdown && level.is_some() {
-            line.trim()
-        } else {
-            line
+        out.append(match &whole {
+            Some((title, _)) => title,
+            None if !markdown && level.is_some() => line.trim(),
+            None => line,
         })?;
         out.finish_block(
             start,
             kind,
             Source::Lines {
                 first: i + 1,
-                last: i + 1,
+                last: i + whole.map_or(1, |(_, count)| count),
             },
             level,
         )?;
