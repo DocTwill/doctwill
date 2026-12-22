@@ -6,10 +6,7 @@ use super::{
     package::{self, Package},
 };
 use doctwill_core::{Format, Result, invalid};
-use std::{
-    collections::{HashMap, HashSet},
-    io::Cursor,
-};
+use std::collections::{HashMap, HashSet};
 use zip::ZipArchive;
 
 pub(super) fn fixed(format: Format) -> Option<&'static str> {
@@ -83,7 +80,7 @@ fn declared(zip: &mut Package<'_>) -> Option<(Format, String)> {
 /// Routing precedes user limits. Bound the two directory parts by the
 /// unconditional XML tree allowance and never inflate a body here.
 pub(crate) fn identify(data: &[u8]) -> Option<Format> {
-    let mut zip = Package::new(ZipArchive::new(Cursor::new(data)).ok()?);
+    let mut zip = Package::new(ZipArchive::new(data.into()).ok()?);
     for name in [ROOT, TYPES] {
         if zip.by_index_data(zip.index_for_name(name)?).ok()?.size() > 4 << 20 {
             return None;

@@ -5,6 +5,7 @@ its own place, some shown as a string and some as an array of strings (ISO 32000
 places in the file are right, so the line is read from left to right whatever shows its pieces.
 """
 
+import itertools
 import math
 import random
 import re
@@ -12,6 +13,8 @@ import re
 import doctwill
 import pytest
 from test_pdf_actual_text import DESCRIPTOR, USUAL, stream, usual, write
+from test_pdf_page_titles import tagged
+from test_pdf_page_titles import width as plain
 
 LINES = [
     "Growing tomatoes on a balcony in the city",
@@ -72,6 +75,65 @@ def words(path):
     """The words of a file as load() and as ingest() give them, without the marks of Markdown."""
     passages = " ".join(chunk["text"] for part in doctwill.ingest(path) for chunk in part.chunks)
     return [re.sub(r"[\s#|]+|-{3,}", " ", text).split() for text in (doctwill.load(path).content, passages)]
+
+
+def cut(line, places, x, y, size, tag="P"):
+    """The pieces of a line of Helvetica, each an element of its own."""
+    ends = [0, *(place for place in places if place < len(line)), len(line)]
+    return [
+        (tag, [[round(x + plain(line[:start]) * size / 10, 3), y, size, False, line[start:end]]])
+        for start, end in itertools.pairwise(ends)
+    ]
+
+
+MORE = [
+    "In June the plant wants food once a week.",
+    "Pick off the shoots that grow between a leaf and the stem, or the plant puts all its strength",
+    "into leaves. Brown spots come from water on them, so pour it on the soil in the early morning.",
+    "A cold night in May",
+    "Bring the pots in, or lay an old sheet over them, when the evening is clear and still.",
+    "The first fruit is ripe about ten weeks later. It comes off the stem with a light turn, and",
+    "the green ones ripen on a window sill, next to an apple.",
+]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_pieces_of_a_line_are_one_line_whatever_their_tags_say(tmp_path, seed):
+    """Word tags each piece of a line with tracked changes, and lists some of them behind the page."""
+    dice = random.Random(seed)
+    size, first, later, y = dice.choice([8, 10, 11]), [], [], 740
+    for line in LINES + MORE:
+        y -= round(1.4 * size)
+        places = sorted(dice.sample(range(1, len(line)), dice.randint(0, 3)))
+        for k, piece in enumerate(cut(line, places, 60, y, size)):
+            (later if k and dice.random() < 0.6 else first).append(piece)
+    path = tagged(tmp_path / "tracked.pdf", [("", first + later)])
+    for found in words(path):
+        assert found == " ".join(LINES + MORE).split()
+
+
+def test_a_number_that_touches_its_title_stands_behind_it(tmp_path):
+    titles = ["Scope of the works", "Access to the site", "Noise and working hours", "Handing over"]
+    ends = [f" {'.' * (30 - len(title))} {4 + 7 * i}" for i, title in enumerate(titles)]
+    first = [cut(title, (), 60, 700 - 16 * i, 10)[0] for i, title in enumerate(titles)]
+    later = [cut(t + e, (len(t),), 60, 700 - 16 * i, 10)[1] for i, (t, e) in enumerate(zip(titles, ends))]
+    path = tagged(tmp_path / "contents.pdf", [("", first + later)])
+    found = re.sub(r"[.\s|]+", " ", doctwill.load(path).content)
+    assert [found.find(f"{title} {4 + 7 * i}") >= 0 for i, title in enumerate(titles)] == [True] * 4, found
+
+
+@pytest.mark.parametrize("gap", [0, 0.3, 2])
+def test_columns_keep_the_order_of_their_tags(tmp_path, gap):
+    """Two columns of a scan can stand so close that a line of one touches a line of the other."""
+    left = ["Bees need a dry box", "The lid must be tight", "Leave enough honey"]
+    right = ["Mice come in the cold", "A narrow door helps", "Look at it in spring"]
+    start = 60 + max(plain(line) for line in left) + 10 * gap
+    columns = [
+        ("P", [[x, 700 - 13 * i, 10, False, line] for i, line in enumerate(column)])
+        for x, column in ((60, left), (round(start, 2), right))
+    ]
+    found = " ".join(doctwill.load(tagged(tmp_path / "columns.pdf", [("", columns)])).content.split())
+    assert found == " ".join(left + right)
 
 
 def results(tmp_path, columns, seed):

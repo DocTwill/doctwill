@@ -4,6 +4,7 @@ use super::{
     bands::{self, Bands, Hiding, MAX_COLUMNS, MAX_ROWS, Names, Writer},
     display,
     media::Pictures,
+    merged_start::{Order, put_back, uncover},
     odf::{Element, Runs, Styles, attr, axis, count, tag},
     office::sheet_title,
     spreadsheet::address,
@@ -13,7 +14,7 @@ use super::{
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Kind, Result, Source};
 use roxmltree::Document;
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::BTreeSet};
 
 #[path = "ods_compact.rs"]
 pub(crate) mod compact;
@@ -57,6 +58,7 @@ impl Hiding for Hidden {
 }
 
 /// A filled cell and the columns it stands for.
+#[derive(Clone)]
 struct Cell<'a> {
     columns: std::ops::Range<u32>,
     node: Element<'a>,
@@ -508,44 +510,46 @@ fn sheet<'a, 's: 'f, 'f>(
         if total > limit {
             return Err(Error::Limit("max_cells", limit));
         }
-        if gone || start >= MAX_ROWS as usize {
-            if !cells.is_empty() {
-                bands.reached(start as u32, &hidden);
-                (start..end).for_each(|row| bands.hidden_row(row as u32));
+        if gone {
+            // Only what is merged with rows below can show.
+            spans.retain(|&(_, tall, _)| tall > 1);
+            if spans.is_empty() {
+                cells.truncate(1);
             }
-            continue;
         }
-        let row = Row {
-            rows: start as u32..end.min(MAX_ROWS as usize) as u32,
-            node,
-            cells,
-            spans,
-        };
-        if !row.cells.is_empty() {
-            for r in row.rows.clone() {
-                bands.reached(r, &hidden);
-                for cell in &row.cells {
-                    for c in cell.columns.clone() {
-                        if hidden.column(c) {
-                            bands.hidden_column(r, c);
-                        } else {
-                            bands.cell(r, c, cell.value());
-                        }
+        if start < MAX_ROWS as usize && !(cells.is_empty() && spans.is_empty()) {
+            rows.push(Row {
+                rows: start as u32..end.min(MAX_ROWS as usize) as u32,
+                node,
+                cells,
+                spans,
+            });
+        }
+    }
+    let mut spans = merges(&rows, limit)?;
+    let (rows, below) = placed(rows, &mut spans, &hidden)?;
+    for row in rows.iter().filter(|row| !row.cells.is_empty()) {
+        for r in row.rows.clone() {
+            bands.reached(r, &hidden);
+            if hidden.row(r) {
+                bands.hidden_row(r);
+                continue;
+            }
+            for cell in &row.cells {
+                for c in cell.columns.clone() {
+                    if hidden.column(c) {
+                        bands.hidden_column(r, c);
+                    } else {
+                        bands.cell(r, c, cell.value());
                     }
                 }
             }
-        }
-        if !row.cells.is_empty() || !row.spans.is_empty() {
-            rows.push(row);
         }
     }
     let (concealed_rows, concealed_columns) = bands.concealed();
     crate::visibility::left_out(out, "rows", concealed_rows);
     crate::visibility::left_out(out, "columns", concealed_columns);
-    let bands = bands.finish();
-    let last = bands.last().and_then(|band| band.rows.last()).copied();
-    let spans = merges(&rows, last, limit)?;
-    let bands = bands::merge(bands, spans.clone(), &hidden, &out.limits)?;
+    let bands = bands::merge(bands.finish(), spans.clone(), &hidden, &out.limits)?;
     let bold = |cell: &Cell<'a>, row: &Row<'a>| {
         style(cell.node, cell.columns.start as usize, row.node)
             .is_some_and(|style| all().is_bold("table-cell", style))
@@ -562,6 +566,7 @@ fn sheet<'a, 's: 'f, 'f>(
     let mut bands = bands::join(bands, &hidden, &heavy, spare);
     bands::attach(&mut bands, &hidden, *remaining, spare);
     let mut unseen = Unseen::new(spans, Vec::new());
+    below.into_iter().for_each(|first| unseen.under(first));
     let mut shown = Vec::new();
     let mut rows = rows.into_iter().peekable();
     let mut names = Names::default();
@@ -647,13 +652,67 @@ fn sheet<'a, 's: 'f, 'f>(
     Ok(images)
 }
 
+/// The rows of a sheet, and the first cells of the merged areas that hide something below their text.
+type Placed<'a> = (Vec<Row<'a>>, Vec<(u32, u32)>);
+
+/// Puts the first cells of merged areas where the areas begin to show. Equal rows stay one, but for
+/// the first of them: only there a text can come from a hidden row above.
+fn placed<'a>(rows: Vec<Row<'a>>, spans: &mut [Dimensions], hidden: &Hidden) -> Result<Placed<'a>> {
+    let moved = &uncover(spans, hidden);
+    if moved.is_empty() {
+        return Ok((rows, Vec::new()));
+    }
+    let lines = moved.iter().flat_map(|(first, place)| [first.0, place.0]);
+    let lines: BTreeSet<u32> = lines.collect();
+    let part = |row: &Row<'_>| lines.range(row.rows.clone()).next().is_some();
+    let (apart, mut placed): (Vec<_>, Vec<_>) = rows.into_iter().partition(part);
+    let runs = apart.iter().flat_map(|row| {
+        let second = row.rows.start + 1;
+        let runs = [row.rows.start..second, second..row.rows.end].into_iter();
+        runs.filter(|rows| !rows.is_empty())
+            .map(move |rows| (rows, row))
+    });
+    let mut cells = runs.flat_map(|(rows, row)| {
+        row.cells.iter().flat_map(move |cell| {
+            let rows = rows.clone();
+            let columns = cell.columns.clone();
+            columns.map(move |c| ((rows.start, c), (rows.clone(), row.node, cell)))
+        })
+    });
+    let mut order = Order::new(moved);
+    while let Some(((r, c), (rows, node, cell))) = order.next(|| Ok(cells.next()))? {
+        let cell = Cell {
+            columns: c..c + 1,
+            ..cell.clone()
+        };
+        match placed.last_mut().filter(|row| row.rows.start == r) {
+            Some(row) => row.cells.push(cell),
+            None => placed.push(Row {
+                rows: if rows.start == r { rows } else { r..r + 1 },
+                node,
+                cells: vec![cell],
+                spans: Vec::new(),
+            }),
+        }
+    }
+    put_back(spans, &order.bare);
+    let below = order.below.iter().flat_map(|((r, c), (rows, ..))| {
+        let (r, c) = (*r, *c);
+        (0..rows.len() as u32).map(move |i| (r + i, c))
+    });
+    let below = below.collect();
+    placed.sort_by_key(|row| row.rows.start);
+    Ok((placed, below))
+}
+
 /// The merges down to the last row with data. Where two of them overlap, the first one counts.
-fn merges(rows: &[Row<'_>], last: Option<u32>, limit: usize) -> Result<Vec<Dimensions>> {
+fn merges(rows: &[Row<'_>], limit: usize) -> Result<Vec<Dimensions>> {
     let mut merges = Vec::new();
     // For each column, the first row below the merge that reaches into it
     let mut covered: Vec<u32> = Vec::new();
     let mut steps = 0usize;
-    let end = last.map_or(0, |last| last + 1);
+    let last = rows.iter().rfind(|row| !row.cells.is_empty());
+    let end = last.map_or(0, |last| last.rows.end);
     for row in rows.iter().take_while(|row| row.rows.start < end) {
         let several = row.rows.len() > 1;
         for r in row.rows.start..row.rows.end.min(end) {

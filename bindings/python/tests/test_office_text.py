@@ -1285,7 +1285,7 @@ def test_pictures_say_what_an_author_wrote():
         "C: the third pump",
     ]
     lines = slide_lines(shape("Pumps"), *map(picture, described))
-    assert lines == ["Pumps", "*Pump hall, 2019*", "*C: the third pump*"]
+    assert lines == ["Pumps", "<!-- picture: Pump hall, 2019 -->", "<!-- picture: C: the third pump -->"]
 
 
 def test_merged_cells_keep_their_lines_apart(tmp_path):
@@ -2545,6 +2545,6 @@ def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
     assert "a^{2}" in doc.content
     assert "FALLBACK_SMARTART_EQ" not in doc.content
     assert "FALLBACK_3D_TEXT" in doc.content
-    assert "*Cube*" in doc.content
+    assert "<!-- picture: Cube -->" in doc.content
     assert any("slide 3: only pictures" in w for w in doc.warnings)
     assert not any("No text or picture in slide" in w for w in doc.warnings)
