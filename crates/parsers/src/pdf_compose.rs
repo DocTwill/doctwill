@@ -763,11 +763,10 @@ impl Evidence {
         items >= 3 && items * 2 >= all && runs_on(&mut self.small).0 < items
     }
 
-    /// Whether a list with a column of signs, which the producer paints item by item, speaks against
-    /// a view of the page: it shows fewer than half of the items, or tears lines, `torn` of them.
-    fn unlisted(&self, view: &str, torn: usize) -> bool {
-        let lost = self.listed.saturating_sub(items_of(view));
-        self.listed >= 3 && (torn > 0 || lost * 2 > self.listed)
+    /// Whether a view of the page shows fewer than half of the items of its lists with a column of
+    /// signs, which the producer paints item by item.
+    fn unlisted(&self, view: &str) -> bool {
+        self.listed >= 3 && items_of(view) * 2 < self.listed
     }
 }
 
@@ -1751,15 +1750,20 @@ pub(super) fn recover(
     }
     let parts = grow::add(parts, view);
     let whole = || {
-        let tables = parts.iter().filter(|p| matches!(p.body, Body::Table(..)));
-        tables.count() >= tables_of(view)
+        let tables = parts.iter().filter_map(|p| match &p.body {
+            Body::Table(rows, _) => Some(rows),
+            _ => None,
+        });
+        let filled = |row: &&Vec<String>| row.iter().filter(|c| !c.trim().is_empty()).count() > 1;
+        tables.clone().count() >= tables_of(view)
+            && tables.flatten().filter(filled).count() * 2 >= table_rows_of(view)
             && items_of(&text_of(&parts)) * 10 >= items_of(view) * 9
             && in_order(&parts)
     };
-    let torn = kept.mended + evidence.text.broken(&before, false).0;
-    let lists = evidence.unlisted(view, torn) || evidence.glued(view);
+    let torn = kept.mended + evidence.text.absent(&before);
+    let worse = torn > 0 || evidence.unlisted(view) || evidence.glued(view);
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
-    if !evidence.against(view) && !(lists && whole()) && !listed(&mut evidence) {
+    if !evidence.against(view) && !(worse && whole()) && !listed(&mut evidence) {
         let titled = titles_first(view, &parts);
         let tables = grow::tables(parts);
         let better = titled.is_some() || !tables.is_empty();
@@ -1947,6 +1951,20 @@ fn tables_of(view: &str) -> usize {
         inside && !before || line.starts_with("<table")
     };
     view.lines().filter(begins).count()
+}
+
+/// The number of rows in the tables of a view that have two fields or more.
+fn table_rows_of(view: &str) -> usize {
+    let field = |c: &&str| c.contains(|c: char| !" -:".contains(c));
+    let rows = |line: &str| {
+        let line = line.trim_start();
+        if line.starts_with('|') {
+            usize::from(line.split('|').filter(field).count() > 1)
+        } else {
+            line.matches("<tr").count()
+        }
+    };
+    view.lines().map(rows).sum()
 }
 
 // A long value can be the end of an identifier, which the first view cut.
@@ -2768,19 +2786,54 @@ pub(super) mod tests {
         assert_eq!(bodies(&spans).1[1..], bold.collect::<Vec<_>>());
     }
 
+    /// The number of blocks of the reading in paint order, where it takes the place of a view.
+    fn reading(spans: &[TextSpan], view: &str) -> Option<usize> {
+        let (marks, links) = (HeadingMarks::default(), Links::default());
+        let values = super::super::pdf_numbers::Values::in_text("");
+        let listed = Listed::of(view);
+        let view = (view, &listed);
+        match recover(spans, view, &marks, &links, &values, (792., None))? {
+            Better::Page(parts) => Some(parts.len()),
+            Better::View(..) => None,
+        }
+    }
+
+    #[test]
+    fn a_view_that_tears_one_sentence_gives_way() {
+        let page = [
+            [
+                "The bridge was closed for the winter because the water",
+                "had washed out the ground below the pillar in the middle.",
+            ],
+            [
+                "In spring the town will put a ferry in its place until",
+                "the new bridge is ready for carts and for people on foot.",
+            ],
+            [
+                "The ferry takes twenty people and leaves each quarter of",
+                "an hour from the steps below the market on the east bank.",
+            ],
+            [
+                "Whoever wants to cross at night rings the bell at the hut",
+                "and pays the double fare, which goes to the ferryman.",
+            ],
+        ];
+        let lines = page.iter().flatten().enumerate();
+        let y = |i: usize| 700. - 14. * i as f32 - 22. * (i / 2) as f32;
+        let spans: Vec<_> = (lines.map(|(i, s)| run(s, 72., y(i), 5., i))).collect();
+        let whole = page.map(|lines| lines.join(" ")).join("\n\n");
+        assert_eq!(reading(&spans, &whole), None);
+        // The view puts the second line of one sentence at the foot of the page.
+        let end = page[1][1];
+        let torn = format!("{}\n\n{end}", whole.replacen(end, "", 1));
+        assert_eq!(reading(&spans, &torn), Some(4));
+        // The view has a table that this reading does not have.
+        let table = format!("{torn}\n\n| Fare | Night |\n|---|---|\n| 1 | 2 |");
+        assert_eq!(reading(&spans, &table), None);
+    }
+
     #[test]
     fn a_view_that_runs_the_items_of_a_list_together_gives_way() {
-        let reading = |spans: &[TextSpan], view: &str| {
-            let (marks, links) = (HeadingMarks::default(), Links::default());
-            let values = super::super::pdf_numbers::Values::in_text("");
-            let listed = Listed::of(view);
-            let view = (view, &listed);
-            let better = recover(spans, view, &marks, &links, &values, (792., None));
-            match better {
-                Some(Better::Page(parts)) => Some(parts.len()),
-                _ => None,
-            }
-        };
         let (spans, items) = listed("\u{f0b7}");
         let title = "The painter works on these parts:";
         let glued = format!("{title} {}", items.join(" "));

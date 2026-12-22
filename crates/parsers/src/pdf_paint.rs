@@ -1610,6 +1610,22 @@ impl Joints {
     /// How many of these places the other reading separates, and how many
     /// exist. A line break separates the fields of a row, but not a sentence.
     pub fn broken(&mut self, text: &str, rows: bool) -> (usize, usize) {
+        let found = self.found(text, rows);
+        let lost = found
+            .values()
+            .map(|(want, have)| want.saturating_sub(*have));
+        (lost.sum(), self.windows.len())
+    }
+
+    /// How many of the places of sentences the other reading does not have at all. Those near the end of a
+    /// line can have the same letters around them, and it has these letters once.
+    pub fn absent(&mut self, text: &str) -> usize {
+        let found = self.found(text, false);
+        found.values().filter(|(_, have)| *have == 0).count()
+    }
+
+    /// How often the letters around each place stand on the page, and in the other reading.
+    fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         let page: Vec<char> = text
             .chars()
@@ -1637,9 +1653,7 @@ impl Joints {
                 *have += 1;
             }
         }
-        let lost = left.values().map(|(want, have)| want.saturating_sub(*have));
-        let lost = lost.sum();
-        (lost, self.windows.len())
+        left
     }
 }
 
@@ -1685,6 +1699,22 @@ pub(crate) mod tests {
             out.push_str(b.text);
         }
         out
+    }
+
+    /// The last values of a row are short, so that the letters around their places are the same.
+    #[test]
+    fn places_near_the_end_of_a_line_are_not_torn() {
+        let spans: Vec<_> = (["Group", "54", "57", "60", "66"].iter().enumerate())
+            .map(|(i, text)| run(text, 50. + 60. * i as f32, 700., 5., i))
+            .collect();
+        let mut joints = Joints::default();
+        for (i, p) in pieces(&spans).unwrap().iter().enumerate() {
+            joints.piece(p, i > 0);
+        }
+        let whole = "| Group | 54 | 57 | 60 | | 66 |";
+        assert_eq!(joints.broken(whole, false), (1, 4));
+        assert_eq!(joints.absent(whole), 0);
+        assert_eq!(joints.absent("| Group | 54 |\nTown | 57 | 60 | 66 |"), 3);
     }
 
     /// The places that another reading separates, counted one after the other.
