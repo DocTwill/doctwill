@@ -1,20 +1,23 @@
 //! The parts of a formula, and which cells calculate the same from where they stand.
 use super::model::{Formula, Sheet};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, Hash, Hasher, RandomState},
+};
 
 /// The columns and rows of a sheet.
 const COLUMNS: u32 = 16_384;
 const ROWS: u32 = 1_048_576;
 
 /// A row or a column, and whether a `$` keeps it when the formula is copied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Axis {
     pub at: u32,
     pub fixed: bool,
 }
 
 /// One corner of a range. A whole column has no row, and a whole row no column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Corner {
     pub row: Option<Axis>,
     pub column: Option<Axis>,
@@ -37,7 +40,7 @@ impl Corner {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Token<'a> {
     /// Cells. The sheet stands as it is written, with its quotes and the file before it.
     Place {
@@ -61,8 +64,14 @@ pub(super) enum Token<'a> {
     Mark(char),
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\' | '?') || c > '\u{7f}'
+/// Whether a word has this byte. Every character beyond ASCII is part of one.
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'\\' | b'?') || b > 0x7f
+}
+
+/// Where the word at the start of the text ends.
+fn word(text: &str) -> usize {
+    text.bytes().position(|b| !is_word(b)).unwrap_or(text.len())
 }
 
 /// Where a run of characters ends.
@@ -154,12 +163,12 @@ fn corner(word: &str) -> Option<Corner> {
 
 /// Cells at the start of the text, and where they end.
 fn place(text: &str) -> Option<(Corner, Corner, usize)> {
-    let end = run(text, is_word);
+    let end = word(text);
     let first = corner(&text[..end]);
     if let Some(first) = first
         && let Some(rest) = text[end..].strip_prefix(':')
     {
-        let more = run(rest, is_word);
+        let more = word(rest);
         if let Some(last) = corner(&rest[..more])
             && first.row.is_some() == last.row.is_some()
             && first.column.is_some() == last.column.is_some()
@@ -224,10 +233,10 @@ impl<'a> Tokens<'a> {
         let text = self.rest;
         let mut end = open.unwrap_or(0);
         if !text.starts_with('\'') {
-            end += run(&text[end..], is_word);
+            end += word(&text[end..]);
             // The first and the last one of several sheets.
             if let Some(rest) = text[end..].strip_prefix(':') {
-                let more = run(rest, is_word);
+                let more = word(rest);
                 if more > 0 && rest[more..].starts_with('!') {
                     end += 1 + more;
                 }
@@ -241,12 +250,12 @@ impl<'a> Iterator for Tokens<'a> {
     type Item = Token<'a>;
 
     fn next(&mut self) -> Option<Token<'a>> {
-        let c = self.rest.chars().next()?;
-        if c == '"' {
+        let b = *self.rest.as_bytes().first()?;
+        if b == b'"' {
             let end = quoted(self.rest, b'"').unwrap_or(self.rest.len());
             return Some(Token::Text(self.take(end)));
         }
-        if c == '#' {
+        if b == b'#' {
             let end = run(&self.rest[1..], |c| {
                 c.is_ascii_alphanumeric() || matches!(c, '/' | '_')
             }) + 1;
@@ -257,9 +266,9 @@ impl<'a> Iterator for Tokens<'a> {
             }
             return Some(Token::Error(self.take(end)));
         }
-        if !is_word(c) && !matches!(c, '\'' | '[') {
-            self.take(c.len_utf8());
-            return Some(Token::Mark(c));
+        if !is_word(b) && !matches!(b, b'\'' | b'[') {
+            self.take(1);
+            return Some(Token::Mark(b.into()));
         }
         let open = self.closed(0);
         let sheet = self.sheet(open).map(|end| {
@@ -272,8 +281,8 @@ impl<'a> Iterator for Tokens<'a> {
         {
             // Only a sheet stands between single quotes, and only a table between brackets.
             let part = self.take(end);
-            return Some(match c {
-                '[' => Token::Table(None, part),
+            return Some(match b {
+                b'[' => Token::Table(None, part),
                 _ => Token::Text(part),
             });
         }
@@ -284,18 +293,18 @@ impl<'a> Iterator for Tokens<'a> {
         if sheet.is_some() && self.rest.starts_with('#') {
             return self.next();
         }
-        if sheet.is_none() && (c.is_ascii_digit() || c == '.') {
+        if sheet.is_none() && (b.is_ascii_digit() || b == b'.') {
             let end = number(self.rest);
             return Some(Token::Number(self.take(end)));
         }
-        let end = run(self.rest, is_word);
+        let end = word(self.rest);
         if end == 0 {
             // A quote or a bracket that never ends, or a sheet before nothing.
             return Some(match sheet {
                 Some(name) => Token::Name { sheet: None, name },
                 None => {
-                    self.take(c.len_utf8());
-                    Token::Mark(c)
+                    self.take(1);
+                    Token::Mark(b.into())
                 }
             });
         }
@@ -363,37 +372,36 @@ pub(crate) fn translated(formula: &str, from: (u32, u32), to: (u32, u32)) -> Str
     text
 }
 
-/// Whether one formula is the other one, copied from cell to cell.
-pub(super) fn alike(a: &str, at: (u32, u32), b: &str, to: (u32, u32)) -> bool {
-    let same = |a: Option<Axis>, at: u32, b: Option<Axis>, to: u32| match (a, b) {
-        (Some(a), Some(b)) => {
-            a.fixed == b.fixed
-                && match a.fixed {
-                    true => a.at == b.at,
-                    false => i64::from(a.at) - i64::from(at) == i64::from(b.at) - i64::from(to),
+/// Marks formulas, so that those have the same mark that are copies of each other from cell to cell.
+///
+/// Most rows go on with the formulas of the row above, and passages of all kinds ask whether they
+/// do. The parts of a formula are read for its mark, and for no such question again. Two different
+/// formulas have the same mark by chance once in 2^64 times, and nobody can look for such two: the
+/// keys are others for each workbook.
+#[derive(Default)]
+pub(super) struct Marks(RandomState);
+
+impl Marks {
+    /// The mark of a formula in the cell at this place.
+    pub fn of(&self, formula: &str, (row, column): (u32, u32)) -> [u32; 2] {
+        // How far away it is. One above or to the left has a very large number.
+        let distance = |axis: &mut Option<Axis>, from: u32| {
+            if let Some(axis) = axis.as_mut().filter(|axis| !axis.fixed) {
+                axis.at = axis.at.wrapping_sub(from);
+            }
+        };
+        let mut hasher = self.0.build_hasher();
+        for mut token in tokens(formula) {
+            if let Token::Place { first, last, .. } = &mut token {
+                for corner in [first, last] {
+                    distance(&mut corner.row, row);
+                    distance(&mut corner.column, column);
                 }
+            }
+            token.hash(&mut hasher);
         }
-        (a, b) => a == b,
-    };
-    let corners = |a: Corner, b: Corner| {
-        same(a.row, at.0, b.row, to.0) && same(a.column, at.1, b.column, to.1)
-    };
-    let (mut a, mut b) = (tokens(a), tokens(b));
-    loop {
-        match (a.next(), b.next()) {
-            (None, None) => return true,
-            (
-                Some(Token::Place { sheet, first, last }),
-                Some(Token::Place {
-                    sheet: other,
-                    first: from,
-                    last: until,
-                }),
-            ) if sheet == other && corners(first, from) && corners(last, until) => (),
-            (Some(Token::Place { .. }), Some(Token::Place { .. })) => return false,
-            (a, b) if a == b => (),
-            _ => return false,
-        }
+        let mark = hasher.finish();
+        [mark as u32, (mark >> 32) as u32]
     }
 }
 
@@ -419,27 +427,20 @@ impl Formula {
         let (row, column) = self.array_end.unwrap_or((self.row, self.column));
         (row - self.row + 1, column - self.column + 1)
     }
+
+    /// Whether one is the other, copied from cell to cell.
+    fn copies(&self, other: &Self) -> bool {
+        self.mark == other.mark && self.shape() == other.shape()
+    }
 }
 
 impl Sheet {
-    fn copies(&self, a: &Formula, b: &Formula) -> bool {
-        if a.shape() != b.shape() {
-            return false;
-        }
-        alike(
-            self.expression(a),
-            (a.row, a.column),
-            self.expression(b),
-            (b.row, b.column),
-        )
-    }
-
     /// Whether the cell above calculates the same.
     pub(super) fn repeats(&self, formula: &Formula) -> bool {
         let above = formula.row.checked_sub(1);
         above
             .and_then(|row| self.formula(row, formula.column))
-            .is_some_and(|above| self.copies(above, formula))
+            .is_some_and(|above| above.copies(formula))
     }
 
     /// These formulas, which come in reading order, as groups.
@@ -454,7 +455,7 @@ impl Sheet {
             let place = (formula.row, formula.column);
             if let Some(&i) = open.get(&place.1)
                 && groups[i].end().0 + 1 == place.0
-                && self.copies(groups[i].formula, formula)
+                && groups[i].formula.copies(formula)
             {
                 groups[i].last.0 = place.0;
                 continue;
@@ -473,7 +474,7 @@ impl Sheet {
             if let Some(last) = wide.last_mut()
                 && (last.first.0, last.last.0) == (group.first.0, group.last.0)
                 && last.end().1 + 1 == group.first.1
-                && self.copies(last.formula, group.formula)
+                && last.formula.copies(group.formula)
             {
                 last.last.1 = group.last.1;
                 continue;
@@ -586,6 +587,7 @@ mod tests {
         ] {
             book.formula(row, column, "SUM(A1:A3)", Some(end));
         }
+        book.close(HashMap::new(), false);
         let sheet = &book.sheets[0];
         let shapes: Vec<_> = sheet.formulas.iter().map(Formula::shape).collect();
         assert_eq!(shapes[..4], [(1, 1), (1, 1), (1, 1), (2, 3)]);
@@ -594,15 +596,23 @@ mod tests {
 
     #[test]
     fn copies_of_a_formula_are_alike() {
+        let marks = Marks::default();
+        let alike = |a, at, b, to| marks.of(a, at) == marks.of(b, to);
         let yes = |a, at, b, to| assert!(alike(a, at, b, to), "{a} {b}");
         let no = |a, at, b, to| assert!(!alike(a, at, b, to), "{a} {b}");
         yes("B2*$C$1", (1, 3), "B9*$C$1", (8, 3));
         yes("SUM(B2:B9)", (9, 1), "SUM(C2:C9)", (9, 2));
         yes("A:A", (0, 3), "B:B", (5, 4));
+        yes("b2", (1, 3), "B2:B2", (1, 3));
+        yes("", (1, 3), "", (8, 3));
         no("B2*$C$1", (1, 3), "B9*$C$2", (8, 3));
         no("B2*$C$1", (1, 3), "B9*C$1", (8, 3));
         no("B2", (1, 3), "Other!B9", (8, 3));
+        no("Other!B2", (1, 3), "More!B9", (8, 3));
         no("B2+1", (1, 3), "B9+2", (8, 3));
         no("B2", (1, 3), "B9+0", (8, 3));
+        no("B:B", (1, 3), "2:2", (1, 3));
+        no("Rate", (1, 3), "\"Rate\"", (8, 3));
+        no("Rate Rate", (1, 3), "Rate  Rate", (8, 3));
     }
 }
