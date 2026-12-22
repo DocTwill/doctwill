@@ -146,6 +146,30 @@ def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
     ]
 
 
+def test_a_link_belongs_to_the_words_in_its_area(tmp_path):
+    """The area of a link begins over the blank behind a label and reaches up into the line above. Neither is a part of the link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "label.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    label, words = "Internet: ", "the page of the office"
+    start = 72 + stringWidth(label, "Helvetica-Bold", 10)
+    canvas.setFont("Helvetica", 10)
+    canvas.drawString(72, 712, "Write to us or look at all the dates of the year on")
+    canvas.drawString(start, 700, words)
+    canvas.setFont("Helvetica-Bold", 10)
+    canvas.drawString(72, 700, label)
+    area = (start - 1, 697, start + stringWidth(words, "Helvetica", 10), 714)
+    canvas.linkURL("https://example.org/office", area, relative=0, thickness=0)
+    canvas.save()
+    text = " ".join(doctwill.load(path).content.split())
+    assert text == (
+        "Write to us or look at all the dates of the year on "
+        f"**Internet:** [{words}](https://example.org/office)"
+    )
+
+
 def test_an_address_with_brackets_is_a_link(tmp_path):
     """An open bracket without its partner ends the address for a reader of Markdown. The lines of the link stay one link."""
     module = pytest.importorskip("reportlab.pdfgen.canvas")

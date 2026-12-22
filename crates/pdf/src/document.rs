@@ -10288,13 +10288,23 @@ impl PdfDocument {
             }
             let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
+            // Modified by DocTwill: an area is drawn a little higher than its
+            // line and reaches into the next one. The middle of a line lies in
+            // the area of its link, or the middle of a flat area in the line.
+            let level = s.span.rotation_degrees.abs() < 1.0 && s.span.wmode == 0;
+            let within = |low: f32, high: f32, y: f32| low <= y && y <= high;
+            let own = |r: &[f32; 4]| {
+                !level
+                    || within(r[1], r[3], (sy0 + sy1) * 0.5)
+                    || within(sy0, sy1, (r[1] + r[3]) * 0.5)
+            };
             // Collect all link rects overlapping this span, with vertical overlap
             // and total overlap area.
             let mut overlapping: Vec<([f32; 4], f32, f32, &std::sync::Arc<str>)> = Vec::new();
             for (r, uri) in &links {
                 let wide = sx1.min(r[2]) - sx0.max(r[0]);
                 let high = sy1.min(r[3]) - sy0.max(r[1]);
-                if wide > 0.0 && high > 0.0 {
+                if wide > 0.0 && high > 0.0 && own(r) {
                     overlapping.push((*r, high, wide * high, uri));
                 }
             }
@@ -10456,6 +10466,14 @@ impl PdfDocument {
                         out.push(s);
                         continue;
                     }
+                } else {
+                    // Modified by DocTwill: an area that begins over the blank
+                    // behind a word is the link of what follows. That of a word
+                    // lies over one of its letters at least.
+                    let letters = chars.iter().zip(&edges);
+                    let letters = letters.filter(|((_, c), _)| !c.is_whitespace());
+                    let middles: Vec<f32> = letters.map(|(_, (a, b))| (a + b) * 0.5).collect();
+                    overlapping.retain(|(r, ..)| middles.iter().any(|&x| within(r[0], r[2], x)));
                 }
             }
 
