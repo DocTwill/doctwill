@@ -687,3 +687,29 @@ def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
     )
     text = doctwill.load(path).content
     assert key(text) == key(expected), text
+
+
+@pytest.mark.parametrize("mark", ["", "3"], ids=["bare", "with-a-note"])
+def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, mark):
+    """Text recognition gives every word a baseline of its own, so each stood there like a sign."""
+    lines = [
+        "de costume, bring a lamp with you",
+        "for the way home is dark and long",
+        "and the bridge has not been lit",
+    ]
+    content = t(60, 200, "MUSIC", size=29)
+    left = 60 + width("MUSIC", 29) + 1.5
+    for number, line in enumerate(lines):
+        x, words = left, line.split()
+        for at, word in enumerate(words):
+            top = 184.4 + 7.6 * number + (0.0, 0.4, 0.15, 0.55)[(number + at) % 4]
+            last = at == len(words) - 1
+            content += t(x, top, word + " " * (not last), size=8.7)
+            x += width(word + " " * (not last), 8.7)
+            if last and mark:
+                content += t(x + 0.2, top - 3.4, mark, size=5.6)
+                x += 5
+    text, _ = read(tmp_path / "scan.pdf", content)
+    words = " ".join(re.sub(r"[*#]", " ", text).split())
+    for line in lines:
+        assert line + mark in words, text

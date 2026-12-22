@@ -1046,6 +1046,9 @@ const SCRIPT_CHARS: usize = 6;
 /// A word of this many glyphs is still a script when it is lowered by no more
 /// than a third of the em, as an index is: the next line stands lower.
 const SCRIPT_WORD: usize = 16;
+/// The words of one line of recognized text stand off each other by less than
+/// this share of their em, a sign from its letter by more.
+const WORD_SHIFT: f32 = 0.15;
 /// A sign that touches the end of its base is raised by at most this share of
 /// the base's em. Marks set flush with the capitals, or with the top of a
 /// bracket, stand up to 0.65 em high; what stands higher is nearer to the line
@@ -1358,6 +1361,43 @@ impl RaisedClusters {
             word_first,
             words,
         }
+    }
+
+    /// Whether run `i` is a part of running text and no sign: the runs of its
+    /// size that follow each other on its line are longer together than any
+    /// sign. Text recognition gives each word of a line a baseline of its own,
+    /// so runs that stand off by less than [`WORD_SHIFT`] are on the line too.
+    fn in_text(&self, i: usize) -> bool {
+        // The runs of a line of print that are looked at.
+        const NEAR: usize = 256;
+        let own = &self.lines[self.span_line[i]];
+        let em = own.font_size;
+        let long =
+            |left: f32, right: f32, glyphs: usize| right - left > em * 10.0 || glyphs > SCRIPT_WORD;
+        let (mut left, mut right, mut glyphs) = (own.left, own.right, own.nonspace_chars);
+        if long(left, right, glyphs) {
+            return true;
+        }
+        let shift = em * WORD_SHIFT;
+        let from = self.lines.partition_point(|c| c.y < own.y - shift);
+        let line = self.lines[from..]
+            .iter()
+            .take_while(|c| c.y <= own.y + shift);
+        let mut near: Vec<&LineCluster> = line
+            .take(NEAR)
+            .filter(|c| c.font_size >= em * 0.85 && c.font_size <= em * 1.18)
+            .filter(|c| !std::ptr::eq(*c, own))
+            .collect();
+        near.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let mut grow = |c: &LineCluster| {
+            let gap = (c.left - right).max(left - c.right);
+            if (-em * 0.35..=em * 0.65).contains(&gap) {
+                (left, right) = (left.min(c.left), right.max(c.right));
+                glyphs += c.nonspace_chars;
+            }
+            long(left, right, glyphs)
+        };
+        near.iter().any(|c| grow(c)) || near.iter().rev().any(|c| grow(c))
     }
 
     /// Whether run `i` stands in a line of two words or more that is longer
@@ -5287,12 +5327,17 @@ impl<'doc> TextExtractor<'doc> {
                     if rc.word_first[i] != i {
                         continue;
                     }
-                    let line = &rc.lines[rc.span_line[i]];
-                    if line.right - line.left > sfs * 10.0 || line.nonspace_chars > 16 {
+                    if rc.in_text(i) {
                         continue;
                     }
                     if bfs >= sfs * 2.0
-                        && rc.has_stacked_line_beside(line.y, sfs, by, bfs, base_right)
+                        && rc.has_stacked_line_beside(
+                            rc.lines[rc.span_line[i]].y,
+                            sfs,
+                            by,
+                            bfs,
+                            base_right,
+                        )
                     {
                         continue;
                     }
@@ -5355,6 +5400,7 @@ impl<'doc> TextExtractor<'doc> {
                                     && word.glyphs <= most
                                     && rc.lines[rc.span_line[i]].nonspace_chars <= SCRIPT_WORD
                                     && !rc.next_line(i, j)
+                                    && !rc.in_text(i)
                             }
                             false => {
                                 line_width(sy) * 2.0 <= line_width(by)
