@@ -207,6 +207,12 @@ pub(super) struct Look {
     pub(super) link: Option<usize>,
 }
 
+impl Look {
+    fn weight(self) -> (bool, bool, bool) {
+        (self.bold, self.italic, self.strike)
+    }
+}
+
 pub(super) struct Run {
     pub(super) text: String,
     pub(super) look: Look,
@@ -245,14 +251,22 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
                 .take_while(|run| run.look.link == link)
                 .count();
         let mut label = String::new();
-        for (i, run) in runs.iter().enumerate().take(end).skip(at) {
-            // Raised or lowered text next to a run keeps its own signs.
-            let near = |other: &&Run| other.look.script == run.look.script;
-            let before = i.checked_sub(1).map(|i| &runs[i]).filter(near);
-            let after = runs.get(i + 1).filter(near);
-            let before = before.and_then(|r| r.text.chars().last());
-            let after = after.and_then(|r| r.text.chars().next());
-            marked(&mut label, run, before, after);
+        let mut i = at;
+        for group in runs[at..end].chunk_by(|one, two| one.look.weight() == two.look.weight()) {
+            let whole = combined(group);
+            let count = if whole.is_some() { group.len() } else { 1 };
+            for part in group.chunks(count) {
+                // Raised or lowered text next to a run keeps its own signs.
+                let near = |other: &Run, run: &Run| other.look.script == run.look.script;
+                let before = i.checked_sub(1).map(|i| &runs[i]);
+                let before = before.filter(|other| near(other, &part[0]));
+                i += count;
+                let after = runs.get(i).filter(|other| near(other, &part[count - 1]));
+                let before = before.and_then(|r| r.text.chars().last());
+                let after = after.and_then(|r| r.text.chars().next());
+                let run = whole.as_ref().unwrap_or(&part[0]);
+                marked(&mut label, run, before, after);
+            }
         }
         match link.and_then(|link| links.get(link)) {
             Some(target) if !label.trim().is_empty() => linked(&mut out, &label, target),
@@ -264,6 +278,29 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
         at = end;
     }
     Some(lines(&out))
+}
+
+/// Runs that are bold or italic alike as one, with the signs of the raised and lowered letters in it.
+fn combined(group: &[Run]) -> Option<Run> {
+    let look = group[0].look;
+    let lines = || group.iter().any(|run| run.text.contains('\n'));
+    if group.len() < 2 || look.weight() == (false, false, false) || lines() {
+        return None;
+    }
+    let mut whole = String::new();
+    for run in group {
+        let look = Look {
+            script: run.look.script,
+            ..Look::default()
+        };
+        let text = run.text.clone();
+        marked(&mut whole, &Run { text, look }, None, None);
+    }
+    let script = Script::Base;
+    Some(Run {
+        text: whole,
+        look: Look { script, ..look },
+    })
 }
 
 /// Append a run with its marks, unless they would split a word: `before`

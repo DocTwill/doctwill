@@ -1,6 +1,7 @@
 """Lists of RTF files."""
 
 import doctwill
+import pytest
 
 
 def test_the_letter_that_stands_for_a_bullet(tmp_path):
@@ -23,10 +24,22 @@ def test_the_letter_that_stands_for_a_bullet(tmp_path):
     assert [chunk["text"] for chunk in item.chunks] == [text]
 
 
-def test_a_raised_letter_does_not_split_a_bold_date():
-    page = rb"{\rtf1\ansi By {\b 28}{\b\super th}{\b  May}, in {\i the 21}{\i\super st}{\i  century}.\par}"
-    text = doctwill.load_bytes("a.rtf", page).content
-    assert text.strip() == "By **28^{th} May**, in *the 21^{st} century*."
+@pytest.mark.parametrize(
+    ("body", "text"),
+    [
+        (
+            r"By {\b 28}{\b\super th}{\b  May}, in {\i the 21}{\i\super st}{\i  century}.",
+            "By **28^{th} May**, in *the 21^{st} century*.",
+        ),
+        (r"By {\b 28{\super th} May, {\i the {\sub 2}nd}}.", "By **28^{th} May,** ***the _{2}nd***."),
+        # Raised letters of another kind, and a raised sign that is no letter
+        (r"{\b 10 m}{\super 2}{\b  of land}", "**10 m**^{2} **of land**"),
+        (r"{\b Mill{\super\'ae} of 1902}", "**Mill® of 1902**"),
+    ],
+)
+def test_a_raised_letter_does_not_split_a_bold_text(body, text):
+    page = rf"{{\rtf1\ansi {body}\par}}".encode()
+    assert doctwill.load_bytes("a.rtf", page).content.strip() == text
 
 
 def test_a_label_that_does_not_show_stays_out():
