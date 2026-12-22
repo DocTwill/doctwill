@@ -338,7 +338,9 @@ def test_two_numbers_above_each_other_make_no_new_number(tmp_path):
 
 
 def test_exponents_of_neighbouring_letters_stay_apart(tmp_path):
-    text = read(tmp_path, drawn(*line_of(700, b"The root (w", (b"2", 8, 5), b")", (b"1/2", 8, 5), b" is real.")))
+    text = read(
+        tmp_path, drawn(*line_of(700, b"The root (w", (b"2", 8, 5), b")", (b"1/2", 8, 5), b" is real."))
+    )
     assert "The root (w2)1/2 is real." in text, text
 
 
@@ -387,3 +389,19 @@ def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise)
     text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
     content = read(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
     assert "|126²|235³|" in content and "|10⁷|20|" in content, content
+
+
+def test_a_numbered_heading_beside_a_ruled_table_does_not_mix_the_columns(tmp_path):
+    """The page has two columns of text below its table; a heading with a wide gap stands in the second one."""
+    rules = b" ".join(b"72 %d m 292 %d l S" % (y, y) for y in (700, 676, 652))
+    rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 182, 292))
+    runs = [(10, 80, 684, b"Element"), (10, 190, 684, b"Weight")]
+    runs += [(10, 80, 660, b"Iron"), (10, 190, 660, b"12")]
+    runs += [(9, 72, 599 - 11 * i, b"left %02d has many words of the first column" % i) for i in range(33)]
+    right = [(9, 320, 698 - 11 * i, b"right %02d says what follows in the second" % i) for i in range(42)]
+    right[30:31] = [(9, 320, 368, b"2."), (9, 342, 368, b"RESULTS OF THE WORK")]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs + right)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    sides = [word for word in content.split() if word in ("left", "right")]
+    assert sides == ["left"] * 33 + ["right"] * 41, content
+    assert "2. RESULTS OF THE WORK" in content, content
