@@ -11913,7 +11913,7 @@ impl<'doc> TextExtractor<'doc> {
         if first.is_some_and(|first| first.starts_with(letter)) {
             // The step back does not belong to the run that ends here.
             buffer.accumulated_width = width;
-            (buffer.pen_offset, buffer.pending_space) = (0.0, None);
+            (buffer.pen_offset, buffer.pending_space, buffer.moved) = (0.0, None, 0.0);
             self.flush_tj_span_buffer()?;
         }
         Ok(())
