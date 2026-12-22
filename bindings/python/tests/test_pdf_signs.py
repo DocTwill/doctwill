@@ -12,28 +12,30 @@ BEFORE = "The committee compared both groups once more"
 AFTER = "All other results are listed in the appendix"
 
 
-def document(path, lines, size=11, step=16):
-    """One page. Signs come from the second font, all other text from the first."""
+def document(path, lines, size=11, step=16, signs=SIGNS, moves=False):
+    """One page. Signs come from the second font, all other text from the first.
+    A space is a letter of the text, or only a move to the next word."""
     content = []
     for n, line in enumerate(lines):
         content.append(b"BT 72 %.1f Td" % (720 - n * step))
         runs = []
         for c in line:
-            if runs and (c in SIGNS) == (runs[-1][-1] in SIGNS) and c not in SIGNS:
+            if runs and (c in signs) == (runs[-1][-1] in signs) and c not in signs:
                 runs[-1] += c
             else:
                 runs.append(c)
         for run in runs:
-            sign = run in SIGNS
-            text = b"<%02X>" % (SIGNS.index(run) + 1) if sign else b"(%s)" % run.encode()
-            content.append(b"/%s %d Tf %s Tj" % (b"S" if sign else b"F", size, text))
+            sign = run in signs
+            text = b"<%02X>" % (signs.index(run) + 1) if sign else b"(%s)" % run.encode()
+            text = text.replace(b" ", b")-278(") if moves else text
+            content.append(b"/%s %d Tf [%s] TJ" % (b"S" if sign else b"F", size, text))
         content.append(b"ET")
-    pairs = b"".join(b"<%02X> <%04X>\n" % (n, ord(c)) for n, c in enumerate(SIGNS, 1))
+    pairs = b"".join(b"<%02X> <%04X>\n" % (n, ord(c)) for n, c in enumerate(signs, 1))
     cmap = (
         b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
-        b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(SIGNS), pairs)
+        b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(signs), pairs)
     )
-    widths = b" ".join([b"549"] * len(SIGNS))
+    widths = b" ".join([b"549"] * len(signs))
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -42,7 +44,7 @@ def document(path, lines, size=11, step=16):
         4: stream(b"\n".join(content)),
         5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
         6: b"<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Signs/FirstChar 1/LastChar %d"
-        b"/Widths[%s]/ToUnicode 7 0 R>>" % (len(SIGNS), widths),
+        b"/Widths[%s]/ToUnicode 7 0 R>>" % (len(signs), widths),
         7: stream(cmap),
     }
     return write(path, objects)
@@ -106,6 +108,35 @@ def test_equal_words_with_different_signs_are_not_mixed_up(tmp_path: Path):
     assert text.count("±") <= 1
     assert text.count("–") <= 1
     assert "10 – 20" not in text[: text.index("10", text.index("10") + 1)]
+
+
+BRACKETS = "{}()[]<>=*|—"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import (",
+        "func main() {",
+        "if limit > 0 { stop }",
+        "struct { width int }",
+        "} else {",
+        "The word main { opens a block and the word last } closes it",
+        "Stop as soon as count < limit or count > limit",
+        "The sum a = b * c holds for all rows",
+        "Either yes | no or left — right is the answer",
+    ],
+)
+@pytest.mark.parametrize("moves", [False, True], ids=["spaces", "moves"])
+def test_a_bracket_or_an_operator_beside_a_word_is_text(tmp_path: Path, line, moves):
+    path = document(tmp_path / "a.pdf", [BEFORE, line, AFTER], signs=BRACKETS, moves=moves)
+    assert line in " ".join(doctwill.load(path).content.replace("\\", "").split())
+
+
+@pytest.mark.parametrize("line", ["— 3 —", "* 3 *"])
+def test_signs_around_a_number_alone_are_ornaments(tmp_path: Path, line):
+    path = document(tmp_path / "a.pdf", [BEFORE, AFTER, line], signs=BRACKETS)
+    assert not set(line.split()) - {"3"} & set(doctwill.load(path).content.split())
 
 
 def test_a_page_full_of_signs_does_not_stop_the_reader(tmp_path: Path):
