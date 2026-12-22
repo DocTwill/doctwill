@@ -2252,6 +2252,16 @@ impl<'d> Walk<'d> {
         }
     }
 
+    /// Whether a text has letters or digits, or signs that nobody knows.
+    fn says(&self, run: &Run) -> bool {
+        let mut says = false;
+        run.kind.write(self.operands(run), |glyph| {
+            let text = run.kind.text(&glyph);
+            says |= text.is_none_or(|text| text.contains(char::is_alphanumeric));
+        });
+        says
+    }
+
     /// Of each glyph of a text that is not painted, whether it is read as the
     /// text layer of a scan, so most of them must lie over a picture. What is
     /// painted over a picture hides its letters. A text layer tells where a word
@@ -2262,11 +2272,18 @@ impl<'d> Walk<'d> {
             return found;
         }
         let ground = self.ground(&run.core);
-        let paints = ground.paints();
-        let paints: SmallVec<[(&Paint, Seen); 4]> = paints
-            .filter_map(|paint| Some((paint, self.over(paint, run.size())?)))
-            .collect();
+        let seen = |size| -> SmallVec<[(&Paint, Seen); 4]> {
+            let paints = ground.paints();
+            let seen = paints.filter_map(|paint| Some((paint, self.over(paint, size)?)));
+            seen.collect()
+        };
+        let mut paints = seen(run.size());
         let picture = |(_, seen): &(&Paint, Seen)| *seen == Seen::Picture;
+        // A dash or a dot has the size of its ink in some text layers. Signs
+        // alone say nothing.
+        if !paints.is_empty() && !paints.iter().any(picture) && !self.says(run) {
+            paints = seen(f32::MAX);
+        }
         if !paints.iter().any(picture) {
             return found;
         }

@@ -1218,6 +1218,14 @@ UNSEEN = {
 }
 
 
+def test_a_dash_of_a_text_layer_may_be_as_small_as_its_ink(tmp_path):
+    # Some programs that read scans give each sign the size of its ink.
+    dash = "BT /F1 1.4 Tf 1 0 0 1 142 604 Tm (-) Tj ET\n"
+    content, *others = _over_scan("3 Tr\n" + _t(72, 600, "SEEN_rest") + dash + _t(150, 600, "380 014"))
+    path = _page(tmp_path / "page.pdf", content, *others)
+    assert "SEEN_rest - 380 014" in doctwill.load(path).content
+
+
 @pytest.mark.parametrize("name", UNSEEN)
 def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     content, *others = UNSEEN[name]
