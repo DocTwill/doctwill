@@ -1207,15 +1207,14 @@ impl Band {
                 return false;
             };
             let before = below.columns.range(..from).count();
-            return from < to && (before > 0 && to < right || before > 2 && to == right);
+            let merged = self.spans.iter().any(|span| span.end.1 > span.start.1);
+            return merged && (before > 0 && to < right || before > 2 && to == right);
         };
         if first.repeats(header) || self.said(first) {
             return false;
         }
         // The outer names of its columns, or no names at all
-        let only_names = self.rows.len() <= HEADER_ROWS
-            && (header.kinds | self.below) & !LABELS == 0
-            && header.cells.iter().all(|cell| cell.speaks);
+        let only_names = self.names_only() && header.cells.iter().all(|cell| cell.speaks);
         let opens_group = || {
             let values = |column: &Column| column.kinds & VALUES != 0;
             below.columns.values().any(values) && self.opens_group(below)
@@ -1354,10 +1353,19 @@ impl Band {
         *spare = spare.saturating_sub(self.area().saturating_sub(before));
     }
 
+    /// Whether there are only words, few rows of them, from the first with several cells on. The lines
+    /// of a title above them do not count.
+    fn names_only(&self) -> bool {
+        self.head.as_ref().is_some_and(|head| {
+            let above = self.rows.partition_point(|&row| row < head.row);
+            self.rows.len() - above <= HEADER_ROWS && (head.kinds | self.below) & !LABELS == 0
+        })
+    }
+
     /// Whether this is nothing but the names of the columns below, which some blank rows part from
     /// them: two of them or more stand above values, and no column of values has none.
     fn heads(&self, below: &Self, blanks: u32) -> bool {
-        let (Some(names), Some(first)) = (&self.head, &below.head) else {
+        let Some(first) = &below.head else {
             return false;
         };
         let values = below.columns.iter();
@@ -1367,8 +1375,7 @@ impl Band {
             .clone()
             .filter(|&(column, _)| known(column).is_some_and(|names| names.named));
         blanks < FAR
-            && self.rows.len() <= HEADER_ROWS
-            && (names.kinds | self.below) & !LABELS == 0
+            && self.names_only()
             && first.kinds & VALUES != 0
             && named.count() > 1
             && values.all(|(column, _)| known(column).is_some())
@@ -1405,8 +1412,7 @@ impl Band {
         if first.repeats(header) || self.said(first) {
             return false;
         }
-        let only_header =
-            self.rows.len() <= HEADER_ROWS && (header.kinds | self.below) & !LABELS == 0;
+        let only_header = self.names_only();
         let known = |column: &u32| self.columns.contains_key(column);
         let names_values = first.kinds & !LABELS == 0
             && below

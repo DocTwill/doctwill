@@ -78,3 +78,23 @@ def test_a_label_merged_over_rows_stays_beside_its_values(tmp_path):
     [table] = [text for text in texts if "Wake the patients" in text]
     line = next(line for line in table.splitlines() if "Wake the patients" in line)
     assert "Early shift" in line and "Late shift" in table and "Lock the doors" in table
+
+
+@pytest.mark.parametrize("above", ["nothing", "two texts", "a merged name"])
+def test_headings_reach_over_empty_rows_to_their_numbers(above, tmp_path):
+    def fill(sheet, look):
+        if above == "two texts":
+            sheet.write(0, 6, "Draft of May")
+            sheet.write(1, 1, "Costs of the wards")
+        if above == "a merged name":
+            sheet.merge_range(0, 2, 1, 6, "Costs of the wards")
+        sheet.set_row(2, 4)
+        for (left, right), name in {(2, 4): "Medicine and food", (5, 7): "Rooms and beds"}.items():
+            sheet.merge_range(3, left, 6, right, name)
+        sheet.write(7, 0, "In thousands")
+        sheet.write_row(10, 2, [292, 619])
+        sheet.write(10, 5, 807)
+
+    pieces = "\n\n".join(passages(workbook(tmp_path, fill))).split("\n\n")
+    [table] = [piece for piece in pieces if "619" in piece]
+    assert "Medicine and food" in table and "Rooms and beds" in table
