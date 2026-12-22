@@ -2,7 +2,7 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::BULLETS;
+use super::compose::bullet;
 use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
@@ -179,6 +179,8 @@ fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
 /// The most titles to look at, and the most lines of one.
 const TITLES: usize = 32;
 const TITLE_LINES: usize = 8;
+/// The most lines of a page among which one above the gap of two columns is looked for.
+const WIDE_LINES: usize = 1000;
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
@@ -433,13 +435,11 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// A text without the marks of a view before it and the sign of an item.
 fn unmarked(text: &str) -> &str {
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
-    // The sign can be a glyph in a font of its own, which has no letter.
-    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
     let dash = || {
         text.strip_prefix(['-', '–', '—'])?
             .strip_prefix(char::is_whitespace)
     };
-    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
+    text.strip_prefix(bullet).or_else(dash).unwrap_or(text)
 }
 
 /// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
@@ -611,6 +611,8 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
         /// The feet of its first and its last line, and the size of its type.
         feet: (f32, f32),
         em: f32,
+        /// Whether its middle stands over the gap between two columns.
+        wide: bool,
     }
     let mut blocks: Vec<Block> = vec![];
     for (i, row) in rows.iter().enumerate() {
@@ -630,14 +632,32 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
                 sides,
                 feet: (row.y, row.y),
                 em: row.em,
+                wide: false,
             }),
         }
     }
     let higher =
         |a: &Block, b: &Block| a.axis == b.axis && a.feet.1 > b.feet.0 + 0.5 * a.em.max(b.em);
+    let below = |a: &Block, b: &Block| higher(a, b) && overlap(a.sides, b.sides) >= a.em;
+    for i in 0..blocks.len().min(WIDE_LINES) {
+        // The highest feet on the two sides of its middle, and of what stands right below that.
+        let middle = (blocks[i].sides.0 + blocks[i].sides.1) / 2.;
+        let [mut left, mut right, mut between] = [f32::NEG_INFINITY; 3];
+        let under = blocks.iter().take(WIDE_LINES);
+        for block in under.filter(|b| below(&blocks[i], b)) {
+            let side = match block.sides {
+                (_, end) if end < middle => &mut left,
+                (start, _) if start > middle => &mut right,
+                _ => &mut between,
+            };
+            *side = side.max(block.feet.0);
+        }
+        blocks[i].wide = left.min(right) > between;
+    }
     let above = |a: &Block, b: &Block| {
         let width = |b: &Block| b.sides.1 - b.sides.0;
-        higher(a, b) && 2. * overlap(a.sides, b.sides) >= width(a).min(width(b))
+        let half = higher(a, b) && 2. * overlap(a.sides, b.sides) >= width(a).min(width(b));
+        half || a.wide && below(a, b)
     };
     // A line painted right after the one that it goes on below.
     let goes_on = |a: &Block, b: &Block| above(a, b) && a.feet.1 - b.feet.0 < 3. * a.em.max(b.em);
@@ -1010,6 +1030,39 @@ mod tests {
             found(&parts, views),
             [whole(1, "# Who has no peace is not at home"), whole(2, "")]
         );
+    }
+
+    #[test]
+    fn a_title_above_the_gap_of_two_columns_stands_before_both() {
+        let line = |(x0, x1): (f32, f32), y: f32, em: f32| Line {
+            axis: 0,
+            y,
+            em,
+            cells: vec![Cell {
+                start: x0,
+                end: x1,
+                ink: (x0, x1),
+                runs: vec![],
+                text: String::new(),
+            }],
+            at: 0,
+            digits: false,
+            entry: false,
+        };
+        let (left, right) = ((50., 280.), (330., 560.));
+        // The left column, the title in the middle of the page, the right column.
+        let mut rows: Vec<_> = (0..4)
+            .map(|i| line(left, 640. - 14. * i as f32, 9.))
+            .collect();
+        rows.push(line((205., 405.), 700., 20.));
+        rows.extend((0..4).map(|i| line(right, 640. - 14. * i as f32, 9.)));
+        let tables = [1, 1, 1, 1, 0, 2, 2, 2, 2].map(|n| (n > 0).then_some(n));
+        let first = vec![4, 0, 1, 2, 3, 5, 6, 7, 8];
+        assert_eq!(downward(&rows, &tables), Some(first.clone()));
+        assert_eq!(downward(&rows, &[None; 9]), Some(first));
+        // A short line at the foot of the left column that reaches into the gap stays there.
+        rows[4] = line((205., 300.), 580., 9.);
+        assert_eq!(downward(&rows, &tables), None);
     }
 
     #[test]

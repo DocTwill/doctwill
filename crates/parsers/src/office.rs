@@ -4,6 +4,8 @@ mod altchunk;
 mod boxes;
 #[path = "office_bullets.rs"]
 pub(crate) mod bullets;
+#[path = "office_columns.rs"]
+mod columns;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
@@ -18,6 +20,8 @@ mod heads;
 pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
+#[path = "office_letters.rs"]
+mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -63,6 +67,8 @@ mod strings;
 mod symbols;
 #[path = "office_text.rs"]
 mod text;
+#[path = "office_unstyled.rs"]
+mod unstyled;
 pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
@@ -197,6 +203,8 @@ fn read(
             return Err(Error::Limit("max_entries", limit));
         }
         let mut unpacked = 0u64;
+        // The body of a spreadsheet, of which a part can be enough
+        let mut body = 0;
         let office = matches!(
             format,
             Format::Xlsx | Format::Xlsm | Format::Docx | Format::Pptx
@@ -232,8 +240,14 @@ fn read(
                 check = opc::unusual(name);
             }
             unpacked = unpacked.saturating_add(part.size());
+            if format == Format::Ods && name == b"content.xml" {
+                body = part.size();
+            }
         }
-        let Some(remaining) = (out.limits.max_archive_bytes as u64).checked_sub(unpacked) else {
+        let others = unpacked.saturating_sub(body);
+        let most = out.limits.max_archive_bytes as u64;
+        let part = (body > 0 && others < most).then_some(0);
+        let Some(remaining) = most.checked_sub(unpacked).or(part) else {
             if matches!(format, Format::Xlsx | Format::Xlsm)
                 && let Ok(Some(copy)) = crate::long_sheets::shorten(&mut package.zip, &out.limits)
             {
@@ -279,7 +293,7 @@ fn read(
         check |= crate::properties::package(out, &mut package.zip);
         // A retry is bounded to one private copy, before any content
         // is emitted or a picture is sent to a provider.
-        let mut budget = original.then_some(remaining);
+        let mut budget = (original && unpacked <= most).then_some(remaining);
         macro_rules! recover {
             () => {
                 if let Some(remaining) = budget.take() {
@@ -430,12 +444,11 @@ fn read(
         }
         if matches!(format, Format::Odt | Format::Odp | Format::Ods) {
             // The sizes were counted against the archive budget above. A body
-            // beyond the bounds of a tree is refused, common styles are left out.
-            let xml = match crate::tree::text(&mut package.zip, "content.xml") {
-                Err(Error::Limit("xml_part_bytes", limit)) if format == Format::Ods => {
-                    crate::ods::compact::text(&mut package.zip, limit)
-                }
-                other => other,
+            // beyond the bounds of a tree is refused, but a spreadsheet ends with
+            // the last row within them. Common styles are left out.
+            let xml = match format {
+                Format::Ods => crate::ods::long::text(&mut package.zip, &out.limits, others),
+                _ => crate::tree::text(&mut package.zip, "content.xml"),
             };
             if !xml
                 .as_ref()
@@ -806,6 +819,7 @@ fn read(
             writer.set_aside(&mut last.elements);
         }
         heads::correct(&mut ir.sections);
+        unstyled::find(&mut ir.sections);
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
