@@ -402,10 +402,13 @@ fn page_text(
         };
         let title = paragraph.trim_start_matches('#');
         let depth = paragraph.len() - title.len();
-        let level = if (1..=6).contains(&depth) && title.starts_with(' ') {
-            Some(depth as u8)
-        } else {
-            None
+        let signed = (1..=6).contains(&depth) && title.starts_with(' ');
+        // An entry of a table of contents is no heading, whatever its type or its tag says.
+        let entry = || doctwill_pdf::pipeline::converters::entry(title.trim_end_matches('*'));
+        let (paragraph, level) = match signed {
+            true if entry() => (title.trim(), None),
+            true => (paragraph, Some(depth as u8)),
+            false => (paragraph, None),
         };
         if let Some(rect) = location
             && paragraph.chars().count() < 140
