@@ -164,6 +164,24 @@ def test_a_sign_at_one_end_of_a_line_is_text(tmp_path: Path, line):
     assert ("— to" in text or "- to" in text) == ("— to" in line)
 
 
+@pytest.mark.parametrize("dot", [".", "·"])
+def test_three_dots_of_a_formula_are_no_leader(tmp_path: Path, dot):
+    # TeX sets each dot of "x, . . . , y" 0.44 em behind the one before it, in the font of the signs.
+    dots = b"[(;) -167 (:) -166 (:) -167 (:) -167 (;)]".translate(bytes.maketrans(b":;", b"\1\2"))
+    line = (
+        b"BT 72 700 Td /F 11 Tf (to compute the value f\\(x) Tj /S 11 Tf %s TJ /F 11 Tf (y\\) here) Tj ET"
+        % dots
+    )
+    # A row of more dots leads to the number of a page.
+    leader = b"BT 72 660 Td /F 11 Tf (Introduction) Tj /S 11 Tf [%s] TJ /F 11 Tf 300 0 Td (17) Tj ET"
+    leader %= b" ".join([b"<01> -900"] * 9)
+    text = doctwill.load(page(tmp_path / "dots.pdf", line + b"\n" + leader, dot + ",")).content
+    assert f"{dot} {dot} {dot}" in text, text
+    assert "".join(text.split()).startswith(f"tocomputethevaluef(x,{dot * 3},y)here"), text
+    assert f"{dot} {dot} {dot} {dot}" not in text, text
+    assert "Introduction" in text and "17" in text, text
+
+
 def test_a_point_drawn_back_over_the_digit_before_it(tmp_path: Path):
     """In formulas the box of a digit can end behind the point, whose loss makes another number."""
     lines = [

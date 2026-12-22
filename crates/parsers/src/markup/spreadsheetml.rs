@@ -47,7 +47,7 @@ fn parse_span(value: Option<&str>) -> usize {
 }
 
 /// Map Excel 2003 SpreadsheetML named number formats to standard OOXML format codes.
-fn named_format(code: &str) -> &str {
+pub(super) fn named_format(code: &str) -> &str {
     match code.trim() {
         "General" | "General Number" => "",
         "Fixed" => "0.00",
@@ -60,6 +60,9 @@ fn named_format(code: &str) -> &str {
         "Short Time" => "hh:mm",
         "Medium Time" | "Long Time" => "hh:mm:ss",
         "General Date" => "yyyy-mm-dd hh:mm",
+        "Yes/No" => "[=0]\"No\";[=1]\"Yes\";\"Yes\"",
+        "True/False" => "[=0]\"False\";[=1]\"True\";\"True\"",
+        "On/Off" => "[=0]\"Off\";[=1]\"On\";\"On\"",
         other => other,
     }
 }
@@ -245,6 +248,7 @@ fn read_table(
     let mut hidden_cols: HashSet<usize> = HashSet::new();
     let mut col_styles: HashMap<usize, &str> = HashMap::new();
     let mut col_cursor = 1usize;
+    let mut named = 0usize;
     for col in table.children().filter(|n| local(*n) == "Column") {
         if let Some(index) = parse_pos(attr(col, "Index")) {
             col_cursor = index;
@@ -254,6 +258,11 @@ fn read_table(
         let style_id = attr(col, "StyleID");
         let end = col_cursor.saturating_add(span).min(max_cols);
         if hidden || style_id.is_some() {
+            // Columns follow each other. To name all of them again and again only takes time.
+            named += (end + 1).saturating_sub(col_cursor);
+            if named > 64 * max_cols {
+                return Err(Error::Limit("max_columns", max_cols));
+            }
             for c in col_cursor..=end {
                 if hidden {
                     hidden_cols.insert(c);

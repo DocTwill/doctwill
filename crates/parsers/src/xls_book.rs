@@ -7,8 +7,9 @@
 //! that the file stores.
 mod charts;
 mod drawings;
-mod formulas;
+pub(crate) mod formulas;
 mod parts;
+pub(crate) mod sheets;
 use super::{
     bands::Hiding,
     xls_flat,
@@ -403,7 +404,7 @@ struct Cell {
 
 /// A link on some cells: the first and last row and column, and where it leads.
 struct Link {
-    area: [u16; 4],
+    area: [u32; 4],
     address: Option<String>,
     place: Option<String>,
 }
@@ -757,7 +758,8 @@ impl<'a> Sheet<'a> {
 }
 
 /// Whether an area is one of a sheet.
-fn proper([top, bottom, left, right]: [u16; 4]) -> bool {
+fn proper<T: Into<u32>>(area: [T; 4]) -> bool {
+    let [top, bottom, left, right] = area.map(Into::into);
     top <= bottom && left <= right && right < 256
 }
 
@@ -843,7 +845,7 @@ fn link(data: &[u8]) -> Option<Link> {
             _ => None,
         }
     }
-    let area = four(data)?;
+    let area = four(data)?.map(u32::from);
     let mut rest = data.get(24..)?;
     if size(&mut rest)? != 2 {
         return None;
@@ -911,15 +913,83 @@ fn inside<'a>(kind: &'a str, target: String) -> Relation<'a> {
     }
 }
 
-fn address(row: u16, column: u16) -> String {
-    format!("{}{}", letters(column), u32::from(row) + 1)
+fn address(row: u32, column: u32) -> String {
+    format!("{}{}", letters(column), row + 1)
 }
 
-fn range([top, bottom, left, right]: [u16; 4]) -> String {
+fn range<T: Into<u32>>(area: [T; 4]) -> String {
+    let [top, bottom, left, right] = area.map(Into::into);
     match (top, left) == (bottom, right) {
         true => address(top, left),
         false => format!("{}:{}", address(top, left), address(bottom, right)),
     }
+}
+
+/// What follows the rows of a sheet: its protection, its merged areas and its links.
+fn tail(
+    parts: &mut Parts,
+    protected: bool,
+    merges: &[[u32; 4]],
+    links: &[Link],
+) -> Vec<Relation<'static>> {
+    let mut list = Vec::new();
+    if protected {
+        parts.raw(b"<sheetProtection sheet=\"1\"/>");
+    }
+    if !merges.is_empty() {
+        parts.raw(b"<mergeCells>");
+        let areas = merges.iter().map(|&area| range(area));
+        for area in areas.filter(|area| area.contains(':')) {
+            parts.write(format_args!("<mergeCell ref=\"{area}\"/>"));
+        }
+        parts.raw(b"</mergeCells>");
+    }
+    if !links.is_empty() {
+        parts.raw(b"<hyperlinks>");
+        for link in links {
+            let area = range(link.area);
+            parts.write(format_args!("<hyperlink ref=\"{area}\""));
+            if let Some(address) = &link.address {
+                list.push(Relation {
+                    kind: "hyperlink",
+                    target: address.clone().into(),
+                    outside: true,
+                });
+                parts.write(format_args!(" r:id=\"rId{}\"", list.len()));
+            }
+            if let Some(place) = &link.place {
+                parts.raw(b" location=\"");
+                parts.value(place);
+                parts.raw(b"\"");
+            }
+            parts.raw(b"/>");
+        }
+        parts.raw(b"</hyperlinks>");
+    }
+    list
+}
+
+/// The part with the notes of a sheet.
+fn comments<'t>(
+    parts: &mut Parts,
+    number: usize,
+    notes: impl Iterator<Item = ((u32, u32), &'t str)>,
+) -> Result<()> {
+    parts.begin(format!("xl/comments{number}.xml"));
+    parts.write(format_args!(
+        "<comments xmlns=\"{SHEETS}\"><authors><author/></authors><commentList>"
+    ));
+    for ((row, column), text) in notes {
+        let cell = address(row, column);
+        parts.write(format_args!(
+            "<comment ref=\"{cell}\" authorId=\"0\"><text><t xml:space=\"preserve\">"
+        ));
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        parts.text(&text);
+        parts.raw(b"</t></text></comment>");
+    }
+    parts.raw(b"</commentList></comments>");
+    parts.end()
 }
 
 /// The parts of one sheet.
@@ -1019,7 +1089,6 @@ impl Writer<'_> {
         unclear: bool,
         drawing: bool,
     ) -> Result<Vec<Relation<'static>>> {
-        let mut list = Vec::new();
         self.parts.begin(format!("xl/worksheets/sheet{number}.xml"));
         self.parts.write(format_args!(
             "<worksheet xmlns=\"{SHEETS}\" xmlns:r=\"{LINKS}\">"
@@ -1053,41 +1122,12 @@ impl Writer<'_> {
             self.parts.check()?;
         }
         self.parts.raw(b"</sheetData>");
-        if sheet.protected {
-            self.parts.raw(b"<sheetProtection sheet=\"1\"/>");
-        }
-        let mut merges = sheet.merges.iter().map(|&area| range(area)).peekable();
-        if merges.peek().is_some() {
-            self.parts.raw(b"<mergeCells>");
-            for area in merges.filter(|area| area.contains(':')) {
-                self.parts
-                    .write(format_args!("<mergeCell ref=\"{area}\"/>"));
-            }
-            self.parts.raw(b"</mergeCells>");
-        }
-        if !sheet.links.is_empty() {
-            self.parts.raw(b"<hyperlinks>");
-            for link in &sheet.links {
-                let area = range(link.area);
-                self.parts.write(format_args!("<hyperlink ref=\"{area}\""));
-                if let Some(address) = &link.address {
-                    list.push(Relation {
-                        kind: "hyperlink",
-                        target: address.clone().into(),
-                        outside: true,
-                    });
-                    self.parts
-                        .write(format_args!(" r:id=\"rId{}\"", list.len()));
-                }
-                if let Some(place) = &link.place {
-                    self.parts.raw(b" location=\"");
-                    self.parts.value(place);
-                    self.parts.raw(b"\"");
-                }
-                self.parts.raw(b"/>");
-            }
-            self.parts.raw(b"</hyperlinks>");
-        }
+        let merges: Vec<_> = sheet
+            .merges
+            .iter()
+            .map(|area| area.map(u32::from))
+            .collect();
+        let mut list = tail(self.parts, sheet.protected, &merges, &sheet.links);
         if drawing {
             list.push(inside(
                 "drawing",
@@ -1099,24 +1139,6 @@ impl Writer<'_> {
         self.parts.raw(b"</worksheet>");
         self.parts.end()?;
         Ok(list)
-    }
-
-    fn notes(&mut self, number: usize, notes: &BTreeMap<(u16, u16), &str>) -> Result<()> {
-        self.parts.begin(format!("xl/comments{number}.xml"));
-        self.parts.write(format_args!(
-            "<comments xmlns=\"{SHEETS}\"><authors><author/></authors><commentList>"
-        ));
-        for (&(row, column), text) in notes {
-            let cell = address(row, column);
-            self.parts.write(format_args!(
-                "<comment ref=\"{cell}\" authorId=\"0\"><text><t xml:space=\"preserve\">"
-            ));
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            self.parts.text(&text);
-            self.parts.raw(b"</t></text></comment>");
-        }
-        self.parts.raw(b"</commentList></comments>");
-        self.parts.end()
     }
 }
 
@@ -1272,7 +1294,10 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
                     .map(|(at, text)| (*at, text.as_str()))
                     .collect();
                 if !notes.is_empty() {
-                    writer.notes(number, &notes)?;
+                    let notes = notes.into_iter();
+                    let notes =
+                        notes.map(|((row, column), text)| ((row.into(), column.into()), text));
+                    comments(&mut parts, number, notes)?;
                     list.push(inside("comments", format!("../comments{number}.xml")));
                 }
                 list
@@ -1313,7 +1338,16 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
             caps.bytes
         ));
     }
-    workbook(&mut parts, &records, &globals, &list, &kinds)?;
+    let sheets = list.iter().zip(&kinds);
+    let frame = Frame {
+        date1904: globals.date1904,
+        undrawn: records.undrawn(),
+        texts: globals.texts > 0,
+        sheets: sheets
+            .map(|(sheet, &kind)| (sheet.name.as_str(), sheet.state, kind))
+            .collect(),
+    };
+    frame.write(&mut parts)?;
     Ok(Book {
         package: parts.finish()?,
         centered,
@@ -1332,6 +1366,23 @@ fn locked(stream: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// The reader finds what a sheet hides by its name, so no two may have the same, and none is empty.
+fn tell_apart<'n>(names: impl Iterator<Item = &'n mut String>) {
+    let mut used = HashSet::new();
+    let mut next: HashMap<String, usize> = HashMap::new();
+    for (name, number) in names.zip(1..) {
+        if name.is_empty() {
+            *name = format!("Sheet{number}");
+        }
+        let base = name.clone();
+        let more = next.entry(base.to_lowercase()).or_insert(2);
+        while !used.insert(name.to_lowercase()) {
+            *name = format!("{base}_{more}");
+            *more += 1;
+        }
+    }
 }
 
 /// A sheet with its place among the records and in the directory.
@@ -1378,19 +1429,7 @@ fn sheets(records: &Records, globals: &mut Globals) -> (Vec<Listed>, Vec<String>
         .filter_map(|(_, entry)| entry.name.clone())
         .collect();
     list.sort_by_key(|sheet| sheet.entry.unwrap_or(usize::MAX));
-    // The reader finds what a sheet hides by its name, so no two may have the same.
-    let mut used = HashSet::new();
-    for (sheet, number) in list.iter_mut().zip(1..) {
-        if sheet.name.is_empty() {
-            sheet.name = format!("Sheet{number}");
-        }
-        let base = sheet.name.clone();
-        let mut more = 2;
-        while !used.insert(sheet.name.to_lowercase()) {
-            sheet.name = format!("{base}_{more}");
-            more += 1;
-        }
-    }
+    tell_apart(list.iter_mut().map(|sheet| &mut sheet.name));
     // Formulas count the entries of the directory, also those of modules with macros.
     let entries = globals.entries.iter();
     let mut names: Vec<_> = entries
@@ -1405,55 +1444,56 @@ fn sheets(records: &Records, globals: &mut Globals) -> (Vec<Listed>, Vec<String>
     (list, missing)
 }
 
-/// The parts that hold the others together.
-fn workbook(
-    parts: &mut Parts,
-    records: &Records,
-    globals: &Globals,
-    list: &[Listed],
-    kinds: &[&'static str],
-) -> Result<()> {
-    parts.begin("xl/workbook.xml".into());
-    let dates = if globals.date1904 {
-        " date1904=\"1\""
-    } else {
-        ""
-    };
-    let objects = if records.undrawn() {
-        " showObjects=\"none\""
-    } else {
-        ""
-    };
-    parts.write(format_args!(
-        "<workbook xmlns=\"{SHEETS}\" xmlns:r=\"{LINKS}\"><workbookPr{dates}{objects}/><sheets>"
-    ));
-    for (sheet, number) in list.iter().zip(1..) {
-        parts.raw(b"<sheet name=\"");
-        parts.value(&sheet.name);
-        let state = sheet.state;
+/// What the parts that hold the others together say.
+struct Frame<'a> {
+    date1904: bool,
+    /// No picture and no chart shows.
+    undrawn: bool,
+    /// Whether there are texts that cells share.
+    texts: bool,
+    /// Each sheet by its name, its state and its kind.
+    sheets: Vec<(&'a str, &'static str, &'static str)>,
+}
+
+impl Frame<'_> {
+    fn write(&self, parts: &mut Parts) -> Result<()> {
+        parts.begin("xl/workbook.xml".into());
+        let dates = if self.date1904 { " date1904=\"1\"" } else { "" };
+        let objects = if self.undrawn {
+            " showObjects=\"none\""
+        } else {
+            ""
+        };
         parts.write(format_args!(
-            "\" sheetId=\"{number}\" state=\"{state}\" r:id=\"rId{number}\"/>"
+            "<workbook xmlns=\"{SHEETS}\" xmlns:r=\"{LINKS}\"><workbookPr{dates}{objects}/><sheets>"
         ));
+        for ((name, state, _), number) in self.sheets.iter().zip(1..) {
+            parts.raw(b"<sheet name=\"");
+            parts.value(name);
+            parts.write(format_args!(
+                "\" sheetId=\"{number}\" state=\"{state}\" r:id=\"rId{number}\"/>"
+            ));
+        }
+        parts.raw(b"</sheets></workbook>");
+        parts.end()?;
+        let sheets = self.sheets.iter().zip(1..);
+        let mut rels: Vec<_> = sheets
+            .map(|((_, _, kind), number)| inside(kind, format!("{kind}s/sheet{number}.xml")))
+            .collect();
+        rels.push(inside("styles", "styles.xml".into()));
+        if self.texts {
+            rels.push(inside("sharedStrings", "sharedStrings.xml".into()));
+        }
+        relations(parts, "xl/_rels/workbook.xml.rels".into(), &rels)?;
+        let main = inside("officeDocument", "xl/workbook.xml".into());
+        relations(parts, "_rels/.rels".into(), &[main])?;
+        let types = "http://schemas.openxmlformats.org/package/2006/content-types";
+        let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+        parts.begin("[Content_Types].xml".into());
+        parts.write(format_args!(
+            "<Types xmlns=\"{types}\"><Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+             <Override PartName=\"/xl/workbook.xml\" ContentType=\"{kind}\"/></Types>"
+        ));
+        parts.end()
     }
-    parts.raw(b"</sheets></workbook>");
-    parts.end()?;
-    let sheets = kinds.iter().zip(1..);
-    let mut rels: Vec<_> = sheets
-        .map(|(kind, number)| inside(kind, format!("{kind}s/sheet{number}.xml")))
-        .collect();
-    rels.push(inside("styles", "styles.xml".into()));
-    if globals.texts > 0 {
-        rels.push(inside("sharedStrings", "sharedStrings.xml".into()));
-    }
-    relations(parts, "xl/_rels/workbook.xml.rels".into(), &rels)?;
-    let main = inside("officeDocument", "xl/workbook.xml".into());
-    relations(parts, "_rels/.rels".into(), &[main])?;
-    let types = "http://schemas.openxmlformats.org/package/2006/content-types";
-    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
-    parts.begin("[Content_Types].xml".into());
-    parts.write(format_args!(
-        "<Types xmlns=\"{types}\"><Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-         <Override PartName=\"/xl/workbook.xml\" ContentType=\"{kind}\"/></Types>"
-    ));
-    parts.end()
 }
