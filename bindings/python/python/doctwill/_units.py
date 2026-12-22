@@ -258,12 +258,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
-    # A line without a cited block of its own is context: a heading line, or the header of a table.
+    # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
+    # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
+    headings = () if spans else getattr(packet, "_headings", ())
     context = [
         a < b
         and (
             (i == 0 and headed(packet, text[:b]))
             or bool(spans and owner[i] is None)
+            or text[a:b] in headings
             or (rule is not None and top <= i <= rule)
             or i in marks
             or i in proc_headers

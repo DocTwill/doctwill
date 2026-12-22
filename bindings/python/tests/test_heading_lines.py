@@ -78,3 +78,18 @@ def test_the_title_of_a_slide_heads_the_text_of_its_groups_too(tmp_path):
     (item,) = doctwill.ingest(tmp_path / "halls.pptx")
     (packet,) = item.chunks
     assert packet["text"].split("\n") == ["## Yards", COAL, "Hall north", "Hall south", WOOD]
+
+
+def test_a_unit_names_its_own_section_also_in_a_passage_that_begins_inside_a_paragraph(tmp_path):
+    """The places of the blocks are not known there: the first one is not there as a whole."""
+    carts = " ".join(f"Cart {n} left the yard before noon." for n in range(95))
+    barns = "\n\n".join(f"Barn {n} is dry. " + f"It holds {n} loads of hay. " * 4 for n in range(8))
+    (tmp_path / "yards.md").write_text(f"# Yards\n\n{carts}\n\n# Barns\n\n{barns}\n")
+    (item,) = doctwill.ingest(tmp_path / "yards.md", chunk_size=700)
+    seen = 0
+    for packet in item.chunks[1:]:
+        for unit in packet.units:
+            if packet["text"][slice(*unit["span"])].startswith("Barn "):
+                assert unit["text"].startswith("Barns\n") and unit["excerpt"].startswith("# Barns\n")
+                seen += 1
+    assert seen
