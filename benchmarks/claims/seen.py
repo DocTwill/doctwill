@@ -1561,8 +1561,10 @@ def sheet_cells(z, part, shown, styles, date1904, kinds, left, dxf_codes=()):
         c1, r1, c2, r2 = column(a), row_of(a), column(b), row_of(b)
         if (c2 - c1 + 1) * (r2 - r1 + 1) <= 1_000_000:
             covered.update((c, r) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1) if (c, r) != (c1, r1))
-    shared = {}
+    shared, at = {}, 0
     for _, e in etree.iterparse(z.open(part), events=("end",), tag="{*}row", **safe):
+        # Addresses are optional: a row without one follows the row before it, a cell the cell before it.
+        at, col = int(e.get("r")) if (e.get("r") or "").isdigit() else at + 1, 0
         zero = e.get("customHeight") in ("1", "true") and size(e.get("ht")) == 0
         if e.get("hidden") in ("1", "true") or zero:
             e.clear()
@@ -1570,7 +1572,7 @@ def sheet_cells(z, part, shown, styles, date1904, kinds, left, dxf_codes=()):
         line = []
         for c in e.iterchildren("{*}c"):
             ref = c.get("r", "")
-            col, row = column(ref), row_of(ref)
+            col, row = column(ref) or col + 1, row_of(ref) or at
             if col in hidden_cols or (col, row) in covered:
                 continue
             values = shown[row - 1] if 0 < row <= len(shown) else []
