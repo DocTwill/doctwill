@@ -16522,16 +16522,18 @@ impl PdfDocument {
         extractor.extract_owned(&content_data)
     }
 
+    /// The words of a page, whether each one goes on the word before it, and
+    /// whether it is turned.
     fn extract_words_inner(
         &self,
         page_index: usize,
-    ) -> Result<(Vec<crate::layout::Word>, Vec<bool>)> {
+    ) -> Result<(Vec<crate::layout::Word>, Vec<bool>, Vec<bool>)> {
         use crate::layout::{clustering, Word};
         // Keep the ordered body in place. Moving each span into another
         // buffer would copy the page just to discard its order metadata.
         let spans = crate::pipeline::page_order::body_order(self, page_index)?;
         if spans.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Default::default());
         }
 
         // Materialize each span's chars ONCE (to_chars allocates + decodes); the
@@ -16545,7 +16547,7 @@ impl PdfDocument {
             span_char_ranges.push(start..all_chars.len());
         }
         if all_chars.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Default::default());
         }
         let word_gap = clustering::word_gap(&all_chars);
 
@@ -16567,6 +16569,8 @@ impl PdfDocument {
         // a whole rotated column returned as a 1000+ char "word"). Never merge
         // into or out of a rotated run.
         let mut rotated_word_indices: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        let mut turned_word_indices: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
         let mut words = Vec::new();
         // continues_prev[i]: the span-level merger joined word i to word i-1
@@ -16653,6 +16657,9 @@ impl PdfDocument {
             if is_rotated_run {
                 rotated_word_indices.extend(first_word_idx..words.len());
             }
+            if span.is_turned() {
+                turned_word_indices.extend(first_word_idx..words.len());
+            }
         }
 
         // Post-processing: merge adjacent words whose spans abut or overlap on
@@ -16692,6 +16699,7 @@ impl PdfDocument {
         // incrementally instead.
         let mut merged_rtl: Vec<bool> = Vec::with_capacity(words.len());
         let mut merged_continues: Vec<bool> = Vec::with_capacity(words.len());
+        let mut merged_turned: Vec<bool> = Vec::with_capacity(words.len());
         let mut prev_rotated = false;
         for (idx, (word, word_continues)) in words.into_iter().zip(continues_prev).enumerate() {
             let cur_rotated = rotated_word_indices.contains(&idx);
@@ -16738,10 +16746,11 @@ impl PdfDocument {
             merged.push(word);
             merged_rtl.push(word_rtl);
             merged_continues.push(word_continues);
+            merged_turned.push(turned_word_indices.contains(&idx));
             prev_rotated = cur_rotated;
         }
 
-        Ok((merged, merged_continues))
+        Ok((merged, merged_continues, merged_turned))
     }
 
     /// Get the raw content stream data for a page.
@@ -17259,9 +17268,14 @@ impl PdfDocument {
     /// surface as spaces inside a table cell. Re-glue the fragments the
     /// merger marked as boundary-free before handing spans to the detector.
     fn extract_table_word_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
-        let (words, continues_prev) = self.extract_words_inner(page_index)?;
+        let (words, continues_prev, turned) = self.extract_words_inner(page_index)?;
         let mut fused: Vec<crate::layout::Word> = Vec::with_capacity(words.len());
-        for (word, continues) in words.into_iter().zip(continues_prev) {
+        for ((word, continues), turned) in words.into_iter().zip(continues_prev).zip(turned) {
+            // Its box lies across the page as if it stood upright, so a stamp
+            // in the margin would look like a row of cells.
+            if turned {
+                continue;
+            }
             // Half-em BAND, tested on the absolute gap. Source adjacency says
             // the producer drew these glyphs consecutively; it does not say
             // they are typographically adjacent, so geometry still has a veto,
@@ -18889,10 +18903,12 @@ impl PdfDocument {
             .unwrap_or_default();
 
         // Fall back to raw spans if word extraction failed
+        let level: Vec<TextSpan>;
         let input_spans = if !word_spans.is_empty() {
             &word_spans
         } else {
-            spans
+            level = spans.iter().filter(|s| !s.is_turned()).cloned().collect();
+            &level
         };
 
         // Decline spatial detection on a predominantly-RTL page that has no
@@ -20967,7 +20983,7 @@ pub(crate) mod tree_tests {
                 format!("<</Length {}>>\nstream\n{stream}\nendstream", stream.len()),
                 "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
             ]);
-            let (words, _) = pdf.extract_words_inner(0).unwrap();
+            let (words, ..) = pdf.extract_words_inner(0).unwrap();
             assert!(
                 words.iter().any(|word| word.text == "a"),
                 "{size} {entries} {transform}"

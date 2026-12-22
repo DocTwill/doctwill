@@ -95,6 +95,8 @@ In a tagged PDF the tags give the rows and cells of a table:
 - Columns without any text are left out when the whole table stands on one page.
 - A table of one column is a frame around text. Its text reads as paragraphs, and a table inside the frame is a table of its own.
 
+Words that run up or down the page do not form rows and columns with the others, unless lines around them draw the cells.
+
 ## Tables over several PDF pages
 
 Each page of a PDF keeps its own table with its own row numbers. When a table goes on over a page break, `read_layout` adds a `continues` relation from the first block of the later part to the last block of the earlier part. With `graph_aided=True`, a passage of the later part carries the caption and the header of the table in `context_nodes`, next to the block and page they come from. Nothing is copied into the text. Where the earlier part has a Markdown header, the context node also carries `names`, its line of column names as the text writes it; the [search units](ingestion.md#search-units) of rows that name no columns of their own repeat that line.

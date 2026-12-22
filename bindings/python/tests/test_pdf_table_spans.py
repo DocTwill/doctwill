@@ -445,3 +445,19 @@ def test_other_words_above_a_later_part_are_no_header(tmp_path, kind):
     rows = rows_of(doc)
     assert ["Depot Corley", "61.5", "62.5", "63.5", "64.5"] in rows
     assert not any("Oil" in cell for row in rows for cell in row)
+
+
+@pytest.mark.parametrize("angle", ["0 1 -1 0", "0 -1 1 0"])
+def test_a_stamp_in_the_margin_is_no_table(tmp_path, angle):
+    """Turned words stand side by side across the page only if they are taken for upright ones."""
+    stamps = [f"BT /F 11 Tf {angle} 17 {y} Tm (Public Notice Released) Tj ET" for y in (107, 287, 447, 617)]
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+        4: stream("\n".join([*stamps, "BT /F 22 Tf 479 760 Td (63946) Tj ET"]).encode()),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+    }
+    text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
+    assert "|" not in text, text
+    assert text.count("Public Notice Released") == 4 and text.count("63946") == 1
