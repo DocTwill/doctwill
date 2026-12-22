@@ -1151,6 +1151,12 @@ impl Text {
     }
 }
 
+/// The parts of the text, each with the position where it ends.
+pub(super) fn ends(doc: &[u8], table: &[u8]) -> Option<Vec<(Part, usize)>> {
+    let parts = Stories::read(doc, table)?.parts.into_iter();
+    Some(parts.map(|(kind, end, _)| (kind, end)).collect())
+}
+
 /// Where the story of a part begins in the text, and how long it is.
 pub(super) fn story(doc: &[u8], part: Part) -> Option<(usize, usize)> {
     let mut start = 0usize;

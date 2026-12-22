@@ -11,6 +11,7 @@ mod levels;
 mod notes;
 mod old;
 mod pictures;
+mod raised;
 mod records;
 mod rows;
 mod scripts;
@@ -22,7 +23,7 @@ use doctwill_core::Builder;
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
-    ir::{Element, InlineContent, List, Paragraph, TextSpan},
+    ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
 use std::io::{Cursor, Write};
@@ -40,6 +41,7 @@ pub(super) struct Labels {
     even: bool,
     title_pages: Vec<bool>,
     symbols: symbols::Symbols,
+    raised: raised::Raised,
     notes: notes::Notes,
     forms: forms::Forms,
     boxes: boxes::Boxes,
@@ -243,6 +245,7 @@ impl Labels {
         expanded: bool,
     ) {
         let symbols = symbols::Symbols::mark(&mut doc, table);
+        self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
         if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
             self.text = Some((doc, withheld));
         }
@@ -287,6 +290,7 @@ impl Labels {
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
         rows::level(ir, bytes);
         self.boxes.apply(ir, out);
+        self.raised.mark(ir);
         self.symbols.show(ir);
         if let Some(said) = crate::symbol_fonts::left_out(&self.symbols.unknown) {
             out.warn(said);
@@ -294,6 +298,7 @@ impl Labels {
         self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
+        self.raised.show(ir);
         guesses::correct(ir, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
@@ -364,20 +369,25 @@ fn texts(ir: &mut DocumentIR, f: &mut impl FnMut(&mut String)) {
     };
     for section in &mut ir.sections {
         contents(&mut section.elements, &mut paragraph);
-        let margins = [
-            &mut section.header,
-            &mut section.footer,
-            &mut section.first_page_header,
-            &mut section.first_page_footer,
-            &mut section.even_page_header,
-            &mut section.even_page_footer,
-        ];
-        for margin in margins.into_iter().flatten() {
+        for margin in margins(section) {
             contents(&mut margin.content, &mut paragraph);
         }
     }
     let titles = ir.sections.iter_mut().map(|section| &mut section.title);
     titles.flatten().for_each(f);
+}
+
+/// The headers and footers of a section.
+fn margins(section: &mut Section) -> impl Iterator<Item = &mut HeaderFooter> {
+    let margins = [
+        &mut section.header,
+        &mut section.footer,
+        &mut section.first_page_header,
+        &mut section.first_page_footer,
+        &mut section.even_page_header,
+        &mut section.even_page_footer,
+    ];
+    margins.into_iter().flatten()
 }
 
 /// Call `f` with the content of each paragraph and heading in `elements`, in their order.
