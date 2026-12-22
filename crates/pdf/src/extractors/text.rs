@@ -240,8 +240,12 @@ use std::sync::{Arc, Weak};
 
 #[path = "drop_initial.rs"]
 mod drop_initial;
+#[path = "large_signs.rs"]
+mod large_signs;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
+#[path = "struck_signs.rs"]
+mod struck_signs;
 #[path = "traced.rs"]
 mod traced;
 
@@ -4735,6 +4739,7 @@ impl<'doc> TextExtractor<'doc> {
         };
         for drawing in &mut drawings {
             std::mem::swap(&mut self.spans, drawing);
+            struck_signs::join(&mut self.spans);
             self.detect_rtl_draw_direction();
             self.simple_sort_spans();
             self.deduplicate_overlapping_spans(&[]);
@@ -4751,6 +4756,7 @@ impl<'doc> TextExtractor<'doc> {
         // columns, raised letters and overprints are decided, even when
         // the same words are painted at the same origin in both directions.
         let slanted: Vec<_> = self.spans.extract_if(.., |s| s.is_slanted()).collect();
+        struck_signs::join(&mut self.spans);
 
         // Detect RTL glyph DRAW DIRECTION on the raw stream order, BEFORE the
         // reading-order sort destroys it (ISO 32000-1 §14.8.2.3.3 method 1).
@@ -4789,6 +4795,7 @@ impl<'doc> TextExtractor<'doc> {
         // output like `"1,2 ★ 3,4 5 / Chibueze, …"` instead of
         // `"Chibueze,1,2★ Caleb,3,4† …"`.
         scripts::open_lines(&mut self.spans, &self.spacing_after);
+        large_signs::set(&mut self.spans);
         // The heights are lost with the snap.
         self.raised = super::raised::find(&self.spans, &self.spacing_after);
         let heights = self.snap_superscript_baselines();
@@ -5387,6 +5394,13 @@ impl<'doc> TextExtractor<'doc> {
         let mut near = Vec::new();
         // The base of each script.
         let mut base_of: Vec<Option<usize>> = Vec::new();
+        // The short lines that go up to the line of the word beside them, and
+        // how far.
+        let mut boxes: Vec<(usize, f32)> = Vec::new();
+        let written = |j: usize| {
+            let first = spans[j].text.trim_start().chars().next();
+            first.is_some_and(|c| c.is_ascii_graphic() || c.is_alphanumeric())
+        };
         for i in 0..n {
             let (sx, sy, _sw, sfs) = snapshot[i];
             if sfs <= 0.0 {
@@ -5512,6 +5526,20 @@ impl<'doc> TextExtractor<'doc> {
                         continue;
                     }
                     if rc.in_text(i) {
+                        // Text recognition gives each word the size and the
+                        // place of its box. The box of a word with a letter
+                        // that reaches below the line is larger and lower.
+                        let line = rc.span_line[j];
+                        if bfs <= sfs * 1.5
+                            && y_offset > 0.0
+                            && y_offset <= bfs * WORD_SHIFT
+                            && dx <= bfs * 0.5
+                            && written(j)
+                            && line < rc.lines.len()
+                            && !rc.in_text(j)
+                        {
+                            boxes.push((line, y_offset));
+                        }
                         continue;
                     }
                     if bfs >= sfs * 2.0
@@ -5609,6 +5637,15 @@ impl<'doc> TextExtractor<'doc> {
             if best_base.is_some() {
                 base_of.resize(n, None);
                 base_of[i] = best_base;
+            }
+        }
+        if let Some(rc) = raised.get().filter(|_| !boxes.is_empty()) {
+            let mut up = vec![0.0; rc.lines.len()];
+            for (line, height) in boxes {
+                up[line] = height;
+            }
+            for (span, line) in self.spans.iter_mut().zip(&rc.span_line) {
+                span.bbox.y += up.get(*line).copied().unwrap_or(0.0);
             }
         }
         if base_of.is_empty() {
