@@ -1273,6 +1273,35 @@ def test_a_table_in_the_pdf_of_a_metafile_is_one_of_the_tables(tmp_path):
         assert {place["table_index"] for places in costs for place in places if "table_index" in place} == {1}
 
 
+def test_a_table_without_names_behind_a_picture_with_a_table_keeps_its_own_record(tmp_path):
+    drawing = emf(multiformats(ruled([["Station", "Trains"], ["Harbour", "214"]])), box(10, 10, 300, 60))
+    rows = [(f"{n}.25", f"{700 + n}") for n in range(1, 91)]
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    table = slide.shapes.add_table(len(rows), 2, 0, 0, 3_000_000, 900_000).table
+    page = docx.Document()
+    page.add_paragraph().add_run().add_picture(io.BytesIO(picture(9)))
+    copy = page.add_table(len(rows), 2)
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = copy.cell(r, c).text = text
+    for name, file, folder in (("deck.pptx", deck, "ppt"), ("page.docx", page, "word")):
+        out = io.BytesIO()
+        file.save(out)
+        path = tmp_path / name
+        path.write_bytes(swapped(out.getvalue(), [("emf", drawing)], folder))
+        assert [table["header_rows"] for table in doctwill.load(path).tables] == [[1], []]
+        (item,) = doctwill.ingest(path, chunk_size=200)
+        assert item.status == "ok"
+        # The first row is a row like all others. As the names of the columns it would stand in every part.
+        parts = [chunk for chunk in item.chunks if ".25 |" in chunk["text"]]
+        assert len(parts) > 3 and sum("| 1.25 | 701 |" in part["text"] for part in parts) == 1
+        cited = {place.get("table_index") for part in parts for place in part["evidence"]}
+        assert 1 in cited and 0 not in cited
+
+
 def test_what_upsets_the_passages_does_not_cost_the_words(tmp_path, monkeypatch):
     from doctwill import ingestion
 

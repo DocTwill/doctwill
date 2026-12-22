@@ -8,7 +8,10 @@ use crate::pdf_furniture::page_number;
 use doctwill_core::{Builder, Kind, Result, Source};
 use office_oxide::ir::{Element, InlineContent, List};
 use serde_json::{Value, json};
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashSet, VecDeque},
+    ops::Range,
+};
 
 /// What PowerPoint files call a date, a foot and a slide number.
 const ROLES: [&str; 3] = ["dt", "ftr", NUMBER];
@@ -21,8 +24,8 @@ pub(crate) struct Feet {
     aside: Vec<Value>,
     /// The blocks named there.
     pub(crate) blocks: usize,
-    /// The feet of this slide that are not written yet, by their place among its elements.
-    next: Vec<(usize, String, bool)>,
+    /// The feet of this slide that are not written yet, by their place among its elements, which rises.
+    next: VecDeque<(usize, String, bool)>,
 }
 
 impl Feet {
@@ -95,7 +98,7 @@ impl Feet {
         for (foot, id, role) in feet {
             let mut line = String::new();
             words(&foot, &mut line);
-            self.next.push((elements.len(), line, role == NUMBER));
+            self.next.push_back((elements.len(), line, role == NUMBER));
             elements.push(foot);
             shapes.push(id);
         }
@@ -106,9 +109,14 @@ impl Feet {
 
     /// The element at this place of a slide is now in these blocks.
     pub(crate) fn element(&mut self, slide: usize, at: usize, blocks: Range<usize>) {
-        if let Some(next) = self.next.iter().position(|(place, ..)| *place == at) {
-            let (_, line, numbered) = self.next.swap_remove(next);
-            self.wrote(slide, "footer", &line, numbered, blocks);
+        while let Some((place, line, numbered)) = self.next.pop_front() {
+            if place > at {
+                self.next.push_front((place, line, numbered));
+                return;
+            }
+            if place == at {
+                self.wrote(slide, "footer", &line, numbered, blocks.clone());
+            }
         }
     }
 
