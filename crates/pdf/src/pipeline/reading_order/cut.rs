@@ -487,7 +487,8 @@ impl<'a> Region<'a> {
         {
             let range = from..from + part.len();
             from = range.end;
-            if part[0] == Side::Over || self.pairs(range.clone()) < PAIRS {
+            let few = |range: Range<usize>| self.pairs(range) < PAIRS;
+            if part[0] == Side::Over || few(range.clone()) && self.answers(&range).is_none() {
                 match parts.last_mut() {
                     Some((false, last)) => last.end = range.end,
                     _ => parts.push((false, range)),
@@ -531,7 +532,9 @@ impl<'a> Region<'a> {
             false => Part::Plain(part),
             true => match self.rows(part.clone()) {
                 Some(rows) => Part::Rows(rows),
-                None if self.listed(part.clone()) => Part::Plain(part),
+                None if self.pairs(part.clone()) < PAIRS || self.listed(part.clone()) => {
+                    Part::Plain(part)
+                }
                 None => Part::Columns(part),
             },
         };

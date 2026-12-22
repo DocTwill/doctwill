@@ -29,6 +29,12 @@ impl Row {
     }
 }
 
+/// Whether a text begins with a bracket that holds more than the letter or the number of an item.
+fn is_remark(text: &str) -> bool {
+    let inside = text.strip_prefix(['(', '\u{FF08}']);
+    inside.is_some_and(|rest| !rest.chars().take(5).any(|c| matches!(c, ')' | '\u{FF09}')))
+}
+
 impl Region<'_> {
     /// Whether a run of a line begins or ends with a box to tick, as it does where the box has a label.
     fn boxed(&self, k: usize) -> bool {
@@ -76,9 +82,16 @@ impl Region<'_> {
         let mut answers = self.rows_at(part, Side::Right);
         let all = answers.len();
         answers.retain(ticks);
+        // A list does not offer the same twice: such boxes belong to the words before them, be there a box too.
+        let label = |row: &Row| self.letters(row);
+        let alike = answers.len() > 1
+            && answers
+                .windows(2)
+                .all(|two| label(&two[0]) == label(&two[1]));
         let asked = self.rows_at(part, Side::Left);
         let own = asked.iter().filter(|row| ticks(row)).count();
-        if 2 * answers.len() < all || own as f32 > (1.0 - MOST) * asked.len() as f32 {
+        let list = !alike && own as f32 > (1.0 - MOST) * asked.len() as f32;
+        if list || 2 * answers.len() < all {
             return None;
         }
         // The first box that does not stand above a row of the left side.
@@ -86,8 +99,8 @@ impl Region<'_> {
         let answered = |row: &Row| answers.get(from(row)).is_some_and(|a| a.beside(row));
 
         // A question goes on in the next line, unless white parts the two, the first one ends a sentence or both have
-        // boxes. A line that begins with a small letter always goes on.
-        let texts: Vec<String> = asked.iter().map(|row| self.letters(row)).collect();
+        // boxes. A small letter and a remark in brackets always go on, a line with a box of its own never.
+        let texts: Vec<String> = asked.iter().map(label).collect();
         let usual = self.usual(self.of(part, Side::Left)).unwrap_or(f32::MAX);
         let begins = |&n: &usize| {
             let Some(above) = n.checked_sub(1) else {
@@ -95,9 +108,10 @@ impl Region<'_> {
             };
             let (row, before) = (&asked[n], &asked[above]);
             let usual = usual.clamp(TIGHT * row.em, LOOSE * row.em);
-            let small = texts[n].starts_with(char::is_lowercase);
+            let small = texts[n].starts_with(char::is_lowercase) || is_remark(&texts[n]);
             let ends = texts[above].ends_with(['.', '?', '!', ':', '。', '？', '！', '：', '؟']);
             before.y - row.y > APART * usual
+                || ticks(row)
                 || !small && (ends || answered(before) && answered(row))
         };
         let begins: Vec<usize> = (0..asked.len()).filter(begins).collect();
@@ -116,7 +130,7 @@ impl Region<'_> {
             blocks.filter(|(_, boxes)| !boxes.is_empty()).collect();
         // The same answers below each other, more white than between two answers to one question, or a box beside every
         // question show that other answers begin.
-        let first = |boxes: &Range<usize>| self.letters(&answers[boxes.start]);
+        let first = |boxes: &Range<usize>| label(&answers[boxes.start]);
         let mut same: HashMap<String, usize> = HashMap::new();
         for (_, boxes) in &blocks {
             *same.entry(first(boxes)).or_default() += 1;

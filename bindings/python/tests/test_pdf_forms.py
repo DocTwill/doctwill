@@ -583,6 +583,7 @@ def test_answers_below_each_other_stay_with_their_question(tmp_path):
     asked = [
         (["Should the money be held by the notary until", "the entry in the register is made and the keys", "are given to the buyer?"], True),
         (["Is the house empty?"], False),
+        (["Is the road to the house finished and paid?", "(Please ask the town hall for the papers)"], True),
         (["Is the house let to somebody who stays in it after", "the sale?"], True),
         (["Does the buyer know the state of the house?"], True),
     ]
@@ -653,3 +654,14 @@ def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     read = said(form(tmp_path / "title.pdf", words, fields))
     assert "Title: ☐ Mrs. ☐ Ms. ☒ Miss ☐ Mr. ☐ Dr." in read
     assert "Do you smoke? ☒ YES / ☐ NO" in read
+
+
+def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):
+    words = [HEAD, (90, 700, 10, "Income tax"), (90, 682, 10, "Sales tax"), (90, 664, 10, "Tax on wages of the staff")]
+    words += [(342, y, 10, "without the last payment") for y in (700, 682)]
+    fields = [box(74, y, "/AS/Off") for y in (699, 681, 663)]
+    fields += [box(326, 699, "/AS/Yes"), box(326, 681, "/AS/Off")]
+    read = said(form(tmp_path / "tax.pdf", words, fields))
+    assert "☐ Income tax ☒ without the last payment ☐ Sales tax ☐ without the last payment ☐ Tax on wages" in read
+
+
