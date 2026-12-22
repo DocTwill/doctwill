@@ -664,9 +664,8 @@ class DocumentGraph:
             native, index = _page_table(b.text, title[0].text if title else None), 0
             if title:
                 ids, beside["caption"] = {0: title[0].id}, [0]
-        parts = native._table_passages(
-            index, max_size, lead, count, getattr(measure, "_counter", None), **beside
-        )
+        counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
+        parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
         for text, above, rows, places in parts:
             refs = [lookup[ids[i]] for i in above if i in ids]

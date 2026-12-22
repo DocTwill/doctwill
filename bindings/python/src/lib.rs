@@ -517,10 +517,11 @@ impl PyDocument {
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
-    /// those of the table, and those of the sheet or file. `caption` holds the blocks of the caption
-    /// and `names` the names of the columns, where the caller knows them. With `lines`, each title
-    /// above the rows has a line of its own.
-    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, caption=None, names=None, lines=false))]
+    /// those of the table, and those of the sheet or file. With `unit`, the groups of columns of a
+    /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
+    /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
+    /// the rows has a line of its own.
+    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0, caption=None, names=None, lines=false))]
     #[allow(clippy::too_many_arguments)]
     fn _table_passages(
         &self,
@@ -530,6 +531,7 @@ impl PyDocument {
         lead: &str,
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
+        unit: usize,
         caption: Option<Vec<usize>>,
         names: Option<Vec<String>>,
         lines: bool,
@@ -561,6 +563,7 @@ impl PyDocument {
             let style = doctwill::Style {
                 lead,
                 rule: true,
+                unit,
                 lines,
                 caption,
                 names: names.as_deref(),

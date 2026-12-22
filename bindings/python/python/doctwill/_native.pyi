@@ -83,6 +83,7 @@ class Document:
         measure: Callable[[str], int] | None = None,
         counter: _TokenCounter | None = None,
         *,
+        unit: int = 0,
         caption: list[int] | None = None,
         names: list[str] | None = None,
         lines: bool = False,

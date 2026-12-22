@@ -195,6 +195,40 @@ fn noted(text: &str) -> bool {
     })
 }
 
+/// Whether what stands behind the last digit says how many thousands or millions the amount has, as
+/// in `$1.2M`, `3,4 Mio.` or `NT$3.5萬`. Codes, sizes and names end in the same letters, as `3M`,
+/// `10K`, `5G`, `100m`, `1.1B` and `0.5 M` do. So a letter needs the sign of a currency, but `k`
+/// stands alone, and so do `K`, `M` and `B` right behind a number that a point or a comma divides.
+/// `3511 BN` is a part of Utrecht.
+fn times(amount: &str, mark: &str, money: bool) -> bool {
+    let divided = amount.contains(['.', ',']);
+    let mark = match mark {
+        "k" => return true,
+        "K" | "M" if divided => return true,
+        "B" if divided && amount.bytes().filter(u8::is_ascii_digit).count() > 2 => return true,
+        // No word below is longer.
+        _ if mark.len() > 24 => return false,
+        _ => mark.trim_start_matches(space),
+    };
+    if mark == "BN" && !divided {
+        return money;
+    }
+    let power = |c| "十百千万萬億亿兆백천만억조".contains(c);
+    match &*mark.trim_end_matches('.').to_lowercase() {
+        "k" | "m" | "b" | "t" | "l" | "mn" | "tn" | "mm" | "md" | "mi" | "bi" | "mil" => money,
+        "cr" | "crore" | "lakh" => money,
+        "bn" | "mio" | "mrd" | "mia" | "mln" | "mld" | "mlrd" | "tsd" => true,
+        "тыс" | "млн" | "млрд" | "трлн" | "thousand" | "million" | "millions" => true,
+        "billion" | "billions" | "trillion" | "trillions" => true,
+        "" => false,
+        mark => {
+            // The words for yen, yuan and won stand behind the amount.
+            let mark = mark.trim_end_matches(['元', '円', '圓', '圆', '원']);
+            mark.chars().all(power)
+        }
+    }
+}
+
 /// `1,234.5`, `(12)`, `NT$ 1 200`, `-3 %`, `1.2E+05`, or `▲ 5.0` as Excel can write a negative number
 /// in Japan. A leading zero shows a code, and so do groups of digits that are none of a number, as
 /// in `1.2.1` or `555 12 34`. A plus behind a number means more than that number, as in `65+`.
@@ -204,7 +238,13 @@ fn number(text: &str) -> bool {
     if more.ends_with('+') || noted(text) {
         return false;
     }
-    let mut text = text.trim_matches(around);
+    let digit = |c: char| c.is_ascii_digit();
+    let inner = text.trim_matches(around);
+    let (amount, mark) = inner.split_at(inner.rfind(digit).map_or(0, |at| at + 1));
+    if !mark.is_empty() && !times(amount, mark, text.contains(currency)) {
+        return false;
+    }
+    let mut text = amount;
     if let Some((unit, amount)) = text.split_once('$')
         && unit.len() <= 3
         && unit.bytes().all(|b| b.is_ascii_uppercase())
@@ -388,6 +428,25 @@ mod tests {
             for cell in cells {
                 assert_eq!(Shown::of(cell), kind, "{cell:?}");
             }
+        }
+    }
+
+    #[test]
+    fn thousands_and_millions_can_stand_behind_an_amount() {
+        for cell in "$1.2M|$3M|$5B|US$3.4bn|NT$ 12 k|£165m|£1,094m|($0.4M)|-$2.5K|▲ 1.2M|3,4 M€|\
+            1,2 Md €|12 k€|R$ 50 mil|₹127Cr|₹18.71L|$2 million|12k|1,235k|736.29M|3,366K|0.2M|\
+            150.69B|28.70B|1.2bn|1.2 BN|£3BN|5 billion|10 Million|120 Mio.|€3,4 Mio.|3 Mrd. €|2,5 млн ₽|\
+            500 тыс.|NT$3.5萬|¥120億|120億円|3.5萬元|５億|1,200円|12,000원|3억|2千萬"
+            .split('|')
+        {
+            assert_eq!(Shown::of(cell), Number, "{cell:?}");
+            assert!(is_amount(cell, true), "{cell:?}");
+        }
+        for cell in "M12|3M|5G|A4|1st|Q1|v1.2|4x4|10K|401K|7B|1.1B|100m|1.5 m|0.5 M|77.4 K|2.0T|\
+            12 h|$5/h|$10k+|10-K|1.2.1M|$045K|12MM|3D|1613418362M|2M5|3511 BN|3千人|2024年|$5 off|$k|k"
+            .split('|')
+        {
+            assert_eq!(Shown::of(cell), Text, "{cell:?}");
         }
     }
 
