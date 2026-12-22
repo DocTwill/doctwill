@@ -694,3 +694,13 @@ def test_a_note_stands_where_it_is_painted(tmp_path):
     assert read == " ".join(["Application Number: 7-258", *signed, "Page of the register"])
 
 
+def test_two_boxes_laid_over_each_other_are_one(tmp_path):
+    words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
+    fields = []
+    for x, one, other in ((74, "Off", "Yes"), (132, "Off", "Off"), (192, "Yes", "Off")):
+        fields.append(box(x, 698, f"/AS/{one}"))
+        fields.append(box(x + 2, 699, f"/AS/{other}").replace(f"{x + 12} 709", f"{x + 7} 704"))
+    read = lines(form(tmp_path / "twice.pdf", words, fields))
+    assert read == ["# Application", "☒ Adult ☐ Child ☒ Guest"]
+
+

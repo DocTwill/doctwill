@@ -11,6 +11,7 @@ use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::object::{Object, ObjectRef};
 use crate::structure::McidScope;
+use crate::utils::safe_float_cmp;
 use beside::{is_tick, join_labels, Beside, Mark, Placed, Side};
 use look::{take_value, Match};
 use std::collections::HashMap;
@@ -55,6 +56,8 @@ pub(crate) const FIELD_CONTENT: u32 = 1 << 30;
 pub const TURNED: &str = "DocTwillTurned";
 /// Fields that are read on a page, at most.
 const MAX_FIELDS: usize = 20_000;
+/// Buttons beside one that are searched for another laid over it, at most.
+const MAX_OVER: usize = 50;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
 pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
@@ -99,6 +102,34 @@ pub(crate) fn parted_by_box(before: &str, after: &str) -> bool {
     let opens = matches!(last, '(' | '[' | '/' | '（' | '【');
     is_state(last) && !next.is_whitespace() && !closes
         || is_state(next) && !last.is_whitespace() && !opens
+}
+
+/// Of two buttons of like size that are laid over each other the page shows one box, and a tick if
+/// one of them has it.
+fn one_of_two(fields: &mut Vec<Field>) {
+    let button = |field: &Field| matches!(field.shows, Shows::Button(_));
+    let mut buttons: Vec<usize> = (0..fields.len()).filter(|&i| button(&fields[i])).collect();
+    buttons.sort_by(|&a, &b| safe_float_cmp(fields[a].place.x, fields[b].place.x));
+    let mut gone = vec![false; fields.len()];
+    for (n, &i) in buttons.iter().enumerate() {
+        for &k in buttons[n + 1..].iter().take(MAX_OVER) {
+            let (a, b) = (fields[i].place, fields[k].place);
+            if b.x > a.right() {
+                break;
+            }
+            let like = |a: f32, b: f32| a < 3.0 * b && b < 3.0 * a;
+            let over = a.contains_point(&b.center()) || b.contains_point(&a.center());
+            if gone[i] || gone[k] || !over || !like(a.width, b.width) || !like(a.height, b.height) {
+                continue;
+            }
+            gone[k] = true;
+            if matches!(fields[k].shows, Shows::Button(true)) {
+                fields[i].shows = Shows::Button(true);
+            }
+        }
+    }
+    let mut gone = gone.into_iter();
+    fields.retain(|_| !gone.next().unwrap_or(false));
 }
 
 /// Whether a run is what a field shows.
@@ -187,10 +218,11 @@ impl PdfDocument {
         spans: &mut Vec<TextSpan>,
         side: &mut Vec<TextSpan>,
     ) {
-        let fields = self.fields_at(page, |_| true);
+        let mut fields = self.fields_at(page, |_| true);
         if fields.is_empty() {
             return;
         }
+        one_of_two(&mut fields);
         let named = self.tagged_fields(page);
         let mut beside = Beside::of(spans);
         let mut marks = Vec::new();
