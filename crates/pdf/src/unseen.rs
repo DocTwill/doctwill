@@ -27,7 +27,7 @@ use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::FontInfo;
+use crate::fonts::{FontInfo, PageFont};
 use crate::object::{Object, ObjectRef};
 use crate::optional_content::{
     annotation_is_excluded, resolve_and_check_ocg_excluded, resolve_bdc_properties,
@@ -330,7 +330,7 @@ struct Scope {
     resources: Object,
     outer: Option<Rc<Scope>>,
     parts: RefCell<HashMap<&'static str, Rc<Object>>>,
-    fonts: OnceCell<HashMap<String, Arc<FontInfo>>>,
+    fonts: OnceCell<HashMap<String, PageFont>>,
     widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
     drawn: OnceCell<HashMap<String, ObjectRef>>,
     spaces: RefCell<HashMap<String, Space>>,
@@ -364,12 +364,13 @@ impl Scope {
         found
     }
 
-    fn fonts(&self, doc: &PdfDocument) -> &HashMap<String, Arc<FontInfo>> {
+    fn fonts(&self, doc: &PdfDocument) -> &HashMap<String, PageFont> {
         self.fonts.get_or_init(|| {
             let mut loaded = TextExtractor::new();
             // The library reads a string without its font in the same way.
             let _ = doc.load_fonts(&self.resources, &mut loaded);
-            loaded.get_font_set().into_iter().collect()
+            let fonts = loaded.get_font_set().into_iter();
+            fonts.map(|(name, font)| (name, font.into())).collect()
         })
     }
 
@@ -562,7 +563,7 @@ fn form_content(doc: &PdfDocument, form: &Object, id: ObjectRef) -> Option<Arc<V
 /// The font and spacing of a text.
 #[derive(Clone)]
 struct Type {
-    font: Option<Arc<FontInfo>>,
+    font: Option<PageFont>,
     widths: Option<Rc<Widths>>,
     /// Where a font is named that draws its glyphs (9.6.4).
     drawn: Option<Rc<(Rc<Scope>, String)>>,
@@ -580,7 +581,7 @@ impl Type {
         (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
             if let Some(font) = here.fonts(doc).get(name) {
-                self.font = Some(Arc::clone(font));
+                self.font = Some(font.clone());
                 self.widths = here.widths(name, font);
                 if font.subtype == "Type3" {
                     self.drawn = Some(Rc::new((Rc::clone(here), name.to_owned())));
@@ -2213,7 +2214,7 @@ impl<'d> Walk<'d> {
                 let repeats = |known: &Letter| {
                     let other = &self.runs[known.run];
                     let font = match (&run.kind.font, &other.kind.font) {
-                        (Some(font), Some(other)) => Arc::ptr_eq(font, other),
+                        (Some(font), Some(other)) => font.is(other),
                         _ => false,
                     };
                     let same = font && known.code == new.code;
