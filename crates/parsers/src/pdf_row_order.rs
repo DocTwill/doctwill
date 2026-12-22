@@ -353,19 +353,19 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// A text without the marks of a view before it and the sign of an item.
 fn unmarked(text: &str) -> &str {
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
+    // The sign can be a glyph in a font of its own, which has no letter.
+    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
     let dash = || {
         text.strip_prefix(['-', '–', '—'])?
             .strip_prefix(char::is_whitespace)
     };
-    let item = text.strip_prefix(|c| BULLETS.contains(c)).or_else(dash);
-    item.unwrap_or(text)
+    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
 }
 
 /// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
 fn bare(text: &str) -> String {
     let left = |c: &char| !c.is_whitespace() && *c != '\u{ad}' && !MARKS.contains(*c);
-    let kept = text.chars().filter(left);
-    kept.flat_map(char::to_lowercase).collect()
+    text.chars().filter(left).collect()
 }
 
 /// The paragraphs and items of a view without its tables, sorted by their letters and signs. Each
@@ -603,19 +603,25 @@ pub(super) fn recover(
         plain(at, end, &mut text);
         at = end;
     }
-    // No heading of the better reading goes into the table.
+    // No heading goes into the table. One that only one of the two readings shows can be a row of it.
     let headings = |text: &str| -> Vec<String> {
         let lines = text.lines().filter(|line| line.starts_with('#'));
         lines.map(clean_key).filter(|key| !key.is_empty()).collect()
     };
+    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
     let titles = headings(&text);
-    let kept = |heading: String| titles.iter().any(|title| title.contains(&heading));
-    let wanted = headings(painted.as_deref().unwrap_or(current));
+    let mut wanted = headings(current);
+    if let Some(other) = painted.as_deref().map(headings) {
+        wanted.retain(|heading| holds(&other, heading));
+    }
+    // The first view can join two numbers of a row to one that the page does not show.
+    let shown = pdf_numbers::Values::in_text(current);
+    let lost = |(value, _): (&str, usize)| values.contains(value);
     if text.len() - blank > current.len() * 3
-        || !wanted.into_iter().all(kept)
+        || !wanted.iter().all(|heading| holds(&titles, heading))
         || !pdf_evidence::keeps_words(current, &text)
         || values.missing(&text) > values.missing(current)
-        || pdf_numbers::Values::in_text(current).missing(&text) > 0
+        || shown.absent(&text).any(lost)
     {
         return None;
     }
