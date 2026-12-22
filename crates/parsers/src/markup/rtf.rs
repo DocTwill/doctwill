@@ -529,9 +529,9 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         }
         // An entry deeper than one level below the one above would read as code.
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
-        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
         above = depth;
         let start = out.start_block()?;
+        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
         out.append(&text)?;
         let kind = if level.is_some() {
             Kind::Heading
@@ -967,6 +967,7 @@ impl Reader<'_> {
                     }),
                 }
             }
+            Place::Label if look.hidden || look.deleted => {}
             Place::Label => self.flow().label.push_str(text),
             Place::Title => self.title.push_str(text),
             Place::Instruction => {
@@ -1978,7 +1979,8 @@ impl Reader<'_> {
         let frames = std::mem::take(&mut flow.frames);
         let listed = !text.is_empty() && !label.is_empty() && heading.is_none();
         if !text.is_empty() {
-            if label.chars().any(char::is_alphanumeric) {
+            // The bullet of the second level in Word is the letter o of a font like Courier New.
+            if label != "o" && label.chars().any(char::is_alphanumeric) {
                 text = format!("{label} {text}");
             } else if listed {
                 text = format!("- {text}");
