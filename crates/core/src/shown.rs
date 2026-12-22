@@ -49,7 +49,9 @@ pub const SAME: char = '←';
 /// the `first` cell of a row: it is often the key. Other numbers of orders or parts look like
 /// amounts. A search for words in the whole text finds them.
 pub fn is_amount(cell: &str, first: bool) -> bool {
-    let cell = cell.strip_prefix(SAME).unwrap_or(cell);
+    let again = cell.strip_prefix(SAME);
+    let again = again.filter(|cell| Shown::of(cell) == Shown::Number);
+    let cell = again.unwrap_or(cell);
     match Shown::of(cell) {
         Shown::Number => !first || !digits(&latin(cell.trim())),
         kind => kind == Shown::Nothing,
