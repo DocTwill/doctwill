@@ -5,6 +5,7 @@
 //! dates, and differs from the rows below it: in its look, or because numbers follow. Without such
 //! proof a table has no header, and a column is called by its letter.
 use super::{
+    super::bands::{self, Names},
     model::{Book, Cell, Kind, Look, Sheet},
     regions::{Part, SPACER, parts},
     rows::clip,
@@ -77,6 +78,8 @@ pub(crate) struct Table<'a> {
     pub titles: Vec<&'a Cell>,
     /// Positions in `lines`.
     pub header: Range<usize>,
+    /// The lines of the header of a table further up, where only that one names these columns.
+    pub above: Vec<Line<'a>>,
     /// A name for each column, empty where the sheet has none.
     pub names: Vec<String>,
     /// How many columns at the left tell the rows apart.
@@ -85,7 +88,29 @@ pub(crate) struct Table<'a> {
     pub body: usize,
 }
 
-impl Table<'_> {
+impl<'a> Table<'a> {
+    /// The lines that name the columns.
+    pub fn headers(&self) -> &[Line<'a>] {
+        match self.header.is_empty() {
+            true => &self.above,
+            false => &self.lines[self.header.clone()],
+        }
+    }
+
+    /// What the columns hold, from line `first` on.
+    fn kinds(&self, first: usize) -> Vec<(u32, u8)> {
+        let mut kinds: Vec<_> = self.columns.iter().map(|&column| (column, 0)).collect();
+        for cell in (self.lines[first..].iter().take(SAMPLE)).flat_map(|line| line.cells) {
+            kinds[self.position(cell.column)].1 |= match cell.kind {
+                Kind::Text => bands::TEXT,
+                Kind::Number => bands::NUMBER,
+                Kind::Date => bands::DATE,
+                _ => bands::OTHER,
+            };
+        }
+        kinds
+    }
+
     pub fn position(&self, column: u32) -> usize {
         self.columns.partition_point(|&c| c < column)
     }
@@ -159,7 +184,40 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         }
     }
     found.extend(waiting);
+    pass_names(&mut found);
     found
+}
+
+/// Names the columns of the tables that only a header further up does, by the rules for `load()`.
+fn pass_names(tables: &mut [Table<'_>]) {
+    if tables.len() < 2 {
+        return;
+    }
+    let mut names = Names::default();
+    for at in 0..tables.len() {
+        let table = &tables[at];
+        let first = table.header.start;
+        if !table.header.is_empty() {
+            let own = table.kinds(table.header.end).into_iter().zip(&table.names);
+            let own = own.map(|((column, kinds), name)| (column, kinds, &**name));
+            if names.add(at, own) {
+                continue;
+            }
+        }
+        let head = table.lines[first..]
+            .iter()
+            .find(|line| line.cells.len() > 1);
+        let text = |column| {
+            let cell = head.and_then(|line| cell_at(line, column));
+            cell.is_some_and(|cell| cell.kind == Kind::Text)
+        };
+        if let Some((from, found)) = names.over(&table.kinds(first), text) {
+            let above = tables[from].headers().to_vec();
+            let table = &mut tables[at];
+            (table.header, table.body) = (first..first, first);
+            (table.above, table.names) = (above, found);
+        }
+    }
 }
 
 impl<'a> Reader<'a, '_> {
@@ -266,6 +324,7 @@ impl<'a> Reader<'a, '_> {
             merges,
             titles: part.titles,
             header: 0..0,
+            above: Vec::new(),
             names: Vec::new(),
             labels: 0,
             body: 0,

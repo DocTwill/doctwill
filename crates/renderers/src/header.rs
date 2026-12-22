@@ -399,6 +399,14 @@ impl<'a> Lines<'a> {
         if self.cells[row].is_empty() || !self.can_name(row) {
             return false;
         }
+        // A text over the labels and the values together is the title of the rows below it.
+        let values = |column: usize| self.values[row + 1][column].is_some();
+        if let [only] = line[..]
+            && !values(only.column)
+            && (only.column + 1..=only.right).any(values)
+        {
+            return false;
+        }
         let named = |column: usize| above.iter().any(|line| over(line, column).is_some());
         let left = line.first().is_some_and(|cell| cell.column == 0);
         let apart = !left || !named(0);
