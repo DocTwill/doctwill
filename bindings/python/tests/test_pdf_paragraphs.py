@@ -91,6 +91,29 @@ def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
     assert [1] in (routes.get("reflowed_pages"), routes.get("ordered_table_pages"))
 
 
+@pytest.mark.parametrize("above", [None, WORDS], ids=["alone", "below a text"])
+@pytest.mark.parametrize("size", [SIZE, 14])
+@pytest.mark.parametrize("sign", ["-", "\u2013", "\u00b7"])
+def test_items_with_one_sign_and_lines_of_one_length(tmp_path, sign, size, above):
+    """All of their lines are full. They are no titles either where their letters are larger."""
+    items = [
+        f"{sign} Corn for the mill comes with the boats of the port",
+        f"{sign} Oats for the inn come with the wagons of the town",
+        f"{sign} Rye for the ships comes from the other river bank",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    for em, lines in ((SIZE, wrap(canvas, above or "")), (size, items)):
+        canvas.setFont(FONT, em)
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= 1.2 * em
+        y -= em
+    canvas.save()
+    _, *found = blocks(tmp_path)
+    assert "\n".join(found).split("\n") == [above, *items][above is None :]
+
+
 @pytest.mark.parametrize("sign", ["b)", "(b)"])
 def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
     lines = [

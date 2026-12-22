@@ -272,17 +272,22 @@ fn lower(word: &str) -> bool {
     letter.is_some_and(char::is_lowercase)
 }
 
-/// Whether line `b` begins an entry of a list. `item` is the first line of the entry before it.
-fn begins_item(a: &Line, b: &Line, item: Option<&Line>) -> bool {
+/// Whether line `b` begins an entry of a list. `top` is the first line of the paragraph before it,
+/// and `item` is the same line if an entry begins with it.
+fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
     let em = a.em.max(b.em);
     let first = b.first();
+    // "- one" and "- two"
+    let mut signs = first.chars();
+    let sign = signs.next().is_some_and(|c| !c.is_alphanumeric()) && signs.next().is_none();
+    let alike = sign && top.first() == first && (top.x0 - b.x0).abs() < em;
     let next = item.is_some_and(|item| {
         (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
     });
     // "b)" stands in no sentence, "v." can.
     let named = !lower(first) || first.ends_with(')');
     let begins = ends_sentence(a.last()) && named || item.is_some() && !lower(first) || next;
-    b.bullet() || b.item || marker(first) && begins
+    b.bullet() || b.item || alike || marker(first) && begins
 }
 
 // Where the lines around it say nothing: a wrapped line ends because the next word does not fit. If
@@ -724,7 +729,7 @@ impl Composer<'_> {
             let mut end = at + 1;
             while end < lines.len() {
                 let (a, b) = (&lines[end - 1], &lines[end]);
-                if section(b, self.body) || begins_item(a, b, item) {
+                if section(b, self.body) || begins_item(a, b, &lines[at], item) {
                     break;
                 }
                 let (left, right) = margins(&lines, end, all);
@@ -786,7 +791,7 @@ impl Composer<'_> {
             (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)))
         };
         // An item of a list is no title, however large its letters are.
-        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || c == '*');
+        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || "*·".contains(c));
         let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body))
