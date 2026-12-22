@@ -101,8 +101,8 @@ impl Shapes {
         walk_with_pictures(&deck.main, &slots, deck.current_user.as_deref())
     }
 
-    /// The pictures that some shape crops or draws at zero/sub-point size, or that no
-    /// live visible slide/active master shape shows. `None` when drawing or persist structures
+    /// The pictures that some shape that shows them crops or draws at zero/sub-point size, or that
+    /// no live visible slide/active master shape shows. `None` when drawing or persist structures
     /// were truncated so visibility/cropping cannot be ruled out.
     pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<Cut> {
         if !self.drawing_complete {
@@ -825,12 +825,14 @@ fn walk_container(
                 }
                 let none = zero_size || !shape_has_anchor(body) || shape_zero_size(body);
                 let crop = if none { Some(None) } else { shape_crop(body) };
+                let shows = allow_shown && hides.is_none();
                 for picture in pictures {
                     shapes.named.insert(picture);
-                    if allow_shown && hides.is_none() {
+                    if shows {
                         shapes.shown.insert(picture);
                     }
-                    if let Some(crop) = crop {
+                    // A hidden slide, or an old version of one, takes nothing from the others.
+                    if let Some(crop) = crop.filter(|_| shows) {
                         cut_off(&mut shapes.cropped, picture, crop);
                     }
                 }
