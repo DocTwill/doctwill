@@ -1529,9 +1529,12 @@ impl MarkdownOutputConverter {
                     section = has_item_role(span) && !items.contains(idx) && {
                         let text = |i: &usize| shown(i) && in_table(*i).is_none();
                         let below = || (lines_end..sorted.len()).find(text);
-                        sections::titled(runs.clone().map(|i| &sorted[i].span), || {
-                            below().map(|i| &sorted[i].span)
-                        })
+                        let below = || below().map(|i| &sorted[i].span);
+                        let own = |size, bold| {
+                            let (alike, _, all) = near(size, bold);
+                            2 * alike > all
+                        };
+                        sections::titled(runs.clone().map(|i| &sorted[i].span), below, own)
                     };
                     // An item of a list is no title, however large its letters are.
                     item = rest

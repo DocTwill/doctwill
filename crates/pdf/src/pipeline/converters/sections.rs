@@ -185,11 +185,13 @@ pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, St
 }
 
 /// Whether a line, with the lines that go on from it, is the numbered title of a section and not the
-/// item of a list: all of its letters are bold or large, and those of the text `below` are not. Word
-/// calls a title an item where it has a number and no style of its own.
+/// item of a list: all of its letters are bold or large, and those of the text `below` are not. The
+/// number of the page can stand there too, so large ones are none that most of the page has: `own`
+/// tells it of their size. Word calls a title an item where it has a number and no style of its own.
 pub(super) fn titled<'a>(
     line: impl Iterator<Item = &'a TextSpan>,
     below: impl FnOnce() -> Option<&'a TextSpan>,
+    own: impl Fn(f32, bool) -> bool,
 ) -> bool {
     let (mut text, mut size, mut bold) = (String::new(), f32::MAX, true);
     for run in line.filter(|run| !run.text.trim().is_empty()) {
@@ -198,10 +200,11 @@ pub(super) fn titled<'a>(
         text.push_str(run.text.trim());
         text.push(' ');
     }
-    let other =
-        |below: &TextSpan| bold && !below.font_weight.is_bold() || size >= 1.2 * below.font_size;
+    let other = |below: &TextSpan| {
+        bold && !below.font_weight.is_bold() || size >= 1.2 * below.font_size && !own(size, bold)
+    };
     let entry = || leaders(text.trim(), false).0;
-    numbered_title(&text).is_some() && !entry() && below().is_none_or(other)
+    numbered_title(&text).is_some() && !entry() && below().map_or(bold, other)
 }
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the

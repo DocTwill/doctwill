@@ -308,6 +308,18 @@ def test_a_numbered_title_reads_the_same_with_the_tag_of_an_item(tmp_path, size,
     assert as_item == as_text and f"2.3. {' '.join(words)}" in as_item
 
 
+@pytest.mark.parametrize("foot", ["", "9", "Report of the council"])
+@pytest.mark.parametrize("bold", [False, True])
+def test_a_numbered_item_at_the_foot_of_a_page_is_no_title(tmp_path, bold, foot):
+    """No text of the page stands below it. In a report with numbered paragraphs the number is bold."""
+    words = "The boats of the villages"
+    item = ("L", [("LI", [(45, 200, 10, True, "2.3."), (67, 200, 10, bold, words)])])
+    page = [paragraph(750, 4), item, *([("P", [(45, 60, 8, False, foot)])] if foot else [])]
+    content = doctwill.load(tagged(tmp_path / "a.pdf", [("", page)])).content
+    line = next(line for line in content.split("\n") if words in line)
+    assert line.lstrip("#") == (f" 2.3. {words}" if bold else f"- **2.3.** {words}")
+
+
 ADDRESSES = ["www.harbour-council.example", "https://harbour.example/mills", "mills@harbour.example"]
 
 
