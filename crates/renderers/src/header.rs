@@ -332,8 +332,14 @@ impl<'a> Lines<'a> {
             return 0..0;
         }
         let mut top = head;
-        while top > 0 && head - top + 1 < DEPTH && self.groups(top - 1, top) {
-            top -= 1;
+        // Names that reach down can leave a row between that has nothing of its own.
+        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
+        let above = |top: usize| (0..top).rev().find(|&row| !empty(row));
+        while let Some(row) = above(top)
+            && head - row < DEPTH
+            && self.groups(row, top)
+        {
+            top = row;
         }
         let mut end = head + 1;
         while end - top < DEPTH {
@@ -362,6 +368,9 @@ impl<'a> Lines<'a> {
     fn notes(&self, row: usize) -> bool {
         let line = self.own(row);
         let label = |cell: &Cell| label(self.text(cell));
+        let mut below = (row + 1..self.rows.len()).map(|row| self.own(row));
+        let below = below.find(|line| !line.is_empty());
+        let title = below.is_some_and(|line| line.len() == 1);
         let note = |(at, cell): &(usize, &&Cell)| match label(cell) {
             Some(Label::Alone) => match line.get(at + 1) {
                 Some(next) if next.column == cell.right + 1 => label(next) != Some(Label::Alone),
@@ -369,9 +378,6 @@ impl<'a> Lines<'a> {
                 // stand below a name such as `of which:`.
                 _ => title && cell.right + 1 < self.rows[row].len(),
             },
-        let mut below = (row + 1..self.rows.len()).map(|row| self.own(row));
-        let below = below.find(|line| !line.is_empty());
-        let title = below.is_some_and(|line| line.len() == 1);
             what => what.is_some(),
         };
         line.iter().enumerate().filter(note).count() * 2 >= line.len()

@@ -22,7 +22,7 @@ const SAMPLE: usize = 48;
 /// A title is at most this many rows above its table.
 const TITLE_GAP: u32 = 4;
 /// A header has at most this many lines.
-const NAMES: usize = 6;
+pub(super) const NAMES: usize = 6;
 pub(super) const TITLE_ROWS: usize = 8;
 const TITLE_BYTES: usize = 300;
 
@@ -286,7 +286,7 @@ impl<'a> Reader<'a, '_> {
         let titles = part.titles.clone();
         let (mut table, names) = self.table(part, merges);
         let mut header = table.header.clone().skip(1);
-        let gap = header.rfind(|&i| table.lines[i].row > table.lines[i - 1].row + 1);
+        let gap = header.rfind(|&i| parted(&table, i));
         let Some(at) = names.or(gap) else {
             return vec![table];
         };
@@ -577,7 +577,7 @@ impl<'a> Reader<'a, '_> {
     fn continues(&self, table: &Table<'_>, first: usize, at: usize) -> bool {
         let lines = &table.lines;
         let line = &lines[at];
-        if !header_like(line) || line.row != lines[at - 1].row + 1 {
+        if !header_like(line) || parted(table, at) {
             return false;
         }
         if self.tied(table, first, at - 1, at) {
@@ -805,6 +805,19 @@ pub(crate) fn cell_at<'a>(line: &Line<'a>, column: u32) -> Option<&'a Cell> {
         .binary_search_by_key(&column, |c| c.column)
         .ok()
         .map(|i| &line.cells[i])
+}
+
+/// Whether an empty row parts line `at` from the line above it. A row that a name reaches down into
+/// is not empty.
+fn parted(table: &Table<'_>, at: usize) -> bool {
+    let (above, below) = (table.lines[at - 1].row, table.lines[at].row);
+    let named = |m: &Dimensions| {
+        let line = table.lines.partition_point(|line| line.row < m.start.0);
+        let line = table.lines.get(line).filter(|line| line.row == m.start.0);
+        line.is_some_and(|line| cell_at(line, m.start.1).is_some())
+    };
+    let mut tall = table.merges.iter().take_while(|m| m.start.0 <= above);
+    below > above + 1 && !tall.any(|m| m.end.0 + 1 >= below && named(m))
 }
 
 /// The cell whose merged range lies over this position at the top of the table.

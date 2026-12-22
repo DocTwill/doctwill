@@ -299,6 +299,49 @@ def test_stacked_header_and_merged_labels(tmp_path):
     assert packet["data"]["merged"] == ["C1:D1", "A3:A6"]
 
 
+def test_names_beside_a_taller_one_are_no_new_table(tmp_path):
+    # Three lines of names. The first names reach down beside the others, and only the last line is all bold.
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Cases"), book.add_format({"bold": True})
+        sheet.merge_range("A1:A3", "Offence")
+        sheet.merge_range("B1:C1", "Cases")
+        sheet.merge_range("D1:F1", "Persons")
+        sheet.merge_range("B2:B3", "2023")
+        sheet.merge_range("C2:C3", "2024", bold)
+        sheet.merge_range("D2:D3", "2023")
+        sheet.merge_range("E2:F2", "2024", bold)
+        sheet.write_row("E3", ["Men", "Women"], bold)
+        for i in range(200):
+            sheet.write_row(3 + i, 0, [f"Theft {i}", 7 * i, 8 * i, 9 * i, 5 * i, 4 * i])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    names = "Offence | Cases 2023 | Cases 2024 | Persons 2023 | Persons 2024 Men | Persons 2024 Women"
+    assert len(units) > 2 and all(names in unit["text"] and names in unit["excerpt"] for unit in units)
+
+
+@pytest.mark.parametrize("bold", [True, False])
+def test_an_empty_row_beside_a_taller_name_parts_no_names(tmp_path, bold):
+    # Below the lines of names one row is empty beside names that reach down into it. Then the columns are counted.
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Cases")
+        look = book.add_format({"bold": bold})
+        sheet.write(0, 0, "Persons by site", look)
+        sheet.merge_range("A2:A5", "Site", look)
+        sheet.merge_range("B2:B5", "Line", look)
+        sheet.merge_range("C2:D2", "Persons", look)
+        sheet.write_row("C3", ["Met", "Counted"], look)
+        sheet.write_row("A6", ["A", "B", 1, 2])
+        for i in range(400):
+            sheet.write_row(6 + i, 0, [f"Site {i}", i + 1, 7 * i, 8 * i])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "Site | Line | Persons Met | Persons Counted" in unit["text"], unit["text"][:300]
+
+
 def test_hidden_content_stays_out(tmp_path):
     f = tmp_path / "hidden.xlsx"
     with writer.Workbook(f) as book:
@@ -318,23 +361,6 @@ def test_hidden_content_stays_out(tmp_path):
         assert word not in said
 
 
-def test_status_says_what_is_missing(tmp_path):
-    openpyxl = pytest.importorskip("openpyxl")
-    book = openpyxl.Workbook()
-    book.active.title = "Totals"
-    book.active.append(["Item", "Cost"])
-    for r in range(2, 6):
-        book.active.append([f"Item {r}", r])
-    book.active["B7"] = "=SUM(B2:B5)"
-    book.create_sheet("Later")
-    f = tmp_path / "never-calculated.xlsx"
-    book.save(f)
-    (doc,) = doctwill.ingest(f)
-    assert doc.status == "partial"
-    assert "1 formula has no stored result, the first in Totals!B7." in doc.warnings[0]
-    # A sheet without a value is still a sheet of this workbook.
-    (empty,) = [p for p in doc.chunks if p["kind"] == "sheet"]
-    assert empty["text"] == "Later" and empty["evidence"][0]["sheet"] == "Later"
 def test_values_in_the_look_of_the_names_are_no_second_line_of_names(tmp_path):
     # The substances stand in bold type in every row, and the first one has no value
     f = tmp_path / "t.xlsx"
@@ -352,3 +378,20 @@ def test_values_in_the_look_of_the_names_are_no_second_line_of_names(tmp_path):
         assert "Score | Key | Substance | Number" in unit["text"] and "Substance Acid" not in unit["text"]
 
 
+def test_status_says_what_is_missing(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.active.title = "Totals"
+    book.active.append(["Item", "Cost"])
+    for r in range(2, 6):
+        book.active.append([f"Item {r}", r])
+    book.active["B7"] = "=SUM(B2:B5)"
+    book.create_sheet("Later")
+    f = tmp_path / "never-calculated.xlsx"
+    book.save(f)
+    (doc,) = doctwill.ingest(f)
+    assert doc.status == "partial"
+    assert "1 formula has no stored result, the first in Totals!B7." in doc.warnings[0]
+    # A sheet without a value is still a sheet of this workbook.
+    (empty,) = [p for p in doc.chunks if p["kind"] == "sheet"]
+    assert empty["text"] == "Later" and empty["evidence"][0]["sheet"] == "Later"

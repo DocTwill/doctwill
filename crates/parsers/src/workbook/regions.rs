@@ -5,7 +5,7 @@
 //! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
 //! words that `bands` takes for the names of another table. A plain table has none and stays whole.
 use super::{
-    layout::{Line, TITLE_ROWS, cell_at, is_label},
+    layout::{Line, NAMES, TITLE_ROWS, cell_at, is_label},
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
@@ -40,6 +40,8 @@ struct Cutter<'a, 'b> {
     book: &'a Book,
     sheet: &'a Sheet,
     merges: &'b [Dimensions],
+    /// The rows that a name reaches down to which is merged over some rows, and its column.
+    tall: Vec<(u32, u32)>,
     parts: Vec<Part<'a>>,
 }
 
@@ -178,10 +180,18 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
             groups.push((left, right, area.rows.clone()));
         }
     }
+    let tall = block.merges.iter().filter(|m| {
+        let rows = m.end.0 - m.start.0;
+        (1..NAMES as u32).contains(&rows) && sheet.at(m.start.0, m.start.1).is_some_and(is_label)
+    });
+    let tall = tall.flat_map(|m| (m.start.0 + 1..=m.end.0).map(|row| (row, m.start.1)));
+    let mut tall: Vec<_> = tall.collect();
+    tall.sort_unstable();
     let mut cutter = Cutter {
         book,
         sheet,
         merges: &block.merges,
+        tall,
         parts: Vec::new(),
     };
     let read = if block.areas.len() == 1 {
@@ -341,6 +351,16 @@ impl<'a> Cutter<'a, '_> {
         }
         let mut cuts: Vec<usize> = Vec::new();
         let mut last = None;
+        let left = lines.iter().map(|line| line.cells[0].column).min();
+        let tied = |at: usize| {
+            // A name beside two lines of names reaches down here, so that these go together.
+            let place = (lines[at].row, left.unwrap_or(0));
+            let from = self.tall.partition_point(|&tall| tall < place);
+            let right = lines[at].cells.last().map_or(0, |cell| cell.column);
+            let right = right.max(lines[at - 1].cells.last().map_or(0, |cell| cell.column));
+            let tall = self.tall.get(from);
+            tall.is_some_and(|&(row, column)| row == place.0 && column <= right)
+        };
         for run in &runs {
             let i = run.line;
             let goes_on = last.is_some_and(|l| l + 1 >= i);
@@ -354,7 +374,8 @@ impl<'a> Cutter<'a, '_> {
             }
             let about = |up| self.is_title(&lines[up]) || is_note(&lines, up);
             let data = at > TITLE_ROWS || !(0..at).all(about);
-            if data && (run.whole || at < i || gap(at)) && cuts.last().is_none_or(|&c| c < at) {
+            let apart = run.whole || at < i || gap(at);
+            if data && apart && !tied(at) && cuts.last().is_none_or(|&c| c < at) {
                 cuts.push(at);
             }
         }

@@ -992,6 +992,25 @@ def test_what_a_workbook_hides_is_counted_without_names_or_values(tmp_path):
 
 
 @pytest.mark.parametrize("make", [book, ods])
+def test_an_empty_row_beside_a_name_that_reaches_down_parts_no_header(tmp_path, make):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    rows = {
+        1: ["Year", "Total", None, None, "Sex"],
+        3: [None, "All", "Done", "Tried", "Men", "Women"],
+        **{4 + n: [f"{2014 + n}.", 1517 + n, 683 + n, 834 + n, 996 + n, 521 + n] for n in range(6)},
+    }
+    ranges = ["A1:A3", "B1:D1", "E1:F1"]
+    if make is book:
+        merge = [(r, rows[1]["ABCDEF".index(r[0])]) for r in ranges]
+        doc = make(path, rows, then=lambda wb, s: [s.merge_range(*m) for m in merge])
+    else:
+        doc = make(path, rows, merged=ranges)
+    (table,) = doc.tables
+    names = ["Year", "Total / All", "Total / Done", "Total / Tried", "Sex / Men", "Sex / Women"]
+    assert (table["headers"], table["header_rows"]) == (names, [1, 2, 3])
+
+
+@pytest.mark.parametrize("make", [book, ods])
 @pytest.mark.parametrize(
     "names",
     [
