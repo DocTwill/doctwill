@@ -39,6 +39,8 @@ mod covers;
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_heads.rs"]
+mod heads;
 #[path = "pdf_links.rs"]
 mod links;
 #[path = "pdf_merged.rs"]

@@ -5,6 +5,7 @@
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
 use super::covers::{self, Edges};
+use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use doctwill_core::{Merge, Shown, is_currency};
 use std::{collections::HashSet, ops::Range};
@@ -379,21 +380,70 @@ pub(super) enum Grid {
     Lines,
 }
 
-/// A table, lines, or nothing. `text` writes a field, and `edges` are the lines around the rows.
-pub(super) fn grid(rows: &[Row], edges: &Edges, text: impl Fn(&Cell) -> String) -> Option<Grid> {
-    if listing(rows) {
+/// A table, lines, or nothing. The first rows are a `head` whose columns the others show, `text`
+/// writes a field, and `edges` are the lines around the rows.
+pub(super) fn grid(
+    rows: &[Row],
+    head: usize,
+    edges: &Edges,
+    text: impl Fn(&Cell) -> String,
+) -> Option<Grid> {
+    let body = &rows[head..];
+    if listing(body) {
         return None;
     }
-    if let Some((fields, merges)) = layout(rows).and_then(|cols| assign(rows, &cols, edges, &text))
-    {
+    let cols = layout(body);
+    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, head, &cols, edges, &text)) {
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
-    let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
-    (wide >= 3 && wide * 2 >= rows.len()).then_some(Grid::Lines)
+    let wide = body.iter().filter(|r| r.cells.len() >= 3).count();
+    (wide >= 3 && wide * 2 >= body.len()).then_some(Grid::Lines)
+}
+
+/// How many of the rows above a table, the last ones, are its head. `limit` is the baseline of the
+/// text above them.
+pub(super) fn head(above: &[Row], body: &[Row], limit: f32, rules: &Rules) -> usize {
+    let Some(cols) = layout(body) else {
+        return 0;
+    };
+    let line = |r: &Row| heads::Line {
+        texts: r.cells.iter().map(|c| placed(c, &cols)).collect(),
+        words: r.cells.iter().map(cell_text).collect(),
+    };
+    let rows: Vec<heads::Line> = body.iter().take(heads::MAX_ROWS).map(line).collect();
+    let field = |line: &heads::Line| {
+        let mut row = vec![String::new(); cols.len()];
+        for (t, words) in line.texts.iter().zip(&line.words) {
+            row[t.first].push_str(words);
+        }
+        row
+    };
+    let table = heads::Body {
+        head: first_values(&rows.iter().map(field).collect::<Vec<_>>()),
+        low: body[body.len() - 1].low(),
+        columns: &cols,
+        rows,
+    };
+    table.takes(above.iter().rev().map(line).collect(), limit, rules)
+}
+
+/// A field with the columns that it stands over.
+fn placed(c: &Cell, cols: &[Column]) -> covers::Text {
+    let (first, last) = place(c, cols);
+    covers::Text {
+        first,
+        last,
+        x0: c.x0,
+        x1: c.x1,
+        top: c.top(),
+        low: c.low(),
+        em: c.em(),
+    }
 }
 
 fn assign(
     rows: &[Row],
+    head: usize,
     cols: &[Column],
     edges: &Edges,
     text: impl Fn(&Cell) -> String,
@@ -408,17 +458,10 @@ fn assign(
         let mut clash = false;
         let mut places = Vec::with_capacity(r.cells.len());
         for c in &r.cells {
-            let (at, to) = place(c, cols);
-            places.push(covers::Text {
-                first: at,
-                last: to,
-                x0: c.x0,
-                x1: c.x1,
-                top: c.top(),
-                low: c.low(),
-                em: c.em(),
-            });
-            spans += usize::from(to > at && r.cells.len() > 1);
+            let place = placed(c, cols);
+            let (at, to) = (place.first, place.last);
+            places.push(place);
+            spans += usize::from(to > at && r.cells.len() > 1 && n >= head);
             clash |= last.is_some_and(|l| at <= l);
             last = Some(to.max(last.unwrap_or(0)));
             let field = &mut line[at];
@@ -465,7 +508,8 @@ fn assign(
     let held: HashSet<(usize, usize)> = merges.iter().flat_map(below).collect();
     let held = |row: usize, column: usize| held.contains(&(row, column));
     let name = |row: usize, column: usize| fields[row][column].clone();
-    let wide = covers::across(&texts, cols, &held, &name, first_values(&fields), edges);
+    let values = first_values(&fields);
+    let wide = covers::across(&texts, cols, &held, &name, values, edges);
     for cover in wide {
         // The text stands in the first column that it covers.
         let at = texts[cover.row][cover.text].first;
@@ -482,7 +526,7 @@ fn assign(
 
 /// The first row with values in most of its fields behind the first one. Without such a row, the
 /// one below the first full row.
-fn first_values(fields: &[Vec<String>]) -> usize {
+pub(super) fn first_values(fields: &[Vec<String>]) -> usize {
     let filled = |row: &[String]| row.iter().skip(1).filter(|v| !v.is_empty()).count();
     let values = |row: &Vec<String>| {
         let value = |v: &&String| Shown::of(v) != Shown::Text;
@@ -540,7 +584,7 @@ fn table(rows: &[Row]) -> Option<usize> {
 
 /// Whether some rows are a table.
 pub(super) fn holds(rows: &[Row]) -> bool {
-    let grid = grid(rows, &Edges::of(&[], 0), |_| String::new());
+    let grid = grid(rows, 0, &Edges::of(&[], 0), |_| String::new());
     matches!(grid, Some(Grid::Table(_)))
 }
 
@@ -570,22 +614,26 @@ fn names(row: &Row, body: &[Row]) -> bool {
     })
 }
 
-// Numbered or bulleted items, and labels beside paragraphs, are prose.
-fn listing(rows: &[Row]) -> bool {
+/// Rows of two fields, if they are nearly all the rows with several.
+fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     let multi: Vec<&Row> = rows.iter().filter(|r| r.cells.len() >= 2).collect();
     let two = multi.iter().filter(|r| r.cells.len() == 2).count();
-    if two * 10 < multi.len() * 8 {
-        return false;
-    }
-    let marks = multi
-        .iter()
-        .filter(|r| enumerator(&cell_text(&r.cells[0])))
-        .count();
-    let long = multi
-        .iter()
-        .filter(|r| r.cells.iter().any(|c| c.length() > 240))
-        .count();
-    marks * 10 >= multi.len() * 8 || long * 2 >= multi.len()
+    (two * 10 >= multi.len() * 8).then_some(multi)
+}
+
+/// Whether rows are items with a sign or a number before each.
+pub(super) fn marked(rows: &[Row]) -> bool {
+    pairs(rows).is_some_and(|rows| {
+        let count = rows.iter();
+        let count = count.filter(|r| enumerator(&cell_text(&r.cells[0])));
+        count.count() * 10 >= rows.len() * 8
+    })
+}
+
+// Numbered or bulleted items, and labels beside paragraphs, are prose.
+fn listing(rows: &[Row]) -> bool {
+    let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
+    marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
 // Dotted leaders tie a page number to its title.
