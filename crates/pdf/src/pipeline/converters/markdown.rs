@@ -1567,11 +1567,13 @@ impl MarkdownOutputConverter {
                                     };
                                 after_word || before_word
                             };
+                    let sign_beside_word = sign_beside_word(&sorted, idx);
                     if !rtl_separator
                         && !numeric_separator
                         && !inline_code_symbol
                         && !standalone_code_brace
                         && !touching_inline_punct
+                        && !sign_beside_word
                         && !Self::is_rtl_unit(&sorted, idx)
                     {
                         continue;
@@ -2650,6 +2652,65 @@ fn split_leading_footnote_def(line: &str) -> Option<(FootnoteToken, String)> {
         return None;
     }
     Some((token, def.to_string()))
+}
+
+/// Signs in a row that are looked through for the word they belong to.
+const MAX_SIGNS_BESIDE_WORD: usize = 8;
+
+/// Whether the signs of a span stand beside a word on its line, or beside other
+/// signs that do, each as far from the next as a space at most: a bracket or an
+/// operator that a writer sets in a font of its own is part of the text, not an
+/// ornament. Dashes, bars, stars and dots also adorn a page number or a title,
+/// so they need a word on both sides. A soft hyphen, a control character or one
+/// for private use, as many fonts give their bullets, tells a reader nothing.
+fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let sign = &sorted[idx].span;
+    if sign.wmode != 0
+        || sign.mirrored
+        || sign.rotation_degrees != 0.0
+        || sign.bbox.width <= 0.0
+        || sign.artifact_type.is_some()
+        || sign
+            .text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{e000}'..='\u{f8ff}' | '\u{fffd}'))
+    {
+        return false;
+    }
+    // Signs of money and of percent stand in the columns of tables. Their loss
+    // is what calls for the reading of the page that keeps the rows of a table.
+    if sign.text.trim().chars().all(|c| "$€£¥%".contains(c)) {
+        return false;
+    }
+    let em = sign.font_size.max(1.0);
+    let word = |step: isize| {
+        let mut at = idx;
+        for _ in 0..MAX_SIGNS_BESIDE_WORD {
+            let Some(next) = at.checked_add_signed(step).filter(|&n| n < sorted.len()) else {
+                return false;
+            };
+            let (a, b) = (&sorted[at].span, &sorted[next].span);
+            let gap = (a.bbox.x - b.bbox.right()).max(b.bbox.x - a.bbox.right());
+            if b.rotation_degrees != 0.0
+                || (b.bbox.y - sign.bbox.y).abs() > em * 0.1
+                || !(-em * 0.25..=em).contains(&gap)
+                || (b.text.trim().is_empty() && b.bbox.width > em)
+            {
+                return false;
+            }
+            if b.text.chars().any(char::is_alphanumeric) {
+                return true;
+            }
+            at = next;
+        }
+        false
+    };
+    let adorns = |c: char| "|-\u{2010}\u{2011}\u{2012}–—―_~*•·.=".contains(c);
+    if sign.text.trim().chars().all(adorns) {
+        word(-1) && word(1)
+    } else {
+        word(-1) || word(1)
+    }
 }
 
 /// Find the adjacent body span for a candidate superscript marker at
