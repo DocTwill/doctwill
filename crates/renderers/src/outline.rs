@@ -2,7 +2,7 @@
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
 use crate::inline::{self, Marks, Span};
-use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described};
+use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described, scripts};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -167,7 +167,8 @@ impl Part<'_> {
 pub fn marks(format: Format) -> Marks {
     use Format::*;
     match format {
-        Txt | Csv | Tsv | Json | Jsonl | Xlsx | Xlsm | Xls | Ods | Dxf | Dwg => Marks::None,
+        Txt | Csv | Tsv | Json | Jsonl | Dxf | Dwg => Marks::None,
+        Xlsx | Xlsm | Xls | Ods => Marks::Scripts,
         _ => Marks::Markdown,
     }
 }
@@ -663,7 +664,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(pipe_unescape(raw), self.marks),
+                    spans: cell_spans(unescape(raw, pipe_unescape, self.marks), self.marks),
                 })
                 .collect();
             rows.push(Row {
@@ -748,7 +749,8 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            cells.push((column, rowspan, colspan, Cow::Owned(html_unescape(body))));
+                            let text = unescape(body, html_unescape, self.marks);
+                            cells.push((column, rowspan, colspan, text));
                             column += colspan.max(1) - 1;
                         }
                     }
@@ -774,7 +776,8 @@ impl<'a> Walker<'a> {
                             let field = field.strip_suffix(" ⊕").unwrap_or(field);
                             let (rowspan, colspan) =
                                 merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
-                            cells.push((c + 1, rowspan, colspan, pipe_unescape(field)));
+                            let text = unescape(field, pipe_unescape, self.marks);
+                            cells.push((c + 1, rowspan, colspan, text));
                         }
                     }
                 }
@@ -800,7 +803,7 @@ impl<'a> Walker<'a> {
                         _ => None,
                     };
                     let spans = match raw.get(&(r, column)) {
-                        Some(text) => inline::spans(text, self.marks),
+                        Some(&text) => cell_spans(text.into(), self.marks),
                         None => cell_spans(text, self.marks),
                     };
                     out.push(Cell {
@@ -967,16 +970,34 @@ fn pipe_unescape(field: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The text of a cell without what its writer escaped. The tags of raised and lowered text in a
+/// workbook become marks first: then a tag that the cell itself holds is no other sign than any.
+fn unescape(text: &str, unescape: fn(&str) -> Cow<'_, str>, marks: Marks) -> Cow<'_, str> {
+    match marks {
+        Marks::Scripts => match scripts::untagged(text) {
+            Cow::Borrowed(text) => unescape(text),
+            Cow::Owned(text) => unescape(&text).into_owned().into(),
+        },
+        _ => unescape(text),
+    }
+}
+
 /// The spans of a cell, borrowing its text where unescaping left it unchanged.
 fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
+    fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
+        match marks {
+            Marks::Scripts => inline::scripted(text),
+            _ => inline::spans(text, marks),
+        }
+    }
     match text {
-        Cow::Borrowed(text) => inline::spans(text, marks),
-        Cow::Owned(text) => inline::owned(inline::spans(&text, marks)),
+        Cow::Borrowed(text) => spans(text, marks),
+        Cow::Owned(text) => inline::owned(spans(&text, marks)),
     }
 }
 
 /// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;`, `&gt;` and `<br> `.
-fn html_unescape(body: &str) -> String {
+fn html_unescape(body: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     while let Some(at) = rest.find(['&', '<']) {
@@ -1001,7 +1022,7 @@ fn html_unescape(body: &str) -> String {
         rest = &tail[len..];
     }
     out.push_str(rest);
-    out
+    out.into()
 }
 
 enum Written<'t> {

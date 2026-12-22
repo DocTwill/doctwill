@@ -973,8 +973,9 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
     doc = doctwill.load_bytes("range.ods", packaged(setting))
     assert "There" in doc.content and "Last" in doc.content
     assert "Table A" not in doc.content
-    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
-        doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=1 << 20)
+    # Nobody reads the ranges, so they do not count.
+    short = doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=2 << 20)
+    assert short.to_dict() == doc.to_dict() and not doc.warnings
     with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
         doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))
     doc = doctwill.load_bytes("blank.ods", packaged("", "<table:table-cell/>" * 260_000))
