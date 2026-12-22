@@ -14,7 +14,7 @@ type Id = Option<u32>;
 /// Walk the tree in drawing order. Shapes with a position are read first
 /// in top-to-bottom, left-to-right order by the shared reader. Our earlier
 /// slide pass has already removed the transforms that should not reorder it.
-fn ordered(shapes: &[Shape]) -> (Id, Vec<&Shape>) {
+pub(super) fn ordered(shapes: &[Shape]) -> (Id, Vec<&Shape>) {
     let mut leaves = Vec::new();
     let mut title = None;
     let mut todo: Vec<_> = shapes.iter().rev().collect();

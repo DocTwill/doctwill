@@ -250,7 +250,8 @@ fn refused(error: office_oxide::OfficeError, name: &str) -> Error {
 /// Most packages do not need a second visit. The shared reader gives an
 /// empty relationship when it guessed a slide by file name and no styles
 /// when it did not recognise a single style id. Master and layout links
-/// have a visible effect only in the static text that reaches the reader.
+/// have a visible effect only in the static text that reaches the reader,
+/// and pictures as bullets only where the body text of a slide says nothing.
 pub(super) fn open(
     bytes: bytes::Bytes,
     kind: Office,
@@ -275,8 +276,10 @@ pub(super) fn open(
         bytes = bytes::Bytes::from(patched);
         document = read(bytes.clone());
     }
+    let mut dots = false;
     let (order, styles, fixed) = if let Ok(doc) = &document {
         if let Some(deck) = doc.as_pptx() {
+            dots = super::bullets::undeclared(deck);
             (
                 deck.presentation
                     .slides
@@ -303,7 +306,9 @@ pub(super) fn open(
     } else {
         (kind == Office::Pptx, false, false)
     };
-    if !order && !styles && !fixed {
+    // Only their fixed text calls for a look at what layouts and masters hide.
+    let hides = order || fixed;
+    if !hides && !styles && !dots {
         return document;
     }
     let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
@@ -313,21 +318,21 @@ pub(super) fn open(
         .filter(|n| {
             (order && n == "ppt/presentation.xml")
                 || (styles && n == "word/styles.xml")
-                || ((order || fixed)
+                || ((hides || dots)
                     && (n.starts_with("ppt/slideLayouts/") || n.starts_with("ppt/slideMasters/"))
                     && n.ends_with(".xml"))
         })
         .map(|n| n.into_owned())
         .collect();
     let deck = document.as_ref().ok().and_then(Document::as_pptx);
-    let unshown = deck.map(unshown).unwrap_or_default();
+    let unshown = deck.filter(|_| hides).map(unshown).unwrap_or_default();
     let mut parts = HashMap::new();
     for name in names {
         if unshown.contains(&name) {
             parts.insert(name, super::slides::EMPTY.to_owned());
             continue;
         }
-        let drawn = name.starts_with("ppt/slide");
+        let drawn = hides && name.starts_with("ppt/slide");
         package.broken = false;
         let xml = match package::text(&mut package, &name) {
             Ok(xml) => xml,
@@ -343,7 +348,12 @@ pub(super) fn open(
         if lost && drawn {
             fixed_text.lost.push(name.clone());
         }
-        if let Some(changed) = visible.flatten().or(normal) {
+        let shown = visible.flatten();
+        let dotted = (shown.as_deref().or(xml).filter(|_| dots)).and_then(super::bullets::dots);
+        let changed = dotted.or(shown);
+        let signs =
+            (changed.as_deref().or(xml).filter(|_| drawn)).and_then(super::slides::draw_signs);
+        if let Some(changed) = signs.or(changed).or(normal) {
             parts.insert(name, changed);
         }
     }
