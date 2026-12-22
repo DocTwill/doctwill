@@ -13939,7 +13939,10 @@ impl PdfDocument {
     /// corpus discriminator PDFs (see `examples/classify_probe.rs`). Returns the
     /// gutter X on accept, else `None` (caller keeps prior behaviour).
     fn classifier_column_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
-        Self::classifier_columns(spans).map(|(gutter, ..)| gutter)
+        let (gutter, left, right) = Self::classifier_columns(spans)?;
+        // A half with a gutter of its own is no column: the page has more than two.
+        let parted = |half: &[usize]| Self::gutter_within(spans, half, 1).is_some();
+        (!parted(&left) && !parted(&right)).then_some(gutter)
     }
 
     /// The same gutter with the spans on its left and on its right.
@@ -14534,7 +14537,8 @@ impl PdfDocument {
         });
         let mut out: Vec<TextSpan> = Vec::with_capacity(src.len());
         let mut col_buf: Vec<TextSpan> = Vec::new();
-        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>| {
+        // `next` is the place of the full-width line that follows.
+        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>, next: Option<f32>| {
             if buf.is_empty() {
                 return;
             }
@@ -14572,36 +14576,36 @@ impl PdfDocument {
             let left_bottom = bottom_y(&left);
             // A column that runs on below the end of the other one is a column
             // still, as on the last page of an article. The block stands apart
-            // from it, by more than a blank line between two paragraphs.
-            let apart = |column: &[TextSpan], bottom: f32| {
-                if gutter.is_none() {
-                    return true;
-                }
+            // from it, by more than a blank line between two paragraphs. So does
+            // the title of a full-width text, which stands nearer to that text.
+            let apart = |column: &[TextSpan], bottom: f32| -> Option<f32> {
                 let mut lines: Vec<f32> = column.iter().map(|s| s.bbox.y).collect();
                 lines.sort_by(|a, b| b.total_cmp(a));
                 lines.dedup_by(|lower, upper| *upper - *lower <= 3.0);
                 let below = lines.partition_point(|y| *y >= bottom - line_h);
-                if below == 0 || below == lines.len() {
-                    return true;
+                if below == 0 {
+                    return lines.first().copied();
                 }
-                let over = lines[below - 1] - lines[below];
                 let mut steps: Vec<f32> = lines.windows(2).map(|w| w[0] - w[1]).collect();
                 steps.sort_by(f32::total_cmp);
-                over > 2.2 * steps[steps.len() / 2]
+                let usual = *steps.get(steps.len() / 2)?;
+                let under = lines.last().zip(next).map(|(last, next)| last - next);
+                let begins = |&k: &usize| {
+                    let over = lines[k - 1] - lines[k];
+                    let nearer = under.is_some_and(|under| over > under);
+                    over > 2.2 * usual && (k == below || nearer)
+                };
+                (below..lines.len()).find(begins).map(|k| lines[k])
             };
             let mut trailing: Vec<TextSpan> = Vec::new();
-            if right.len() >= 2 && apart(&left, right_bottom) {
-                left.retain(|s| {
-                    let below = s.bbox.y < right_bottom - line_h;
-                    if below {
-                        trailing.push(s.clone());
-                    }
-                    !below
-                });
-            }
-            if left.len() >= 2 && apart(&right, left_bottom) {
-                right.retain(|s| {
-                    let below = s.bbox.y < left_bottom - line_h;
+            let (lefts, rights) = (left.len(), right.len());
+            for (column, others, bottom) in [
+                (&mut left, rights, right_bottom),
+                (&mut right, lefts, left_bottom),
+            ] {
+                let top = apart(column, bottom).filter(|_| others >= 2);
+                column.retain(|s| {
+                    let below = top.is_some_and(|top| s.bbox.y <= top);
                     if below {
                         trailing.push(s.clone());
                     }
@@ -14685,13 +14689,13 @@ impl PdfDocument {
             if is_band {
                 // Full-width band row: flush the columns above it, then emit the
                 // band whole (left→right), keeping it out of the column stream.
-                flush(&mut col_buf, &mut out);
+                flush(&mut col_buf, &mut out, Some(y0));
                 out.append(&mut row);
             } else {
                 col_buf.append(&mut row);
             }
         }
-        flush(&mut col_buf, &mut out);
+        flush(&mut col_buf, &mut out, None);
         *spans = out;
     }
 
