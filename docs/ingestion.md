@@ -234,7 +234,7 @@ For procedures and controls, inspect `program.nodes` for source locations, summa
 | Status | Meaning | Suggested handling |
 |---|---|---|
 | `ok` | Searchable content is available. Review any notices. | Index the passage and store its evidence |
-| `partial` | A warning or incomplete relationship affects the result. It may have no packets. | Preserve the warning and inspect any affected packets before relying on them |
+| `partial` | A warning or incomplete relationship affects the result. It may have no packets. Worksheets, CSV files and texts that end at a [limit](loaders.md#loader-options) are partial too. | Preserve the warning and inspect any affected packets before relying on them |
 | `needs_ocr` | No usable transcription is available | Queue for approved OCR if needed |
 | `empty` | No searchable primary content | Keep the receipt, skip embedding |
 | `unsupported` | No supported reader was identified | Route to a different loader |
