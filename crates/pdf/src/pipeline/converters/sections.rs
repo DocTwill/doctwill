@@ -114,6 +114,14 @@ pub fn numbered_title(text: &str) -> Option<&str> {
     (opens && !stops && !title.ends_with(PAUSES) && !sentence && !value).then_some(title)
 }
 
+/// Whether a text ends as a sentence does or as the words before a list do, or has the full stop of
+/// a script in which that is nothing but the end of a sentence.
+pub(super) fn stops(text: &str) -> bool {
+    let close = |c: char| c.is_whitespace() || "\"'”’»)]」』）".contains(c);
+    let end = text.trim_end_matches(close);
+    end.ends_with(COLONS) || end.ends_with('.') || text.contains(&STOPS[1..])
+}
+
 /// Whether a text begins with a Chinese or Japanese unit, so that the number before it counts.
 fn counted(text: &str) -> bool {
     let mut letters = text.chars();
