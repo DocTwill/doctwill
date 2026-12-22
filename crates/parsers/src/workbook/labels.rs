@@ -660,10 +660,10 @@ impl<'a> Labels<'a> {
         let number = current.is_none_or(|c| c.kind != Kind::Text);
         let mut text = false;
         let mut data = false;
-        let mut next = table.lines.get(at).map(|line| line.row);
+        let mut next = table.lines.get(at).map(|line| line.at);
         for line in table.lines[table.body..at].iter().rev().take(AROUND) {
             if !report
-                && (next.is_some_and(|n| n > line.row + 1)
+                && (next.is_some_and(|n| n > line.at + 1)
                     || (line.cells.len() > 1
                         && current.is_some()
                         && table
@@ -673,7 +673,7 @@ impl<'a> Labels<'a> {
             {
                 return false;
             }
-            next = Some(line.row);
+            next = Some(line.at);
             if let Some(cell) = cell_at(line, column) {
                 if number && cell.kind == Kind::Text {
                     if self.heads(cell, None)
@@ -1151,7 +1151,7 @@ impl<'a> Labels<'a> {
                 return None;
             }
             match self.headings[sheet][position].source {
-                headings::Source::Own => return Some(table.name(i, LABEL)),
+                headings::Source::Own => return Some(table.told(i, LABEL)),
                 headings::Source::Unknown => return None,
                 headings::Source::Previous(row) => {
                     let prior = self.position(sheet, row, column)?;

@@ -64,7 +64,7 @@ For a CSV file with an unclosed quote, `rows()` can return the remaining lines i
 
 ## Selecting the XLS reader
 
-The `xls_engine` option belongs to the typed `read_workbook` API. The document converter reads XLS in Rust. Install LibreOffice separately if you use the typed compatibility route.
+The `xls_engine` option belongs to the typed `read_workbook` API. The document converter reads XLS in Rust and has no such option.
 
 ~~~python
 from doctwill import read_workbook
@@ -76,15 +76,17 @@ with read_workbook("historical.xls", xls_engine="auto") as book:
                 print(sheet.name, row.number, row.values)
 ~~~
 
-- `auto` selects the direct BIFF8 reader for supported tables. Older or unrecognized containers and workbooks with formulas, embedded objects, drawings, notes or hyperlinks use the existing LibreOffice compatibility path. The rich route requires LibreOffice. A reader limit, unsupported encryption or corrupt data inside a claimed BIFF8 workbook raises an error.
-- `native` prevents conversion. An unsupported legacy workbook raises `UnsupportedFormatError`. This option is appropriate for workers without LibreOffice or callers that forbid subprocesses.
-- `libreoffice` explicitly requests the former conversion path. Use this to replay imports dependent on converted display hints, inferred merges or rounded numbers.
+- `auto` reads the workbooks of Excel 2 to Excel 2003 in this process and starts no other program. Formulas have the values that the file stores, and their text with `include_formulas=True`. Notes, hyperlinks, pictures, charts and hidden or very hidden sheets come out as they do for XLSX. A damaged workbook gives what is left of it, and `warnings` names what is missing. A reader limit, a password or a file without any readable sheet raises an error.
+- `native` does the same. It stays for callers that name it.
+- `libreoffice` converts the workbook with LibreOffice first, which you install separately. Use this to replay imports that depend on that conversion.
 
-The switch applies to BIFF input, including an XLS workbook named with an XLSX suffix. Native BIFF8 reads hold the decoded workbook in memory and serve bounded batches from it. The reader enforces a cell budget on the expanded grid. A very sparse range can reach that limit even with fewer populated cells. The CSV and XLSX row paths remain incremental.
+LibreOffice calculates many formulas anew, rounds numbers to fifteen digits, turns a text centered across cells into a merged range and writes chart sheets as worksheets. `auto` calculates nothing. A formula whose result the file leaves out is in `uncached_formulas`, as in XLSX.
+
+The switch applies to BIFF input, including an XLS workbook named with an XLSX suffix. Native reads hold the decoded workbook in memory and serve bounded batches from it. The reader enforces a cell budget on the expanded grid. A very sparse range can reach that limit even with fewer populated cells. The CSV and XLSX row paths remain incremental.
 
 The native XLS reader can open supported workbooks protected with Excel’s built-in default password. For XLSX and XLSM, see the encrypted workbook limits below. If a workbook requires a password from you, supply an unlocked copy.
 
-The native path preserves the number represented in the source. Converting through LibreOffice can round that number or localize format strings. A centered label spanning blank cells supplies header context without creating a new merged range or filling blank data cells. Check these differences before replacing stored typed results. Use the same loader version and options for replay.
+A centered label spanning blank cells heads their columns as a merged cell does. It creates no merged range and fills no blank data cells. Check the differences from a LibreOffice conversion before replacing stored typed results. Use the same loader version and options for replay.
 
 ## Limits for Office and OpenDocument packages
 

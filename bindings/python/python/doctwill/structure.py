@@ -8,6 +8,8 @@ from collections import Counter
 from dataclasses import replace
 from statistics import median
 
+from ._index import heading_text
+
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
     r"^(?:(?:chapter|part|appendix|annex|book|volume)\s+(?:[A-Z]|\d+|[IVXLCDM]+)\b|第[零〇一二三四五六七八九十百千兩0-9]+[編章篇]|[壹貳參肆伍陸柒捌玖拾佰]+\s*、)",
@@ -353,7 +355,7 @@ def _column_names(node, lookup, back, known, inherited=frozenset()):
             break
         seen.add(node.id)
         chain.append(node.id)
-        if node.id not in inherited:
+        if node.id not in inherited and not node.attributes.get("unnamed"):
             found = rule_names(node.text or "")
             if found:
                 break
@@ -382,7 +384,7 @@ def inherited_names(graph, lookup):
     that row is data. A Markdown part gets the line of names, an HTML part the names of each of its columns."""
     from ._merged import _first_row
 
-    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    inherited = _without_names(graph, lookup)
     if not inherited:
         return {}
     back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
@@ -407,6 +409,47 @@ def inherited_names(graph, lookup):
     return found
 
 
+def _without_names(graph, lookup):
+    """The parts that go on with a table of an earlier page and name no columns: the reader says so of a part that
+    prints no header as the first one does, or no row of the part reads like names."""
+    return {
+        e["source"]
+        for e in graph.relations
+        if e["type"] == "continues"
+        and (e.get("inherited") or e["source"] in lookup and lookup[e["source"]].attributes.get("unnamed"))
+    }
+
+
+def naming_tables(graph, lookup):
+    """The same as `inherited_names` for the tables that the native code cuts: for each later part without names of its
+    own, the ID of the part that names its columns."""
+    later = _without_names(graph, lookup)
+    if not later:
+        return {}
+    back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
+    heads, found = {}, {}
+    for key in later:
+        table = graph._table(lookup[key]) if key in lookup else None
+        if table is None:
+            continue
+        chain, at = {}, back.get(key)
+        while at not in heads and at in lookup and at not in chain:
+            chain[at] = None
+            if at not in later:
+                heads[at] = None if lookup[at].attributes.get("unnamed") else at
+                break
+            at = back.get(at)
+        head = heads.get(at)
+        heads.update(dict.fromkeys(chain, head))
+        first = graph._table(lookup[head]) if head else None
+        if not first or first["columns"] != table["columns"]:
+            continue
+        # The same names printed again are the header of this part.
+        if not table["header_rows"] or table["headers"] != first["headers"]:
+            found[key] = head
+    return found
+
+
 def _header_of(node, lookup, back, heads, inherited):
     """The header of a merged table, as `header()` reads it, from the part that heads the table: the first part
     back from `node` that is not itself without a header. `heads` holds the answer of each part already read, for
@@ -421,7 +464,7 @@ def _header_of(node, lookup, back, heads, inherited):
         seen.add(node.id)
         chain.append(node.id)
         if node.id not in inherited:
-            found = header((node.text or "").split("\n"))
+            found = None if node.attributes.get("unnamed") else header((node.text or "").split("\n"))
             break
         node = lookup.get(back.get(node.id))
     for key in chain:
@@ -444,7 +487,7 @@ def _link_index(graph, lookup):
     links = {}
     # The part of a table that each later part continues, back to the part that names its columns.
     back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
-    inherited = {e["source"] for e in graph.relations if e["type"] == "continues" and e.get("inherited")}
+    inherited = _without_names(graph, lookup)
     known = {}
     for edge in graph.relations:
         key = edge["source"]
@@ -579,12 +622,12 @@ def _without_furniture(text, ancestors, furniture):
     it to drown, and a number alone names nothing."""
     lines, changed = text.split("\n"), False
     for i, line in enumerate(lines):
-        parts = line.split(" › ")
+        parts = heading_text(line).split(" › ")
         if not all(p in ancestors for p in parts):
             continue
-        kept = " › ".join(p for p in parts if _shape(p) not in furniture)
-        if kept != line:
-            lines[i], changed = kept or None, True
+        kept = [p for p in parts if _shape(p) not in furniture]
+        if len(kept) < len(parts):
+            lines[i], changed = " › ".join(kept) or None, True
     kept = "\n".join(line for line in lines if line is not None)
     return kept if changed and any(c.isalpha() for c in kept) else text
 

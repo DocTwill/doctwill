@@ -685,10 +685,21 @@ impl<'a> Group<'a> {
         }
         let shared = |x0: f32, x1: f32| p.x1.min(x1) - p.x0.max(x0);
         let narrow = (p.x1 - p.x0).min(cell.x1 - cell.x0).max(0.1);
-        let drop = cell.lines.last().unwrap().y - p.y;
+        let last = cell.lines.last().unwrap();
+        let drop = last.y - p.y;
+        // The sign of an item stands alone below a sentence of the field, and `p` is its text.
+        let item = drop.abs() < 0.3 * em
+            && (-0.1 * em..4. * em).contains(&(p.x0 - last.x1))
+            && names_item(&last.text());
         if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
+        } else if item {
+            let mut line = cell.lines.pop().unwrap();
+            line.x1 = p.x1;
+            line.em = p.em;
+            line.bits.extend(p.bits.iter().cloned());
+            cell.push(line);
         } else if p.x0 > left - 0.3 * em
             && drop > 0.45 * em
             && drop < 3.3 * em
@@ -709,6 +720,12 @@ impl<'a> Group<'a> {
         self.x1 = self.x1.max(p.x1);
         None
     }
+}
+
+/// Whether a text is the sign or the number of an item. Digits alone can be a value.
+fn names_item(text: &str) -> bool {
+    let digits = |c: char| c.is_ascii_digit() || c.is_whitespace();
+    super::columns::enumerator(text) && !text.chars().all(digits)
 }
 
 /// Visible pieces of a page in paint order, or none if the page needs a
@@ -1136,8 +1153,9 @@ pub(crate) fn rebase_shared<'a>(
         let s = &spans[i];
         let (c, x) = (s.text.chars().next(), s.char_x_offsets.first());
         let (c, n) = key(c.unwrap_or(' '), x.copied().unwrap_or(s.bbox.x));
-        // pdf_oxide moves a script down by at most half the size of its base.
-        let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + 0.5 * size + 0.01);
+        // The reader moves a script down by at most this share of its base.
+        let most = doctwill_pdf::extractors::text::SCRIPT_RISE * size + 0.01;
+        let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + most);
         let own = (n.saturating_sub(1)..=n.saturating_add(1))
             .filter_map(|n| at.get(&(c, n)))
             .find_map(|ys| {
@@ -1667,6 +1685,27 @@ pub(crate) mod tests {
             .map(|(b, link)| (b.text, *link))
             .collect();
         assert_eq!(found, [("see ", None), ("https://x.org now", Some(7))]);
+    }
+
+    /// A digit gets its baseline back from as high as the reader takes it for
+    /// a script; a glyph that stands higher belongs to the line above.
+    #[test]
+    fn a_digit_behind_a_number_gets_its_baseline_back() {
+        for (rise, back) in [(0.35, true), (0.65, true), (0.7, false)] {
+            let mut script = run("2", 15., 100., 3.5, 1);
+            script.font_size = 6.;
+            let spans = [run("126", 0., 100., 5., 0), script];
+            let y = 100. + rise * spans[0].font_size;
+            let glyph = TextChar {
+                char: '2',
+                origin_x: 15.,
+                origin_y: y,
+                font_size: 6.,
+                ..TextChar::default()
+            };
+            let found = rebase(&spans, || Some(vec![glyph]))[1].bbox.y;
+            assert_eq!(found, if back { y } else { 100. }, "{rise}");
+        }
     }
 
     // Many scripts behind numbers at one place on one baseline, and as many

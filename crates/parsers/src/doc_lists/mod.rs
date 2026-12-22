@@ -42,8 +42,8 @@ pub(super) struct Labels {
     notes: notes::Notes,
     forms: forms::Forms,
     boxes: boxes::Boxes,
-    /// Whether each paragraph of the body with text says that it is a heading, if that is known.
-    stated: Option<Vec<bool>>,
+    /// What the file says about each paragraph of the body with text, if that is known.
+    said: Option<Vec<guesses::Said>>,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
 }
@@ -141,7 +141,7 @@ impl Labels {
         let data = file.open_stream("Data").unwrap_or_default();
         self.forms = forms::Forms::mark(&mut doc, &table, &data).unwrap_or_default();
         let expanded = expanded || self.forms.any();
-        let mut stated = Vec::new();
+        let mut said = Vec::new();
         let complete = records::paragraphs(
             &mut doc,
             &table,
@@ -151,7 +151,7 @@ impl Labels {
             &mut notes,
             |kind, story, props, visible, hidden| {
                 if visible && kind == Part::Body {
-                    stated.push(props.title || props.outline.is_some_and(|level| level < 9));
+                    said.push(guesses::Said::of(&props));
                 }
                 if !numbered || *available == 0 {
                     return Some(());
@@ -197,7 +197,7 @@ impl Labels {
             },
         );
         if let Some(withheld) = complete {
-            self.stated = Some(stated);
+            self.said = Some(said);
             self.boxes = std::mem::take(&mut anchors.boxes);
             self.pictures = anchors.resolve(&doc, &table, &data);
             if withheld.conflict {
@@ -224,7 +224,7 @@ impl Labels {
     /// The text of a file before Word 97, in the right language and without what Word hides.
     fn before_97(&mut self, mut doc: Vec<u8>) {
         // The shared reader does not read the styles of these files.
-        self.stated = Some(Vec::new());
+        self.said = Some(Vec::new());
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -294,13 +294,13 @@ impl Labels {
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
         guesses::correct(ir, || {
-            self.stated.take().or_else(|| {
+            self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
                     ..Self::default()
                 };
                 again.collect(bytes, &mut 0)?;
-                again.stated
+                again.said
             })
         });
         let mut slots: [Slots<'_>; 7] = Default::default();

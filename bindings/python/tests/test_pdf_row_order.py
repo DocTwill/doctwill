@@ -233,8 +233,8 @@ def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
         ]
     ):
         page.drawString(56, 473.8 - 13 * i, line)
-    page.drawString(56, 430, "£200")
-    page.drawString(56, 400, "200")
+    for i, line in enumerate(["£200", "200", "ISLE OF ELD", "Isle of Eld"]):
+        page.drawString(56, 430 - 30 * i, line)
     page.save()
     doc = doctwill.load(path)
     assert tables(doc.content) == [rows]
@@ -248,7 +248,74 @@ def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
         f"{second} all files; given the right file, behind them. No second judge graded the answers.",
         "£200",
         "200",
+        "ISLE OF ELD",
+        "Isle of Eld",
     ]
+
+
+def test_labels_in_larger_type_over_narrow_columns_leave_the_rows_whole(tmp_path):
+    """The columns stand so near to each other that one reading of the page takes each label for a heading."""
+    path = tmp_path / "prices.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 10)
+    page.drawString(
+        56, 730, "The prices of the makers at the end of the second quarter, with the change since then."
+    )
+    columns = [197 + 30 * k for k in range(6)]
+    page.setFont("Helvetica-Bold", 14.4)
+    for y, labels in [
+        (684, "Market Forward Price/ Book PEG Sales"),
+        (674, "Book PEG Sales Yield Growth Margin"),
+    ]:
+        for x, label in zip(columns, labels.split(), strict=True):
+            page.drawRightString(x, y, label)
+    page.setFont("Helvetica", 9)
+    rows = []
+    for i, name in enumerate(
+        ["Aldby", "Barrow Works", "Corley", "Denham", "Elsdon", "Fenby", "Garth", "Holt"]
+    ):
+        # Each row lacks one or two values.
+        row = [f"{(i * 7 + k * 13) % 90 + 1}.{(i + 3 * k) % 10}" for k in range(6)]
+        row = ["" if (i * 3 + k) % 5 == 4 else value for k, value in enumerate(row)]
+        rows.append([name, *row])
+        page.drawString(57, 664 - 10 * i, name)
+        for x, value in zip(columns, row, strict=True):
+            page.drawRightString(x, 664 - 10 * i, value)
+    page.setFont("Helvetica", 10)
+    page.drawString(56, 560, "All prices are those of the last day of the quarter and hold for one share.")
+    page.save()
+    doc = doctwill.load(path)
+    assert tables(doc.content) == [rows]
+    assert not [line for line in doc.content.split("\n") if line.startswith("#")]
+
+
+def test_words_that_stand_below_each_other_by_chance_are_no_table(tmp_path):
+    """Notes in type of one width, each word painted by itself, as the software of a scanner writes them."""
+    path = tmp_path / "notes.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Courier", 10)
+    notes = """\
+     3. Elsdon order by by 481:2, policy the papers 119 on trade of
+the 77:2, report the ministry north files and north 178:2, files
+ministry the and the.
+
+     4. Irby 399 467, 215, order papers 390, papers 389 its 273:2,
+from on later 221:2, the by.
+
+     5. Garth of and its 451:2, 62, on 419, ministry 137, 361:2,
+96, 50, files 141.
+
+     6. Fenby on later order of 244 the 37, 494 389:2, 78:2, 156
+166 499:2, 283:2, 493, ministry."""
+    y = 700
+    for line in notes.split("\n"):
+        for word in re.finditer(r"\S+", line):
+            page.drawString(72 + 6 * word.start(), y, word[0])
+        y -= 15 if line else 10
+    page.save()
+    doc = doctwill.load(path)
+    assert tables(doc.content) == []
+    assert doc.content.split() == notes.split()
 
 
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):

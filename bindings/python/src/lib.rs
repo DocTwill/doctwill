@@ -214,6 +214,7 @@ struct Located<'a> {
 /// document until a passage includes them separately from its text.
 #[derive(serde::Serialize)]
 struct TableLayout<'a> {
+    start_block: usize,
     rows: usize,
     columns: usize,
     merges: bool,
@@ -221,6 +222,13 @@ struct TableLayout<'a> {
     titled: bool,
     range: Option<&'a str>,
     parent_cell: Option<&'a doctwill::ParentCell>,
+    header_rows: &'a [usize],
+    header_table: Option<usize>,
+    /// Whether the table begins with the names that the reader repeats from the page before.
+    repeats: bool,
+    /// The names of the columns, for a PDF: its tables go on over pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers: Option<&'a [String]>,
 }
 
 create_exception!(
@@ -387,11 +395,13 @@ impl PyDocument {
         view(py, &self.0.tables)
     }
     fn _table_layout(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let pdf = self.0.metadata.format == doctwill::Format::Pdf;
         let layout: Vec<_> = self
             .0
             .tables
             .iter()
             .map(|table| TableLayout {
+                start_block: table.start_block,
                 rows: table.rows,
                 columns: table.columns,
                 merges: !table.merges.is_empty(),
@@ -399,6 +409,10 @@ impl PyDocument {
                     && (table.merges.iter()).any(|merge| merge.colspan >= table.columns),
                 range: table.range.as_deref(),
                 parent_cell: table.parent_cell.as_ref(),
+                header_rows: &table.header_rows,
+                header_table: table.header_table,
+                repeats: table.end_block - table.start_block > table.rows,
+                headers: pdf.then_some(table.headers.as_slice()),
             })
             .collect();
         view(py, &layout)
@@ -480,9 +494,12 @@ impl PyDocument {
         view(py, &parts)
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
-    /// Each comes with the blocks above the table that it shows, and with its first and last row:
-    /// those of the table, and those of the sheet or file.
-    #[pyo3(signature=(table, size, lead, measure=None, counter=None))]
+    /// Each comes with the blocks beside the table that it shows, and with its first and last row:
+    /// those of the table, and those of the sheet or file. `caption` is the block of the caption
+    /// and `names` the names of the columns, where the caller knows them. With `lines`, each title
+    /// above the rows has a line of its own.
+    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, caption=None, names=None, lines=false))]
+    #[allow(clippy::too_many_arguments)]
     fn _table_passages(
         &self,
         py: Python<'_>,
@@ -491,6 +508,9 @@ impl PyDocument {
         lead: &str,
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
+        caption: Option<usize>,
+        names: Option<Vec<String>>,
+        lines: bool,
     ) -> PyResult<Vec<TablePassage>> {
         let doc = &self.0;
         let mut local = token_count::Counter::default();
@@ -513,20 +533,31 @@ impl PyDocument {
                 measure: &count,
                 bytes: measure.is_none(),
             };
-            let style = doctwill::Style { lead, rule: true };
+            let style = doctwill::Style {
+                lead,
+                rule: true,
+                lines,
+                caption,
+                names: names.as_deref(),
+            };
             let pieces = doctwill::table_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
         })?;
-        let start = doc.tables[table].start_block;
+        let grid = &doc.tables[table];
+        let (start, own) = (grid.start_block, grid.start_block..grid.end_block);
+        // The names from the page before stand in a block of their own, which is no row.
+        let extra = own.len().saturating_sub(grid.rows);
         let row = |block: usize| match doc.blocks[block].source {
             doctwill::Source::Sheet { row, .. } => row,
             doctwill::Source::Row { row } => Some(row),
             _ => None,
         };
         let passage = |piece: doctwill::Piece| {
-            let (above, own): (Vec<_>, Vec<_>) = piece.blocks.iter().partition(|b| **b < start);
+            let (own, above): (Vec<_>, Vec<_>) =
+                piece.blocks.iter().partition(|block| own.contains(block));
             let ends = (own.iter().min().copied()).zip(own.iter().max().copied());
-            let rows = ends.map(|(first, last)| (first - start + 1, last - start + 1));
+            let number = |block: usize| (block - start + 1).saturating_sub(extra).max(1);
+            let rows = ends.map(|(first, last)| (number(first), number(last)));
             let source = ends.and_then(|(first, last)| row(first).zip(row(last)));
             (piece.text, above, rows, source)
         };
@@ -1195,6 +1226,14 @@ fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec
     py.detach(|| doctwill::shorter_names(&names, fits))
 }
 
+/// A document with nothing but a table that a page shows only in its Markdown, below its caption.
+#[pyfunction]
+#[pyo3(signature=(text, caption=None))]
+fn _page_table(text: &str, caption: Option<&str>) -> PyResult<PyDocument> {
+    let table = doctwill::page_table(text, caption);
+    table.map(PyDocument).map_err(exception)
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1268,6 +1307,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_shorter_names, m)?)?;
+    m.add_function(wrap_pyfunction!(_page_table, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;
@@ -1277,6 +1317,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<worksheet::BiffSheet>()?;
     m.add_class::<worksheet::DelimitedReader>()?;
     m.add_function(wrap_pyfunction!(worksheet::read_biff, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;

@@ -2,7 +2,7 @@
 //!
 //! The clean-up of a page trims the blanks at the start of each paragraph. Until it is done, a
 //! code point that no text has stands for each blank before an item.
-use super::baseline_distance;
+use super::{baseline_distance, paragraphs::DOTS};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 
@@ -92,8 +92,8 @@ impl Levels {
 
     /// Whether a line below an item goes on with it, however large its type is and whatever stands
     /// beside it: it starts where the text of the item starts, right below the last line, in type of
-    /// the same size and without a sign or number. Slides often have lines 1.5 em apart, and
-    /// paragraphs are further apart.
+    /// the same size and without a sign or number, also without the middle dot of Japanese. Slides
+    /// often have lines 1.5 em apart, and paragraphs are further apart.
     pub fn goes_on(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
         let span = &spans[at].span;
         let em = span.font_size.max(1.);
@@ -103,6 +103,7 @@ impl Levels {
         let first = span.text.split_whitespace().next().unwrap_or_default();
         (last.font_size - em).abs() < 0.1 * em
             && marker(first).is_none()
+            && !first.starts_with(DOTS)
             && (0.5 * em..1.6 * em).contains(&(last.bbox.y - span.bbox.y))
             && (start(spans, at, 0) - level.text).abs() < 0.5 * em
     }
@@ -322,6 +323,9 @@ fn start(spans: &[&OrderedTextSpan], at: usize, skip: usize) -> f32 {
     if let Some(next) = next.filter(|next| next.bbox.x > span.bbox.x) {
         return next.bbox.x;
     }
+    // The space before a line can be painted as blanks.
+    let lead = span.text.chars().take_while(|c| c.is_whitespace()).count();
+    let skip = if lead < count { skip.max(lead) } else { skip };
     let skipped = match span.char_widths.len() == count {
         true => span.char_widths[..skip].iter().sum(),
         false => 0.5 * span.font_size * skip as f32,

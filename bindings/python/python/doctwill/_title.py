@@ -21,6 +21,7 @@ _WORD = re.compile(r"[^\W_]{2,}")
 # parentheses, so a bracket that opens no link is given up at the next bracket or parenthesis: a text of many
 # brackets takes time in proportion to its length, where a label read up to any `]` took its square.
 _LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
+_SIGNS = re.compile(r"^#{1,6} ", re.MULTILINE)
 # Scripts that write words without spaces between them, by the start of their letters' Unicode names.
 _UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
 # The opening of a document: as many blocks as several pages hold.
@@ -120,7 +121,8 @@ def shows(text, name):
 
 
 def _flat(text):
-    return " ".join(text.replace("›", " ").split()).casefold()
+    """The words of a text without the signs of its headings and the marks of their paths."""
+    return " ".join(_SIGNS.sub("", text).replace("›", " ").split()).casefold()
 
 
 def _plain(text):

@@ -94,7 +94,10 @@ pub(crate) use crate::cache::BoundedEntryCache;
 /// insert-once-read-once — higher-level caches (font caches, xobject stream
 /// cache) serve repeated lookups, so recency is not a useful signal here.
 struct BoundedObjectCache {
-    map: HashMap<ObjectRef, Object>,
+    /// Modified by DocTwill: shared, so that nobody has to copy an object, which
+    /// can be a dictionary with thousands of names, while others wait for the
+    /// cache.
+    map: HashMap<ObjectRef, Arc<Object>>,
     insertion_order: std::collections::VecDeque<ObjectRef>,
     current_bytes: usize,
     max_bytes: usize,
@@ -108,6 +111,14 @@ struct BoundedObjectCache {
     /// extract its first pages, then fail silently on every later call once the
     /// cache turned over.
     pinned: HashSet<ObjectRef>,
+    /// Modified by DocTwill: the object streams whose objects were all put in.
+    unpacked: HashSet<u32>,
+    /// The unpacked data of streams that had to be unpacked again, because
+    /// objects of them had left the cache. From then on only the object that is
+    /// asked for is parsed. They are part of the memory of this cache.
+    packed: HashMap<u32, Arc<crate::objstm::Unpacked>>,
+    packed_order: std::collections::VecDeque<u32>,
+    packed_bytes: usize,
 }
 
 impl BoundedObjectCache {
@@ -118,7 +129,38 @@ impl BoundedObjectCache {
             current_bytes: 0,
             max_bytes,
             pinned: HashSet::new(),
+            unpacked: HashSet::new(),
+            packed: HashMap::new(),
+            packed_order: std::collections::VecDeque::new(),
+            packed_bytes: 0,
         }
+    }
+
+    /// Keep the unpacked data of an object stream. The oldest ones go when all
+    /// take more than half of the cache.
+    fn keep_packed(&mut self, stream: u32, data: &Arc<crate::objstm::Unpacked>) {
+        let bytes = data.bytes();
+        if bytes > self.max_bytes / 2 || self.packed.contains_key(&stream) {
+            return;
+        }
+        while self.packed_bytes + bytes > self.max_bytes / 2 {
+            let Some(oldest) = self.packed_order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.packed.remove(&oldest) {
+                self.packed_bytes -= gone.bytes();
+            }
+        }
+        self.packed.insert(stream, Arc::clone(data));
+        self.packed_order.push_back(stream);
+        self.packed_bytes += bytes;
+    }
+
+    fn drop_packed(&mut self) {
+        self.unpacked.clear();
+        self.packed.clear();
+        self.packed_order.clear();
+        self.packed_bytes = 0;
     }
 
     /// Insert an object that has no backing bytes and so must never be evicted.
@@ -127,11 +169,12 @@ impl BoundedObjectCache {
         self.insert(key, value);
     }
 
-    fn get(&self, key: &ObjectRef) -> Option<&Object> {
+    fn get(&self, key: &ObjectRef) -> Option<&Arc<Object>> {
         self.map.get(key)
     }
 
-    fn insert(&mut self, key: ObjectRef, value: Object) {
+    fn insert(&mut self, key: ObjectRef, value: impl Into<Arc<Object>>) {
+        let value = value.into();
         let entry_size = Self::estimate_size(&value);
 
         // Don't cache objects that alone exceed the budget
@@ -155,7 +198,7 @@ impl BoundedObjectCache {
         // examined without evicting anything, the queue is all pinned (or all
         // this key) and there is nothing left to reclaim.
         let mut examined = 0usize;
-        while self.current_bytes + entry_size > self.max_bytes {
+        while self.current_bytes + self.packed_bytes + entry_size > self.max_bytes {
             if examined > self.insertion_order.len() {
                 break;
             }
@@ -203,6 +246,9 @@ impl BoundedObjectCache {
             .sum::<usize>()
             .min(self.current_bytes);
         self.insertion_order.retain(|key| !gone(key));
+        if numbers.iter().any(|id| self.unpacked.contains(id)) {
+            self.drop_packed();
+        }
     }
 
     fn len(&self) -> usize {
@@ -222,8 +268,9 @@ impl BoundedObjectCache {
         let pinned = std::mem::take(&mut self.pinned);
         self.map.retain(|k, _| pinned.contains(k));
         self.insertion_order.retain(|k| pinned.contains(k));
-        self.current_bytes = self.map.values().map(Self::estimate_size).sum();
+        self.current_bytes = self.map.values().map(|v| Self::estimate_size(v)).sum();
         self.pinned = pinned;
+        self.drop_packed();
     }
 
     fn estimate_size(obj: &Object) -> usize {
@@ -335,6 +382,10 @@ struct RawPage {
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<Vec<TextChar>>,
 }
+
+/// Modified by DocTwill: a page as the pass for running headers reads it, if
+/// it can be read, and whether a later pass can use it again.
+pub struct HeaderPage(Option<(RawPage, bool)>);
 
 /// A pending page is handed to the caller only once. After merging
 /// a page may have many fewer spans than the buffer originally held.
@@ -528,6 +579,13 @@ impl PendingSpans {
     }
 }
 
+/// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
+/// up to twelve ahead of the one that is needed, and ask for each again.
+const KEPT_PAGES: usize = 16;
+
+/// The marked content of each page, in the order of the structure tree.
+type StructureContent = HashMap<u32, Vec<crate::structure::OrderedContent>>;
+
 /// PDF document.
 ///
 /// This structure represents an open PDF document, providing access to:
@@ -584,6 +642,9 @@ pub struct PdfDocument {
     program_cmaps: Mutex<
         BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>>>,
     >,
+    /// And what it tells about the weight of the letters.
+    program_weights:
+        Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<crate::fonts::weight::Told>>>>,
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
@@ -605,23 +666,28 @@ pub struct PdfDocument {
     /// `FontInfo::from_dict()` when a structurally identical font was already parsed.
     /// Bounded at 512 entries.
     font_identity_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontInfo>>>,
+    /// Modified by DocTwill: the fonts that are in use, by their identity. Runs
+    /// of text join, and a placed form is known again, by the copy of a font in
+    /// memory. Equal fonts are one copy, so that it makes no difference which
+    /// page or thread read them first and what has left the caches.
+    fonts_in_use: Mutex<HashMap<u64, std::sync::Weak<crate::fonts::FontInfo>>>,
     /// Per-object `font_identity_hash_cheap`, memoized. An object's content is
     /// fixed within a document, so the Layer-4 cache guard (#408) need not
     /// re-load and re-hash each font's `/Widths` on every page.
     font_id_hash_cache: Mutex<HashMap<ObjectRef, u64>>,
-    /// Cached structure tree (None = not yet checked, Some(None) = untagged, Some(Some) = tagged).
+    /// Cached structure tree (`None` = untagged).
     /// Uses Arc to avoid expensive deep clones on every page extraction.
-    /// Mutex provides interior mutability for `&self` read-path methods (#398).
-    structure_tree_cache: Mutex<Option<Option<Arc<crate::structure::StructTreeRoot>>>>,
+    /// Modified by DocTwill: the threads that read the first pages ask for it
+    /// at the same time. One of them parses it and the others wait, instead of
+    /// each parsing all of it. The same holds for what is made of it.
+    structure_tree_cache: std::sync::OnceLock<Option<Arc<crate::structure::StructTreeRoot>>>,
     /// Cached per-page structure tree traversal results.
     /// Built once from the structure tree, then O(1) lookup per page.
-    /// Mutex provides interior mutability for `&self` read-path methods (#398).
-    structure_content_cache: Mutex<Option<HashMap<u32, Vec<crate::structure::OrderedContent>>>>,
+    structure_content_cache: std::sync::OnceLock<StructureContent>,
     /// Cached resolved structure-tree `/ActualText` scopes.
     ///
-    /// `None` = not yet built, `Some(None)` = built and the document has
-    /// no resolvable ActualText (untagged, or every bearing element
-    /// dropped during finalisation), `Some(Some(idx))` = built.
+    /// `None` = the document has no resolvable ActualText (untagged, or every
+    /// bearing element dropped during finalisation).
     ///
     /// Mirrors `structure_tree_cache` so every extraction surface
     /// applies tree-scope ActualText consistently without re-walking the
@@ -629,7 +695,7 @@ pub struct PdfDocument {
     /// supplied ActualText is trusted regardless of Suspects (it is
     /// content replacement, not reading order — see
     /// `actualtext_index`).
-    actualtext_index_cache: Mutex<Option<Option<Arc<crate::structure::ActualTextIndex>>>>,
+    actualtext_index_cache: std::sync::OnceLock<Option<Arc<crate::structure::ActualTextIndex>>>,
     /// Per-page set of MCIDs whose marked-content sequence carried an
     /// inline `/ActualText` property (ISO 32000-1:2008 §14.6).
     ///
@@ -739,7 +805,7 @@ pub struct PdfDocument {
     /// Document-wide article threads (`/Threads`), parsed once. Reading-order
     /// resolution consults them per page, and parsing walks the whole page
     /// tree — so without this the cost per page scaled with the document.
-    article_threads_cache: Mutex<Option<std::sync::Arc<Vec<crate::structure::ArticleThread>>>>,
+    article_threads_cache: std::sync::OnceLock<Arc<Vec<crate::structure::ArticleThread>>>,
     /// Memoised result of [`PdfDocument::output_intent_cmyk_profile`].
     ///
     /// The accessor walks `/OutputIntents` and decodes + parses the ICC
@@ -1420,14 +1486,16 @@ impl PdfDocument {
             font_turns: Default::default(),
             font_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
+            program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
+            fonts_in_use: Mutex::default(),
             font_id_hash_cache: Mutex::new(HashMap::new()),
-            structure_tree_cache: Mutex::new(None),
-            structure_content_cache: Mutex::new(None),
-            actualtext_index_cache: Mutex::new(None),
+            structure_tree_cache: std::sync::OnceLock::new(),
+            structure_content_cache: std::sync::OnceLock::new(),
+            actualtext_index_cache: std::sync::OnceLock::new(),
             mc_actualtext_mcids: Mutex::new(HashMap::new()),
             unmapped_fonts: Mutex::default(),
             default_off: std::sync::OnceLock::new(),
@@ -1451,14 +1519,14 @@ impl PdfDocument {
             )),
             page_content_cache: Mutex::new(crate::cache::PageContents::new()),
             earlier_contents: Mutex::default(),
-            page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
-            page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
+            page_spans_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
+            page_chars_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
             reuse_header_spans: false,
             pending_spans: Mutex::default(),
             running_artifact_signatures: Mutex::new(None),
             running_band: Mutex::new(None),
             running_text_size: Mutex::new(None),
-            article_threads_cache: Mutex::new(None),
+            article_threads_cache: std::sync::OnceLock::new(),
             output_intent_cmyk_profile_cache: Mutex::new(None),
             accumulated_warnings: Mutex::new(Vec::new()),
             warning_sink: crate::extractors::warnings::WarningSink::new(),
@@ -2019,10 +2087,12 @@ impl PdfDocument {
         if fonts {
             take(&self.font_cache, &before.font_cache);
             take(&self.program_cmaps, &before.program_cmaps);
+            take(&self.program_weights, &before.program_weights);
             take(&self.font_set_cache, &before.font_set_cache);
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
             take(&self.font_identity_cache, &before.font_identity_cache);
+            take(&self.fonts_in_use, &before.fonts_in_use);
             take(&self.font_id_hash_cache, &before.font_id_hash_cache);
         }
     }
@@ -2191,7 +2261,7 @@ impl PdfDocument {
                 // Only overwrite entries we'd otherwise have resolved to
                 // Null (the free-entry short-circuit caches Null). Never
                 // clobber a real object loaded through the normal path.
-                match cache.get(&cache_ref) {
+                match cache.get(&cache_ref).map(|known| &**known) {
                     Some(Object::Null) | None => {
                         cache.insert(cache_ref, object);
                         recovered += 1;
@@ -2230,6 +2300,17 @@ impl PdfDocument {
     /// - A circular reference is detected
     /// - The recursion depth limit is exceeded
     pub fn load_object(&self, obj_ref: ObjectRef) -> Result<Object> {
+        self.shared_object(obj_ref).map(Arc::unwrap_or_clone)
+    }
+
+    /// Modified by DocTwill: an object that is in the cache.
+    fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
+        self.object_cache.lock_or_recover().get(&id).cloned()
+    }
+
+    /// Modified by DocTwill: the same without a copy, for those who only look
+    /// at it.
+    pub(crate) fn shared_object(&self, obj_ref: ObjectRef) -> Result<Arc<Object>> {
         log::debug!("Loading object {} gen {}", obj_ref.id, obj_ref.gen);
 
         // Check recursion depth (per-thread counter; no lock needed)
@@ -2259,8 +2340,7 @@ impl PdfDocument {
         }
 
         // Check cache first (warm path: fully parallel, no serialization).
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             return Ok(cached);
         }
 
@@ -2273,7 +2353,7 @@ impl PdfDocument {
             let guard = self.load_lock.lock_or_recover();
             // Double-checked: another thread may have loaded and cached
             // this object while we were blocked on the guard.
-            if let Some(cached) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
+            if let Some(cached) = self.cached_object(obj_ref) {
                 return Ok(cached);
             }
             Some(guard)
@@ -2315,7 +2395,7 @@ impl PdfDocument {
                         self.object_cache
                             .lock_or_recover()
                             .insert(obj_ref, Object::Null);
-                        return Ok(Object::Null);
+                        return Ok(Arc::new(Object::Null));
                     }
                 }
             }
@@ -2365,8 +2445,8 @@ impl PdfDocument {
             // mis-flag every compressed object's xref slot as free, so
             // sweep the object streams once and recheck the cache.
             self.recover_from_object_streams();
-            if let Some(obj) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
-                if !matches!(obj, Object::Null) {
+            if let Some(obj) = self.cached_object(obj_ref) {
+                if !matches!(*obj, Object::Null) {
                     log::debug!("Object {} recovered from object-stream sweep", obj_ref.id);
                     return Ok(obj);
                 }
@@ -2381,7 +2461,7 @@ impl PdfDocument {
             self.object_cache
                 .lock_or_recover()
                 .insert(obj_ref, Object::Null);
-            return Ok(Object::Null);
+            return Ok(Arc::new(Object::Null));
         }
 
         // Mark as being resolved (per-thread cycle detection)
@@ -2419,7 +2499,7 @@ impl PdfDocument {
                 self.object_cache
                     .lock_or_recover()
                     .insert(obj_ref, Object::Null);
-                Ok(Object::Null)
+                Ok(Arc::new(Object::Null))
             }
         }
     }
@@ -2536,8 +2616,7 @@ impl PdfDocument {
         }
 
         // If already in object cache, check directly
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             let is_form = cached
                 .as_dict()
                 .and_then(|d| d.get("Subtype"))
@@ -2578,7 +2657,7 @@ impl PdfDocument {
     }
 
     /// Load an uncompressed object (Type 1 xref entry).
-    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Object> {
+    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Arc<Object>> {
         self.load_uncompressed_object_impl(obj_ref, offset, false)
     }
 
@@ -3152,7 +3231,7 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         offset: u64,
         already_corrected: bool,
-    ) -> Result<Object> {
+    ) -> Result<Arc<Object>> {
         // ISO 32000-1 §7.3.10: the header ends with the keyword obj. The
         // dictionary can follow immediately, including on a CR-only line.
         // Never decode a potentially multi-megabyte line to read two numbers.
@@ -3276,9 +3355,10 @@ impl PdfDocument {
         self.settle_filters(&mut obj);
 
         // Cache the object
+        let obj = Arc::new(obj);
         self.object_cache
             .lock_or_recover()
-            .insert(obj_ref, obj.clone());
+            .insert(obj_ref, Arc::clone(&obj));
 
         Ok(obj)
     }
@@ -3295,14 +3375,24 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         stream_obj_num: u32,
         _index_in_stream: u16,
-    ) -> Result<Object> {
-        use crate::objstm::parse_object_stream_with_decryption;
+    ) -> Result<Arc<Object>> {
+        use crate::objstm::unpack;
 
         log::debug!(
             "[load_compressed_debug] Loading obj {} from stream {}",
             obj_ref.id,
             stream_obj_num
         );
+        // Modified by DocTwill: the data is kept from the second time on.
+        let kept = self
+            .object_cache
+            .lock_or_recover()
+            .packed
+            .get(&stream_obj_num)
+            .cloned();
+        if let Some(kept) = kept {
+            return Ok(self.packed_object(&kept, obj_ref, stream_obj_num));
+        }
 
         // Per PDF §7.6.3, object streams (/Type /ObjStm) shall NOT be individually
         // encrypted. Encryption initialization is therefore not required to read an
@@ -3334,7 +3424,7 @@ impl PdfDocument {
                     self.object_cache
                         .lock_or_recover()
                         .insert(obj_ref, Object::Null);
-                    return Ok(Object::Null);
+                    return Ok(Arc::new(Object::Null));
                 }
             };
 
@@ -3362,48 +3452,49 @@ impl PdfDocument {
         // (non-standard), the unencrypted parse will fail and we fall back to
         // trying with decryption.
         let handler_ref = self.encryption_handler.lock_or_recover();
-        let objects_map = if handler_ref.is_some() {
+        let unpacked = if handler_ref.is_some() {
             // First try without decryption (spec-compliant path)
-            match parse_object_stream_with_decryption(&stream_obj, None, 0, 0) {
-                Ok(map) => map,
+            match unpack(&stream_obj, None, 0, 0) {
+                Ok(unpacked) => unpacked,
                 Err(_no_decrypt_err) => {
                     // Fallback: try with decryption for non-standard producers
                     let handler = handler_ref.as_ref().unwrap();
                     let decrypt_fn = |data: &[u8]| -> Result<Vec<u8>> {
                         handler.decrypt_stream(data, stream_obj_num, 0)
                     };
-                    parse_object_stream_with_decryption(
-                        &stream_obj,
-                        Some(&decrypt_fn),
-                        stream_obj_num,
-                        0,
-                    )?
+                    unpack(&stream_obj, Some(&decrypt_fn), stream_obj_num, 0)?
                 }
             }
         } else {
-            parse_object_stream_with_decryption(&stream_obj, None, 0, 0)?
+            unpack(&stream_obj, None, 0, 0)?
         };
         drop(handler_ref);
 
-        // Extract the requested object
-        let obj = match objects_map.get(&obj_ref.id) {
-            Some(o) => o.clone(),
-            None => {
-                // PDF Spec §7.3.10: treat as null
-                log::warn!(
-                    "Object {} not found in object stream {}, treating as Null",
-                    obj_ref.id,
-                    stream_obj_num
-                );
-                Object::Null
-            }
-        };
+        // Modified by DocTwill: objects of this stream have left the cache.
+        // In a large document that happens again and again. Parse one object
+        // instead of all, and do not push others out of the cache.
+        let mut cache = self.object_cache.lock_or_recover();
+        let again = !cache.unpacked.insert(stream_obj_num);
+        if again {
+            let unpacked = Arc::new(unpacked);
+            cache.keep_packed(stream_obj_num, &unpacked);
+            drop(cache);
+            return Ok(self.packed_object(&unpacked, obj_ref, stream_obj_num));
+        }
+        drop(cache);
+        let objects_map = unpacked.objects();
+        drop(unpacked);
 
+        let mut requested = None;
         // Cache all objects from the stream for future access
         // IMPORTANT: Only cache objects whose xref entry points to THIS stream.
         // In incremental updates, the same object number may exist in multiple streams,
         // and we must not cache a stale version from an older stream.
         for (obj_num, object) in objects_map {
+            let object = Arc::new(object);
+            if obj_num == obj_ref.id {
+                requested = Some(Arc::clone(&object));
+            }
             let cache_ref = ObjectRef::new(obj_num, 0);
             let should_cache = if let Some(entry) = self.xref.get(obj_num) {
                 // Only cache if the xref says this object belongs to this stream
@@ -3426,7 +3517,39 @@ impl PdfDocument {
             }
         }
 
-        Ok(obj)
+        Ok(requested.unwrap_or_else(|| {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            Arc::new(Object::Null)
+        }))
+    }
+
+    /// Modified by DocTwill: parse one object of a stream that the xref table
+    /// names for it, and cache it.
+    fn packed_object(
+        &self,
+        stream: &crate::objstm::Unpacked,
+        obj_ref: ObjectRef,
+        stream_obj_num: u32,
+    ) -> Arc<Object> {
+        let Some(object) = stream.object(obj_ref.id) else {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            return Arc::new(Object::Null);
+        };
+        let object = Arc::new(object);
+        self.object_cache
+            .lock_or_recover()
+            .insert(ObjectRef::new(obj_ref.id, 0), Arc::clone(&object));
+        object
     }
 
     /// Find object header by searching backwards from a given offset.
@@ -3663,24 +3786,7 @@ impl PdfDocument {
         if mark.suspects {
             return None;
         }
-        let cached = self.structure_tree_cache.lock_or_recover().clone();
-        match cached {
-            Some(tree) => tree,
-            None => {
-                let has_struct_tree_root = self
-                    .catalog()
-                    .ok()
-                    .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                    .unwrap_or(false);
-                let tree = if mark.marked || has_struct_tree_root {
-                    self.structure_tree().ok().flatten().map(Arc::new)
-                } else {
-                    None
-                };
-                *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                tree
-            }
-        }
+        self.struct_tree_marked()
     }
 
     /// Returns the document's structure tree whenever it is **available**,
@@ -3700,25 +3806,26 @@ impl PdfDocument {
     /// Shares `structure_tree_cache` with `struct_tree_trustworthy`, so
     /// both predicates cost a single cached parse.
     pub(crate) fn struct_tree_marked(&self) -> Option<Arc<crate::structure::StructTreeRoot>> {
-        let cached = self.structure_tree_cache.lock_or_recover().clone();
-        match cached {
-            Some(tree) => tree,
-            None => {
-                let mark = self.mark_info().unwrap_or_default();
-                let has_struct_tree_root = self
-                    .catalog()
-                    .ok()
-                    .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                    .unwrap_or(false);
-                let tree = if mark.marked || has_struct_tree_root {
-                    self.structure_tree().ok().flatten().map(Arc::new)
-                } else {
-                    None
-                };
-                *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                tree
+        let tree = self.structure_tree_cache.get_or_init(|| {
+            let mark = self.mark_info().unwrap_or_default();
+            let has_struct_tree_root = self
+                .catalog()
+                .ok()
+                .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
+                .unwrap_or(false);
+            if mark.marked || has_struct_tree_root {
+                self.structure_tree().ok().flatten().map(Arc::new)
+            } else {
+                None
             }
-        }
+        });
+        tree.clone()
+    }
+
+    /// The marked content of each page in the order of the structure tree.
+    fn structure_content(&self, tree: &crate::structure::StructTreeRoot) -> &StructureContent {
+        self.structure_content_cache
+            .get_or_init(|| crate::structure::traverse_structure_tree_all_pages(tree))
     }
 
     /// Returns the cached [`ActualTextIndex`] for this document.
@@ -3729,20 +3836,16 @@ impl PdfDocument {
     ///
     /// Decoupled from `/MarkInfo /Suspects` — see [`struct_tree_marked`].
     pub(crate) fn actualtext_index(&self) -> Option<Arc<crate::structure::ActualTextIndex>> {
-        if let Some(cached) = self.actualtext_index_cache.lock_or_recover().clone() {
-            return cached;
-        }
-        let tree = self.struct_tree_marked();
-        let built = tree.and_then(|t| {
-            let idx = crate::structure::traversal::build_actualtext_index(&t);
+        let built = self.actualtext_index_cache.get_or_init(|| {
+            let tree = self.struct_tree_marked()?;
+            let idx = crate::structure::traversal::build_actualtext_index(&tree);
             if idx.is_empty() {
                 None
             } else {
                 Some(Arc::new(idx))
             }
         });
-        *self.actualtext_index_cache.lock_or_recover() = Some(built.clone());
-        built
+        built.clone()
     }
 
     /// Find the document's default CMYK output-intent profile.
@@ -4737,7 +4840,7 @@ impl PdfDocument {
         if !visited.insert(node_ref) {
             return Err(Error::CircularReference(node_ref));
         }
-        let node = self.load_object(node_ref)?;
+        let node = self.shared_object(node_ref)?;
         let node_dict = match node.as_dict() {
             Some(d) => d,
             None => {
@@ -5313,10 +5416,7 @@ impl PdfDocument {
 
         let text = if let Some(ref struct_tree) = cached_tree {
             // Build per-page traversal cache once, then O(1) lookup per page.
-            if self.structure_content_cache.lock_or_recover().is_none() {
-                let all_content = crate::structure::traverse_structure_tree_all_pages(struct_tree);
-                *self.structure_content_cache.lock_or_recover() = Some(all_content);
-            }
+            self.structure_content(struct_tree);
             self.extract_text_structure_order_cached_with_spans(
                 page_index,
                 all_spans,
@@ -10935,8 +11035,8 @@ impl PdfDocument {
         &self,
         page_index: u32,
     ) -> std::collections::HashSet<(crate::structure::McidScope, u32)> {
-        let cache = self.structure_content_cache.lock_or_recover();
-        let content = cache.as_ref().and_then(|pages| pages.get(&page_index));
+        let pages = self.structure_content_cache.get();
+        let content = pages.and_then(|pages| pages.get(&page_index));
         content
             .into_iter()
             .flatten()
@@ -10956,12 +11056,7 @@ impl PdfDocument {
             return Default::default();
         };
         let page = page_index as u32;
-        if self.structure_content_cache.lock_or_recover().is_none() {
-            let pages = crate::structure::traverse_structure_tree_all_pages(&tree);
-            *self.structure_content_cache.lock_or_recover() = Some(pages);
-        }
-        let cache = self.structure_content_cache.lock_or_recover();
-        let content = cache.as_ref().and_then(|pages| pages.get(&page));
+        let content = self.structure_content(&tree).get(&page);
         crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
     }
 
@@ -10974,14 +11069,8 @@ impl PdfDocument {
         struct_tree: &crate::structure::StructTreeRoot,
         page_index: u32,
     ) -> Vec<(crate::structure::McidScope, u32)> {
-        if self.structure_content_cache.lock_or_recover().is_none() {
-            let all_content = crate::structure::traverse_structure_tree_all_pages(struct_tree);
-            *self.structure_content_cache.lock_or_recover() = Some(all_content);
-        }
-        self.structure_content_cache
-            .lock_or_recover()
-            .as_ref()
-            .and_then(|c| c.get(&page_index))
+        self.structure_content(struct_tree)
+            .get(&page_index)
             .map(|content| {
                 content
                     .iter()
@@ -11070,15 +11159,11 @@ impl PdfDocument {
         }
 
         // Step 3: Get pre-computed ordered content for this page (O(1) lookup)
-        let ordered_content_owned: Vec<crate::structure::OrderedContent>;
-        let ordered_content = {
-            let cache = self.structure_content_cache.lock_or_recover();
-            ordered_content_owned = cache
-                .as_ref()
-                .and_then(|c| c.get(&(page_index as u32)))
-                .cloned()
-                .unwrap_or_default();
-            &ordered_content_owned as &[crate::structure::OrderedContent]
+        let ordered_content: &[crate::structure::OrderedContent] = {
+            let pages = self.structure_content_cache.get();
+            pages
+                .and_then(|pages| pages.get(&(page_index as u32)))
+                .map_or(&[], Vec::as_slice)
         };
 
         // Resolve struct-tree-scope `/ActualText` via the mcid-driven
@@ -11844,7 +11929,7 @@ impl PdfDocument {
         page_index: usize,
         appearance: Option<ObjectRef>,
         spans: &mut Vec<crate::layout::TextSpan>,
-        fonts: &[Option<Arc<crate::fonts::FontInfo>>],
+        fonts: &[Option<crate::fonts::PageFont>],
     ) {
         if !spans.iter().any(|s| s.text.contains('\u{fffd}')) {
             return;
@@ -12462,6 +12547,13 @@ impl PdfDocument {
             let anchors = assigned.iter().filter(|a| a.is_some()).count();
             if anchors * 5 < n * 3 {
                 // < 60% matched
+                continue;
+            }
+            // A script that was put on the line of its letter keeps its glyphs
+            // where they are drawn, too far off to be in `line`. The first
+            // equal glyph then stands behind the end of the run, in another one.
+            let end = span.bbox.x + span.bbox.width + 0.5;
+            if assigned.iter().flatten().next().is_some_and(|x| *x > end) {
                 continue;
             }
 
@@ -15967,12 +16059,10 @@ impl PdfDocument {
     pub(crate) fn cached_article_threads(
         &self,
     ) -> std::sync::Arc<Vec<crate::structure::ArticleThread>> {
-        if let Some(cached) = self.article_threads_cache.lock_or_recover().as_ref() {
-            return std::sync::Arc::clone(cached);
-        }
-        let threads = std::sync::Arc::new(crate::structure::parse_article_threads(self));
-        *self.article_threads_cache.lock_or_recover() = Some(std::sync::Arc::clone(&threads));
-        threads
+        let threads = self
+            .article_threads_cache
+            .get_or_init(|| Arc::new(crate::structure::parse_article_threads(self)));
+        Arc::clone(threads)
     }
 
     /// Greedily cluster a signature's `(page, bbox)` occurrences by
@@ -16087,6 +16177,33 @@ impl PdfDocument {
                 return Ok(std::sync::Arc::clone(map));
             }
         }
+        self.look_for_running_headers(Some(current_page), &mut |page| match page {
+            page if page == current_page => HeaderPage(self.extract_spans_raw(page, 0).ok()),
+            page => self.header_page(page),
+        })
+    }
+
+    /// Modified by DocTwill: read a page for [`Self::find_running_headers`].
+    /// Threads may read several pages at once where the order of the pages
+    /// cannot change the fonts.
+    pub fn header_page(&self, page: usize) -> HeaderPage {
+        let room = self.pending_spans.lock_or_recover().glyph_room();
+        HeaderPage(self.extract_spans_raw(page, room).ok())
+    }
+
+    /// Modified by DocTwill: look through all pages for running headers and
+    /// footers before the first page needs them. `read` is asked for each page
+    /// once, in their order.
+    pub fn find_running_headers(&self, read: &mut dyn FnMut(usize) -> HeaderPage) -> Result<()> {
+        self.look_for_running_headers(None, read).map(|_| ())
+    }
+
+    /// `current` is a page that the caller has read already.
+    fn look_for_running_headers(
+        &self,
+        current: Option<usize>,
+        read: &mut dyn FnMut(usize) -> HeaderPage,
+    ) -> Result<std::sync::Arc<std::collections::HashMap<String, RunningArtifactSignature>>> {
         let page_count = self.page_count()?;
         if page_count < 2 {
             let empty = std::sync::Arc::new(std::collections::HashMap::new());
@@ -16124,7 +16241,7 @@ impl PdfDocument {
             String,
             Vec<(usize, crate::geometry::Rect, String)>,
         > = std::collections::HashMap::new();
-        let mut pending = PendingSpans {
+        *self.pending_spans.lock_or_recover() = PendingSpans {
             remaining: PendingSpans::LIMIT,
             ..Default::default()
         };
@@ -16132,14 +16249,8 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let room = if pi == current_page {
-                0
-            } else {
-                pending.glyph_room()
-            };
-            let (RawPage { spans, glyphs, .. }, reusable) = match self.extract_spans_raw(pi, room) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Some((RawPage { spans, glyphs, .. }, reusable)) = read(pi).0 else {
+                continue;
             };
             let (page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, _, w, h)) if h > 0.0 => (w, h),
@@ -16213,7 +16324,8 @@ impl PdfDocument {
                     .or_default()
                     .insert(literal.clone());
             }
-            if self.reuse_header_spans && reusable && pi != current_page {
+            if self.reuse_header_spans && reusable && current != Some(pi) {
+                let mut pending = self.pending_spans.lock_or_recover();
                 pending.keep(pi, spans, glyphs);
             }
             if !has_body_content {
@@ -16278,7 +16390,6 @@ impl PdfDocument {
                 )
             })
             .collect();
-        *self.pending_spans.lock_or_recover() = pending;
         let signatures = std::sync::Arc::new(signatures);
         *self.running_artifact_signatures.lock_or_recover() =
             Some(std::sync::Arc::clone(&signatures));
@@ -18105,13 +18216,27 @@ impl PdfDocument {
         &self,
         id: ObjectRef,
     ) -> Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>> {
-        let mut cache = self.program_cmaps.lock_or_recover();
-        if let Some(existing) = cache.get(&id) {
+        Self::of_program(&self.program_cmaps, id)
+    }
+
+    pub(crate) fn program_weight(
+        &self,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<crate::fonts::weight::Told>> {
+        Self::of_program(&self.program_weights, id)
+    }
+
+    fn of_program<T>(
+        known: &Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<T>>>>,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<T>> {
+        let mut known = known.lock_or_recover();
+        if let Some(existing) = known.get(&id) {
             return Arc::clone(existing);
         }
-        let map = Arc::new(std::sync::OnceLock::new());
-        cache.insert(id, Arc::clone(&map));
-        map
+        let new = Arc::new(std::sync::OnceLock::new());
+        known.insert(id, Arc::clone(&new));
+        new
     }
 
     /// Look up a font from the per-document `font_cache`, parsing and inserting
@@ -18235,7 +18360,20 @@ impl PdfDocument {
             // so such fonts get distinct keys, while genuinely identical
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
-                if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                let resolved = self.resolve_indirect_for_hash(enc);
+                // Modified by DocTwill: an object of its own can be a name, and
+                // in a damaged file anything else or nothing at all.
+                if enc.as_reference().is_some() {
+                    match &resolved {
+                        None => 24u8.hash(&mut hasher),
+                        Some(name) if name.as_dict().is_none() => {
+                            23u8.hash(&mut hasher);
+                            Self::hash_pdf_object_deterministic(name, &mut hasher);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(enc_obj) = resolved {
                     // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
                     if matches!(enc_obj, Object::Stream { .. }) {
                         Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
@@ -18314,6 +18452,10 @@ impl PdfDocument {
             let descendants = d
                 .get("DescendantFonts")
                 .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            // Modified by DocTwill: a font without this entry can be a simple one.
+            if d.contains_key("DescendantFonts") {
+                25u8.hash(&mut hasher);
+            }
             if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
@@ -18690,6 +18832,27 @@ impl PdfDocument {
         bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(|b| b.is_ascii_uppercase())
     }
 
+    /// Modified by DocTwill: the copy of a font that somebody uses.
+    fn font_in_use(&self, identity: u64) -> Option<Arc<crate::fonts::FontInfo>> {
+        let fonts = self.fonts_in_use.lock_or_recover();
+        fonts.get(&identity).and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Modified by DocTwill: the copy of a font that all have to use: this one,
+    /// unless there is another one.
+    fn one_font(
+        &self,
+        identity: u64,
+        font: Arc<crate::fonts::FontInfo>,
+    ) -> Arc<crate::fonts::FontInfo> {
+        let mut fonts = self.fonts_in_use.lock_or_recover();
+        let known = fonts.entry(identity).or_default();
+        known.upgrade().unwrap_or_else(|| {
+            *known = Arc::downgrade(&font);
+            font
+        })
+    }
+
     /// Load fonts from a Resources dictionary into the extractor.
     pub(crate) fn load_fonts(
         &self,
@@ -18882,7 +19045,9 @@ impl PdfDocument {
                             .lock_or_recover()
                             .get(&id_hash)
                             .cloned();
-                        if let Some(cached) = cached_identity_opt {
+                        if let Some(cached) =
+                            cached_identity_opt.or_else(|| self.font_in_use(id_hash))
+                        {
                             self.font_cache
                                 .lock_or_recover()
                                 .insert(font_ref, Arc::clone(&cached));
@@ -18897,6 +19062,7 @@ impl PdfDocument {
                             if let Some(cached) =
                                 crate::fonts::global_cache::global_font_cache_get(id_hash)
                             {
+                                let cached = self.one_font(id_hash, cached);
                                 self.font_identity_cache
                                     .lock_or_recover()
                                     .insert(id_hash, Arc::clone(&cached));
@@ -18910,7 +19076,7 @@ impl PdfDocument {
 
                         match FontInfo::from_dict(&font, self) {
                             Ok(font_info) => {
-                                let arc = Arc::new(font_info);
+                                let arc = self.one_font(id_hash, Arc::new(font_info));
                                 // Populate the document-level caches always; the
                                 // global cross-document cache only for fonts that
                                 // are safe to share across documents (#597).
@@ -18940,10 +19106,26 @@ impl PdfDocument {
                     } else {
                         // Direct font object — parse without caching (no stable key)
                         all_from_cache = false;
+                        // Modified by DocTwill: the pages with this dictionary
+                        // have the same font.
+                        let place = font_dict_ref.map(|dict| {
+                            use std::hash::{Hash, Hasher};
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            ("direct font", dict, name).hash(&mut hasher);
+                            hasher.finish()
+                        });
+                        if let Some(known) = place.and_then(|place| self.font_in_use(place)) {
+                            extractor.add_font_shared((*name).clone(), known);
+                            continue;
+                        }
                         let font = *font_obj;
                         match FontInfo::from_dict(font, self) {
                             Ok(font_info) => {
-                                extractor.add_font((*name).clone(), font_info);
+                                let mut font = Arc::new(font_info);
+                                if let Some(place) = place {
+                                    font = self.one_font(place, font);
+                                }
+                                extractor.add_font_shared((*name).clone(), font);
                             }
                             Err(e) => {
                                 log::error!(
@@ -19060,28 +19242,7 @@ impl PdfDocument {
         rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Vec<crate::structure::Table> {
         // Strategy 1: Structure tree (tagged PDFs)
-        let struct_tree_opt = {
-            let cached = self.structure_tree_cache.lock_or_recover().clone();
-            match cached {
-                Some(tree) => tree,
-                None => {
-                    let is_marked = self.mark_info().map(|m| m.marked).unwrap_or(false);
-                    let has_struct_tree_root = !is_marked
-                        && self
-                            .catalog()
-                            .ok()
-                            .and_then(|cat| cat.as_dict().map(|d| d.contains_key("StructTreeRoot")))
-                            .unwrap_or(false);
-                    let tree = if is_marked || has_struct_tree_root {
-                        self.structure_tree().ok().flatten().map(Arc::new)
-                    } else {
-                        None
-                    };
-                    *self.structure_tree_cache.lock_or_recover() = Some(tree.clone());
-                    tree
-                }
-            }
-        };
+        let struct_tree_opt = self.struct_tree_marked();
         if let Some(ref struct_tree) = struct_tree_opt {
             let index = self
                 .table_elements_cache
@@ -19690,20 +19851,10 @@ impl PdfDocument {
 
             if let Some(ref struct_tree) = cached_tree {
                 // Build per-page traversal cache once, then O(1) lookup per page
-                if self.structure_content_cache.lock_or_recover().is_none() {
-                    let all_content =
-                        crate::structure::traverse_structure_tree_all_pages(struct_tree);
-                    *self.structure_content_cache.lock_or_recover() = Some(all_content);
-                }
+                let pages = self.structure_content(struct_tree);
 
                 // Extract MCID order AND per-MCID structural role for this page.
-                let cached_page_owned = self
-                    .structure_content_cache
-                    .lock_or_recover()
-                    .as_ref()
-                    .and_then(|cache| cache.get(&(page_index as u32)))
-                    .cloned();
-                let cached_page = cached_page_owned.as_deref();
+                let cached_page = pages.get(&(page_index as u32)).map(Vec::as_slice);
 
                 // The scope travels with the id — §14.7.4.2 scopes an /MCID
                 // to its content stream, so a form's 0 and the page's 0 are
@@ -21049,6 +21200,202 @@ pub(crate) mod tree_tests {
         PdfDocument::from_bytes(data.into_bytes()).unwrap()
     }
 
+    fn first_font(doc: &PdfDocument, fonts: Object) -> Arc<crate::fonts::FontInfo> {
+        let resources = Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]));
+        let mut reader = crate::extractors::TextExtractor::new();
+        doc.load_fonts(&resources, &mut reader).unwrap();
+        reader.get_font_set().remove(0).1
+    }
+
+    /// Modified by DocTwill: a page still uses a font while others are read,
+    /// more than the caches hold. Then somebody asks for an equal one.
+    #[test]
+    fn equal_fonts_are_one_copy_while_somebody_uses_it() {
+        const OTHERS: usize = 600;
+        let font = |i| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F{i}>>");
+        let mut objects = vec!["<</Type/Catalog>>".to_owned(), font(0), font(0)];
+        objects.extend((1..=OTHERS).map(font));
+        let direct = |i| format!("<</F{}>>", font(i));
+        objects.extend([direct(0), direct(0)]);
+        objects.extend((1..=OTHERS).map(direct));
+        let doc = from_objects(&objects);
+        let id = |id: usize| Object::Reference(ObjectRef::new(id as u32, 0));
+        let shared = |i| Object::Dictionary(HashMap::from([("F".to_owned(), id(2 + i))]));
+        let own = |i| id(4 + OTHERS + i);
+        let used = first_font(&doc, shared(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, shared(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(0))));
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(1))));
+        // A font inside of a dictionary is one for all pages with it.
+        let used = first_font(&doc, own(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, own(0))));
+        assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(1))));
+    }
+
+    #[test]
+    fn fonts_differ_by_the_names_of_encodings_in_objects_of_their_own() {
+        let font = |id| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F/Encoding {id} 0 R>>");
+        let doc = from_objects(&[
+            "<</Type/Catalog>>".into(),
+            font(5),
+            font(6),
+            font(7),
+            "/WinAnsiEncoding".into(),
+            "/MacRomanEncoding".into(),
+            "/WinAnsiEncoding".into(),
+        ]);
+        let fonts = [2, 3, 4].map(|id| {
+            let font = Object::Reference(ObjectRef::new(id, 0));
+            first_font(
+                &doc,
+                Object::Dictionary(HashMap::from([("F".into(), font)])),
+            )
+        });
+        let texts = fonts.each_ref().map(|font| font.char_to_unicode(0xE9));
+        assert_eq!(
+            texts,
+            ["\u{e9}", "\u{c8}", "\u{e9}"].map(|text| Some(text.into()))
+        );
+        assert!(Arc::ptr_eq(&fonts[0], &fonts[2]));
+    }
+
+    /// Modified by DocTwill: a document with more objects than the cache holds
+    /// asks for some of them again.
+    #[test]
+    fn a_packed_object_that_left_the_cache_is_read_without_its_neighbours() {
+        let mut data = b"%PDF-1.7\n".to_vec();
+        let mut places = vec![[0, 0, 0, 0]];
+        let packed = "4 0 5 7 6 15 (four) [5 5 5] <</Six 6>>";
+        let first = packed.find('(').unwrap();
+        let length = packed.len();
+        for (i, object) in [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Count 0/Kids[]>>".to_owned(),
+            format!(
+                "<</Type/ObjStm/N 3/First {first}/Length {length}>>\nstream\n{packed}\nendstream"
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let [high, low] = (data.len() as u16).to_be_bytes();
+            places.push([1, high, low, 0]);
+            data.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        }
+        places.extend([0, 1, 2].map(|index| [2, 0, 3, index]));
+        let start = data.len();
+        let head = format!(
+            "7 0 obj\n<</Type/XRef/Size 7/Root 1 0 R/W[1 2 1]/Length {}>>\nstream\n",
+            4 * places.len()
+        );
+        data.extend(head.bytes());
+        data.extend(places.concat());
+        data.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").bytes());
+        let doc = PdfDocument::from_bytes(data).unwrap();
+        let read = |id| doc.load_object(ObjectRef::new(id, 0)).unwrap();
+        let kept = || {
+            let cache = doc.object_cache.lock_or_recover();
+            [4, 5, 6].map(|id| cache.get(&ObjectRef::new(id, 0)).is_some())
+        };
+        let leave = || {
+            let gone = HashSet::from([4, 5, 6]);
+            doc.object_cache.lock_or_recover().forget(&gone);
+            assert_eq!(kept(), [false; 3]);
+        };
+        assert_eq!(read(4), Object::String(b"four".to_vec()));
+        assert_eq!(kept(), [true; 3]);
+        let expected = [4, 5, 6].map(read);
+        for _ in 0..3 {
+            leave();
+            assert_eq!(read(5), expected[1]);
+            assert_eq!(kept(), [false, true, false]);
+            assert_eq!([4, 5, 6].map(read), expected);
+        }
+    }
+
+    /// The threads that read the first pages of a document ask for its tags at
+    /// the same time.
+    #[test]
+    fn the_structure_tree_is_parsed_once() {
+        const PARTS: usize = 3000;
+        let kids: String = (0..PARTS).map(|i| format!(" {} 0 R", 5 + i)).collect();
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R>>".into(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]>>".into(),
+            format!("<</Type/StructTreeRoot/K[{kids}]>>"),
+        ];
+        objects.extend((0..PARTS).map(|i| format!("<</S/P/P 4 0 R/Pg 3 0 R/K {i}>>")));
+        let doc = from_objects(&objects);
+        let together = std::sync::Barrier::new(4);
+        let ask = || {
+            together.wait();
+            (
+                doc.struct_tree_marked().unwrap(),
+                doc.cached_article_threads(),
+            )
+        };
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..4).map(|_| scope.spawn(ask)).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(found[0].0.root_elements.len(), PARTS);
+        for (tree, threads) in &found {
+            assert!(Arc::ptr_eq(tree, &found[0].0));
+            assert!(Arc::ptr_eq(threads, &found[0].1));
+        }
+    }
+
+    #[test]
+    fn an_object_is_looked_at_without_a_copy() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 0/Kids[]>>".into(),
+            "<</A 1>>".into(),
+        ]);
+        let look = |id| doc.shared_object(ObjectRef::new(id, 0)).unwrap();
+        let first = look(3);
+        assert!(Arc::ptr_eq(&first, &look(3)));
+        assert_eq!(doc.load_object(ObjectRef::new(3, 0)).unwrap(), *first);
+        assert_eq!(*look(9), Object::Null);
+    }
+
+    #[test]
+    fn unpacked_object_streams_are_part_of_the_memory_of_the_cache() {
+        let stream = |size: usize| {
+            let data = format!("1 0 {}", " ".repeat(size)).into_bytes();
+            let entries = [("N", 1), ("First", 4)].map(|(k, v)| (k.to_owned(), Object::Integer(v)));
+            let dict = entries.into_iter().collect();
+            let data = data.into();
+            Arc::new(crate::objstm::unpack(&Object::Stream { dict, data }, None, 0, 0).unwrap())
+        };
+        let mut cache = BoundedObjectCache::new(4000);
+        for i in 0..10 {
+            cache.insert(ObjectRef::new(100 + i, 0), Object::String(vec![b'x'; 300]));
+        }
+        assert_eq!(cache.len(), 10);
+        for number in 0..5 {
+            cache.keep_packed(number, &stream(900));
+            assert!(cache.packed_bytes <= 2000);
+        }
+        // The last ones stay, and the objects have less room.
+        assert_eq!(cache.packed.len(), 2);
+        assert!(cache.packed.contains_key(&4));
+        cache.insert(ObjectRef::new(200, 0), Object::Null);
+        assert!(cache.current_bytes + cache.packed_bytes <= 4000);
+        assert!(cache.len() < 10);
+        // One that is too large for all of them leaves them alone.
+        cache.keep_packed(9, &stream(2100));
+        assert_eq!(cache.packed.len(), 2);
+        cache.clear();
+        assert_eq!((cache.packed.len(), cache.packed_bytes), (0, 0));
+    }
+
     #[test]
     fn an_updated_file_takes_over_what_still_holds() {
         let page = |contents: u32| {
@@ -21175,7 +21522,7 @@ pub(crate) mod tree_tests {
     }
 
     #[test]
-    fn only_the_same_font_program_shares_the_parsed_cmap() {
+    fn only_the_same_font_program_shares_what_was_read_of_it() {
         let doc = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
@@ -21187,17 +21534,23 @@ pub(crate) mod tree_tests {
             "<</Length 1>>\nstream\nx\nendstream".into(),
             "<</Length 1>>\nstream\ny\nendstream".into(),
             "<</Type/Font/Subtype/Type0/BaseFont/Other/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Other/FontDescriptor 6 0 R/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/XYZABC+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/FontDescriptor/FontName/Ink/Flags 4/FontFile3 8 0 R>>".into(),
         ]);
         let font = |id| {
             let object = doc.load_object(ObjectRef::new(id, 0)).unwrap();
-            crate::fonts::FontInfo::from_dict(&object, &doc)
-                .unwrap()
-                .truetype_cmap
+            crate::fonts::FontInfo::from_dict(&object, &doc).unwrap()
         };
-        let first = font(3);
-        assert!(Arc::ptr_eq(&first, &font(4)));
-        assert!(Arc::ptr_eq(&first, &font(10)));
-        assert!(!Arc::ptr_eq(&first, &font(5)));
+        let same = |a, b| {
+            let (a, b) = (font(a), font(b));
+            let cmap = Arc::ptr_eq(&a.truetype_cmap, &b.truetype_cmap);
+            (cmap, Arc::ptr_eq(&a.program_weight, &b.program_weight))
+        };
+        assert_eq!(same(3, 4), (true, true));
+        assert_eq!(same(3, 10), (true, true));
+        assert_eq!(same(3, 5), (false, false));
+        assert!(same(11, 12).1);
     }
 
     #[test]
@@ -21958,6 +22311,36 @@ mod header_pass_tests {
             control.extract_chars(1).unwrap()
         );
         assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+    }
+
+    #[test]
+    fn headers_found_before_the_first_page_read_each_page_once() {
+        let open = || {
+            let mut pdf = sample();
+            pdf.reuse_header_spans();
+            pdf
+        };
+        let (ahead, control) = (open(), open());
+        // Other threads may be done with a later page first.
+        let mut pages: Vec<_> = (0..3).rev().map(|page| ahead.header_page(page)).collect();
+        let mut asked = Vec::new();
+        let mut next = |page| {
+            asked.push(page);
+            pages.pop().unwrap()
+        };
+        ahead.find_running_headers(&mut next).unwrap();
+        assert_eq!(asked, [0, 1, 2]);
+        assert_eq!(ahead.pending_spans.lock_or_recover().pages.len(), 3);
+        for page in 0..3 {
+            assert_eq!(read(&ahead, page), read(&control, page));
+            assert_eq!(
+                ahead.extract_chars(page).unwrap(),
+                control.extract_chars(page).unwrap()
+            );
+        }
+        assert_eq!(ahead.band_runs(), control.band_runs());
+        assert_eq!(ahead.text_size(), control.text_size());
+        assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
     }
 
     #[test]

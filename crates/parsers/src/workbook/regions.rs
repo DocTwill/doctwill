@@ -9,7 +9,6 @@ use super::{
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
-use calamine::Dimensions;
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
@@ -39,9 +38,7 @@ struct Run {
 struct Cutter<'a, 'b> {
     book: &'a Book,
     sheet: &'a Sheet,
-    /// The rows of the block, blank ones too, and its merged ranges.
-    rows: &'b [u32],
-    merges: &'b [Dimensions],
+    block: &'b Block,
     /// The rows that a name reaches down to which is merged over some rows, and its column.
     tall: Vec<(u32, u32)>,
     parts: Vec<Part<'a>>,
@@ -50,19 +47,19 @@ struct Cutter<'a, 'b> {
 /// A block with one area needs only one forward pass over the cells.
 fn single_area<'a>(sheet: &'a Sheet, rows: &[u32], left: u32, right: u32) -> Vec<Line<'a>> {
     let mut lines = Vec::with_capacity(rows.len());
-    let mut at = rows.first().map_or(0, |&first| {
+    let mut next = rows.first().map_or(0, |&first| {
         sheet.cells.partition_point(|cell| cell.row < first)
     });
-    for &row in rows {
-        while sheet.cells.get(at).is_some_and(|cell| cell.row < row) {
-            at += 1;
+    for (at, &row) in (0..).zip(rows) {
+        while sheet.cells.get(next).is_some_and(|cell| cell.row < row) {
+            next += 1;
         }
-        let from = at;
-        while sheet.cells.get(at).is_some_and(|cell| cell.row == row) {
-            at += 1;
+        let from = next;
+        while sheet.cells.get(next).is_some_and(|cell| cell.row == row) {
+            next += 1;
         }
-        let cells = &sheet.cells[from..at];
-        let line = narrow(&Line { row, cells }, left, right);
+        let cells = &sheet.cells[from..next];
+        let line = narrow(&Line { row, at, cells }, left, right);
         if !line.cells.is_empty() {
             lines.push(line);
         }
@@ -75,10 +72,10 @@ fn single_area<'a>(sheet: &'a Sheet, rows: &[u32], left: u32, right: u32) -> Vec
 /// once per list, including those outside the list being considered.
 fn lines<'a>(sheet: &'a Sheet, rows: &[u32], left: u32, right: u32) -> Vec<Line<'a>> {
     let mut lines = Vec::with_capacity(rows.len());
-    for &row in rows {
+    for (at, &row) in (0..).zip(rows) {
         let cells = sheet.row(row, left, right);
         if !cells.is_empty() {
-            lines.push(Line { row, cells });
+            lines.push(Line { row, at, cells });
         }
     }
     lines
@@ -88,8 +85,8 @@ fn narrow<'a>(line: &Line<'a>, left: u32, right: u32) -> Line<'a> {
     let from = line.cells.partition_point(|cell| cell.column < left);
     let to = line.cells.partition_point(|cell| cell.column <= right);
     Line {
-        row: line.row,
         cells: &line.cells[from..to.max(from)],
+        ..*line
     }
 }
 
@@ -192,8 +189,7 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
     let mut cutter = Cutter {
         book,
         sheet,
-        rows: &block.rows,
-        merges: &block.merges,
+        block,
         tall,
         parts: Vec::new(),
     };
@@ -220,6 +216,12 @@ impl<'a> Cutter<'a, '_> {
         proud(self.book, cell)
     }
 
+    /// Whether a person sees a gap between two cells of a line.
+    fn apart(&self, left: &Cell, right: &Cell) -> bool {
+        let (left, right) = (left.column, right.column);
+        right > left + 1 && self.block.neighbours.binary_search(&(left, right)).is_err()
+    }
+
     /// Whether numbers stand below one of these names.
     fn leads(&self, names: &[Cell], below: &[Line<'a>]) -> bool {
         names.iter().any(|name| {
@@ -243,8 +245,8 @@ impl<'a> Cutter<'a, '_> {
         names.dedup();
         let mut last = None;
         let mut body = lines[head..].iter().take(BELOW).take_while(|line| {
-            let near = last.is_none_or(|last| line.row == last + 1);
-            last = Some(line.row);
+            let near = last.is_none_or(|last| line.at == last + 1);
+            last = Some(line.at);
             near
         });
         let named =
@@ -261,7 +263,7 @@ impl<'a> Cutter<'a, '_> {
         let (mut data, mut plain, mut striped) = (false, true, false);
         for (i, line) in lines.iter().enumerate() {
             let cells = line.cells;
-            let below = i > 0 && line.row > lines[i - 1].row + 1;
+            let below = i > 0 && line.at > lines[i - 1].at + 1;
             let whole = cells.iter().all(|cell| self.proud(cell));
             let opens = data && whole && below && !striped && self.opens(&lines[i..]);
             striped |= whole && !below && i > 0 && plain && cells.len() > 1;
@@ -287,7 +289,7 @@ impl<'a> Cutter<'a, '_> {
                 }
                 let mut to = from + 1;
                 while to < cells.len() && self.proud(&cells[to]) {
-                    if cells[to].column - cells[to - 1].column > 1 {
+                    if self.apart(&cells[to - 1], &cells[to]) {
                         // Behind a gap, labels begin a table of their own.
                         let rest = &lines[i + 1..];
                         let (words, all) = labels(rest, cells[to].column, BELOW);
@@ -315,12 +317,10 @@ impl<'a> Cutter<'a, '_> {
     /// Cuts lines beside another table where `bands` would cut a sheet that holds nothing else.
     fn stacked(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
         let sheet = self.sheet;
-        // Rows count from the first line. Hidden ones do not count, and a wide gap is as good as a
-        // wider one.
-        let place = |line: &Line<'_>| self.rows.partition_point(|&row| row < line.row) as u32;
+        // Rows count from the first line, and a wide gap is as good as a wider one.
         let mut rows = vec![0; lines.len()];
         for i in 1..lines.len() {
-            let step = place(&lines[i]) - place(&lines[i - 1]);
+            let step = lines[i].at - lines[i - 1].at;
             rows[i] = rows[i - 1] + step.min(bands::FAR + 2);
         }
         let cells = lines.iter().zip(&rows).flat_map(|(line, &row)| {
@@ -343,7 +343,7 @@ impl<'a> Cutter<'a, '_> {
                 |line: &Line<'_>| Some((line.cells.first()?.column, line.cells.last()?.column));
             let ends = lines.iter().filter_map(ends);
             let (left, right) = ends.fold((u32::MAX, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-            for merge in self.merges {
+            for merge in &self.block.merges {
                 if merge.start.1 <= right && merge.end.1 >= left && merge.start.0 < merge.end.0 {
                     let until = |row| cuts.partition_point(|&at| lines[at].row <= row);
                     let inside = until(merge.start.0)..until(merge.end.0);
@@ -366,7 +366,7 @@ impl<'a> Cutter<'a, '_> {
         if lines.is_empty() {
             return;
         }
-        let gap = |i: usize| lines[i].row > lines[i - 1].row + 1;
+        let gap = |i: usize| lines[i].at > lines[i - 1].at + 1;
         let runs = if depth < DEPTH {
             self.runs(&lines)
         } else {
@@ -465,7 +465,7 @@ impl<'a> Cutter<'a, '_> {
         seams.dedup();
         seams.into_iter().find(|&(left, right)| {
             let crossed = runs.iter().any(|r| r.left <= left && r.right >= right)
-                || self.merges.iter().any(|m| {
+                || self.block.merges.iter().any(|m| {
                     m.start.1 <= left && m.end.1 >= right && m.start.0 <= last && m.end.0 >= first
                 });
             if crossed {
@@ -511,8 +511,8 @@ mod tests {
             let first = 4 * i + 1;
             let found = lines(sheet, &rows, first, first + 1);
             assert_eq!(
-                found.iter().map(|l| l.row).collect::<Vec<_>>(),
-                [1, 5, 6, 9]
+                found.iter().map(|l| (l.row, l.at)).collect::<Vec<_>>(),
+                [(1, 0), (5, 2), (6, 3), (9, 4)]
             );
             for line in &found {
                 assert_eq!(line.cells.len(), 2);

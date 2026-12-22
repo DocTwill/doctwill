@@ -4,7 +4,7 @@
 //! This module provides the graphics state machine that tracks transformations,
 //! text positioning, colors, and other parameters as operators are executed.
 
-use crate::fonts::FontInfo;
+use crate::fonts::PageFont;
 use crate::geometry::Point;
 use std::sync::Arc;
 
@@ -143,7 +143,7 @@ pub struct GraphicsState {
     pub font_name: Option<String>,
     /// The selected font is part of the graphics state (§9.3.1). A form can
     /// inherit it even when the form binds the same name to a different font.
-    pub font: Option<Arc<FontInfo>>,
+    pub font: Option<PageFont>,
     /// The renderer also needs the selected Type 3 font's CharProcs.
     pub(crate) type3_dict: Option<Arc<crate::object::Object>>,
     /// Current font size (Tf)
