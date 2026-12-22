@@ -16,10 +16,10 @@ def right(page, x, y, text, size=10):
     page.drawString(x - width(text, size), y, text)
 
 
-def values(page, top, account=ACCOUNT, step=15):
+def values(page, top, account=ACCOUNT, label=lambda text: text, step=15):
     page.setFont("Helvetica", 10)
     for i, (name, *amounts) in enumerate(account):
-        page.drawString(72, top - step * i, name)
+        page.drawString(72, top - step * i, label(name))
         for x, amount in zip([430, 500], amounts):
             right(page, x, top - step * i, amount)
     return top - step * len(account)
@@ -79,3 +79,51 @@ def test_the_text_between_the_prices_stays_in_the_table(tmp_path):
     found = [[field for field in row if field] for row in rows(doctwill.load(path).content)]
     offered = [[field for field in offer if field] for offer in offers]
     assert found == [row for offer in offered for row in (offer, [text])][:-1]
+
+
+def dotted(text, end, size=10):
+    """A label with dots behind it up to a place on the line, which begins at 72."""
+    return text + " " + "." * int((end - 72 - width(text + " ", size)) / width(".", size))
+
+
+def undotted(found):
+    return [(name.split(" .")[0], *amounts) for name, *amounts in found]
+
+
+def test_dots_lead_from_a_label_to_the_values_of_two_years(tmp_path):
+    path = tmp_path / "account.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    right(page, 430, 700, "2019")
+    right(page, 500, 700, "2018")
+    values(page, 685, label=lambda text: dotted(text, 395))
+    page.save()
+    found = undotted(rows(doctwill.load(path).content))
+    assert found == [("", "2019", "2018"), *ACCOUNT]
+
+
+def test_a_value_painted_with_its_dots_is_a_field_of_its_own(tmp_path):
+    path = tmp_path / "account.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, (name, first, second) in enumerate(ACCOUNT):
+        page.drawString(72, 700 - 15 * i, dotted(name, 428 - width(first)) + " " + first)
+        right(page, 500, 700 - 15 * i, second)
+    page.save()
+    assert undotted(rows(doctwill.load(path).content)) == ACCOUNT
+
+
+def test_dots_that_lead_to_a_page_make_no_table(tmp_path):
+    titles = ["Boats", "Harbours", "Crews", "Ice", "Nets", "Weather", "Tides", "Lights"]
+    for sides in [1, 2]:
+        path = tmp_path / f"contents-{sides}.pdf"
+        page = canvas(path)
+        page.setFont("Helvetica", 10)
+        for i, title in enumerate(titles):
+            for side in range(sides):
+                left = 72 + 250 * side
+                text = title + " " + "." * int((200 - width(title)) / width("."))
+                page.drawString(left, 700 - 15 * i, text)
+                right(page, left + 225, 700 - 15 * i, str(3 + 4 * i + 40 * side))
+        page.save()
+        assert doctwill.load(path).tables == [], sides

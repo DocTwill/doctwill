@@ -1,18 +1,21 @@
-//! Where a table of values ends: at the notes below it, and at the prose above it.
+//! Tables of values, as in a statement of accounts: dotted leaders tie the label of a row to its
+//! values, and notes stand below them.
 use super::{
     columns::enumerator,
-    paint::{Cell, Row, cell_text},
+    paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Shown, is_currency};
 use std::ops::Range;
 
 /// Dots, points or strokes in a row from here on are a leader.
 const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
+/// Dots from here on are a leader in a field of its own, and not the sign of a value that is missing.
+const LONG: usize = 8;
 /// Letters of a field from which on its row can be a line of a text.
 const PROSE: usize = 60;
 
 /// Whether dots or strokes lead from one field to the next one.
-fn leads(c: &Cell) -> bool {
+pub(super) fn leads(c: &Cell) -> bool {
     let bits = c.lines.iter().flat_map(|l| &l.bits);
     bits.into_iter()
         .any(|b| LEADERS.iter().any(|dots| b.text.contains(dots)))
@@ -46,6 +49,108 @@ fn label(text: &str) -> bool {
         Shown::Text => text.contains(char::is_alphabetic),
         kind => matches!(kind, Shown::Year | Shown::Date),
     }
+}
+
+/// Whether the leader of a row ties its label to values. At least two fields stand behind it, and
+/// one of them is a value. An entry in a list of contents has one number behind its leader, and two
+/// entries side by side have two leaders.
+pub(super) fn accounts(r: &Row) -> bool {
+    let Some(at) = r.cells.iter().position(leads) else {
+        return false;
+    };
+    let behind = &r.cells[at + 1..];
+    behind.len() >= 2 && !behind.iter().any(leads) && behind.iter().any(|c| value(&cell_text(c)))
+}
+
+/// The bit and the byte in it where the words behind the last leader of a line begin.
+fn behind(line: &Piece) -> Option<(usize, usize)> {
+    let (mut dots, mut at) = (0, None);
+    for (n, bit) in line.bits.iter().enumerate() {
+        for (byte, c) in bit.text.char_indices() {
+            match c {
+                '.' | '_' => dots += 1,
+                '…' => dots += 3,
+                _ if c.is_whitespace() => (),
+                _ => {
+                    if dots > 3 {
+                        at = Some((n, byte));
+                    }
+                    dots = 0;
+                }
+            }
+        }
+    }
+    // Nothing stands behind the last one.
+    at.filter(|_| dots <= 3)
+}
+
+/// Where the words of a line end that has dots behind them.
+fn end(line: &Piece) -> Option<f32> {
+    let dots = |c: char| c.is_whitespace() || matches!(c, '.' | '_' | '…');
+    let last = line.bits.iter().rposition(|b| !b.text.chars().all(dots))?;
+    let bit = &line.bits[last];
+    let words = bit.text.trim_end_matches(dots).len();
+    if words == bit.text.len() {
+        return Some(bit.x1);
+    }
+    Some(line.parted(last, words)?.0.x1)
+}
+
+/// Makes the label, with its dots, and the values of a row fields of their own: a leader that is a
+/// field joins the label before it, and a value painted with the dots leaves them. The label then
+/// ends with its words, so that dots which run up to the values leave room between the columns. A
+/// row with one number behind its dots stays as it is, for this can be an entry in a list of contents.
+pub(super) fn cut(row: &mut Row) {
+    let Some(mut at) = row.cells.iter().position(leads) else {
+        return;
+    };
+    let after = &row.cells[at + 1..];
+    if after.is_empty() || after.iter().any(leads) {
+        return;
+    }
+    let parted = row.cells[at].lines.last().and_then(|line| {
+        let (bit, byte) = behind(line)?;
+        line.parted(bit, byte)
+    });
+    let signs = |text: &str| !text.contains(char::is_alphanumeric);
+    let parted = parted.filter(|(_, first)| value(&first.text()) || signs(&first.text()));
+    let first = parted
+        .as_ref()
+        .is_some_and(|(_, first)| value(&first.text()));
+    let values = first || after.iter().any(|c| value(&cell_text(c)));
+    if !values || usize::from(first) + after.len() < 2 {
+        return;
+    }
+    if let Some((label, first)) = parted {
+        let lines = &mut row.cells[at].lines;
+        lines.pop();
+        lines.push(label);
+        row.cells.insert(at + 1, Cell::of(vec![first]));
+    }
+    let dots = |c: &Cell| {
+        let text = c
+            .lines
+            .iter()
+            .flat_map(|l| &l.bits)
+            .flat_map(|b| b.text.chars());
+        let mut ink = text.filter(|c| !c.is_whitespace());
+        c.length() >= LONG && ink.all(|c| matches!(c, '.' | '_' | '…'))
+    };
+    if at > 0 && dots(&row.cells[at]) {
+        let leader = row.cells.remove(at);
+        at -= 1;
+        if let Some(line) = row.cells[at].lines.last_mut() {
+            let bits = leader.lines.into_iter().flat_map(|l| l.bits);
+            line.bits.extend(bits);
+        }
+    }
+    let mut lines = std::mem::take(&mut row.cells[at].lines);
+    if let Some(line) = lines.last_mut()
+        && let Some(end) = end(line)
+    {
+        line.x1 = end;
+    }
+    row.cells[at] = Cell::of(lines);
 }
 
 /// Whether half of the fields behind the first one of a row are values, and at least one is. The
