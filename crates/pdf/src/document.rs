@@ -618,6 +618,9 @@ pub struct PdfDocument {
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
+    /// The first rows of tagged tables that go on over the page, by the number
+    /// of the table. A later page can print them again.
+    table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
     /// Page object cache keyed by page index to avoid re-traversing the page tree.
     /// The page tree structure is static (§7.7.3.2), so pages can be safely cached.
     /// Mutex provides interior mutability for `&self` read-path methods (#398).
@@ -1364,6 +1367,7 @@ impl PdfDocument {
             substitute_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
+            table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
             page_cache_populated: AtomicBool::new(false),
@@ -18650,6 +18654,49 @@ impl PdfDocument {
         Ok(())
     }
 
+    /// Add the header of a tagged table to a later part whose page prints it
+    /// again. See `Table::repeat_header`.
+    fn repeat_table_header(
+        &self,
+        page_index: usize,
+        tagged: &crate::structure::table_extractor::Tagged,
+        table: &mut crate::structure::Table,
+        spans: &[TextSpan],
+    ) {
+        use crate::structure::table_extractor::MAX_HEADER;
+        let head = |table: &crate::structure::Table| -> Vec<_> {
+            table.rows.iter().take(MAX_HEADER).cloned().collect()
+        };
+        let page = page_index as u32;
+        if page == tagged.first_page && page < tagged.last_page {
+            self.table_heads
+                .lock_or_recover()
+                .insert(tagged.id, head(table));
+        } else if page > tagged.first_page
+            && (spans.iter()).any(|s| s.mcid.is_none() || s.artifact_type.is_some())
+        {
+            let known = self.table_heads.lock_or_recover().get(&tagged.id).cloned();
+            let first = known.unwrap_or_else(|| {
+                // The page before was not read, as with a range of pages.
+                let found = self.extract_spans(tagged.first_page as usize).ok();
+                let found = found.and_then(|spans| {
+                    crate::structure::extract_table_from_spans_on_page(
+                        tagged.elem,
+                        &spans,
+                        Some(tagged.first_page),
+                    )
+                    .ok()
+                });
+                let first = found.as_ref().map(head).unwrap_or_default();
+                self.table_heads
+                    .lock_or_recover()
+                    .insert(tagged.id, first.clone());
+                first
+            });
+            table.repeat_header(&first, spans);
+        }
+    }
+
     /// Extract tables from a page using structure tree and spatial detection.
     ///
     /// Tries two strategies in order:
@@ -18696,9 +18743,9 @@ impl PdfDocument {
             let table_elems = index.on_page(struct_tree, page_index as u32);
             if !table_elems.is_empty() {
                 let mut tables = Vec::new();
-                for table_elem in table_elems {
+                for tagged in table_elems {
                     match crate::structure::extract_table_from_spans_on_page(
-                        table_elem,
+                        tagged.elem,
                         spans,
                         Some(page_index as u32),
                     ) {
@@ -18738,6 +18785,7 @@ impl PdfDocument {
                                     }
                                 }
                             }
+                            self.repeat_table_header(page_index, &tagged, &mut table, spans);
                             tables.push(table);
                         }
                         _ => {}
@@ -19201,6 +19249,8 @@ impl PdfDocument {
         };
 
         let mut spans = base_spans;
+        // The header that a page prints again stands in its table now.
+        spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
         if options.include_form_fields {
             Self::append_dedup_widget_spans(
                 &mut spans,

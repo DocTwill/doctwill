@@ -355,6 +355,91 @@ impl Table {
         }
     }
 
+    /// Give a later part of a table the header that its page prints again.
+    ///
+    /// The tags hold a header once. Where a writer repeats it on the next page
+    /// it marks it as an artifact, and without it the first row of values
+    /// would name the columns. `first` has the rows at the beginning of the
+    /// table. Those whose text stands again, outside the tags and directly
+    /// above the part, are the header, also where the tags do not say so.
+    pub(crate) fn repeat_header(&mut self, first: &[TableRow], spans: &[TextSpan]) {
+        let wide = |rows: &[TableRow]| cells(rows).map(extent).fold(None, join);
+        let Some((left, right)) = join(wide(&self.rows), wide(first)) else {
+            return;
+        };
+        let own = (self.rows.iter()).find(|row| row.cells.iter().any(|c| !c.text.is_empty()));
+        let top = own.map_or(f32::MIN, |row| {
+            highest(row.cells.iter().flat_map(|c| &c.spans))
+        });
+        let mut above: Vec<_> = spans
+            .iter()
+            .filter(|s| s.mcid.is_none() || s.artifact_type.is_some())
+            .filter(|s| s.bbox.y > top && s.bbox.x < right && s.bbox.x + s.bbox.width > left)
+            .filter(|s| !s.text.trim().is_empty())
+            .collect();
+        above.sort_by(|a, b| a.bbox.y.total_cmp(&b.bbox.y));
+        let text = |rows: &[TableRow]| letters(cells(rows).map(|cell| cell.text.as_str()));
+        let headers: Vec<_> = (1..=first.len()).map(|n| text(&first[..n])).collect();
+        let most = headers.last().map_or(0, Vec::len);
+        let mut near: Vec<char> = Vec::new();
+        for (i, span) in above.iter().enumerate() {
+            near.extend(letters([span.text.as_str()]));
+            if near.len() > most {
+                return;
+            }
+            // Every run adds letters, so that only a few states have to be compared.
+            let Some(n) = headers.iter().position(|header| header.len() == near.len()) else {
+                continue;
+            };
+            near.sort_unstable();
+            if headers[n] != near {
+                continue;
+            }
+            let mut header = first[..=n].to_vec();
+            // From the place on the first page to the one on this page.
+            let begin = |x: f32, s: &TextSpan| x.min(s.bbox.x);
+            let old = || cells(&first[..=n]).flat_map(|cell| &cell.spans);
+            let new = || above[..=i].iter().copied();
+            let across = new().fold(f32::MAX, begin) - old().fold(f32::MAX, begin);
+            let up = highest(new()) - highest(old());
+            for row in &mut header {
+                row.is_header = true;
+                for cell in &mut row.cells {
+                    cell.is_header = true;
+                    cell.mcids.clear();
+                    for span in &mut cell.spans {
+                        span.mcid = None;
+                        span.bbox.x += across;
+                        span.bbox.y += up;
+                    }
+                }
+            }
+            self.rows.splice(0..0, header);
+            self.has_header = true;
+            self.plain_if_merged();
+            return;
+        }
+    }
+
+    /// Whether the table shows a run outside the tags as its header.
+    /// See `repeat_header`.
+    pub(crate) fn repeats(&self, run: &TextSpan) -> bool {
+        if run.mcid.is_some() || cells(&self.rows).all(|cell| cell.mcids.is_empty()) {
+            return false;
+        }
+        let (left, right) = (run.bbox.x, run.bbox.x + run.bbox.width);
+        let header = self.rows.iter().take_while(|row| row.is_header);
+        let shared: f32 = header
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.mcids.is_empty())
+            .flat_map(|cell| &cell.spans)
+            .filter(|s| (s.bbox.y - run.bbox.y).abs() < run.font_size.max(1.0) * 0.5)
+            .map(|s| right.min(s.bbox.x + s.bbox.width) - left.max(s.bbox.x))
+            .filter(|shared| *shared > 0.0)
+            .sum();
+        shared > 0.5 * (right - left)
+    }
+
     /// Add a row to the table
     pub fn add_row(&mut self, row: TableRow) {
         if self.col_count == 0 && !row.cells.is_empty() {
@@ -453,6 +538,17 @@ fn collect_table_elements<'a>(
 pub(crate) struct TableIndex {
     pages: std::collections::HashMap<u32, Vec<usize>>,
     paths: Vec<Box<[usize]>>,
+    /// The first and the last page of each table.
+    extents: Vec<(u32, u32)>,
+}
+
+/// A table that the tags state on a page.
+pub(crate) struct Tagged<'a> {
+    /// Its number in the document.
+    pub id: usize,
+    pub elem: &'a StructElem,
+    pub first_page: u32,
+    pub last_page: u32,
 }
 
 impl TableIndex {
@@ -476,6 +572,8 @@ impl TableIndex {
             if !pages.is_empty() {
                 let id = self.paths.len();
                 self.paths.push(path.clone().into_boxed_slice());
+                let end = |page: Option<&u32>| page.copied().unwrap_or(0);
+                self.extents.push((end(pages.first()), end(pages.last())));
                 for page in pages {
                     self.pages.entry(page).or_default().push(id);
                 }
@@ -495,7 +593,7 @@ impl TableIndex {
         &self,
         tree: &'a crate::structure::StructTreeRoot,
         page: u32,
-    ) -> Vec<&'a StructElem> {
+    ) -> Vec<Tagged<'a>> {
         let Some(ids) = self.pages.get(&page) else {
             return Vec::new();
         };
@@ -509,7 +607,13 @@ impl TableIndex {
                     };
                     elem = child;
                 }
-                Some(elem)
+                let &(first_page, last_page) = self.extents.get(id)?;
+                Some(Tagged {
+                    id,
+                    elem,
+                    first_page,
+                    last_page,
+                })
             })
             .collect()
     }
@@ -542,12 +646,11 @@ fn table_index_borrows_one_copy_across_pages_in_reading_order() {
         assert!(got
             .into_iter()
             .zip(expected)
-            .all(|(a, b)| std::ptr::eq(a, b)));
+            .all(|(a, b)| std::ptr::eq(a.elem, b)));
     }
-    assert!(std::ptr::eq(
-        index.on_page(&tree, 1)[0],
-        index.on_page(&tree, 3)[0]
-    ));
+    let (a, b) = (&index.on_page(&tree, 1)[0], &index.on_page(&tree, 3)[0]);
+    assert!(std::ptr::eq(a.elem, b.elem) && a.id == b.id);
+    assert_eq!((b.first_page, b.last_page), (1, 3));
 }
 
 /// Collect the set of pages on which `elem` (or any descendant) has content.
@@ -936,6 +1039,30 @@ impl Layout {
         }
         Some(width)
     }
+}
+
+/// The most rows of a header that a later page prints again.
+pub(crate) const MAX_HEADER: usize = 8;
+
+fn cells(rows: &[TableRow]) -> impl Iterator<Item = &TableCell> {
+    rows.iter().flat_map(|row| &row.cells)
+}
+
+fn highest<'a>(spans: impl IntoIterator<Item = &'a TextSpan>) -> f32 {
+    (spans.into_iter())
+        .map(|span| span.bbox.y)
+        .fold(f32::MIN, f32::max)
+}
+
+/// The characters of some texts without spaces, in the order of their codes:
+/// a page can hold the same words in another order and in other pieces.
+fn letters<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<char> {
+    let mut found: Vec<char> = (texts.into_iter())
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 /// Where something stands on the page, from left to right.

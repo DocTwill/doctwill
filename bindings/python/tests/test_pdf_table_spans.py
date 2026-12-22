@@ -396,3 +396,52 @@ def test_lines_that_end_with_a_blank_are_joined_by_one(tmp_path):
     rows = [[("TD", 0, "Aldby", ""), ("TD", 2, "21.5", ""), ("TD", 4, "22.5", "")] for _ in range(2)]
     text = doctwill.load(tagged(tmp_path / "a.pdf", [[header, [], *rows]])).content
     assert "Coal in tonnes" in text, text
+
+
+# LibreOffice does not say what kind of artifact it is, and Typst does.
+KINDS = ["Artifact BMC", "Artifact<</Type/Pagination>>BDC"]
+
+
+def again(kind, rows):
+    """Rows that a later page prints again, but that the tags do not hold there."""
+    return [[(kind, *cell[1:3], "") for cell in row] for row in rows]
+
+
+NAMES = [[("TH", c, name, "") for c, name in enumerate(["Depot", "Coal\nmined", "Gas", "Peat", "Wood"])], []]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("tag", ["TH", "TD"])
+def test_a_header_that_the_next_page_prints_again_names_its_columns(tmp_path, tag, kind):
+    names = [[(tag, *cell[1:]) for cell in row] for row in NAMES]
+    title = [[(KINDS[1], 0, "Coal and gas in the north", "")]]
+    later = [*title, *again(kind, names), *values(["Corley", "Denham"], 6)]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[*names, *values(["Aldby", "Barrow"])], later]))
+    assert [row for row in rows_of(doc) if any(row)][-3:] == [
+        ["Depot", "Coal mined", "Gas", "Peat", "Wood"],
+        ["Depot Corley", "61.5", "62.5", "63.5", "64.5"],
+        ["Depot Denham", "71.5", "72.5", "73.5", "74.5"],
+    ]
+    assert doc.content.count("mined") == 2
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_header_of_two_rows_that_the_next_page_prints_again(tmp_path, kind):
+    later = values(["Corley", "Denham"], 6)
+    path = tagged(tmp_path / "a.pdf", [GROUPED, [*again(kind, GROUPED[:2]), *later]])
+    at = grid(doctwill.load(path, include_table_cells=True), 1)
+    assert [at[1, c] for c in range(1, 6)] == ["Region", "Winter", "Winter", "Summer", "Summer"]
+    assert [at[2, c] for c in range(1, 6)] == ["Region", "Coal", "Gas", "Peat", "Wood"]
+    assert [at[4, c] for c in range(1, 6)] == ["Depot Denham", "71.5", "72.5", "73.5", "74.5"]
+    text = unit_of(path, "74.5")
+    assert "Summer" in text and "Wood" in text
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_other_words_above_a_later_part_are_no_header(tmp_path, kind):
+    other = [[("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Oil", "Peat", "Wood"])]]
+    later = [*again(kind, other), *values(["Corley", "Denham"], 6)]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[*NAMES, *values(["Aldby", "Barrow"])], later]))
+    rows = rows_of(doc)
+    assert ["Depot Corley", "61.5", "62.5", "63.5", "64.5"] in rows
+    assert not any("Oil" in cell for row in rows for cell in row)
