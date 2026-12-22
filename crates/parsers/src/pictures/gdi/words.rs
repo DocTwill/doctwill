@@ -27,11 +27,11 @@ pub(crate) struct Words {
     pub unread: usize,
     /// The records stopped being readable before the end of the drawing.
     pub cut: bool,
-    /// Something in the drawing may hide part of its text: a clip that does not
-    /// simply hold the whole drawing, or letters in the colour they stand on.
-    pub hidden: bool,
-    /// Runs that were left out because they stand on their own colour.
-    pub withheld: usize,
+    /// Runs that were left out because the drawing may hide them: a clip does not surely
+    /// show them, they stand on their own colour, or something is painted over them.
+    pub hidden: usize,
+    /// A clip does not simply hold the whole drawing.
+    pub doubt: bool,
 }
 
 /// Angles closer than this, in degrees, are one direction of reading.

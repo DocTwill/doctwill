@@ -568,7 +568,7 @@ fn read(
     }
     if let Some(labels) = labels {
         even = labels.even();
-        session.cut = Some(labels.cut(document.as_doc()));
+        session.cut = Some(labels.cut(document.as_doc()).map(Into::into));
         marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
     }
     // The notes of each slide, for an index that reads them beside the text.
