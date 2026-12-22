@@ -1,4 +1,4 @@
-"""A table that is smaller than one search unit shares its passage with the text beside it.
+"""A table or chart that is smaller than one search unit shares its passage with the text beside it.
 
 Alone, such a table tells its reader little: what it shows, for which time and in which unit stands in the lines beside
 it, and those lines lack the table that they speak of. The table takes whole paragraphs while the passage fits in one
@@ -11,6 +11,8 @@ follows, they go to the one above.
 A title that the document does not mark as a heading, such as a bold line, goes with the text or the table below it: no
 table takes it without them, and a table that takes a text also takes the titles right above that text.
 
+A chart is read as its names and values are, in rows, so all this holds for it too.
+
 The passage stays that of its table, with the table's kind, rows and cells. `places` tells where each block stands.
 """
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ._index import FIGURES
 from ._native import count_tokens
 from ._units import FEW, UNIT, _announces, find
 
@@ -47,7 +50,7 @@ def beside(parts, lookup, max_size, measure):
     found = [
         (i, area)
         for i, (_, area, _) in enumerate(parts)
-        if area and area[0] == "part" and lookup[area[1]].kind == "table"
+        if area and area[0] == "part" and lookup[area[1]].kind in FIGURES
     ]
     if not found:
         return parts

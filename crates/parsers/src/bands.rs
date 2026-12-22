@@ -1,12 +1,13 @@
 //! The tables of one worksheet: runs of rows, and runs of columns inside them.
 //!
 //! A blank row or column separates two tables. There are four exceptions, and each needs proof in
-//! the file: hidden rows and columns that hold data lie inside a table, a merged range holds its
-//! rows and columns together, the rows after a single blank row carry on the table above when they
-//! fit its columns and bring no header of their own, as they do some rows below names that have no
-//! values yet, and values without labels of their own stay with the labels at their left. Tables
-//! beside each other can end at different rows, so what stands below the shorter one is read as if
-//! it stood alone. Hidden values never show.
+//! the file: rows and columns that nobody sees, because they are hidden or because they are empty
+//! and too thin for any text, part a table only from another one with names of its own; a merged
+//! range holds its rows and columns together; the rows after a single blank row carry on the table
+//! above when they fit its columns and bring no header of their own, as they do some rows below
+//! names that have no values yet; and values without labels of their own stay with the labels at
+//! their left. Tables beside each other can end at different rows, so what stands below the shorter
+//! one is read as if it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
 use calamine::Dimensions;
@@ -14,7 +15,7 @@ use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
     ops::Range,
     rc::Rc,
 };
@@ -42,10 +43,80 @@ const SPACERS: usize = 6;
 /// memory.
 const NAMES: (usize, usize) = (1 << 16, 64);
 
-/// Which rows and columns of a sheet do not show.
+/// Empty rows lower than this and empty columns narrower than this, in points, look like a line and
+/// not like a gap: the smallest print does not fit in. All of those side by side count together.
+pub(super) const LINE: f32 = 6.0;
+/// What shows takes a pixel of the screen or more.
+const PIXEL: f32 = 0.75;
+/// The width of a digit in the usual type, which is the unit of the columns of a workbook.
+pub(super) const DIGIT: f32 = 5.25;
+
+/// Which rows and columns of a sheet do not show, and which of them are too thin to make a gap.
 pub(super) trait Hiding {
     fn row(&self, row: u32) -> bool;
     fn column(&self, column: u32) -> bool;
+    /// The height of a row that shows, where the file gives one below `LINE`.
+    fn low(&self, _row: u32) -> Option<f32> {
+        None
+    }
+    /// The width of a column that shows, where the file gives one below `LINE`.
+    fn narrow(&self, _column: u32) -> Option<f32> {
+        None
+    }
+    /// The row behind this hidden one, or behind all that the file hides together with it.
+    fn behind(&self, row: u32) -> u32 {
+        row + 1
+    }
+    /// Those of these rows that show.
+    fn shown(&self, rows: Range<u32>) -> impl Iterator<Item = u32>
+    where
+        Self: Sized,
+    {
+        let mut next = rows.start;
+        std::iter::from_fn(move || {
+            while next < rows.end && self.row(next) {
+                next = self.behind(next);
+            }
+            let row = next;
+            next = next.saturating_add(1);
+            (row < rows.end).then_some(row)
+        })
+    }
+    /// Those of these empty rows that keep a place in their table. What is no gap has none.
+    fn kept(&self, rows: Range<u32>) -> impl Iterator<Item = u32>
+    where
+        Self: Sized,
+    {
+        self.shown(rows).filter(|&row| self.low(row).is_none())
+    }
+    /// How many blank rows a person sees in these empty ones, up to `FAR`.
+    fn blanks(&self, rows: Range<u32>) -> u32
+    where
+        Self: Sized,
+    {
+        let (mut blanks, mut height) = (0, 0.0);
+        for row in self.shown(rows) {
+            height += self.low(row).unwrap_or(LINE).max(PIXEL);
+            if height >= LINE {
+                (blanks, height) = (blanks + 1, 0.0);
+            }
+            if blanks == FAR {
+                break;
+            }
+        }
+        blanks
+    }
+    /// Whether a person sees no gap in these empty columns.
+    fn closes(&self, columns: Range<u32>) -> bool {
+        let few = columns.len() <= GAP;
+        let shown = columns.filter(|&column| !self.column(column));
+        let mut widths = shown.map(|column| self.narrow(column).unwrap_or(LINE).max(PIXEL));
+        few && widths
+            .try_fold(0.0, |sum, width| {
+                (sum + width < LINE).then_some(sum + width)
+            })
+            .is_some()
+    }
 }
 
 /// What a cell holds, as far as it tells something about its column.
@@ -278,13 +349,15 @@ pub(super) struct Band {
     pub links: Links,
     columns: BTreeMap<u32, Column>,
     leaps: BTreeMap<Place, Leap>,
-    /// Hidden columns that hold data or lie under a merged range.
+    /// Hidden columns that hold data, lie under a merged range or stand between two others.
     hidden: BTreeSet<u32>,
     spans: Vec<Dimensions>,
     /// The first and last row with data, also when they are hidden.
     first: u32,
     last: u32,
     cells: usize,
+    /// What the rows above the head hold, which have a single text or number each.
+    lone: u8,
     head: Option<Head>,
     /// The next row with several cells, and whether it holds only text.
     second: Option<(u32, bool)>,
@@ -305,6 +378,10 @@ pub(super) struct Band {
     kept: Vec<(u32, Seen)>,
     since: u32,
     spent: usize,
+    /// Where nobody sees a gap between the bands above and this one: the number of their rows, and
+    /// whether an empty column lies inside them. Such bands can be one table and keep their cells
+    /// together.
+    follows: Option<(usize, bool)>,
 }
 
 /// Consecutive columns and the rows they fill. Hidden columns in between are left out.
@@ -346,6 +423,8 @@ pub(super) struct Bands {
     last: Option<u32>,
     start: u32,
     separated: bool,
+    /// The first row behind the last gap, and whether nobody sees that gap.
+    close: (u32, bool),
     row: Vec<Seen>,
     /// The rows of words right above the row at hand.
     waiting: Vec<Waiting>,
@@ -473,15 +552,26 @@ impl Bands {
         self.seen(row, seen)
     }
 
+    /// Tells whether a person sees a gap before this row. Comes before its cells.
+    pub fn reached(&mut self, row: u32, hidden: &impl Hiding) {
+        if let Some(last) = self.last.filter(|&last| row > last + 1)
+            && self.close.0 != row
+        {
+            self.close = (row, hidden.blanks(last + 1..row) == 0);
+        }
+    }
+
     fn seen(&mut self, row: u32, seen: Seen) -> &mut Band {
         if !self.is_open(row) {
             self.end_row();
             self.reach(row);
             if std::mem::take(&mut self.separated) {
                 self.settle();
+                let (_, close) = std::mem::take(&mut self.close);
                 self.open(Band {
                     first: self.start,
                     last: row,
+                    follows: self.bands.last().filter(|_| close).map(Band::together),
                     ..Default::default()
                 });
             }
@@ -494,10 +584,17 @@ impl Bands {
     fn open(&mut self, mut band: Band) {
         if let Some(above) = self.bands.last_mut() {
             (above.titles, above.names) = Default::default();
-            if !above.is_apart() {
-                above.forget(above.last + 1);
+            if band.follows.is_none() && !above.together().1 {
+                for above in self.bands.iter_mut().rev() {
+                    above.forget(above.last + 1);
+                    band.spent = above.spent;
+                    if above.follows.is_none() {
+                        break;
+                    }
+                }
+            } else {
+                band.spent = above.spent + above.kept.len();
             }
-            band.spent = above.spent + above.kept.len();
         }
         self.bands.push(band);
     }
@@ -819,7 +916,10 @@ impl Band {
                     kinds,
                     cells: std::mem::take(cells),
                 });
-            } else if self.titles.len() < HEADER_ROWS {
+                return;
+            }
+            self.lone |= kinds;
+            if self.titles.len() < HEADER_ROWS {
                 self.titles.push(cells[0].words);
             }
             return;
@@ -843,9 +943,16 @@ impl Band {
             .is_some_and(|(first, last)| (last - first) as usize >= self.columns.len())
     }
 
+    /// The rows of this band and of those that it follows, and whether one has an empty column inside.
+    fn together(&self) -> (usize, bool) {
+        let (rows, apart) = self.follows.unwrap_or_default();
+        (rows + self.rows.len(), apart || self.is_apart())
+    }
+
     /// Keeps the cells of a row while the table is short or has an empty column inside.
     fn keep(&mut self, row: u32, cells: &[Seen]) {
-        let few = self.rows.len() <= KEPT.1 || self.is_apart();
+        let (rows, apart) = self.together();
+        let few = rows <= KEPT.1 || apart;
         if few && self.spent + self.kept.len() + cells.len() <= KEPT.0 {
             self.kept.extend(cells.iter().map(|&seen| (row, seen)));
         } else {
@@ -974,28 +1081,69 @@ impl Band {
             && all.names * 10 <= all.body
     }
 
+    /// For each of these parts of the band: the row that names its columns, and the first one with
+    /// values. All names of a table stand above its values, also those of a part at its right.
+    fn starts(&self, regions: &[Region]) -> Vec<(Option<u32>, Option<u32>)> {
+        let mut parts: Vec<(Bands, Option<u32>)> = Vec::new();
+        parts.resize_with(regions.len(), Default::default);
+        let kept = self.since <= self.first;
+        for &(row, seen) in self.kept.iter().filter(|_| kept) {
+            let i = regions.partition_point(|region| region.right < seen.column);
+            if let Some(region) = regions.get(i).filter(|region| region.contains(seen.column)) {
+                parts[i].0.seen(row, seen);
+                // The number of a row is no value.
+                if seen.kind & VALUES != 0 && seen.column > region.left {
+                    parts[i].1.get_or_insert(row);
+                }
+            }
+        }
+        let names = |bands: Bands| {
+            let first = bands
+                .finish()
+                .into_iter()
+                .find(|band| band.head.is_some())?;
+            first.is_headed().then(|| first.head.unwrap().row)
+        };
+        parts
+            .into_iter()
+            .map(|(bands, values)| (names(bands), values))
+            .collect()
+    }
+
     /// Takes the empty columns before such a part into the table. `spare` is the number of empty
     /// cells that this may add.
     fn attach(&mut self, hidden: &impl Hiding, spare: &mut usize) {
-        let mut regions = self.regions().into_iter();
+        let regions = self.regions();
+        let closed = |pair: &[Region]| hidden.closes(pair[0].right + 1..pair[1].left);
+        let starts = match regions.windows(2).any(closed) {
+            true => self.starts(&regions),
+            false => vec![(None, None); regions.len()],
+        };
+        let mut regions = regions.into_iter().zip(starts);
         let names = |region: &Region| {
             (self.columns.range(region.left..=region.right))
                 .map(|(_, column)| column.names)
                 .max()
                 .unwrap_or(0)
         };
-        let mut left = regions.next().unwrap();
+        let (mut left, mut start) = regions.next().unwrap();
         let mut named = names(&left);
         let mut room = self.allowance().min(*spare);
         let mut bridges = Vec::new();
-        for region in regions {
+        for (region, (header, values)) in regions {
             let gap = left.right + 1..region.left;
-            let shown = || gap.clone().filter(|&column| !hidden.column(column));
+            let shown = || gap.clone().filter(|&column| !hidden.column(column)).count();
+            // Names beside values are those of another table.
+            let below = |names: Option<u32>, values: Option<u32>| {
+                (names.zip(values)).is_some_and(|(names, values)| names > values)
+            };
+            let apart = || below(header, start.1) || below(start.0, values);
             if gap.len() <= GAP
-                && shown().count() <= SPACERS
-                && let padding = shown().count().saturating_mul(self.rows.len())
+                && let shown = shown()
+                && shown <= SPACERS
+                && let padding = shown.saturating_mul(self.rows.len()) + gap.len() - shown
                 && padding <= room
-                && self.belongs(&left, named, &region)
+                && (hidden.closes(gap.clone()) && !apart() || self.belongs(&left, named, &region))
             {
                 room -= padding;
                 *spare -= padding;
@@ -1004,9 +1152,13 @@ impl Band {
                 left.right = region.right;
                 left.rows =
                     left.rows.start.min(region.rows.start)..left.rows.end.max(region.rows.end);
+                start = (
+                    start.0.or(header),
+                    start.1.min(values).or(start.1).or(values),
+                );
             } else {
                 named = names(&region);
-                left = region;
+                (left, start) = (region, (header, values));
             }
         }
         for column in bridges.into_iter().flatten() {
@@ -1068,9 +1220,128 @@ impl Band {
         self.last = self.last.max(below.last);
     }
 
+    /// Whether the rows below a gap that nobody sees belong to this table. They do unless they bring
+    /// names of their own, as another table does. Words alone can be the title of what follows.
+    fn goes_on(&self, below: &Self, bold: &Bold) -> bool {
+        let Some(first) = &below.head else {
+            let known = below.columns.keys().all(|c| self.columns.contains_key(c));
+            return known && (self.head.is_none() || below.lone & TEXT == 0);
+        };
+        let Some(header) = &self.head else {
+            // A name merged over some of the columns, but not over the first one, is no title.
+            let ends = |band: &Self| {
+                let mut columns = band.columns.keys().copied();
+                (columns.next(), columns.next_back())
+            };
+            let ((from, to), (left, right)) = (ends(self), ends(below));
+            return left < from && from < to && to <= right;
+        };
+        if first.repeats(header) {
+            return false;
+        }
+        // The outer names of its columns, or no names at all
+        let only_names = self.rows.len() <= HEADER_ROWS
+            && (header.kinds | self.below) & !LABELS == 0
+            && header.cells.iter().all(|cell| cell.speaks);
+        let opens_group = || {
+            let values = |column: &Column| column.kinds & VALUES != 0;
+            below.columns.values().any(values) && self.opens_group(below)
+        };
+        only_names || !below.has_names(self, bold) || opens_group()
+    }
+
+    /// Whether the values below stand in columns of this table that hold values, or only names so far.
+    fn has_values_where(&self, below: &Self) -> bool {
+        let values = |column: &Column| column.kinds & VALUES != 0;
+        let some = self.columns.values().any(values);
+        let mut below = below.columns.iter().filter(|(_, column)| values(column));
+        below.all(|(c, _)| {
+            let column = self.columns.get(c);
+            column.is_some_and(|column| !some || values(column))
+        })
+    }
+
+    /// Whether it has names of its own below this table: words above values, or words in bold type
+    /// above others. Words in place of values are no names: such a row says the same twice, or it has
+    /// no bold type although the header has. A title above it makes it one of names, and so do the
+    /// first name of the header or half of its names, which come again.
+    fn has_names(&self, above: &Self, bold: &Bold) -> bool {
+        let (Some(header), Some(first)) = (&above.head, &self.head) else {
+            return false;
+        };
+        let heavy = bold.all(first.row);
+        // A label in bold type, unlike those below it, opens a part with the names at its right.
+        let opens = bold.some(first.row)
+            && self.second.is_none_or(|(row, _)| !bold.some(row))
+            && first.cells.iter().all(|cell| cell.speaks);
+        let mut said = BTreeSet::new();
+        let mut distinct = || first.cells.iter().all(|cell| said.insert(cell.words));
+        if self.is_headed() {
+            let cells = &first.cells;
+            let again = |cell: &&Seen| {
+                at(&header.cells, cell.column).is_some_and(|name| name.words == cell.words)
+            };
+            return self.lone != 0
+                || cells.first().filter(again).is_some()
+                || cells.iter().filter(again).count() * 2 >= cells.len()
+                || (heavy || opens || !bold.all(header.row)) && distinct();
+        }
+        // Numbers stored as texts are no names.
+        let names = first.cells.iter().filter(|cell| cell.speaks).count();
+        let plain =
+            || names * 2 > first.cells.len() && self.second.is_some_and(|(row, _)| !bold.all(row));
+        let values = |cell: &Seen| {
+            let column = above.columns.get(&cell.column);
+            column.is_some_and(|column| column.kinds & VALUES != 0)
+        };
+        first.kinds & !LABELS == 0
+            && (heavy && plain() || opens && first.cells[1..].iter().any(values) && distinct())
+    }
+
+    /// Whether it begins with words or years above values, as a table does. Most columns of nothing
+    /// but values have a name, not counting the numbers of the rows: a text above one of them, such
+    /// as `not known`, can also stand for a value.
+    fn is_headed(&self) -> bool {
+        let Some(head) = &self.head else {
+            return false;
+        };
+        let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !head.kind(c) != 0;
+        let pure = (self.columns.values().enumerate())
+            .filter(|(_, column)| column.values > 0 && column.words == 0);
+        let (named, others): (Vec<_>, Vec<_>) = pure.partition(|(_, column)| column.named);
+        head.kinds & !LABELS == 0
+            && self.columns.iter().any(values)
+            && named.len() > others.iter().filter(|&&(i, _)| i > 0).count()
+    }
+
+    /// Whether these parts of the same table may stand below this one: a wide table must not pad a
+    /// long narrow one.
+    fn room(&self, below: &[&Self], hidden: &impl Hiding, spare: usize) -> bool {
+        let columns = below.iter().flat_map(|band| band.columns.keys());
+        let new: BTreeSet<_> = columns.filter(|&c| !self.columns.contains_key(c)).collect();
+        let width = self.columns.len() + new.len();
+        let (mut last, mut rows, mut area) = (self.last, self.rows.len(), self.area());
+        for band in below {
+            rows += hidden.kept(last + 1..band.first).count() + band.rows.len();
+            (last, area) = (band.last, area + band.area());
+        }
+        let padding = width.saturating_mul(rows) - area;
+        let allowed = below.iter().map(|band| band.allowance()).max().unwrap_or(0);
+        padding <= allowed && padding <= spare
+    }
+
+    /// Takes in a part of the same table, and the empty rows before it.
+    fn join(&mut self, below: Self, hidden: &impl Hiding, spare: &mut usize) {
+        let before = self.area() + below.area();
+        self.rows.extend(hidden.kept(self.last + 1..below.first));
+        self.rows.extend(&below.rows);
+        self.absorb(below);
+        *spare = spare.saturating_sub(self.area().saturating_sub(before));
+    }
+
     /// Whether this is nothing but the names of the columns below, which some blank rows part from
     /// them: two of them or more stand above values, and no column of values has none.
-    fn heads(&self, below: &Self) -> bool {
+    fn heads(&self, below: &Self, blanks: u32) -> bool {
         let (Some(names), Some(first)) = (&self.head, &below.head) else {
             return false;
         };
@@ -1080,7 +1351,7 @@ impl Band {
         let named = values
             .clone()
             .filter(|&(column, _)| known(column).is_some_and(|names| names.named));
-        below.first - self.last <= FAR
+        blanks < FAR
             && self.rows.len() <= HEADER_ROWS
             && (names.kinds | self.below) & !LABELS == 0
             && first.kinds & VALUES != 0
@@ -1088,8 +1359,31 @@ impl Band {
             && values.all(|(column, _)| known(column).is_some())
     }
 
-    /// Whether the rows after one blank row carry on this table. `bold` has the heads in bold text.
-    fn continues(&self, below: &Self, bold: &HashSet<u32>) -> bool {
+    /// Whether the first row below holds words above the labels alone, such as `A. | Income`, which open
+    /// a group of this table if its header has a name for each column of values. Those merged with the
+    /// values at their right are names.
+    fn opens_group(&self, below: &Self) -> bool {
+        let (Some(header), Some(first)) = (&self.head, &below.head) else {
+            return false;
+        };
+        let named = |span: &Dimensions| {
+            let ((row, left), (_, right)) = (span.start, span.end);
+            row == first.row
+                && right > left
+                && !below.columns[&left].labels()
+                && (below.columns.range(left + 1..=right)).any(|(_, c)| c.kinds & VALUES != 0)
+        };
+        header.cells.len() > 2
+            && below.columns.iter().all(|(&c, column)| {
+                self.columns.contains_key(&c)
+                    && (column.kinds & VALUES == 0
+                        || (first.kind(c) == 0 && header.kind(c) & LABELS != 0))
+            })
+            && !below.spans.iter().any(named)
+    }
+
+    /// Whether the rows after one blank row carry on this table.
+    fn continues(&self, below: &Self, bold: &Bold) -> bool {
         let (Some(header), Some(first)) = (&self.head, &below.head) else {
             return false;
         };
@@ -1112,24 +1406,7 @@ impl Band {
         }) {
             return false;
         }
-        // Words above the labels alone, such as `A. | Income`, open a group as well, if the header
-        // has a name for each column of values. Those merged with the values at their right are names.
-        let named = |span: &Dimensions| {
-            let ((row, left), (_, right)) = (span.start, span.end);
-            row == first.row
-                && right > left
-                && !below.columns[&left].labels()
-                && (below.columns.range(left + 1..=right)).any(|(_, c)| c.kinds & VALUES != 0)
-        };
-        let group = names_values
-            && header.cells.len() > 2
-            && below.columns.iter().all(|(&c, column)| {
-                known(&c)
-                    && (column.kinds & VALUES == 0
-                        || (first.kind(c) == 0 && header.kind(c) & LABELS != 0))
-            })
-            && !below.spans.iter().any(named);
-        if group {
+        if names_values && self.opens_group(below) {
             return only_header
                 || (below.columns.iter())
                     .all(|(c, column)| fits(column.kinds, self.columns[c].kinds));
@@ -1165,12 +1442,22 @@ impl Band {
                 });
         }
         // Only text follows, so its first row can be a header too. Bold type tells.
-        let heavy = bold.contains(&first.row);
+        let heavy = bold.all(first.row);
         self.below & VALUES == 0
-            && !(heavy && below.second.is_some_and(|(row, _)| !bold.contains(&row)))
+            && !(heavy && below.second.is_some_and(|(row, _)| !bold.all(row)))
             && (self.second.is_some()
                 || (unnamed.is_none() && self.columns.len() == below.columns.len())
-                || (!heavy && bold.contains(&header.row)))
+                || (!heavy && bold.all(header.row)))
+    }
+
+    /// Columns with cells that a person sees side by side, although the sheet has others between.
+    pub fn neighbours(&self, hidden: &impl Hiding) -> Vec<(u32, u32)> {
+        let filled = (self.columns.iter()).filter(|(_, column)| column.cells > 0);
+        let filled: Vec<u32> = filled.map(|(&column, _)| column).collect();
+        let pairs = filled.windows(2).map(|pair| (pair[0], pair[1]));
+        pairs
+            .filter(|&(left, right)| right > left + 1 && hidden.closes(left + 1..right))
+            .collect()
     }
 
     pub fn regions(&self) -> Vec<Region> {
@@ -1285,7 +1572,7 @@ impl Band {
         let mut room = Merged::new(&Limits::default());
         let bands = merge(bands.finish(), spans, &hidden, &mut room).ok()?;
         let mut spare = self.area();
-        let mut bands = named(join(bands, &hidden, &HashSet::new(), &mut spare));
+        let mut bands = named(join(bands, &hidden, &Bold::default(), &mut spare));
         let within = region.left..=region.right;
         let hides = self.hidden.range(within.clone()).copied();
         let empty = (self.columns.range(within)).filter(|(_, column)| column.cells == 0);
@@ -1310,8 +1597,6 @@ impl Band {
 /// The tables of a part of a sheet: each one after the first begins with words above numbers or
 /// dates. The rows of such a part follow those of the table beside it, so blank ones alone prove no
 /// end: `Rent | Wages` can stand four rows above its values. Titles between two tables stay apart.
-/// Most columns of nothing but values have a name, not counting the numbers of the rows: a text
-/// above one of them, such as `not known`, can also stand for a value.
 fn named(parts: Vec<Band>) -> Vec<Band> {
     fn add(above: &mut Band, band: Band) {
         let next = above.rows[above.rows.len() - 1] + 1;
@@ -1322,19 +1607,10 @@ fn named(parts: Vec<Band>) -> Vec<Band> {
     let mut tables: Vec<Band> = Vec::with_capacity(parts.len());
     let mut titles: Vec<Band> = Vec::new();
     for part in parts {
-        let begins = |head: &Head| {
-            let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !head.kind(c) != 0;
-            let pure = (part.columns.values().enumerate())
-                .filter(|(_, column)| column.values > 0 && column.words == 0);
-            let (named, others): (Vec<_>, Vec<_>) = pure.partition(|(_, column)| column.named);
-            head.kinds & !LABELS == 0
-                && part.columns.iter().any(values)
-                && named.len() > others.iter().filter(|&&(i, _)| i > 0).count()
-        };
         match tables.last_mut() {
             Some(above) if above.second.is_none() => add(above, part),
             Some(_) if part.head.is_none() => titles.push(part),
-            Some(_) if part.head.as_ref().is_some_and(begins) => {
+            Some(_) if part.is_headed() => {
                 tables.append(&mut titles);
                 tables.push(part);
             }
@@ -1363,7 +1639,7 @@ pub(super) fn below<'a>(cells: impl Iterator<Item = (u32, u32, Value<'a>)>) -> V
     let touching = bands.iter().filter(|band| band.touches);
     let mut rows: Vec<_> = touching.map(|band| band.first).collect();
     let (none, mut spare, mut title) = (BTreeSet::new(), KEPT.0, None);
-    let tables = named(join(bands, &Inside(&none), &HashSet::new(), &mut spare));
+    let tables = named(join(bands, &Inside(&none), &Bold::default(), &mut spare));
     for band in tables.iter().skip(1) {
         let first = *title.get_or_insert(band.first);
         if band.head.is_some() {
@@ -1491,23 +1767,30 @@ pub(super) fn merge(
         band.last = band.last.max(bottom);
         band.spans.push(span);
     }
+    // Rows without data below the last one that has some are covered by a merge, or hidden.
+    let mut cover = |band: &mut Band, end: u32| {
+        let (next, before) = (*band.rows.last().unwrap() + 1, band.rows.len());
+        band.rows.extend(hidden.kept(next..end).take(room.rows));
+        room.rows -= band.rows.len() - before;
+    };
     let mut grouped: Vec<Band> = Vec::new();
-    for band in bands {
+    for mut band in bands {
         // A merged range can reach from one table into the one that begins right below it.
         if let Some(above) = grouped.last_mut()
             && above.last + u32::from(!band.touches) >= band.first
         {
+            cover(above, band.rows[0]);
+            above.rows.append(&mut band.rows);
             above.absorb(band);
         } else {
+            if let Some(above) = grouped.last_mut() {
+                cover(above, above.last + 1);
+            }
             grouped.push(band);
         }
-        let band = grouped.last_mut().unwrap();
-        // Rows below the last one that shows are covered by a merge, or hidden.
-        let next = *band.rows.last().unwrap() + 1;
-        let covered = (next..=band.last).filter(|&row| !hidden.row(row));
-        let before = band.rows.len();
-        band.rows.extend(covered.take(room.rows));
-        room.rows -= band.rows.len() - before;
+    }
+    if let Some(band) = grouped.last_mut() {
+        cover(band, band.last + 1);
     }
     Ok(grouped)
 }
@@ -1564,60 +1847,141 @@ fn blocks(bands: &[Band], out: &Builder, behind: &dyn Fn() -> usize) -> Option<E
     None
 }
 
-/// The rows whose type decides whether one blank row ends a table. Reading it takes time, so this
-/// leaves out what is clear without it.
-pub(super) fn undecided(bands: &[Band]) -> BTreeSet<u32> {
+/// Rows whose type decides something: whether all of their text is bold, and whether some of it is.
+#[derive(Default)]
+pub(super) struct Bold(HashMap<u32, (bool, bool)>);
+
+impl Bold {
+    pub fn rows(&self) -> Vec<u32> {
+        self.0.keys().copied().collect()
+    }
+
+    /// Takes in a text of a row, or leaves it out where nobody asks for the row.
+    pub fn add(&mut self, row: u32, bold: bool) {
+        if let Some((all, some)) = self.0.get_mut(&row) {
+            *all &= bold;
+            *some |= bold;
+        }
+    }
+
+    fn all(&self, row: u32) -> bool {
+        self.0.get(&row).is_some_and(|&(all, _)| all)
+    }
+
+    fn some(&self, row: u32) -> bool {
+        self.0.get(&row).is_some_and(|&(_, some)| some)
+    }
+}
+
+/// The rows whose type decides whether a gap ends a table: one blank row, or none that a person
+/// sees. Reading it takes time, so this leaves out what is clear without it.
+pub(super) fn undecided(bands: &[Band], hidden: &impl Hiding) -> Bold {
     let mut rows = BTreeSet::new();
+    let mut top: Option<&Head> = None;
     for pair in bands.windows(2) {
         let (above, below) = (&pair[0], &pair[1]);
-        if let (Some(header), Some(first)) = (&above.head, &below.head)
-            && above.last + 2 == below.first
-            && first.kinds == TEXT
+        // The header of the bands that the one above follows is that of their table.
+        let follows = top.filter(|_| above.follows.is_some());
+        top = follows.or(above.head.as_ref());
+        let (Some(header), Some(first)) = (top, &below.head) else {
+            continue;
+        };
+        let words = first.kinds == TEXT
             && below.below & VALUES == 0
             && (below.second.is_some()
-                || (above.second.is_none() && !above.columns.keys().eq(below.columns.keys())))
-        {
+                || (above.second.is_none() && !above.columns.keys().eq(below.columns.keys())));
+        let blanks = || hidden.blanks(above.last + 1..below.first);
+        let labels = !below.touches && first.kinds & !LABELS == 0;
+        if words && blanks() < 2 || labels && blanks() == 0 {
             rows.extend([header.row, first.row]);
             rows.extend(below.second.map(|(row, _)| row));
         }
     }
-    rows
+    Bold(rows.into_iter().map(|row| (row, (true, false))).collect())
 }
 
-/// Joins the parts of a table that a single blank row keeps apart. The blank row stays, so that
-/// positions are exact. `spare` is the number of empty cells that this may add to the workbook.
+/// Joins the parts of a table that a single blank row keeps apart, and those with a gap that nobody
+/// sees. The blank row stays, so that positions are exact. `spare` is the number of empty cells that
+/// this may add to the workbook.
 pub(super) fn join(
     bands: Vec<Band>,
     hidden: &impl Hiding,
-    bold: &HashSet<u32>,
+    bold: &Bold,
     spare: &mut usize,
 ) -> Vec<Band> {
     let mut joined: Vec<Band> = Vec::with_capacity(bands.len());
-    for band in bands {
-        if let Some(above) = joined.last_mut()
-            && (above.last + 2 == band.first || above.heads(&band))
-        {
-            let blank = above.last + 1..band.first;
-            let width = above.columns.len()
-                + band
-                    .columns
-                    .keys()
-                    .filter(|&c| !above.columns.contains_key(c))
-                    .count();
-            let rows = above.rows.len() + blank.len() + band.rows.len();
-            let padding = width.saturating_mul(rows) - above.area() - band.area();
-            // A wide table must not pad a long narrow one.
-            if padding <= band.allowance() && padding <= *spare && above.continues(&band, bold) {
-                *spare -= padding;
-                above.rows.extend(blank.filter(|&row| !hidden.row(row)));
-                above.rows.extend(&band.rows);
-                above.absorb(band);
-                continue;
+    let mut bands = bands.into_iter().peekable();
+    while let Some(first) = bands.next() {
+        // Whether the rows right below the gap go on with the table above it, whatever follows them
+        let goes_on = joined.last().is_some_and(|above| {
+            hidden.blanks(above.last + 1..first.first) == 1 && above.continues(&first, bold)
+        });
+        let mut run = Run::new(first);
+        while let Some(band) = bands.next_if(|band| run.reaches(band, hidden)) {
+            run.push(band, hidden, bold, spare);
+        }
+        for (i, band) in run.parts.into_iter().enumerate() {
+            if let Some(above) = joined.last_mut()
+                && let blanks = hidden.blanks(above.last + 1..band.first)
+                && (blanks == 1 || above.heads(&band, blanks))
+                && above.room(&[&band], hidden, *spare)
+                && (above.continues(&band, bold)
+                    || i == 0 && goes_on && !band.has_names(above, bold))
+            {
+                above.join(band, hidden, spare);
+            } else {
+                joined.push(band);
             }
         }
-        joined.push(band);
     }
     joined
+}
+
+/// Tables with nothing between them that a person sees: the rows there are hidden, or so thin that
+/// they are a line.
+struct Run {
+    parts: Vec<Band>,
+    /// Whether the last part is a line of words right below the table before it. It opens a group of
+    /// that table if the rows below it do not begin another one.
+    opens: bool,
+}
+
+impl Run {
+    fn new(first: Band) -> Self {
+        Self {
+            parts: vec![first],
+            opens: false,
+        }
+    }
+
+    fn reaches(&self, band: &Band, hidden: &impl Hiding) -> bool {
+        let above = &self.parts[self.parts.len() - 1];
+        !band.touches && hidden.blanks(above.last + 1..band.first) == 0
+    }
+
+    fn push(&mut self, band: Band, hidden: &impl Hiding, bold: &Bold, spare: &mut usize) {
+        if self.opens
+            && let [.., table, line] = &self.parts[..]
+            && table.has_values_where(&band)
+            && table.goes_on(&band, bold)
+            && table.room(&[line, &band], hidden, *spare)
+        {
+            let line = self.parts.pop().unwrap();
+            let table = self.parts.last_mut().unwrap();
+            table.join(line, hidden, spare);
+            table.join(band, hidden, spare);
+            self.opens = false;
+            return;
+        }
+        let above = self.parts.last_mut().unwrap();
+        if above.goes_on(&band, bold) && above.room(&[&band], hidden, *spare) {
+            self.opens &= band.head.is_none();
+            above.join(band, hidden, spare);
+        } else {
+            self.opens = band.head.is_none() && (self.opens || above.head.is_some());
+            self.parts.push(band);
+        }
+    }
 }
 
 /// Keeps values with the labels at their left where empty columns stand between them. `limit` is
@@ -2023,6 +2387,161 @@ mod tests {
         );
     }
 
+    /// Two rows and two columns of numbers with some empty ones between them.
+    #[derive(Default)]
+    struct Thin {
+        hidden: Range<u32>,
+        sizes: Vec<f32>,
+    }
+    impl Hiding for Thin {
+        fn row(&self, row: u32) -> bool {
+            self.hidden.contains(&row)
+        }
+        fn column(&self, column: u32) -> bool {
+            self.hidden.contains(&column)
+        }
+        fn low(&self, row: u32) -> Option<f32> {
+            self.sizes.get(row as usize).copied()
+        }
+        fn narrow(&self, column: u32) -> Option<f32> {
+            self.low(column)
+        }
+    }
+
+    #[test]
+    fn what_nobody_sees_as_a_gap_parts_nothing() {
+        // The rows and columns 0, 5 and 6 hold numbers.
+        let read = |lines: Thin| {
+            let mut bands = Bands::default();
+            for row in [0, 5, 6] {
+                for column in [0, 5, 6] {
+                    bands.cell(
+                        row,
+                        column,
+                        Value::Number(f64::from(row * 7 + column) + 0.5),
+                    );
+                }
+            }
+            // Below a blank row that a person sees, another column of numbers is another table.
+            bands.cell(6, 7, Value::Number(1.5));
+            let mut bands = join(bands.finish(), &lines, &Bold::default(), &mut 1000);
+            let (rows, tables) = (bands[0].rows.clone(), bands.len());
+            attach(&mut bands, &lines, 1000, &mut 1000);
+            (tables, rows, bands[0].regions().len())
+        };
+        let thin = |sizes: [f32; 6]| Thin {
+            sizes: sizes.to_vec(),
+            ..Default::default()
+        };
+        let hidden = |hidden| Thin {
+            hidden,
+            ..Default::default()
+        };
+        assert_eq!(read(hidden(1..5)), (1, vec![0, 5, 6], 1));
+        // One of them shows
+        assert_eq!(read(hidden(1..4)), (2, vec![0], 2));
+        // Four lines that are a gap together, and four that are none
+        let (low, less) = (LINE / 4.0, LINE / 4.0 - 0.1);
+        assert_eq!(read(thin([low; 6])), (2, vec![0], 2));
+        assert_eq!(read(thin([less; 6])), (1, vec![0, 5, 6], 1));
+        // Whatever a file says, each one takes a pixel
+        let many = Thin {
+            sizes: vec![0.001; 1000],
+            ..Default::default()
+        };
+        assert_eq!((many.blanks(1..8), many.blanks(1..9)), (0, 1));
+        assert_eq!((many.closes(1..8), many.closes(1..9)), (true, false));
+        assert_eq!(many.blanks(1..1000), FAR);
+    }
+
+    #[test]
+    fn a_table_below_a_line_has_names_of_its_own() {
+        // Each row with its cells from the left; an empty one is hidden. Then the texts of some rows,
+        // bold or not.
+        let typed = |rows: &[&[&str]], texts: &[(u32, bool)]| {
+            let mut bands = Bands::default();
+            for (row, cells) in (0..).zip(rows) {
+                for (column, text) in (0..).zip(*cells).filter(|(_, text)| !text.is_empty()) {
+                    let value = text.parse().map_or(Value::Text(text), Value::Number);
+                    bands.cell(row, column, value);
+                }
+            }
+            let empty = (0..).zip(rows).filter(|(_, cells)| cells.is_empty());
+            let hidden = Sheet(empty.map(|(row, _)| row).collect(), Vec::new());
+            let bands = bands.finish();
+            let mut bold = undecided(&bands, &hidden);
+            bold.0
+                .retain(|&row, _| texts.iter().any(|text| text.0 == row));
+            texts.iter().for_each(|&(row, heavy)| bold.add(row, heavy));
+            let bands = join(bands, &hidden, &bold, &mut 1000);
+            bands.iter().map(|band| band.rows.len()).collect::<Vec<_>>()
+        };
+        let read = |rows: &[&[&str]]| typed(rows, &[]);
+        let (names, ulm): (&[_], &[_]) = (&["Town", "Rent", "Fuel"], &["Ulm", "1.5", "2.5"]);
+        let (others, bonn): (&[_], &[_]) = (&["Team", "Wins", "Lost"], &["Bonn", "3.5", "4.5"]);
+        let empty: &[&str] = &[];
+        assert_eq!(read(&[names, empty, ulm, empty, bonn, bonn]), [4]);
+        // Its own names, the same names again, and a title above them
+        assert_eq!(read(&[names, ulm, empty, others, bonn]), [2, 2]);
+        assert_eq!(read(&[names, ulm, empty, names, bonn]), [2, 2]);
+        assert_eq!(
+            read(&[names, ulm, empty, &["Sport"], empty, others, bonn]),
+            [2, 1, 2]
+        );
+        assert_eq!(read(&[&["Sport"], empty, others, bonn]), [1, 2]);
+        // Values in other columns than those of the table do not follow a line of words
+        let (south, wide): (&[_], &[_]) = (&["South"], &["Bonn", "c", "4.5", "5.5"]);
+        assert_eq!(read(&[names, ulm, empty, south, empty, bonn]), [4]);
+        assert_eq!(read(&[names, ulm, empty, south, empty, wide]), [2, 1, 1]);
+        // Below a header in bold type, other words are remarks if nothing in their row is bold.
+        let sheet = [names, ulm, empty, others, bonn];
+        assert_eq!(typed(&sheet, &[(0, true), (3, false)]), [4]);
+        assert_eq!(typed(&sheet, &[(0, true), (3, true), (4, false)]), [2, 2]);
+        let label = [(0, true), (3, true), (3, false), (4, false)];
+        assert_eq!(typed(&sheet, &label), [2, 2]);
+        assert_eq!(typed(&[names, ulm, empty, others], &label), [2, 1]);
+        let bold = [(0, true), (3, true), (4, false)];
+        assert_eq!(
+            typed(&[names, ulm, empty, others, &["Reds", "a", "b"]], &bold),
+            [2, 2]
+        );
+        let sums: &[&str] = &["Sum", "1.234,50", "2.345,60"];
+        assert_eq!(
+            typed(&[names, ulm, empty, sums, &["Ulm", "7,50", "8,60"]], &bold),
+            [4]
+        );
+        let form: &[&str] = &["Office:", "North"];
+        assert_eq!(typed(&[names, ulm, empty, form, bonn], &label), [4]);
+        // Words that come twice are remarks, but not where the first or half of the names come again.
+        let (closed, again): (&[_], &[_]) = (&["Kiel", "c", "c"], &["Lake", "Rent", "Rent"]);
+        assert_eq!(read(&[names, ulm, empty, closed, bonn]), [4]);
+        assert_eq!(
+            read(&[names, ulm, empty, &["Town", "c", "c"], bonn]),
+            [2, 2]
+        );
+        let twice: &[&str] = &["Town", "Rent", "Rent"];
+        assert_eq!(read(&[twice, ulm, empty, again, bonn]), [2, 2]);
+        // Words between the rows of a table open a part of it, and so do outer names above the names.
+        let parts = [
+            names,
+            ulm,
+            empty,
+            &["South"],
+            empty,
+            &["Lake"],
+            empty,
+            bonn,
+            bonn,
+        ];
+        assert_eq!(read(&parts), [6]);
+        assert_eq!(read(&[names, ulm, empty, &["B.", "", ""], bonn, bonn]), [5]);
+        let outer: &[&str] = &["", "2023", "2024"];
+        assert_eq!(read(&[outer, empty, names, ulm, bonn]), [4]);
+        // A single number below a line is a sum, and words are a note.
+        assert_eq!(read(&[names, ulm, bonn, empty, &["", "5"]]), [4]);
+        assert_eq!(read(&[names, ulm, bonn, empty, &["Source: city"]]), [3, 1]);
+    }
+
     #[test]
     fn a_band_without_rows_is_refused() {
         let mut bands = Bands::default();
@@ -2042,7 +2561,7 @@ mod tests {
             }
             bands.finish()
         };
-        let none = HashSet::new();
+        let none = Bold::default();
         let mut spare = 1000;
         let joined = join(sheet(2), &Sheet::default(), &none, &mut spare);
         assert_eq!((joined.len(), joined[0].rows.len(), spare), (1, 202, 800));
@@ -2130,14 +2649,15 @@ mod tests {
         // Neither the sheet nor the workbook has room for the empty cells
         assert_eq!(attached(2, 0..0, 79, 100), (2, 1, 100));
         assert_eq!(attached(2, 0..0, 1000, 39), (2, 1, 39));
-        // Too many empty columns. The hidden ones take no room and show nothing
+        // Too many empty columns. A hidden one shows nothing and takes one place for all rows
         let far = SPACERS as u32 + 1;
         assert_eq!(attached(far - 1, 0..0, 1000, 200), (1, 8, 80));
         assert_eq!(attached(far, 0..0, 1000, 200), (2, 1, 200));
-        assert_eq!(attached(far, 1..6, 1000, 200), (1, 4, 160));
+        assert_eq!(attached(far, 1..6, 1000, 200), (1, 4, 155));
         let wide = GAP as u32;
-        assert_eq!(attached(wide, 1..wide, 1000, 100), (1, 3, 80));
-        assert_eq!(attached(wide + 1, 1..wide + 1, 1000, 100), (2, 1, 100));
+        assert_eq!(attached(wide, 1..wide, 1000, 300), (1, 3, 25));
+        assert_eq!(attached(wide, 1..wide, 1000, 200), (2, 1, 200));
+        assert_eq!(attached(wide + 1, 1..wide + 1, 1000, 300), (2, 1, 300));
     }
 
     #[test]
@@ -2243,6 +2763,13 @@ mod tests {
         assert_eq!(merged[0].rows, [0, 1, 2, 3, 5, 6, 7]);
         let regions = merged[0].regions();
         assert_eq!((regions.len(), regions[0].width()), (1, 5));
+        // A line that holds data stays, wherever it lies under the merge, and an empty one has no place
+        let lines = Thin {
+            sizes: vec![1.0; 8],
+            ..Default::default()
+        };
+        let merged = merge(bands(), vec![span((2, 2), (6, 5))], &lines, &mut room()).unwrap();
+        assert_eq!(merged[0].rows, [0, 1, 2, 6, 7]);
         // There is no room for the area, so the tables stay as they are
         let mut small = Merged::new(&Limits {
             max_cells: 19,

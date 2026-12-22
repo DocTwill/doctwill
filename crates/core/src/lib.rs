@@ -9,10 +9,14 @@ mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
+#[doc(hidden)]
+pub mod scripts;
 mod shown;
+#[doc(hidden)]
+pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::shorter_names;
+pub use names::{brief_names, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -424,6 +428,11 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub unescaped: BTreeMap<usize, String>,
+    /// The elements that are pictures or hold some, by their number in [`Source::Element`]. Most
+    /// of these say nothing, so no block shows where they stand. None if the reader does not tell.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pictures: Option<Vec<usize>>,
 }
 
 impl Document {
@@ -439,6 +448,7 @@ impl Document {
             cad: None,
             readings: vec![],
             unescaped: BTreeMap::new(),
+            pictures: None,
         }
     }
 }
@@ -654,6 +664,7 @@ pub struct Place {
     blocks: usize,
     tables: usize,
     warnings: usize,
+    pictures: Option<usize>,
     marker: Option<(&'static str, usize)>,
 }
 
@@ -717,16 +728,22 @@ impl Builder {
             blocks: self.doc.blocks.len(),
             tables: self.doc.tables.len(),
             warnings: self.doc.warnings.len(),
+            pictures: self.doc.pictures.as_ref().map(Vec::len),
             marker: self.pending_marker,
         }
     }
-    /// Takes back the text, the blocks, the tables and the warnings behind this place.
+    /// Takes back the text, the blocks, the tables, the warnings and what is known of pictures behind
+    /// this place.
     pub fn back(&mut self, place: Place) {
         self.doc.content.truncate(place.content);
         self.doc.blocks.truncate(place.blocks);
         self.doc.tables.truncate(place.tables);
         self.doc.warnings.truncate(place.warnings);
         self.doc.unescaped.split_off(&place.blocks);
+        match (&mut self.doc.pictures, place.pictures) {
+            (Some(pictures), Some(count)) => pictures.truncate(count),
+            (pictures, _) => *pictures = None,
+        }
         self.pending_marker = place.marker;
     }
     /// An empty document with the same options, for a part that is written beside this one.

@@ -128,7 +128,7 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 | `needs_ocr` | Picture content without a usable transcription. Check `warnings`. |
 | `empty` | Nothing to read. |
 | `unsupported` | Unsupported format. `output` is `None`. |
-| `limit` | Beyond a reading limit. `output` is `None`. Worksheets and CSV files are read [up to the limit](loaders.md#loader-options) and are `partial`. |
+| `limit` | Beyond a reading limit. `output` is `None`. Worksheets, CSV files and texts are read [up to the limit](loaders.md#loader-options) and are `partial`. |
 | `failed` | Could not be read; `warnings` says why. `output` is `None`. |
 
 ## Command line

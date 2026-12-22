@@ -862,7 +862,7 @@ def test_filtered_rows_do_not_split_a_table(tmp_path):
     assert sources == [1, 2, 6, 7, 9, 10, 11]
 
 
-def test_empty_hidden_rows_still_separate(tmp_path):
+def test_empty_hidden_rows_separate_a_table_with_names_of_its_own(tmp_path):
     rows = {1: ["Item", "Sum"], 2: ["a", 3000], 5: ["Team", "Score"], 6: ["b", 4000]}
     doc = book(tmp_path / "t.xlsx", rows, hide_rows=(3, 4))
     assert ranges(doc) == ["A1:B2", "A5:B6"]
@@ -875,10 +875,14 @@ def test_hidden_columns_with_data_do_not_split_a_table(tmp_path):
     assert (table["range"], table["rows"], table["columns"]) == ("A1:D5", 5, 2)
     assert "800" not in doc.content and "900" not in doc.content
     assert cells(doc)[3, 2] == "7.5"
-    # An empty hidden column is the gap between two lists
+    # Without data it does not show either, so that both columns stand side by side.
     for n, row in rows.items():
         row[2:] = [None, f"other-{n}" if n < 4 else None]
     doc = book(tmp_path / "u.xlsx", rows, hide_columns="BC")
+    assert ranges(doc) == ["A1:D5"]
+    assert cells(doc)[3, 2] == "other-3"
+    # An empty column that a person sees is the gap between two lists.
+    doc = book(tmp_path / "v.xlsx", rows, hide_columns="B")
     assert ranges(doc) == ["A1:A5", "D1:D3"]
 
 

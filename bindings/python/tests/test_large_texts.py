@@ -96,7 +96,7 @@ def test_a_list_of_objects_stays_json(tmp_path):
     path = tmp_path / "items.json"
     path.write_text(json.dumps([{"id": f"SEEN-{i}", "n": [i]} for i in range(1, 9)]))
     whole = doctwill.load(path)
-    fenced = re.compile(r"```json\n(.*)\n```", re.S)
+    fenced = re.compile(r"```json\n(.*)\n```", re.DOTALL)
     for limits in ({"max_blocks": 3}, {"max_output_bytes": whole.blocks[3]["end"] + 5}):
         doc = doctwill.load(path, **limits)
         assert [item["id"] for item in json.loads(fenced.fullmatch(doc.content)[1])] == [

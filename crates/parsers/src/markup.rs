@@ -13,7 +13,7 @@ mod unseen;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, scripts};
 use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
@@ -253,6 +253,11 @@ impl Words<'_> {
     }
 
     fn finish(self) -> String {
+        scripts::tagged(&self.lines()).into_owned()
+    }
+
+    /// The text with the marks of [`scripts`] around what is raised and lowered in it.
+    fn lines(self) -> String {
         self.text
             .lines()
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -537,12 +542,17 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The text of a cell or caption. Tables inside go to `children`.
-    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
+    /// The text of a cell, with the marks of [`scripts`]. Tables inside go to `children`.
+    fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
         let mut words = Words::default();
         self.text(&mut words, 0)?;
         children.append(&mut words.tables);
-        Ok(words.finish())
+        Ok(words.lines())
+    }
+
+    /// The same for a caption or another text that is no cell.
+    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
+        Ok(scripts::tagged(&self.cell(children)?).into_owned())
     }
 
     /// The text of a paragraph, where links keep their targets.
@@ -787,7 +797,7 @@ impl Plan {
                             });
                         }
                         let mut nested = vec![];
-                        let value = cell.value(&mut nested)?;
+                        let value = cell.cell(&mut nested)?;
                         for child in nested {
                             plan.nested.push((
                                 r + 1,
@@ -812,7 +822,7 @@ impl Plan {
                                 });
                             }
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             for child in nested {
                                 plan.nested.push((
                                     r + 1,
@@ -826,7 +836,7 @@ impl Plan {
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;

@@ -4,9 +4,10 @@
 //! text box anchored in a bulleted or numbered paragraph was lost without a
 //! word. The drawing that holds a text box (`w:txbxContent`, ECMA-376
 //! 17.17.1.1) is moved here from such a paragraph into a paragraph of its own
-//! right after it, where it is read as the text box of any other paragraph.
-//! Paragraphs that end a section or whose mark is hidden or deleted, and hidden
-//! runs, keep their drawings, so no section, hidden text or tracked change moves.
+//! right after it, where it is read as the text box of any other paragraph. The
+//! end of a section that stood in the first paragraph moves along, so that both
+//! stay in their section. Paragraphs whose mark is hidden or deleted, and hidden
+//! runs, keep their drawings, so no hidden text or tracked change moves.
 use super::numbering::{Listed, Properties, next, reader};
 use super::package::{Edits, splice};
 use quick_xml::events::Event;
@@ -18,6 +19,8 @@ use std::ops::Range;
 struct Paragraph {
     listed: bool,
     kept: bool,
+    /// The end of the section (`w:sectPr`) in its properties.
+    section: Option<Range<usize>>,
     /// Elements open inside the paragraph.
     depth: usize,
     /// A run that is a direct child of the paragraph is open.
@@ -59,11 +62,11 @@ pub(super) fn lift(xml: &str, sheet: &str) -> Option<String> {
                 if paragraph.depth == 0 && name.as_ref() == "w:pPr" {
                     let properties = Properties::read(&mut tags, "pPr");
                     let end = tags.buffer_position() as usize;
-                    let ends_section = xml
-                        .get(before..end)
-                        .is_none_or(|text| text.contains("sectPr"));
+                    let section = section(xml.get(before..end)?);
                     paragraph.listed = listed.holds(&properties);
-                    paragraph.kept = properties.hidden || properties.removed || ends_section;
+                    paragraph.kept = properties.hidden || properties.removed || section.is_err();
+                    let section = section.ok().flatten();
+                    paragraph.section = section.map(|at| before + at.start..before + at.end);
                     continue;
                 }
                 match paragraph.depth {
@@ -91,7 +94,13 @@ pub(super) fn lift(xml: &str, sheet: &str) -> Option<String> {
                     // The end of the paragraph.
                     let paragraph = open.take().unwrap_or_default();
                     if paragraph.listed && !paragraph.kept && !paragraph.boxes.is_empty() {
-                        let mut moved = String::from("<w:p><w:r>");
+                        let mut moved = String::from("<w:p>");
+                        if let Some(range) = paragraph.section {
+                            let end = &xml[range.clone()];
+                            moved = format!("<w:p><w:pPr>{end}</w:pPr>");
+                            edits.push((range, String::new()));
+                        }
+                        moved.push_str("<w:r>");
                         for range in paragraph.boxes {
                             moved.push_str(&xml[range.clone()]);
                             edits.push((range, String::new()));
@@ -122,4 +131,25 @@ pub(super) fn lift(xml: &str, sheet: &str) -> Option<String> {
         return None;
     }
     Some(splice(xml, edits))
+}
+
+/// Where the end of a section stands in the properties of a paragraph, if they hold one. An error
+/// if it is not written as usual: a comment can hold a tag that is none.
+fn section(properties: &str) -> Result<Option<Range<usize>>, ()> {
+    const END: &str = "</w:sectPr>";
+    let Some(start) = properties.find("<w:sectPr") else {
+        return Ok(None);
+    };
+    if properties.contains("<!") {
+        return Err(());
+    }
+    // A tracked change holds the section as it was before, so the last end counts.
+    if let Some(end) = properties.rfind(END) {
+        return Ok(Some(start..end + END.len()));
+    }
+    let end = start + properties[start..].find('>').ok_or(())? + 1;
+    match properties[..end].ends_with("/>") {
+        true => Ok(Some(start..end)),
+        false => Err(()),
+    }
 }

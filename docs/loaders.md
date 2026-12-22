@@ -32,14 +32,14 @@ To split saved Markdown with location markers, call `doctwill.split_table_text(t
 | --- | ---: | --- |
 | `max_input_bytes` | 64 MiB | One input file |
 | `max_output_bytes` | 128 MiB | Document text |
-| `max_archive_bytes` | 512 MiB | Expanded archive data. Ordinary large workbooks unpack to several hundred MiB. The worst case of one file doubled from 256 MiB; set it lower for untrusted uploads |
+| `max_archive_bytes` | 512 MiB | Expanded archive data. Ordinary large workbooks unpack to several hundred MiB. Cells of an XLSX or XLSM file that hold nothing do not count. The worst case of one file doubled from 256 MiB; set it lower for untrusted uploads |
 | `max_entries` | 4,096 | Archive members in a batch, media placements and OCR readings, with a separate package default below. The files of a folder or a list do not count |
 | `max_blocks` | 1,000,000 | Document blocks. Each row of a table is one |
 | `max_cells` | 10,000,000 | Cells of tables. In a worksheet only those that hold something and show |
 | `max_media_bytes` | 64 MiB | Media and image data |
 | `max_pixels` | 32,000,000 | Decoded image or rendered PDF page, subject to format-specific limits |
 
-A worksheet, CSV or TSV file that needs more than `max_blocks`, `max_cells` or `max_output_bytes` is read up to the last row that fits. A warning names the first missing row, for example `Left out the rows of sheet Deliveries from row 700001 on: max_cells (10000000) is reached.` The metadata has `incomplete`, and `ingest()` and `convert_all()` report `partial`. The sheets, charts, text boxes and notes behind that row still get a part of the room. What finds none is named as well. In other formats, or when not even the first row fits, a limit raises `LimitError`. Pass larger values to read more, for example `Loader(max_blocks=3_000_000)`. A million rows of five columns take about 1.3 GB of memory.
+A worksheet, CSV or TSV file that needs more than `max_blocks`, `max_cells` or `max_output_bytes` is read up to the last row that fits. So are texts, Markdown and JSON Lines, up to a line, and the records of a JSON file. An XLSX or XLSM file that unpacks to more than `max_archive_bytes` ends at a row too. A warning names the first missing row, for example `Left out the rows of sheet Deliveries from row 700001 on: max_cells (10000000) is reached.` The metadata has `incomplete`, and `ingest()` and `convert_all()` report `partial`. The sheets, charts, text boxes and notes behind that row still get a part of the room. What finds none is named as well. In other formats, or when not even the first row fits, a limit raises `LimitError`. Pass larger values to read more, for example `Loader(max_blocks=3_000_000)`. A million rows of five columns take about 1.3 GB of memory.
 
 Pass byte limits as integers, for example `max_input_bytes=32 << 20`. Each limit applies to the operation named above. Overall process memory and time can exceed these individual budgets. Complex PDF pages such as charts are read a second time to recover painted labels. That reading is left out, with a warning, when the object streams of the PDF would take more than 4 GiB of memory in it. Encrypted PDFs are not read a second time. A hostile PDF can still use much memory in the rest of the reading, and a process that runs out of memory stops without raising an error, so read untrusted PDFs in a process of their own with a memory cap. The typed reader has independent `WorkbookLimits` for sheets, rows, columns, cells, merges, annotations, value bytes, total bytes, media bytes and time. Pass them to `read_workbook(limits=...)`. A `WorkbookLimitError` names the exceeded limit and its allowed value.
 
@@ -111,7 +111,11 @@ The [workbook guide](tables.md) explains the difference between stored and displ
 
 The reader can recover verifiable parts of a DOCX, PPTX, XLSX, XLSM, ODT, ODP or ODS package after some ZIP damage, subject to the same limits and visibility rules. When it rebuilds a package in memory, it sets `doc.metadata["package_recovered"]` and keeps the digest of the original bytes.
 
-If a package member is cut, recovery can keep complete paragraphs, table rows or drawing shapes before the break. Worksheets can keep complete cells from an unfinished row. Even without a rebuild, check `doc.metadata.get("incomplete")` and `doc.warnings` for a damaged part. For a typed workbook, use `Workbook.incomplete` and `Workbook.warnings`.
+If a package member is cut, recovery can keep complete paragraphs, table rows or drawing shapes before the break. Worksheets can keep complete cells from an unfinished row.
+
+If the checksum of the document body, a slide or the shared strings is wrong, its text is read up to the first fault in its markup, and a notice names the part, because words of it can be wrong. A part that hides text, rows or shapes is left out instead: the mark that hides them can be damaged too. So is a worksheet, whose numbers can be wrong without a sign. The other slides and sheets are read as always.
+
+Even without a rebuild, check `doc.metadata.get("incomplete")` and `doc.warnings` for a damaged part. For a typed workbook, use `Workbook.incomplete` and `Workbook.warnings`.
 
 ## Reading many files
 

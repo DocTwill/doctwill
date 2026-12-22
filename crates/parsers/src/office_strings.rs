@@ -178,7 +178,9 @@ fn prefix(body: &str) -> Result<Option<Prefix>> {
     loop {
         cancel::check()?;
         let event = match reader.read_event() {
-            Ok(Event::Eof) | Err(quick_xml::Error::Syntax(_)) => break,
+            Ok(Event::Eof) | Err(quick_xml::Error::Syntax(_) | quick_xml::Error::IllFormed(_)) => {
+                break;
+            }
             Ok(Event::DocType(_)) | Err(_) => return Ok(None),
             Ok(event) => event,
         };

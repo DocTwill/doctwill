@@ -446,11 +446,7 @@ pub(crate) fn document(
     {
         (repair, None)
     } else if svg {
-        let rows = source.split_inclusive('\n').take(pos.row as usize - 1);
-        let line: usize = rows.map(str::len).sum();
-        let chars = source[line..].chars().take(pos.col as usize - 1);
-        let col: usize = chars.map(char::len_utf8).sum();
-        let before = &source[..line + col];
+        let before = upto(&source, pos);
         let before = if matches!(fault, Fault::InvalidCharacterData(..)) {
             // For a stray CDATA terminator the parser points past the text.
             before.rsplit_once("]]>").map_or(before, |(s, _)| s)
@@ -581,6 +577,37 @@ fn plain(out: &mut Builder, xml: &str, fault: Fault, svg: bool) -> Result<()> {
         return Err(invalid(fault));
     }
     Ok(())
+}
+
+/// The complete content of a part before the first fault in its markup or its characters, and whether
+/// that is the whole part.
+pub(crate) fn before_fault(format: Format, bytes: &[u8]) -> Result<Option<(String, bool)>> {
+    if crate::office::encoding::needs_conversion(bytes) {
+        return Ok(None);
+    }
+    let limit = crate::tree::MAX_NODES as usize;
+    let source = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+    let whole = source.len() == bytes.len();
+    let fault = match crate::markup::xml::parse(source, limit) {
+        Ok(_) => return Ok(Some((source.to_owned(), whole))),
+        Err(Fault::NodesLimitReached) => return Err(Error::Limit("xml_nodes", limit)),
+        Err(fault) => fault,
+    };
+    let Some(repair) = scan(upto(source, place(source, &fault)), format, limit)? else {
+        return Ok(None);
+    };
+    Ok(validate(&repair, limit)?
+        .is_some()
+        .then_some((repair.xml, false)))
+}
+
+/// The text before a place that the parser names.
+fn upto(source: &str, pos: TextPos) -> &str {
+    let rows = source.split_inclusive('\n').take(pos.row as usize - 1);
+    let line: usize = rows.map(str::len).sum();
+    let chars = source[line..].chars().take(pos.col as usize - 1);
+    let col: usize = chars.map(char::len_utf8).sum();
+    &source[..line + col]
 }
 
 pub(crate) fn part(format: Format, bytes: &[u8]) -> Result<Option<Repair>> {

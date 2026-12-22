@@ -14,7 +14,7 @@ use super::{
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Kind, Result, Source};
 use roxmltree::Document;
-use std::{cell::OnceCell, collections::HashSet};
+use std::cell::OnceCell;
 
 #[path = "ods_compact.rs"]
 pub(crate) mod compact;
@@ -23,6 +23,16 @@ pub(crate) mod compact;
 struct Hidden {
     rows: Runs,
     columns: Runs,
+    /// Rows and columns that show and are thinner than `bands::LINE`, with their size in points.
+    low: Vec<(std::ops::Range<usize>, f32)>,
+    narrow: Vec<(std::ops::Range<usize>, f32)>,
+}
+
+/// The size of a row or a column in a list of small ones.
+fn small(sizes: &[(std::ops::Range<usize>, f32)], at: u32) -> Option<f32> {
+    let i = sizes.partition_point(|(lines, _)| lines.end <= at as usize);
+    let (lines, size) = sizes.get(i)?;
+    lines.contains(&(at as usize)).then_some(*size)
 }
 
 impl Hiding for Hidden {
@@ -31,6 +41,19 @@ impl Hiding for Hidden {
     }
     fn column(&self, column: u32) -> bool {
         self.columns.contains(column as usize)
+    }
+    fn behind(&self, row: u32) -> u32 {
+        let end = self
+            .rows
+            .end(row as usize)
+            .map(|end| end.min(MAX_ROWS as usize) as u32);
+        end.unwrap_or(row + 1)
+    }
+    fn low(&self, row: u32) -> Option<f32> {
+        small(&self.low, row)
+    }
+    fn narrow(&self, column: u32) -> Option<f32> {
+        small(&self.narrow, column)
     }
 }
 
@@ -334,6 +357,8 @@ fn sheet<'a, 's: 'f, 'f>(
         let end = at.saturating_add(count(column, "number-columns-repeated")?);
         if gone {
             hidden.columns.push(at, end);
+        } else if let Some(width) = styles.size("table-column", column) {
+            hidden.narrow.push((at..end, width));
         }
         if let Some(style) = attr(column, "default-cell-style-name") {
             defaults.push((at..end, style));
@@ -396,6 +421,8 @@ fn sheet<'a, 's: 'f, 'f>(
             .ok_or(Error::Limit("ODS rows", MAX_ROWS as usize))?;
         if gone {
             hidden.rows.push(start, at);
+        } else if let Some(height) = styles.size("table-row", node) {
+            hidden.low.push((start..at, height));
         }
         let (mut cells, mut spans) = (Vec::new(), Vec::new());
         let (mut column, mut filled) = (0usize, 0usize);
@@ -504,6 +531,7 @@ fn sheet<'a, 's: 'f, 'f>(
         }
         if gone || start >= MAX_ROWS as usize {
             if !cells.is_empty() {
+                bands.reached(start as u32, &hidden);
                 bands.hidden_rows(start as u32..last as u32);
             }
             continue;
@@ -516,6 +544,7 @@ fn sheet<'a, 's: 'f, 'f>(
         };
         if !row.cells.is_empty() {
             for r in row.rows.clone() {
+                bands.reached(r, &hidden);
                 let left = used;
                 for cell in &row.cells {
                     for c in cell.columns.clone() {
@@ -567,15 +596,15 @@ fn sheet<'a, 's: 'f, 'f>(
         style(cell.node, cell.columns.start as usize, row.node)
             .is_some_and(|style| all().is_bold("table-cell", style))
     };
-    let heavy: HashSet<u32> = bands::undecided(&bands)
-        .into_iter()
-        .filter(|&r| {
-            let row = &rows[rows.partition_point(|row| row.rows.end <= r)];
-            let mut shown = (row.cells.iter())
-                .filter(|cell| (cell.columns.clone()).any(|column| !hidden.column(column)));
-            shown.all(|cell| bold(cell, row))
-        })
-        .collect();
+    let mut heavy = bands::undecided(&bands, &hidden);
+    for r in heavy.rows() {
+        let row = &rows[rows.partition_point(|row| row.rows.end <= r)];
+        for cell in &row.cells {
+            if (cell.columns.clone()).any(|column| !hidden.column(column)) {
+                heavy.add(r, bold(cell, row));
+            }
+        }
+    }
     let mut bands = bands::join(bands, &hidden, &heavy, &mut budget.spare);
     bands::attach(&mut bands, &hidden, budget.remaining, &mut budget.spare);
     let area = (bands.iter()).fold(0usize, |n, band| n.saturating_add(band.area()));

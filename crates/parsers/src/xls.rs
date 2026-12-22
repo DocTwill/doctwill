@@ -6,7 +6,7 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Band, Bands, Hiding, Names, Writer},
+    bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     room::{self, Budget, End, Gauge},
     unseen::Unseen,
@@ -23,7 +23,7 @@ use office_oxide::{
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
 };
 
 /// Whether a cell shows something.
@@ -118,18 +118,20 @@ impl Looks {
         Some((text, stored.flatten()))
     }
 
-    /// Which of these rows show bold text only.
-    fn bold(&self, sheet: &Sheet, shown: &Shown, rows: BTreeSet<u32>) -> HashSet<u32> {
-        rows.into_iter()
-            .filter(|&r| {
-                let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
-                row.iter().enumerate().all(|(c, value)| {
-                    !filled(value)
-                        || shown.column(c as u32)
-                        || self.of(sheet, r as usize, c).is_none_or(|(_, bold)| bold)
-                })
-            })
-            .collect()
+    /// Reads which of these rows show bold text.
+    fn bold(&self, sheet: &Sheet, shown: &Shown, mut bold: Bold) -> Bold {
+        for r in bold.rows() {
+            let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
+            for (c, value) in row.iter().enumerate() {
+                if filled(value)
+                    && !shown.column(c as u32)
+                    && let Some((_, heavy)) = self.of(sheet, r as usize, c)
+                {
+                    bold.add(r, heavy);
+                }
+            }
+        }
+        bold
     }
 }
 
@@ -158,10 +160,12 @@ fn table(
         if end.is_some() {
             break;
         }
+        if !cells.iter().any(filled) {
+            continue;
+        }
+        bands.reached(row, shown);
         if shown.row(row) {
-            if cells.iter().any(filled) {
-                bands.hidden_row(row);
-            }
+            bands.hidden_row(row);
             continue;
         }
         for (c, value) in cells.iter().enumerate() {
@@ -208,7 +212,7 @@ fn table(
         bands::cut(&mut bands, end.row);
     }
     let bands = bands::merge(bands, spans.clone(), shown, &mut budget.merged)?;
-    let bold = looks.bold(sheet, shown, bands::undecided(&bands));
+    let bold = looks.bold(sheet, shown, bands::undecided(&bands, shown));
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
     budget.remaining = (bands.iter()).fold(budget.remaining, |n, b| n.saturating_sub(b.area()));
