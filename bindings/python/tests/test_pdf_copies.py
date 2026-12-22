@@ -113,4 +113,4 @@ def test_the_end_of_a_line_that_is_drawn_again_from_the_middle_of_a_word_is_read
         tmp_path / "part.pdf",
         t(72, 200, "What is their mission today") + t(at, 200, "sion today"),
     )
-    assert text.split() == "What is their mission today".split()
+    assert text.split() == ["What", "is", "their", "mission", "today"]
