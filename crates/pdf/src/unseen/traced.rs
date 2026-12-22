@@ -142,7 +142,8 @@ impl Traced {
 
     /// Of each glyph of a text, whether it is read. A text that is drawn for the
     /// most part is read as a whole, since the two are often not as wide as each
-    /// other. Of another one the words are that are drawn.
+    /// other. Of another one the words are that are drawn, if they are half of it.
+    /// Some words of a line that nobody sees lie at the figures of a chart.
     pub fn read(&self, walk: &Walk, index: usize) -> Vec<bool> {
         let run = &walk.runs[index];
         let mut read = vec![false; run.count];
@@ -157,7 +158,9 @@ impl Traced {
         let em = run.em;
         let mut glyphs = Vec::with_capacity(run.count);
         run.kind.write(operands, |glyph| {
-            if run.kind.blank(&glyph) {
+            let text = run.kind.text(&glyph);
+            let empty = text.as_ref().is_some_and(|text| text.chars().all(empty));
+            if empty || run.kind.blank(&glyph) {
                 glyphs.push(None);
                 return;
             }
@@ -167,7 +170,6 @@ impl Traced {
             };
             let (a, b) = (glyph.pen / em, (glyph.pen + way) / em);
             let place = [a.min(b) - ASIDE, a.max(b) + ASIDE];
-            let text = run.kind.text(&glyph);
             let flat = text.is_some_and(|text| !text.contains(char::is_alphanumeric));
             let near = at(&letters, place).iter().take_while(|_| walk.may(1));
             let high = |letter: &Area| letter.0[3] - letter.0[1] >= LOW;
@@ -179,9 +181,16 @@ impl Traced {
             true => vec![whole],
             false => run.words(operands),
         };
+        let mut shown = 0;
         for word in words {
-            let shown = drawn(&glyphs[word.clone()], &letters);
-            read[word].fill(shown);
+            let places = &glyphs[word.clone()];
+            if drawn(places, &letters) {
+                shown += places.iter().flatten().count();
+                read[word].fill(true);
+            }
+        }
+        if shown * 2 < glyphs.iter().flatten().count() {
+            read.fill(false);
         }
         read
     }
@@ -224,6 +233,14 @@ impl Traced {
     }
 }
 
+/// Whether a character leaves nothing to draw.
+fn empty(c: char) -> bool {
+    match c {
+        '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => true,
+        _ => c.is_whitespace(),
+    }
+}
+
 /// The letters whose middles lie in a part of a line.
 fn at(letters: &[Area], [from, to]: [f32; 2]) -> &[Area] {
     let first = letters.partition_point(|letter| middle(letter) < from);
@@ -232,16 +249,18 @@ fn at(letters: &[Area], [from, to]: [f32; 2]) -> &[Area] {
 }
 
 /// Whether some glyphs, given by their places and whether one of the letters is
-/// drawn there, are what is drawn. Most have their letter then, and there are
-/// not many more glyphs than letters. Where the letters are larger than the
-/// font of the text, only some of them lie at its place.
+/// drawn there, are what is drawn. A letter is drawn for three of four then: a
+/// text with more than that was added to. Where the drawn letters are wider than
+/// those of the text, fewer of them lie along it, and where they are narrower,
+/// the last glyphs have none at their place.
 fn drawn(glyphs: &[Option<([f32; 2], bool)>], letters: &[Area]) -> bool {
     let places = || glyphs.iter().flatten();
     let (count, found) = (places().count(), places().filter(|glyph| glyph.1).count());
     let row = places().fold([f32::MAX, f32::MIN], |row, (place, _)| {
         [row[0].min(place[0]), row[1].max(place[1])]
     });
-    found > 0 && found * 2 >= count && at(letters, row).len() * 2 >= count
+    let along = at(letters, row).len();
+    found > 0 && found.min(along) * 2 >= count && found.max(along) * 4 >= count * 3
 }
 
 /// Where the middle of a letter lies along its line.

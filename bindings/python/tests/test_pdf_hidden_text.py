@@ -1050,7 +1050,15 @@ UNSEEN = {
         "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"
     ),
     "a text that goes on after its drawn letters": _behind(
-        _drawn(72, 600, "SEEN_TOTAL"), "SEEN_TOTAL " + "LEAK " * 6
+        _drawn(72, 600, "SEEN_TOTAL LINES"), "SEEN_TOTAL LINES " + "LEAK " * 3
+    ),
+    # Some words of a long line lie at the figures of a chart.
+    "a text with two words at drawn letters": _behind(_drawn(72, 600, "LINE NOTE"), "LEAK " * 9),
+    # The line under a link is no letter, and a space without width has none.
+    "a space without width over a line": (
+        BODY + "% LEAK\n72 598 3 5 re f q 3 Tr\n" + _wide(72, 600, "\u200b") + "Q\n",
+        *("", "", WIDE_FONT | {9: WIDE_FONT[9].replace(b"<0020> <007E> <0020>", b"<0020> <200B> <0020>")}),
+        *("", "0 0 612 792", "/F2 6 0 R"),
     ),
     # All that is left of a scan without its pictures.
     "not painted on an empty page": (
