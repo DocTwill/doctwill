@@ -1267,11 +1267,27 @@ pub(crate) fn rebase_shared<'a>(
     Cow::Owned(out)
 }
 
+// Whether a word beside `b` stands as high as it does and is as large. The lines of a scan climb or
+// fall, so a number can be far above the first word of its line and still stand on it. Runs on exactly
+// one baseline were set together, and a phrase can be raised as a whole.
+fn beside_word(p: &Piece, b: &Bit) -> bool {
+    let at = p.bits.partition_point(|w| w.x0 < b.x0);
+    let near = &p.bits[at.saturating_sub(2)..(at + 3).min(p.bits.len())];
+    near.iter().any(|w| {
+        let (off, gap) = ((w.y - b.y).abs(), (w.x0 - b.x1).max(b.x0 - w.x1));
+        off > 0.
+            && off <= 0.1 * b.em
+            && (0.88 * b.em..1.15 * b.em).contains(&w.em)
+            && (-0.3 * b.em..b.em).contains(&gap)
+            && w.text.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2
+    })
+}
+
 // 10⁷ is neither 107 nor 10 7. A smaller digit off the baseline keeps its
 // meaning only if it stays off the baseline in the text.
 fn script(p: &Piece, b: &Bit) -> Option<String> {
     let rise = (b.y - p.y) / p.em;
-    if rise.abs() <= 0.1 || !marked(b, p.em, rise) {
+    if rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
         return None;
     }
     let map = if rise > 0. { raised } else { lowered };
