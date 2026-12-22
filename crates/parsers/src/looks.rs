@@ -1,0 +1,1335 @@
+//! Which lines of a document are headings where no style says so.
+//!
+//! Many authors set a heading by hand: in bold, in larger type, in capitals, in the middle, or with
+//! a number of several levels, and write below it what it names. Letterheads, signatures, forms,
+//! the points of a list and stressed sentences look the same, so no sign is enough. A line is a
+//! heading here if its words can be a title, if it stands out from the text of this document, and
+//! if text follows it or most lines that look as it does.
+//!
+//! A wrong heading would stand before all text up to the next one, which is worse than a missing
+//! one. In doubt a line stays text.
+use doctwill_core::titles::caption;
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+    hash::Hash,
+};
+
+/// The most words of a heading. Of longer bold lines, more are sentences than titles.
+const WORDS: usize = 20;
+/// The most words of one that nothing but its size, its underline or its number sets apart.
+const SHORT: usize = 12;
+/// The most words of one that ends as a sentence does and has no number. Of longer ones, more are
+/// stressed sentences.
+const HALT: usize = 6;
+/// The most signs of a title in several lines, the most lines of which none goes on with a small
+/// letter, and the most words of all.
+const SIGNS: usize = 160;
+const LINES: usize = 2;
+const WHOLE: usize = 40;
+/// The letters of a text that a line above it can name, of one that ends as a sentence does, and
+/// of one that is wholly bold itself.
+const TEXT: usize = 80;
+const SENTENCE: usize = 40;
+const HEAVY: usize = 120;
+/// Longer lines are looked at for what stands above them only, and their first words are kept.
+const LONG: usize = 300;
+/// The sizes and colours of one line that are told apart.
+const VALUES: usize = 16;
+/// Half points by which larger type stands out, and by which a title stands out from what is below.
+const LARGER: u32 = 2;
+const TITLE: u32 = 4;
+/// Lines above the title of a document: a date, a number, an office.
+const ABOVE: usize = 3;
+/// So many lines of one look in a row are the head of a letter, or a list.
+const ROW: usize = 3;
+/// How many lines of a look must stand above running text, before others of the same look, or lines
+/// that only their place, their colour or an underline sets apart, count as headings.
+const LIKE: usize = 2;
+const WEAK: usize = 3;
+/// One in so many lines of a look must stand above running text, before any of them is a heading.
+/// Lines that stand out in so many ways, such as in bold and in capitals, need no others.
+const SHARE: usize = 4;
+const WAYS: usize = 2;
+/// Words of a line that a colon ends, from which on it is the beginning of a sentence.
+const COLON: usize = 5;
+
+/// The deepest level of a heading.
+const DEEPEST: usize = 6;
+
+/// What stands at one place of a document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    #[default]
+    Paragraph,
+    /// An entry of a list: which list, and how deep it stands in it.
+    Entry(usize, usize),
+    /// A heading that the file states, with its level.
+    Heading(u8),
+    Table,
+    Picture,
+}
+
+/// How a run of text looks.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Run {
+    pub bold: bool,
+    pub italic: bool,
+    pub underlined: bool,
+    pub link: bool,
+    pub capitals: bool,
+    /// It stands above the line, as the number of a note does.
+    pub raised: bool,
+    /// In half points, or 0 where the file does not say it.
+    pub size: u32,
+    pub color: Option<[u8; 3]>,
+}
+
+/// A line of a document as a page shows it. Nothing that shows no sign is a line.
+#[derive(Default)]
+pub(crate) struct Line<'a> {
+    pub kind: Kind,
+    pub centred: bool,
+    /// Its automatic number or bullet.
+    pub number: Option<Cow<'a, str>>,
+    /// The file says that it names a table, or that it is an entry of its contents.
+    pub other: bool,
+    text: Cow<'a, str>,
+    size: Most<u32>,
+    color: Most<Option<[u8; 3]>>,
+    /// Its letters and digits, and how many of them look in some way.
+    letters: usize,
+    bold: usize,
+    italic: usize,
+    underlined: usize,
+    linked: usize,
+    large: usize,
+    small: usize,
+    raised: bool,
+    /// The words of the longest line and of all, where several lines are read as one.
+    joined: Option<(usize, usize)>,
+}
+
+/// The value that most letters of a line have. Of a line with very many, only the first ones count.
+#[derive(Default)]
+struct Most<T> {
+    first: (T, usize),
+    others: Vec<(T, usize)>,
+}
+
+impl<T: Copy + PartialEq> Most<T> {
+    fn count(&mut self, value: T, letters: usize) {
+        if self.first.1 == 0 {
+            self.first = (value, letters);
+        } else if self.first.0 == value {
+            self.first.1 += letters;
+        } else if let Some(other) = self.others.iter_mut().find(|other| other.0 == value) {
+            other.1 += letters;
+        } else if self.others.len() < VALUES {
+            self.others.push((value, letters));
+        }
+    }
+
+    fn value(&self) -> T {
+        let mut most = &self.first;
+        for other in &self.others {
+            if other.1 > most.1 {
+                most = other;
+            }
+        }
+        most.0
+    }
+}
+
+impl<'a> Line<'a> {
+    pub fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            ..Default::default()
+        }
+    }
+
+    /// Add the next run of its text.
+    pub fn push(&mut self, text: &'a str, run: Run) {
+        let (mut letters, mut large, mut small) = (0, 0, 0);
+        for c in text.chars().filter(|c| c.is_alphanumeric()) {
+            letters += 1;
+            large += usize::from(c.is_uppercase());
+            small += usize::from(c.is_lowercase());
+        }
+        self.raised |= run.raised && !text.trim().is_empty();
+        if self.text.is_empty() {
+            self.text = Cow::Borrowed(text);
+        } else if self.letters <= LONG {
+            self.text.to_mut().push_str(text);
+        }
+        if letters == 0 {
+            return;
+        }
+        let of = |said: bool| if said { letters } else { 0 };
+        self.letters += letters;
+        self.bold += of(run.bold);
+        self.italic += of(run.italic);
+        self.underlined += of(run.underlined);
+        self.linked += of(run.link);
+        self.large += if run.capitals { large + small } else { large };
+        self.small += if run.capitals { 0 } else { small };
+        self.size.count(run.size, letters);
+        self.color.count(run.color, letters);
+    }
+
+    fn text(&self) -> &str {
+        self.text
+            .trim_matches(|c: char| c.is_whitespace() || c.is_control())
+    }
+
+    /// Whether it shows anything.
+    pub fn shows(&self) -> bool {
+        matches!(self.kind, Kind::Table | Kind::Picture) || !self.text().is_empty()
+    }
+
+    fn is_bold(&self) -> bool {
+        self.bold * 20 >= self.letters * 19
+    }
+
+    fn is_large(&self) -> bool {
+        let cased = self.large + self.small;
+        cased > 1 && self.large * 10 >= cased * 9
+    }
+
+    /// Whether it is a text that a line above it can name.
+    fn runs(&self) -> bool {
+        if let Some((_, all)) = self.joined {
+            return all > WHOLE;
+        }
+        matches!(self.kind, Kind::Paragraph | Kind::Entry(..))
+            && (self.letters >= TEXT || self.letters >= SENTENCE && stops(self.text()))
+            && (self.letters >= HEAVY || !self.is_bold())
+    }
+
+    fn look(&self) -> Look {
+        let most = |part: usize| part * 10 >= self.letters * 9;
+        Look {
+            size: self.size.value(),
+            bold: self.is_bold(),
+            capitals: self.is_large() && self.large + self.small >= 4,
+            centred: self.centred,
+            underlined: most(self.underlined),
+            italic: most(self.italic),
+            color: self.color.value(),
+        }
+    }
+
+    /// Whether a line right below, with a small letter first, is the next one of the same title.
+    fn goes_on(&self, next: &Line, body: &Body) -> bool {
+        let free = |line: &Line| line.kind == Kind::Paragraph && !line.other && line.letters > 0;
+        free(self)
+            && free(next)
+            && next.text().starts_with(char::is_lowercase)
+            && next.number.is_none()
+            && typed(next.text()).is_none()
+            && !self.runs()
+            && !next.runs()
+            && (self.look() == next.look() || self.centred && next.centred)
+            && [self, next].iter().all(|line| {
+                let seen = Seen::of(line, body);
+                seen.is_some_and(|seen| seen.stands_out())
+            })
+    }
+
+    fn join(&mut self, next: Line<'a>) {
+        let more = count(next.text());
+        let (longest, all) = self.joined.unwrap_or_else(|| {
+            let own = count(self.text());
+            (own, own)
+        });
+        self.joined = Some((longest.max(more), all + more));
+        self.text.to_mut().push('\n');
+        self.text.to_mut().push_str(&next.text);
+        self.letters += next.letters;
+        self.bold += next.bold;
+        self.italic += next.italic;
+        self.underlined += next.underlined;
+        self.linked += next.linked;
+        self.large += next.large;
+        self.small += next.small;
+        self.raised |= next.raised;
+    }
+}
+
+/// How most of the text of a document looks. What most of it has sets no line apart.
+struct Body {
+    size: u32,
+    color: Option<[u8; 3]>,
+    centred: bool,
+    bold: bool,
+    capitals: bool,
+    underlined: bool,
+}
+
+impl Body {
+    fn of(lines: &[Line]) -> Self {
+        let mut sizes = HashMap::<u32, usize>::new();
+        let mut colors = HashMap::<Option<[u8; 3]>, usize>::new();
+        let (mut all, mut bold, mut capitals, mut underlined) = (0, 0, 0, 0);
+        let (mut long, mut centred) = (0, 0);
+        for line in lines {
+            if !matches!(line.kind, Kind::Paragraph | Kind::Entry(..)) || line.letters == 0 {
+                continue;
+            }
+            *sizes.entry(line.size.value()).or_default() += line.letters;
+            all += line.letters;
+            bold += line.bold;
+            capitals += if line.is_large() { line.letters } else { 0 };
+            underlined += line.underlined;
+            if line.letters >= TEXT {
+                *colors.entry(line.color.value()).or_default() += line.letters;
+                long += 1;
+                centred += usize::from(line.centred);
+            }
+        }
+        let share = |part: usize, tenths: usize| part * 10 > all * tenths;
+        Self {
+            // Without a size anywhere, that of a new document.
+            size: Some(most(sizes)).filter(|size| *size > 0).unwrap_or(24),
+            color: most(colors),
+            centred: centred * 2 > long,
+            bold: share(bold, 4),
+            capitals: share(capitals, 3),
+            underlined: share(underlined, 3),
+        }
+    }
+}
+
+/// The value with the greatest count. Of equal counts, the smaller value.
+fn most<T: Copy + Default + Eq + Hash + Ord>(counts: HashMap<T, usize>) -> T {
+    let most = counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)));
+    most.map(|(value, _)| value).unwrap_or_default()
+}
+
+/// What the look of most letters of a line says. Lines of one kind of heading share it.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Look {
+    size: u32,
+    bold: bool,
+    capitals: bool,
+    centred: bool,
+    underlined: bool,
+    italic: bool,
+    color: Option<[u8; 3]>,
+}
+
+impl Look {
+    /// How loud a line is beside others at the beginning of a document.
+    fn loud(self) -> (u32, bool, bool) {
+        (self.size, self.bold, self.capitals)
+    }
+
+    /// Of two kinds of headings, the one with the greater rank stands above the other.
+    fn rank(self, body: &Body) -> [u32; 7] {
+        let size = if self.size == 0 { body.size } else { self.size };
+        [
+            size / 2,
+            u32::from(self.bold && self.capitals),
+            u32::from(self.bold),
+            u32::from(self.capitals),
+            u32::from(self.centred),
+            u32::from(self.underlined),
+            u32::from(!self.italic),
+        ]
+    }
+}
+
+/// What a line with letters says for and against being a heading.
+#[derive(Default)]
+struct Seen<'a> {
+    look: Look,
+    /// Its words without their number.
+    words: &'a str,
+    count: usize,
+    stops: bool,
+    /// How many levels its number has.
+    depth: usize,
+    /// It is bold, larger or in capitals, or the like, and most of the text is not.
+    strong: bool,
+    /// Something else sets it apart: its place, its colour, italics.
+    weak: bool,
+    /// In how many ways it stands out: bold, larger, in capitals, in the middle.
+    ways: usize,
+    /// The name in `Name: value`.
+    name: Option<&'a str>,
+    /// Its words can be a title.
+    title: bool,
+    /// It ends as a sentence does, and has more words than most titles that do.
+    halts: bool,
+    /// It only counts, as `CHAPTER 1` does, so that the next line can be the title.
+    counts: bool,
+    /// It has a number of its own.
+    numbered: bool,
+}
+
+impl<'a> Seen<'a> {
+    fn of(line: &'a Line<'a>, body: &Body) -> Option<Self> {
+        if !matches!(line.kind, Kind::Paragraph | Kind::Entry(..)) || line.letters == 0 {
+            return None;
+        }
+        let text = line.text();
+        let (typed, words) =
+            typed(text).map_or((None, text), |(number, rest)| (Some(number), rest));
+        let number = line
+            .number
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let bullet = number.is_some_and(|number| !number.contains(char::is_alphanumeric));
+        let depth = number.or(typed).map_or(0, |number| depth(number, words));
+        let numbered = number.or(typed).is_some();
+        let name = if numbered { None } else { name(words) };
+        if line.letters > LONG {
+            return Some(Self {
+                words,
+                depth,
+                name,
+                numbered,
+                ..Self::default()
+            });
+        }
+        let own = count(words);
+        let (count, all) = line.joined.unwrap_or((own, own));
+        let (look, stops) = (line.look(), stops(text));
+        let capitals = look.capitals && !body.capitals;
+        let underlined = look.underlined && !body.underlined;
+        let linked = line.linked * 2 >= line.letters;
+        let black = matches!(look.color, None | Some([0, 0, 0]));
+        let part = stops && !(underlined && words.ends_with([':', '：']));
+        let larger = look.size >= body.size + LARGER;
+        let (bold, centred) = (look.bold && !body.bold, look.centred && !body.centred);
+        let other =
+            underlined || look.italic || centred || !black && look.color != body.color && !linked;
+        let title = !line.other
+            && !bullet
+            && count <= WORDS
+            && all <= WHOLE
+            && (line.joined.is_some() || !words.contains('\n') || words.chars().count() <= SIGNS)
+            && !caption(text)
+            && (section(words) || can_be_title(words, all, numbered, line.raised));
+        Some(Self {
+            strong: bold
+                || section(words)
+                || !part && (capitals || count <= SHORT && (larger || underlined && !linked)),
+            // A long line that also ends as a sentence does is one.
+            weak: capitals || other && (count <= SHORT || !stops),
+            ways: [bold, larger, capitals, centred]
+                .iter()
+                .filter(|way| **way)
+                .count(),
+            title: title && begins(words),
+            halts: stops && !numbered && count > HALT,
+            counts: count <= 3 && text.contains(char::is_numeric) || numbered && count <= 1,
+            numbered,
+            look,
+            words,
+            count,
+            stops,
+            depth,
+            name,
+        })
+    }
+
+    fn stands_out(&self) -> bool {
+        self.strong || self.weak
+    }
+}
+
+/// A line that is a heading.
+#[derive(Clone, Copy)]
+pub(crate) struct Found {
+    pub line: usize,
+    pub level: u8,
+    /// It is the next line of the heading above it.
+    pub goes_on: bool,
+}
+
+/// Which lines of a document are headings.
+struct Choice {
+    chosen: Vec<bool>,
+    /// The lines that are headings only because they name the document.
+    names: Vec<usize>,
+    /// The next lines of the headings above them.
+    joined: Vec<bool>,
+}
+
+/// What the lines of one look have in common.
+#[derive(Default)]
+struct Group {
+    all: usize,
+    /// How many of them stand right above running text, and how many of those below the first text.
+    proven: usize,
+    later: usize,
+    /// How many stand above a short line that nothing sets apart.
+    plain: usize,
+}
+
+struct Page<'a> {
+    lines: &'a [Line<'a>],
+    seen: Vec<Option<Seen<'a>>>,
+    body: Body,
+    /// Where the first text, table or list stands. A letterhead or a title stands above it.
+    first: usize,
+    /// Where the last text, table or picture stands. Below it is nothing to name.
+    last: usize,
+}
+
+/// The lines that are headings, with their levels. All lines have to show something.
+pub(crate) fn headings(lines: Vec<Line>) -> Vec<Found> {
+    let body = Body::of(&lines);
+    let (lines, first) = join(lines, &body);
+    let page = Page::of(&lines, body);
+    let choice = page.choose();
+    let mut found = Vec::new();
+    for head in page.levels(&choice) {
+        let own = first[head.line];
+        found.extend((own..first[head.line + 1]).map(|line| Found {
+            line,
+            goes_on: head.goes_on || line > own,
+            ..head
+        }));
+    }
+    found
+}
+
+/// A title can go on below with small letters: `Rules for the use` above `of the library`. Such
+/// lines are read as one. The numbers are those of the first line of each, and one for the end.
+fn join<'a>(lines: Vec<Line<'a>>, body: &Body) -> (Vec<Line<'a>>, Vec<usize>) {
+    let mut joined = Vec::<Line>::with_capacity(lines.len());
+    let mut first = Vec::with_capacity(lines.len() + 1);
+    let end = lines.len();
+    for (at, line) in lines.into_iter().enumerate() {
+        match joined.last_mut() {
+            Some(above) if above.goes_on(&line, body) => above.join(line),
+            _ => {
+                joined.push(line);
+                first.push(at);
+            }
+        }
+    }
+    first.push(end);
+    (joined, first)
+}
+
+impl<'a> Page<'a> {
+    fn of(lines: &'a [Line<'a>], body: Body) -> Self {
+        let shown = |line: &Line| matches!(line.kind, Kind::Table | Kind::Picture);
+        let begins = |line: &Line| matches!(line.kind, Kind::Table | Kind::Entry(..));
+        Self {
+            seen: lines.iter().map(|line| Seen::of(line, &body)).collect(),
+            body,
+            first: (lines.iter().position(|line| line.runs() || begins(line)))
+                .unwrap_or(lines.len()),
+            last: (lines.iter().rposition(|line| line.runs() || shown(line))).unwrap_or(0),
+            lines,
+        }
+    }
+
+    fn seen(&self, at: usize) -> Option<&Seen<'a>> {
+        self.seen.get(at)?.as_ref()
+    }
+
+    /// Whether running text stands right below a line, other than the next entry of its list.
+    fn proven(&self, at: usize) -> bool {
+        let Some(below) = self.lines.get(at + 1) else {
+            return false;
+        };
+        let next = match (self.lines[at].kind, below.kind) {
+            (Kind::Entry(list, depth), Kind::Entry(other, below)) => {
+                list == other && below <= depth
+            }
+            _ => false,
+        };
+        below.runs() && !next && (self.body.capitals || !below.is_large())
+    }
+
+    /// Whether a line is short and nothing sets it apart.
+    fn plain(&self, at: usize) -> bool {
+        self.seen(at).is_some_and(|seen| {
+            let line = &self.lines[at];
+            let digits = line.text().chars().filter(|c| c.is_numeric()).count();
+            !line.runs() && !seen.stands_out() && digits * 2 <= line.letters
+        })
+    }
+
+    /// Which lines can be headings by their words and their look, whatever stands around them.
+    fn candidates(&self) -> Vec<bool> {
+        // Who speaks: `ANNA:`, again and again.
+        let mut calls = HashMap::<&str, usize>::new();
+        // The names in `Name: value`, with one of their lines, whether there are others, and
+        // whether one of them stands beside a table or a picture.
+        let mut names = HashMap::<&str, (&str, bool, bool)>::new();
+        let shown = |at: usize| {
+            let line = self.lines.get(at);
+            line.is_some_and(|line| matches!(line.kind, Kind::Table | Kind::Picture))
+        };
+        let speaks = |seen: &Seen| seen.count <= 4 && seen.words.ends_with([':', '：']);
+        for (at, seen) in self.seen.iter().enumerate() {
+            let Some(seen) = seen else { continue };
+            if speaks(seen) {
+                *calls.entry(seen.words).or_default() += 1;
+            }
+            if let Some(name) = seen.name {
+                let known = names.entry(name).or_insert((seen.words, false, false));
+                known.1 |= known.0 != seen.words;
+                known.2 |= shown(at + 1) || at > 0 && shown(at - 1);
+            }
+        }
+        // The first line that stands out above the text is no stressed sentence.
+        let loud = |at: &usize| self.seen(*at).is_some_and(Seen::stands_out);
+        let head = (0..self.first).find(loud);
+        let can = |(at, seen): (usize, &Option<Seen>)| {
+            let Some(seen) = seen else { return false };
+            seen.title
+                && (!seen.halts || head == Some(at))
+                && (seen.stands_out() || seen.depth > 0)
+                && !(person(seen.words) && !self.proven(at))
+                && !(speaks(seen) && calls[seen.words] >= ROW)
+                && seen.name.is_none_or(|name| {
+                    let (_, others, beside) = names[name];
+                    name.contains(' ') && others && !beside && seen.strong && self.proven(at)
+                })
+        };
+        self.seen.iter().enumerate().map(can).collect()
+    }
+
+    fn choose(&self) -> Choice {
+        let can = self.candidates();
+        let mut chosen = vec![false; can.len()];
+        let rows = self.rows();
+        let mut groups = HashMap::<Look, Group>::new();
+        let named = |at: usize| can[at] && at < self.last;
+        let known = || (0..can.len()).filter_map(|at| Some((at, self.seen(at)?)));
+        for (at, seen) in known().filter(|(at, seen)| named(*at) && seen.stands_out()) {
+            let group = groups.entry(seen.look).or_default();
+            let proven = self.proven(at);
+            group.all += 1;
+            group.proven += usize::from(proven);
+            group.later += usize::from(proven && at > self.first);
+            group.plain += usize::from(self.plain(at + 1));
+        }
+        for (at, seen) in known().filter(|(at, seen)| named(*at) && seen.stands_out()) {
+            let group = &groups[&seen.look];
+            // At the head of a document, only a look that text follows further down is known.
+            if at < self.first && group.later == 0 {
+                let above = at.checked_sub(1).and_then(|above| self.seen(above));
+                let author = above.is_some_and(|above| {
+                    above.stands_out()
+                        && above.look != seen.look
+                        && above.look.loud() >= seen.look.loud()
+                });
+                if rows[at] >= ROW || author {
+                    continue;
+                }
+            }
+            let proven = self.proven(at);
+            let shown = matches!(self.lines[at + 1].kind, Kind::Table | Kind::Entry(..));
+            chosen[at] = if seen.strong {
+                proven && (seen.ways >= WAYS || group.proven * SHARE >= group.all)
+                    || group.proven >= LIKE && group.proven * 2 >= group.all
+                    || group.plain >= WEAK
+                        && (group.plain + group.proven) * 4 >= group.all * 3
+                        && !seen.stops
+                        && seen.count <= SHORT
+            } else {
+                group.proven >= WEAK && group.proven * 4 >= group.all * 3 && (proven || shown)
+            };
+        }
+        self.number(&can, &mut chosen);
+        let title = self.title(&can, &chosen);
+        // The first heading names the document if no other one looks as it does or is louder.
+        let known = |at: &usize| self.seen(*at).map(|seen| seen.look);
+        let own = title.first().and_then(known);
+        let rest = (0..can.len()).filter(|at| chosen[*at] && !title.contains(at));
+        let more = |look: Look| own.is_some_and(|own| look == own || look.loud() > own.loud());
+        let single = !rest.filter_map(|at| known(&at)).any(more);
+        let names = title.iter().copied();
+        let names = names.filter(|at| single || !chosen[*at]).collect();
+        for &at in &title {
+            chosen[at] = true;
+        }
+        self.stack(&can, &rows, &mut chosen);
+        let joined = (0..chosen.len()).map(|at| self.joins(at, &chosen, &title));
+        Choice {
+            joined: joined.collect(),
+            names,
+            chosen,
+        }
+    }
+
+    /// Whether a heading is the next line of the one right above it. Two headings on the left that
+    /// look the same are two.
+    fn joins(&self, at: usize, chosen: &[bool], title: &[usize]) -> bool {
+        let pair = at
+            .checked_sub(1)
+            .filter(|above| chosen[*above] && chosen[at]);
+        let Some((above, own)) = pair.and_then(|above| self.seen(above).zip(self.seen(at))) else {
+            return false;
+        };
+        let free = [at - 1, at].map(|at| self.lines[at].kind) == [Kind::Paragraph; 2];
+        let same = free && above.look == own.look && !own.numbered;
+        let named = title.contains(&at) && title.contains(&(at - 1));
+        same && !own.counts && (own.look.centred || above.counts || named)
+    }
+
+    /// How many lines of one look stand in a row with each line above the first text.
+    fn rows(&self) -> Vec<usize> {
+        let mut rows = vec![1; self.lines.len()];
+        let mut from = 0;
+        while from < self.first {
+            let mut to = from + 1;
+            if let Some(seen) = self.seen(from).filter(|seen| seen.stands_out()) {
+                while to < self.first && self.seen(to).is_some_and(|next| next.look == seen.look) {
+                    to += 1;
+                }
+            }
+            rows[from..to].fill(to - from);
+            from = to;
+        }
+        rows
+    }
+
+    /// Numbers of several levels are given to headings: `3.5.2 Pumps`. So is the number above them,
+    /// and with it those of the same look.
+    fn number(&self, can: &[bool], chosen: &mut [bool]) {
+        let counts = |at: usize| {
+            let seen = self
+                .seen(at)
+                .filter(|seen| can[at] && at < self.last && !seen.stops)?;
+            (seen.count <= SHORT).then_some(seen)
+        };
+        // What follows a heading is no other number of its own or of a higher level.
+        let holds = |at: usize, depth: usize| {
+            let next = match (self.lines[at].kind, self.lines[at + 1].kind) {
+                (Kind::Entry(list, _), Kind::Entry(other, _)) => list == other,
+                _ => false,
+            };
+            let free = !next && self.lines[at + 1].runs();
+            self.seen(at + 1).is_none_or(|below| {
+                // The next line of the same sentence
+                let same = !below.numbered && !below.stands_out();
+                let next = same && below.words.starts_with(char::is_lowercase);
+                // A line without a number stands below every number.
+                !next && (free || below.depth == 0 || below.depth > depth)
+            })
+        };
+        for (at, chosen) in chosen.iter_mut().enumerate() {
+            if let Some(seen) = counts(at).filter(|seen| seen.depth > 1) {
+                *chosen |= holds(at, seen.depth);
+            }
+        }
+        // Of each look: all lines with one number, those that are sure, and those above text.
+        let mut kin = HashMap::<Look, (usize, usize, usize)>::new();
+        let sure = |at: usize, chosen: &[bool]| {
+            let deep = self.seen(at + 1).is_some_and(|below| below.depth > 1);
+            chosen[at] || deep && chosen[at + 1]
+        };
+        let single = |at: usize| counts(at).filter(|seen| seen.depth == 1);
+        for at in 0..can.len() {
+            if let Some(seen) = single(at) {
+                let kin = kin.entry(seen.look).or_default();
+                let sure = sure(at, chosen);
+                kin.0 += 1;
+                kin.1 += usize::from(sure);
+                kin.2 += usize::from(sure || self.proven(at));
+            }
+        }
+        let before = chosen.to_vec();
+        for (at, chosen) in chosen.iter_mut().enumerate() {
+            if let Some(seen) = single(at)
+                && let (all, 1.., good) = kin[&seen.look]
+            {
+                *chosen |= good * 2 >= all && (sure(at, &before) || self.proven(at));
+            }
+        }
+    }
+
+    /// The first lines that stand out name the document, if nothing else above the first text is as
+    /// loud. Where the head of a letter or of a journal comes first, it is the last line in capitals.
+    fn title(&self, can: &[bool], chosen: &[bool]) -> Vec<usize> {
+        let head = 0..self.first;
+        let stated = |line: &Line| matches!(line.kind, Kind::Heading(_));
+        if self.lines[head.clone()].iter().any(stated) {
+            return Vec::new();
+        }
+        let known = || (head.clone()).filter_map(|at| Some((at, self.seen(at)?)));
+        let Some((first, _)) = known().find(|(_, seen)| seen.stands_out()) else {
+            // A single line above the first text names it, even if it looks like that text.
+            let names = self.first == 1
+                && self.proven(0)
+                && known().all(|(_, seen)| {
+                    let line = !seen.stops && seen.count <= SHORT && !seen.words.contains('\n');
+                    seen.title && line && seen.name.is_none() && !person(seen.words)
+                });
+            return if names { vec![0] } else { Vec::new() };
+        };
+        if !can[first] || known().filter(|(at, _)| *at < first).count() > ABOVE {
+            return Vec::new();
+        }
+        let mut groups = Vec::<Vec<(usize, &Seen)>>::new();
+        for (at, seen) in known().filter(|(at, _)| *at >= first) {
+            match groups.last_mut() {
+                Some(group) if group[0].1.look == seen.look => group.push((at, seen)),
+                _ => groups.push(vec![(at, seen)]),
+            }
+        }
+        groups.retain(|group| group[0].1.stands_out());
+        // The last line of a document has nothing below it that it could name.
+        let whole = |group: &[(usize, &Seen)]| -> Vec<usize> {
+            let part = group.iter().take_while(|(at, _)| can[*at]);
+            let part: Vec<_> = part.map(|(at, _)| *at).collect();
+            let below = part.last().is_some_and(|at| at + 1 < self.lines.len());
+            if below { part } else { Vec::new() }
+        };
+        if chosen[first] {
+            return whole(&groups[0]);
+        }
+        let size = |seen: &Seen| match seen.look.size {
+            0 => self.body.size,
+            size => size,
+        };
+        let alone = |group: &[(usize, &Seen)]| group.len() == 1 && group[0].1.count == 1;
+        let own = size(groups[0][0].1);
+        let ends = groups[0][groups[0].len() - 1].0;
+        let later = || known().filter(|(at, seen)| *at > ends && seen.stands_out());
+        let louder =
+            |(at, seen): (usize, &Seen)| can[at] && !chosen[at] && size(seen) + TITLE > own;
+        let stamp = alone(&groups[0]) && later().next().is_some();
+        let mut group = 0;
+        if stamp || later().any(louder) {
+            let great = |group: &Vec<(usize, &Seen)>| group[0].1.look.capitals && can[group[0].0];
+            let last = groups.iter().rposition(great);
+            // A single word at the beginning is a stamp: `APPROVED`
+            let Some(last) = last.filter(|last| groups.len() >= ROW && !(stamp && *last == 0))
+            else {
+                return Vec::new();
+            };
+            let bold = groups.iter().any(|group| group[0].1.look.bold);
+            let own = size(groups[last][0].1);
+            let larger = |group: &Vec<(usize, &Seen)>| size(group[0].1) > own;
+            if bold && !groups[last][0].1.look.bold || groups[last + 1..].iter().any(larger) {
+                return Vec::new();
+            }
+            group = last;
+        }
+        let group = &groups[group];
+        let follows = |seen: &Seen| seen.words.starts_with(['(', '"', '“', '«', '„', '‘']);
+        let lines = group.iter().skip(1).filter(|(_, seen)| !follows(seen));
+        // `Approved` above a signature, `Approved by:`
+        let introduces = group[group.len() - 1].1.words.ends_with([':', '：']);
+        if lines.count() >= LINES || introduces || alone(group) && !group[0].1.strong {
+            return Vec::new();
+        }
+        whole(group)
+    }
+
+    /// The lines of one title stand one above the other.
+    fn stack(&self, can: &[bool], rows: &[usize], chosen: &mut [bool]) {
+        for at in (0..can.len())
+            .rev()
+            .filter(|at| chosen[*at])
+            .collect::<Vec<_>>()
+        {
+            let mut top = at;
+            while top > 0
+                && can[top - 1]
+                && !chosen[top - 1]
+                && let (Some(above), Some(below)) = (self.seen(top - 1), self.seen(top))
+                && above.stands_out()
+                && (above.look == below.look || above.strong && above.look.size >= below.look.size)
+            {
+                top -= 1;
+            }
+            if top < at && at - top < ROW && rows[top] < ROW {
+                chosen[top..at].fill(true);
+            }
+        }
+    }
+
+    /// The level comes from the look, and among lines of one look from their number. Headings that
+    /// the file states stand above, and give the level of the numbers that they have.
+    fn levels(&self, choice: &Choice) -> Vec<Found> {
+        let Choice {
+            chosen,
+            names,
+            joined,
+        } = choice;
+        let kind = |seen: &Seen| (Reverse(seen.look.rank(&self.body)), seen.depth.max(1));
+        let counts = |at: &usize| chosen[*at] && !joined[*at] && !names.contains(at);
+        let rows = || (0..chosen.len()).filter(counts);
+        let mut kinds: Vec<_> = rows().filter_map(|at| self.seen(at)).map(kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let stated = Stated::of(self.lines);
+        // The level of the stated heading above, its number, and the levels of the numbers since.
+        let (mut above, mut counted, mut open) = (None, None, Vec::<(usize, usize)>::new());
+        // The levels of the looks of single numbers, and whether the file states one.
+        let (mut numbers, mut told) = (HashMap::<Look, usize>::new(), false);
+        let mut levels = Vec::new();
+        for (at, line) in self.lines.iter().enumerate() {
+            if let Kind::Heading(level) = line.kind {
+                let level = usize::from(level);
+                above = Some(level);
+                open.clear();
+                let number = single(line);
+                told |= number.is_some();
+                counted = number.map(|number| (number, level)).or(counted);
+                continue;
+            }
+            let Some(seen) = self.seen(at).filter(|_| chosen[at]) else {
+                continue;
+            };
+            if joined[at] {
+                let above = levels.last().map_or(1, |(_, level)| *level);
+                levels.push((at, above));
+                continue;
+            }
+            if names.contains(&at) {
+                levels.push((at, 1));
+                continue;
+            }
+            let base = match above {
+                Some(level) => level + 1,
+                None => stated.least.unwrap_or(1 + usize::from(!names.is_empty())),
+            };
+            let mut level = base + kinds.binary_search(&kind(seen)).unwrap_or(0);
+            if seen.depth == 1 {
+                open.clear();
+                let number = single(line);
+                // `2.` stands beside `1.`, even if it does not look like it.
+                let next = number.zip(counted);
+                let next = next.filter(|(new, (old, _))| *new == old + 1);
+                let known = numbers.get(&seen.look).copied();
+                level = match next {
+                    Some((_, (_, beside))) if known.is_none() || told => beside,
+                    _ => known.unwrap_or(level),
+                };
+                numbers.insert(seen.look, level);
+                counted = number.map(|number| (number, level)).or(counted);
+            } else if let Some(known) = stated.level(seen.depth) {
+                level = known;
+            } else if seen.depth > 1 {
+                while open.pop_if(|(depth, _)| *depth >= seen.depth).is_some() {}
+                level = open.last().map_or(level, |(_, up)| level.max(up + 1));
+            }
+            if seen.depth > 0 {
+                open.push((seen.depth, level));
+            }
+            levels.push((at, level));
+        }
+        if levels.iter().any(|(_, level)| *level > DEEPEST) {
+            self.nest(&mut levels, stated.least.unwrap_or(1));
+        }
+        let found = |(line, level): (usize, usize)| Found {
+            line,
+            level: level.clamp(1, DEEPEST) as u8,
+            goes_on: joined[line],
+        };
+        levels.into_iter().map(found).collect()
+    }
+
+    /// A document can have more looks than there are levels. Then each heading stands right below
+    /// the one that it belongs to, so that none of them loses it.
+    fn nest(&self, levels: &mut [(usize, usize)], least: usize) {
+        // The headings above, with the level that each should have and the one that it gets.
+        let mut above = Vec::<(usize, usize)>::new();
+        let mut next = levels.iter_mut().peekable();
+        for (at, line) in self.lines.iter().enumerate() {
+            let own = next.next_if(|(line, _)| *line == at).map(|(_, own)| own);
+            let wanted = match (&own, line.kind) {
+                (Some(own), _) => **own,
+                (None, Kind::Heading(level)) => usize::from(level),
+                _ => continue,
+            };
+            while above.pop_if(|(level, _)| *level >= wanted).is_some() {}
+            let mut given = wanted;
+            if let Some(own) = own {
+                given = above.last().map_or(least, |(_, level)| level + 1);
+                *own = given;
+            }
+            above.push((wanted, given));
+        }
+    }
+}
+
+/// The levels of the headings that a file states.
+struct Stated {
+    /// The highest of them.
+    least: Option<usize>,
+    /// The most common level of the numbers of each depth, from the lowest depth on.
+    depths: BTreeMap<usize, usize>,
+}
+
+impl Stated {
+    fn of(lines: &[Line]) -> Self {
+        let mut least = None;
+        let mut depths = BTreeMap::<usize, HashMap<usize, usize>>::new();
+        for line in lines {
+            if let Kind::Heading(level) = line.kind {
+                let level = usize::from(level.max(1));
+                least = Some(least.map_or(level, |least: usize| least.min(level)));
+                let depth = number_of(line).map_or(0, |(number, words)| depth(number, words));
+                if depth > 1 {
+                    *depths.entry(depth).or_default().entry(level).or_default() += 1;
+                }
+            }
+        }
+        let depths = depths
+            .into_iter()
+            .map(|(depth, levels)| (depth, most(levels)));
+        Self {
+            least,
+            depths: depths.collect(),
+        }
+    }
+
+    /// The level of a number of several levels.
+    fn level(&self, depth: usize) -> Option<usize> {
+        let (known, level) = self.depths.range(..=depth).next_back()?;
+        Some(level + depth - known)
+    }
+}
+
+/// The number of a line, automatic or typed, and its words.
+fn number_of<'a>(line: &'a Line<'_>) -> Option<(&'a str, &'a str)> {
+    let text = line.text();
+    let automatic = line.number.as_deref().map(str::trim);
+    match automatic.filter(|number| number.contains(char::is_alphanumeric)) {
+        Some(number) => Some((number, text)),
+        None => typed(text),
+    }
+}
+
+/// The value of a number of one level, such as `4.`.
+fn single(line: &Line) -> Option<usize> {
+    let (number, _) = number_of(line)?;
+    let digits = number.trim_matches(|c: char| !c.is_ascii_digit());
+    let digits = digits.strip_suffix(".0").unwrap_or(digits);
+    digits.parse().ok().filter(|value| *value < 1000)
+}
+
+/// The number at the beginning of a title, and the words behind it: `3.5.2 Pumps`, `IV. Results`,
+/// `(a) Scope`. A letter needs a sign behind it, or it is a word: `A review`.
+fn typed(text: &str) -> Option<(&str, &str)> {
+    let start = text.trim_start_matches(|c: char| c == '§' || c.is_whitespace());
+    let open = start.strip_prefix('(').unwrap_or(start);
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let word = open
+        .find(|c: char| !c.is_alphabetic())
+        .unwrap_or(open.len());
+    let mut end = digits(open);
+    let counts = end > 0;
+    let roman = |signs: &[u8]| open[..word].bytes().all(|b| signs.contains(&b));
+    let long = word > 1 && word <= 6 && (roman(b"IVX") || roman(b"ivx"));
+    if !counts && (long || open[..word].chars().count() == 1) {
+        end = word;
+    }
+    if end == 0 || counts && end > 3 {
+        return None;
+    }
+    let mut levels = 1;
+    while let Some(rest) = open[end..].strip_prefix('.')
+        && (1..=3).contains(&digits(rest))
+    {
+        end += 1 + digits(rest);
+        levels += 1;
+    }
+    let behind = open[end..].trim_start_matches(['.', ')']);
+    let signed = behind.len() < open.len() - end || levels > 1;
+    // `1.Scope`, `2.1SCOPE`
+    let mut signs = behind.chars();
+    let glued = signs.next().is_some_and(char::is_uppercase)
+        && (counts || signs.next().is_some_and(char::is_lowercase));
+    let apart = behind.starts_with(char::is_whitespace);
+    let whole = (signed || counts || long) && apart || signed && glued;
+    let words = behind.trim_start_matches([' ', '.', ')', '\t', '\u{a0}', '-', '–', '—']);
+    let number = &start[..start.len() - behind.len()];
+    (whole && !words.is_empty()).then_some((number, words))
+}
+
+/// How many levels a number has: 1 for `3.`, `4.0` and `IV`, 3 for `3.5.2`. It is 0 for a number that
+/// counts no part of a text, such as a date.
+fn depth(number: &str, words: &str) -> usize {
+    let number = number.trim_matches(|c: char| c.is_whitespace() || "§().".contains(c));
+    let digits =
+        |part: &str| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = number.split('.');
+    let first = parts.next().unwrap_or_default();
+    let rest: Vec<_> = parts.collect();
+    if rest.is_empty() {
+        let roman = (1..=5).contains(&first.len()) && first.bytes().all(|b| b"IVX".contains(&b));
+        let mut signs = first.chars();
+        let letter = signs.next().is_some_and(char::is_uppercase) && signs.next().is_none();
+        return usize::from(digits(first) || roman || letter);
+    }
+    let name = first.chars().all(char::is_alphanumeric) && (1..=3).contains(&first.chars().count());
+    if !name || !rest.iter().all(|part| digits(part)) {
+        return 0;
+    }
+    let year = |words: &str| {
+        let year = words
+            .get(..4)
+            .is_some_and(|year| year.bytes().all(|b| b.is_ascii_digit()));
+        year && words.starts_with(['1', '2'])
+    };
+    match rest[..] {
+        ["0"] => 1,
+        [month] if month.len() <= 2 && first.len() <= 2 && year(words) => 0,
+        _ => rest.len() + 1,
+    }
+}
+
+/// The name in `Name: value`, a line of a form or of the head of a letter. Titles have that shape
+/// where a part has a number: `Step IV: Rinse`, `Program: 1003 Roads`. A short number behind the
+/// colon is a day or an amount.
+fn name(words: &str) -> Option<&str> {
+    let (name, value) = words.split_once([':', '：'])?;
+    let (name, value) = (name.trim_end(), value.trim_start());
+    let last = name.split_whitespace().skip(1).last();
+    let roman = |last: &str| last.bytes().all(|b| b"IVX".contains(&b));
+    let letter = |last: &str| last.len() == 1 && last.starts_with(char::is_uppercase);
+    let counted = last.is_some_and(|last| roman(last) || letter(last));
+    let first = value.chars().next()?;
+    let digits = || value.chars().filter(|c| c.is_numeric()).count();
+    let letters = || value.chars().filter(|c| c.is_alphabetic()).count();
+    let number = value.chars().take_while(|c| c.is_numeric()).count();
+    let titled = "«“\"(".contains(first) || number > 2 && letters() > digits();
+    let named = !name.is_empty() && count(name) <= 3 && !name.contains(char::is_numeric);
+    (named && !counted && !titled).then_some(name)
+}
+
+/// Whether words are the name of a person who signs: `Ann B. Doe`.
+fn person(words: &str) -> bool {
+    let initial = |word: &str| {
+        let mut signs = word.chars();
+        signs.next().is_some_and(char::is_uppercase) && signs.as_str() == "."
+    };
+    let name = |word: &str| {
+        word.starts_with(char::is_uppercase)
+            && word
+                .chars()
+                .all(|c| c.is_alphabetic() || ".-'’".contains(c))
+    };
+    (3..=4).contains(&words.split_whitespace().count())
+        && words.split_whitespace().all(name)
+        && words.split_whitespace().skip(1).any(initial)
+}
+
+/// Whether words are the number of a section and nothing else: `§ 2`, `§ 12a`.
+fn section(words: &str) -> bool {
+    words.strip_prefix('§').is_some_and(|number| {
+        let number = number.trim();
+        number.starts_with(char::is_numeric)
+            && number.chars().all(|c| c.is_alphanumeric() || c == '.')
+            && number.chars().filter(|c| c.is_alphabetic()).count() < 2
+    })
+}
+
+/// Whether words begin as a title does.
+fn begins(words: &str) -> bool {
+    words.starts_with(|c: char| {
+        c.is_alphanumeric() && !c.is_lowercase() || "\"'“”„«‘’¿¡§[「『【《〈".contains(c)
+    })
+}
+
+/// Whether words can be a title, whatever they look like and however they begin.
+fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool {
+    let (mut letters, mut digits, mut commas) = (0, 0, 0);
+    for c in words.chars() {
+        letters += usize::from(c.is_alphabetic());
+        digits += usize::from(c.is_numeric());
+        commas += usize::from(c == ',');
+    }
+    let pairs =
+        |open: char, close: char| words.matches(open).count() == words.matches(close).count();
+    let quoted = || {
+        let inside = words.strip_prefix(['"', '“', '„', '«', '”']);
+        let inside = inside.and_then(|rest| rest.strip_suffix(['"', '”', '“', '»']));
+        inside.is_some_and(|inside| self::count(inside) > 8)
+    };
+    letters >= 2.max(digits)
+        // The words of two columns, a formula, a gap to fill in
+        && !words.contains(['\t', '='])
+        && !["___", ".....", "……"].iter().any(|gap| words.contains(gap))
+        && !words.ends_with([',', ';', '，', '；', '،', '/', '&', '-', '–', '—', '('])
+        && !(words.ends_with([':', '：']) && count > COLON && !numbered)
+        && pairs('(', ')')
+        && pairs('[', ']')
+        && !sentence_inside(words)
+        // The names of authors, with the numbers of their notes
+        && commas < 3
+        && !(commas > 0 && raised)
+        && !address(words)
+        && !cites(words)
+        && !quoted()
+        && !dated(words)
+}
+
+/// Whether a text has an address of the web or of a mailbox: `x.org/y`.
+fn address(text: &str) -> bool {
+    let host = |(at, _): (usize, &str)| {
+        let name = text[..at].trim_end_matches(char::is_alphanumeric);
+        at - name.len() >= 2
+            && name
+                .strip_suffix('.')
+                .is_some_and(|name| name.ends_with(char::is_alphanumeric))
+            && text[at + 1..].starts_with(char::is_alphanumeric)
+    };
+    text.contains(['@'])
+        || text.contains("://")
+        || text.contains("www.")
+        || text.match_indices('/').any(host)
+}
+
+/// Whether a text has the year of an entry in a list of works: `Doe, J. (2019).`
+fn cites(text: &str) -> bool {
+    text.split('(').skip(1).any(|rest| {
+        let year = (rest.starts_with("19") || rest.starts_with("20"))
+            && rest.bytes().take_while(u8::is_ascii_digit).count() == 4;
+        let behind = rest.get(4..).unwrap_or_default();
+        let behind = behind
+            .strip_prefix(|c: char| c.is_ascii_lowercase())
+            .unwrap_or(behind);
+        let behind = behind.strip_prefix(')').unwrap_or_default();
+        year && behind.starts_with(['.', ',', ':'])
+    })
+}
+
+/// Whether a text is a date: a year, another number, and two other words at the most.
+fn dated(text: &str) -> bool {
+    let numbers = text.split(|c: char| !c.is_numeric());
+    let numbers: Vec<_> = numbers.filter(|part| !part.is_empty()).take(6).collect();
+    let year = |part: &&str| part.len() == 4 && (part.starts_with("19") || part.starts_with("20"));
+    let words = text
+        .split_whitespace()
+        .filter(|word| word.contains(char::is_alphabetic) && !word.contains(char::is_numeric));
+    numbers.len() >= 2 && numbers.iter().any(year) && words.take(3).count() < 3
+}
+
+/// The words of a text. Scripts without spaces have about one in two letters.
+pub(crate) fn count(text: &str) -> usize {
+    let unspaced = |c: &char| {
+        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{20000}'..='\u{3ffff}')
+    };
+    let (mut words, mut single) = (0, true);
+    for word in text.split_whitespace() {
+        words += 1;
+        single &= word.trim_end_matches([':', '.']).chars().nth(1).is_none();
+    }
+    // One word, with its letters set apart: `S U M M A R Y`
+    let words = if single { words.min(1) } else { words };
+    words + text.chars().filter(unspaced).count() / 2
+}
+
+/// Whether a text ends as a sentence or a part of one does.
+pub(crate) fn stops(text: &str) -> bool {
+    text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'”’»".contains(c))
+        .ends_with(['.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।'])
+}
+
+/// Whether a sentence ends inside a text: a word of four letters or more, a stop, and a beginning.
+pub(crate) fn sentence_inside(text: &str) -> bool {
+    text.match_indices(['.', '。']).any(|(at, stop)| {
+        let rest = &text[at + stop.len()..];
+        let begins = |c: char| !c.is_lowercase() && !c.is_numeric();
+        let begins = rest.trim_start().starts_with(begins);
+        let word = text[..at].trim_end_matches([')', ']', '”', '"', '»']);
+        let word = word.chars().rev().take(4).filter(|c| c.is_alphabetic());
+        begins && (stop == "。" || rest.starts_with(char::is_whitespace) && word.count() == 4)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_at_the_beginning_has_levels() {
+        for (text, number, levels, words) in [
+            ("4. Scope", "4.", 1, "Scope"),
+            ("4.0 Scope", "4.0", 1, "Scope"),
+            ("12 Scope", "12", 1, "Scope"),
+            ("1.Scope", "1.", 1, "Scope"),
+            ("IV. Results", "IV.", 1, "Results"),
+            ("(a) Scope", "(a)", 0, "Scope"),
+            ("A.1 Scope", "A.1", 2, "Scope"),
+            ("3.5.2\tPumps", "3.5.2", 3, "Pumps"),
+            ("§ 2.103  Use of the quay", "2.103", 2, "Use of the quay"),
+            // The twelfth of May
+            ("12.5 2025 to 14.5", "12.5", 0, "2025 to 14.5"),
+        ] {
+            let found = typed(text).map(|(own, words)| (own, depth(own, words), words));
+            assert_eq!(found, Some((number, levels, words)), "{text}");
+        }
+        for text in [
+            "A review",
+            "2019 Report",
+            "Scope 3",
+            "1.5",
+            "III",
+            "IVAN came",
+            "10% more",
+        ] {
+            assert_eq!(typed(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn words_that_can_be_a_title() {
+        let title = |text: &str| can_be_title(text, count(text), false, false);
+        for text in [
+            "Survey",
+            "Boats (two of them)",
+            "S U M M A R Y",
+            "Order No. 7 of May 2025",
+            "TECHNICAL DIRECTION (NFS 1852.242-70)(SEP 1993)",
+            "«О портах»",
+        ] {
+            assert!(title(text), "{text}");
+        }
+        for text in [
+            "7",
+            "7 March 2025",
+            "FRIDAY, SEPTEMBER 9, 2005",
+            "Boats\t12",
+            "Place ____",
+            "a = b",
+            "It was sold. Then it sank",
+            "Doe, J. (2019). Boats",
+            "quay@example.org",
+            "example.org/boats",
+            "Doe, Roe, Poe, and Low",
+        ] {
+            assert!(!title(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_and_its_value() {
+        for text in ["Date: 3 March", "Subject: the quay", "Tel.: none"] {
+            assert!(name(text).is_some(), "{text}");
+        }
+        for text in [
+            "Step IV: Rinse",
+            "Part B: Boats",
+            "Program: 1003 Roads",
+            "Results:",
+            "Boats",
+        ] {
+            assert_eq!(name(text), None, "{text}");
+        }
+        assert!(person("Ann B. Doe") && person("JOHN A. ROE") && !person("Pumps And Boats"));
+        assert!(section("§ 2") && section("§12a.") && !section("§ 2 Scope") && !section("2"));
+    }
+}

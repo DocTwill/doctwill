@@ -38,6 +38,7 @@ pub use pdf::page_table;
 pub use services::Scope;
 pub use unseen::unseen;
 
+mod looks;
 mod markup;
 mod media;
 mod media_files;

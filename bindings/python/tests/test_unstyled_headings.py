@@ -1,0 +1,231 @@
+"""Headings that no style names: lines that their author set apart by hand, above the text that they name. The files are
+made here."""
+
+import struct
+
+import doctwill
+import pytest
+from test_office_text import level, listed, numbering, paragraph, read, run, word
+from test_word_binary import BODY, plain, word_97
+
+TEXT = "The quay was measured in spring, and two of its piles were found to be broken."
+MORE = "The harbour master closes the road to the quay on the day before the new piles come in."
+BOLD, LARGE, CAPITALS = "<w:b/>", '<w:sz w:val="32"/>', "<w:caps/>"
+UNDERLINED, ITALIC, BLUE = '<w:u w:val="single"/>', "<w:i/>", '<w:color w:val="1F4E79"/>'
+CENTRED = '<w:jc w:val="center"/>'
+
+
+def body(rows):
+    """Rows are texts, or texts with the look of their run and that of their paragraph."""
+    rows = [(row,) if isinstance(row, str) else row for row in rows]
+    return "".join(paragraph(run(text, "".join(look[:1])), "".join(look[1:])) for text, *look in rows)
+
+
+def lines(*rows, **parts):
+    return read(word(body(rows), **parts)).content.split("\n\n")
+
+
+def headings(*rows):
+    return [line for line in lines(*rows) if line.startswith("#")]
+
+
+def test_a_title_and_headings_set_apart_by_hand(tmp_path):
+    rows = [
+        ("Repair of the quay", BOLD + LARGE, CENTRED),
+        ("Survey", BOLD),
+        TEXT,
+        "Both of them are made of wood.",
+        ("Roads", BOLD),
+        MORE,
+    ]
+    path = tmp_path / "quay.docx"
+    path.write_bytes(word(body(rows)))
+    marks = ["# ", "## ", "", "", "## ", ""]
+    assert doctwill.load(path).content.split("\n\n") == [
+        mark + (row if isinstance(row, str) else row[0]) for mark, row in zip(marks, rows, strict=True)
+    ]
+    passages = [passage["text"] for passage in doctwill.convert(path, to="chunks")]
+    (roads,) = [text for text in passages if MORE in text]
+    assert roads.index("Repair of the quay") < roads.index("Roads") < roads.index(MORE)
+
+
+@pytest.mark.parametrize(
+    ("look", "needed"),
+    [(BOLD, 1), (LARGE, 1), (CAPITALS, 1), (UNDERLINED, 1), (ITALIC, 3), (BLUE, 3), (("", CENTRED), 3)],
+)
+def test_a_faint_look_is_one_of_headings_only_if_it_comes_back(look, needed):
+    look = look if isinstance(look, tuple) else (look,)
+    for times in {needed, max(needed - 1, 1)}:
+        rows = [row for name in ("Piles", "Cranes", "Roads")[:times] for row in ((name, *look), TEXT)]
+        assert len(headings(MORE, *rows)) == (times if times == needed else 0)
+
+
+def test_numbers_give_the_levels():
+    names = ["1. Quay", "1.1 Piles", "1.1.1 Wood", "1.2 Cranes", "2. Roads", "2.1 Gates"]
+    marks = ["# ", "## ", "### ", "## ", "# ", "## "]
+    rows = [row for name in names for row in ((name, BOLD), TEXT)]
+    assert headings(MORE, *rows) == [mark + name for mark, name in zip(marks, names, strict=True)]
+    # A number of several levels is a sign of its own, and so is the number above it.
+    assert headings(MORE, "3. Piles", "3.1 Wood", TEXT, "3.2 Iron", TEXT) == [
+        "# 3. Piles",
+        "## 3.1 Wood",
+        "## 3.2 Iron",
+    ]
+    # Points of a list, dates and sums have numbers too.
+    assert not headings(MORE, "1. Two piles", "2. A crane", "3. A gate", TEXT)
+    assert not headings(MORE, "12.5 2025 to 14.5 2025", TEXT, "4.50 euros", TEXT)
+
+
+def test_the_look_gives_the_levels_below_the_headings_that_a_style_names():
+    styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    rows = [
+        ("Quay", "", '<w:pStyle w:val="H"/>'),
+        ("Cranes", ITALIC + BOLD),
+        TEXT,
+        ("Piles", LARGE + BOLD),
+        TEXT,
+        ("Wood", ITALIC + BOLD),
+        TEXT,
+    ]
+    assert [line for line in lines(*rows, styles=styles) if line.startswith("#")] == [
+        "# Quay",
+        "### Cranes",
+        "## Piles",
+        "### Wood",
+    ]
+
+
+def test_more_looks_than_there_are_levels():
+    """Each heading stands right below the one that it belongs to, so that none of them loses it."""
+    sizes = [60, 56, 52, 48, 44, 40, 36, 32]
+    look = {size: f'{BOLD}<w:sz w:val="{size}"/>' for size in sizes}
+    rows = [row for size in [*sizes, 60, 32, 56] for row in ((f"Part {size}", look[size]), TEXT)]
+    depths = [line.count("#") for line in headings(MORE, *rows)]
+    assert depths == [1, 2, 3, 4, 5, 6, 6, 6, 1, 2, 2]
+
+
+def test_the_look_of_a_style_of_ones_own_counts():
+    styles = (
+        '<w:style w:type="paragraph" w:styleId="Mine"><w:name w:val="Mine"/><w:pPr><w:jc w:val="center"/></w:pPr>'
+        "<w:rPr><w:b/></w:rPr></w:style>"
+    )
+    rows = [TEXT, ("Roads", "", '<w:pStyle w:val="Mine"/>'), MORE]
+    assert lines(*rows, styles=styles) == [TEXT, "# Roads", MORE]
+
+
+def test_the_lines_of_a_title_are_one_heading():
+    look = (BOLD, CENTRED)
+    rows = [("RULES FOR THE USE", *look), ("of the northern quay", *look), "", ("CHAPTER 1", *look)]
+    rows += [("THE ROAD", *look), TEXT, ("CHAPTER 2", *look), ("THE CRANES", *look), MORE]
+    assert headings(*rows) == [
+        "# RULES FOR THE USE of the northern quay",
+        "## CHAPTER 1 THE ROAD",
+        "## CHAPTER 2 THE CRANES",
+    ]
+    # On the left, two lines of one look are two headings, unless the second one goes on with the words of the first.
+    rows = [("Survey of", BOLD), ("all piles", BOLD), TEXT, ("Works", BOLD), ("Roads", BOLD), MORE]
+    assert headings(TEXT, *rows) == ["# Survey of all piles", "# Works", "# Roads"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # The head of a letter, and who signs it
+        [
+            ("HARBOUR BOARD", BOLD),
+            ("NORTHERN DISTRICT", BOLD),
+            ("QUAY STREET 7", BOLD),
+            "Dear members,",
+            TEXT,
+        ],
+        [TEXT, ("Ann B. Doe", BOLD), ("Harbour master", BOLD)],
+        [TEXT, ("Ann B. Doe", BOLD), "Harbour master", "Quay Street 7"],
+        # A form
+        [("Name:", BOLD), "Ann Doe", ("Born on:", BOLD), "3 March", ("Place ________", BOLD), TEXT],
+        [("Date: 3 March 2025", BOLD), TEXT, ("Subject: the quay", BOLD), TEXT],
+        [("Friday, 9 May 2025", BOLD), TEXT],
+        # Who speaks
+        [row for text in (TEXT, MORE, TEXT) for row in (("ANNA:", BOLD), text)],
+        # A sentence that is stressed, and the title of a table
+        [MORE, (TEXT, BOLD), MORE],
+        [MORE, ("Table 1. Piles of the quay", BOLD), TEXT],
+        # Two columns, an address, an entry in a list of works
+        [MORE, ("Pile 7\tbroken", BOLD), TEXT, ("www.quay.example/piles", BOLD), TEXT],
+        [MORE, ("Doe, A. (2019). Piles", BOLD), TEXT],
+        # Nothing below it that it could name
+        [TEXT, ("Thank you", BOLD)],
+        [TEXT, ("Piles", BOLD), ("Cranes", BOLD), ("Roads", BOLD), ("Gates", BOLD)],
+        # The text looks the same
+        [(TEXT, BOLD), ("Survey", BOLD), (MORE, BOLD), (TEXT, BOLD)],
+    ],
+)
+def test_lines_that_only_look_like_headings(rows):
+    texts = [row if isinstance(row, str) else row[0] for row in rows]
+    found = lines(*rows)
+    assert not [line for line in found if line.startswith("#")]
+    assert len(found) == len(texts)
+
+
+def test_the_title_of_a_document_may_end_with_a_stop():
+    title = "Survey of the quay and of all its piles in the spring of this year."
+    assert headings((title, BOLD), "Ann Doe", TEXT, MORE) == ["# " + title]
+    # Further down, a line of that length with a stop is a sentence that is stressed.
+    assert headings(("Quay", BOLD), TEXT, (title, BOLD), MORE) == ["# Quay"]
+    assert headings(TEXT, (title, BOLD), MORE) == []
+
+
+def test_a_stamp_above_a_title_is_none():
+    rows = [
+        ("APPROVED", BOLD),
+        "by the board on 3 March",
+        ("RULES FOR THE ROAD", BOLD, CENTRED),
+        TEXT,
+        ("Gates", BOLD),
+        MORE,
+    ]
+    assert headings(*rows) == ["# RULES FOR THE ROAD", "## Gates"]
+
+
+def test_an_entry_of_a_list_that_names_the_text_below_it():
+    numbers = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
+    rows = listed("A plan of the quay") + listed(run("Piles", BOLD)) + listed(TEXT, 1) + listed(MORE, 1)
+    rows += listed(run("Roads", BOLD)) + listed(MORE, 1) + listed("A gate") + listed("A crane")
+    doc = read(word(rows, numbering=numbers))
+    assert [line for line in doc.content.split("\n") if line.strip()] == [
+        "1. A plan of the quay",
+        "# 2. Piles",
+        f"- a) {TEXT}",
+        f"- b) {MORE}",
+        "# 3. Roads",
+        f"a) {MORE}",
+        "4. A gate",
+        "5. A crane",
+    ]
+
+
+def test_hidden_lines_are_not_there():
+    hidden = "<w:vanish/>"
+    rows = [MORE, ("LEAK", BOLD + hidden), ("Survey", BOLD), ("LEAK", hidden), TEXT]
+    rows += [
+        ("LEAK is a line that would be text if it were shown to a reader of the page.", hidden),
+        ("Roads", BOLD),
+    ]
+    doc = read(word(body(rows)))
+    assert "LEAK" not in doc.content
+    assert doc.content.split("\n\n") == [MORE, "# Survey", TEXT, "**Roads**"]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_lines_of_a_word_97_file_that_are_set_apart(tmp_path, wide):
+    bold, large = struct.pack("<HB", 0x0835, 1), struct.pack("<HH", 0x4A43, 32)
+    rows = [("Repair of the quay", bold + large), ("Survey", bold), (TEXT, b""), ("Roads", bold), (MORE, b"")]
+    path = tmp_path / "quay.doc"
+    runs = [(text + "\r", look) for text, look in rows]
+    path.write_bytes(word_97({BODY: runs}, wide=wide, **plain(len(rows))))
+    assert doctwill.load(path).content.split("\n\n") == [
+        "# Repair of the quay",
+        "## Survey",
+        TEXT,
+        "## Roads",
+        MORE,
+    ]

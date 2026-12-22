@@ -58,6 +58,8 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
+#[path = "office_unstyled.rs"]
+mod unstyled;
 pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
@@ -759,6 +761,7 @@ fn read(
             writer.set_aside(&mut last.elements);
         }
         heads::correct(&mut ir.sections);
+        unstyled::find(&mut ir.sections);
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
