@@ -11,10 +11,10 @@ use super::{
 };
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign},
+    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign, inline_to_text},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     ops::Range,
 };
 
@@ -36,6 +36,10 @@ pub(super) struct Writer {
     labels: HashMap<(bool, u32), String>,
     given: HashMap<String, u32>,
     taken: HashSet<String>,
+    /// Footnotes and comments whose text no block has referred to yet, by whether
+    /// it is a comment and its id, and the references met since the last `called`.
+    aside: HashMap<(bool, u32), Note>,
+    calls: VecDeque<(bool, u32)>,
     pub(super) chunks: super::altchunk::Chunks,
 }
 
@@ -48,7 +52,56 @@ impl Writer {
             labels: HashMap::new(),
             given: HashMap::new(),
             taken: HashSet::new(),
+            aside: HashMap::new(),
+            calls: VecDeque::new(),
             chunks: super::altchunk::Chunks::default(),
+        }
+    }
+
+    /// Take the footnotes and comments out of `elements`, the end of the document,
+    /// where the shared reader collects them. Word shows a footnote on the page of
+    /// its mark and a comment beside the words it is about, so each comes back from
+    /// `called` after the block that refers to it. An empty note keeps the place of
+    /// one that nothing refers to. Endnotes stay where Word prints them, at the end.
+    pub(super) fn set_aside(&mut self, elements: &mut [Element]) {
+        for element in elements {
+            let (comment, note) = match element {
+                Element::Footnote(note) => (false, note),
+                Element::Endnote(note) if is_comment(note) => (true, note),
+                _ => continue,
+            };
+            // Of two notes with one id the later stays in its place.
+            if let Entry::Vacant(place) = self.aside.entry((comment, note.id)) {
+                let content = std::mem::take(&mut note.content);
+                place.insert(Note {
+                    content,
+                    ..note.clone()
+                });
+            }
+        }
+    }
+
+    /// Whether some footnote or comment still waits for its reference.
+    pub(super) fn waits(&self) -> bool {
+        !self.aside.is_empty()
+    }
+
+    /// The next footnote or comment that the text written so far refers to.
+    pub(super) fn called(&mut self) -> Option<Element> {
+        while let Some(key) = self.calls.pop_front() {
+            if let Some(note) = self.aside.remove(&key) {
+                return Some(match key.0 {
+                    true => Element::Endnote(note),
+                    false => Element::Footnote(note),
+                });
+            }
+        }
+        None
+    }
+
+    fn call(&mut self, comment: bool, id: u32) {
+        if self.waits() {
+            self.calls.push_back((comment, id));
         }
     }
 
@@ -100,8 +153,15 @@ impl Writer {
             };
             for item in text {
                 let mark = match item {
-                    InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                    InlineContent::FootnoteRef(r) => {
+                        self.call(false, r.note_id);
+                        self.mark(false, r.note_id)
+                    }
                     InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                    InlineContent::CommentRef(r) => {
+                        self.call(true, r.comment_id);
+                        continue;
+                    }
                     _ => continue,
                 };
                 *item = InlineContent::Text(TextSpan::plain(format!("{OPEN}{mark}{CLOSE}")));
@@ -136,7 +196,11 @@ impl Writer {
             Element::List(list) => {
                 let alone = list.items.len() == 1 && list.items[0].nested.is_none();
                 let mut lines = Vec::new();
+                // What the text before the list refers to belongs to no item.
+                let before = std::mem::take(&mut self.calls);
                 self.items(list, "", alone, &mut lines);
+                let left = std::mem::replace(&mut self.calls, before);
+                self.calls.extend(left);
                 lines.join("\n")
             }
             Element::Footnote(note) => self.note(note, false),
@@ -193,6 +257,12 @@ impl Writer {
                 inner.extend(std::iter::repeat_n(' ', width));
                 number = number.saturating_add(1);
             }
+            // A list can run over many pages, so a note stands below its item.
+            while !alone && let Some(mut note) = self.called() {
+                let note = self.markdown(&mut note);
+                let filled = note.lines().filter(|line| !line.trim().is_empty());
+                lines.extend(filled.map(|line| format!("{inner}{line}")));
+            }
             if let Some(nested) = &mut item.nested {
                 self.items(nested, &inner, false, lines);
             }
@@ -200,9 +270,12 @@ impl Writer {
     }
 
     fn note(&mut self, note: &mut Note, endnote: bool) -> String {
-        if note.marker.is_none() && self.shown.deleted_only[usize::from(endnote)].contains(&note.id)
+        let comment = endnote && is_comment(note);
+        if note.content.is_empty()
+            && endnote == comment
+            && let Some(waiting) = self.aside.remove(&(comment, note.id))
         {
-            return String::new();
+            note.content = waiting.content;
         }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
@@ -238,8 +311,15 @@ impl Writer {
                     continue;
                 }
                 InlineContent::LineBreak => "  \n".to_owned(),
-                InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                InlineContent::FootnoteRef(r) => {
+                    self.call(false, r.note_id);
+                    self.mark(false, r.note_id)
+                }
                 InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                InlineContent::CommentRef(r) => {
+                    self.call(true, r.comment_id);
+                    continue;
+                }
                 _ => continue,
             };
             pieces.push(Piece {
@@ -252,6 +332,69 @@ impl Writer {
         pieces.retain(|piece| !piece.text.is_empty());
         pieces
     }
+}
+
+/// The shared reader gives a comment as an endnote with this label.
+pub(super) fn is_comment(note: &Note) -> bool {
+    note.marker
+        .as_deref()
+        .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
+}
+
+/// Whether a paragraph with this text names a table or a figure.
+pub(super) fn is_caption(text: &str) -> bool {
+    ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
+        text.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// After which blocks a note has to wait: a caption, its table or picture and the
+/// blank lines between them stay together. A caption between two tables names the
+/// one below it. The shared reader puts a picture behind its own paragraph.
+pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Caption,
+        Shown,
+        Other,
+    }
+    let mut holds = vec![false; elements.len()];
+    let parts: Vec<_> = (elements.iter().enumerate())
+        .filter_map(|(at, element)| {
+            let part = match element {
+                Element::Table(_) | Element::Image(_) => Part::Shown,
+                Element::Paragraph(p) => {
+                    let text = inline_to_text(&p.content).replace([OPEN, CLOSE], "");
+                    let text = text.trim();
+                    if text.is_empty() {
+                        holds[at] = matches!(elements.get(at + 1), Some(Element::Image(_)));
+                        return None;
+                    }
+                    if is_caption(text) {
+                        Part::Caption
+                    } else {
+                        Part::Other
+                    }
+                }
+                Element::PageBreak | Element::ColumnBreak => return None,
+                _ => Part::Other,
+            };
+            Some((at, part))
+        })
+        .collect();
+    for (i, pair) in parts.windows(2).enumerate() {
+        let below = parts.get(i + 2).map(|(_, part)| *part);
+        let together = match (pair[0].1, pair[1].1) {
+            (Part::Caption, Part::Shown) => true,
+            (Part::Shown, Part::Caption) => below != Some(Part::Shown),
+            _ => false,
+        };
+        if together {
+            holds[pair[0].0..pair[1].0].fill(true);
+        }
+    }
+    holds
 }
 
 /// Whether any element inside a table cell carries an external hyperlink.

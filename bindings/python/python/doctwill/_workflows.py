@@ -25,6 +25,25 @@ _QUOTED = re.compile(r"(“[^”]*”)")
 _COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
 
 
+def _spoken(name):
+    """The words of a name that code writes as one: `ImportBankStatement`, `import_bank_statement`. People ask
+    with these words, and a search by words cannot see them inside of the name. Empty for a single word."""
+    words = [""]
+    for i, c in enumerate(name):
+        before, after = name[i - 1 : i], name[i + 1 : i + 2]
+        if c == "_":
+            words.append("")
+            continue
+        # A capital starts a word, but the last one of `PDFReport` belongs to the next word.
+        capital = c.isupper() and before.isalpha() and (not before.isupper() or after.islower())
+        if capital or before.isalnum() and c.isdigit() != before.isdigit():
+            words.append("")
+        words[-1] += c
+    mixed = not name.isupper()
+    words = [word if mixed and len(word) > 1 and word.isupper() else word.lower() for word in words if word]
+    return " ".join(words) if len(words) > 1 else ""
+
+
 def _brief(text, seen_sheets=None):
     """A step or a condition with each named range and first mention of each sheet in place of its address."""
     start = 0
@@ -111,6 +130,9 @@ def _view(proc, procedures):
         if start != "from Excel’s Macros dialog":
             lines.append(_ANCHOR.sub(" on sheet ", start))
     lines.append(f"Excel VBA macro {proc['module']}.{proc['name']}")
+    # `Module1` says nothing, `modBankImport` can say more than the name of the macro.
+    module = "" if proc["module"][-1:].isdigit() else _spoken(proc["module"])
+    lines += filter(None, [_spoken(proc["name"]), module])
     return "\n".join(dict.fromkeys(lines))
 
 

@@ -382,7 +382,10 @@ fn separate_stories_never_consume_the_body_counter_or_each_others() {
             }
         },
     ));
-    assert_eq!(lines(&doc), ["(b) 本", "(b) 注", "(b) 評", "(b) 枠"]);
+    assert_eq!(
+        lines(&doc),
+        ["(b) 本", "(b) 注", "**Comment:** (b) 評", "(b) 枠"]
+    );
 }
 
 #[test]

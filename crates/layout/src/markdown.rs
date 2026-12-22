@@ -170,6 +170,7 @@ pub(super) fn table(
         },
         // A table without names has an empty first row.
         header_rows: if named { vec![1] } else { vec![] },
+        header_table: None,
         merges: vec![],
         range: None,
         cells: listed,

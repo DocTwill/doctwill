@@ -456,8 +456,10 @@ pub(super) struct Places {
     pub qualified: std::rc::Rc<HashSet<String>>,
     /// The least row that a counter of this procedure can be.
     pub floors: HashMap<String, u32>,
-    /// Variables whose value is a password, by what the macro does with them.
-    pub secrets: HashSet<String>,
+    /// Its texts speak of a password, so that a text with which it compares what people type can be
+    /// one, and the variables that get what they type.
+    pub login: bool,
+    pub typed: HashSet<String>,
     /// How many expressions may still be put into words.
     pub work: std::cell::Cell<usize>,
     pub active: Option<String>,

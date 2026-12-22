@@ -2,6 +2,8 @@
 mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
+#[path = "office_bullets.rs"]
+pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
@@ -59,6 +61,7 @@ use crate::services::Session;
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
+    cfb::CfbReader,
     ir::{Element, Section},
 };
 use std::io::{Cursor, Read};
@@ -282,6 +285,7 @@ fn read(
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
+            crate::visibility::left_out(out, "shapes", found.shapes);
             let nested = found.nested;
             if nested > 0 {
                 out.warn(format!("Tables nested more than {} levels deep: {nested}. Their text was read as paragraphs of the cell around them.", nesting::DEPTH));
@@ -481,10 +485,16 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
-    if kind == Office::Ppt && crate::ppt95::try_parse(out, &bytes, session)? {
-        return Ok(());
+    let mut streams = None;
+    if kind == Office::Ppt
+        && let Ok(mut file) = CfbReader::new(Cursor::new(&bytes[..]))
+    {
+        if crate::ppt95::try_parse(out, &mut file, session)? {
+            return Ok(());
+        }
+        streams = crate::ppt_pictures::streams(&mut file);
     }
-    let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
+    let shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
@@ -492,17 +502,32 @@ fn read(
         labels.conceal(&mut original, out);
         bytes = original.into();
     }
-    if kind == Office::Ppt
-        && let Some(padded) = crate::ppt_outline::pad(&bytes)
+    if let Some(old) = &streams
+        && let Some(padded) = crate::ppt_outline::pad(&bytes, &old.main)
     {
         bytes = padded.into();
+        streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
+    if streams.is_some() {
+        let outcome = crate::ppt_hidden::conceal(&bytes, out);
+        if outcome.withhold_all {
+            return Ok(());
+        }
+        if let Some(clean) = outcome.bytes {
+            bytes = clean.into();
+            streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+                .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+        }
+        if outcome.had_unreadable {
+            streams = None;
+        }
+    }
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -529,6 +554,11 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = document.to_ir();
+    if let Some(doc) = document.as_docx() {
+        let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+    }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {
@@ -537,10 +567,14 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.as_doc()));
-        labels.apply(&mut ir, out);
+        marks = labels.apply(&mut ir, out);
     }
-    if let Some(ppt_raw) = ppt_raw.as_deref() {
-        crate::ppt_tables::apply(ppt_raw, &mut ir);
+    if let Some(streams) = streams {
+        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir);
+        // The cells of tables are told by their text, so its signs are drawn after them.
+        for section in &mut ir.sections {
+            crate::symbol_fonts::draw(&mut section.elements);
+        }
     }
     reports::remove(&document, &mut ir);
     let origins: Vec<_> = document
@@ -553,6 +587,11 @@ fn read(
                 .map(|(slide, section)| origins::for_slide(slide, section))
         })
         .collect();
+    if let Some(deck) = document.as_pptx() {
+        for (slide, section) in deck.slides.iter().zip(&mut ir.sections) {
+            bullets::apply(slide, section);
+        }
+    }
     let mut shape_ids = Vec::new();
     let count = document
         .as_pptx()
@@ -654,6 +693,11 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
+    if matches!(kind, Office::Doc | Office::Docx)
+        && let Some(last) = ir.sections.last_mut()
+    {
+        writer.set_aside(&mut last.elements);
+    }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
@@ -713,7 +757,12 @@ fn read(
         };
         let before = out.doc.blocks.len();
         let mut ids = origins.get(index).into_iter().flatten();
-        for item in section.elements {
+        let holds = if writer.waits() {
+            text::holds(&section.elements)
+        } else {
+            Vec::new()
+        };
+        for (at, item) in section.elements.into_iter().enumerate() {
             // A footer stands before the notes that end the document.
             if matches!(item, Element::Footnote(_) | Element::Endnote(_)) {
                 margins.end(out, session, &mut writer)?;
@@ -747,6 +796,12 @@ fn read(
                 // Element ranges include every paragraph in a text box and every row of a chart.
                 shape_ids.resize(start, None);
                 shape_ids.resize(out.doc.blocks.len(), Some(id));
+            }
+            while !holds.get(at).is_some_and(|&holds| holds)
+                && let Some(note) = writer.called()
+            {
+                element += 1;
+                render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
         if let Some(sheets) = &sheets {
@@ -820,12 +875,7 @@ fn render(
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let trimmed = text.trim_matches('*');
-        let kind = if kind == Kind::Text
-            && ["Table ", "Figure ", "表 ", "圖 "].iter().any(|prefix| {
-                trimmed.starts_with(prefix)
-                    && trimmed[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
-            }) {
+        let kind = if kind == Kind::Text && text::is_caption(text.trim_matches('*')) {
             Kind::Caption
         } else {
             kind

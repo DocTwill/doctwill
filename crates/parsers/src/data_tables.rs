@@ -119,6 +119,7 @@ impl Open {
             columns: self.columns,
             headers,
             header_rows,
+            header_table: None,
             merges: vec![],
             cells: self.cells,
             range: None,

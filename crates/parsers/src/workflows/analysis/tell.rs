@@ -99,11 +99,6 @@ impl Line<'_> {
     /// ` with a, b and c`, if all of them have words.
     pub(super) fn arguments(&self, args: &Words, called: usize) -> Option<(String, Vec<String>)> {
         let args = arguments(args);
-        let names = self
-            .symbols
-            .params
-            .get(called)
-            .map_or(&[][..], Vec::as_slice);
         if args.is_empty() {
             return Some(Default::default());
         }
@@ -116,10 +111,13 @@ impl Line<'_> {
                 _ => (String::new(), first),
             };
             let hidden = match first.key(1) {
-                ":=" => values::private(first.raw(0)),
-                _ => names
-                    .get(all.len())
-                    .is_some_and(|name| values::private(name)),
+                ":=" => {
+                    let mut names = self.symbols.params.get(called).into_iter().flatten();
+                    let at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
+                    values::private(first.raw(0))
+                        || at.is_some_and(|at| self.symbols.asks(called, at))
+                }
+                _ => self.symbols.asks(called, all.len()),
             };
             let sheet = || {
                 let (place, n) = self.state.places.path(value, self.context)?;

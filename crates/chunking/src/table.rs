@@ -360,7 +360,8 @@ impl<'a> Filler<'a> {
         };
         let all = 0..table.columns;
         let mut groups = vec![all];
-        if !head.is_empty() {
+        // The names can stand in a table further up.
+        if !head.is_empty() || table.header_table.is_some() && room.size >= LEAST {
             let names = table.headers.iter().map(|name| shorten(name, LABEL));
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
@@ -960,7 +961,10 @@ fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
         return (titles, start - usize::from(short(text.trim()))..start);
     }
     let small = at.checked_sub(1).map(|i| &doc.tables[i]).filter(|small| {
-        small.end_block == start && small.rows <= 4 && small.header_rows.is_empty()
+        small.end_block == start
+            && small.rows <= 4
+            && small.header_rows.is_empty()
+            && small.header_table.is_none()
     });
     let Some(small) = small else {
         return (titles, start..start);

@@ -4,10 +4,14 @@
 //! marks in logical order, then put the labels on the existing IR so its
 //! text, links, source positions and other formatting are preserved.
 mod dense;
+mod forms;
 mod levels;
+mod notes;
 mod pictures;
 mod records;
+mod symbols;
 
+use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
 use doctwill_core::Builder;
 use office_oxide::{
@@ -17,6 +21,8 @@ use office_oxide::{
 };
 use records::{Part, long, word};
 use std::io::{Cursor, Write};
+
+const CONFLICT: &str = "Hidden DOC text could not be fully removed. The text may contain words that Word does not show.";
 
 #[derive(Default)]
 pub(super) struct Labels {
@@ -28,6 +34,9 @@ pub(super) struct Labels {
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
+    symbols: symbols::Symbols,
+    notes: notes::Notes,
+    forms: forms::Forms,
 }
 
 #[derive(Default)]
@@ -98,24 +107,30 @@ impl Labels {
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
         let expanded = records::expand_visible_fields(&mut doc, &table);
-        if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
+        let mut notes = notes::Notes::read(&doc, &table).unwrap_or_default();
+        let boxes = long(&doc, 0x22e).unwrap_or(0) != 0;
+        if !numbered
+            && !file.has_stream("Data")
+            && !boxes
+            && !may_hide
+            && notes.references.is_empty()
         {
-            if expanded {
-                self.text = Some((doc, 0));
-            }
+            self.keep(doc, &table, 0, expanded);
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
         self.skipped = numbered && lists.is_none();
         let mut anchors = pictures::Anchors::default();
         let data = file.open_stream("Data").unwrap_or_default();
+        self.forms = forms::Forms::mark(&mut doc, &table, &data).unwrap_or_default();
+        let expanded = expanded || self.forms.any();
         let complete = records::paragraphs(
             &mut doc,
             &table,
             &data,
-            self.even,
-            &self.title_pages,
+            (self.even, &self.title_pages),
             &mut anchors,
+            &mut notes,
             |kind, story, props, visible, hidden| {
                 if !numbered || *available == 0 {
                     return Some(());
@@ -166,7 +181,9 @@ impl Labels {
                 self.pictures.fail_closed();
             }
             self.conflict = conflict;
-            self.text = (count > 0 || expanded).then_some((doc, count));
+            notes.stand_in(&mut doc, &table);
+            self.notes = notes;
+            self.keep(doc, &table, count, expanded);
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
@@ -174,11 +191,20 @@ impl Labels {
             if numbered {
                 return None;
             }
-            if expanded && !may_hide {
-                self.text = Some((doc, 0));
+            if !may_hide {
+                self.keep(doc, &table, 0, expanded);
             }
         }
         Some(())
+    }
+
+    /// Keep the changed stream for `conceal`. `count` stretches of hidden text left it.
+    fn keep(&mut self, mut doc: Vec<u8>, table: &[u8], count: usize, expanded: bool) {
+        let symbols = symbols::Symbols::mark(&mut doc, table);
+        if count > 0 || expanded || symbols.is_some() || self.notes.stands() {
+            self.text = Some((doc, count));
+        }
+        self.symbols = symbols.unwrap_or_default();
     }
 
     pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
@@ -200,7 +226,7 @@ impl Labels {
             }
         }
         if self.conflict {
-            out.warn("Hidden DOC text could not be fully removed. The text may contain words that Word does not show.".into());
+            out.warn(CONFLICT.into());
         }
         if !self.pages.empty() {
             let mut copy = bytes.clone();
@@ -213,8 +239,12 @@ impl Labels {
         self.pictures.mask(bytes);
     }
 
-    pub(super) fn apply(self, ir: &mut DocumentIR, out: &mut Builder) {
+    /// Gives the marks that the authors of the notes chose.
+    pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder) -> Marks {
+        self.symbols.show(ir);
+        self.forms.show(ir);
         self.pictures.strip(ir, out);
+        let marks = self.notes.place(ir);
         let mut slots: [Slots<'_>; 7] = Default::default();
         for (index, section) in ir.sections.iter_mut().enumerate() {
             if !self.title_pages.get(index).copied().unwrap_or(false) {
@@ -225,7 +255,8 @@ impl Labels {
                 match element {
                     Element::Footnote(n) => slots[Part::Footnote as usize].visit(&mut n.content),
                     Element::Endnote(n) => {
-                        let kind = if n.marker.as_deref() == Some("comment") {
+                        let name = n.marker.as_deref().unwrap_or_default();
+                        let kind = if name.eq_ignore_ascii_case("comment") {
                             Part::Comment
                         } else {
                             Part::Endnote
@@ -251,6 +282,69 @@ impl Labels {
             out.warn(
                 "Some automatic DOC list labels could not be determined and were omitted.".into(),
             );
+        }
+        let ([notes, comments], conflict) = self.notes.withhold(ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+        if conflict {
+            out.warn(CONFLICT.into());
+        }
+        marks
+    }
+}
+
+/// Call `f` with each text of the document.
+fn texts(ir: &mut DocumentIR, f: &mut impl FnMut(&mut String)) {
+    ir.metadata.title.iter_mut().for_each(&mut *f);
+    let mut paragraph = |content: &mut Vec<InlineContent>| {
+        for item in content {
+            if let InlineContent::Text(span) = item {
+                f(&mut span.text);
+            }
+        }
+    };
+    for section in &mut ir.sections {
+        contents(&mut section.elements, &mut paragraph);
+        let margins = [
+            &mut section.header,
+            &mut section.footer,
+            &mut section.first_page_header,
+            &mut section.first_page_footer,
+            &mut section.even_page_header,
+            &mut section.even_page_footer,
+        ];
+        for margin in margins.into_iter().flatten() {
+            contents(&mut margin.content, &mut paragraph);
+        }
+    }
+    let titles = ir.sections.iter_mut().map(|section| &mut section.title);
+    titles.flatten().for_each(f);
+}
+
+/// Call `f` with the content of each paragraph and heading in `elements`, in their order.
+fn contents(elements: &mut [Element], f: &mut impl FnMut(&mut Vec<InlineContent>)) {
+    for element in elements {
+        match element {
+            Element::Heading(heading) => f(&mut heading.content),
+            Element::Paragraph(paragraph) => f(&mut paragraph.content),
+            Element::Table(table) => {
+                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    contents(&mut cell.content, f);
+                }
+            }
+            Element::List(list) => item_contents(list, f),
+            Element::TextBox(frame) => contents(&mut frame.content, f),
+            Element::Footnote(note) | Element::Endnote(note) => contents(&mut note.content, f),
+            _ => {}
+        }
+    }
+}
+
+fn item_contents(list: &mut List, f: &mut impl FnMut(&mut Vec<InlineContent>)) {
+    for item in &mut list.items {
+        contents(&mut item.content, f);
+        if let Some(nested) = &mut item.nested {
+            item_contents(nested, f);
         }
     }
 }

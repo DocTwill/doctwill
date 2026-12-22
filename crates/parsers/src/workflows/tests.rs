@@ -106,7 +106,6 @@ End Sub"#).unwrap();
         "private",
         "people",
         "host",
-        "not resolved",
         "Driver",
         "uid=",
         "pwd=",
@@ -118,6 +117,7 @@ End Sub"#).unwrap();
     ] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+    assert!(text.contains("shows a message “not resolved ” & name"));
     assert!(text.contains("orders.sqlite"));
     assert!(text.contains("out_[yyyy_mm].csv"));
     assert!(text.contains("archive.xlsx"));
@@ -150,7 +150,10 @@ End Sub"#,
     )
     .unwrap();
     let text = &p[0].description;
-    assert!(text.contains("\n• for each iteration (line 11):"), "{text}");
+    assert!(
+        text.contains("\n• for each item in things (line 11):"),
+        "{text}"
+    );
     assert!(
         text.contains("\n  • if item is 3 (line 13):\n    • prints sheet ForEach"),
         "{text}"
@@ -284,7 +287,10 @@ End Sub"#,
             .iter()
             .any(|s| s.text.contains("done") && s.condition.is_empty())
     );
-    assert!(text.contains("for each iteration"));
+    assert!(
+        text.contains("until finished is true or not 0 (line 8)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -658,7 +664,7 @@ End Sub"#,
         "adds sheet Entries",
         "writes today's date to column B of sheet Entries, row n (below the last filled row)",
         "writes the time now to column C of sheet Entries, row n",
-        "row 9 of sheet Entries, in a column found at run time",
+        "writes 1 to row 9 of sheet Entries, column col",
         "renames sheet Entries to Log",
         "Log!G4",
         "adds a sheet after sheet Log",
@@ -714,6 +720,133 @@ End Sub"#,
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
     assert!(!text.contains("private") && !text.contains("in the active workbook"));
+}
+
+#[test]
+fn passwords_stay_untold_wherever_a_macro_uses_them() {
+    // Each text with a flower is a password or a user. Nothing but its place says so.
+    let module = |name: &str, code: &str, form: bool| project::Module {
+        name: name.into(),
+        code: code.into(),
+        standard: !form,
+        form,
+    };
+    let modules = [
+        module(
+            "Doors",
+            r#"Public Const KNOCK = "tulip one"
+Public Door As String
+Sub ByVariable()
+k = "tulip two"
+Worksheets("Data").Unprotect k
+MsgBox k
+Range("A1").Value = k & "x"
+MsgBox KNOCK
+MsgBox "Ready one"
+End Sub
+Sub ByPlace()
+f = "tulip three"
+Set wb = Workbooks.Open("Report.xlsx", , , , f)
+MsgBox f
+g = "tulip four"
+ActiveWorkbook.SaveAs "Copy.xlsx", 51, g
+MsgBox g
+u = "rose one"
+p = "tulip five"
+conn.Open source, u, p
+MsgBox u & " is " & p
+link = "Ready two"
+rs.Open query, link, adOpenStatic
+MsgBox link
+End Sub
+Sub ByHelper()
+q = "tulip six"
+Release q, "Ready three"
+Release "tulip seven", "Ready four"
+If Fits("tulip eight") Then Range("A2").Value = 1
+MsgBox q
+End Sub
+Sub Release(a, note)
+Again a
+MsgBox note
+End Sub
+Sub Again(b)
+Worksheets("Data").Protect b
+End Sub
+Function Fits(c)
+Worksheets("Data").Unprotect c
+Fits = True
+End Function
+Sub ByConstant()
+Worksheets("Data").Unprotect KNOCK
+Worksheets("Data").Unprotect "tulip nine"
+Door = "tulip ten"
+Worksheets("Data").Protect Door
+End Sub
+Sub ByQuestion()
+s = InputBox("Please enter the password")
+If s = "tulip eleven" Then Range("A3").Value = 1
+n = InputBox("How many rows?")
+If n = "Ready five" Then Range("A4").Value = 1
+If Range("B1").Value = "tulip nine" Then Range("A5").Value = 1
+x = Decrypt("tulip twelve", 5)
+MsgBox x
+End Sub"#,
+            false,
+        ),
+        module(
+            "Entrance",
+            r#"Private Sub Enter_Click()
+If TextBox1.Value = "rose two" And TextBox2.Text = "tulip thirteen" Then
+Range("A1").Value = 1
+Else
+MsgBox "Wrong password"
+End If
+t = Trim(TextBox2.Text)
+If t = "tulip fourteen" Then Range("A2").Value = 1
+Select Case TextBox2.Text
+Case "tulip fifteen"
+Range("A3").Value = 1
+End Select
+If TextBox3.Value = 47110815 Then Range("A5").Value = 1
+person = TextBox4.Value
+Worksheets("Data").Range("B2").Value = "Ready seven " & person
+End Sub
+Private Sub Look_Click()
+If TextBox3.Value = "Ready six" Then Range("A4").Value = 1
+End Sub"#,
+            true,
+        ),
+    ];
+    let context = Context {
+        forms: ["entrance".to_owned()].into(),
+        ..Context::default()
+    };
+    let (mut items, _) = analysis::procedures(&modules, &context, MAX_PART).unwrap();
+    describe::describe(&mut items, &context, MAX_PART).unwrap();
+    let all = serde_json::to_string(&items).unwrap();
+    for secret in ["tulip", "rose"] {
+        let at = all.find(secret);
+        assert!(
+            at.is_none(),
+            "{}",
+            &all[at.unwrap().saturating_sub(300)..][..340]
+        );
+    }
+    assert!(!all.contains("47110815"), "{all}");
+    for seen in ["one", "two", "three", "four", "five", "six", "seven"] {
+        assert!(
+            all.contains(&format!("Ready {seen}")),
+            "Ready {seen} in {all}"
+        );
+    }
+    for seen in [
+        "if TextBox1 is a text that is not shown and TextBox2 is a text that is not shown",
+        "“Ready seven ” & person to",
+        "calls Release with a value that is not shown and “Ready four”",
+    ] {
+        assert!(all.contains(seen), "{seen} in {all}");
+    }
 }
 
 #[test]
@@ -861,7 +994,7 @@ End Sub"#,
 }
 
 #[test]
-fn an_expression_with_an_unknown_part_is_not_told() {
+fn an_unknown_part_of_an_expression_stands_as_the_code_writes_it() {
     let p = read(
         r#"Sub Mixed()
 If rs.Fields("state").Value > 3 Then Sheets("A").Range("A1").Value = 1
@@ -878,20 +1011,86 @@ End Sub"#,
     .unwrap();
     let text = &p[0].description;
     for phrase in [
-        "• if the condition holds, writes 1 to A!A1 (line 2)",
-        "• if the condition holds, writes 2 to A!A2 (line 3)",
-        "• sets x to a value that has no words here (line 4)",
+        "• if rs.Fields(“state”) is more than 3, writes 1 to A!A1 (line 2)",
+        "• if A!B1 is more than limitElsewhere, writes 2 to A!A2 (line 3)",
+        "• sets x to other.Total × 2 (line 4)",
         "• writes x to A!A3 (line 5)",
-        "• writes to A!A4 (line 6)",
-        "• for each iteration (line 7):\n  • writes i to A!A5 (line 8)",
-        "• if the condition holds, writes 3 to A!A6 (line 10)",
-        "Lines 2, 3, 4, 6, 7, 10 have unresolved actions or runtime values.",
+        "• writes x + Unknown(3) to A!A4 (line 6)",
+        "• for each i from 1 to things.Count (line 7):\n  • writes i to A!A5 (line 8)",
+        "• if the selection is a Range, writes 3 to A!A6 (line 10)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
-    for wrong in ["state", "limitElsewhere", "Unknown", "things", "other"] {
-        assert!(!text.contains(wrong), "{wrong} in {text}");
+    assert!(!text.contains("unresolved"), "{text}");
+}
+
+#[test]
+fn an_unknown_part_keeps_its_arguments_and_its_secrets() {
+    let p = read(
+        r#"Sub Parts()
+If Not fso.FileExists(Sheets("A").Range("B1").Value) Then Sheets("A").Range("A1").Value = 1
+Sheets("A").Range("A2").Value = Lookup(What:="x", , Mode:=2).Offset(1).Value
+Sheets("A").Range("A3").Value = Sheets("A").Range("B2").MergeCells
+If Sheets("A").ProtectContents Then Sheets("A").Range("A4").Value = 1
+Set box = New Tools.Box
+Sheets("A").Range("A5").Value = box
+Sheets("A").Range("A6").Value = shade And &HFF
+Sheets("A").Range("A7").Value = VBA.Left(VBA.Environ("TEMP"), 3)
+Sheets("A").Range("B1").Value = vault.Fetch(Password:="tulip", Name:="Main")
+Sheets("A").Range("B2").Value = vault.UserPassword & "rose"
+Sheets("A").Range("B3").Value = Reads("server=lily", 5)
+Sheets("A").Range("B4").Value = "pass" & Glue("word") & "daisy"
+Sheets("A").Range("B5").Value = session.Logon("rose", "tulip", True)
+Set door = Workhouse.Open("Main.xlsx", , , , "tulip")
+If door.Unprotect("tulip") Then Sheets("A").Range("B6").Value = door.State
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• if fso.FileExists(A!B1) is not true, writes 1 to A!A1 (line 2)",
+        "• writes Lookup(What = “x”, , Mode = 2).Offset(1) to A!A2 (line 3)",
+        "• writes MergeCells of A!B2 to A!A3 (line 4)",
+        // The bits of a number are neither true nor false.
+        "• writes shade And &HFF to A!A6 (line 8)",
+        "• if ProtectContents of sheet A is true, writes 1 to A!A4 (line 5)",
+        "• writes first 3 characters of Environ(“TEMP”) to A!A7 (line 9)",
+        "• writes vault.Fetch(Password = a value that is not shown, Name = “Main”) to A!B1 (line 10)",
+        "• writes to A!B2 (line 11)",
+        "• writes to A!B3 (line 12)",
+        "• writes to A!B4 (line 13)",
+        "• writes session.Logon(a value that is not shown, a value that is not shown, True) to A!B5 (line 14)",
+        "• sets door to Workhouse.Open(“Main.xlsx”, , , , a value that is not shown) (line 15)",
+        "• if door.Unprotect(a value that is not shown) is true, writes door.State to A!B6 in the active workbook (line 16)",
+        "Lines 11, 12, 13 have unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
     }
+    let all = serde_json::to_string(&p).unwrap();
+    for secret in ["tulip", "rose", "lily", "daisy"] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+}
+
+#[test]
+fn calls_inside_of_each_other_are_read_once() {
+    // Each of them has no words of its own. Trying twice on every level would take 2^20 times as long.
+    let deep = |inner: &str| format!("{}{inner}{}", "Fold(".repeat(20), ")".repeat(20));
+    let masks = "Format(".repeat(20) + "1" + &", \"@\")".repeat(20);
+    let code = format!(
+        "Sub Deep()\nRange(\"A1\").Value = {}\nRange(\"A2\").Value = {}\nRange(\"A3\").Value = {masks}\nEnd Sub",
+        deep("1"),
+        deep("\"server=x\""),
+    );
+    let start = std::time::Instant::now();
+    let p = read(&code).unwrap();
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    let text = &p[0].description;
+    assert!(
+        text.contains(&format!("writes {} to A1", deep("1"))),
+        "{text}"
+    );
+    assert!(text.contains("• writes to A2 (line 3)"), "{text}");
 }
 
 #[test]
@@ -1120,8 +1319,7 @@ End Sub"#,
 • fits the width or height of Items!B:B (line 15)
 • fills Items!A1:C1 with a colour of the theme (line 19)
 • changes the font of Items!A1:C1 (line 23)
-• fills Items!D1 with a colour (line 26)
-Line 26 has unresolved actions or runtime values."#;
+• fills Items!D1 with the colour shade (line 26)"#;
     assert!(text.ends_with(expected), "{text}");
 }
 
@@ -1156,7 +1354,7 @@ End Sub"#,
     assert!(text.contains("• sorts sheet Other (line 16)"), "{text}");
     assert_eq!(text.matches("sorts").count(), 2, "{text}");
     assert!(
-        text.ends_with("Lines 15, 16 have unresolved actions or runtime values."),
+        text.ends_with("Line 16 has unresolved actions or runtime values."),
         "{text}"
     );
 }
@@ -1586,11 +1784,10 @@ End Function"#,
     for phrase in [
         "sets n to the answer to “How many?” (line 2)",
         "sets f to the file that the user picks (line 3)",
-        "sets x to a value that has no words here (line 4)",
+        "sets x to Application.GetCustomListContents(1) (line 4)",
         "sets y to column 2 of List!A1:B9 in the row whose first cell is “a” (line 5)",
         "sets r to the last filled row of column A (line 6)",
         "writes n & f & x & y & r to A1 (line 7)",
-        "Line 4 has unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -1652,7 +1849,8 @@ End Sub"#,
         "• clears the contents of Report!B4:E4 (line 13)",
         "• disables the control “More” of a menu or toolbar (line 14)",
         "• shows the control “Less” of a menu or toolbar (line 15)",
-        "Lines 11, 16, 17, 19 have unresolved actions or runtime values.",
+        "• clears the contents of the cells given by Info.Own on Report (line 11)",
+        "Lines 16, 17, 19 have unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }

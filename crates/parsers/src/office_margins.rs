@@ -35,8 +35,7 @@ type Parts = Vec<(String, Option<String>)>;
 pub(super) fn prepare(
     package: &mut Package<'_>,
     document: &str,
-    hidden: &mut usize,
-    pictures: &mut usize,
+    found: &mut super::word::Found,
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
     content: &mut super::containers::Content,
@@ -65,15 +64,21 @@ pub(super) fn prepare(
         let xml = normal.unwrap_or(xml);
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         edited |= prepared.is_some();
-        let xml = prepared.unwrap_or(xml);
-        let joined = marks::join(&xml, hidden);
-        edited |= joined.is_some();
-        let mut xml = joined.unwrap_or(xml);
-        let cut = crate::word_pictures::hidden(package, &xml, pictures);
+        let mut xml = prepared.unwrap_or(xml);
+        let cut =
+            crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
         if !cut.is_empty() {
             xml = package::splice(&xml, cut);
             edited = true;
         }
+        let ff_cuts = super::word::form_fields(&xml);
+        if !ff_cuts.is_empty() {
+            xml = package::splice(&xml, ff_cuts);
+            edited = true;
+        }
+        let joined = marks::join(&xml, &mut found.hidden);
+        edited |= joined.is_some();
+        let mut xml = joined.unwrap_or(xml);
         let lines = page_lines(&xml);
         if !lines.is_empty() {
             xml = package::splice(&xml, lines);
@@ -722,9 +727,7 @@ impl Margins {
                 continue;
             }
             let source = Source::Header { section: number };
-            for element in part.content {
-                render(out, session, writer, element, source.clone())?;
-            }
+            write(out, session, writer, part.content, &source)?;
         }
         Ok(())
     }
@@ -739,12 +742,27 @@ impl Margins {
         writer: &mut Writer,
     ) -> Result<()> {
         for (section, content) in std::mem::take(&mut self.footers) {
-            for element in content {
-                render(out, session, writer, element, Source::Footer { section })?;
-            }
+            write(out, session, writer, content, &Source::Footer { section })?;
         }
         Ok(())
     }
+}
+
+/// Write the blocks of a part, each with the comments on it.
+fn write(
+    out: &mut Builder,
+    session: &mut Session,
+    writer: &mut Writer,
+    content: Vec<Element>,
+    source: &Source,
+) -> Result<()> {
+    for element in content {
+        render(out, session, writer, element, source.clone())?;
+        while let Some(note) = writer.called() {
+            render(out, session, writer, note, source.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// Headings in a header or footer are text: the margins of a page are not a

@@ -441,6 +441,7 @@ impl<'a> Drawn<'a> {
             rows: out.doc.blocks.len() - start_block,
             columns,
             header_rows: names.iter().map(|_| 1).collect(),
+            header_table: None,
             headers: names.map_or_else(Vec::new, |row| row.cells),
             merges: vec![],
             range: None,

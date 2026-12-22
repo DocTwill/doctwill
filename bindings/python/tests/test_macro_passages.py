@@ -199,6 +199,28 @@ def test_search_terms_do_not_compete_with_cell_citations(tmp_path):
     assert "lines 3–7" in packet["text"]
 
 
+@pytest.mark.parametrize(
+    ("module", "name", "words"),
+    [
+        ("Module1", "ImportBankStatement", ["import bank statement"]),
+        ("modCustomerOrders", "send_PDF_report", ["send PDF report", "mod customer orders"]),
+        ("Actions", "PDFReport2025", ["PDF report 2025"]),
+        ("Actions", "RAISE_RENTS", ["raise rents"]),
+        ("Actions", "Archive", []),
+    ],
+)
+def test_the_words_of_a_macro_name_can_be_found(tmp_path, module, name, words):
+    path = tmp_path / "names.xlsm"
+    code = f'Sub {name}()\r\nSheets("Data").Range("A1").Value = 5\r\nEnd Sub'
+    path.write_bytes(macro_book(project(code, module=module)))
+    (doc,) = doctwill.ingest(path)
+    ((index, packet),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    assert index.splitlines()[-1 - len(words) :] == [f"Excel VBA macro {module}.{name}", *words]
+    # The passage itself stays as the code has it.
+    assert f"{module}.{name}" in packet["text"]
+    assert not any(line in packet["text"] for line in words)
+
+
 def modules(*parts, keys=""):
     """A project with several modules and the text stream PROJECT. `parts` are (name, kind, code)."""
     free, end, fat = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD

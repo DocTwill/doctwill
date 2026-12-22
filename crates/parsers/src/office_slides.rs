@@ -8,6 +8,7 @@
 //! into text boxes may list them from the bottom up; its positions stay.
 use super::package::{self, Edits, Package};
 use super::xml::Tags;
+use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -77,9 +78,12 @@ pub(super) fn arrange(
             }
             xml => xml?,
         };
+        let signs = xml.as_deref().and_then(draw_signs);
+        let drawn = signs.is_some();
+        let xml = signs.or(xml);
         if !name.starts_with("ppt/slides/") && !diagram {
             if let Some(mut text) = xml {
-                let mut changed = false;
+                let mut changed = drawn;
                 if let Some(updated) = super::names::canonical(&text) {
                     text = updated;
                     changed = true;
@@ -99,10 +103,11 @@ pub(super) fn arrange(
             continue;
         }
         if diagram {
-            if let Some(text) = xml
-                && let Some(updated) = prepare_diagram(&text, limits, false)?
-            {
-                parts.insert(name, updated);
+            if let Some(text) = xml {
+                let updated = prepare_diagram(&text, limits, false)?;
+                if let Some(updated) = updated.or(drawn.then_some(text)) {
+                    parts.insert(name, updated);
+                }
             }
             continue;
         }
@@ -116,15 +121,23 @@ pub(super) fn arrange(
             } else {
                 Some(std::collections::HashSet::new())
             };
-            let needs_post = has_enrichment_candidate(&text) || has_ole;
+            let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
+            let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
             if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
-                let mut changed = updated.is_some();
+                let mut changed = drawn || updated.is_some();
                 let mut body = updated.or(backup);
                 if let Some(ref current) = body
                     && let Some(enriched) = enrich_slide_xml(current, limits)?
                 {
                     body = Some(enriched);
+                    changed = true;
+                }
+                if pictures
+                    && let Some(ref current) = body
+                    && let Some(dotted) = super::bullets::dots(current)
+                {
+                    body = Some(dotted);
                     changed = true;
                 }
                 if let Some(ref current) = body
@@ -153,6 +166,97 @@ pub(super) fn arrange(
         }
     }
     Ok(parts)
+}
+
+/// A part of a deck with the signs that its symbol fonts draw, if it has text in such fonts. The font
+/// that a run names for symbols (`a:sym`) draws the codes of signs alone: PowerPoint leaves it on the
+/// letters typed after a sign.
+pub(super) fn draw_signs(xml: &str) -> Option<String> {
+    const FACE: &str = "typeface=\"";
+    /// More text than this in symbol fonts, in one part, stays as it is: a sign takes up to four
+    /// bytes in place of one.
+    const ROOM: usize = 64 << 20;
+    let mut edits = Edits::new();
+    let (mut room, mut through) = (ROOM, 0);
+    for at in memmem::find_iter(xml.as_bytes(), FACE) {
+        // Most parts name these fonts for bullets alone.
+        let name = xml[at + FACE.len()..].split('"').next()?;
+        if at < through || Font::named(name).is_none() || xml[..at].ends_with("buFont ") {
+            continue;
+        }
+        let from = xml[..at].rfind('<')?;
+        let Some((words, letters, signs)) = run_text(xml, from, &mut through) else {
+            continue;
+        };
+        let raw = &xml[words.clone()];
+        // A comment or the like within the words is none of them.
+        let Some(old) = (quick_xml::escape::unescape(raw).ok()).filter(|_| !raw.contains('<'))
+        else {
+            continue;
+        };
+        room = room.checked_sub(raw.len())?;
+        let new = symbol_fonts::drawn(&old, letters, signs);
+        if new != old {
+            edits.push((words, escape(&new).into_owned()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// Where the words of a run stand, and the symbol fonts that it names for letters and for signs. One
+/// of these is the element at `from`. The run ends at `through`: no byte is read twice.
+fn run_text(
+    xml: &str,
+    from: usize,
+    through: &mut usize,
+) -> Option<(Range<usize>, Option<Font>, Option<Font>)> {
+    let mut reader = Reader::from_str(&xml[from..]);
+    reader.config_mut().allow_unmatched_ends = true;
+    let (mut letters, mut signs) = (None, None);
+    let (mut properties, mut start, mut words) = (true, None, None);
+    let mut depth = 0usize;
+    loop {
+        let before = from + reader.buffer_position() as usize;
+        let Ok(event) = reader.read_event() else {
+            *through = xml.len();
+            return None;
+        };
+        let after = from + reader.buffer_position() as usize;
+        *through = after;
+        let (tag, open) = match &event {
+            Event::Start(tag) => (tag, true),
+            Event::Empty(tag) => (tag, false),
+            Event::End(tag) => {
+                let name = tag.local_name();
+                match (depth, name.as_ref()) {
+                    // The end of the properties of a run, and not of the end of a paragraph.
+                    (0, "rPr") => properties = false,
+                    (0, _) => break,
+                    (1, "t") if !properties => words = start.take().map(|start| start..before),
+                    _ => {}
+                }
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        if properties && depth == 0 {
+            let face = tag.try_get_attribute("typeface").ok().flatten();
+            let font = face.and_then(|face| Font::named(&face.value));
+            match tag.local_name().as_ref() {
+                "latin" => letters = font,
+                "sym" => signs = font,
+                _ => {}
+            }
+        } else if open && depth == 0 && tag.local_name().as_ref() == "t" {
+            start = Some(after);
+        }
+        depth += usize::from(open);
+    }
+    words
+        .filter(|_| letters.or(signs).is_some())
+        .map(|words| (words, letters, signs))
 }
 
 /// Prepare a SmartArt data part (`word/diagrams/data*.xml` or `ppt/diagrams/data*.xml`):
@@ -689,10 +793,10 @@ fn has_enrichment_candidate(xml: &str) -> bool {
     memmem::find(bytes, b"oMath").is_some()
         || memmem::find(bytes, b"hlinkClick").is_some()
         || super::containers::has_element_tag(xml, b"decorative")
-        || memmem::find(bytes, b":tab/").is_some()
-        || memmem::find(bytes, b":tab>").is_some()
-        || memmem::find(bytes, b"<tab/").is_some()
-        || memmem::find(bytes, b"<tab>").is_some()
+        || memmem::find_iter(bytes, b"tab").any(|at| {
+            matches!(bytes.get(at + 3), Some(b'/' | b'>'))
+                && matches!(bytes[..at].last(), Some(b':' | b'<'))
+        })
 }
 
 fn hlink_self_closing(hlink: Node<'_, '_>, xml: &str) -> Option<String> {
