@@ -172,6 +172,52 @@ fn constant(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Something without words of its own: its names as the code writes them, the cells or the sheet that
+/// it belongs to, and the variables in all that.
+#[derive(Clone, Default)]
+pub(super) struct Thing {
+    names: String,
+    of: Option<String>,
+    uses: Vec<String>,
+    /// What kind of a thing of another program it is.
+    pub kind: Option<Held>,
+}
+impl Thing {
+    pub fn words(&self) -> String {
+        match &self.of {
+            Some(of) => format!("{} of {of}", self.names),
+            None => self.names.clone(),
+        }
+    }
+    /// The words without the last member: `pt.PivotCache` for `pt.PivotCache.Refresh`.
+    pub fn without(&self, last: &str) -> Option<String> {
+        let end = self.names.len().checked_sub(last.len())?;
+        if !self.names.get(end..)?.eq_ignore_ascii_case(last) {
+            return None;
+        }
+        match (self.names[..end].strip_suffix('.'), &self.of) {
+            (Some(names), Some(of)) => Some(format!("{names} of {of}")),
+            (Some(names), None) => Some(names.to_owned()),
+            (None, of) => of.clone().filter(|_| end == 0),
+        }
+    }
+    /// Many arguments say little where the thing is named again and again.
+    pub fn shorten(&mut self) {
+        if self.names.len() <= 60 {
+            return;
+        }
+        let (mut depth, mut quoted) = (0, false);
+        self.names.retain(|c| {
+            quoted = quoted && c != '”' || c == '“';
+            let inside = quoted || c == '”';
+            depth += i32::from(c == '(' && !inside);
+            let outside = depth == 0;
+            depth -= i32::from(c == ')' && !inside);
+            outside
+        });
+    }
+}
+
 pub(super) struct Teller<'a> {
     pub places: &'a Places,
     pub context: &'a Context,
@@ -391,8 +437,60 @@ impl<'a> Teller<'a> {
         }
     }
 
+    /// What a statement is about where that has no words of its own, and how far its names reach.
+    pub fn thing(&mut self, t: &Words, depth: usize) -> Option<(Thing, usize)> {
+        let place = self.places.path(t, self.context);
+        let place = place.filter(|(place, _)| !place.workbook && !place.vague);
+        let (mut thing, from) = if let Some((place, n)) = place {
+            place.facet.is_none().then_some(())?;
+            let active = place.somewhere();
+            self.used.extend(place.uses.iter().cloned());
+            self.used
+                .extend(active.then(|| super::analysis::ACTIVE.to_owned()));
+            let of = Some(place.words());
+            (
+                Thing {
+                    of,
+                    ..Thing::default()
+                },
+                n,
+            )
+        } else if t.key(0) == "." {
+            (self.places.things.last()?.clone()?, 0)
+        } else {
+            identifier(t.raw(0)).then_some(())?;
+            self.names.insert(t.raw(0).to_owned());
+            // Words for where the cells were would mislead after they have moved.
+            if t.key(1) != "(" && !self.places.moved.contains(t.key(0)) {
+                self.used.insert(t.key(0).to_owned());
+            }
+            let names = t.raw(0).to_owned();
+            (
+                Thing {
+                    names,
+                    ..Thing::default()
+                },
+                1,
+            )
+        };
+        self.used.extend(thing.uses.iter().cloned());
+        let (names, end) = self.members(thing.names, t, from, depth)?;
+        if end > from {
+            thing.kind = thing.kind.map(|_| Held::Foreign);
+        }
+        thing.names = names;
+        thing.uses = self.used.iter().cloned().collect();
+        (!thing.names.is_empty()).then_some((thing, end))
+    }
+
     /// A part without words of its own, as the code writes it. What it gives is not claimed.
     fn written(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
+        if t.key(0) == "." {
+            let (thing, end) = self.thing(t, depth)?;
+            let mut said = said(thing.words(), Level::Where)?;
+            said.flag = true;
+            return Some((said, end));
+        }
         let new = usize::from(t.key(0) == "new");
         identifier(t.raw(new)).then_some(())?;
         self.names.insert(t.raw(new).to_owned());
@@ -433,6 +531,14 @@ impl<'a> Teller<'a> {
                         text.push_str(if text.is_empty() { "" } else { "." });
                         text.push_str(t.raw(i + 1));
                     }
+                    i += 2;
+                }
+                // A field of a database by its name.
+                "!" if identifier(t.raw(i + 1)) || t.key(i + 1) == "bracket" => {
+                    let name = t.raw(i + 1).trim_matches(['[', ']']);
+                    public(name).then_some(())?;
+                    self.names.insert(name.to_owned());
+                    text = format!("{text}!{}", t.raw(i + 1));
                     i += 2;
                 }
                 _ => return Some((text, i)),
@@ -528,6 +634,9 @@ impl<'a> Teller<'a> {
             }
         }
         let declared = self.places.holds(key);
+        if t.key(1) == "!" {
+            return None;
+        }
         self.typed += usize::from(self.places.typed.contains(key));
         // `x Is Nothing` asks about the variable, not about the cell that it holds.
         if t.key(1) == "is" && identifier(t.raw(0)) && constant(key).is_none() {

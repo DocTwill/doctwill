@@ -161,7 +161,6 @@ End Sub"#,
     for bad in [
         "Initial!",
         "Changed!",
-        "X1",
         "After!B1",
         "Before!B1",
         "Secret",
@@ -170,7 +169,18 @@ End Sub"#,
     ] {
         assert!(!text.contains(bad), "{bad} in {text}");
     }
-    assert!(p[0].dynamic_lines.contains(&4));
+    // Cells that nothing resolves stand as the code names them.
+    assert!(
+        text.contains("• writes 1 to dst.Cells(1, 1) (line 4)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("• writes 7 to unknown.Range(“X1”) (line 6)"),
+        "{text}"
+    );
+    for line in [4, 6, 17, 18, 19] {
+        assert!(p[0].dynamic_lines.contains(&line), "{line} in {text}");
+    }
     assert_eq!(text.matches("runtime values").count(), 1);
 }
 
@@ -433,7 +443,8 @@ End Sub"#,
         "clears the contents of Data!2:2 (line 3)",
         "prints Data!AB:AB (line 4)",
         "clears the contents of Data!C:D (line 5)",
-        "Lines 6, 7 have unresolved actions or runtime values.",
+        "clears the contents of Columns(16385) of sheet Data (line 6)",
+        "clears the contents of Columns(0) of sheet Data (line 7)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -455,7 +466,8 @@ fn form_events_require_a_designer_module() {
     let p = &items[0];
     assert!(p.description.contains("click Enviar on form Orders"));
     assert!(p.description.contains("opens form Orders"));
-    assert!(!p.description.contains("Unconfirmed"));
+    assert!(!p.description.contains("form Unconfirmed"));
+    assert!(p.description.contains("shows Unconfirmed"));
 }
 
 #[test]
@@ -874,7 +886,190 @@ End Sub"#,
     );
     assert!(text.contains("displays an email through Outlook"));
     assert_eq!(text.matches("sends an email").count(), 1);
-    assert!(!text.contains("recipient") && !text.contains("private subject"));
+    // The address in the code stays out, the subject is a text like any other.
+    assert!(!text.contains("recipient"), "{text}");
+    for phrase in [
+        "• addresses the email to something that is not shown (line 7)",
+        "• gives the email the subject “private subject” (line 8)",
+        "• calls other.Send (line 11)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+}
+
+#[test]
+fn a_mail_tells_who_gets_it_and_what_it_says() {
+    let p = read(
+        r#"Sub Remind(row As Long, item As Outlook.MailItem)
+Dim ol As Outlook.Application
+With Sheets("Clients")
+Set msg = CreateObject("Outlook.Application").CreateItem(olMailItem)
+With msg
+.To = Sheets("Clients").Range("C" & row).Value
+.CC = office
+.Subject = "Invoice " & Sheets("Clients").Range("A" & row).Value & " is due"
+.Body = "Dear customer"
+.Body = .Body & vbCrLf & "please pay."
+.HTMLBody = "server=LEAK"
+.Attachments.Add report
+.Importance = 2
+If ready Then .Send Else .Display
+End With
+End With
+Set msg = ol.CreateItem(0)
+msg.Recipients.Add boss
+item.Subject = "Copy"
+Set old = GetObject(, "Outlook.Application")
+Set msg = old.CreateItem(0)
+msg.Display
+With other
+.Subject = "Unknown"
+.Send
+End With
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• addresses the email to column C of sheet Clients, row row (line 6)",
+        "• sends a copy of the email (CC) to office (line 7)",
+        "• gives the email the subject “Invoice ” & (column A of sheet Clients, row row) & “ is due” (line 8)",
+        "• gives the email the text “Dear customer” (line 9)",
+        "• puts a line break & “please pay.” behind the Body of the email (line 10)",
+        "• gives the email the text something that is not shown (line 11)",
+        "• attaches to the email report (line 12)",
+        "• sets msg.Importance to 2 (line 13)",
+        "• if ready is true or not 0, sends an email through Outlook (line 14)",
+        "• otherwise, displays an email through Outlook (line 14)",
+        "• addresses the email to boss (line 18)",
+        "• gives the email the subject “Copy” (line 19)",
+        "• displays an email through Outlook (line 22)",
+        "• sets other.Subject to “Unknown” (line 24)",
+        "• calls other.Send (line 25)",
+        "Line 11 has unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK"), "{text}");
+}
+
+#[test]
+fn files_waits_schedules_and_lists_have_words() {
+    let p = read(
+        r#"Sub Daily(box As Object)
+Kill folder & report & ".csv"
+MkDir backup
+FileCopy Source:=report, Destination:=backup & report
+Name report As report & ".old"
+Application.OnTime Now + TimeValue("00:10:00"), "Daily"
+Application.OnTime EarliestTime:=due, Procedure:="Daily", Schedule:=False
+Application.Wait due
+Sleep 500
+box.AddItem "Open"
+box.AddItem "Closed"
+box.AddItem state
+other.AddItem "Late"
+If box.Count > 3 Then If state = "Late" Then Range("A1").Value = 1
+If box.Count > 4 Then If state = "Lost" Then Range("A2").Value = 1 Else Range("A3").Value = 1
+If box.Count > 4 Then If state = "Lost" Then a = 1 Else a = 2 Else Range("A4").Value = 1
+If box.Count > 5 Then Range("A5").Value = 1 Else If state = "Lost" Then Range("A6").Value = 1 Else Range("A7").Value = 1
+If box.Count > 6 Then If state = "Lost" Then Range("A8").Value = 1: Range("A8").Value = 2 Else Range("A9").Value = 1
+shape.Visible = msoFalse
+shape.Fill.ForeColor.RGB = RGB(1, 2, 3)
+If state = "Late" Then shape.Fill.ForeColor.RGB = vbRed
+Application.DisplayFormulaBar = False
+Application.SendKeys "LEAK~"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• deletes the file folder & report & “.csv” (line 2)",
+        "• creates the folder backup (line 3)",
+        "• copies the file report to backup & report (line 4)",
+        "• renames the file report to report & “.old” (line 5)",
+        "• runs Daily at the date and time now + TimeValue(“00:10:00”) (line 6)",
+        "• no longer runs Daily at due (line 7)",
+        "• waits until due (line 8)",
+        "• waits 500 milliseconds (line 9)",
+        "• adds “Open”, “Closed”, state to the list of box (line 10)",
+        "• adds “Late” to the list of other (line 13)",
+        "• if box.Count is more than 3, and if state is “Late”, writes 1 to A1 (line 14)",
+        "• if box.Count is more than 4, and if state is “Lost”, writes 1 to A2 (line 15)",
+        "• if box.Count is more than 4, but not if state is “Lost”, writes 1 to A3 (line 15)",
+        "• otherwise, writes 1 to A4 (line 16)",
+        "• if box.Count is more than 5, writes 1 to A5 (line 17)",
+        "• otherwise, if state is “Lost”, writes 1 to A6 (line 17)",
+        "• otherwise, but not if state is “Lost”, writes 1 to A7 (line 17)",
+        "• if box.Count is more than 6, and if state is “Lost”, writes 1 to A8 (line 18)",
+        "• if box.Count is more than 6, and if state is “Lost”, writes 2 to A8 (line 18)",
+        "• if the condition holds, writes 1 to A9 (line 18)",
+        "• hides shape (line 19)",
+        "• if state is “Late”, sets shape.Fill.ForeColor.RGB to vbRed (line 21)",
+        "• calls Application.SendKeys with a value that is not shown (line 23)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+    assert!(
+        !text.contains("RGB(1") && !text.contains("DisplayFormulaBar"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_statement_about_something_without_words_stands_as_the_code_writes_it() {
+    let p = read(
+        r#"Sub Publish()
+Set word = CreateObject("Word.Application")
+Set doc = word.Documents.Open(ThisWorkbook.Path & "\\letter.docx")
+doc.Bookmarks("Name").Range.Text = Sheets("Clients").Range("A2").Value
+doc.SaveAs2 title & ".docx", 12
+doc.Close
+With Sheets("Clients").PageSetup
+.PrintArea = "$A$1:$F$40"
+.Orientation = xlLandscape
+End With
+With ActiveSheet.QueryTables.Add(Connection:=source, Destination:=Range("A1"), Sql:="select everything")
+.TextFileTabDelimiter = True
+.Refresh BackgroundQuery:=False
+End With
+With charts.Item(1)
+.HasTitle = True
+End With
+rs.MoveNext
+rs.AddNew
+rs!Name = "x"
+vault.Open "Main", owner, "LEAK2"
+vault.Password = "LEAK3"
+vault.Note = "server=LEAK4"
+Notify "late", 3
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• saves doc as title & “.docx” with 12 (line 5)",
+        "• sets doc.Bookmarks(“Name”).Range.Text to Clients!A2 (line 4)",
+        "• sets PageSetup.PrintArea of sheet Clients to “$A$1:$F$40” (line 8)",
+        "• sets PageSetup.Orientation of sheet Clients to xlLandscape (line 9)",
+        "• sets QueryTables.Add.TextFileTabDelimiter of the active sheet to true (line 12)",
+        "• refreshes QueryTables.Add of the active sheet with BackgroundQuery = false (line 13)",
+        "• sets charts.Item(1).HasTitle to true (line 16)",
+        "• adds a record to rs (line 19)",
+        "• sets rs!Name to “x” (line 20)",
+        "• calls vault.Open with “Main”, a value that is not shown and a value that is not shown (line 21)",
+        "• calls Notify with “late” and 3 (line 24)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+    assert!(
+        !text.contains("MoveNext") && !text.contains("doc.Close"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1850,7 +2045,8 @@ End Sub"#,
         "• disables the control “More” of a menu or toolbar (line 14)",
         "• shows the control “Less” of a menu or toolbar (line 15)",
         "• clears the contents of the cells given by Info.Own on Report (line 11)",
-        "Lines 16, 17, 19 have unresolved actions or runtime values.",
+        "• shows bar.Controls(n) (line 16)",
+        "Lines 17, 19 have unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }

@@ -36,7 +36,8 @@ pub(super) fn asks(text: &str) -> bool {
 /// to a connection and to a request to the web.
 pub(super) fn asked(call: &str, args: &Words) -> usize {
     match call {
-        "protect" | "unprotect" | "unprotectsharing" | "logon" | "connect" | "setcredentials" => 0,
+        "protect" | "unprotect" | "unprotectsharing" | "connect" | "setcredentials"
+        | "sendkeys" => 0,
         "protectsharing" | "createworkspace" | "opendsobject" | "opencurrentdatabase" => 1,
         "saveas" | "saveas2" | "opendatabase" | "mapnetworkdrive" | "connectserver" => 2,
         // Behind its text a connection takes a user and a password. In that place the others take
@@ -55,7 +56,12 @@ pub(super) fn asked(call: &str, args: &Words) -> usize {
                 false => 3,
             }
         }
-        _ if call.contains("crypt") => 0,
+        _ if ["crypt", "login", "logon", "signin"]
+            .iter()
+            .any(|part| call.contains(part)) =>
+        {
+            0
+        }
         _ => usize::MAX,
     }
 }
@@ -68,6 +74,21 @@ pub(super) struct Kept {
     pub texts: HashSet<String>,
 }
 
+/// Whether something in `t` speaks of a secret, which can then stand beside it.
+pub(super) fn guarded(t: &Words, values: &Values) -> bool {
+    let mut quotes = String::new();
+    for word in t.iter() {
+        if word.key == "string literal" {
+            quotes.push_str(&word.raw[1..word.raw.len() - 1]);
+        } else if super::lex::identifier(word.raw)
+            && (private(word.raw) || values.secret(&word.key))
+        {
+            return true;
+        }
+    }
+    let gaps = |c: &char| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'');
+    !quotes.is_empty() && SECRET.is_match(&quotes.chars().filter(gaps).collect::<String>())
+}
 pub(super) fn safe(s: &str) -> bool {
     if s.contains(char::REPLACEMENT_CHARACTER)
         || s.len() > TEXT

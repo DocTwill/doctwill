@@ -2,6 +2,7 @@
 //! Interpret straight-line facts only. Never follow a jump or execute a call.
 mod looks;
 mod tell;
+mod things;
 
 use super::{
     lex::{self, Syntax, Words, identifier},
@@ -238,9 +239,16 @@ fn kind(t: &Words) -> Held {
     let t = if t.key(0) == "new" { &t[1..] } else { t };
     let t = match (t.key(0), t.key(1)) {
         ("excel" | "scripting" | "vba", ".") => &t[2..],
+        ("outlook", ".") if t.key(2) == "application" => return Held::Outlook,
+        ("outlook", ".") if t.key(2) == "mailitem" => return Held::Mail,
         _ => t,
     };
     match t.key(0) {
+        "word" | "powerpoint" | "access" | "adodb" | "dao" | "msxml2" | "mshtml" | "winhttp"
+            if t.key(1) == "." =>
+        {
+            Held::Foreign
+        }
         "worksheet" => Held::Sheet,
         "range" => Held::Cells,
         "dictionary" | "collection" => Held::List,
@@ -589,6 +597,7 @@ fn trace(
         let mut same_case = false;
         let complete = lex::lines(&module.code, |start, end, tokens| {
             state.inline = false;
+            state.nested = false;
             state.lead.clear();
             if tokens.is_empty() {
                 if let Some(p) = current.as_deref_mut() {
@@ -915,6 +924,8 @@ struct State {
     quiet: bool,
     tally: HashMap<String, Tally>,
     inline: bool,
+    /// That one holds another `If`, so that a later `Else` on the line can belong to either.
+    nested: bool,
     compiled: bool,
     unreachable: bool,
     branches: usize,
@@ -953,8 +964,8 @@ struct State {
     jump: bool,
     settings: HashMap<String, usize>,
     databases: HashSet<String>,
-    outlook: HashSet<String>,
-    mail: HashSet<String>,
+    /// Variables that hold something of another program.
+    foreign: HashMap<String, Held>,
     local: HashSet<String>,
     menu: Vec<Option<String>>,
 }
@@ -1017,8 +1028,8 @@ impl State {
                 self.places.aliases.remove(key);
                 self.places.values.local.remove(key);
                 self.databases.remove(key);
-                self.outlook.remove(key);
-                self.mail.remove(key);
+                self.foreign.remove(key);
+                self.places.moved.remove(key);
                 // A cell in row `r` is another one than `Cells(r, 1)` as soon as `r` changes.
                 let uses = |p: &Place| p.uses.iter().any(|name| name == key);
                 for alias in self.places.users.remove(key).unwrap_or_default() {
@@ -1047,8 +1058,7 @@ impl State {
                     |k: &String, p: &mut Place| own(k) || project.contains_key(k) && p.certain();
                 self.places.aliases.retain(kept);
                 self.places.values.local.retain(|k, _| own(k));
-                self.mail.retain(own);
-                self.outlook.retain(own);
+                self.foreign.retain(|k, _| own(k));
                 self.databases.retain(own);
                 self.shared = shared;
             }
@@ -1069,8 +1079,7 @@ impl State {
                     self.places.aliases = aliases;
                     self.places.values.local.clear();
                     self.databases.clear();
-                    self.mail.clear();
-                    self.outlook.clear();
+                    self.foreign.clear();
                 }
                 self.active_edits += 1;
                 self.changes_active = true;
@@ -1212,7 +1221,8 @@ impl State {
             .map(|(k, _)| k.clone())
             .collect();
         for k in keys {
-            self.change(Update::Variable(&k))
+            self.change(Update::Variable(&k));
+            self.places.moved.insert(k);
         }
         for place in &mut self.places.with {
             if place.as_ref().is_some_and(invalid) {
@@ -1278,8 +1288,7 @@ impl State {
             }
             self.places.values.local.remove(key);
             self.databases.remove(key);
-            self.mail.remove(key);
-            self.outlook.remove(key);
+            self.foreign.remove(key);
         }
         if level.selection {
             self.places.switch(Book::Unknown)
@@ -1493,6 +1502,10 @@ impl Line<'_> {
         let mut count = 0;
         let mut shift = false;
         for (i, token) in t.iter().enumerate() {
+            // What another program opens, adds or closes is nothing of Excel.
+            if i > 0 && t.key(i - 1) == "." && self.outside(t, i) {
+                continue;
+            }
             // `GoTo` is a jump, `Application.Goto` selects cells.
             let jump = token.key == "goto" && (i == 0 || t.key(i - 1) != ".");
             if jump || i > 0 && t.key(i - 1) != "." && token.key != "gosub" {
@@ -1639,7 +1652,7 @@ impl Line<'_> {
             return false;
         };
         self.proc.calls.insert(name.to_owned());
-        let told = self.arguments(args, index);
+        let told = self.arguments(args, index, values::private(name));
         if told.is_none() && !self.state.quiet {
             self.proc.untold.insert(self.number);
         }
@@ -1874,13 +1887,10 @@ impl Line<'_> {
                 let known = functions || sorted.is_some();
                 self.state.sorts_with.push(sorted);
                 let value = if t.key(1) == "workbooks" && t.key(2) == "." && t.key(3) == "open" {
-                    let file = self
-                        .state
-                        .places
-                        .values
-                        .path(arguments(&t[4..]).arg("filename", 0));
+                    let name = arguments(&t[4..]).arg("filename", 0);
+                    let file = self.state.places.values.path(name);
                     let book = file.clone().map_or(Book::Unknown, Book::Opened);
-                    self.file("open", "opens", file);
+                    self.file("open", "opens", file, name);
                     self.state.switch(book.clone());
                     Some(Place {
                         workbook: true,
@@ -1894,15 +1904,22 @@ impl Line<'_> {
                         .filter(|(_, n)| *n == t.len() - 1)
                         .map(|(p, _)| p)
                 };
-                if value.is_none() && !known {
+                let thing = match &value {
+                    Some(place) if !place.workbook => None,
+                    _ if functions => None,
+                    _ => self.names(&t[1..]),
+                };
+                if value.is_none() && thing.is_none() && !known {
                     self.dynamic()
                 }
+                self.state.places.things.push(thing);
                 self.state.menu.push(self.caption(&t[1..]));
                 self.state.places.with.push(value);
             }
             ("end", "with") => {
                 self.state.places.with.pop()?;
                 self.state.places.functions.pop();
+                self.state.places.things.pop();
                 self.state.sorts_with.pop();
                 self.state.menu.pop()?;
             }
@@ -1941,7 +1958,9 @@ impl Line<'_> {
             }
             ("else", _) => {
                 self.state.join();
-                if self.state.inline {
+                if self.state.nested {
+                    self.lead(None);
+                } else if self.state.inline {
                     self.state.lead = "otherwise".into();
                 } else {
                     self.state.blocks.pop();
@@ -2114,15 +2133,75 @@ impl Line<'_> {
         self.add("flow", text);
     }
 
-    fn inline(&mut self, t: &Words) {
-        if let Some(at) = t.position("else") {
+    /// A statement, or what follows `Then` and `Else` on the line of an `If`.
+    fn inline(&mut self, mut t: &Words) {
+        if t.key(0) != "if"
+            && let Some(at) = t.position("else")
+        {
             self.action(&t[..at]);
-            self.state.join();
-            self.state.unreachable = false;
-            self.state.lead = "otherwise".into();
-            self.action(&t[at + 1..]);
-        } else {
-            self.action(t)
+            self.turn((!self.state.nested).then(|| "otherwise".into()));
+            t = &t[at + 1..];
+        }
+        match t.key(0) {
+            "if" => self.nested(t),
+            _ => self.action(t),
+        }
+    }
+    /// The other branch of an `If` on one line.
+    fn turn(&mut self, lead: Option<String>) {
+        self.state.join();
+        self.state.unreachable = false;
+        self.lead(lead);
+    }
+    fn lead(&mut self, text: Option<String>) {
+        if text.is_none() {
+            self.proc.untold.insert(self.number);
+        }
+        self.state.lead = text.unwrap_or_else(|| UNKNOWN.into());
+    }
+    /// `If a Then If b Then x Else y Else z`, where an `Else` belongs to the nearest `If` before it
+    /// that has none yet.
+    fn nested(&mut self, mut t: &Words) {
+        if !self.state.inline {
+            self.state.enter();
+            self.state.inline = true;
+        }
+        self.state.nested = true;
+        let lead = std::mem::take(&mut self.state.lead);
+        let mut lead = (lead != UNKNOWN).then_some(lead);
+        // What holds behind the `Else` of each `If`, as long as that has words.
+        let mut others = vec![Some("otherwise".to_owned())];
+        loop {
+            while t.key(0) == "if"
+                && let Some(at) = t.position("then")
+            {
+                let told = self.words(|teller| teller.test(&t[1..at]));
+                self.covers(told.is_some(), &t[1..at]);
+                let both = lead.zip(told).map(|(lead, (text, uses))| {
+                    self.state.leads.extend(uses);
+                    match lead.as_str() {
+                        "" => (format!("if {text}"), "otherwise".to_owned()),
+                        _ => {
+                            let and = if lead == "otherwise" { "" } else { "and " };
+                            let other = format!("{lead}, but not if {text}");
+                            (format!("{lead}, {and}if {text}"), other)
+                        }
+                    }
+                });
+                let (then, other) = both.unzip();
+                others.push(other);
+                lead = then;
+                t = &t[at + 1..];
+            }
+            self.lead(lead);
+            let end = t.position("else").unwrap_or(t.len());
+            self.action(&t[..end]);
+            if end == t.len() {
+                return;
+            }
+            t = &t[end + 1..];
+            lead = others.pop().flatten();
+            self.turn(lead.clone());
         }
     }
 
@@ -2147,6 +2226,7 @@ impl Line<'_> {
             return self.add("flow", format!("goes on at {}", t.raw(0)));
         }
         let is_set = t.key(0) == "set";
+        let mut outside = None;
         if is_set {
             t = &t[1..];
             // `Set Module1.sheet = ...` changes a variable of that module.
@@ -2169,140 +2249,26 @@ impl Line<'_> {
             return;
         }
         if is_set && t.key(1) == "=" {
-            let rhs = &t[2..];
-            if rhs.len() == 4
-                && rhs.key(0) == "createobject"
-                && rhs.raw(2).eq_ignore_ascii_case("\"Outlook.Application\"")
-            {
+            let kind = self.foreign(&t[2..]);
+            if let Some(kind @ (Held::Outlook | Held::Mail)) = kind {
                 self.state.change(Update::Variable(t.key(0)));
-                self.state.outlook.insert(t.key(0).into());
+                self.state.foreign.insert(t.key(0).into(), kind);
                 return;
             }
-            if rhs.len() == 6
-                && self.state.outlook.contains(rhs.key(0))
-                && rhs.key(1) == "."
-                && rhs.key(2) == "createitem"
-                && matches!(rhs.key(4), "0" | "olmailitem")
-            {
-                self.state.change(Update::Variable(t.key(0)));
-                self.state.mail.insert(t.key(0).into());
-                return;
-            }
+            outside = kind;
         }
-        if self.state.mail.contains(t.key(0))
-            && t.key(1) == "."
-            && matches!(t.key(2), "send" | "display")
-        {
-            self.add(
-                "email",
-                if t.key(2) == "send" {
-                    "sends an email through Outlook"
-                } else {
-                    "displays an email through Outlook"
-                }
-                .into(),
-            );
+        if self.mail(t) || self.deeds(t) {
+            return;
+        }
+        if outside.is_some() {
+            self.assigned(t, is_set);
+            self.state.foreign.insert(t.key(0).into(), Held::Foreign);
             return;
         }
         if self.sheet_add(t) || self.external(t) {
             return;
         }
-        if t.key(1) == "="
-            && identifier(t.raw(0))
-            && (is_set
-                || !matches!(t.key(0), "selection" | "activecell")
-                    && !self.state.places.aliases.contains_key(t.key(0)))
-        {
-            let key = t.key(0);
-            let rhs = &t[2..];
-            if is_set {
-                let place = self
-                    .state
-                    .places
-                    .path(rhs, self.context)
-                    .filter(|(_, n)| *n == rhs.len())
-                    .map(|(place, _)| place);
-
-                if let Some(p) = place {
-                    let told = !p.vague;
-                    let text = format!("sets {} to {}", t.raw(0), p.words());
-                    let uses = p.uses.clone();
-                    self.state.bind(key, p);
-                    self.sets(key, text, uses);
-                    if !told {
-                        self.proc.untold.insert(self.number);
-                    }
-                } else if let Some((text, uses, column)) = self.found(rhs) {
-                    self.state.change(Update::Variable(key));
-                    if self.state.places.holds(key).is_none() {
-                        self.state.places.held.insert(key.into(), Held::Cells);
-                    }
-                    if let Some(place) = column.and_then(|place| place.one_of(t.raw(0))) {
-                        self.state.places.aliases.insert(key.into(), place);
-                    }
-                    self.proc.dynamic_lines.insert(self.number);
-                    self.sets(key, format!("sets {} to {text}", t.raw(0)), uses);
-                } else if rhs.key(0) == "createobject"
-                    && rhs.raw(2).eq_ignore_ascii_case("\"ADODB.Connection\"")
-                    || rhs.key(0) == "new" && rhs.key(1) == "adodb" && rhs.key(3) == "connection"
-                {
-                    self.state.database(key);
-                } else if rhs.len() == 4
-                    && rhs.key(0) == "createobject"
-                    && rhs.key(1) == "("
-                    && rhs.key(3) == ")"
-                    && let Some(prog) = self
-                        .state
-                        .places
-                        .values
-                        .text(&rhs[2..3])
-                        .filter(|s| public(s) && !s.trim().is_empty())
-                {
-                    self.state.change(Update::Variable(key));
-                    self.add("object", format!("creates a {prog} object in {}", t.raw(0)));
-                } else {
-                    self.state.change(Update::Variable(key));
-                    // A variable that holds nothing names no other place.
-                    if self.state.collect && rhs.len() == 1 && rhs.key(0) == "nothing" {
-                        let tally = self.state.tally.entry(key.to_owned()).or_default();
-                        tally.changes -= 1;
-                    }
-                    let (what, uses) = match rhs.key(0) {
-                        "nothing" => ("nothing".to_owned(), vec![]),
-                        _ => self.say(rhs).unwrap_or_else(|| {
-                            self.dynamic();
-                            ("something that has no words here".to_owned(), vec![])
-                        }),
-                    };
-                    self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
-                }
-            } else {
-                let result =
-                    self.proc.kind == "function" && self.proc.name.eq_ignore_ascii_case(key);
-                let told = self.gains(t.raw(0), &t[..1], rhs);
-                self.covers(told.is_some(), rhs);
-                self.state.assign(key, rhs, self.context);
-                let known = told.is_some();
-                let (text, uses) = told.unwrap_or_else(|| {
-                    (
-                        format!("sets {} to a value that has no words here", t.raw(0)),
-                        vec![],
-                    )
-                });
-                if result {
-                    let name = format!(" {}", t.raw(0));
-                    let text = text.replacen(&name, " the return value", 1);
-                    self.tell("return", text, uses);
-                    if !known {
-                        self.dynamic();
-                    }
-                } else {
-                    self.sets(key, text, uses);
-                    if !known {
-                        self.proc.untold.insert(self.number);
-                    }
-                }
-            }
+        if self.assigned(t, is_set) {
             return;
         }
         if !is_set
@@ -2426,10 +2392,14 @@ impl Line<'_> {
                         // owner. Do not invent a link to the similarly named module.
                         self.add("call", format!("calls {} on sheet {sheet}", tail.raw(1)));
                         self.state.forget();
+                        self.dynamic();
+                        return;
                     }
                 }
             }
-            self.dynamic();
+            if !self.thing(t) {
+                self.dynamic();
+            }
             return;
         }
         if matches!(
@@ -2476,9 +2446,108 @@ impl Line<'_> {
         if t.key(1) == "." && self.symbols.names.contains(t.key(2)) && t.position("=").is_none() {
             self.state.switch(Book::Unknown)
         }
-        if !matches!(t.key(0), "close" | "debug" | "doevents" | "unload") {
+        if !matches!(t.key(0), "close" | "debug" | "doevents" | "unload") && !self.thing(t) {
             self.dynamic();
         }
+    }
+
+    /// `x = ...` and `Set x = ...`.
+    fn assigned(&mut self, t: &Words, is_set: bool) -> bool {
+        let other = matches!(t.key(0), "selection" | "activecell")
+            || self.state.places.aliases.contains_key(t.key(0));
+        if t.key(1) != "=" || !identifier(t.raw(0)) || other && !is_set {
+            return false;
+        }
+        let key = t.key(0);
+        let rhs = &t[2..];
+        if is_set {
+            let place = self
+                .state
+                .places
+                .path(rhs, self.context)
+                .filter(|(_, n)| *n == rhs.len())
+                .map(|(place, _)| place);
+
+            if let Some(p) = place {
+                let told = !p.vague;
+                let text = format!("sets {} to {}", t.raw(0), p.words());
+                let uses = p.uses.clone();
+                self.state.bind(key, p);
+                self.sets(key, text, uses);
+                if !told {
+                    self.proc.untold.insert(self.number);
+                }
+            } else if let Some((text, uses, column)) = self.found(rhs) {
+                self.state.change(Update::Variable(key));
+                if self.state.places.holds(key).is_none() {
+                    self.state.places.held.insert(key.into(), Held::Cells);
+                }
+                if let Some(place) = column.and_then(|place| place.one_of(t.raw(0))) {
+                    self.state.places.aliases.insert(key.into(), place);
+                }
+                self.proc.dynamic_lines.insert(self.number);
+                self.sets(key, format!("sets {} to {text}", t.raw(0)), uses);
+            } else if rhs.key(0) == "createobject"
+                && rhs.raw(2).eq_ignore_ascii_case("\"ADODB.Connection\"")
+                || rhs.key(0) == "new" && rhs.key(1) == "adodb" && rhs.key(3) == "connection"
+            {
+                self.state.database(key);
+            } else if rhs.len() == 4
+                && rhs.key(0) == "createobject"
+                && rhs.key(1) == "("
+                && rhs.key(3) == ")"
+                && let Some(prog) = self
+                    .state
+                    .places
+                    .values
+                    .text(&rhs[2..3])
+                    .filter(|s| public(s) && !s.trim().is_empty())
+            {
+                self.state.change(Update::Variable(key));
+                self.add("object", format!("creates a {prog} object in {}", t.raw(0)));
+            } else {
+                self.state.change(Update::Variable(key));
+                // A variable that holds nothing names no other place.
+                if self.state.collect && rhs.len() == 1 && rhs.key(0) == "nothing" {
+                    let tally = self.state.tally.entry(key.to_owned()).or_default();
+                    tally.changes -= 1;
+                }
+                let (what, uses) = match rhs.key(0) {
+                    "nothing" => ("nothing".to_owned(), vec![]),
+                    _ => self.say(rhs).unwrap_or_else(|| {
+                        self.dynamic();
+                        ("something that has no words here".to_owned(), vec![])
+                    }),
+                };
+                self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
+            }
+        } else {
+            let result = self.proc.kind == "function" && self.proc.name.eq_ignore_ascii_case(key);
+            let told = self.gains(t.raw(0), &t[..1], rhs);
+            self.covers(told.is_some(), rhs);
+            self.state.assign(key, rhs, self.context);
+            let known = told.is_some();
+            let (text, uses) = told.unwrap_or_else(|| {
+                (
+                    format!("sets {} to a value that has no words here", t.raw(0)),
+                    vec![],
+                )
+            });
+            if result {
+                let name = format!(" {}", t.raw(0));
+                let text = text.replacen(&name, " the return value", 1);
+                self.tell("return", text, uses);
+                if !known {
+                    self.dynamic();
+                }
+            } else {
+                self.sets(key, text, uses);
+                if !known {
+                    self.proc.untold.insert(self.number);
+                }
+            }
+        }
+        true
     }
 
     fn relative_sheet(&self, args: &Words) -> String {
@@ -2906,13 +2975,11 @@ impl Line<'_> {
             && app.key(1) == "."
             && matches!(app.key(2), "open" | "opentext")
         {
-            let file = self
-                .state
-                .places
-                .path_text(arguments(&app[3..]).arg("filename", 0));
-            self.state
-                .switch(file.clone().map_or(Book::Unknown, Book::Opened));
-            self.file("open", "opens", file);
+            let name = arguments(&app[3..]).arg("filename", 0);
+            let file = self.state.places.path_text(name);
+            let book = file.clone().map_or(Book::Unknown, Book::Opened);
+            self.file("open", "opens", file, name);
+            self.state.switch(book);
             return true;
         }
         if t.key(0) == "open"
@@ -2920,21 +2987,13 @@ impl Line<'_> {
             && at > 1
         {
             let file = self.state.places.path_text(&t[1..at]);
-            match t.key(at + 1) {
-                "output" => self.file("output", "opens for writing", file),
-                "append" => self.file("output", "opens for appending", file),
-                "input" => self.file("open", "opens for reading", file),
-                _ => self.file("open", "opens", file),
-            }
-            return true;
-        }
-        if t.key(0) == "filecopy" {
-            let (from, to) = (
-                values.path(t[1..].arg("source", 0)),
-                values.path(t[1..].arg("destination", 1)),
-            );
-            self.file("open", "copies", from);
-            self.file("output", "writes", to);
+            let (action, verb) = match t.key(at + 1) {
+                "output" => ("output", "opens for writing"),
+                "append" => ("output", "opens for appending"),
+                "input" => ("open", "opens for reading"),
+                _ => ("open", "opens"),
+            };
+            self.file(action, verb, file, &t[1..at]);
             return true;
         }
         // A guarded CreateObject may not dominate Open. An explicit connection
@@ -3086,10 +3145,11 @@ impl Line<'_> {
             }
             if rhs.key(0) == "workbooks" && rhs.key(1) == "." && rhs.key(2) == "open" {
                 let (args, tail) = rhs[3..].arguments();
-                let file = self.state.places.path_text(args.arg("filename", 0));
+                let name = args.arg("filename", 0);
+                let file = self.state.places.path_text(name);
                 let book = file.clone().map_or(Book::Unknown, Book::Opened);
+                self.file("open", "opens", file, name);
                 self.state.switch(book.clone());
-                self.file("open", "opens", file);
                 if !tail.is_empty() {
                     self.state.change(Update::Variable(t.key(0)));
                     self.dynamic();
@@ -3121,9 +3181,16 @@ impl Line<'_> {
         }
         false
     }
-    fn file(&mut self, action: &'static str, verb: &str, filename: Option<String>) {
-        if let Some(path) = filename {
-            self.add(action, format!("{verb} file {path}"))
+    /// A step about a file, whose name nothing here may give as a whole.
+    fn file(&mut self, action: &'static str, verb: &str, path: Option<String>, name: &Words) {
+        if let Some(path) = path {
+            return self.add(action, format!("{verb} file {path}"));
+        }
+        let told = self.words(|teller| teller.part(name));
+        self.covers(told.is_some(), name);
+        if let Some((text, uses)) = told {
+            self.proc.dynamic_lines.insert(self.number);
+            self.tell(action, format!("{verb} the file {text}"), uses)
         } else {
             self.dynamic();
             self.add(action, format!("{verb} a file"))

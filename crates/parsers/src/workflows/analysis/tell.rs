@@ -97,7 +97,12 @@ impl Line<'_> {
         self.opens(false, told);
     }
     /// ` with a, b and c`, if all of them have words.
-    pub(super) fn arguments(&self, args: &Words, called: usize) -> Option<(String, Vec<String>)> {
+    pub(super) fn arguments(
+        &self,
+        args: &Words,
+        called: usize,
+        secret: bool,
+    ) -> Option<(String, Vec<String>)> {
         let args = arguments(args);
         if args.is_empty() {
             return Some(Default::default());
@@ -126,7 +131,7 @@ impl Line<'_> {
             };
             let (text, used) = match value.is_empty() {
                 true => ("nothing".to_owned(), vec![]),
-                false if hidden => ("a value that is not shown".to_owned(), vec![]),
+                false if hidden || secret => ("a value that is not shown".to_owned(), vec![]),
                 false => match sheet() {
                     Some(sheet) => sheet,
                     None => self.words(|teller| teller.part(value))?,
@@ -378,6 +383,29 @@ impl Line<'_> {
         }
         true
     }
+    /// One more entry of the list that the step before filled goes into that step:
+    /// `adds “A”, “B” to the list of x`.
+    pub(super) fn adds(&mut self, action: &'static str, text: String, uses: Vec<String>) {
+        const LIST: &str = " to the list of ";
+        let depth = self.state.depth();
+        let same = |step: &&mut Step| {
+            step.action == action && step.depth == depth && step.lead == self.state.lead
+        };
+        if let Some(step) = self.proc.steps.last_mut().filter(same)
+            && let Some(at) = text.rfind(LIST).filter(|_| text.starts_with("adds "))
+            && let Some(before) = step.text.strip_suffix(&text[at..])
+            && before.starts_with("adds ")
+        {
+            if before.len() + at < 600 {
+                step.text = format!("{before}, {}", &text["adds ".len()..]);
+                step.uses.extend(uses);
+            } else if !before.ends_with('…') {
+                step.text = format!("{before}, …{}", &text[at..]);
+            }
+            return;
+        }
+        self.tell(action, text, uses);
+    }
     /// What a form does with its own controls. `SetFocus` and the like change nothing.
     pub(super) fn control(&mut self, t: &Words) -> bool {
         let Some((name, at)) = self.state.places.control(t) else {
@@ -420,7 +448,7 @@ impl Line<'_> {
             self.proc.untold.insert(self.number);
             (text, vec![])
         });
-        self.tell("control", text, uses);
+        self.adds("control", text, uses);
         true
     }
     /// What a filter leaves in sight: ` by column C for “Open” or “New”`. An error holds no more
