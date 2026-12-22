@@ -472,6 +472,24 @@ def test_values_in_the_look_of_the_names_are_no_second_line_of_names(tmp_path):
         assert "Score | Key | Substance | Number" in unit["text"] and "Substance Acid" not in unit["text"]
 
 
+def test_no_row_is_lost_where_spaces_of_another_kind_stand_around_the_values(tmp_path):
+    # Such a row takes more tokens than its words, most of all beside empty cells.
+    f = tmp_path / "register.xlsx"
+    names = ["Name", "Number", "Date", "Order", "Order date", "Left out", "Left out on", "Field", "Region"]
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Register")
+        sheet.write_row(0, 0, names)
+        for r in range(1, 601):
+            values = [f"Person {r}", f"No {7 * r}", "12.08.2002", None, None, None, None, "1.1; 1.2", "Kyiv"]
+            sheet.write_row(r, 0, [value and f"\xa0{value}\xa0" for value in values])
+    (doc,) = doctwill.ingest(f)
+    packets = rows(doc)
+    text = "\n".join(packet["text"] for packet in packets)
+    assert len(packets) > 2
+    assert [r for r in range(1, 601) if f"Person {r}\xa0" not in text] == []
+    assert not any(packet.get("limitations") for packet in packets)
+
+
 def test_status_says_what_is_missing(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
     book = openpyxl.Workbook()
