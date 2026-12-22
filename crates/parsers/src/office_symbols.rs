@@ -5,6 +5,8 @@
 //!
 //! The signs of other fonts are written into the text here if they are listed. The rest is left out,
 //! and a notice names the fonts.
+//!
+//! Who has no `≤` to type underlines a `<`, and so for `≥`. These are written into the text too.
 use super::{
     numbering::{attribute, next, reader},
     package::{self, Edits, Package},
@@ -15,7 +17,10 @@ use quick_xml::{
     escape::{escape, unescape},
     events::{BytesStart, Event},
 };
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+};
 
 #[derive(Default)]
 pub(super) struct Symbols {
@@ -29,6 +34,7 @@ impl Symbols {
     /// The edits that show the signs of a part, or take them out.
     pub(super) fn edits(&mut self, package: &mut Package<'_>, xml: &str) -> Edits {
         let mut edits = runs(xml);
+        edits.extend(limits(xml));
         for start in memmem::find_iter(xml.as_bytes(), b"<w:sym") {
             let mut tags = reader(&xml[start..]);
             let (tag, empty) = match next(&mut tags) {
@@ -143,6 +149,96 @@ fn run(xml: &str, start: usize, edits: &mut Edits) -> usize {
         }
     }
     tags.at
+}
+
+/// What stands below a text.
+#[derive(PartialEq)]
+enum Below {
+    Nothing,
+    Line,
+    /// The line belongs to a link, which begins or ends here.
+    Link,
+}
+
+/// The edits that show an underlined `<` as `≤` and `>` as `≥`. The sign has to be underlined by itself:
+/// where the words beside it are too, or where it is a link, it means what it says.
+fn limits(xml: &str) -> Edits {
+    let mut edits = Edits::new();
+    let (mut last, mut read) = (0, 0);
+    for at in memmem::find_iter(xml.as_bytes(), "t;") {
+        let behind = &xml.as_bytes()[std::mem::replace(&mut last, at)..at];
+        let before = xml[..at]
+            .strip_suffix("&l")
+            .or(xml[..at].strip_suffix("&g"));
+        let alone = before.is_some_and(|before| before.trim_end().ends_with('>'))
+            && xml[at + 2..].trim_start().starts_with('<');
+        // Most signs have no line, as the properties of their run say.
+        let own = |place: usize| memmem::find(&behind[place..], b"<w:u ").is_some();
+        if at < read || !alone || !memmem::rfind(behind, b"<w:rPr>").is_some_and(own) {
+            continue;
+        }
+        let begins = |at: &usize| matches!(xml.as_bytes()[read + at + "<w:p".len()], b' ' | b'>');
+        let Some(begin) = memmem::rfind_iter(&xml.as_bytes()[read..at], "<w:p").find(begins) else {
+            read = at;
+            continue;
+        };
+        let (texts, end) = lines(xml, read + begin);
+        read = end.max(at);
+        let shown = |place: &Range<usize>| match xml[place.clone()].trim() {
+            "&lt;" => Some("≤"),
+            "&gt;" => Some("≥"),
+            _ => None,
+        };
+        // The line can go on below the blanks beside the sign.
+        let blank = |(place, below): &&(Range<usize>, Below)| {
+            *below == Below::Line && xml[place.clone()].trim().is_empty()
+        };
+        let ends = |text: Option<&(Range<usize>, Below)>| {
+            text.is_none_or(|(_, below)| *below == Below::Nothing)
+        };
+        for (i, (place, below)) in texts.iter().enumerate() {
+            if let (Below::Line, Some(sign)) = (below, shown(place))
+                && ends(texts[..i].iter().rev().find(|text| !blank(text)))
+                && ends(texts[i + 1..].iter().find(|text| !blank(text)))
+            {
+                let start = place.start + xml[place.clone()].find('&').unwrap_or(0);
+                edits.push((start..start + "&lt;".len(), sign.into()));
+            }
+        }
+    }
+    edits
+}
+
+/// The places of the texts in a paragraph, and where it ends.
+fn lines(xml: &str, start: usize) -> (Vec<(Range<usize>, Below)>, usize) {
+    let mut texts = Vec::new();
+    let mut underlined = false;
+    let mut at = start;
+    while let Some(open) = xml[at..].find('<').map(|open| at + open) {
+        let Some(end) = xml[open..].find('>').map(|end| open + end + 1) else {
+            break;
+        };
+        let tag = &xml[open..end];
+        at = end;
+        match kind(tag) {
+            "/w:p" => break,
+            "w:r" => underlined = false,
+            "w:u" => underlined = value(tag, "w:val").is_some_and(|line| line != "none"),
+            // The properties from before a change.
+            "w:rPrChange" => at += xml[at..].find("</w:rPrChange>").unwrap_or(0),
+            "w:hyperlink" | "/w:hyperlink" | "w:fldChar" => texts.push((at..at, Below::Link)),
+            "w:t" if !tag.ends_with("/>") => {
+                at += xml[at..].find('<').unwrap_or(0);
+                let below = match underlined {
+                    true => Below::Line,
+                    false => Below::Nothing,
+                };
+                texts.push((end..at, below));
+            }
+            _ => {}
+        }
+    }
+    (texts, at)
 }
 
 /// The text of a run as its symbol font shows it, if that is not what it says.
