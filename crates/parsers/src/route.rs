@@ -92,9 +92,15 @@ fn identify(
                 Content::Encrypted
             }
         }
-        // A name that says text needs no further look at text.
-        Content::Text if named.is_some_and(textual) => return Ok((plain(named), None)),
-        Content::Text => match text_format(data, detected, recover) {
+        // A name that says text needs no further look at text. RTF alone has a first word of its own.
+        Content::Text
+            if named.is_some_and(textual) && !(named == Some(Format::Rtf) && !rich(data)) =>
+        {
+            return Ok((plain(named), None));
+        }
+        Content::Text => match text_format(data, detected, recover)
+            .or_else(|| text_format(filled(data)?, detected, recover))
+        {
             Some(format) => Content::Proven(format),
             None => Content::Binary,
         },
@@ -175,6 +181,15 @@ fn textual(format: Format) -> bool {
         format,
         Txt | Md | Csv | Tsv | Json | Jsonl | Html | Xml | Eml | Rtf | Dxf
     )
+}
+
+/// Whether this is for the reader of RTF: with the start of its text, or with its words alone, as in
+/// a file that lost its start.
+fn rich(data: &[u8]) -> bool {
+    let start = data.iter().position(|&byte| byte == b'{');
+    let head = &data[..data.len().min(SAMPLE)];
+    start.is_some_and(|at| at <= 64 && data[at..].starts_with(b"{\\rtf"))
+        || head.windows(4).any(|word| word == b"\\par")
 }
 
 /// Formats stored as ZIP packages.
@@ -398,10 +413,20 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     if named.is_some_and(textual) {
         return Content::Text;
     }
-    if looks_like_text(&data[..data.len().min(SAMPLE)]) {
+    if looks_like_text(&data[..data.len().min(SAMPLE)])
+        || data.len() <= SAMPLE && filled(data).is_some_and(looks_like_text)
+    {
         return Content::Text;
     }
     Content::Binary
+}
+
+/// A text without what DOS filled its last block with: the mark of the end, or zeros.
+fn filled(data: &[u8]) -> Option<&[u8]> {
+    let end = data.iter().rposition(|byte| !matches!(byte, 0 | 0x1a))? + 1;
+    (1..1024)
+        .contains(&(data.len() - end))
+        .then_some(&data[..end])
 }
 
 /// Word 1 and 2 for Windows wrote their header without a compound file around it: a number of its own,
@@ -829,9 +854,12 @@ fn looks_like_text(sample: &[u8]) -> bool {
     if nul {
         return false;
     }
+    // A printer went back to strike a letter twice or to underline it.
     let controls = sample
         .iter()
-        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b) || b == 0x7f)
+        .filter(|&&b| {
+            b < 0x20 && !matches!(b, 0x08 | b'\t' | b'\n' | b'\r' | 0x0c | 0x1b) || b == 0x7f
+        })
         .count();
     // One stray control character does not make a short text binary.
     if controls > 1 && controls * 200 > sample.len() {
@@ -841,14 +869,12 @@ fn looks_like_text(sample: &[u8]) -> bool {
         Ok(_) => true,
         // A sample may end inside a character.
         Err(e) if e.error_len().is_none() => true,
-        // Legacy encodings use the high bytes freely; a C1-heavy sample is binary.
+        // Legacy encodings use the high bytes freely. A C1-heavy sample is binary, or Japanese in
+        // Shift_JIS or Russian of DOS: these have no control character, and so many bytes of other
+        // data have some.
         Err(_) => {
-            sample
-                .iter()
-                .filter(|&&b| (0x80..0xa0).contains(&b))
-                .count()
-                * 20
-                < sample.len()
+            let high = sample.iter().filter(|&&b| (0x80..0xa0).contains(&b));
+            high.count() * 20 < sample.len() || controls == 0 && sample.len() >= 64
         }
     }
 }
@@ -960,7 +986,8 @@ fn text_format(data: &[u8], named: Option<Format>, recover: bool) -> Option<Form
         .chars()
         .filter(|&c| {
             c == '\u{fffd}'
-                || (c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}' | '\u{1b}'))
+                || (c.is_control()
+                    && !matches!(c, '\t' | '\n' | '\r' | '\u{8}' | '\u{c}' | '\u{1b}'))
         })
         .count();
     if odd > 1 && odd * 100 > text.chars().count() {

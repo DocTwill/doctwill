@@ -110,3 +110,22 @@ def test_a_document_is_read_under_every_name(tmp_path, ending):
         assert doc.metadata["format"] == "doc"
         assert doc.content.strip() == "The bolts are in the shed."
         assert "The bolts are in the shed." in passages
+
+
+def test_text_under_the_name_of_an_office_file(tmp_path):
+    prose = "The bolts are in the shed.\r\nThe nuts are on the shelf.\r\n"
+    page = "<html><body><h1>Report</h1><p>The bolts are in the shed.</p></body></html>"
+    japanese = "ボルトは小屋にあります。\r\nナットは棚の上にあります。\r\n" * 3
+    for ending in ("doc", "xls", "ppt", "rtf", "docx"):
+        path = tmp_path / f"old.{ending}"
+        path.write_bytes(prose.encode() + b"\x1a" * 70)
+        doc, passages = texts(path)
+        assert doc.metadata["format"] == "txt"
+        assert "The nuts are on the shelf." in doc.content and "The nuts are on the shelf." in passages
+        path.write_bytes(page.encode())
+        doc, passages = texts(path)
+        assert doc.metadata["format"] == "html"
+        assert "Report" in doc.content and "<h1>" not in doc.content
+        path.write_bytes(japanese.encode("shift_jis"))
+        doc, passages = texts(path)
+        assert "ナットは棚の上にあります。" in doc.content and "ナットは棚の上にあります。" in passages

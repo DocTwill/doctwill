@@ -490,3 +490,48 @@ fn old_office_files_without_a_container_are_told_by_their_content() {
         }
     }
 }
+
+/// Programs give the names of Office files to plain text, also to text from before Windows.
+#[test]
+fn text_under_an_old_office_name_is_read_as_text() {
+    let format = |data: &[u8], name: &str| route(Path::new(name), data).unwrap().format;
+    let dos = "Report on the shed.\r\nThe bolts are in it.\r\n".repeat(3);
+    let mut padded = dos.clone().into_bytes();
+    padded.resize(padded.len().next_multiple_of(128) + 128, 0x1a);
+    let mut zeros = dos.clone().into_bytes();
+    zeros.resize(zeros.len().next_multiple_of(512), 0);
+    let struck: String = dos
+        .chars()
+        .flat_map(|c| {
+            if c.is_alphabetic() {
+                vec![c, '\u{8}', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    let japanese =
+        "倉庫の在庫報告\r\nボルトは小屋にあります。ナットは棚の上にあります。\r\n".repeat(2);
+    let russian = "ОТЧЁТ О СКЛАДЕ\r\nБолты лежат в сарае, а гайки на полке.\r\n".repeat(3);
+    for data in [
+        padded,
+        zeros,
+        struck.into_bytes(),
+        encoding_rs::SHIFT_JIS.encode(&japanese).0.into_owned(),
+        encoding_rs::IBM866.encode(&russian).0.into_owned(),
+    ] {
+        for name in [
+            "old.doc", "old.xls", "old.ppt", "old.rtf", "old.docx", "old",
+        ] {
+            assert_eq!(format(&data, name), Format::Txt, "{name}");
+        }
+    }
+    let table = "部品,数量,価格\r\nボルト,12,3.5\r\nナット,40,0.25\r\n座金,7,1.75\r\n".repeat(2);
+    let table = encoding_rs::SHIFT_JIS.encode(&table).0.into_owned();
+    assert_eq!(format(&table, "stock.xls"), Format::Csv);
+    // RTF has a first word of its own, so its name proves nothing about other text.
+    let page = b"<html><body><h1>Report</h1></body></html>";
+    assert_eq!(format(page, "old.rtf"), Format::Html);
+    assert_eq!(format(b"\r\n {\\rtf1\\ansi Hello}", "old.rtf"), Format::Rtf);
+    assert_eq!(format(b"junk {\\rtf1\\ansi Hello}", "old.rtf"), Format::Rtf);
+}
