@@ -11,6 +11,7 @@ mod levels;
 mod notes;
 mod old;
 mod pictures;
+mod raised;
 mod records;
 mod rows;
 mod scripts;
@@ -22,7 +23,7 @@ use doctwill_core::Builder;
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
-    ir::{Element, InlineContent, List, Paragraph, TextSpan},
+    ir::{Element, HeaderFooter, InlineContent, List, Paragraph, Section, TextSpan},
 };
 use records::{Part, long, word};
 use std::io::{Cursor, Write};
@@ -40,11 +41,14 @@ pub(super) struct Labels {
     even: bool,
     title_pages: Vec<bool>,
     symbols: symbols::Symbols,
+    raised: raised::Raised,
     notes: notes::Notes,
     forms: forms::Forms,
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
+    /// The shared reader does not read the styles of the file.
+    unread: bool,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
 }
@@ -148,7 +152,7 @@ impl Labels {
             &mut notes,
             |kind, story, props, visible, hidden| {
                 if visible && kind == Part::Body {
-                    said.push(guesses::Said::of(&props));
+                    said.push(guesses::Said::of(&props, true));
                 }
                 if !numbered || *available == 0 {
                     return Some(());
@@ -220,8 +224,6 @@ impl Labels {
 
     /// The text of a file before Word 97, in the right language and without what Word hides.
     fn before_97(&mut self, mut doc: Vec<u8>) {
-        // The shared reader does not read the styles of these files.
-        self.said = Some(Vec::new());
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -229,6 +231,13 @@ impl Labels {
         let withheld = old::conceal(&mut doc);
         self.conflict = withheld.is_none() && old::may_hide(&doc);
         let withheld = withheld.unwrap_or_default();
+        self.unread = true;
+        let said = old::said(&mut doc).unwrap_or_default();
+        let said = said.iter();
+        self.said = Some(
+            said.map(|(props, first)| guesses::Said::of(props, *first))
+                .collect(),
+        );
         if language.is_some() || withheld.any {
             self.text = Some((doc, withheld));
         }
@@ -243,6 +252,7 @@ impl Labels {
         expanded: bool,
     ) {
         let symbols = symbols::Symbols::mark(&mut doc, table);
+        self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
         if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
             self.text = Some((doc, withheld));
         }
@@ -287,6 +297,7 @@ impl Labels {
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
         rows::level(ir, bytes);
         self.boxes.apply(ir, out);
+        self.raised.mark(ir);
         self.symbols.show(ir);
         if let Some(said) = crate::symbol_fonts::left_out(&self.symbols.unknown) {
             out.warn(said);
@@ -294,7 +305,8 @@ impl Labels {
         self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
-        guesses::correct(ir, || {
+        self.raised.show(ir);
+        guesses::correct(ir, self.unread, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
@@ -364,20 +376,25 @@ fn texts(ir: &mut DocumentIR, f: &mut impl FnMut(&mut String)) {
     };
     for section in &mut ir.sections {
         contents(&mut section.elements, &mut paragraph);
-        let margins = [
-            &mut section.header,
-            &mut section.footer,
-            &mut section.first_page_header,
-            &mut section.first_page_footer,
-            &mut section.even_page_header,
-            &mut section.even_page_footer,
-        ];
-        for margin in margins.into_iter().flatten() {
+        for margin in margins(section) {
             contents(&mut margin.content, &mut paragraph);
         }
     }
     let titles = ir.sections.iter_mut().map(|section| &mut section.title);
     titles.flatten().for_each(f);
+}
+
+/// The headers and footers of a section.
+fn margins(section: &mut Section) -> impl Iterator<Item = &mut HeaderFooter> {
+    let margins = [
+        &mut section.header,
+        &mut section.footer,
+        &mut section.first_page_header,
+        &mut section.first_page_footer,
+        &mut section.even_page_header,
+        &mut section.even_page_footer,
+    ];
+    margins.into_iter().flatten()
 }
 
 /// Call `f` with the content of each paragraph and heading in `elements`, in their order.
