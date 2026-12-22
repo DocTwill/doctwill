@@ -104,6 +104,41 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
     assert "\n".join(stretches) == packet["text"]
 
 
+@pytest.mark.parametrize(
+    "title",
+    ["**Valves**", "***Valves*, 2019**", "**3.** **Valves**", "The valves need these parts:", "**阀门**", "下表列出阀门："],
+)
+def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(title):
+    # A bold line, or one with a colon at its end, is a title that the document does not mark as a heading.
+    blocks = [_sentence(0), title, _sentence(1, 60), _sentence(2)]
+    packet = _packet("Manual", blocks)
+    first, second, *rest = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}"
+    assert second.startswith(f"{title}\n{blocks[2]}")
+    assert "\n".join([first, second, *rest]) == packet["text"]
+
+
+@pytest.mark.parametrize("line", ["**The valves are closed.**", "Valves", "**Valve** 7 is closed", "|", "**"])
+def test_a_line_that_announces_nothing_stays_in_the_unit_above(line):
+    blocks = [_sentence(0), line, _sentence(1, 60), _sentence(2)]
+    packet = _packet("Manual", blocks)
+    first, second, *_ = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}\n{line}" and second.startswith(blocks[2])
+
+
+def test_a_title_above_a_heading_goes_with_the_section_that_it_opens():
+    # The unit is half full, so that the heading starts another one.
+    blocks = [_sentence(0, 50), "**Part two**", _sentence(1, 20), _sentence(2)]
+    assert count_tokens(blocks[0]) > UNIT // 2 > count_tokens(blocks[2])
+    packet = _packet("Manual", blocks)
+    packet["text"] = packet["text"].replace(blocks[2], f"Valves\n{blocks[2]}")
+    for entry in packet["evidence"]:
+        del entry["span"]
+    assert place(packet, {f"g{i}": b for i, b in enumerate(blocks)})
+    first, second, *_ = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert first == f"Manual\n{blocks[0]}" and second.startswith(f"**Part two**\nValves\n{blocks[2]}")
+
+
 def _deck(where):
     """A short passage of five small blocks on three slides or three pages: 1, 1, 2, 3, 3."""
     blocks = ["Quarterly review", "Sales rose in the north.", "Pilotprojekt Nord", "Coûts", "Budget 2,4 M€"]

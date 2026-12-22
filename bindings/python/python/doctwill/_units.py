@@ -43,6 +43,8 @@ NAMES = UNIT // 2
 # Tokens that an excerpt holds with its names: a hit gives as much text as the search reads for one unit.
 EXCERPT = UNIT
 _LETTER = re.compile(r"[^\W\d_]")
+# The signs that end a sentence or a part of one.
+_ENDS = (".", "!", "?", "…", ",", ";", "。", "！", "？", "，", "；")
 # The most characters of a title or label of rows that units repeat, and the most titles that follow each other as the
 # levels of one, as in passages.
 _LABEL = 120
@@ -184,7 +186,11 @@ def units(packet, primary=None, size=UNIT, measure=None):
         named = next((i for i in reversed(range(top)) if owner[i] is None), None)
         if named is not None:
             over = text[slice(*lines[named])]
-            top -= named == top - 1
+        # The line right above the table is its title.
+        alone = top == 1 or owner[top - 2] != owner[top - 1]
+        if top and named != top - 1 and alone and tokens(text[slice(*lines[top - 1])]) < FEW:
+            top -= 1
+        top -= named is not None and named == top - 1
         # A few words, such as a source, stay with their table.
         if count_tokens(text[: lines[top][0]]) < FEW:
             top = 0
@@ -220,14 +226,17 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # enclosing condition or loop header.
     proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
-    # A title stays with the rows below it.
-    proc_openers = {*proc_openers, *held}
+    # A title stays with the rows below it, and with the text that it announces.
+    titles = set()
+    if packet.get("kind") not in {"procedure", "code"}:
+        titles = {i for i, line in enumerate(lines) if table_of[i] is None and _announces(text[slice(*line)], tokens)}
+    proc_openers = {*proc_openers, *held, *titles}
     if merged:
         # A title, and the line with the labels of a row in a merged table, stay with the values below them.
         placed = [_ADDRESS.search(text, a, b) for a, b in lines]
-        groups, titles = _titles(packet, text, lines, placed, size // _SHARE, tokens)
+        groups, wide_titles = _titles(packet, text, lines, placed, size // _SHARE, tokens)
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
-        proc_openers = {*proc_openers, *titles, *labels}
+        proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
@@ -458,7 +467,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
             continue
         apart = table_at(i) in crowded and is_row(i)
         if context[i] and current and not current[-1][4] and 2 * used >= size:
-            flush()
+            if current[-1][5] in titles:
+                carry_heading()
+            else:
+                flush()
         elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
             # The rule below names that are longer than a unit has no text.
             current, used = [], 0
@@ -871,6 +883,20 @@ def _continued(packet, text, lines, table_of, headers):
     if any(x and x == y for x, y in zip(_between(row, ours), _between(names, theirs), strict=True)):
         return None
     return first, last, names
+
+
+def _announces(line, measure):
+    """Whether a line is the title of what follows it, though the document does not mark it as a heading: a short line
+    that is bold from end to end and no sentence, or one with a colon at its end."""
+    line = line.strip()
+    bare = line.rstrip("*_ ")
+    if line.startswith("|") or not _LETTER.search(bare):
+        return False
+    if not bare.endswith((":", "：")):
+        plain = line.split("**")[::2]
+        if len(plain) < 2 or any(part.strip("*_ ") for part in plain) or bare.endswith(_ENDS):
+            return False
+    return len(line.encode()) < FEW or measure(line) < FEW
 
 
 def _pieces(text, a, b, budget, measure):

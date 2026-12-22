@@ -383,6 +383,30 @@ def test_the_text_of_each_slide_and_speaker_notes_stay_units_of_their_own_beside
     assert [u["source_ids"] for u in packet.units] == [["text"], ["table"], ["notes"]]
 
 
+def test_the_unit_of_a_small_table_begins_with_the_line_right_above_it():
+    def of_table(*above):
+        """The first line of the unit that holds the table."""
+        texts = [*above, ENERGY]
+        starts = [sum(len(t) + 1 for t in texts[:k]) for k in range(len(texts))]
+        evidence = [
+            {"id": f"b{k}", "kind": "table" if text == ENERGY else "normal", "span": [at, at + len(text)]}
+            for k, (at, text) in enumerate(zip(starts, texts, strict=True))
+        ]
+        text = "\n".join(texts)
+        packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
+        (unit,) = (u for u in packet.units if f"b{len(above)}" in u["source_ids"])
+        assert text[slice(*unit["span"])].endswith("| Sud | 388 |")
+        return text[slice(*unit["span"])].split("\n")[0]
+
+    before = long("Prima", 90)
+    # A line of its own says what the table shows.
+    assert of_table(before, "Le pompe nel 2019") == "Le pompe nel 2019"
+    # A paragraph, or the last line of one, is a unit apart.
+    names = "| Impianto | Energia |"
+    assert of_table(before) == names
+    assert of_table(f"{before}\ndi questo impianto.") == names
+
+
 def test_a_text_that_is_a_table_itself_has_no_names_of_the_table_above_it():
     # The footer of a Word file can hold a table, which the reader gives as text right below the last table.
     foot = "\n".join(["|  |  |", "| --- | --- |", *(f"| Ufficio {k} | piano {k} |" for k in range(12))])
