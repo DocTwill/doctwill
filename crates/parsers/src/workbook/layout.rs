@@ -520,10 +520,15 @@ impl<'a> Reader<'a, '_> {
             });
             name(column).is_some() && 2 * values > all
         });
+        // Or years and days stand above words, as in a rota.
+        let days = table.columns.iter().filter(|&&column| {
+            let mut cells = below().filter_map(|line| cell_at(line, column)).peekable();
+            name(column).is_some_and(value) && cells.peek().is_some() && !cells.any(value)
+        });
         // Or each row has a label below the empty corner.
         let left = table.columns[0];
         let corner = || name(left).is_none() && below().all(|line| line.cells[0].column == left);
-        (named || corner()).then_some(names)
+        (named || days.count() > 1 || corner()).then_some(names)
     }
 
     /// Short words above some names of the next line, in the same look: `Number` over

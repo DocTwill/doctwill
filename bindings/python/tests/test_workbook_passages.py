@@ -278,6 +278,32 @@ def test_names_above_texts_stand_in_every_unit(tmp_path, values):
         assert "| Card | Issued | Order" in unit["text"], unit["text"][:300]
 
 
+@pytest.mark.parametrize("names", ["years", "days", "texts"])
+def test_years_and_days_above_words_stand_in_every_unit(tmp_path, names):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, day = book.add_worksheet("Data"), book.add_format({"num_format": "d mmm"})
+        sheet.write("A1", "Rota")
+        sheet.write("A3", "Name")
+        for c in range(4):
+            value = {"years": 2021 + c, "days": 45691 + c, "texts": f"0{c + 1}/02/2025"}[names]
+            sheet.write(2, c + 1, value, day if names == "days" else None)
+        for i in range(300):
+            sheet.write_row(
+                3 + i, 0, [f"Person {i}", *(["Early", "Late", "Off"][(i + c) % 3] for c in range(4))]
+            )
+    line = {
+        "years": "Name | 2021 | 2022 | 2023 | 2024",
+        "days": "Name | 3 Feb | 4 Feb | 5 Feb | 6 Feb",
+        "texts": "Name | 01/02/2025 | 02/02/2025 | 03/02/2025 | 04/02/2025",
+    }[names]
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units if "Person" in unit["text"]]
+    assert len(units) > 2
+    for unit in units:
+        assert line in unit["text"] and "Rota" in unit["text"], unit["text"][:300]
+
+
 def test_stacked_header_and_merged_labels(tmp_path):
     f = tmp_path / "merged.xlsx"
     with writer.Workbook(f) as book:
