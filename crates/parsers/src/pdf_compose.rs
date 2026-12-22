@@ -579,6 +579,8 @@ impl Composer<'_> {
     }
 
     fn table(&mut self, rows: &[Row]) -> bool {
+        let divided = columns::divided(rows);
+        let rows = divided.as_deref().unwrap_or(rows);
         // Fields are plain text, as in the tables of the first view.
         let Some(grid) = columns::grid(rows, paint::cell_text) else {
             return false;
@@ -1709,6 +1711,50 @@ mod tests {
             let pieces = paint::pieces(spans).unwrap();
             assert_eq!(Line::new(pieces.iter().collect()).bullet(), bullet);
         }
+    }
+
+    #[test]
+    fn values_painted_in_one_run_stand_in_their_own_columns() {
+        // The words of a run stand under these columns, one em apart.
+        let columns = [200., 230., 260., 290.];
+        let spaced = |words: &[&str], first: usize, y: f32, sequence: usize| {
+            let mut span = run(&words.join(" "), columns[first], y, 5., sequence);
+            let starts = words.iter().zip(&columns[first..]);
+            let letters = |(word, x): (&&str, &f32)| {
+                let x = *x;
+                (0..=word.len()).map(move |i| x + 5. * i as f32)
+            };
+            span.char_x_offsets = starts.flat_map(letters).take(span.text.len()).collect();
+            span.bbox.width = 30. * (words.len() - 1) as f32 + 20.;
+            span
+        };
+        let rows = [
+            (4, ["Farms", "71.6", "91.3", "12.4", "17.4"]),
+            (1, ["Shops", "54.0", "69.0", "90.5", "12.7"]),
+            (0, ["Mills", "65.0", "82.1", "10.7", "14.7"]),
+            (4, ["Barns", "14.2", "30.7", "55.2", "80.6"]),
+            (4, ["Yards", "10.4", "11.5", "11.8", "12.9"]),
+            // Words over the columns are a title.
+            (0, ["Note", "from", "1990", "with", "loan"]),
+        ];
+        let mut spans = vec![];
+        for (i, (alone, [label, values @ ..])) in rows.iter().enumerate() {
+            let y = 700. - 16. * i as f32;
+            spans.push(run(label, 72., y, 5., spans.len()));
+            for (value, x) in values.iter().zip(columns).take(*alone) {
+                spans.push(run(value, x, y, 5., spans.len()));
+            }
+            if *alone < 4 {
+                spans.push(spaced(&values[*alone..], *alone, y, spans.len()));
+            }
+        }
+        let mut want: Vec<Vec<String>> = (rows.iter())
+            .map(|(_, row)| row.iter().map(|v| v.to_string()).collect())
+            .collect();
+        want[5] = ["Note", "from 1990 with loan", "", "", ""]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(bodies(&spans).0, [want]);
     }
 
     #[test]
