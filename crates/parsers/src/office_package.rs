@@ -191,7 +191,7 @@ pub(super) fn shortened(xml: &str) -> Option<String> {
 /// over it. Such an ampersand is written `&amp;`; those in comments, CDATA
 /// sections and processing instructions are text already and stay. `None`
 /// when there is none to write.
-pub(super) fn ampersands(xml: &str) -> Option<String> {
+pub(crate) fn ampersands(xml: &str) -> Option<String> {
     let bytes = xml.as_bytes();
     // The usual part has none: look for one before walking the markup.
     memchr::memchr_iter(b'&', bytes).find(|&at| !reference(&bytes[at + 1..]))?;

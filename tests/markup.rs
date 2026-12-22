@@ -241,6 +241,28 @@ fn xml_values_are_html_only_where_their_place_says_so() {
 }
 
 #[test]
+fn an_ampersand_in_xml_that_begins_no_reference_stands_for_itself() {
+    let load = |text: &str| {
+        let xml = format!(r#"<list><!-- a & b --><buyer at="1&2">{text}</buyer></list>"#);
+        Loader::default().load_bytes("a.xml", xml.into_bytes())
+    };
+    let doc = load("R & D at AT&T, &#53&#54 <![CDATA[x & y]]> &amp; Co.").unwrap();
+    assert!(
+        doc.content.contains("R & D at AT&T, &#53&#54 x & y & Co."),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("1&2"), "{}", doc.content);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    // With the name of a sign that only HTML knows
+    let doc = load("Fish & Chips&nbsp;5&euro;").unwrap();
+    assert!(doc.content.contains("Fish & Chips 5€"), "{}", doc.content);
+    assert_eq!(doc.warnings.len(), 1, "{:?}", doc.warnings);
+    // What is broken in another way too is refused as before.
+    assert!(load("R & D</list>").is_err());
+}
+
+#[test]
 fn xml_reads_html_character_names_but_no_entity_declarations() {
     let doc = read("a.xml", "<a><b>caf&eacute;&nbsp;1 &amp; 2</b></a>");
     assert_eq!(doc.content, "**/a**  \nb: café 1 & 2");
