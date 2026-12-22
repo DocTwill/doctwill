@@ -64,6 +64,13 @@ is dated where it stands.
      `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
    - **The grader** is that of ad2ef554, hash `926ac8c386d1c4fd64343ac37a504d3a73210d49247c52929de99bbc099496bb`: the
      main numbers count the answerable questions only (rule 5), and it knows the refusals of every language of the sets.
+     *Changed on 22 December, 12:42, before any score of 0.3.2:* a check with made-up sentences showed that the grader
+     knew no refusal in four of the 35 languages of set E, and only one of two common forms in fifteen others. The
+     missing patterns were added, and in three languages "does not contain" counts as a refusal only when it speaks of
+     the source (commits 8cf8a784 and 7f9bf90d). Nothing else in the grader changed; its hash is now
+     `ffab633bf4953f4116400c225c78c1a68291f5a7d96eeb0deec91d818928f3c8`. The known answers of sets A to D were graded
+     again with it: one of 63,870 verdicts changed, a refusal in Serbian that had counted as a wrong answer. The session
+     that wrote the patterns measures and changes nothing in the reader.
    - **Speed.** All seven ways of reading in one run on rented AWS m7i.2xlarge machines (8 vCPU on 4 cores, 32 GiB). A
      ratio between two readers is computed only from times measured on the same machines; times from different machines
      are never mixed.
