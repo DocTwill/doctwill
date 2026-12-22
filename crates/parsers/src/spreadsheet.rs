@@ -1,6 +1,6 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
-    bands::{self, Bands, Hiding, Writer},
+    bands::{self, Bands, Hiding, Names, Writer},
     display::{self, Style},
     office::sheet_title,
     services::Session,
@@ -554,6 +554,7 @@ fn read(
         let styles = styles(cells.styles());
         let mut unseen = Unseen::new(spans, secret(hidden, cells.styles()));
         let mut next = cells.next_cell_with_style_id().map_err(invalid)?;
+        let mut names = Names::default();
         for band in bands {
             remaining = remaining
                 .checked_sub(band.area())
@@ -618,7 +619,7 @@ fn read(
                 }
             }
             if let Some(writer) = writer {
-                writer.finish(out)?;
+                writer.finish(out, &mut names)?;
             }
         }
         // There need not be any visible band after a formula returning "".

@@ -109,6 +109,7 @@ impl Grid {
             columns,
             headers: Vec::new(),
             header_rows: Vec::new(),
+            header_table: None,
             merges,
             range,
             cells: out.include_table_cells.then(Vec::new),

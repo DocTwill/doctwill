@@ -163,6 +163,7 @@ impl Tracker {
             rows: r.fields.len(),
             headers: header.clone(),
             header_rows: vec![],
+            header_table: None,
             cells,
             merges: vec![],
             range: None,

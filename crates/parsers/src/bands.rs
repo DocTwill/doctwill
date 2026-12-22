@@ -24,6 +24,10 @@ const HEADER_ROWS: usize = 6;
 const GAP: usize = 256;
 /// Values stand at most this many empty columns away from their labels.
 const SPACERS: usize = 6;
+/// Names that tables repeat from a header above them take at most this many bytes on a sheet, and
+/// this many more for each column of a table. A long name above many small tables would fill the
+/// memory.
+const NAMES: (usize, usize) = (1 << 16, 64);
 
 /// Which rows and columns of a sheet do not show.
 pub(super) trait Hiding {
@@ -40,15 +44,15 @@ pub(super) enum Value<'a> {
     Other,
 }
 
-const TEXT: u8 = 1;
-const NUMBER: u8 = 2;
-const DATE: u8 = 4;
+pub(crate) const TEXT: u8 = 1;
+pub(crate) const NUMBER: u8 = 2;
+pub(crate) const DATE: u8 = 4;
 /// A whole number that can be a year, or one of several that count up from column to column.
 /// Headers often hold years and dates.
 const YEAR: u8 = 8;
-const OTHER: u8 = 16;
+pub(crate) const OTHER: u8 = 16;
 const LABELS: u8 = TEXT | DATE | YEAR;
-const VALUES: u8 = NUMBER | DATE | YEAR;
+pub(crate) const VALUES: u8 = NUMBER | DATE | YEAR;
 
 fn fits(found: u8, column: u8) -> bool {
     let wide = |kinds: u8| {
@@ -218,6 +222,10 @@ pub(super) struct Region {
 impl Region {
     fn contains(&self, column: u32) -> bool {
         (self.left..=self.right).contains(&column)
+    }
+    /// Its columns that show.
+    fn columns(&self) -> impl Iterator<Item = u32> {
+        (self.left..=self.right).filter(|column| self.hidden.binary_search(column).is_err())
     }
     /// The number of columns that show from the left edge up to this one.
     fn index(&self, column: u32) -> usize {
@@ -911,6 +919,107 @@ pub(super) fn attach(bands: &mut [Band], hidden: &impl Hiding, limit: usize, spa
     *spare -= before - room;
 }
 
+/// The names that the headers of a sheet give to its columns, for the tables below them.
+///
+/// Blank rows part the groups of a table, or its rows from their names. Rows without a header of
+/// their own belong to the nearest header above that names each column of their values and has the
+/// same kind of values below it.
+#[derive(Default)]
+pub(crate) struct Names {
+    columns: BTreeMap<u32, Named>,
+    /// The bytes that repeated names take so far, and the columns of all tables so far.
+    repeated: usize,
+    seen: usize,
+}
+
+struct Named {
+    /// Which table has the header, how many columns it names, and whether this one is its first.
+    table: usize,
+    width: usize,
+    first: bool,
+    name: String,
+    /// What stands below the name.
+    kinds: u8,
+}
+
+impl Names {
+    /// Notes the names of a table with a header of its own: the column, what it holds and its name.
+    /// Returns whether one of them stands above values.
+    pub fn add<'n>(
+        &mut self,
+        table: usize,
+        columns: impl Iterator<Item = (u32, u8, &'n str)> + Clone,
+    ) -> bool {
+        self.seen += columns.clone().count();
+        let left = columns.clone().next().map(|(column, ..)| column);
+        let named = columns.filter(|(.., name)| !name.trim().is_empty());
+        let values = named.clone().any(|(_, kinds, _)| kinds & VALUES != 0);
+        if values {
+            let width = named.clone().count();
+            self.columns.extend(named.map(|(column, kinds, name)| {
+                let named = Named {
+                    table,
+                    width,
+                    first: Some(column) == left,
+                    name: name.to_owned(),
+                    kinds,
+                };
+                (column, named)
+            }));
+        }
+        values
+    }
+
+    /// The table whose header names the columns of one without, and the names. `columns` says what
+    /// each column holds, and `text` whether it begins with a text.
+    pub fn over(
+        &mut self,
+        columns: &[(u32, u8)],
+        text: impl Fn(u32) -> bool,
+    ) -> Option<(usize, Vec<String>)> {
+        self.seen += columns.len();
+        let values = || columns.iter().filter(|(_, kinds)| kinds & VALUES != 0);
+        let (first, _) = values().next()?;
+        let header = (self.columns.get(first)).map(|named| (named.table, named.width));
+        let table = header.map(|(table, _)| table);
+        let known =
+            |column: &u32| (self.columns.get(column)).filter(|named| Some(named.table) == table);
+        // Texts above values name them, also where they make no header.
+        let headed = values().filter(|(column, _)| text(*column)).count() * 2 > values().count();
+        let fit = |(column, kinds): &(u32, u8)| {
+            known(column).is_some_and(|named| fits(*kinds, named.kinds))
+        };
+        // Labels below the name of a column of values are those of another table. In its first
+        // column they can be the label of a sum.
+        let labels = columns.iter().find(|(_, kinds)| *kinds == TEXT);
+        let other = labels
+            .and_then(|(column, _)| known(column))
+            .is_some_and(|named| !named.first && named.kinds & TEXT == 0);
+        if headed || other || !values().all(fit) {
+            // Rows further down belong to these rather than to the header above them.
+            for (column, _) in columns {
+                self.columns.remove(column);
+            }
+            return None;
+        }
+        // One column of values fits below many headers, so the rows must be as wide as that table.
+        let (table, width) = header?;
+        let same =
+            columns.len() == width && columns.iter().all(|(column, _)| known(column).is_some());
+        if values().nth(1).is_none() && !same {
+            return None;
+        }
+        let name = |(column, _): &(u32, u8)| known(column).map_or("", |named| &named.name);
+        let size: usize = columns.iter().map(|column| name(column).len()).sum();
+        if self.repeated + size > NAMES.0 + NAMES.1 * self.seen {
+            return None;
+        }
+        self.repeated += size;
+        let found = columns.iter().map(|column| name(column).to_owned());
+        Some((table, found.collect()))
+    }
+}
+
 /// Writes a band row by row. The first table streams. Those beside it are kept until the band ends,
 /// so that they never interleave.
 pub(super) struct Writer<'a> {
@@ -943,6 +1052,26 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
         {
             cell.value = Some(value);
         }
+    }
+}
+
+/// Names the columns of the table that was written last, where only a header above it does.
+fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+    let at = out.doc.tables.len() - 1;
+    let table = &mut out.doc.tables[at];
+    let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
+    let columns: Vec<_> = region.columns().map(|c| (c, kinds(c))).collect();
+    let own = columns.iter().zip(&table.headers);
+    let own = own.map(|(&(c, kinds), name)| (c, kinds, &**name));
+    // A header that names none of the values is the title of a group, such as `A. | Income`.
+    if !table.header_rows.is_empty() && names.add(at, own) {
+        return;
+    }
+    let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
+    if let Some((from, found)) = names.over(&columns, text) {
+        table.headers = found;
+        table.header_rows.clear();
+        table.header_table = Some(from);
     }
 }
 
@@ -1064,9 +1193,11 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self, out: &mut Builder) -> Result<()> {
+    /// Writes the rest. `names` are those of the tables above on the sheet.
+    pub fn finish(mut self, out: &mut Builder, names: &mut Names) -> Result<()> {
         self.grid.finish(out)?;
         store(out, std::mem::take(&mut self.stored[0]));
+        name(out, self.band, &self.regions[0], names);
         for (i, rows) in self.side.into_iter().enumerate() {
             let region = &self.regions[i + 1];
             let merges = std::mem::take(&mut self.merges[i + 1]);
@@ -1083,6 +1214,7 @@ impl<'a> Writer<'a> {
             }
             grid.finish(out)?;
             store(out, std::mem::take(&mut self.stored[i + 1]));
+            name(out, self.band, region, names);
         }
         Ok(())
     }
@@ -1137,7 +1269,7 @@ mod tests {
         let mut values = [(2, "third"), (1, "secret"), (0, "first"), (2, "again")]
             .map(|(c, v)| (c, v.into(), None));
         writer.row(&mut out, &mut values).unwrap();
-        writer.finish(&mut out).unwrap();
+        writer.finish(&mut out, &mut Names::default()).unwrap();
         let text = &out.doc.content;
         assert!(text.contains("first") && text.contains("third"), "{text}");
         assert!(
@@ -1177,6 +1309,20 @@ mod tests {
         let mut spare = 1_000_000;
         let joined = join(sheet(100), &Sheet::default(), &none, &mut spare);
         assert_eq!((joined.len(), joined[0].area()), (2, 200));
+    }
+
+    #[test]
+    fn long_names_are_not_repeated_without_end() {
+        let columns = [(0, TEXT), (1, NUMBER), (2, NUMBER)];
+        let repeats = |name: &str, most: usize| {
+            let mut names = Names::default();
+            let header = columns.iter().map(|&(column, kinds)| (column, kinds, name));
+            assert!(names.add(0, header));
+            let mut parts = (0..most).map(|_| names.over(&columns, |_| false));
+            parts.by_ref().take_while(Option::is_some).count()
+        };
+        assert_eq!(repeats("Net weight of the goods", 10_000), 10_000);
+        assert_eq!(repeats(&"n".repeat(10_000), 100), 2);
     }
 
     #[test]
