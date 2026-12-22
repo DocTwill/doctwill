@@ -1,6 +1,9 @@
 //! Pull-based worksheet XML reader used by the typed workbook interface.
 //! Payload, style, formula and cell reference are read in one pass.
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{
+    Error, Result, invalid,
+    scripts::{self, Script},
+};
 use quick_xml::{
     NsReader,
     escape::unescape,
@@ -93,6 +96,9 @@ impl<R: Read> Worksheet<R> {
         let mut current: Option<RawCell> = None;
         let mut phonetic = false;
         let mut sink = None;
+        // How the run of rich text at hand is set, and whether the cell has one with such a look.
+        let mut script = None;
+        let mut marked = false;
         loop {
             self.buf.clear();
             let event = self.xml.read_event_into(&mut self.buf).map_err(invalid)?;
@@ -144,6 +150,7 @@ impl<R: Read> Worksheet<R> {
                                 return Err(invalid("cell past XFD"));
                             }
                             last = last.max(c);
+                            (script, marked) = (None, false);
                             let mut ty = attr(&tag, "t")?;
                             if ty.as_deref() == Some("e")
                                 && let Some(vm) = attr(&tag, "vm")?
@@ -153,6 +160,10 @@ impl<R: Read> Worksheet<R> {
                             current = Some((c, ty, attr(&tag, "s")?, None, None));
                         }
                         "rPh" => phonetic = true,
+                        "r" => script = None,
+                        "vertAlign" if current.is_some() => {
+                            script = attr(&tag, "val")?.as_deref().and_then(Script::named);
+                        }
                         "t" | "v" | "f" if !phonetic && current.is_some() => {
                             let formula = tag.local_name().as_ref() == "f";
                             sink = Some(formula);
@@ -160,7 +171,9 @@ impl<R: Read> Worksheet<R> {
                             if formula {
                                 cell.4 = Some(String::new());
                             } else {
-                                cell.3.get_or_insert_with(String::new);
+                                let text = cell.3.get_or_insert_with(String::new);
+                                text.extend(script.map(|script| script.marks()[0]));
+                                marked |= script.is_some();
                             }
                         }
                         name @ ("mergeCell" | "hyperlink" | "col" | "drawing")
@@ -197,14 +210,24 @@ impl<R: Read> Worksheet<R> {
                         .checked_sub(1)
                         .ok_or_else(|| invalid("unmatched worksheet element"))?;
                     match tag.local_name().as_ref() {
-                        "t" | "v" | "f" => sink = None,
+                        "t" | "v" | "f" => {
+                            if sink.take() == Some(false)
+                                && let Some(cell) = current.as_mut()
+                                && let Some(text) = &mut cell.3
+                            {
+                                text.extend(script.map(|script| script.marks()[1]));
+                            }
+                        }
                         "rPh" => phonetic = false,
                         "c" => {
-                            if let (Some(cell), Some(cells)) = (current.take(), row.as_mut())
+                            if let (Some(mut cell), Some(cells)) = (current.take(), row.as_mut())
                                 && (cell.3.is_some() || cell.4.is_some())
                             {
                                 if cells.len() >= self.max_columns {
                                     return Err(Error::Limit("max_columns", self.max_columns));
+                                }
+                                if marked {
+                                    cell.3 = cell.3.map(|text| scripts::plain(&text).into_owned());
                                 }
                                 cells.push(cell);
                             }

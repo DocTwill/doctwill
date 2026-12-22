@@ -1,7 +1,11 @@
 //! Direct BIFF8 input for the typed workbook reader. Calamine decodes
 //! the cell records. The companion pass keeps the XF and visibility
 //! information that is absent from a calamine Range.
-use super::{unseen::Unseen, xls_records::style};
+use super::{
+    unseen::Unseen,
+    xls_records::style,
+    xls_texts::{Fonts, Pieces},
+};
 use calamine::{Data, DataRef, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions};
 use doctwill_core::{Error, Result, invalid};
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -224,6 +228,7 @@ pub fn read(
         return Ok(None);
     }
     let mut xf = Vec::new();
+    let mut fonts = Fonts::default();
     let mut formats = HashMap::new();
     let mut offsets = Vec::new();
     let mut clear = None;
@@ -242,7 +247,10 @@ pub fn read(
                 }
                 offsets.push((word(b, 0)? as usize) | ((word(b, 2)? as usize) << 16));
             }
+            0x0031 => fonts.add(b),
             0x00e0 => xf.push((word(b, 2)?, word(b, 6)? & 7 == 6)),
+            // The reader used here tells nothing of the fonts in a text.
+            0x00fc if fonts.raise(Pieces::new(&raw, &mut pos, b)) => return Ok(None),
             0x041e => {
                 formats.insert(word(b, 0)?, format_code(b)?);
             }
