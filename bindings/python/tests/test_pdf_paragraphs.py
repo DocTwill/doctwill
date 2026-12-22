@@ -284,6 +284,21 @@ def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
 
 
+@pytest.mark.parametrize(
+    "lines, head",
+    [
+        (["ISLANDS OF THE NORTH, COAST OF", "THE EAST AND BAY OF THE WEST."], True),
+        (["Rules for All Members of the Old", "Harbour and Its Mills e.V."], True),
+        (["The Council of the Harbour Met on", "the Bridge and Went Home."], False),
+    ],
+    ids=["capitals", "short form", "sentence"],
+)
+def test_a_stop_ends_no_title_in_capitals_and_no_short_form(tmp_path, lines, head):
+    (title,) = titled(tmp_path, lines, size=16, font="Helvetica-Bold")
+    assert title.strip("#* ") == " ".join(lines)
+    assert title.startswith("#") == head
+
+
 def test_the_titles_of_a_cover_are_headings(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     titles = [

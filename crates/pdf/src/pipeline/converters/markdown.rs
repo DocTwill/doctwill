@@ -1088,9 +1088,14 @@ impl MarkdownOutputConverter {
             Some((words, _)) if level == 1 && super::reads_as_a_sentence_fragment(&text) => words,
             _ => &text,
         };
+        // A stop behind words in capitals, or behind a short form such as "e.V.", ends no sentence.
+        let capitals = !bare && !text.contains(char::is_lowercase);
+        let last = text.split_whitespace().next_back().unwrap_or_default();
+        let parts = last.strip_suffix('.').filter(|parts| parts.contains('.'));
+        let short = parts.is_some_and(|p| p.split('.').all(|part| part.chars().count() < 4));
         // Bold letters tell a title without their size.
         let title = most > 0
-            && !sections::stops(&text)
+            && (capitals || short || !sections::stops(&text))
             && Self::can_be_heading(words, most)
             && (bold || !own());
         // A title above a text in large letters has its own size.
