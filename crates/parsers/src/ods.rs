@@ -613,7 +613,11 @@ fn sheet<'a, 's: 'f, 'f>(
             let mut writer = Writer::new(out, name, band)?;
             for &r in &band.rows {
                 let mut budget = out.limits.max_output_bytes;
-                while rows.next_if(|row| row.rows.end <= r).is_some() {}
+                while let Some(row) = rows.next_if(|row| row.rows.end <= r) {
+                    if !near {
+                        row.cells = Vec::new();
+                    }
+                }
                 let mut values = Vec::new();
                 if let Some(row) = rows.peek_mut().filter(|row| row.rows.start <= r) {
                     let again = near || r + 1 < row.rows.end;

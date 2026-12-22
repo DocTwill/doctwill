@@ -85,9 +85,7 @@ fn a_table_ends_at_a_limit_and_other_texts_are_refused() {
     loader.options.limits.max_cells = 5;
     let doc = loader.load_bytes("x.csv", b"a,b\nc,d,e".to_vec()).unwrap();
     assert_eq!(doc.tables[0].columns, 3);
-    let doc = loader
-        .load_bytes("x.csv", b"a,b,\nc,d,e".to_vec())
-        .unwrap();
+    let doc = loader.load_bytes("x.csv", b"a,b,\nc,d,e".to_vec()).unwrap();
     assert_eq!(doc.metadata.fields["incomplete"], true);
     assert_eq!(
         doc.warnings,
