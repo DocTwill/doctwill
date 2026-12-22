@@ -15,10 +15,10 @@ use super::{
     parts::{self, Parts, unquoted},
     rows::{clip, heading},
     structured::{self, Tables},
-    words::{self, Namer, aside, brief, is_dynamic, plain, whole},
+    words::{self, Namer, aside, brief, is_dynamic, plain, spoken, whole},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 /// Different formulas of a workbook to tell in words. Nobody writes so many, and what is said about
 /// one takes a hundred times its room in the file.
@@ -83,8 +83,9 @@ struct Input<'f> {
 /// One entry as it stands in a passage.
 struct Told {
     lines: Vec<String>,
-    /// What to search for.
+    /// What to search for, and the bytes of it that name the rows and columns of the entry.
     words: String,
+    covers: Range<usize>,
     formula: Value,
     evidence: Value,
     nodes: Vec<Value>,
@@ -710,8 +711,9 @@ impl Speaker<'_, '_> {
         (name, (!about.is_empty()).then(|| about.join("; ")))
     }
 
-    /// What the entry calculates.
-    fn subject(&self) -> String {
+    /// What the entry calculates, and the bytes without asides that name its rows and columns behind
+    /// a name of its own.
+    fn subject(&self) -> (String, Range<usize>) {
         let Group { first, last, .. } = self.group;
         let [rows, columns] = self.moves();
         let mut about = Vec::new();
@@ -721,12 +723,17 @@ impl Speaker<'_, '_> {
         if columns {
             about.extend(self.columns(self.sheet, first.1, last.1, first.0, COVERED));
         }
-        let about = (!about.is_empty()).then(|| about.join("; "));
-        compose(
-            self.own.say(),
-            &self.written(None, &range(first, self.group.end())),
-            about,
-        )
+        let about = (!about.is_empty()).then(|| whole(&about.join("; ")));
+        let name = self.own.say();
+        let covers = match (&name, &about) {
+            (Some(name), Some(about)) => {
+                let from = apart(whole(name)).len();
+                from..from + about.len() + " ()".len()
+            }
+            _ => 0..0,
+        };
+        let written = self.written(None, &range(first, self.group.end()));
+        (compose(name, &written, about), covers)
     }
 
     fn expression(&self) -> &str {
@@ -814,15 +821,21 @@ impl Speaker<'_, '_> {
         (inputs, dynamic, seen.len())
     }
 
-    /// What is calculated from what, in one sentence.
-    fn say(&self, inputs: &[Input<'_>], count: usize, limits: &mut Vec<&'static str>) -> String {
-        let subject = self.subject();
+    /// What is calculated from what, in one sentence, with the bytes of it that name the rows and
+    /// columns.
+    fn say(
+        &self,
+        inputs: &[Input<'_>],
+        count: usize,
+        limits: &mut Vec<&'static str>,
+    ) -> (String, Range<usize>) {
+        let (subject, covers) = self.subject();
         let mut namer = Self {
             own: self.own.clone(),
             ..*self
         };
         if let Some(said) = words::say(self.expression(), &mut namer) {
-            return format!("{subject} = {said}");
+            return (format!("{subject} = {said}"), covers);
         }
         let names = inputs.iter().filter_map(|input| input.name.clone());
         let mut names: Vec<_> = names.take(VALUES).collect();
@@ -830,10 +843,11 @@ impl Speaker<'_, '_> {
             limits.push(NAMES_LIMIT);
             names.push(format!("{} more inputs", count - names.len()));
         }
-        match names.is_empty() {
+        let said = match names.is_empty() {
             true => subject,
             false => format!("{subject}, calculated with {}", words::list(names, "and")),
-        }
+        };
+        (said, covers)
     }
 
     /// What the sheet shows in a cell.
@@ -1171,7 +1185,7 @@ impl<'a> Calculations<'a> {
                 if count > inputs.len() || dynamic {
                     limits.push(STEP_LIMIT);
                 }
-                said.push(whole(&speaker.say(&inputs, count, limits)));
+                said.push(whole(&speaker.say(&inputs, count, limits).0));
                 next.extend(inputs.iter().filter_map(origin));
             }
         }
@@ -1196,7 +1210,7 @@ impl<'a> Calculations<'a> {
         if count > inputs.len() {
             limits.push(INPUT_LIMIT);
         }
-        let words = speaker.say(&inputs, count, &mut limits);
+        let (words, covers) = speaker.say(&inputs, count, &mut limits);
         let mut lines = vec![whole(&words)];
         let values = speaker.values(&inputs, &mut limits);
         let from = match values.is_empty() {
@@ -1217,7 +1231,7 @@ impl<'a> Calculations<'a> {
             &speaker,
             (inputs, dynamic, limits),
             lines,
-            words,
+            (words, covers),
         )
     }
 
@@ -1229,7 +1243,7 @@ impl<'a> Calculations<'a> {
         speaker: &Speaker<'_, '_>,
         (inputs, dynamic, mut limits): (Vec<Input<'_>>, bool, Vec<&'static str>),
         lines: Vec<String>,
-        words: String,
+        (words, covers): (String, Range<usize>),
     ) -> Told {
         let book = self.labels.book;
         let sheet = &book.sheets[speaker.sheet];
@@ -1311,7 +1325,7 @@ impl<'a> Calculations<'a> {
         }
         let own: usize = lines.iter().map(|line| maker.count(line) + 1).sum();
         let words = brief(&words);
-        let shown = maker.count(&words) + 1;
+        let shown = maker.count(&words) + maker.count(&spoken(&words)) + 2;
         let data = maker.proof(&formula) + maker.proof(&evidence);
         let nodes_cost: usize = nodes.iter().map(|node: &Value| maker.proof(node) + 1).sum();
         limits.sort_unstable();
@@ -1319,6 +1333,7 @@ impl<'a> Calculations<'a> {
         Told {
             lines,
             words,
+            covers,
             formula,
             evidence,
             nodes,
@@ -1338,10 +1353,9 @@ fn emit(maker: &mut Maker<'_>, frame: &Frame, told: Vec<Told>) {
         return told.into_iter().for_each(|told| long(maker, frame, told));
     }
     let mut packet = packet(frame, told.iter().any(|told| told.partial));
-    let mut index = frame.head.clone();
     packet.text = frame.head.clone();
     packet.cost = (top, 2 * top);
-    let (mut formulas, mut entries) = (Vec::new(), Vec::new());
+    let (mut formulas, mut entries, mut covers) = (Vec::new(), Vec::new(), Vec::new());
     for told in told {
         for limit in told.limits {
             if !packet.limitations.iter().any(|item| item == limit) {
@@ -1353,17 +1367,30 @@ fn emit(maker: &mut Maker<'_>, frame: &Frame, told: Vec<Told>) {
             packet.text.push('\n');
             packet.text.push_str(line);
         }
-        index.push('\n');
-        index.push_str(&told.words);
         entries.push((told.words, start..packet.text.len()));
+        covers.push(told.covers);
         packet.evidence.push(told.evidence);
         packet.nodes.extend(told.nodes);
         packet.cost.0 += told.cost.0;
         packet.cost.1 += told.cost.1;
         formulas.push(told.formula);
     }
+    // Most formulas of a table are about the same rows. What to search for names those once.
+    let words = |i: usize, above: &str| {
+        let (words, rows): (&str, Range<usize>) = (&entries[i].0, covers[i].clone());
+        match rows.is_empty() || !above.contains(&words[rows.clone()]) {
+            true => Cow::Borrowed(words),
+            false => Cow::Owned(words[..rows.start].to_owned() + &words[rows.end..]),
+        }
+    };
+    let mut index = frame.head.clone();
+    for i in 0..entries.len() {
+        let words = words(i, &index);
+        index.push('\n');
+        index.push_str(&words);
+    }
     packet.index = Some(index);
-    packet.units = maker.units(&packet.text, &frame.head, &entries);
+    packet.units = maker.units_with(&packet.text, &frame.head, &entries, words);
     for unit in &mut packet.units {
         let before = |at: usize| entries.partition_point(|(_, place)| place.start < at);
         let first = before(unit.span.start + 1).max(1) - 1;

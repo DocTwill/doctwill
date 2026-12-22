@@ -96,6 +96,38 @@ def test_a_search_gets_the_words_without_the_addresses(tmp_path):
         assert not [c for c in ("E4", "B7", "column", "SUM") if c in text]
 
 
+def test_a_search_names_the_rows_once_and_says_joined_names_in_words(tmp_path):
+    names = ["Part_ID", "Monthly_Usage", "LeadTimeDays", "Safety_Stock", "ReorderPoint"]
+    parts = "(P-1, P-2, P-3)"
+
+    def build(book, bold):
+        sheet = book.add_worksheet("Stock")
+        sheet.write_row("A1", [*names, *(f"Limit_{n}" for n in range(40))], bold)
+        for row, part in enumerate(["P-1", "P-2", "P-3"], 2):
+            sheet.write_row(row - 1, 0, [part, 60, 7])
+            sheet.write_formula(row - 1, 3, f"=B{row}*0.5", None, 30)
+            sheet.write_formula(row - 1, 4, f"=B{row}/30*C{row}+D{row}", None, 44)
+            for n in range(40):
+                sheet.write_formula(row - 1, 5 + n, f"=E{row}*{n + 2}", None, 44 * (n + 2))
+
+    doc = read(tmp_path, build)
+    packet = passages(doc)[0]
+    record = next(text for text, chunk in doc.records() if chunk["id"] == packet["id"])
+    for text in (record, packet.units[0]["text"]):
+        lines = text.splitlines()
+        assert lines[:4] == [
+            "Stock › Formulas",
+            f"Safety_Stock {parts} = Monthly_Usage × 0.5",
+            "ReorderPoint = Monthly_Usage ÷ 30 × LeadTimeDays + Safety_Stock",
+            "Limit_0 = ReorderPoint × 2",
+        ]
+        assert lines[-1].startswith("safety stock, monthly usage, reorder point, lead time days, limit 0, limit 1")
+    # Every unit stands alone, and a reader sees the rows of each formula.
+    units = [unit["text"] for unit in packet.units]
+    assert len(units) > 1 and all(text.count(parts) == 1 for text in units)
+    assert "ReorderPoint (E2:E4: P-1, P-2, P-3) = Monthly_Usage (column B) ÷ 30" in packet["text"]
+
+
 def test_formulas_that_go_to_the_right_are_told_by_rows(tmp_path):
     def build(book, bold):
         sheet = book.add_worksheet("Plan")
