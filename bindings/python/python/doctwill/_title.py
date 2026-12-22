@@ -4,8 +4,8 @@ A person names a document by its title or topic. A passage from the middle of a 
 so without them its vector cannot match a question that names the report. The title comes from the document
 alone: the title that its file states, when the opening text bears it out, else the heading that opens it.
 Where a letter, a report or minutes have neither, their title is typed on the first lines and formatted by hand.
-Many programs write a default title (a template name, "untitled", a file name), and such a title is not in
-the text. The packet text and its citations do not change.
+Many programs write a default title (a template name, "untitled"), and such a title is not in the text. Others state
+the name of the file, which serves where its words stand in the text. The packet text and its citations do not change.
 """
 
 from __future__ import annotations
@@ -24,6 +24,15 @@ _LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
 _SIGNS = re.compile(r"^#{1,6} ", re.MULTILINE)
 # Scripts that write words without spaces between them, by the start of their letters' Unicode names.
 _UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
+# What a program adds to the name of a file that it prints: its own name in front, and the ending of the file.
+_PROGRAM = re.compile(
+    r"Microsoft (?:Office )?(?:Word|PowerPoint|Excel|Publisher|Visio|Outlook|Access|Project|OneNote|Works) - "
+)
+_ENDING = re.compile(
+    r"(?<=\w)\.(?:do[ct][xm]?|rtf|od[tsp]|pdf|pp[ts]x?|xls[xmb]?|csv|txt|html?|ind[db]|qx[dp]|pmd|p65|fm|cdr|ai|eps|psd"
+    r"|pub|wp[ds]|tex|dvi|ps|pages|numbers|key|vsdx?|dwg|dxf|jpe?g|png|tiff?)$",
+    re.IGNORECASE,
+)
 # The opening of a document: as many blocks as several pages hold.
 _OPENING = 200
 _LONGEST = 250
@@ -50,19 +59,32 @@ def title(doc, graph) -> str:
     """The document's title, or "" when it shows none."""
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
     stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
-    words = set(_WORD.findall(stated.casefold()))
-    if (
-        stated
-        and len(stated) <= _LONGEST
-        and any(not w.isdigit() for w in words)
-        and _borne_out(words, opening)
-    ):
-        return stated
-    for b in opening:
-        if b.kind in {"title", "heading"} and b.parent is None:
-            text = _plain(b.text)
-            return text if len(text) <= _LONGEST and _named(text) else ""
-    return _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+    name = _unfiled(stated, opening)
+    if _borne_out(stated, opening):
+        return name
+    head = next((b for b in opening if b.kind in {"title", "heading"} and b.parent is None), None)
+    if head is not None:
+        text = _plain(head.text)
+        shown = text if len(text) <= _LONGEST and _named(text) else ""
+    else:
+        shown = _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+    # The heading of a text says more than the name of its file, which says more than nothing.
+    return shown or (name if name != stated and _borne_out(name, opening) else "")
+
+
+def _unfiled(name, blocks):
+    """The name of a file without what programs add to it, with a space for each underscore. Where the text speaks of
+    that program or of that file, they belong to the title."""
+
+    def said(words):
+        return any(words in b.text.casefold() for b in blocks)
+
+    bare = name
+    if (program := _PROGRAM.match(name)) and not said("microsoft"):
+        bare = name[program.end() :]
+    if _ENDING.search(bare) and not said(bare.split()[-1].casefold()):
+        bare = _ENDING.sub("", bare)
+    return name if bare == name else " ".join(bare.replace("_", " ").split())
 
 
 def _typed(opening):
@@ -96,10 +118,12 @@ def _typed(opening):
     return text if _named(text) else ""
 
 
-def _borne_out(words, blocks):
-    """Whether two thirds of the words stand in the text. No word holds a space, so each stands within one
+def _borne_out(name, blocks):
+    """Whether two thirds of the words of a title stand in the text. No word holds a space, so each stands within one
     block, and most titles stand in the first ones."""
-    left = words
+    left = words = set(_WORD.findall(name.casefold()))
+    if len(name) > _LONGEST or all(w.isdigit() for w in words):
+        return False
     for b in blocks:
         text = _plain(b.text).casefold()
         left = [w for w in left if w not in text]

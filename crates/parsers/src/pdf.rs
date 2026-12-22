@@ -1,6 +1,6 @@
 use super::{
     media,
-    pdf_evidence::{self, Secondary},
+    pdf_evidence::{self, Doubt, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
@@ -34,12 +34,16 @@ mod arrange;
 pub(super) mod columns;
 #[path = "pdf_compose.rs"]
 mod compose;
+#[path = "pdf_contents.rs"]
+mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
 #[path = "pdf_figure.rs"]
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_grow.rs"]
+mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_links.rs"]
@@ -228,14 +232,62 @@ impl<'a> Positions<'a> {
         best
     }
 
+    /// The running head of a page can say the words of its title in small
+    /// letters. Of the rows with all the letters of a paragraph the one counts
+    /// that has them in its case and, for a heading, in the largest size.
+    fn own(&self, first: std::ops::Range<usize>, key: &str, text: &str) -> std::ops::Range<usize> {
+        type Row = std::ops::Range<usize>;
+        fn letters(text: &str) -> impl Iterator<Item = char> {
+            text.chars().filter(|c| c.is_alphanumeric())
+        }
+        let heading = text.starts_with('#');
+        let alike = |row: &Row| {
+            let shown = row.clone().flat_map(|i| letters(&self.spans[i].text));
+            shown.eq(letters(text))
+        };
+        let size = |row: &Row| {
+            let sizes = row.clone().map(|i| self.spans[i].font_size);
+            if heading {
+                sizes.fold(0., f32::max)
+            } else {
+                0.
+            }
+        };
+        let rank = |row: &Row| (alike(row), size(row));
+        let mut best = (rank(&first), first);
+        let initial = key.chars().next().and_then(|c| self.lengths.get(&c));
+        if best.0.0 && !heading {
+            return best.1;
+        }
+        let sizes = initial
+            .into_iter()
+            .flatten()
+            .take_while(|&&n| n <= key.len());
+        for places in sizes.filter_map(|&n| self.prefixes.get(key.get(..n)?)) {
+            for &i in places.iter().take(MAX_PLACES) {
+                let (row, end) = self.row(i, key);
+                if end == key.len() && row.start != best.1.start {
+                    let rank = rank(&row);
+                    if rank > best.0 {
+                        best = (rank, row);
+                    }
+                }
+            }
+        }
+        best.1
+    }
+
     fn locate(&mut self, text: &str) -> Option<Rect> {
         self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
         while !rest.is_empty() {
-            let (row, end) = self.best(rest);
+            let (mut row, end) = self.best(rest);
             if row.is_empty() {
                 break;
+            }
+            if end == key.len() {
+                row = self.own(row, &key, text);
             }
             self.next = row.end;
             for i in row {
@@ -400,10 +452,13 @@ fn page_text(
         };
         let title = paragraph.trim_start_matches('#');
         let depth = paragraph.len() - title.len();
-        let level = if (1..=6).contains(&depth) && title.starts_with(' ') {
-            Some(depth as u8)
-        } else {
-            None
+        let signed = (1..=6).contains(&depth) && title.starts_with(' ');
+        // An entry of a table of contents is no heading, whatever its type or its tag says.
+        let entry = || doctwill_pdf::pipeline::converters::entry(title.trim_end_matches('*'));
+        let (paragraph, level) = match signed {
+            true if entry() => (title.trim(), None),
+            true => (paragraph, Some(depth as u8)),
+            false => (paragraph, None),
         };
         if let Some(rect) = location
             && paragraph.chars().count() < 140
@@ -436,7 +491,10 @@ fn page_text(
                 out.block(title, Kind::Caption, Source::Page { page }, None)?;
             }
             let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
-            out.block(text, kind, Source::Page { page }, level)?;
+            match kind {
+                Kind::Text => written(out, text, page)?,
+                _ => out.block(text, kind, Source::Page { page }, level)?,
+            }
         }
         if let Some(rect) = location {
             for block in first..out.doc.blocks.len() {
@@ -445,6 +503,13 @@ fn page_text(
         }
     }
     Ok(())
+}
+
+/// Write a paragraph of a page. The entries of its contents have a tab for their leaders.
+fn written(out: &mut Builder, text: &str, page: usize) -> Result<()> {
+    let brief = doctwill_pdf::pipeline::converters::brief(text);
+    let text = brief.as_deref().unwrap_or(text);
+    out.block(text, Kind::Text, Source::Page { page }, None)
 }
 
 // Emit a page which was read in paint order.
@@ -477,7 +542,7 @@ fn painted_page(
                     continue;
                 }
                 tracker.text(&text);
-                out.block(&text, Kind::Text, source.clone(), None)?;
+                written(out, &text, page)?;
             }
             Body::Heading(text, level) => {
                 let text = match desk.take(&text, Some(rect)) {
@@ -547,7 +612,7 @@ fn ruled_page(
                 Some(rest) => rest,
             };
             tracker.text(&s);
-            out.block(&s, Kind::Text, Source::Page { page }, None)?;
+            written(out, &s, page)?;
         }
         for block in idx..out.doc.blocks.len() {
             bbox(boxes, block, rect, height);
@@ -616,6 +681,8 @@ struct View<'p> {
     ruled: bool,
     regions: Option<Vec<ruled::Region>>,
     text: String,
+    /// Why the second reader is asked for another text.
+    doubt: Option<Doubt>,
     /// Whether the text is that of the second reader.
     recovered: bool,
     settled: Option<Settled>,
@@ -662,6 +729,12 @@ impl<'p> View<'p> {
             pdf.body_text(i).map_err(invalid)?
         };
         let text = points.text(&spans, text);
+        // A second reading of the whole stream would put the diagonal
+        // text back into the body, then print it again below.
+        let clear = slanted.is_empty() && drawings.is_empty();
+        let doubt = (clear && readable(pdf, &text))
+            .then(|| Doubt::of(&spans, &text, &pdf.cached_page_content(i).ok()?))
+            .flatten();
         let finish = notes
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|notes| {
@@ -679,6 +752,7 @@ impl<'p> View<'p> {
             ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
             text,
+            doubt,
             recovered: false,
             settled: None,
             plain,
@@ -707,19 +781,16 @@ impl<'p> View<'p> {
         secondary: &mut Secondary,
         all: bool,
     ) {
-        let clear = self.slanted.is_empty() && self.drawings.is_empty();
-        // A second reading of the whole stream would put the diagonal
-        // text back into the body, then print it again below.
-        if clear
-            && readable(pdf, &self.text)
+        if let Some(doubt) = self.doubt.take()
             && let Ok(stream) = pdf.cached_page_content(i)
-            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream)
+            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream, &doubt)
         {
             self.text = alt;
             self.recovered = true;
         }
         if all && !self.empty() {
             let (x, y, x2, y2) = self.media;
+            let clear = self.slanted.is_empty() && self.drawings.is_empty();
             let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
@@ -1289,6 +1360,7 @@ fn write<'p>(
             ruled: direct_grid,
             regions,
             text: md,
+            doubt: _,
             recovered: second,
             settled,
             plain,
@@ -1573,10 +1645,10 @@ fn write<'p>(
                     row_pages.push(page);
                 }
                 let view = text.as_deref().unwrap_or(&md);
-                let (painted, led) = match painted {
-                    Some(compose::Better::Page(parts)) => (Some(parts), None),
-                    Some(compose::Better::View(led)) => (None, Some(led)),
-                    None => (None, None),
+                let (painted, led, tables) = match painted {
+                    Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
+                    Some(compose::Better::View(led, tables)) => (None, led, tables),
+                    None => (None, None, vec![]),
                 };
                 // The first view of the page stays, or only the page as it was
                 // painted is better. The columns are read again only now, so
@@ -1594,11 +1666,16 @@ fn write<'p>(
                     .then(|| side_by_side::recover(pdf, i, &spans, view, plain.as_deref()))
                     .flatten();
                 let painted = painted.filter(|_| columns.is_none());
-                if (painted.is_some() || led.is_some()) && reflowed.last() != Some(&page) {
+                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
+                let (grown, shapes) = grow::place(view, &tables).unzip();
+                let better = painted.is_some() || led.is_some() || grown.is_some();
+                if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
-                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
-                if let Some(parts) = painted {
+                let view = grown.as_deref().unwrap_or(view);
+                let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
+                if let Some(mut parts) = painted {
+                    merged.give(&mut parts);
                     painted_page(
                         out,
                         parts,
@@ -1619,7 +1696,7 @@ fn write<'p>(
                         out,
                         &spans,
                         text,
-                        (ordered, merged::Tables::of(pdf, i)),
+                        (ordered, merged),
                         (page, height),
                         &mut desk,
                         &mut boxes,
@@ -2383,7 +2460,7 @@ mod tests {
             compose::Better::Page(parts) => {
                 Some(parts.into_iter().map(|p| (p.rect, body(p.body))).collect())
             }
-            compose::Better::View(text) => Some(vec![(Rect::new(0., 0., 0., 0.), text)]),
+            compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
         }
     }
 

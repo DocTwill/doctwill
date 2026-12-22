@@ -36,9 +36,13 @@ class _Text:
         self.ids, self.sources, self.places = ids, sources, places
 
     @property
-    def place(self):
-        """Its heading line and its slide. Each slide begins with its title."""
-        return self.head, self.slide
+    def first(self):
+        """Its heading line, its slide and its first block."""
+        return self.head, self.slide, self.ids[0]
+
+    @property
+    def last(self):
+        return self.head, self.slide, self.ids[-1]
 
     def announces(self):
         """Whether it is a title of what stands below it."""
@@ -103,14 +107,15 @@ def beside(parts, lookup, max_size, measure):
     def take(i, step, chosen, limit):
         """Whether table i took these texts, which it does where its passage then has at most `limit` tokens."""
         side = tables[i][step > 0]
-        shown = parts[i][2], parts[i][0].sources[0].get("slide")
+        shown = parts[i][2], parts[i][0].sources[0].get("slide"), parts[i][0].block_ids[0]
         if side:
-            shown = (side[0] if step < 0 else side[-1]).place
+            shown = side[0].first if step < 0 else side[-1].last
         size = sizes[i]
         for text in chosen[::step]:
-            if text.head is not None and text.place != shown:
+            above, below = (text.last, shown) if step < 0 else (shown, text.first)
+            if text.head is not None and not stands(lookup, above, below):
                 size += count(text.head) + 1
-            shown = text.place
+            shown = text.first if step < 0 else text.last
             size += count(text.text) + 1
         if size > limit or (adds_up and size > max_size):
             return False
@@ -187,6 +192,14 @@ def titles(texts):
     return next((n for n, text in enumerate(reversed(texts)) if not text.announces()), len(texts))
 
 
+def stands(lookup, above, below):
+    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block).
+    Each slide begins with its title. Behind another heading the same words can name another section, such as two
+    evenings of a programme with the same title, each below its date."""
+    last, first = lookup[above[2]], lookup[below[2]]
+    return above[:2] == below[:2] and (last.kind != "heading" or last.parent == first.parent)
+
+
 def cut(chunk, head, texts):
     """A chunk with only these of its texts below its heading line."""
     lines = [text.text for text in texts]
@@ -252,15 +265,15 @@ def _shared(lookup, chunk, _, head, above, below):
     table = _Text(
         head, slide, own, chunk.block_ids, chunk.sources, [(0, len(own)), *_places(lookup, others, own)]
     )
-    lines, places, sources, at, shown = [], {}, [], 0, None
+    lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
     for text in (*above, table, *below):
         if lines and text.slide != shown[1]:
             lines.append("")
             at += 1
-        if text.head is not None and text.place != shown:
+        if text.head is not None and not stands(lookup, shown, text.first):
             lines.append(text.head)
             at += len(text.head) + 1
-        shown = text.place
+        shown = text.last
         for key, source, (a, b) in zip(text.ids, text.sources, text.places, strict=True):
             if key not in places:
                 places[key] = (at + a, at + b)

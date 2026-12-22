@@ -43,6 +43,28 @@ pub(super) struct Table {
     pub(super) cell: Cell,
 }
 
+/// A cell with the edge at its right, if its row names one, and whether it continues the cell above.
+struct Ended {
+    right: Option<i32>,
+    above: bool,
+    cell: Cell,
+}
+
+/// The cells of a row. One that continues the cell before it only moves the edge of that cell.
+fn ended((cells, shape): (Vec<Cell>, Rc<Shape>)) -> Vec<Ended> {
+    let mut row: Vec<Ended> = Vec::with_capacity(cells.len());
+    for (i, cell) in cells.into_iter().enumerate() {
+        let edge = shape.edges.get(i).copied();
+        let right = edge.map(|edge| edge.right);
+        let Edge { left, above, .. } = edge.unwrap_or_default();
+        match row.last_mut() {
+            Some(before) if left && cell.blank() => before.right = right,
+            _ => row.push(Ended { right, above, cell }),
+        }
+    }
+    row
+}
+
 /// A cell of the row above, as far as a merged cell can continue it.
 struct Above {
     end: usize,
@@ -90,29 +112,31 @@ impl Table {
                 .count(),
             ..Plan::default()
         };
-        let edges = |(cells, shape): &(Vec<Cell>, Rc<Shape>)| {
-            let edges = shape.edges.iter().take(cells.len());
-            edges.map(|edge| edge.right).collect::<Vec<_>>()
+        let rows: Vec<Vec<Ended>> = self.rows.into_iter().map(ended).collect();
+        let edges = |row: &Vec<Ended>| -> Vec<i32> {
+            let edges = row.iter().filter_map(|cell| cell.right);
+            edges.collect()
         };
-        let mut ends: Vec<i32> = self.rows.iter().flat_map(edges).collect();
+        let mut ends: Vec<i32> = rows.iter().flat_map(edges).collect();
         ends.sort_unstable();
         ends.dedup_by(|next, first| next.saturating_sub(*first) <= NEAR);
+        let mut ends: Vec<f64> = ends.into_iter().map(f64::from).collect();
+        // Only edges of different rows can be one.
+        if rows.iter().all(|row| row.len() < ends.len()) {
+            let edges = rows.iter().map(|row| edges(row).into_iter().map(f64::from));
+            crate::edges::join(&mut ends, edges);
+        }
         let mut above: HashMap<usize, Above> = HashMap::new();
-        for (r, (cells, shape)) in self.rows.into_iter().enumerate() {
-            let mut places: Vec<(usize, usize, bool, Cell)> = vec![];
-            for (i, cell) in cells.into_iter().enumerate() {
-                let edge = shape.edges.get(i).copied();
+        for (r, cells) in rows.into_iter().enumerate() {
+            let mut places: Vec<(usize, usize, bool, Cell)> = Vec::with_capacity(cells.len());
+            for Ended { right, above, cell } in cells {
                 let start = places.last().map_or(0, |place| place.1);
-                let end = edge.map_or(0, |edge| ends.partition_point(|end| *end <= edge.right));
-                let end = end.max(start + 1);
+                let right = right.map_or(f64::NEG_INFINITY, f64::from);
+                let end = ends.partition_point(|&end| end <= right).max(start + 1);
                 if end > MAX_COLUMNS {
                     return Err(Error::Limit("max_cells", limits.max_cells));
                 }
-                let edge = edge.unwrap_or_default();
-                match places.last_mut() {
-                    Some(before) if edge.left && cell.blank() => before.1 = end,
-                    _ => places.push((start, end, edge.above, cell)),
-                }
+                places.push((start, end, above, cell));
             }
             plan.columns = plan.columns.max(places.last().map_or(0, |place| place.1));
             *left = left
