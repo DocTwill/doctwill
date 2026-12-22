@@ -61,6 +61,71 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b""):
     return compound_file({name: text.ljust(4096, b"\0") for name, text in streams.items() if text})
 
 
+def officeart(kind, body, instance=0, version=15):
+    """A record of a drawing, after [MS-ODRAW]."""
+    return struct.pack("<HHI", instance << 4 | version, kind, len(body)) + body
+
+
+def shape(number, text, *flags, about=0):
+    """A shape and the number of its text. Each of the flags stands in a property table of its own."""
+    tables = [(0xF00B, [(0x80, text << 16), *((0x3BF, value) for value in flags[:1])])]
+    tables += [(0xF122, [(0x3BF, value)]) for value in flags[1:]]
+    body = officeart(0xF00A, struct.pack("<II", number, about), version=2)
+    for kind, entries in tables:
+        entry = b"".join(struct.pack("<HI", *entry) for entry in entries)
+        body += officeart(kind, entry, len(entries), 3)
+    return officeart(0xF004, body)
+
+
+def group(number, inner, *flags):
+    """A group of shapes. Its first shape stands for the group."""
+    return officeart(0xF003, shape(number, 0, *flags, about=1) + inner)
+
+
+def box(text, properties=b"", record=shape, top=0):
+    """A character that a text box is anchored to, for `boxed`. `record` gives the drawing of the shape with this
+    number and this text, whose outermost shape has a number that is higher by `top`."""
+    return [(text, b"")] if isinstance(text, str) else text, properties, record, top
+
+
+def boxed(body, header=(), first=(), tables=(), **more):
+    """A Word 97 file whose body holds runs and boxes, as its header does, and the header of a first page that is
+    not on show."""
+    stories, tables, drawings = {}, list(tables), officeart(0xF000, b"")
+    if header or first:
+        header = [*header, ("\r", b""), *first, ("\r", b"")]
+    for label, (runs, own, story, texts, places) in enumerate(
+        [(body, BODY, BOXES, 0x25A, 0x1DA), (header, HEADERS, HEADER_BOXES, 0x26A, 0x1E2)]
+    ):
+        ends, entries, spots, shapes, at = [0], b"", [], shape(1024 * label + 1024, 0, about=5), 0
+        for i, item in enumerate(runs):
+            if len(item) == 4:
+                text, properties, record, top = item
+                number = 1024 * label + 1040 + 16 * i
+                stories.setdefault(story, []).extend([*text, ("\r", b"")])
+                ends.append(ends[-1] + sum(len(text) for text, _ in text) + 1)
+                entries += struct.pack("<8xHIII", 0, 0, number, 0)
+                shapes += record(number, len(ends) - 1)
+                spots.append((at, struct.pack("<I22x", number + top)))
+                item = ("\x08", SPECIAL + properties)
+            stories.setdefault(own, []).append(item)
+            at += len(item[0])
+        if spots:
+            stories[story].append(("\r", b""))
+            plc = struct.pack(f"<{len(ends) + 1}I", *ends, ends[-1] + 1)
+            tables.append((texts, plc + entries + struct.pack("<8xH12x", 1)))
+            plc = struct.pack(f"<{len(spots) + 1}I", *(cp for cp, _ in spots), at)
+            tables.append((places, plc + b"".join(place for _, place in spots)))
+            drawings += bytes([label]) + officeart(0xF002, officeart(0xF003, shapes))
+    if header:
+        # Six separators, then the headers and footers of the section: even, odd, first.
+        size = sum(1 if len(item) == 4 else len(item[0]) for item in header)
+        mine = size - sum(1 if len(item) == 4 else len(item[0]) for item in [*first, ("\r", b"")])
+        cps = [0] * 8 + [mine] * 3 + [size] * 3
+        tables.append((0xF2, struct.pack("<14I", *cps)))
+    return word_97(stories, tables=[*tables, (0x22A, drawings)], **more)
+
+
 @pytest.mark.parametrize("wide", [False, True])
 def test_characters_inserted_from_a_symbol_font(tmp_path, wide):
     fonts = ["Times New Roman", "Symbol", "Wingdings", "Company Signs"]
@@ -80,9 +145,9 @@ def test_characters_inserted_from_a_symbol_font(tmp_path, wide):
         ("(", symbol(1, 0xF0B0) + HIDDEN),
         ("no more\r", b""),
     ]
-    remark = [("Below ", b""), ("(", mu), ("m\r", b"")]
+    remark = box([("Below ", b""), ("(", mu), ("m", b"")])
     path = tmp_path / "dose.doc"
-    path.write_bytes(word_97({BODY: body, BOXES: remark}, fonts, wide))
+    path.write_bytes(boxed([remark, *body], fonts=fonts, wide=wide))
     line = "Dose 15 μg (daily) 🗹🗹 done A€\ufffd\ufffd and no more"
     doc = doctwill.load(path)
     assert line in doc.content and "Below μm" in doc.content
@@ -288,9 +353,9 @@ def test_boxes_and_lists_of_an_old_word_form_show_their_state(tmp_path, wide):
         *form.field("FORMDROPDOWN"),
         ("nothing else.\r", b""),
     ]
-    remark = [*form.field("FORMCHECKBOX", 1), (" in a box.\r", b"")]
+    remark = box([*form.field("FORMCHECKBOX", 1), (" in a box.", b"")])
     path = tmp_path / "form.doc"
-    path.write_bytes(word_97({BODY: body, BOXES: remark}, wide=wide, data=form.data))
+    path.write_bytes(boxed([*body[:-1], remark, body[-1]], wide=wide, data=form.data))
     paragraphs, passages, units = shown(path)
     assert paragraphs == [
         "Married: ☒ yes ☐ no ☒ not said.",
@@ -312,14 +377,15 @@ def test_hidden_and_deleted_fields_of_an_old_word_form_stay_out(tmp_path):
         (".\r", b""),
         *form.field("FORMCHECKBOX", 1, properties=HIDDEN),
         ("LEAK c\r", HIDDEN),
+        box([*form.field("FORMCHECKBOX", 1), ("LEAK d", b"")], HIDDEN),
         ("SEEN three.\r", b""),
     ]
     path = tmp_path / "form.doc"
-    path.write_bytes(word_97({BODY: body}, data=form.data))
+    path.write_bytes(boxed(body, data=form.data))
     paragraphs, passages, units = shown(path)
     assert paragraphs == ["SEEN one SEEN two.", "SEEN three."]
     assert not [text for text in passages + units if "LEAK" in text or "☒" in text]
-    assert doctwill.load(path).metadata["hidden_content"] == {"text": 2}
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 2, "shapes": 1}
 
 
 @pytest.mark.parametrize("wide", [False, True])
@@ -346,3 +412,120 @@ def test_deleted_text_leaves_the_notes_of_a_word_97_file(tmp_path, wide):
     ]
     assert not [text for text in passages + units if "LEAK" in text]
     assert "hidden_content" not in doctwill.load(path).metadata
+
+
+# That Word does not show a shape, and that this flag counts ([MS-ODRAW] §2.3.4.44).
+HIDE = 0x20002
+
+
+def checked(path, seen, shapes=None):
+    """Every box on show comes, and no other. `shapes` counts those that Word hides."""
+    doc = doctwill.load(path)
+    paragraphs, passages, units = shown(path)
+    for texts in (paragraphs, passages, units):
+        assert not [text for text in texts if "LEAK" in text]
+        assert all(any(words in text for text in texts) for words in seen)
+    assert doc.metadata.get("hidden_content", {}).get("shapes") == shapes
+    return doc
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_text_boxes_that_word_97_hides_stay_out(tmp_path, wide):
+    body = [
+        ("SEEN 0", b""),
+        box("SEEN 1"),
+        box("LEAK", record=lambda n, t: shape(n, t, HIDE)),
+        # The flag alone does not count.
+        box("SEEN 2", record=lambda n, t: shape(n, t, 2)),
+        box("SEEN 3", record=lambda n, t: shape(n, t, 0x20000, 1 << 31)),
+        box("LEAK", record=lambda n, t: shape(n, t, HIDE, 1 << 31)),
+        box("LEAK", record=lambda n, t: shape(n, t, 1 << 31, HIDE)),
+        box("SEEN 4", record=lambda n, t: group(n + 1, shape(n, t)), top=1),
+        box("LEAK", record=lambda n, t: group(n + 1, shape(n, t), HIDE), top=1),
+        box("LEAK", record=lambda n, t: group(n + 2, group(n + 1, shape(n, t)), HIDE), top=2),
+        # A box that goes on in another one, which is hidden.
+        box("LEAK", record=lambda n, t: group(n + 1, shape(n, t) + shape(n + 2, t, HIDE)), top=1),
+        box("LEAK", HIDDEN),
+        box([("LEAK\rLEAK (", b""), ("(", symbol(0, 0xF06D)), (" SEEN", HIDDEN)], HIDDEN),
+        # These are gone or not in use, not hidden.
+        ("\x13 IF 1 = 2 ", b""),
+        box("LEAK"),
+        ("\x14\x15", b""),
+        box("LEAK", DELETED),
+        box("LEAK", record=lambda n, t: shape(n, t, about=8)),
+        box([("SEEN 5", b""), (" LEAK", HIDDEN), (" LEAK", DELETED)]),
+        (".\r", b""),
+    ]
+    path = tmp_path / "boxes.doc"
+    path.write_bytes(boxed(body, fonts=["Symbol"], wide=wide))
+    doc = checked(path, [f"SEEN {i}" for i in range(6)], 8)
+    assert doc.content.count("SEEN") == 6 and "μ" not in doc.content
+    assert not doc.warnings and "incomplete" not in doc.metadata
+
+
+def test_text_boxes_of_the_headers_of_a_word_97_file(tmp_path):
+    hidden = box("LEAK", record=lambda n, t: shape(n, t, HIDE))
+    path = tmp_path / "headers.doc"
+    path.write_bytes(
+        boxed(
+            [("SEEN 1", b""), box("SEEN 2"), hidden, (".\r", b"")],
+            [("SEEN 3", b""), box("SEEN 4"), hidden, box("LEAK", HIDDEN)],
+            [("LEAK", b""), box("LEAK")],
+        )
+    )
+    doc = checked(path, [f"SEEN {i}" for i in range(1, 5)], 3)
+    assert not doc.warnings
+
+
+def damaged(file, pair, *values):
+    """The file with other values where the file information block names a part of the table stream."""
+    at = file.index(struct.pack("<HH", 0xA5EC, 0x00C1)) + pair
+    return file[:at] + struct.pack("<II", *values) + file[at + 8 :]
+
+
+def test_text_boxes_that_cannot_be_checked_stay_out(tmp_path):
+    body = [("SEEN 1", b""), box("LEAK"), (".\r", b"")]
+    short = officeart(0xF004, officeart(0xF00A, bytes(8), version=2) + officeart(0xF00B, b"", 9, 3))
+    file = boxed(body)
+    files = {
+        "no text of its shape": boxed([body[0], box("LEAK", record=lambda n, t: b""), body[2]]),
+        "no place of its shape": boxed([body[0], box("LEAK", top=5), body[2]]),
+        "no drawing": damaged(file, 0x22A, 0, 0),
+        "no places": damaged(file, 0x1DA, 0, 0),
+        "a drawing that ends early": boxed(
+            [body[0], box("LEAK", record=lambda n, t: shape(n, t) + short), body[2]]
+        ),
+        "an unreadable list of sections": damaged(file, 0xCA, 1 << 24, 20),
+        "no table stream of this name": damaged(file, 10, 0x200, 0),
+    }
+    for name, file in files.items():
+        path = tmp_path / "boxes.doc"
+        path.write_bytes(file)
+        doc = checked(path, ["SEEN 1"])
+        assert any("text boxes" in warning for warning in doc.warnings), name
+        assert doc.metadata["incomplete"] is True, name
+
+
+def test_deleted_text_leaves_a_word_97_file_without_notes(tmp_path):
+    body = [("SEEN 1", b""), box([("SEEN 2", b""), (" LEAK", DELETED)]), (".\r", b"")]
+    path = tmp_path / "deleted.doc"
+    path.write_bytes(boxed(body))
+    checked(path, ["SEEN 1", "SEEN 2"])
+    path.write_bytes(boxed([("SEEN 1.\r", b"")], [("SEEN 2", b""), (" LEAK", DELETED)]))
+    checked(path, ["SEEN 1", "SEEN 2"])
+
+
+def test_a_hidden_box_that_shares_its_text_with_the_body(tmp_path):
+    # A fast save can use the same bytes twice, so they cannot leave the file.
+    hidden = box("one word", record=lambda n, t: shape(n, t, HIDE))
+    body = [("one word", b""), ("\r", b""), hidden, (".\r", b"")]
+    text, start = len("one word\r\x08.\r"), 2 * 2048
+    pieces = [(0, start), (text, start), (text + len("one word\r"), start + 8), (text + 11, 0)]
+    clx = struct.pack("<4I", *(cp for cp, _ in pieces)) + b"".join(
+        struct.pack("<HIH", 0, at | 0x40000000, 0) for _, at in pieces[:3]
+    )
+    path = tmp_path / "shared.doc"
+    path.write_bytes(boxed(body, tables=[(0x1A2, struct.pack("<BI", 2, len(clx)) + clx)]))
+    doc = doctwill.load(path)
+    assert doc.content.count("one word") == 1
+    assert any("text boxes" in warning for warning in doc.warnings)

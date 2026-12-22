@@ -2,7 +2,10 @@
 //! BLIPs independently of the text. Mask only complete pictures proved
 //! hidden, in the reader's private copy, before that scan or any OCR.
 //! Unknown offsets, incomplete records and shared visible images stay.
-use super::records::{Part, long, part, take, word};
+use super::{
+    boxes::Boxes,
+    records::{Part, State, long, part, take, word},
+};
 use crate::ppt_pictures::{records, shape, shape_cropped, shape_zero_size};
 use doctwill_core::Builder;
 use office_oxide::{
@@ -29,7 +32,8 @@ struct Uses {
 #[derive(Default)]
 pub(super) struct Anchors {
     inline: HashMap<u32, Uses>,
-    floating: [HashMap<usize, bool>; 2],
+    floating: [HashMap<usize, State>; 2],
+    pub boxes: Boxes,
 }
 
 #[derive(Default)]
@@ -43,7 +47,8 @@ pub(super) struct Hidden {
 }
 
 impl Anchors {
-    pub fn add(&mut self, anchor: Anchor, hidden: bool) {
+    pub fn add(&mut self, anchor: Anchor, state: State) {
+        let hidden = state != State::Shown;
         match anchor {
             Anchor::Inline(at) => {
                 let uses = self.inline.entry(at).or_default();
@@ -51,10 +56,15 @@ impl Anchors {
                 uses.shown |= !hidden;
             }
             Anchor::Floating(kind @ (Part::Body | Part::Header), cp) => {
-                self.floating[usize::from(kind == Part::Header)].insert(cp, hidden);
+                self.floating[usize::from(kind == Part::Header)].insert(cp, state);
             }
             Anchor::Floating(..) => {}
         }
+    }
+
+    /// What Word does with the text of a box, or of any other story.
+    pub fn state(&mut self, streams: (&[u8], &[u8]), kind: Part, number: usize) -> State {
+        self.boxes.state(streams, &self.floating, kind, number)
     }
 
     pub fn resolve(self, doc: &[u8], table: &[u8], data: &[u8]) -> Hidden {
@@ -231,7 +241,7 @@ fn fspa_bounds(plc: &[u8]) -> HashMap<u32, bool> {
 }
 
 /// Check that every sequential Escher record in `buf` fits cleanly without truncation.
-fn escher_complete(buf: &[u8]) -> bool {
+pub(super) fn escher_complete(buf: &[u8]) -> bool {
     let mut at = 0;
     while at < buf.len() {
         let Some(len) = long(buf, at + 4).and_then(|n| (at + 8).checked_add(n as usize)) else {
@@ -251,7 +261,7 @@ fn escher_complete(buf: &[u8]) -> bool {
 fn floating_cut(
     doc: &[u8],
     table: &[u8],
-    anchors: &[HashMap<usize, bool>; 2],
+    anchors: &[HashMap<usize, State>; 2],
     data: &[u8],
     safe_ranges: &mut Vec<Range<usize>>,
     unsafe_ranges: &mut Vec<Range<usize>>,
@@ -408,14 +418,15 @@ fn floating_cut(
 
 /// A PlcfSpa maps anchor CPs to OfficeArt shape ids (§2.8.27). A
 /// malformed drawing with two anchors must not hide a visible use.
-fn placements(plc: &[u8], anchors: &HashMap<usize, bool>) -> HashMap<u32, bool> {
+fn placements(plc: &[u8], anchors: &HashMap<usize, State>) -> HashMap<u32, bool> {
     let count = plc.len().saturating_sub(4) / 30;
     let mut ids = HashMap::new();
     for i in 0..count {
         if let Some(cp) = long(plc, 4 * i)
-            && let Some(&hidden) = anchors.get(&(cp as usize))
+            && let Some(&state) = anchors.get(&(cp as usize))
             && let Some(id) = long(plc, 4 * (count + 1) + 26 * i)
         {
+            let hidden = state != State::Shown;
             ids.entry(id).and_modify(|h| *h &= hidden).or_insert(hidden);
         }
     }
@@ -453,7 +464,7 @@ fn drawing(body: &[u8], ids: &HashMap<u32, bool>, uses: &mut HashMap<usize, Uses
 fn floating(
     doc: &[u8],
     table: &[u8],
-    anchors: &[HashMap<usize, bool>; 2],
+    anchors: &[HashMap<usize, State>; 2],
     data: &[u8],
     protected: &[Range<usize>],
     result: &mut Hidden,

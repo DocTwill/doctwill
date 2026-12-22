@@ -24,17 +24,17 @@ const USER_EDIT_ATOM: u16 = 0x0FF5;
 const CURRENT_USER_ATOM: u16 = 0x0FF6;
 const PERSIST_DIRECTORY_ATOM: u16 = 0x1772;
 const BSTORE: u16 = 0xF001;
-const GROUP: u16 = 0xF003;
-const SHAPE: u16 = 0xF004;
+pub(crate) const GROUP: u16 = 0xF003;
+pub(crate) const SHAPE: u16 = 0xF004;
 const FBSE: u16 = 0xF007;
-const FSP: u16 = 0xF00A;
+pub(crate) const FSP: u16 = 0xF00A;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_ANCHOR: u16 = 0xF010;
 const DRAWING: u16 = 0x040C;
 const DG_CONTAINER: u16 = 0xF002;
 const MAX_EDIT_CHAIN: usize = 4096;
 /// The property tables of a shape: primary, secondary and tertiary.
-const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+pub(crate) const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
 /// Crop properties ([MS-ODRAW] §2.3.23.1–4): top, bottom, left, right (16.16 fixed point).
 const CROP_TOP: u16 = 0x0100;
 const CROP_RIGHT: u16 = 0x0103;
@@ -42,8 +42,8 @@ const CROP_RIGHT: u16 = 0x0103;
 const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
 /// The flags of a group or shape, and `fHidden` together with the bit that says it is set.
-const FLAGS: u16 = 0x03BF;
-const HIDDEN: u32 = 0x0002_0002;
+pub(crate) const FLAGS: u16 = 0x03BF;
+pub(crate) const HIDDEN: u32 = 0x0002_0002;
 /// `OfficeArtFSP.grfPersistent` bit 2 (`fPatriarch`, [MS-ODRAW] §2.2.40).
 const PATRIARCH: u8 = 0x04;
 /// What hides the shapes of a hidden slide, which the Office reader leaves out whole.
@@ -368,7 +368,7 @@ pub(crate) fn records(data: &[u8]) -> impl Iterator<Item = (u16, u16, u16, &[u8]
 }
 
 /// The entries of property tables: the property, whether its value stands elsewhere, the value.
-fn properties<'a>(
+pub(crate) fn properties<'a>(
     tables: impl Iterator<Item = (u16, u16, u16, &'a [u8])>,
 ) -> impl Iterator<Item = (u16, bool, u32)> {
     tables.flat_map(|(_, instance, _, data)| {
