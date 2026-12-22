@@ -9,7 +9,8 @@
 //! of the file, an empty `TextCharsAtom` after each such header, and moves every stream offset behind
 //! it ([MS-PPT] `CurrentUserAtom`, `UserEditAtom`, `PersistDirectoryAtom`), so both ways of
 //! counting agree.
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use doctwill_core::quietly;
+use std::io::{Cursor, Read, Seek, Write};
 use std::ops::Range;
 
 const DOCUMENT: u16 = 0x03E8;
@@ -184,8 +185,9 @@ type Held = cfb::CompoundFile<Cursor<Vec<u8>>>;
 
 fn write(file: &mut Held, path: &str, data: &[u8]) -> Option<()> {
     let mut stream = file.open_stream(path).ok()?;
-    stream.set_len(data.len() as u64).ok()?;
-    stream.seek(SeekFrom::Start(0)).ok()?;
+    // The directory of a damaged file can give the stream more bytes than its sectors hold. Empty,
+    // it gets new sectors, and nothing depends on that number.
+    stream.set_len(0).ok()?;
     stream.write_all(data).ok()?;
     stream.flush().ok()
 }
@@ -204,12 +206,21 @@ fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2])> {
     Some((file, paths))
 }
 
+/// What `work` makes of a copy of the deck. The library that writes compound files may panic over a
+/// damaged one, which can still be read as it is.
+fn rewritten(work: impl FnOnce() -> Option<Held>) -> Option<Vec<u8>> {
+    let file = quietly(work).ok().flatten()?;
+    Some(file.into_inner().into_inner())
+}
+
 /// A copy of the deck with another main stream, or `None` when the file cannot be rewritten safely.
 pub(crate) fn replaced(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
-    let (mut file, [main, _]) = open(bytes)?;
-    write(&mut file, main, stream)?;
-    file.flush().ok()?;
-    Some(file.into_inner().into_inner())
+    rewritten(|| {
+        let (mut file, [main, _]) = open(bytes)?;
+        write(&mut file, main, stream)?;
+        file.flush().ok()?;
+        Some(file)
+    })
 }
 
 /// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
@@ -217,6 +228,11 @@ pub(crate) fn replaced(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
 /// reads the original as before. `stream` is the main stream of the deck.
 pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
     let (stream, slots) = padded(stream)?;
+    rewritten(|| with_slots(bytes, &stream, &slots))
+}
+
+/// The deck with this main stream, in which everything behind each of `slots` has moved.
+fn with_slots(bytes: &[u8], stream: &[u8], slots: &[usize]) -> Option<Held> {
     let (mut file, [main, user]) = open(bytes)?;
     // The offset of the current edit is moved only in the CurrentUserAtom of a clear file; without
     // one the shared reader looks for the last edit itself, which the new atoms do not hide.
@@ -227,14 +243,14 @@ pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let current = current.filter(|_| token == Some(CLEAR));
-    write(&mut file, main, &stream)?;
+    write(&mut file, main, stream)?;
     if let Some(mut data) = current {
-        let offset = moved(&slots, long(&data, 16)?)?;
+        let offset = moved(slots, long(&data, 16)?)?;
         put(&mut data, 16, offset);
         write(&mut file, user, &data)?;
     }
     file.flush().ok()?;
-    Some(file.into_inner().into_inner())
+    Some(file)
 }
 
 #[cfg(test)]
