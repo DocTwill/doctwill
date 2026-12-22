@@ -422,6 +422,98 @@ def test_notes_take_the_number_the_reader_sees():
     assert doc.tables[0]["cells"][0]["text"] == "Limit"
 
 
+NOTE = '<w:{0} w:id="{1}"{2}>{3}</w:{0}>'.format
+
+
+def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
+    """Word shows a footnote on the page of its mark and a comment beside its words. At the end of the
+    document they would stand under the last heading, in a passage without the text that they are about."""
+    title = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/></w:style>'
+    head = '<w:pStyle w:val="H"/>'
+    data = word(
+        paragraph("Prices", head)
+        + paragraph(run("Forty euros") + reference("footnote", 1) + run(" each.") + reference("comment", 1))
+        + paragraph("Dates", head)
+        + paragraph(run("Due on Monday.") + reference("endnote", 1) + reference("comment", 2))
+        + paragraph(run("Paid later.") + reference("footnote", 1) + reference("footnote", 2))
+        + paragraph("Last chapter", head)
+        + paragraph("Final words."),
+        styles=title,
+        footnotes=NOTE("footnote", 1, "", paragraph("Without tax."))
+        + NOTE("footnote", 2, "", paragraph("In cash.") + paragraph("Or by card.")),
+        endnotes=NOTE("endnote", 1, "", paragraph("A bank holiday.")),
+        comments=NOTE("comment", 1, ' w:author="Ada"', paragraph("Check forty."))
+        + NOTE("comment", 2, ' w:author="Bob"', paragraph("Check Monday.")),
+    )
+    doc = read(data)
+    assert [block_text(doc, block) for block in doc.blocks] == [
+        "# Prices",
+        "Forty euros[^1] each.",
+        "[^1]: Without tax.",
+        "**Comment (Ada):** Check forty.",
+        "# Dates",
+        "Due on Monday.[^i]",
+        "**Comment (Bob):** Check Monday.",
+        "Paid later.[^1][^2]",
+        "[^2]: In cash.\n\n    Or by card.",
+        "# Last chapter",
+        "Final words.",
+        "[^i]: A bank holiday.",
+    ]
+    assert [b["source"]["element"] for b in doc.blocks[:11]] == list(range(1, 12))
+    file = tmp_path / "notes.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file, chunk_size=60)
+    prices = next(c["text"] for c in result.chunks if "Forty euros" in c["text"])
+    assert "Without tax." in prices and "Check forty." in prices and "Check Monday." not in prices
+    texts = "\n".join(c["text"] for c in result.chunks)
+    assert texts.index("Check Monday.") < texts.index("Last chapter") < texts.index("Final words.")
+
+
+def test_notes_of_lists_and_tables_keep_to_their_item_and_table():
+    look = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
+    notes = "".join(NOTE("footnote", i, "", paragraph(f"Note {i}.")) for i in range(1, 8))
+    comments = "".join(NOTE("comment", i, "", paragraph(f"Remark {i}.")) for i in range(1, 3))
+    nut = paragraph(run("Nut") + reference("footnote", 5))
+    body = (
+        listed(run("Cut") + reference("footnote", 1))
+        + listed(run("Sew") + reference("comment", 1), 1)
+        + listed(run("Iron") + reference("footnote", 2), 1)
+        + listed("Pack")
+        # A single entry with a label is a paragraph of its own.
+        + paragraph("Between")
+        + listed(run("Ship") + reference("footnote", 3))
+        + paragraph(run("Table 1: Sizes") + reference("footnote", 4))
+        + paragraph("")
+        + table([nut, paragraph(run("4") + reference("comment", 2))])
+        + paragraph("After it.")
+        + table([paragraph(run("Bolt") + reference("footnote", 6)), paragraph("7")])
+        + paragraph("Table 2: Masses")
+        + paragraph(run("End") + reference("footnote", 7))
+    )
+    doc = read(word(body, numbering=look, footnotes=notes, comments=comments))
+    assert [block_text(doc, block) for block in doc.blocks] == [
+        (
+            "1. Cut[^1]\n   [^1]: Note 1.\n   - a) Sew\n     **Comment:** Remark 1.\n"
+            "   - b) Iron[^2]\n     [^2]: Note 2.\n2. Pack"
+        ),
+        "Between",
+        "3. Ship[^3]",
+        "[^3]: Note 3.",
+        "Table 1: Sizes[^4]",
+        "| Nut[^5] | 4 |\n| --- | --- |",
+        "[^4]: Note 4.",
+        "[^5]: Note 5.",
+        "**Comment:** Remark 2.",
+        "After it.",
+        "| Bolt[^6] | 7 |\n| --- | --- |",
+        "Table 2: Masses",
+        "[^6]: Note 6.",
+        "End[^7]",
+        "[^7]: Note 7.",
+    ]
+
+
 def notes_of(body, settings="", footnotes=(), endnotes=()):
     """The lines of a document with the given notes, as (id, text) pairs."""
     note = '<w:{0} w:id="{1}"><w:p><w:r><w:{0}Ref/></w:r>{2}</w:p></w:{0}>'.format
@@ -473,13 +565,12 @@ def test_notes_that_restart_keep_marks_of_their_own():
     restart = '<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>'
     body = paragraph(first, "<w:sectPr/>") + paragraph(second) + "<w:sectPr/>"
     lines = notes_of(body, restart, footnotes=notes)
-    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
-    assert {"[^1]: one", "[^1-2]: two", "[^2]: three"} <= set(lines)
+    assert lines == ["First[^1]", "[^1]: one", "Second[^1-2] third[^2]", "[^1-2]: two", "[^2]: three"]
     # Numbers restart on each page that the file marks.
     restart = '<w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr>'
     page = "<w:r><w:lastRenderedPageBreak/></w:r>"
     lines = notes_of(paragraph(first) + paragraph(page + second), restart, footnotes=notes)
-    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
+    assert lines == ["First[^1]", "[^1]: one", "Second[^1-2] third[^2]", "[^1-2]: two", "[^2]: three"]
 
 
 @pytest.mark.parametrize(
@@ -1104,7 +1195,9 @@ def test_wordprocessingml_2003_xml_reads_prose_tables_and_hides_vanished_text(ex
     assert "**Summary**" in doc.content
     assert "[Spec](https://example.org/spec)" in doc.content
     assert "Running Header" in doc.content
-    assert "Comment (Alice)" in doc.content and "Check figures" in doc.content
+    # The comment stands below its paragraph, before the next one.
+    remark = doc.content.index("**Comment (Alice):** Check figures")
+    assert doc.content.index("**Summary**") < remark < doc.content.index("Intro before inline table")
     assert len(doc.tables) == 1
     assert 'colspan="2"' in doc.content and "Quarter" in doc.content
     assert "Q1" in doc.content and "120" in doc.content

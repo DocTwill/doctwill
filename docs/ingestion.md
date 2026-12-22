@@ -256,6 +256,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 - A phrase that a PDF links line by line is one Markdown link. Where two link areas cover a line, the one that covers more of it gives the address.
 - Word tables that are nested more than 32 levels deep are read as paragraphs of the cell around them, so their text is kept.
 - Word text follows the accepted-revisions view where supported. Deleted and hidden text is left out. A paragraph whose mark is deleted, or hidden with nothing else that shows, runs into the next paragraph, so a list item that Word does not show takes no line and no number.
+- In a DOCX file a footnote or a comment follows the paragraph, the list item or the table that refers to it, as Word shows it beside that text. A caption stays next to its table. Endnotes stand at the end, where Word prints them.
 - Word footnotes and endnotes use Markdown labels such as `[^1]`. Formats, starts, restarts and custom marks can change the label. A repeated mark receives a suffix such as `[^1-2]`. Page boundaries depend on breaks recorded in the document.
 
 `metadata["properties"]` holds the title, subject, author, keywords, description, category and dates that a PDF, Office, OpenDocument or DWG file states about itself. A scan or a template can have a title and no other text. The values are copied as stored and are not part of the content. Check them before you use them as facts, because many programs write a default title.
