@@ -615,6 +615,25 @@ LIST = 'Set d = CreateObject("Scripting.Dictionary")\n'
             f'p = Split("{HOME};D:\\Zebra", ";")\nWorkbooks.Open p(0) & "\\Maria Zebra\\a.xlsx"',
             ["opens the file p(0) & “\\[folder]\\a.xlsx”"],
         ),
+        # The names in the list of a loop stand where its variable does.
+        (
+            "",
+            (
+                'For Each who In Array("Maria Zebra", "Karl Zebra")\n'
+                '  Workbooks.Open "D:\\Plans\\" & who & "\\a.xlsx"\nNext'
+            ),
+            ["for each who in the list “[folder]”, “[folder]”", "“[folder]\\” & who & “\\a.xlsx”"],
+        ),
+        (
+            "",
+            'For Each who In Split("Maria Zebra;Karl Zebra", ";")\n  MkDir "D:\\Plans\\" & who\nNext',
+            ["for each who in the parts of “[folder]” between “;”"],
+        ),
+        (
+            "",
+            'For Each depot In Array("North", "South")\n  Workbooks.Open "D:\\Zebra\\" & depot & ".xlsx"\nNext',
+            ["for each depot in the list “North”, “South”", "“[folder]\\” & depot & “.xlsx”"],
+        ),
     ],
 )
 def test_a_path_goes_through_records_and_lists(tmp_path, before, code, shown):

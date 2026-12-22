@@ -470,7 +470,16 @@ pub(super) fn masks(values: &Values, t: &Words) -> Masks {
     commands(t, &mut |fact, t| {
         masks.extend(given(values, t, fact.into()))
     });
+    // The names in the list of a loop stand where its variable does.
+    if let Some((name, list)) = through(t) {
+        masks.extend(given(values, list, values.facts(name)));
+    }
     masks
+}
+/// The variable of a loop and what it goes through.
+fn through<'t, 'a>(t: &'t Words<'a>) -> Option<(&'t str, &'t Words<'a>)> {
+    let each = t.key(0) == "for" && t.key(1) == "each" && t.key(3) == "in";
+    each.then(|| (t.key(2), &t[4..]))
 }
 
 /// The masks for an expression that is a path as a whole.
@@ -561,8 +570,8 @@ pub(super) fn collect(values: &Values, t: &Words, routes: &mut Routes) {
         };
         routes.add(fact.into(), &name);
     });
-    if t.key(0) == "for" && t.key(1) == "each" && t.key(3) == "in" {
-        learn(values, &t[4..], Who::Name(t.key(2).to_owned()), routes);
+    if let Some((name, list)) = through(t) {
+        learn(values, list, Who::Name(name.to_owned()), routes);
     }
 }
 
