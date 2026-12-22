@@ -59,7 +59,8 @@ def test_docx_omitted_column_precedes_real_cells(tmp_path):
 def test_docx_list_presentation_is_not_a_sign(tmp_path):
     docx = pytest.importorskip("docx")
     doc = docx.Document()
-    table = doc.add_table(rows=1, cols=1)
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 1).text = "Change"
     cell = table.cell(0, 0)
     for value in ("-17", "12"):
         p = cell.add_paragraph(value)
