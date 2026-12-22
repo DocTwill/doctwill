@@ -280,7 +280,8 @@ def register_readers():
 
 
 def main():
-    register(reading="PUBLIC_ENVS" in os.environ)
+    # The scorer's own environment lacks what the readers' classes import, so a command that only scores loads none of them.
+    register(reading="PUBLIC_ENVS" in os.environ and "--skip_inference" not in sys.argv)
     from parse_bench.cli import main as parse_bench_main
 
     return parse_bench_main()
