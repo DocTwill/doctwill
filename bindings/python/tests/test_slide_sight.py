@@ -2,6 +2,7 @@
 
 import io
 import struct
+import time
 import zipfile
 import zlib
 
@@ -233,3 +234,39 @@ def test_many_shapes_take_bounded_time():
     shapes = "".join(shape(f"Words {i}", BOX) + picture(OVER) for i in range(3000))
     doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
     assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 3000}
+
+
+@pytest.mark.parametrize("where", ["layout", "master"])
+def test_the_last_of_many_placeholders_is_found_as_fast_as_the_first(where):
+    many = 30_000
+    # The numbers and words differ, so that the parts do not deflate too well to be read.
+    prompts = [shape("", (0, 0, 10, 10), kind=f'body" idx="{number}') for number in range(1, many)]
+    words = "".join(shape(f"LEAK {n}", kind=f'body" idx="{many}') for n in range(many))
+    dates = "".join(shape("", kind=f'dt" idx="{number}') for number in range(1, many))
+
+    def spent(first):
+        if where == "layout":
+            asked = shape("", BOX, kind=f'body" idx="{many}')
+            data, part = slides(words + picture(OVER) + shape("SEEN", BOX)), "slideLayouts/slideLayout1.xml"
+        else:
+            # Every date of the layout looks for the date of the master.
+            asked, part = shape("", BOX, kind="dt"), "slideMasters/slideMaster1.xml"
+            data = slides(shape("LEAK", kind='dt" idx="7') + picture(OVER) + shape("SEEN", BOX))
+            tree = dates + "</p:spTree>"
+            data = replaced(
+                data, "ppt/slideLayouts/slideLayout1.xml", lambda xml: xml.replace("</p:spTree>", tree)
+            )
+        rows = [asked, *prompts] if first else [*prompts, asked]
+        data = replaced(
+            data, f"ppt/{part}", lambda xml: xml.replace("</p:spTree>", "".join(rows) + "</p:spTree>")
+        )
+        seconds = []
+        for _ in range(3):
+            start = time.process_time()
+            doc = read(data, "a.pptx")
+            seconds.append(time.process_time() - start)
+        # The words stand where the placeholder asked for does, and that is under the picture.
+        assert doc.content == "SEEN" and not doc.warnings
+        return min(seconds)
+
+    assert spent(first=False) < 3 * spent(first=True)

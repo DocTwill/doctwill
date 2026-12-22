@@ -14,7 +14,7 @@ use doctwill_core::{Format, Limits};
 use quick_xml::events::Event;
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Read,
     rc::Rc,
 };
@@ -63,16 +63,22 @@ impl Family {
     }
 }
 
-/// A placeholder of a layout or a master.
-#[derive(Clone)]
+/// What a slide takes from a placeholder of its layout or master.
+#[derive(Clone, Copy)]
 struct Holder {
-    family: Family,
-    number: Option<u32>,
     place: Option<[i64; 4]>,
     turn: (i64, bool, bool),
     square: Option<bool>,
-    /// The layout does not have it.
-    master: bool,
+}
+
+/// The placeholders of a layout or a master that something can ask for: the first one with each number
+/// and the first one of each family. A file can have many thousands, and as many shapes that ask.
+#[derive(Default)]
+struct Holders {
+    numbers: HashMap<u32, Holder>,
+    families: [Option<Holder>; 6],
+    /// Those of the master, which any number of layouts share.
+    master: Option<Rc<Holders>>,
 }
 
 /// Where a shape shows on the slide: its left, top, right and bottom.
@@ -177,11 +183,13 @@ impl Space {
 
 /// What the slides of a deck share.
 pub(super) struct Scene {
-    /// The slide in hand.
-    pub part: String,
+    /// The slide in hand, the placeholders of its layout, and its pictures by their relationships.
+    part: String,
+    layout: Option<Rc<Holders>>,
+    images: Option<BTreeMap<String, String>>,
     size: Option<Option<[f64; 2]>>,
     /// The placeholders of the layouts and masters that were read.
-    holders: HashMap<String, Rc<Vec<Holder>>>,
+    holders: HashMap<String, Rc<Holders>>,
     opaque: HashMap<String, bool>,
     /// The pixels that may still be looked through.
     pixels: u64,
@@ -192,12 +200,20 @@ impl Scene {
     pub fn new(limits: Limits) -> Self {
         Self {
             part: String::new(),
+            layout: None,
+            images: None,
             size: None,
             holders: HashMap::new(),
             opaque: HashMap::new(),
             pixels: limits.max_pixels.saturating_mul(PICTURES),
             limits,
         }
+    }
+
+    /// Take the next slide in hand.
+    pub fn enter(&mut self, part: &str) {
+        part.clone_into(&mut self.part);
+        (self.layout, self.images) = (None, None);
     }
 
     /// The shapes that nobody sees on the slide in hand, by their place in `shapes`.
@@ -318,17 +334,17 @@ impl Scene {
             Cover::Colour => return true,
             Cover::Picture(id) => id,
         };
-        let Ok(files) = links(&mut package.zip, &self.part, "image") else {
+        let files = self.images.get_or_insert_with(|| {
+            links(&mut package.zip, &self.part, "image").unwrap_or_default()
+        });
+        let Some(file) = files.get(id).cloned() else {
             return false;
         };
-        let Some(file) = files.get(id) else {
-            return false;
-        };
-        if let Some(&known) = self.opaque.get(file) {
+        if let Some(&known) = self.opaque.get(&file) {
             return known;
         }
-        let answer = self.opaque(package, file).unwrap_or(false);
-        self.opaque.insert(file.clone(), answer);
+        let answer = self.opaque(package, &file).unwrap_or(false);
+        self.opaque.insert(file, answer);
         answer
     }
 
@@ -367,93 +383,63 @@ impl Scene {
         package: &mut Package<'_>,
         (family, number): (Family, Option<u32>),
     ) -> Option<Holder> {
-        let part = self.part.clone();
-        let layout = match self.holders.get(&part) {
+        let layout = match &self.layout {
             Some(known) => known.clone(),
             None => {
-                let layout = links(&mut package.zip, &part, "slideLayout").ok();
+                let layout = links(&mut package.zip, &self.part, "slideLayout").ok();
                 let layout = layout.and_then(|links| links.into_values().next());
-                let holders = layout.map(|layout| self.layout(package, layout));
-                let holders = holders.unwrap_or_default();
-                // The slides are read one after the other.
-                self.holders
-                    .retain(|part, _| !part.starts_with("ppt/slides/"));
-                self.holders.insert(part, holders.clone());
-                holders
+                let holders = layout.map(|layout| self.held(package, layout, "slideMaster"));
+                self.layout.insert(holders.unwrap_or_default()).clone()
             }
         };
-        let numbered = |own: u32| {
-            let mut known = layout.iter();
-            known.find(|holder| !holder.master && holder.number == Some(own))
-        };
-        let alike = |master: bool| {
-            let mut known = layout.iter();
-            known.find(|holder| holder.master == master && holder.family == family)
-        };
-        let found = number.and_then(numbered);
-        let found = found.or_else(|| alike(false).filter(|_| number.is_none_or(|own| own == 0)));
-        found.or_else(|| alike(true)).cloned()
+        let alike = |of: &Holders| of.families[family as usize];
+        let found = number.and_then(|own| layout.numbers.get(&own).copied());
+        let found = found.or_else(|| alike(&layout).filter(|_| number.is_none_or(|own| own == 0)));
+        found.or_else(|| alike(layout.master.as_deref()?))
     }
 
-    /// The placeholders of a layout, and behind them those of its master.
-    fn layout(&mut self, package: &mut Package<'_>, part: String) -> Rc<Vec<Holder>> {
+    /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
+    /// places from. A part that cannot be read gives none, and it is for others to say so.
+    fn held(&mut self, package: &mut Package<'_>, part: String, above: &str) -> Rc<Holders> {
         if let Some(known) = self.holders.get(&part) {
             return known.clone();
         }
-        let mut holders = holders(package, &part, false);
-        let master = links(&mut package.zip, &part, "slideMaster").ok();
-        if let Some(master) = master.and_then(|links| links.into_values().next()) {
-            let above = match self.holders.get(&master) {
-                Some(known) => known.clone(),
-                None => {
-                    let above = Rc::new(self::holders(package, &master, true));
-                    self.holders.insert(master, above.clone());
-                    above
-                }
+        let mut own = Holders::default();
+        if above == "slideMaster" {
+            let master = links(&mut package.zip, &part, above).ok();
+            let master = master.and_then(|links| links.into_values().next());
+            own.master = master.map(|master| self.held(package, master, ""));
+        }
+        let state = (package.broken, package.transcode);
+        let xml = package::text(package, &part);
+        (package.broken, package.transcode) = state;
+        let xml = xml.ok().flatten().unwrap_or_default();
+        let shapes = scan(&xml).map_or_else(|_| Vec::new(), |(found, _)| found.shapes);
+        for shape in shapes {
+            let Some((family, number)) = shape.holder else {
+                continue;
             };
-            for holder in &mut holders {
-                let same = above.iter().find(|above| above.family == holder.family);
-                let Some(same) = same else {
-                    continue;
-                };
+            let mut holder = Holder {
+                place: shape.place,
+                turn: shape.turn,
+                square: shape.square,
+            };
+            let master = own.master.as_ref();
+            if let Some(same) = master.and_then(|master| master.families[family as usize]) {
                 holder.square = holder.square.or(same.square);
                 if holder.place.is_none() {
                     (holder.place, holder.turn) = (same.place, same.turn);
                 }
             }
-            holders.extend(above.iter().cloned());
+            if let Some(number) = number {
+                own.numbers.entry(number).or_insert(holder);
+            }
+            own.families[family as usize].get_or_insert(holder);
         }
-        let holders = Rc::new(holders);
-        self.holders.insert(part, holders.clone());
-        holders
+        let own = Rc::new(own);
+        self.holders.insert(part, own.clone());
+        own
     }
-}
-
-/// The placeholders of one layout or master. A part that cannot be read gives none, and it is for
-/// others to say so.
-fn holders(package: &mut Package<'_>, part: &str, master: bool) -> Vec<Holder> {
-    let state = (package.broken, package.transcode);
-    let xml = package::text(package, part);
-    (package.broken, package.transcode) = state;
-    let Ok(Some(xml)) = xml else {
-        return Vec::new();
-    };
-    let Ok((found, _)) = scan(&xml) else {
-        return Vec::new();
-    };
-    let shapes = found.shapes.into_iter();
-    let shapes = shapes.filter_map(|shape| {
-        let (family, number) = shape.holder?;
-        Some(Holder {
-            family,
-            number,
-            place: shape.place,
-            turn: shape.turn,
-            square: shape.square,
-            master,
-        })
-    });
-    shapes.collect()
 }
 
 /// The width and the height of the slides.
