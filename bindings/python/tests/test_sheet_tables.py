@@ -222,6 +222,31 @@ HEADER = ["Field", "Type", "Meaning"]
         ({1: ["Item", "Sum"], 2: ["a", 3000], 4: ["Second group"], 5: ["b", 4000]}, ()),
         # Columns with nothing to compare
         ({1: ["Item", "Sum", "Note"], 2: ["a", 3000], 4: ["b", 4000, "late"]}, ()),
+        # A group whose name has a number, below the header and below another group
+        (
+            {1: ["No", "Item", "Sum"], 3: ["A.", "Income"], 4: [None, "Rent", 3000], 5: [None, "Fees", 500]},
+            (),
+        ),
+        (
+            {
+                1: ["No", "Item", "Sum"],
+                2: ["1", "Rent", 3000],
+                4: ["B.", "Costs"],
+                5: ["2", "Wages", 400],
+                6: ["3", "Power", 70],
+            },
+            (),
+        ),
+        # Two columns of labels, of which one has no name
+        (
+            {
+                1: ["Code", None, "Sum"],
+                3: ["Income"],
+                4: ["6", "Rent", 3000],
+                5: ["7", "Fees", 500],
+            },
+            (),
+        ),
     ],
 )
 def test_one_blank_row_inside_a_table(tmp_path, rows, bold):
@@ -304,6 +329,70 @@ def test_one_blank_row_between_tables(tmp_path, rows, bold):
     for row in rows.values():
         for value in row:
             assert value is None or str(value) in doc.content
+
+
+def test_a_merged_title_opens_a_section_of_the_table(tmp_path):
+    rows = {1: ["Agency", "Granted", "Refused"], 2: ["Farming"], 3: ["Seeds", 5, 6], 4: ["Soil", 7, 9]}
+    rows |= {6: ["Justice"], 7: ["Courts", 3, 4], 8: ["Police", 8, 2]}
+    path = tmp_path / "t.xlsx"
+
+    def titles(wb, s):
+        for row in ("A2:C2", "A6:C6"):
+            s.merge_range(row, rows[int(row[-1])][0])
+
+    doc = book(path, rows, then=titles)
+    (table,) = doc.tables
+    assert (table["range"], table["headers"], table["header_rows"]) == (
+        "A1:C8",
+        ["Agency", "Granted", "Refused"],
+        [1],
+    )
+    passages = [c["text"] for r in doctwill.ingest(str(path)) for c in r.chunks]
+    assert any("Granted" in text and "Justice" in text and "Courts" in text for text in passages)
+    # A title over the values alone names them, so that a table of its own begins
+    for values in ([3, 4], ["-", 4]):
+        rows |= {6: [None, "Complaints"], 7: ["Courts", *values], 8: ["Police", *values]}
+        doc = book(tmp_path / "u.xlsx", rows, then=lambda wb, s: s.merge_range("B6:C6", "Complaints"))
+        assert ranges(doc) == ["A1:C4", "A6:C8"]
+
+
+def test_a_title_over_labels_and_values_names_no_column(tmp_path):
+    rows = {1: ["Rank", "Country", "Rate", "Share"], 3: [None, "High income"], 4: ["1", "Norway", 97.1, 3.5]}
+    rows |= {5: ["2", "Japan", 95.2, 4.5], 7: [None, "Low income"], 8: ["3", "Chad", 40.9, 1.25]}
+
+    def titles(wb, s):
+        s.merge_range("B3:D3", "High income")
+        s.merge_range("B7:D7", "Low income")
+
+    doc = book(tmp_path / "t.xlsx", rows, then=titles)
+    (table,) = doc.tables
+    assert (table["range"], table["headers"], table["header_rows"]) == ("A1:D8", rows[1], [1])
+
+
+def test_a_form_below_a_table_is_a_table_of_its_own(tmp_path):
+    # The names of the second one are merged, so that its values stand beside them
+    rows = {
+        1: ["Asset", "Code", "Before", "After"],
+        2: ["Land", "010", 500, 700],
+        3: ["Stock", "020", 40, 60],
+    }
+    rows |= {5: ["Item", None, "Amount"], 6: ["Sales", None, 9, 8], 7: ["Costs", None, 5, 7]}
+    doc = book(tmp_path / "t.xlsx", rows, then=lambda wb, s: s.merge_range("C5:D5", "Amount"))
+    assert ranges(doc) == ["A1:D3", "A5:D7"]
+    # Fields and their values, and below them a list with other names
+    rows = {1: ["cluster", "All"], 2: ["month", "All"], 4: ["type", "short", "name"]}
+    rows |= {n: [f"type {n}", f"short {n}", f"name {n}"] for n in range(5, 9)}
+    assert ranges(book(tmp_path / "u.xlsx", rows)) == ["A1:B2", "A4:C8"]
+
+
+def test_tables_beside_each_other_have_labels_without_a_name(tmp_path):
+    rows = {1: [None, "Level", "Rate", None, None, "Level", "Rate"]}
+    for n in range(3, 9):
+        month = dt.date(2024, n, 1)
+        rows[n] = [month, 2500 + n * 7, 60.5 + n, None, month, 900 + n * 3, 20.5 + n]
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert ranges(doc) == ["A1:C8", "E1:G8"]
+    assert [t["headers"] for t in doc.tables] == [["", "Level", "Rate"]] * 2
 
 
 def test_numbers_that_count_up_over_the_columns_are_a_header(tmp_path):

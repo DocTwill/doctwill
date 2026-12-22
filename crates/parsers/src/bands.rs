@@ -132,6 +132,10 @@ struct Column {
     /// The number of cells that can name their row.
     names: usize,
     count: Count,
+    /// Whether a text of its own stands above the head in this column, and whether that text
+    /// reaches over the next columns.
+    title: bool,
+    wide: bool,
 }
 
 impl Column {
@@ -142,11 +146,18 @@ impl Column {
         cells: 0,
         names: 0,
         count: Count::Empty,
+        title: false,
+        wide: false,
     };
     fn add(&mut self, first: u32, last: u32, kinds: u8) {
         self.first = self.first.min(first);
         self.last = self.last.max(last);
         self.kinds |= kinds;
+    }
+    /// Whether it can name the rows: half of its cells, or more, are dates or have a letter. A title
+    /// above them can be the other half.
+    fn labels(&self) -> bool {
+        self.kinds & (NUMBER | YEAR | OTHER) == 0 && self.names * 2 >= self.cells
     }
 }
 
@@ -392,6 +403,7 @@ impl Band {
             column.add(row, row, if below { cell.kind } else { 0 });
             column.cells += 1;
             column.names += usize::from(below && cell.names);
+            column.title |= self.head.is_none() && !several;
             if let Some(n) = cell.number().filter(|_| below) {
                 column.count = column.count.then(Count::Up(n, n));
             }
@@ -546,6 +558,10 @@ impl Band {
     fn absorb(&mut self, below: Self) {
         for (column, seen) in below.columns {
             let column = self.columns.entry(column).or_insert(Column::EMPTY);
+            if self.head.is_none() {
+                column.title |= seen.title;
+                column.wide |= seen.wide;
+            }
             column.add(seen.first, seen.last, seen.kinds);
             column.cells += seen.cells;
             column.names += seen.names;
@@ -592,11 +608,34 @@ impl Band {
                 .iter()
                 .any(|(&c, column)| column.kinds & VALUES & !first.kind(c) != 0);
         let labels = below.columns.keys().next();
-        // So does text that stands alone above the values of a column, such as a total.
-        if (below.columns.values().skip(1))
-            .any(|column| column.first < first.row && column.kinds & VALUES != 0)
-        {
+        // A title above the values of a column, such as a total, begins a table. One above the labels
+        // opens a group of this table, also where it reaches over the values.
+        if (below.columns.values().skip(1)).any(|column| {
+            column.title && (column.kinds & VALUES != 0 || column.wide && !column.labels())
+        }) {
             return false;
+        }
+        // Words above the labels alone, such as `A. | Income`, open a group as well, if the header
+        // has a name for each column of values. Those merged with the values at their right are names.
+        let named = |span: &Dimensions| {
+            let ((row, left), (_, right)) = (span.start, span.end);
+            row == first.row
+                && right > left
+                && !below.columns[&left].labels()
+                && (below.columns.range(left + 1..=right)).any(|(_, c)| c.kinds & VALUES != 0)
+        };
+        let group = names_values
+            && header.cells.len() > 2
+            && below.columns.iter().all(|(&c, column)| {
+                known(&c)
+                    && (column.kinds & VALUES == 0
+                        || (first.kind(c) == 0 && header.kind(c) & LABELS != 0))
+            })
+            && !below.spans.iter().any(named);
+        if group {
+            return only_header
+                || (below.columns.iter())
+                    .all(|(c, column)| fits(column.kinds, self.columns[c].kinds));
         }
         if names_values {
             // The rows below have a header of their own. Both are one header when they name
@@ -611,10 +650,13 @@ impl Band {
                     .iter()
                     .all(|cell| !known(&cell.column) || Some(&cell.column) == labels);
         }
-        // The labels at the left often have no header.
-        let mut extra = below.columns.keys().filter(|&c| !known(c));
-        let unnamed = extra.next();
-        if extra.next().is_some() || (unnamed.is_some() && unnamed != labels) {
+        // The labels at the left often have no header, nor those of a table beside it.
+        let extra = below.columns.iter().filter(|(c, _)| !known(c));
+        let unnamed = extra.clone().next().map(|(c, _)| c);
+        let lacks = |(c, column): (&u32, &Column)| {
+            Some(c) != labels && (below.below & VALUES == 0 || !column.labels())
+        };
+        if extra.clone().any(lacks) || extra.count() * 2 > below.columns.len() {
             return false;
         }
         if first.kinds != TEXT {
@@ -769,6 +811,9 @@ pub(super) fn merge(
                 let column = band.columns.entry(column).or_insert(Column::EMPTY);
                 column.add(r, bottom, 0);
             }
+        }
+        if right > c && band.head.as_ref().is_some_and(|head| r < head.row) {
+            band.columns.get_mut(&c).unwrap().wide = true;
         }
         band.last = band.last.max(bottom);
         band.spans.push(span);
