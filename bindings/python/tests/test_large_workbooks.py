@@ -1,6 +1,7 @@
 """A table beyond a limit is read up to it. Every word says where it stands: SEEN shows, LEAK is hidden."""
 
 import re
+import zipfile
 from functools import partial
 from unittest import mock
 
@@ -258,3 +259,137 @@ def test_an_old_workbook_ends_where_a_limit_is_reached(tmp_path):
         assert rows_of(str(packets)) == rows and cut in warnings and "LEAK" not in str(packets)
     with pytest.raises(doctwill.LimitError):
         doctwill.load(path, max_blocks=0)
+
+
+def unpacked(path):
+    with zipfile.ZipFile(path) as package:
+        return sum(part.file_size for part in package.infolist())
+
+
+def rewritten(path, part, change):
+    """The workbook with one part changed."""
+    with zipfile.ZipFile(path) as package:
+        parts = {name: package.read(name) for name in package.namelist()}
+    parts[part] = change(parts[part].decode()).encode()
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+        for name, data in parts.items():
+            package.writestr(name, data)
+
+
+def test_cells_that_show_nothing_do_not_count_as_unpacked_bytes(tmp_path):
+    path = tmp_path / "styled.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        grey = book.add_format({"bg_color": "#eeeeee"})
+        sheet = book.add_worksheet("Plan")
+        filled(sheet, "a", 20)
+        for row in range(20, 3000):
+            for column in range(8):
+                sheet.write_blank(row, column, None, grey)
+        filled(book.add_worksheet("Notes"), "b", 3)
+    whole = doctwill.load(path)
+    size = unpacked(path)
+    # The rows themselves stay, the empty cells go.
+    doc = doctwill.load(path, max_archive_bytes=size // 2)
+    assert doc.to_dict() == whole.to_dict() and not doc.warnings
+    packets, warnings = passages(path, max_archive_bytes=size // 2)
+    assert not warnings and rows_of(str(packets)) == list(range(1, 21))
+
+
+def test_a_package_beyond_the_limit_ends_at_a_row(tmp_path):
+    path = tmp_path / "long.xlsx"
+    with xlsxwriter.Workbook(path, {"strings_to_numbers": False}) as book:
+        shut = book.add_format({"hidden": True})
+        small = book.add_worksheet("First")
+        filled(small, "a", 3)
+        sheet = book.add_worksheet("Long")
+        for row in range(900):
+            sheet.write_formula(row, 0, f"=1+{row}", shut, row)
+            sheet.write_number(row, 1, row)
+        sheet.set_column(3, 3, None, None, {"hidden": True})
+        sheet.write_string(0, 3, "LEAK column")
+        # What stands below a merged cell, and the formulas of a protected sheet, are told after the cells.
+        sheet.merge_range(2, 5, 4, 6, "SEEN-m-1")
+        sheet.write_string(3, 6, "LEAK merged")
+        sheet.protect()
+        filled(book.add_worksheet("Last"), "c", 3)
+    size = unpacked(path)
+    with zipfile.ZipFile(path) as package:
+        long = package.getinfo("xl/worksheets/sheet2.xml").file_size
+    limit = size - long // 2
+    doc = doctwill.load(path, max_archive_bytes=limit)
+    (merged,) = doctwill.load(path).warnings
+    (warning,) = [warning for warning in doc.warnings if warning != merged]
+    row = int(
+        re.fullmatch(
+            rf"Left out the rows of sheet Long from row (\d+) on: max_archive_bytes \({limit}\) is reached.",
+            warning,
+        )[1]
+    )
+    assert 300 < row < 460 and doc.metadata["incomplete"]
+    numbers = [
+        int(line.split("|")[2]) for line in doc.content.splitlines() if re.match(r"\| \d+ \| \d+ \|", line)
+    ]
+    assert numbers == list(range(row - 1))
+    assert rows_of(doc.content) == rows_of(doc.content, "c") == [1, 2, 3] and "SEEN-m-1" in doc.content
+    packets, warnings = passages(path, max_archive_bytes=limit)
+    assert warnings == [warning]
+    for text in (str(doc.to_dict()), str(packets)):
+        assert "LEAK" not in text and "1+" not in text
+    # No room for the sheets at all
+    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
+        doctwill.load(path, max_archive_bytes=4000)
+
+
+def test_a_sheet_whose_end_is_too_far_away_is_left_out(tmp_path):
+    path = tmp_path / "far.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        filled(book.add_worksheet("First"), "a", 3)
+        long = book.add_worksheet("Long")
+        for row in range(3000):
+            long.write_row(row, 0, [777, 777, 777])
+        filled(book.add_worksheet("Last"), "c", 3)
+    # What follows the cells tells which of them lie below others. This is not found here.
+    left_out = "Left out all rows of sheet Long: max_archive_bytes (40000) is reached."
+    doc = doctwill.load(path, max_archive_bytes=40_000)
+    assert doc.warnings == [left_out] and doc.metadata["incomplete"]
+    assert rows_of(doc.content) == rows_of(doc.content, "c") == [1, 2, 3]
+    packets, warnings = passages(path, max_archive_bytes=40_000)
+    assert warnings == [left_out]
+    assert "777" not in str(doc.to_dict()) + str(packets)
+
+
+@pytest.mark.parametrize("shows", [True, False])
+def test_charts_do_not_tell_rows_that_were_not_read(tmp_path, shows):
+    path = tmp_path / "chart.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        view = book.add_worksheet("View")
+        filled(view, "a", 2)
+        data = book.add_worksheet("Data")
+        if not shows:
+            data.hide()
+        for row in range(900):
+            data.write_string(row, 0, f"{'LEAK' if row > 700 else 'SEEN'}-d-{row + 1}")
+            data.write_number(row, 1, row)
+        for row in range(701, 900):
+            data.set_row(row, None, None, {"hidden": True})
+        chart = book.add_chart({"type": "column"})
+        chart.add_series(
+            {
+                "categories": "=Data!$A$1:$A$900",
+                "values": "=Data!$B$1:$B$900",
+                "categories_data": [f"{'LEAK' if row > 700 else 'SEEN'}-d-{row + 1}" for row in range(900)],
+                "values_data": list(range(900)),
+            }
+        )
+        view.insert_chart("D2", chart)
+    whole = doctwill.load(path)
+    assert "LEAK" not in str(whole.to_dict()) and "SEEN-d-600" in whole.content
+    with zipfile.ZipFile(path) as package:
+        long = package.getinfo("xl/worksheets/sheet2.xml").file_size
+    # Of a sheet that does not show, only its hidden rows are of interest here.
+    limit = unpacked(path) - (long // 2 if shows else long - 1000)
+    doc = doctwill.load(path, max_archive_bytes=limit)
+    (warning,) = doc.warnings
+    place = "rows of sheet Data" if shows else "points of charts on xl/worksheets/sheet2.xml"
+    assert f"Left out the {place} from row " in warning and f"max_archive_bytes ({limit})" in warning
+    assert "LEAK" not in str(doc.to_dict()) and "SEEN-d-3" in doc.content

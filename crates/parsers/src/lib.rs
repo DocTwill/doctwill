@@ -11,6 +11,7 @@ mod dxf;
 mod effort;
 mod folders;
 mod legacy_cad;
+mod long_sheets;
 mod odf;
 mod ods;
 mod office;

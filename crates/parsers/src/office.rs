@@ -165,7 +165,7 @@ fn read(
         if package.len() > limit {
             return Err(Error::Limit("max_entries", limit));
         }
-        let mut remaining = out.limits.max_archive_bytes as u64;
+        let mut unpacked = 0u64;
         let office = matches!(
             format,
             Format::Xlsx | Format::Xlsm | Format::Docx | Format::Pptx
@@ -200,11 +200,19 @@ fn read(
             if original && office && !check {
                 check = opc::unusual(name);
             }
-            remaining = remaining.checked_sub(part.size()).ok_or(Error::Limit(
-                "max_archive_bytes",
-                out.limits.max_archive_bytes,
-            ))?;
+            unpacked = unpacked.saturating_add(part.size());
         }
+        let Some(remaining) = (out.limits.max_archive_bytes as u64).checked_sub(unpacked) else {
+            if matches!(format, Format::Xlsx | Format::Xlsm)
+                && let Ok(Some(copy)) = crate::long_sheets::shorten(&mut package.zip, &out.limits)
+            {
+                drop(package);
+                drop(bytes);
+                return read(out, copy.into(), session, original);
+            }
+            let limit = out.limits.max_archive_bytes;
+            return Err(Error::Limit("max_archive_bytes", limit));
+        };
         let before = out.doc.warnings.len();
         // A damaged, unused local header can also look like a timestamp
         // mismatch. If the copy cannot be verified, keep the original

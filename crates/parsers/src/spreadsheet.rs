@@ -509,6 +509,10 @@ fn read(
             }
         }
         drop(cells);
+        let end = end.or(hidden.end.map(|row| End {
+            row,
+            limit: ("max_archive_bytes", out.limits.max_archive_bytes),
+        }));
         if session.book.is_some() || session.options.include_formulas {
             if shared.missing > 0 {
                 out.warn(format!(

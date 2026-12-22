@@ -189,9 +189,16 @@ impl<R: Read + Seek> Lines for Workbook<'_, R> {
         }
         if !self.scanned.contains_key(&part) {
             let hidden = self.scan(&part);
-            if let Err(error) = &hidden {
-                let place = if part.is_empty() { "a sheet" } else { &part };
-                self.unread(place, error);
+            match &hidden {
+                Err(error) => {
+                    let place = if part.is_empty() { "a sheet" } else { &part };
+                    self.unread(place, error);
+                }
+                Ok(Hidden { end: Some(row), .. }) => {
+                    let limit = Error::Limit("max_archive_bytes", self.limit as usize);
+                    self.unread(&format!("{part} from row {} on", row + 1), &limit);
+                }
+                Ok(_) => (),
             }
             self.scanned.insert(part.clone(), hidden.ok());
         }
