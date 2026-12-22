@@ -425,8 +425,19 @@ impl<'a> Row<'a> {
         }
     }
 
-    /// The page number at one end of the line. A year is none, unless it is the
-    /// number of its page.
+    /// Where each run stands in the text of the line.
+    fn places(&self) -> impl Iterator<Item = Range<usize>> {
+        let mut at = 0;
+        self.spans.iter().map(move |s| {
+            let rest = &self.text[at..];
+            let start = at + rest.len() - rest.trim_start().len();
+            at = start + s.text.trim().len();
+            start..at
+        })
+    }
+
+    /// The page number at one end of the line, or alone between its cells. A
+    /// year is none, unless it is the number of its page.
     fn folio(&self, page: usize) -> Option<Folio> {
         let (text, runs) = (self.text.as_str(), self.spans.as_slice());
         let last = runs.len().checked_sub(1)?;
@@ -443,14 +454,21 @@ impl<'a> Row<'a> {
         let (at, apart) = if let Some(phrase) = PHRASE.find(text) {
             let start = phrase.end() - phrase.as_str().trim_start().len();
             (start..start + phrase.as_str().trim().len(), true)
-        } else if number(last) {
+        } else if number(last) && (gap(last - 1) || !number(0) || !gap(0)) {
             let start = text.len() - runs[last].text.trim().len();
             (start..text.len(), gap(last - 1) || parted.is_some())
         } else if number(0) {
             (0..runs[0].text.trim().len(), gap(0) || parted.is_some())
-        } else {
-            let c = parted?;
+        } else if let Some(c) = parted {
             (c.get(1).or(c.get(2))?.range(), true)
+        } else {
+            let mut inner = (1..last).filter(|&i| number(i) && gap(i - 1) && gap(i));
+            let i = inner.next().filter(|_| inner.next().is_none())?;
+            return Some(Folio {
+                at: self.places().nth(i)?,
+                rect: runs[i].bbox,
+                apart: true,
+            });
         };
         // The runs at this end that have it.
         let mut left = squeeze(text.get(at.clone())?).len();
@@ -467,13 +485,27 @@ impl<'a> Row<'a> {
         Some(Folio { at, rect, apart })
     }
 
-    /// The words of the line as `spell` writes them, without its page number.
-    fn words(&self, page: usize) -> String {
-        let at = self.folio(page).map_or(0..0, |f| f.at);
-        let mut words = String::new();
-        spell(&mut words, &self.text[..at.start]);
-        spell(&mut words, &self.text[at.end..]);
-        words
+    /// The words of each part of the line, as `spell` writes them: runs that a
+    /// quad or more sets apart from the others. Without the page number.
+    fn parts(&self, page: usize) -> Vec<String> {
+        let number = self.folio(page).map_or(0..0, |f| f.at);
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        let mut right = f32::NEG_INFINITY;
+        for (s, at) in self.spans.iter().zip(self.places()) {
+            match parts.last_mut() {
+                Some(part) if s.bbox.x - right < QUAD * self.size => part.end = at.end,
+                _ => parts.push(at),
+            }
+            right = s.bbox.x + s.bbox.width;
+        }
+        let spelled = parts.into_iter().map(|part| {
+            let cut = |at: usize| at.clamp(part.start, part.end);
+            let mut words = String::new();
+            spell(&mut words, &self.text[part.start..cut(number.start)]);
+            spell(&mut words, &self.text[cut(number.end)..part.end]);
+            words
+        });
+        spelled.filter(|w| !w.trim().is_empty()).collect()
     }
 
     /// What names the line, whatever its numbers: its words, or the words of
@@ -510,7 +542,7 @@ impl<'a> Row<'a> {
 
     /// The line has a word.
     fn worded(&self) -> bool {
-        self.text.chars().filter(|c| c.is_alphabetic()).count() >= MIN_LETTERS
+        letters(&self.text) >= MIN_LETTERS
     }
 
     /// The line has nothing but numbers, or is a page number.
@@ -794,6 +826,10 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
 /// The letters of a key, or its numbers when it has no letter.
 fn named(key: String) -> String {
     let letters: String = key.chars().filter(|c| !c.is_numeric()).collect();
@@ -1044,16 +1080,16 @@ struct Line {
     header: bool,
     repeated: bool,
     used: bool,
-    /// What names it.
-    names: Vec<Vec<String>>,
+    /// The words of its parts, without the page number.
+    parts: Vec<String>,
     /// The line is a first copy, which the rest of its page does not say.
     first: Option<First>,
 }
 
 /// The first copy of a line of furniture.
 struct First {
-    /// Its words, as `spell` writes them.
-    words: String,
+    /// The parts whose words the rest of the page has not.
+    parts: Vec<String>,
     /// Other numbers do not make it another line.
     named: bool,
     /// The page number beside them.
@@ -1223,11 +1259,16 @@ impl Furniture {
         // A first copy whose words are not among those of the rest of the page.
         let first = |row: &Row, leaves: Leaves, header: bool, rest: &dyn Fn(&str) -> bool| {
             let named = leaves == Leaves::Named;
-            let words = (named || leaves == Leaves::Said).then(|| row.words(page));
-            let words = words.filter(|words| !rest(words))?;
+            let mut parts = (named || leaves == Leaves::Said).then(|| row.parts(page))?;
+            // Beside a name, a number or a letter makes no other line.
+            let name = |part: &String| letters(part) >= MIN_LETTERS;
+            if named && parts.iter().any(name) {
+                parts.retain(name);
+            }
+            parts.retain(|part| !rest(part));
             let number = folios::Printed::of(row, page, header);
-            Some(First {
-                words,
+            (!parts.is_empty()).then_some(First {
+                parts,
                 named,
                 number,
             })
@@ -1238,7 +1279,8 @@ impl Furniture {
         let shared = shared.filter(|(_, leaves)| *leaves != Leaves::Never);
         for (row, leaves) in shared.take(MAX_TAGGED) {
             let header = row.y > middle;
-            found.add(row, header, &[], first(row, leaves, header, &said));
+            let first = first(row, leaves, header, &said);
+            found.add(row, page, header, &[], first);
         }
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
             return found;
@@ -1346,7 +1388,7 @@ impl Furniture {
         let leaves = |(_, cue): &&(usize, Cue)| cue.leaves != Leaves::Never;
         for &(i, ref cue) in head.iter().filter(leaves) {
             let first = first(&rows[i], cue.leaves, true, &said);
-            found.add(&rows[i], true, &again, first);
+            found.add(&rows[i], page, true, &again, first);
         }
         for &(i, ref cue) in foot.iter().rev().filter(leaves) {
             if numbered
@@ -1358,7 +1400,7 @@ impl Furniture {
                 continue;
             }
             let first = first(&rows[i], cue.leaves, false, &said);
-            found.add(&rows[i], false, &again, first);
+            found.add(&rows[i], page, false, &again, first);
         }
         // A distant small copy of a large title may have supplied its
         // position. Keep the actual title box for this ambiguity only.
@@ -1401,19 +1443,23 @@ impl Furniture {
                     spell(&mut words, close);
                     words
                 });
-                let known = |names: &Vec<String>| names.iter().all(|n| told.contains(n));
-                before.contains(&first.words)
-                    || told.contains(&first.words)
-                    || first.named && line.names.iter().any(known)
+                let name = |key: String| first.named && told.contains(&named(key));
+                let known = |part: &String| {
+                    before.contains(part) || told.contains(part) || name(squeeze(part))
+                };
+                name(line.key.clone()) || first.parts.iter().all(known)
             });
-            names.append(&mut line.names);
+            // What the line says, and what names it whatever its numbers.
+            names.push(named(line.key.clone()));
+            names.extend(line.parts.iter().map(|part| named(squeeze(part))));
             let Some(first) = first.filter(|_| !leaves) else {
+                names.append(&mut line.parts);
                 return true;
             };
             if let Some(before) = &mut before {
-                before.push_str(first.words.trim_start());
+                first.parts.iter().for_each(|part| before.push_str(part));
             }
-            told.insert(first.words);
+            told.extend(line.parts.drain(..));
             stay.push((std::mem::take(&mut line.key), line.rect));
             if let Some(number) = first.number {
                 printed.retain(|p| !p.stands(&number));
@@ -1421,10 +1467,10 @@ impl Furniture {
             }
             false
         });
-        told.extend(names.into_iter().flatten());
+        told.extend(names);
     }
 
-    fn add(&mut self, row: &Row, header: bool, again: &[Copy], first: Option<First>) {
+    fn add(&mut self, row: &Row, page: usize, header: bool, again: &[Copy], first: Option<First>) {
         let key = squeeze(&row.text);
         if !key.is_empty() {
             self.lines.push(Line {
@@ -1433,7 +1479,7 @@ impl Furniture {
                 header,
                 repeated: again.iter().any(|c| c.before && c.mark.under(row)),
                 used: false,
-                names: row.names(),
+                parts: row.parts(page),
                 first,
             });
         }
@@ -2274,7 +2320,7 @@ mod tests {
                 header: *header,
                 repeated: false,
                 used: false,
-                names: Vec::new(),
+                parts: Vec::new(),
                 first: None,
             });
         }

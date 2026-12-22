@@ -1264,3 +1264,36 @@ def test_the_data_about_running_lines_is_plain_text(tmp_path):
     doc = doctwill.load(path)
     heads = [line for n, _, line in furniture(doc) if n > 1]
     assert heads == [f"LifeLINES 2021; 97:201-208 | {n}" for n in (2, 3, 4)]
+
+
+def test_a_running_line_beside_its_page_number_on_left_and_right_pages(tmp_path):
+    # The first page says the name of the journal too. It ends with a number
+    # of its own, behind a dash of another font.
+    path = tmp_path / "article.pdf"
+    page = canvas(path)
+
+    def name(x, y):
+        for font, part in [
+            ("Helvetica", "Harb. Rev. (2010) 3:68"),
+            ("Times-Roman", "-"),
+            ("Helvetica", "84"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part)
+
+    for n in range(1, 6):
+        if n == 1:
+            name(72, 744)
+            page.drawString(72, 733, "Received in March 2009")
+        else:
+            name(72 if n % 2 == 0 else 420, 756)
+            page.drawString(520 if n % 2 == 0 else 72, 756, str(n + 67))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harb. Rev. (2010) 3:68-84") == 1
+    said = {n: " ".join(line for page, _, line in furniture(doc) if page == n) for n in range(1, 6)}
+    assert said[3] == "70 Harb. Rev. (2010) 3:68-84"
+    assert said[1] == "" and all(str(n + 67) in said[n] for n in (2, 3, 4, 5))
