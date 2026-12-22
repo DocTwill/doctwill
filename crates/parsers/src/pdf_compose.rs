@@ -2,6 +2,7 @@
 use super::{
     arrange, clean_key, columns,
     heads::{self, Rules},
+    listed::{Listed, Shown},
     paint, weave,
 };
 use crate::pdf_lines::Index;
@@ -86,6 +87,8 @@ pub(super) struct Context<'a> {
     pub links: &'a Links,
     /// The first view of the page, if there is one. Its headings are reused.
     pub view: Option<&'a str>,
+    /// The items of that view as it was before any line of it was written again.
+    pub listed: &'a Listed,
     /// The headings that the tags of the page name.
     pub marks: Option<&'a HeadingMarks>,
     /// The height of the page, which places its margins.
@@ -94,58 +97,6 @@ pub(super) struct Context<'a> {
     pub blanks: &'a [crate::pdf_sheet::Blank],
     /// The lines and boxes that the page draws.
     pub boxes: &'a [crate::pdf_sheet::Area],
-}
-
-/// The items of lists in the first view of a page: the first letters of each, in the order of the
-/// alphabet, and how the view shows it.
-#[derive(Default)]
-struct Listed(Vec<(String, Shown)>);
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Shown {
-    /// The blanks before the item.
-    indent: usize,
-    /// Whether its sign says something, as the box before an answer does, and stays.
-    sign: bool,
-}
-
-impl Listed {
-    fn of(view: &str) -> Self {
-        let mut code = false;
-        let mut items = Vec::new();
-        for line in view.lines() {
-            let text = line.trim_start_matches(' ');
-            code ^= text.starts_with("```");
-            let words = text.strip_prefix("- ");
-            let number = || text.split(' ').next().is_some_and(marker);
-            if code || words.is_none() && !number() {
-                continue;
-            }
-            let shown = Shown {
-                indent: line.len() - text.len(),
-                sign: words.is_some_and(|w| w.trim_start_matches('*').starts_with(list_sign)),
-            };
-            items.push((Self::key(words.unwrap_or(text)), shown));
-        }
-        items.sort();
-        Self(items)
-    }
-
-    /// The letters that tell an item from others.
-    fn key(text: &str) -> String {
-        clean_key(&displayed(text)).chars().take(24).collect()
-    }
-
-    /// The item that begins with these words.
-    fn find(&self, words: &str) -> Option<Shown> {
-        if self.0.is_empty() || !words.contains(char::is_alphabetic) {
-            return None;
-        }
-        let key = Self::key(words);
-        let at = self.0.partition_point(|(item, _)| *item < key);
-        let (item, shown) = self.0.get(at)?;
-        item.starts_with(&key).then_some(*shown)
-    }
 }
 
 struct Line<'a, 'b> {
@@ -302,7 +253,7 @@ pub(super) fn bullet(c: char) -> bool {
 }
 
 // "1.", "(a)", "iv)" at the start of a line.
-fn marker(text: &str) -> bool {
+pub(super) fn marker(text: &str) -> bool {
     let t = text.strip_prefix('(').unwrap_or(text);
     let Some(t) = t.strip_suffix(['.', ')', '、']) else {
         return false;
@@ -569,7 +520,7 @@ struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
-    listed: Listed,
+    listed: &'c Listed,
     body: f32,
     height: f32,
     boxes: &'c [crate::pdf_sheet::Area],
@@ -754,7 +705,7 @@ impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
         let mut lines = lines(rows);
         for line in &mut lines {
-            line.look_up(&self.listed);
+            line.look_up(self.listed);
         }
         let mut drops: Vec<f32> = lines
             .windows(2)
@@ -1227,7 +1178,7 @@ fn compose<'a>(
         links: ctx.links,
         marks: ctx.marks,
         headings,
-        listed: ctx.view.map(Listed::of).unwrap_or_default(),
+        listed: ctx.listed,
         body: body_size(&pieces),
         height: ctx.height,
         boxes: ctx.boxes,
@@ -1650,7 +1601,7 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// Replace a view of the page which separates what was painted together.
 pub(super) fn recover(
     spans: &[TextSpan],
-    view: &str,
+    (view, listed): (&str, &Listed),
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
@@ -1660,6 +1611,7 @@ pub(super) fn recover(
         regions: &[],
         links,
         view: Some(view),
+        listed,
         marks: Some(marks),
         height,
         blanks: sheet.map_or(&[], |s| &s.blanks),
@@ -1730,6 +1682,7 @@ pub(super) fn keeps_lines(
         regions: &[],
         links: &links,
         view: Some(view),
+        listed: &Listed::of(view),
         marks: None,
         height,
         blanks,
@@ -2054,6 +2007,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
@@ -2148,6 +2102,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 792.,
             blanks: &[],
@@ -2164,6 +2119,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 792.,
             blanks: &[],
@@ -2198,10 +2154,12 @@ pub(super) mod tests {
     /// The lines of a page whose first view is known, with their marks.
     fn beside(spans: &[TextSpan], view: Option<&str>) -> Vec<String> {
         let links = Links::default();
+        let listed = view.map(Listed::of).unwrap_or_default();
         let ctx = Context {
             regions: &[],
             links: &links,
             view,
+            listed: &listed,
             marks: None,
             height: 792.,
             blanks: &[],
@@ -2655,6 +2613,8 @@ pub(super) mod tests {
         let reading = |spans: &[TextSpan], view: &str| {
             let (marks, links) = (HeadingMarks::default(), Links::default());
             let values = super::super::pdf_numbers::Values::in_text("");
+            let listed = Listed::of(view);
+            let view = (view, &listed);
             let better = recover(spans, view, &marks, &links, &values, (792., None));
             match better {
                 Some(Better::Page(parts)) => Some(parts.len()),

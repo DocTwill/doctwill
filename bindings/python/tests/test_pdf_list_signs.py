@@ -45,6 +45,38 @@ def test_the_middle_dot_of_japanese_touches_the_words_of_its_item(tmp_path: Path
     assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", "・")
 
 
+def test_items_with_the_letter_o_keep_their_dashes_on_a_page_of_short_lines(tmp_path: Path):
+    """The letter is no part of the text, so a page with a dash in its place has lost nothing."""
+    words = [
+        f"{kind} {place}"
+        for kind in ("Flour", "Butter", "Honey")
+        for place in ("in sacks", "in jars", "in boxes")
+    ]
+    runs = body(72, BEFORE)
+    for n, item in enumerate(words):
+        runs += [(72, 90 + 14 * n, "Courier", 11, "o"), (90, 90 + 14 * n, "Helvetica", 11, item)]
+    assert "\n".join(f"- {item}" for item in words) in page(tmp_path, runs)
+
+
+@pytest.mark.parametrize("sign", ["o", "–"])
+def test_a_page_whose_lines_are_written_again_keeps_the_items_of_its_lists(tmp_path: Path, sign):
+    """The sign of an amount that stands alone is lost at first, so that the lines are read again."""
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS):
+        font = "Courier" if sign == "o" else "Helvetica"
+        runs += [(72, 90 + 14 * n, font, 11, sign), (90, 90 + 14 * n, "Helvetica", 11, words)]
+    for n, (words, amount) in enumerate([("Flour", "1,250.00"), ("Butter", "310.50"), ("Honey", "98.75")]):
+        y = 160 + 20 * n
+        runs += [
+            (72, y, "Helvetica", 11, words),
+            (300, y, "Helvetica", 11, "€"),
+            (420, y, "Helvetica", 11, amount),
+        ]
+    text = page(tmp_path, runs)
+    assert "€" in text
+    assert LIST in text.replace("\n\n-", "\n-")
+
+
 def test_the_boxes_of_a_form_stay_beside_their_words(tmp_path: Path):
     lines = [[BEFORE], [0, "  Flour from the mill"], [1, "  Honey from the garden"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐☑")
