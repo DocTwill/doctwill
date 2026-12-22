@@ -279,6 +279,121 @@ def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
     ]
 
 
+LEFT = [
+    "The boats of the harbour carry letters and",
+    "parcels to the island on every day of the year",
+    "on which the wind allows it. The first of them",
+    "leaves at six, and the last one comes back when",
+    "the lamps at the quay are lit.",
+]
+RIGHT = [
+    "The office at the quay is open from seven. It",
+    "weighs the parcels, sells the stamps and keeps",
+    "a list of what has come. Who misses a parcel",
+    "asks there first, and only then at the mill or",
+    "at the house of the baker.",
+]
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        # As they are printed; the titles last and from the bottom up; the foot first; the table last.
+        ["title", "second", "year", "table", "left", "right", "foot"],
+        ["table", "left", "right", "foot", "year", "second", "title"],
+        ["foot", "title", "second", "year", "table", "left", "right"],
+        ["left", "right", "foot", "title", "second", "year", "table"],
+        # Something else between the title and the line below it.
+        ["year", "second", "table", "title", "left", "right", "foot"],
+    ],
+    ids=["printed", "titles last", "foot first", "table last", "title in parts"],
+)
+def test_the_lines_around_a_table_keep_the_order_of_the_page(tmp_path, order):
+    path = tmp_path / "order.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    rows = [["Branch", "City", "Warehouse", "Runs", "Share", "Price"]]
+    for i in range(12):
+        rows.append(
+            [
+                f"Zone {i}",
+                f"Port lane {i + 1}",
+                f"W3-{i:02}",
+                f"{1200 + 3 * i}",
+                f"{10 + i}.25%",
+                f"$19.{20 + i}",
+            ]
+        )
+
+    def table():
+        for i, row in enumerate(rows):
+            page.setFont("Helvetica" if i else "Helvetica-Bold", 8)
+            for x, value in zip([56, 136, 279, 375, 458, 529], row, strict=True):
+                page.drawString(x, 640 - 15 * i, value)
+
+    def column(x, lines):
+        page.setFont("Helvetica", 10)
+        for i, line in enumerate(lines):
+            page.drawString(x, 400 - 13 * i, line)
+
+    def line(y, size, text):
+        page.setFont("Helvetica-Bold" if size > 14 else "Helvetica", size)
+        page.drawString(56, y, text)
+
+    parts = {
+        "title": lambda: line(740, 18, "Report of the harbour office"),
+        "second": lambda: line(714, 13, "Boats that serve the northern islands"),
+        "year": lambda: line(690, 10, "For the year that ended in June"),
+        "table": table,
+        "left": lambda: column(56, LEFT),
+        "right": lambda: column(320, RIGHT),
+        "foot": lambda: line(40, 9, "Page 19 of the report"),
+    }
+    for name in order:
+        parts[name]()
+    page.save()
+    text = doctwill.load(path).content
+    assert tables(text) == [rows]
+    assert [part.lstrip("# ") for part in text.split("\n\n") if not part.startswith("|")] == [
+        "Report of the harbour office",
+        "Boats that serve the northern islands",
+        "For the year that ended in June",
+        " ".join(LEFT),
+        " ".join(RIGHT),
+        "Page 19 of the report",
+    ]
+
+
+def test_the_second_pass_of_a_row_stands_in_the_blanks_of_the_first(tmp_path):
+    """The points go into the blanks before the last value, and the town in small type stands a little higher."""
+    path = tmp_path / "race.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    names = ["Aldby Ann", "Barrow Ben", "Corley Cid", "Denham Dot", "Elsdon Eve", "Formby Fay"]
+    rows = []
+    for i in range(24):
+        name, town = names[i * 5 % 6], ["", "Garton", "Hexham"][i % 3]
+        row = [str(i + 1), name, town, f"{9 + i % 3}/{11 + i % 7}", f"{249039 + 41 * i}"]
+        row += [
+            f"08.{10 + 2 * i}.{17 + i}",
+            f"{1187 - 3 * i}.{101 + 7 * i}",
+            f"{629 - 5 * i}.{10 + i}",
+            "0.00",
+        ]
+        rows.append(row)
+        y = 700 - 11 * i
+        page.setFont("Helvetica", 9)
+        for x, value in zip([45, 164, 210, 290, 360], [row[0], *row[3:7]], strict=True):
+            page.drawString(x, y, value)
+        page.drawString(480, y, " " * 12 + row[8])
+        page.setFont("Helvetica", 8)
+        page.drawString(482, y + 1.4, row[7])
+        page.setFont("Helvetica", 5)
+        page.drawString(125, y + 2.3, town)
+        page.setFont("Helvetica", 8)
+        page.drawString(62, y + 1.4, name)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 def test_labels_in_larger_type_over_narrow_columns_leave_the_rows_whole(tmp_path):
     """The columns stand so near to each other that one reading of the page takes each label for a heading."""
     path = tmp_path / "prices.pdf"
