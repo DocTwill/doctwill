@@ -16,6 +16,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_frames.rs"]
+mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
@@ -824,6 +826,10 @@ fn read(
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
     if matches!(kind, Office::Doc | Office::Docx) {
+        let drawn = matches!(kind, Office::Docx);
+        for section in &mut ir.sections {
+            frames::open(&mut section.elements, drawn);
+        }
         if let Some(last) = ir.sections.last_mut() {
             writer.set_aside(&mut last.elements);
         }
