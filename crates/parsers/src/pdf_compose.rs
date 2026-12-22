@@ -1653,8 +1653,9 @@ fn keeps_numbers(before: &str, after: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
 
@@ -1836,6 +1837,23 @@ mod tests {
     ];
 
     // Tables and lines of text on a page of 612 by 792 points.
+    /// What a page is read as. A letter is 5 points wide.
+    pub(in super::super) fn parts(texts: &[(&str, f32, f32)], boxes: &[Area]) -> Vec<Part> {
+        let links = Links::default();
+        let ctx = Context {
+            regions: &[],
+            links: &links,
+            view: None,
+            marks: None,
+            height: 792.,
+            blanks: &[],
+            boxes,
+        };
+        let spans = texts.iter().enumerate();
+        let spans: Vec<_> = spans.map(|(i, (t, x, y))| run(t, *x, *y, 5., i)).collect();
+        read(&spans, &ctx).unwrap().0
+    }
+
     fn bodies(spans: &[TextSpan]) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
         let links = Links::default();
         let ctx = Context {

@@ -12,6 +12,8 @@ use std::{collections::HashSet, ops::Range};
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
 const NEAR: f32 = 0.55;
+/// How far the signs of one column can stand from each other, in ems.
+const EVEN: f32 = 0.3;
 
 /// The area of some rows.
 pub(super) struct Band {
@@ -658,10 +660,128 @@ fn priced(row: &mut Row) {
     row.cells = cells;
 }
 
+fn signed(text: &str) -> bool {
+    let first = text.trim_start().chars().next();
+    first.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
+}
+
+/// Whether a text is one amount, with or without the sign of a currency. A dash behind a number
+/// begins a range.
+fn amount(text: &str) -> bool {
+    let sign = |c: char| c == ' ' || is_currency(c.encode_utf8(&mut [0; 4]));
+    let text = text.trim_matches(sign);
+    match Shown::of(text) {
+        Shown::Nothing => true,
+        Shown::Text => false,
+        _ => !text.ends_with(['-', '–', '—']),
+    }
+}
+
+/// The amounts of a field in which each one has the sign of a currency before it, as fields of
+/// their own. A sign at the end stays with the last one.
+fn amounts<'a>(c: &Cell<'a>) -> Option<Vec<Cell<'a>>> {
+    let [line] = &c.lines[..] else {
+        return None;
+    };
+    if !line.bits.first().is_some_and(|b| signed(b.text)) {
+        return None;
+    }
+    let bits: Vec<_> = line.words()?.into_iter().flat_map(|w| w.bits).collect();
+    let mut parts: Vec<Vec<_>> = Vec::new();
+    let last = bits.len() - 1;
+    for (i, b) in bits.into_iter().enumerate() {
+        match parts.last_mut() {
+            Some(part) if !signed(b.text) || i == last && is_currency(b.text) => part.push(b),
+            _ => parts.push(vec![b]),
+        }
+    }
+    let parts: Vec<_> = parts.into_iter().map(|bits| line.with(bits)).collect();
+    (parts.len() > 1 && parts.iter().all(|part| amount(&part.text())))
+        .then(|| parts.into_iter().map(|part| Cell::of(vec![part])).collect())
+}
+
+/// Puts the sign of a currency from the end of one amount before the next one, if it is that one's
+/// and stands closer to the wrong number: the first amount has a sign of its own or is a
+/// percentage, or signs before the amounts of other rows stand at the same place. Two amounts in one
+/// field become two fields.
+fn handed(rows: &mut [Row]) {
+    let sign = |c: &Cell| match &c.lines[..] {
+        [line] => line.bits.last().is_some_and(|b| {
+            let last = b.text.trim_end().chars().next_back();
+            last.is_some_and(|c| is_currency(c.encode_utf8(&mut [0; 4])))
+        }),
+        _ => false,
+    };
+    for row in rows.iter_mut() {
+        for i in (0..row.cells.len()).rev() {
+            if let Some(parts) = amounts(&row.cells[i]) {
+                row.cells.splice(i..=i, parts);
+            }
+        }
+    }
+    let behind = |r: &Row| r.cells.iter().rev().skip(1).any(sign);
+    if !rows.iter().any(behind) {
+        return;
+    }
+    let mut starts: Vec<f32> = (rows.iter().flat_map(|r| &r.cells))
+        .filter(|c| c.lines[0].bits.first().is_some_and(|b| signed(b.text)))
+        .map(|c| c.x0)
+        .collect();
+    starts.sort_by(f32::total_cmp);
+    for row in rows.iter_mut().filter(|r| behind(r)) {
+        let mut i = 0;
+        while i + 1 < row.cells.len() {
+            i += 1;
+            let (c, next) = (&row.cells[i - 1], &row.cells[i]);
+            if !sign(c) || (c.lines[0].y - next.lines[0].y).abs() > 0.25 * c.em() {
+                continue;
+            }
+            let Some(words) = c.lines[0].words() else {
+                continue;
+            };
+            let mut bits: Vec<_> = words.into_iter().flat_map(|word| word.bits).collect();
+            let Some(last) = bits.pop_if(|b| is_currency(b.text)) else {
+                continue;
+            };
+            if bits.is_empty() {
+                continue;
+            }
+            let own = c.lines[0].with(bits);
+            let (text, value) = (own.text(), cell_text(next));
+            let from = starts.partition_point(|x| last.x0 - x > EVEN * c.em());
+            let place = starts
+                .get(from)
+                .is_some_and(|x| x - last.x0 < EVEN * c.em());
+            let whole = text.trim_end().ends_with('%') || amount(&text) && (signed(&text) || place);
+            if !whole || signed(&value) {
+                continue;
+            }
+            let mut lines = next.lines.clone();
+            let first = std::iter::once(last).chain(lines[0].bits.iter().cloned());
+            lines[0] = lines[0].with(first.collect());
+            // The sign stands at the end of the column before.
+            let (left, x0) = (c.x0, next.x0);
+            let next = Cell::of(lines);
+            let mut parts = match amounts(&next) {
+                Some(parts) => parts,
+                None if amount(&value) => vec![next],
+                None => continue,
+            };
+            parts[0].x0 = x0;
+            row.cells.splice(i..=i, parts);
+            row.cells[i - 1] = Cell {
+                x0: left,
+                ..Cell::of(vec![own])
+            };
+        }
+    }
+}
+
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
 pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
     rows.iter_mut().for_each(priced);
+    handed(&mut rows);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter();
     while let Some(mut r) = rows.next() {
@@ -812,7 +932,100 @@ pub(super) fn stacked(groups: &[Group]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::compose::tests::parts;
     use super::*;
+
+    /// The rows of the first table of a page, whose lines stand 14 points apart. A letter is 5
+    /// points wide.
+    fn table(lines: &[&[(&str, f32)]]) -> Vec<String> {
+        let mut texts = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let y = 700. - 14. * i as f32;
+            texts.extend(line.iter().map(|(t, x)| (*t, *x, y)));
+        }
+        let tables = parts(&texts, &[])
+            .into_iter()
+            .find_map(|part| match part.body {
+                Body::Table(rows, _) => Some(rows),
+                _ => None,
+            });
+        let rows = tables.unwrap_or_default();
+        rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    #[test]
+    fn a_sign_painted_behind_an_amount_goes_before_the_next_one() {
+        // Each sign stands three points behind the amount before it.
+        let page = |first: &'static str, sign: &'static str| {
+            table(&[
+                &[("2017", 300.), ("2016", 400.), ("2015", 500.)],
+                &[
+                    ("Net sales", 72.),
+                    (first, 280.),
+                    (sign, 323.),
+                    ("13,981", 390.),
+                    (sign, 423.),
+                    ("12,988", 490.),
+                ],
+                &[
+                    ("Cost of sales", 72.),
+                    ("12,741", 290.),
+                    ("11,654", 390.),
+                    ("10,872", 490.),
+                ],
+                &[
+                    ("Gross profit", 72.),
+                    ("2,449", 295.),
+                    ("2,327", 395.),
+                    ("2,115", 495.),
+                ],
+            ])
+        };
+        assert_eq!(
+            page("$ 15,191", "$")[1],
+            "Net sales|$ 15,191|$ 13,981|$ 12,988"
+        );
+        // Without a sign before the first amount they belong to the ones before them.
+        assert_eq!(
+            page("  15,191", "€")[1],
+            "Net sales|15,191 €|13,981 €|12,988"
+        );
+    }
+
+    #[test]
+    fn a_sign_goes_on_from_field_to_field_and_parts_two_amounts_in_one() {
+        // The dashes stand at the right edge of their columns.
+        let page = |first: &'static str, third: &'static str, x: f32| {
+            table(&[
+                &[("Level 1", 290.), ("Level 2", 370.), ("Total", 500.)],
+                &[("Stocks", 72.), (first, 270.), ("- $", 390.), (third, x)],
+                &[
+                    ("Funds", 72.),
+                    ("-", 325.),
+                    ("3,958", 370.),
+                    ("3,958", 495.),
+                ],
+            ])
+        };
+        let want = "Stocks|$ 176,435|$ -|$ 176,435";
+        assert_eq!(page("$ 176,435 $", "176,435", 485.)[1], want);
+        // The last two fields are painted as one, and a range is one field.
+        let page = |price: &'static str| {
+            table(&[
+                &[
+                    ("Price", 80.),
+                    ("2017", 300.),
+                    ("2016", 400.),
+                    ("2015", 430.),
+                ],
+                &[(price, 72.), ("$ 91", 300.), ("$ 85 $ 72", 400.)],
+                &[("$14.00", 72.), ("13", 310.), ("12", 410.), ("11", 440.)],
+                &[("$15.00", 72.), ("15", 310.), ("14", 410.), ("12", 440.)],
+            ])
+        };
+        assert_eq!(page("$13.00")[1], "$13.00|$ 91|$ 85|$ 72");
+        assert_eq!(page("$1.96 - $2.84")[1], "$1.96 - $2.84|$ 91|$ 85|$ 72");
+    }
 
     #[test]
     fn a_run_is_parted_only_between_values_over_columns_of_their_own() {
