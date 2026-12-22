@@ -20,6 +20,8 @@ const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
 const LONG: usize = 8;
 /// Letters of a field from which on its row can be a line of a text.
 const PROSE: usize = 60;
+/// How much larger than those of the values the letters of a title are.
+const LARGE: f32 = 1.75;
 /// How often a table is looked for in a reading: lines that begin like it.
 const MAX_PLACES: usize = 32;
 
@@ -197,14 +199,20 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         .map(|r| r.cells.iter().map(cell_text).collect())
         .collect();
     let filled: Vec<bool> = texts.iter().map(|row| figures(row.iter())).collect();
+    let values = || rows.iter().zip(&filled).filter(|(_, filled)| **filled);
+    let em = |r: &Row| r.cells.iter().map(Cell::em).fold(f32::MAX, f32::min);
+    let mut sizes: Vec<f32> = values().map(|(r, _)| em(r)).collect();
+    sizes.sort_by(f32::total_cmp);
+    let size = sizes.get(sizes.len() / 2).copied().unwrap_or(f32::MAX);
+    // A title with all of its fields in much larger letters is no head, also with a number in it.
+    let title = |r: &Row| em(r) > LARGE * size;
     let (Some(first), Some(last), true) = (
-        filled.iter().position(|f| *f),
+        (rows.iter().zip(&filled)).position(|(r, filled)| *filled && !title(r)),
         filled.iter().rposition(|f| *f),
         holds(&texts),
     ) else {
         return 0..rows.len();
     };
-    let values = || rows.iter().zip(&filled).filter(|(_, filled)| **filled);
     let mut edges: Vec<f32> = values()
         .filter_map(|(r, _)| r.cells[1..].iter().find(|c| value(&cell_text(c))))
         .map(|c| c.x0)
@@ -232,7 +240,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     }
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if prose(row) && (!head || over(row)) {
+        if title(row) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);

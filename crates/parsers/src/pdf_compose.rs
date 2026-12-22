@@ -509,6 +509,22 @@ fn section(line: &Line, body: f32) -> bool {
     depth(&paragraph(std::slice::from_ref(line), None)).is_some_and(deep)
 }
 
+/// The first line of a page with its number is a running header from here up, as a part of the height.
+const HANG: f32 = 0.85;
+
+/// Whether a row has a number of up to three digits at one end and words in all other fields.
+fn counts_page(row: &Row) -> bool {
+    let texts: Vec<String> = row.cells.iter().map(paint::cell_text).collect();
+    let number = |f: &String| f.len() <= 3 && f.parse::<u32>().is_ok();
+    let words = |rest: &[String]| rest.iter().all(|f| f.contains(char::is_alphabetic));
+    texts.len() > 1
+        && (texts.split_first()).zip(texts.split_last()).is_some_and(
+            |((first, behind), (last, before))| {
+                number(first) && words(behind) || number(last) && words(before)
+            },
+        )
+}
+
 struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
@@ -923,7 +939,8 @@ impl Composer<'_> {
     // A running header or footer can join the rows of a table below or above
     // it. It stands in the margin of the page, apart from the rows, and its
     // fields do not keep to their columns. A page number is no evidence: the
-    // entries of a table of contents end with one.
+    // entries of a table of contents end with one. Only the first line of a
+    // page can hang lower with it.
     fn margin(&self, rows: &[Row], first: bool) -> bool {
         let (row, others) = if first {
             rows.split_first()
@@ -931,7 +948,8 @@ impl Composer<'_> {
             rows.split_last()
         }
         .expect("a band has rows");
-        super::margin(row.low(), self.height)
+        let hangs = || row.low() > HANG * self.height && counts_page(row);
+        (super::margin(row.low(), self.height) || first && self.parts.is_empty() && hangs())
             && columns::apart(rows, first)
             && !columns::shares(row, others)
     }

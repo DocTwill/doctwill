@@ -362,3 +362,42 @@ def test_days_above_the_values_are_the_head(tmp_path):
         fields(page, 682 - 15 * i, row, [383, 540])
     page.save()
     assert [tuple(row) for row in rows(doctwill.load(path).content)] == [days, *debts]
+
+
+def test_a_running_head_that_hangs_low_is_no_row_of_the_table_below(tmp_path):
+    path = tmp_path / "dues.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    page.drawString(72, 700, "90")
+    right(page, 520, 700, "Chapter 5. Harbours of the north")
+    account = [("", "2020", "2019"), *ACCOUNT]
+    for i, row in enumerate(account):
+        fields(page, 664 - 15 * i, row, [430, 520])
+    page.save()
+    content = doctwill.load(path).content
+    assert [tuple(row) for row in rows(content)] == account
+    assert "90 Chapter 5. Harbours of the north" in content
+
+
+@pytest.mark.parametrize("step", [20, 32])
+def test_a_title_in_large_letters_is_no_row_of_the_table_below(tmp_path, step):
+    days = [
+        ("BOATS", "FIRST DAY", "LAST DAY"),
+        ("Members", "03.05.2021.", "14.05.2021."),
+        ("Guests of a year", "18.05.2021.", "19.05.2021. (36h)"),
+        ("Guests of a day", "20.05.2021.", "21.05.2021. (36h)"),
+        ("All others", "22.05.2021.", "29.05.2021. (8 days)"),
+    ]
+    path = tmp_path / "days.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 36)
+    page.drawString(40, 429, "HARBOURS")
+    page.drawString(340, 429, "02 - 4 - 4")
+    page.setFont("Helvetica", 11)
+    for i, row in enumerate(days):
+        for x, field in zip([40, 224, 412], row):
+            page.drawString(x, 360 - step * i, field)
+    page.save()
+    content = doctwill.load(path).content
+    assert [tuple(row) for row in rows(content)] == days
+    assert "# HARBOURS 02 - 4 - 4" in content
