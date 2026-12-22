@@ -18,6 +18,9 @@ use std::{
     rc::Rc,
 };
 
+#[path = "pdf_beside.rs"]
+mod beside;
+
 /// Visible glyphs on one baseline, in a frame where the text runs upright.
 #[derive(Clone)]
 pub(crate) struct Bit<'a> {
@@ -855,9 +858,11 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
             return None;
         }
     }
-    let mut pieces = join(nest(painted(&items)));
+    let pieces = join(nest(painted(&items)));
+    let lines = beside::Lines::of(&pieces);
+    let mut pieces = lines.part(pieces);
     fill(&mut pieces, blanks);
-    let mut pieces = mend(pieces);
+    let mut pieces = mend(pieces, &lines);
     signs_first(&mut pieces);
     Some(pieces)
 }
@@ -930,7 +935,7 @@ fn fill(pieces: &mut [Piece], blanks: &[Blank]) {
 // short piece goes into the place that a piece of its line leaves for it;
 // pieces that touch end to end become one. The piece goes where the paint
 // order puts the first of them.
-fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
+fn mend<'a>(pieces: Vec<Piece<'a>>, lines: &beside::Lines) -> Vec<Piece<'a>> {
     let mut rising: Vec<usize> = (0..pieces.len()).filter(|&i| pieces[i].axis == 0).collect();
     rising.sort_by(|&a, &b| pieces[a].y.total_cmp(&pieces[b].y));
     // The pieces whose baselines a raised mark of the line of `p` can reach.
@@ -963,8 +968,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
     }
     // Then pieces that continue one another.
     let goes_on = |a: &Piece, b: &Piece| {
-        (End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1)
-            .then(|| (b.x0 - a.x1) / a.em.max(b.em))
+        let next = End::of(a).next(&b.bits[0]).is_some() && b.x0 > a.x0 && b.x1 > a.x1;
+        (next && !lines.apart(a, b)).then(|| (b.x0 - a.x1) / a.em.max(b.em))
     };
     let (mut left, mut right) = (vec![None; pieces.len()], vec![None; pieces.len()]);
     for (i, p) in pieces.iter().enumerate() {
@@ -1016,7 +1021,8 @@ fn mend(pieces: Vec<Piece>) -> Vec<Piece> {
         for j in line(p) {
             let q = &pieces[j];
             let free = head[j] == j && j != h && left[j].is_none() && into[j].is_none();
-            if free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1 {
+            let next = free && end.next(&q.bits[0]).is_some() && q.x0 > end.x0 && q.x1 > p.x1;
+            if next && !lines.apart(&pieces[h], q) {
                 let g = (q.x0 - p.x1) / end.em.max(q.em);
                 if after.is_none_or(|(_, best)| g < best) {
                     after = Some((j, g));
