@@ -338,17 +338,23 @@ impl<'a> Bit<'a> {
         Some(out)
     }
 
-    /// Cut at a blank which covers the range from `x0` to `x1`.
-    fn cut(&self, x0: f32, x1: f32) -> Option<(Self, Self)> {
+    /// Cut at a blank which covers the range from `x0` to `x1`, and with `apart` also between two
+    /// letters without one that are set apart there.
+    fn cut(&self, x0: f32, x1: f32, apart: bool) -> Option<(Self, Self)> {
         let edges = self.edges.as_ref()?.get(self.at..)?;
         let near = 0.2 * self.em;
-        let mut left: Option<(usize, f32)> = None;
+        // Where the last letter ends in the text and on the page, and where it ends if the space
+        // that is set behind each letter does not count.
+        let mut left: Option<(usize, f32, f32)> = None;
         for (n, ((at, c), &(from, to))) in self.text.char_indices().zip(edges).enumerate() {
             if !ink(c) {
                 continue;
             }
-            if let Some((end, right)) = left
-                && end < at
+            let right = left.and_then(|(end, right, own)| {
+                let wide = apart && from - own >= 0.15 * self.em;
+                (end < at).then_some(right).or(wide.then_some(own))
+            });
+            if let (Some((end, ..)), Some(right)) = (left, right)
                 && right <= x0 + near
                 && from >= x1 - near
             {
@@ -361,9 +367,18 @@ impl<'a> Bit<'a> {
                 (a.after, b.before) = (false, false);
                 return Some((a, b));
             }
-            left = Some((at + c.len_utf8(), to));
+            left = Some((at + c.len_utf8(), to, to.min(from + widest(c) * self.em)));
         }
         None
+    }
+}
+
+/// How wide a letter can be in ems.
+fn widest(c: char) -> f32 {
+    if cjk(c) || !c.is_alphanumeric() || matches!(c, 'm' | 'w' | 'M' | 'W') {
+        1.
+    } else {
+        0.8
     }
 }
 
@@ -396,7 +411,7 @@ fn nest(bits: Vec<Bit>) -> Vec<Bit> {
     for b in bits {
         let mut held = Vec::new();
         while held.len() < 64
-            && let Some(s) = out.pop_if(|s| fits(s, &b) && b.cut(s.x0, s.x1).is_some())
+            && let Some(s) = out.pop_if(|s| fits(s, &b) && b.cut(s.x0, s.x1, false).is_some())
         {
             held.push(s);
         }
@@ -406,7 +421,7 @@ fn nest(bits: Vec<Bit>) -> Vec<Bit> {
             let hole = (from..out.len())
                 .rev()
                 .filter(|&i| fits(&b, &out[i]))
-                .find_map(|i| Some((i, out[i].cut(b.x0, b.x1)?)));
+                .find_map(|i| Some((i, out[i].cut(b.x0, b.x1, false)?)));
             match hole {
                 Some((i, (left, right))) => {
                     out.splice(i..=i, [left, b, right]);
@@ -544,7 +559,7 @@ impl<'a> Piece<'a> {
                 && (-0.5..0.85).contains(&rise)
                 && s.text.len() <= 16
                 && b.span.text.len() <= 600;
-            return (fits && b.cut(q.x0, q.x1).is_some()).then_some((before, true));
+            return (fits && b.cut(q.x0, q.x1, false).is_some()).then_some((before, true));
         }
         let left = End {
             x1: b.x1,
@@ -561,7 +576,7 @@ impl<'a> Piece<'a> {
         if hole {
             let s = q.bits.into_iter().next();
             if let Some(s) = s
-                && let Some((left, right)) = self.bits[at].cut(s.x0, s.x1)
+                && let Some((left, right)) = self.bits[at].cut(s.x0, s.x1, false)
             {
                 self.bits.splice(at..=at, [left, s, right]);
             }
@@ -1004,11 +1019,16 @@ pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
-    // The letter in front of a note is not part of its first word.
+    // The letter or number in front of a note is not part of its first word.
+    // The letters behind the number of an isotope, as in ¹³C, are fewer.
+    let word = |b: &Bit| {
+        let letter = |c: &char| c.is_alphabetic() && !cjk(*c);
+        b.text.chars().take(3).filter(letter).count() == 3
+    };
     let mark = a.em < SMALL * b.em
         && a.y > b.y + 0.17 * b.em
-        && left.is_some_and(char::is_alphabetic)
-        && right.is_some_and(char::is_alphabetic);
+        && (left.is_some_and(char::is_alphabetic) && right.is_some_and(char::is_alphabetic)
+            || left.is_some_and(|c| c.is_ascii_digit()) && word(b));
     if mark || a.after || b.before || gap > if ideographs { 0.5 } else { 0.15 } {
         " "
     } else {
@@ -1304,7 +1324,8 @@ pub(crate) fn centre(s: &TextSpan) -> Point {
 }
 
 /// Lines of the fields of a ruled grid. `field` names the field at a point.
-/// A run can cross the vertical rules.
+/// A run can cross the vertical rules, also one whose letters stand in a field each. A rule that
+/// ends above or below a merged field does not cut its text.
 pub(crate) fn fields<'a>(
     spans: impl Iterator<Item = &'a TextSpan>,
     rules: &[f32],
@@ -1317,10 +1338,16 @@ pub(crate) fn fields<'a>(
     for mut b in nest(painted(&spans)) {
         // The rules are sorted, and a cut keeps the right end.
         let (from, end) = (rules.partition_point(|x| *x <= b.x0), b.x1);
+        let y = b.centre().y;
+        let parts = |x: f32| {
+            let left = x.next_down();
+            field(Point { x: left, y }) != field(Point { x, y })
+        };
         for x in rules[from..].iter().take_while(|x| **x < end) {
             if b.axis == 0
                 && b.x0 < *x
-                && let Some((left, right)) = b.cut(*x, *x)
+                && parts(*x)
+                && let Some((left, right)) = b.cut(*x, *x, true)
             {
                 cells[field(left.centre())].push(left);
                 b = right;

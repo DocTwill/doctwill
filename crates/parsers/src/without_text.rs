@@ -82,7 +82,7 @@ impl WithoutText {
 }
 
 /// `1-4, 7`. The full list is in the page routes, so a message stays short.
-fn ranges(numbers: &[usize]) -> String {
+pub(crate) fn ranges(numbers: &[usize]) -> String {
     const SHOWN: usize = 20;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for &n in numbers {

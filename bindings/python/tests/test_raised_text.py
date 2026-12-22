@@ -177,6 +177,18 @@ def test_the_brackets_of_a_name_stay(tmp_path):
     assert all(text.startswith("Volumes_(old)\n") for text in units)
 
 
+@pytest.mark.parametrize(("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")])
+def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, typed, tmp_path):
+    rows = "".join(f"<tr><td>Hall {n}</td><td>{n},000</td></tr>" for n in range(9))
+    path = tmp_path / "a.html"
+    path.write_text(f"<h1>{title}</h1><table><tr><th>Hall</th><th>Volume</th></tr>{rows}</table>")
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    for text in (packet["index_text"], *(unit["text"] for unit in packet.units)):
+        assert text.count(typed) == 1
+        assert text.count(title.split()[0]) == 1
+
+
 @pytest.mark.parametrize("make", [docx, xml_2003, html, rtf])
 def test_raised_text_in_running_text(make):
     line = "Dose of 10^3^ kg per m^2^ and H~2~O, 1,234^2^ on the 7^th^ day"

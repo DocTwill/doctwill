@@ -1914,12 +1914,20 @@ impl MarkdownOutputConverter {
                 let em = prev.span.font_size.max(span.span.font_size).max(6.0);
                 let drop = prev.span.bbox.y - span.span.bbox.y;
                 let seam_gap = span.span.bbox.x - (prev.span.bbox.x + prev.span.bbox.width);
-                if current_line
+                // Modified by DocTwill: the rest of a word begins with a capital only
+                // in a word of capitals, and no other line stands before it.
+                let seam = current_line
                     .strip_suffix('\u{00AD}')
-                    .is_some_and(|t| t.ends_with(char::is_alphabetic))
-                    && span.span.text.starts_with(char::is_alphabetic)
+                    .and_then(|t| t.chars().next_back())
+                    .zip(span.span.text.chars().next());
+                let one_word = |(last, first): (char, char)| {
+                    last.is_alphabetic()
+                        && first.is_alphabetic()
+                        && (last.is_uppercase() || !first.is_uppercase())
+                };
+                if seam.is_some_and(one_word)
                     && drop >= em * 0.6
-                    && drop <= em * 2.6
+                    && (drop <= em * 1.6 || drop <= em * 2.6 && !line_between(&sorted, idx, prev))
                     && seam_gap < -em
                 {
                     current_line.pop();
@@ -2481,7 +2489,8 @@ impl MarkdownOutputConverter {
                     // prose word rather than a subscript host is what separates
                     // it from `H2O`.
                     let marker_boundary =
-                        super::is_reference_marker_boundary(&prev.span, &span.span);
+                        super::is_reference_marker_boundary(&prev.span, &span.span)
+                            || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
@@ -2962,6 +2971,27 @@ fn split_leading_footnote_def(line: &str) -> Option<(FootnoteToken, String)> {
         return None;
     }
     Some((token, def.to_string()))
+}
+
+/// Runs on each side of a divided word that are looked through for a line between
+/// its two parts.
+const MAX_RUNS_BETWEEN: usize = 64;
+
+/// Whether another line of the column stands between a run and the one read before
+/// it. Between the lines of a double-spaced text there is none; where a page is
+/// read out of order, the run is not the rest of the word before it.
+fn line_between(sorted: &[&OrderedTextSpan], idx: usize, before: &OrderedTextSpan) -> bool {
+    let (above, below) = (&before.span.bbox, &sorted[idx].span.bbox);
+    let room = (above.y - below.y) * 0.3;
+    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
+    sorted[near].iter().any(|run| {
+        let line = &run.span.bbox;
+        line.y < above.y - room
+            && line.y > below.y + room
+            && line.x < below.right()
+            && line.right() > below.x
+            && !run.span.text.trim().is_empty()
+    })
 }
 
 /// Runs of a line that are looked through for the word that a sign belongs to,

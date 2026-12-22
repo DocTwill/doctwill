@@ -130,7 +130,7 @@ def test_a_title_in_bold_letters_that_fills_its_line(tmp_path):
     edge = max(canvas.stringWidth(line, FONT, SIZE) for line in text)
     room = edge - canvas.stringWidth(title, "Times-Bold", SIZE)
     assert 0 < room - canvas.stringWidth("The", FONT, SIZE) < SIZE
-    assert typed(tmp_path, [f"*{title}", *text]) == [f"## {title}", WORDS, MORE]
+    assert typed(tmp_path, [f"*{title}", *text]) == [f"# {title}", WORDS, MORE]
 
 
 @pytest.mark.parametrize("words", [WORDS, f"{MORE} {LAST}"])
@@ -164,7 +164,7 @@ def test_a_title_of_two_lines_stays_one(tmp_path, second):
     for i, line in enumerate(lines):
         canvas.drawString(LEFT, 715 - 13.2 * i, line)
     canvas.save()
-    assert blocks(tmp_path) == [f"### {' '.join(title)}", WORDS, MORE]
+    assert blocks(tmp_path) == [f"# {' '.join(title)}", WORDS, MORE]
 
 
 def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
@@ -185,7 +185,7 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     return [first, *rest[:-2]]
 
 
-@pytest.mark.parametrize("kind", [(14, FONT, "##"), (11, "Times-Bold", "####")], ids=["large", "bold"])
+@pytest.mark.parametrize("kind", [(14, FONT), (11, "Times-Bold")], ids=["large", "bold"])
 @pytest.mark.parametrize(
     "title",
     [
@@ -202,14 +202,14 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     ids=["small word at the end", "small letters", "short line first", "number", "three lines"],
 )
 def test_a_title_of_several_lines_is_one_heading(tmp_path, title, kind):
-    size, font, marks = kind
-    assert titled(tmp_path, title, size=size, font=font) == [f"{marks} {' '.join(title)}"]
+    size, font = kind
+    assert titled(tmp_path, title, size=size, font=font) == [f"# {' '.join(title)}"]
 
 
 def test_blank_lines_below_a_bold_title_are_no_heading(tmp_path):
     title = ["Notes on the Harbour", "and the mills of the lower river"]
     lines = [*title, "", " ", " "]
-    assert titled(tmp_path, lines, font="Times-Bold", middle=90) == [f"## {' '.join(title)}"]
+    assert titled(tmp_path, lines, font="Times-Bold", middle=90) == [f"# {' '.join(title)}"]
 
 
 def test_a_long_title_is_a_heading_where_its_letters_are_much_larger(tmp_path):
@@ -220,7 +220,7 @@ def test_a_long_title_is_a_heading_where_its_letters_are_much_larger(tmp_path):
     ]
     words = " ".join(title)
     assert titled(tmp_path, title, size=12) == [words]
-    assert titled(tmp_path, title, size=14.5) == [f"## {words}"]
+    assert titled(tmp_path, title, size=14.5) == [f"# {words}"]
 
 
 @pytest.mark.parametrize("end", [".", '."', ":"])
@@ -232,7 +232,7 @@ def test_a_sentence_in_large_letters_is_no_heading(tmp_path, end):
 
 def test_lines_in_large_letters_that_stand_apart_are_no_title_together(tmp_path):
     lines = ["The council of the lower harbour asks the county for", "New Boats and Mills"]
-    assert titled(tmp_path, lines, step=2) == [lines[0], f"## {lines[1]}"]
+    assert titled(tmp_path, lines, step=2) == [lines[0], f"# {lines[1]}"]
 
 
 def slide(path, lines, sign="", text=3):
