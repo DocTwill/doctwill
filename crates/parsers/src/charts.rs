@@ -19,7 +19,7 @@ use doctwill_core::{Error, Result, invalid};
 use ooxml_numfmt::{DateSystem, FormatOptions, NumberFormat};
 use roxmltree::Node;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Read, Seek},
 };
 use tables::Chart;
@@ -572,14 +572,29 @@ fn classic<'a>(
                 &values,
                 &mut formats,
             )?;
-            let points = item.values.keys().copied();
-            let concealed = visible
-                .then(|| concealed::hidden(values.range, values.count, points, sheets))
-                .flatten();
+            let valued = !item.values.is_empty();
+            // A category can have a name and no value. The chart shows it all the same.
+            let named = item.labels.iter().flat_map(Cells::keys);
+            let points: BTreeSet<_> = item.values.keys().chain(named).copied().collect();
+            let concealed = match visible {
+                false => None,
+                true if valued => concealed::hidden(values.range, values.count, points, sheets),
+                // Without a value, each list of cells can tell how many points there are.
+                true => {
+                    let count = values.count.filter(|&count| count > 0).or(labels.count);
+                    if concealed::gone(values.range, sheets) {
+                        continue;
+                    }
+                    [values.range, labels.range].into_iter().find_map(|range| {
+                        concealed::hidden(range, count, points.iter().copied(), sheets)
+                    })
+                }
+            };
             if let Some(concealed) = concealed.filter(|c| !c.is_empty()) {
                 item.leave_out(&concealed);
-                // A series whose values are all hidden is not drawn at all.
-                if item.values.is_empty() {
+                // A series whose points are all hidden is not drawn at all.
+                let mut names = item.labels.iter();
+                if item.values.is_empty() && (valued || names.all(Cells::is_empty)) {
                     continue;
                 }
             }

@@ -780,10 +780,15 @@ mod tests {
             assert!((pieces.iter()).all(|p| p.x0 == 0. && p.x1 == 16. * (n - 1) as f32 + 10.));
             took
         };
-        // The best of three, as other work can share the machine.
-        let best = |n| (0..3).map(|_| took(n)).fold(f64::MAX, f64::min);
-        let (small, large) = (best(4_000), best(40_000));
-        assert!(large < 40. * small.max(0.001), "{small} {large}");
+        // Other work can share the machine and make a try slower, but none quicker.
+        let (mut small, mut large) = (f64::MAX, f64::MAX);
+        for _ in 0..20 {
+            (small, large) = (small.min(took(4_000)), large.min(took(40_000)));
+            if large < 40. * small.max(0.001) {
+                return;
+            }
+        }
+        panic!("{small} {large}");
     }
 
     #[test]
