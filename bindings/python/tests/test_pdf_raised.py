@@ -156,6 +156,20 @@ def test_other_small_runs_stay_plain(tmp_path, line):
     assert "<su" not in text, text
 
 
+def test_a_raised_sign_is_no_ornament(tmp_path):
+    """The mark of a note at the end of its line, before its note, and behind a number that bears it."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Open from 8 to 19"), up(b"*")),
+        runs(72, 640, body(b"John Miller"), up(b"1"), up(b","), up(b"*")),
+        runs(72, 580, body(b"The members of the board, all of them")),
+        runs(72, 120, up(b"*", 6, 3), (b"Corresponding author. Tel.: 251", 9, 0, 3)),
+        runs(72, 100, up(b"#", 6, 3), (b"Both of them did the same work", 9, 0, 0)),
+    )
+    assert "8 to 19<sup>*</sup>" in text and "John Miller<sup>1,*</sup>" in text, text
+    assert "<sup>*</sup> Corresponding author" in text and "<sup>#</sup>Both of them" in text, text
+
+
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
     raised = [body(b"we saw 10"), up(b"3"), body(b" cells")]
     text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"we saw 103 cells")))

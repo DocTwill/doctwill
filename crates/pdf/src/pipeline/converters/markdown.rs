@@ -3014,6 +3014,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     {
         return false;
     }
+    // The mark of a note or of trade, raised at its word.
+    if sign.text_rise.abs() >= 0.1 {
+        return true;
+    }
     // A soft hyphen shows at the end of a line, behind the first half of a word.
     if text == "\u{ad}" {
         return beside(sorted, sign, idx, -1).is_some_and(|n| {
