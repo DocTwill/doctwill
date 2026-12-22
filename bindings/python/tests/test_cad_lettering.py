@@ -54,7 +54,8 @@ def _capitals(text):
 
 def _body(packet, text):
     """The lines of an index text below the title of the drawing and the heading of the packet."""
-    above = {packet["document"].get("title"), packet["text"].split("\n", 1)[0]}
+    heading = packet["text"].split("\n", 1)[0]
+    above = {packet["document"].get("title"), heading, heading.lstrip("# ")}
     return [line for line in text.split("\n") if line not in above]
 
 

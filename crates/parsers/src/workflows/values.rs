@@ -1,6 +1,13 @@
 //! Only export strings in a recognized role. Fold the entire expression before
 //! checking it. In particular a missing operand never exposes a quoted fragment.
-use super::lex::{Syntax, Words};
+use super::{
+    lex::{Syntax, Words},
+    paths,
+};
+use crate::folders::{
+    self, Last,
+    known::{self, Facts, Routes, Who},
+};
 use regex::Regex;
 use std::{
     cell::RefCell,
@@ -69,21 +76,24 @@ pub(super) fn asked(call: &str, args: &Words) -> usize {
     }
 }
 
-/// What a whole project uses as passwords.
+/// What a whole project uses as passwords, and in its paths.
 #[derive(Default)]
 pub(super) struct Kept {
     /// Variables and constants that modules declare outside of their procedures.
     pub names: HashSet<String>,
     pub texts: HashSet<String>,
+    /// The same variables, and functions.
+    pub routes: Routes,
     /// Names that were judged before. The code uses them again and again.
     judged: RefCell<HashMap<String, bool>>,
 }
 
 impl Kept {
-    pub fn new(names: HashSet<String>, texts: HashSet<String>) -> Self {
+    pub fn new(names: HashSet<String>, texts: HashSet<String>, routes: Routes) -> Self {
         Self {
             names,
             texts,
+            routes,
             judged: RefCell::default(),
         }
     }
@@ -137,7 +147,7 @@ pub(super) fn clean(s: &str) -> bool {
 
 /// A variable or a parameter whose name says that it holds something that nobody should read. Short
 /// names count only as a whole word: `pw`, `strPin`.
-pub(super) fn private(name: &str) -> bool {
+pub(crate) fn private(name: &str) -> bool {
     if !safe(name) {
         return true;
     }
@@ -354,6 +364,8 @@ pub(super) struct Values {
     pub unknown: HashSet<String>,
     /// Variables of this procedure whose value is a password, by what the macro does with them.
     pub secrets: HashSet<String>,
+    /// What its variables have to do with local paths.
+    pub routes: Routes,
     /// The same for all procedures.
     pub kept: std::rc::Rc<Kept>,
 }
@@ -390,7 +402,23 @@ impl Values {
     pub fn secret(&self, name: &str) -> bool {
         self.secrets.contains(name) || self.kept.names.contains(name)
     }
-    fn get(&self, k: &str) -> Option<&str> {
+    /// What a variable, or the text that a function gives, has to do with local paths.
+    pub fn facts(&self, name: &str) -> Facts {
+        known::facts(&self.routes, &self.kept.routes, name)
+    }
+    /// Whether something is known about a member of something.
+    pub fn members(&self) -> bool {
+        self.routes.members || self.kept.routes.members
+    }
+    /// The first pass collects what a statement says about local paths.
+    pub fn learn(&mut self, learn: impl FnOnce(&Self, &mut Routes)) {
+        if self.routes.learns {
+            let mut routes = std::mem::take(&mut self.routes);
+            learn(self, &mut routes);
+            self.routes = routes;
+        }
+    }
+    pub fn get(&self, k: &str) -> Option<&str> {
         if self.secret(k) {
             return None;
         }
@@ -406,7 +434,7 @@ impl Values {
             return String::new();
         };
         if s.starts_with('=') && formula && safe_formula(&s) {
-            return format!(" with formula {s}");
+            return format!(" with formula {}", folders::formula(&s));
         }
         if !public(&s) || !s.contains(|c: char| !c.is_control()) {
             return String::new();
@@ -428,8 +456,7 @@ impl Values {
     }
     pub fn path(&self, t: &Words) -> Option<String> {
         let text = self.expression(t, true)?;
-        (safe(&text) && !text.contains([';', '=', '\n', '\r']) && !text.starts_with("\\\\"))
-            .then_some(text)
+        (safe(&text) && !text.contains([';', '=', '\n', '\r'])).then_some(text)
     }
     pub fn expression(&self, mut t: &Words, file: bool) -> Option<String> {
         let mut value = String::new();
@@ -504,6 +531,9 @@ impl Values {
         if private(name) {
             return;
         }
+        self.learn(|values, routes| {
+            paths::learn(values, t, Who::Name(name.to_owned()), routes);
+        });
         if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {
             if constant {
                 self.constants.insert(name.to_string(), value);
@@ -529,7 +559,6 @@ pub(super) fn database_file(s: &str) -> Option<&str> {
             path.rsplit('.').next()?.to_ascii_lowercase().as_str(),
             "db" | "sqlite" | "sqlite3" | "mdb" | "accdb"
         ) && !path.contains('=')
-            && !path.starts_with("\\\\")
             && safe(path)
         {
             return Some(path);
@@ -564,11 +593,7 @@ pub(super) fn program(name: &str, arg: Option<String>) -> String {
             } else {
                 ""
             };
-            if !arg.is_empty()
-                && safe(arg)
-                && !arg.starts_with("\\\\")
-                && !arg.contains([';', '=', '|', '&', '\n', '\r'])
-            {
+            if !arg.is_empty() && safe(arg) && !arg.contains([';', '=', '|', '&', '\n', '\r']) {
                 let file = if let Some(quoted) = arg.strip_prefix('"') {
                     quoted.split('"').next().unwrap_or_default()
                 } else {
@@ -577,6 +602,7 @@ pub(super) fn program(name: &str, arg: Option<String>) -> String {
                 if !file.is_empty()
                     && (file.to_ascii_lowercase().ends_with(".exe") || super::lex::identifier(file))
                 {
+                    let file = folders::path(file, Last::File);
                     return format!("starts program {file}{via}");
                 }
             }

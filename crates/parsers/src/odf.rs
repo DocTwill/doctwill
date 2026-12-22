@@ -3,6 +3,7 @@
 use super::{
     bands::{LINE, MAX_COLUMNS},
     media::Pictures,
+    slide_feet::Feet,
 };
 use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
@@ -1231,6 +1232,24 @@ fn active_master_pages<'a>(
     active
 }
 
+/// Whether a part of a slide is its header, its foot, its date or its number.
+fn is_foot(node: Element<'_>) -> bool {
+    tag(node) == "frame"
+        && matches!(
+            attr(node, "class"),
+            Some("header" | "footer" | "date-time" | "page-number")
+        )
+}
+
+/// The edge of a slide at which the lines of a class stand.
+fn edge(class: &str) -> &'static str {
+    if class == "header" {
+        "header"
+    } else {
+        "footer"
+    }
+}
+
 /// Whether a header/footer paragraph only displays a page number or page count.
 fn is_page_number_line(node: Element<'_>) -> bool {
     const AROUND: &str = "page pages p pg of seite s side sida strana str página pág pagina pag стр страница 第 页 頁 sur de von z из di af av van";
@@ -1416,6 +1435,7 @@ pub(super) fn parse(
         masters: HashMap::new(),
         pages: HashMap::new(),
         decls: HashMap::new(),
+        feet: Feet::default(),
         slide: 0,
         element: 0,
         margin: None,
@@ -1493,6 +1513,10 @@ pub(super) fn parse(
         reader.block(out, node, 0)?;
     }
     reader.notes(out, 0)?;
+    let feet = std::mem::take(&mut reader.feet).into_values();
+    if !feet.is_empty() {
+        out.field("page_furniture", feet);
+    }
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, false, &mut seen_margins)?;
         reader.styles.concealed.set(
@@ -1602,6 +1626,7 @@ struct Reader<'a, 's, 'v, 'p> {
     masters: HashMap<&'a str, Element<'a>>,
     pages: HashMap<&'a str, Element<'a>>,
     decls: HashMap<(&'static str, &'a str), &'a str>,
+    feet: Feet,
     slide: usize,
     element: usize,
     margin: Option<Source>,
@@ -1799,35 +1824,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             {
                 return self.picture(out, node);
             }
-            "page" => {
-                self.slide += 1;
-                if out.doc.metadata.format == Format::Odp && has_notes(node) {
-                    crate::visibility::left_out(out, "notes", 1);
-                }
-                // Slides leave comments out, like their notes, and count them.
-                if !self.comments {
-                    crate::visibility::left_out(out, "comments", comments(node));
-                }
-                if attr(node, "visibility") == Some("hidden")
-                    || self.styles.hides("drawing-page", node)
-                {
-                    crate::visibility::left_out(out, "slides", 1);
-                    return Ok(());
-                }
-                if self.markers {
-                    out.mark("slide", self.slide);
-                }
-                self.master(out, node)?;
-                let title = self.title(out, node, depth)?;
-                let parts = node.children().filter(|n| n.is_element());
-                for child in parts.filter(|n| title != Some(*n)) {
-                    self.block(out, child, depth + 1)?;
-                }
-                if let Some(pictures) = &mut self.pictures {
-                    pictures.session.read_media(out, self.slide)?;
-                }
-                return Ok(());
-            }
+            "page" => return self.page(out, node, depth),
             "title" | "desc" if !self.styles.gone(node) => {
                 if let Some(text) = description(node) {
                     let source = self.source(out);
@@ -1848,6 +1845,35 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
         for child in node.children().filter(|n| n.is_element()) {
             self.block(out, child, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// One slide: its title, the rest of its frames, and what stands at its edge.
+    fn page(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+        self.slide += 1;
+        if out.doc.metadata.format == Format::Odp && has_notes(node) {
+            crate::visibility::left_out(out, "notes", 1);
+        }
+        // Slides leave comments out, like their notes, and count them.
+        if !self.comments {
+            crate::visibility::left_out(out, "comments", comments(node));
+        }
+        if attr(node, "visibility") == Some("hidden") || self.styles.hides("drawing-page", node) {
+            crate::visibility::left_out(out, "slides", 1);
+            return Ok(());
+        }
+        if self.markers {
+            out.mark("slide", self.slide);
+        }
+        let title = self.title(out, node, depth)?;
+        let parts = node.children().filter(|n| n.is_element());
+        for child in parts.filter(|n| title != Some(*n) && !is_foot(*n)) {
+            self.block(out, child, depth + 1)?;
+        }
+        self.feet(out, node, depth + 1)?;
+        if let Some(pictures) = &mut self.pictures {
+            pictures.session.read_media(out, self.slide)?;
         }
         Ok(())
     }
@@ -2102,6 +2128,36 @@ impl<'a> Reader<'a, '_, '_, '_> {
         Ok(())
     }
 
+    /// What stands at the edge of a slide, behind its text: its own frames for a header, a foot, a date
+    /// or its number, and then what it shows of its master. Words that an earlier slide has said there
+    /// leave the text.
+    fn feet(&mut self, out: &mut Builder, page: Element<'a>, depth: usize) -> Result<()> {
+        let slide = self.slide;
+        for frame in page.children().filter(|n| is_foot(*n)) {
+            if self.styles.gone(frame) {
+                self.block(out, frame, depth)?;
+                continue;
+            }
+            let place = attr(frame, "class").map_or("footer", edge);
+            let mut stack = vec![frame];
+            while let Some(node) = stack.pop() {
+                if self.styles.gone(node) {
+                    continue;
+                }
+                if matches!(tag(node), "p" | "h") {
+                    let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
+                    let text = text.trim();
+                    if !text.is_empty() && self.feet.keeps(slide, place, text) {
+                        out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+                    }
+                } else {
+                    stack.extend(node.children().rev().filter(|n| n.is_element()));
+                }
+            }
+        }
+        self.master(out, page)
+    }
+
     /// Active slide header/footer/date-time declarations and static non-placeholder content of the
     /// slide's active master. The notes master and placeholder templates are not slide evidence.
     fn master(&mut self, out: &mut Builder, page: Element<'a>) -> Result<()> {
@@ -2121,6 +2177,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 && let Some(name) = attr(page, use_attr)
                 && let Some(&text) = self.decls.get(&(kind, name))
                 && seen.insert(text.to_owned())
+                && self.feet.keeps(slide, edge(kind), text)
             {
                 out.block(text, Kind::Text, Source::Slide { slide }, None)?;
             }
@@ -2146,6 +2203,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 continue;
             }
             let untyped = attr(frame, "class").is_none();
+            let place = attr(frame, "class").map_or("footer", edge);
             let mut stack: Vec<Element<'a>> =
                 frame.children().rev().filter(|n| n.is_element()).collect();
             while let Some(node) = stack.pop() {
@@ -2169,6 +2227,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     if !trimmed.is_empty()
                         && !(untyped && is_field_stub)
                         && seen.insert(trimmed.into())
+                        && self.feet.keeps(slide, place, trimmed)
                     {
                         out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
                     }

@@ -11,10 +11,11 @@ use super::{
     regions::{Part, SPACER, parts},
     rows::clip,
 };
+use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown};
 use doctwill_renderers::Header;
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
 const TOP: usize = 12;
@@ -133,6 +134,14 @@ impl<'a> Table<'a> {
                 without_middle(name, most, alike)
             }
             _ => clip(name, most),
+        }
+    }
+
+    /// The same in words about the table, where a local file is named without its folders.
+    pub fn told(&self, i: usize, most: usize) -> String {
+        match folders::text(&self.names[i]) {
+            Cow::Owned(short) => clip(&short, most),
+            Cow::Borrowed(_) => self.name(i, most),
         }
     }
 

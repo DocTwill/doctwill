@@ -61,7 +61,7 @@ def by_slide(doc):
     blocks = doc._compat_blocks(plain=True)
     i = 0
     while i < len(blocks):
-        index, kind, _, source, text = blocks[i]
+        index, kind, level, source, text = blocks[i]
         i += 1
         if chart := charts.get(index):
             lines = [text]
@@ -74,9 +74,10 @@ def by_slide(doc):
             reading = _table(table, source, text)
             reading.table = number
         else:
+            attributes = {}
             if kind == "heading":
-                text = text.lstrip("#").strip()
-            reading = Reading(kind, text, source)
+                text, attributes["level"] = text.lstrip("#").strip(), level
+            reading = Reading(kind, text, source, attributes)
         reading.index = index
         if index < len(ids):
             reading.shape = ids[index]

@@ -4,7 +4,7 @@ use super::{
     model::{Book, Cell, Formula, Kind},
     packet::{CELL, Maker, Packet, letters, node, placed, range},
 };
-use crate::spreadsheet::address;
+use crate::{folders, spreadsheet::address};
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
@@ -16,6 +16,8 @@ mod units;
 
 /// Bytes of one title, of everything that stands above the rows of a passage, and of one name.
 const TITLE: usize = 160;
+/// Bytes of a text to read for words about it. The folders of a path take some of them.
+const READ: usize = 1024;
 const ABOVE: usize = 420;
 const NAME: usize = 200;
 /// A reader can count this many columns. In a wider table each value has the name of its column.
@@ -60,6 +62,13 @@ pub(super) fn clip(text: &str, most: usize) -> String {
         .filter(|&i| i > most / 2)
         .unwrap_or(end);
     format!("{}…", &text[..end])
+}
+
+/// The same for what a cell shows, in words about it: a local file has lost its folders there. The
+/// passages of the rows have what the cells show as it is.
+pub(super) fn quote(text: &str, most: usize) -> String {
+    let start = (text.len() > READ).then(|| clip(text, READ));
+    clip(&folders::text(start.as_deref().unwrap_or(text)), most)
 }
 
 /// A cell value on one line.
@@ -180,7 +189,7 @@ pub(super) fn passages(
     told: &RefCell<Told>,
 ) {
     let name = &book.sheets[sheet].name;
-    let (head, titles) = heading(maker, table);
+    let (head, titles) = heading(maker, table, clip);
     let (&left, &right) = (
         table.columns.first().unwrap(),
         table.columns.last().unwrap(),
@@ -210,11 +219,15 @@ pub(super) fn passages(
 }
 
 /// The sheet and the titles of a table in one line, and the titles alone.
-pub(super) fn heading(maker: &Maker<'_>, table: &Table<'_>) -> (String, Vec<String>) {
+pub(super) fn heading(
+    maker: &Maker<'_>,
+    table: &Table<'_>,
+    say: fn(&str, usize) -> String,
+) -> (String, Vec<String>) {
     let mut titles = Vec::new();
     let mut head = clip(&table.sheet.name, TITLE);
     for cell in &table.titles {
-        let title = clip(table.sheet.shown(cell), TITLE);
+        let title = say(table.sheet.shown(cell), TITLE);
         if title.is_empty() || titles.contains(&title) || head == title {
             continue;
         }

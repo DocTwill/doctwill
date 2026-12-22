@@ -2,8 +2,9 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
+use super::compose::BULLETS;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
-use doctwill_pdf::{layout::TextSpan, pipeline::converters::numbered_title};
+use doctwill_pdf::layout::TextSpan;
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 struct Cell<'a> {
@@ -130,8 +131,11 @@ fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
     a.1.min(b.1) - a.0.max(b.0)
 }
 
-/// The most lines of a title.
-const TITLE_LINES: usize = 4;
+/// The most lines of a paragraph, and paragraphs with the same first line to look at.
+const PARAGRAPH_LINES: usize = 100;
+const ALIKE: usize = 8;
+/// The signs that a view puts before a title and around stressed words, and before other signs.
+const MARKS: &str = "#*_\\";
 
 /// The texts of a row with the columns they stand in.
 type Row<'a> = Vec<(usize, Cow<'a, str>)>;
@@ -205,6 +209,21 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
         })
         .collect::<Option<_>>()?;
     Some((places, columns.len()))
+}
+
+/// Whether rows without common columns are a table. The words of a text in type of one width can
+/// stand below each other by chance: then their number changes from line to line, and few of them
+/// are values.
+fn tabular(rows: &[Line]) -> bool {
+    let mut counts = HashMap::new();
+    let (mut cells, mut words) = (0, 0);
+    for row in rows.iter().filter(|row| row.cells.len() > 1) {
+        let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
+        *counts.entry(row.cells.len()).or_insert(0) += 1;
+        cells += row.cells.len();
+        words += row.cells.iter().filter(named).count();
+    }
+    words * 2 < cells || counts.into_values().any(|count| count * 2 > rows.len())
 }
 
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
@@ -346,6 +365,69 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
     rows
 }
 
+/// A text without the marks of a view before it and the sign of an item.
+fn unmarked(text: &str) -> &str {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
+    // The sign can be a glyph in a font of its own, which has no letter.
+    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
+    let dash = || {
+        text.strip_prefix(['-', '–', '—'])?
+            .strip_prefix(char::is_whitespace)
+    };
+    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
+}
+
+/// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
+fn bare(text: &str) -> String {
+    let left = |c: &char| !c.is_whitespace() && *c != '\u{ad}' && !MARKS.contains(*c);
+    text.chars().filter(left).collect()
+}
+
+/// The paragraphs and items of a view without its tables, sorted by their letters and signs. Each
+/// stands in a line of its own.
+fn paragraphs(view: &str) -> Vec<(String, &str)> {
+    let lines = view.lines().map(str::trim);
+    let plain = lines.filter(|line| !line.starts_with(['|', '<']));
+    let keyed = plain.map(|line| (bare(unmarked(line)), line));
+    let mut known: Vec<_> = keyed.filter(|(key, _)| !key.is_empty()).collect();
+    known.sort();
+    known
+}
+
+/// The paragraph that begins with the first of these lines and ends with one of them, and how many
+/// lines it has.
+fn paragraph<'a>(
+    lines: &[(String, String)],
+    known: &[(String, &'a str)],
+) -> Option<(&'a str, usize)> {
+    // The hyphen at the end of a line can be gone.
+    let stem = |line: &str| line.trim_end_matches('-').len();
+    let first = bare(unmarked(&lines.first()?.1));
+    let start = &first[..stem(&first)];
+    if start.is_empty() {
+        return None;
+    }
+    let from = known.partition_point(|(key, _)| key.as_str() < start);
+    let alike = known[from..].iter().take(ALIKE);
+    let mut alike = alike.take_while(|(key, _)| key.starts_with(start));
+    alike.find_map(|(key, text)| {
+        let (mut rest, mut line, mut count) = (key.as_str(), first.as_str(), 1);
+        loop {
+            let (start, hyphen) = line.split_at(stem(line));
+            rest = rest.strip_prefix(start)?;
+            rest = rest.strip_prefix(hyphen).unwrap_or(rest);
+            if rest.is_empty() {
+                return Some((*text, count));
+            }
+            let next = lines.get(count).filter(|_| count < PARAGRAPH_LINES)?;
+            (line, count) = (&next.0, count + 1);
+            if line.is_empty() {
+                return None;
+            }
+        }
+    })
+}
+
 fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
     // A row must have aligned witnesses before/after it. Monotonically
     // numbered paragraphs or coincidentally paired prose columns cannot
@@ -408,6 +490,7 @@ pub(super) fn recover(
     spans: &[TextSpan],
     current: &str,
     values: &pdf_numbers::Values,
+    painted: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
     if !(10..=5000).contains(&spans.len())
         || current.len() > 64_000
@@ -456,11 +539,26 @@ pub(super) fn recover(
         rows[start..].rotate_right(n);
         table[start..].rotate_right(n);
     }
-    let headings: HashMap<_, _> = current
-        .lines()
-        .filter(|l| l.starts_with('#'))
-        .map(|l| (clean_key(l), l))
-        .collect();
+    // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
+    // they are, with their headings and stressed words.
+    let painted = painted();
+    let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
+    let keyed = |line: String| (bare(&line), line);
+    let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
+    let plain = |from: usize, to: usize, text: &mut String| {
+        let mut at = from;
+        let mut last = "";
+        while at < to {
+            let found = known.iter().find_map(|k| paragraph(&lines[at..to], k));
+            let (paragraph, count) = found.unwrap_or((&lines[at].1, 1));
+            if at > from {
+                let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
+                text.push_str(if list { "\n" } else { "\n\n" });
+            }
+            text.push_str(paragraph);
+            (last, at) = (paragraph, at + count);
+        }
+    };
     let mut text = String::new();
     // Bytes that only show where a row has no value.
     let mut blank = 0;
@@ -474,8 +572,8 @@ pub(super) fn recover(
         let titles = rows[at..end].iter().take_while(|r| r.cells.len() < 2);
         let first = at + titles.count();
         if let Some((places, width)) = columns(&rows[first..end]) {
-            for row in &rows[at..first] {
-                text.push_str(&row.string(" "));
+            if first > at {
+                plain(at, first, &mut text);
                 text.push_str("\n\n");
             }
             for (i, row) in places.into_iter().enumerate() {
@@ -502,7 +600,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        if end > at {
+        if end > at && tabular(&rows[at..end]) {
             for (i, row) in rows[at..end].iter().enumerate() {
                 text.push_str(if i > 0 { "\n| " } else { "| " });
                 for (j, cell) in row.cells.iter().enumerate() {
@@ -516,32 +614,29 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        let line = rows[at].string(" ");
-        let mut key = clean_key(&line);
-        // The title of a section can have several lines.
-        let mut lines = 1;
-        while numbered_title(&line).is_some()
-            && !headings.contains_key(&key)
-            && lines < TITLE_LINES
-            && table.get(at + lines) == Some(&false)
-            && headings.keys().any(|title| title.starts_with(&key))
-        {
-            key.push_str(&clean_key(&rows[at + lines].string(" ")));
-            lines += 1;
-        }
-        if let Some(old) = headings.get(&key) {
-            text.push_str(old);
-            at += lines;
-        } else {
-            text.push_str(&line);
-            at += 1;
-        }
+        let end = end.max(at + table[at..].iter().take_while(|&&t| !t).count());
+        plain(at, end, &mut text);
+        at = end;
     }
+    // No heading goes into the table. One that only one of the two readings shows can be a row of it.
+    let headings = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with('#'));
+        lines.map(clean_key).filter(|key| !key.is_empty()).collect()
+    };
+    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
+    let titles = headings(&text);
+    let mut wanted = headings(current);
+    if let Some(other) = painted.as_deref().map(headings) {
+        wanted.retain(|heading| holds(&other, heading));
+    }
+    // The first view can join two numbers of a row to one that the page does not show.
+    let shown = pdf_numbers::Values::in_text(current);
+    let lost = |(value, _): (&str, usize)| values.contains(value);
     if text.len() - blank > current.len() * 3
-        || headings.values().any(|v| !text.contains(*v))
+        || !wanted.iter().all(|heading| holds(&titles, heading))
         || !pdf_evidence::keeps_words(current, &text)
         || values.missing(&text) > values.missing(current)
-        || pdf_numbers::Values::in_text(current).missing(&text) > 0
+        || shown.absent(&text).any(lost)
     {
         return None;
     }

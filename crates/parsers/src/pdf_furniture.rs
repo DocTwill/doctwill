@@ -136,6 +136,11 @@ fn value(number: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
+/// The number in a line that is only a page number, perhaps with its word and the count of the pages.
+pub(crate) fn page_number(line: &str) -> Option<usize> {
+    FOLIO.is_match(line).then(|| value(line)).flatten()
+}
+
 /// Two boxes on one line: they share at least half the height of the lower.
 fn same_line(a: &Rect, b: &Rect) -> bool {
     let low = a.y.max(b.y);

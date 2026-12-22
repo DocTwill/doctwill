@@ -1,5 +1,6 @@
 use super::{
-    media, pdf_evidence,
+    media,
+    pdf_evidence::{self, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
@@ -19,7 +20,7 @@ use doctwill_pdf::{
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[path = "pdf_continuation.rs"]
 mod continuation;
@@ -43,6 +44,7 @@ mod fragments;
 mod links;
 #[path = "pdf_merged.rs"]
 mod merged;
+pub use merged::page_table;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
@@ -141,18 +143,27 @@ fn clean_key(text: &str) -> String {
 // Locate the rendered paragraphs in the original spans. Match each occurrence
 // only once. Font decoration and line wrapping change the rendered spelling.
 struct Positions<'a> {
-    spans: &'a [TextSpan],
-    key: fn(&str) -> String,
+    // The spans with letters or digits, and those of each.
+    spans: Vec<&'a TextSpan>,
     keys: Vec<String>,
-    // Earliest unconsumed occurrence of each distinct span. A page of
-    // labels with the same initial must not rescan every previous label.
+    key: fn(&str) -> String,
+    // The occurrences of each distinct span from the first unconsumed one. A
+    // page of labels with the same initial must not rescan every previous label.
     prefixes: HashMap<String, std::collections::VecDeque<usize>>,
     lengths: HashMap<char, Vec<usize>>,
+    used: Vec<bool>,
     matched: Vec<usize>,
+    // The span behind the last one that was matched.
+    next: usize,
 }
+/// Occurrences of one span that are compared with each other.
+const MAX_PLACES: usize = 64;
 impl<'a> Positions<'a> {
     fn new(spans: &'a [TextSpan], key: fn(&str) -> String) -> Self {
-        let keys: Vec<_> = spans.iter().map(|s| key(&s.text)).collect();
+        let (spans, keys): (Vec<_>, Vec<_>) = (spans.iter())
+            .map(|s| (s, key(&s.text)))
+            .filter(|(_, key)| !key.is_empty())
+            .unzip();
         let mut prefixes: HashMap<String, std::collections::VecDeque<usize>> = HashMap::new();
         let mut lengths: HashMap<char, Vec<usize>> = HashMap::new();
         for (i, key) in keys.iter().enumerate() {
@@ -166,38 +177,77 @@ impl<'a> Positions<'a> {
             sizes.dedup();
         }
         Self {
+            used: vec![false; keys.len()],
+            spans,
             keys,
             key,
-            spans,
             prefixes,
             lengths,
             matched: Vec::new(),
+            next: 0,
         }
     }
+
+    /// The unconsumed spans from `first` on that a text goes on with, one
+    /// behind the other, and how much of the text they are.
+    fn row(&self, first: usize, text: &str) -> (std::ops::Range<usize>, usize) {
+        let (mut i, mut end) = (first, 0);
+        while i < self.keys.len() && !self.used[i] && text[end..].starts_with(&self.keys[i]) {
+            end += self.keys[i].len();
+            i += 1;
+        }
+        (first..i, end)
+    }
+
+    /// The spans that a text goes on with. A short one, as the "5" of
+    /// "Page 5", stands at many places of a page, but the spans of a paragraph
+    /// follow each other: its own place is the one where most of the text
+    /// stands in a row, first of all behind the last paragraph.
+    fn best(&self, text: &str) -> (std::ops::Range<usize>, usize) {
+        let mut best = self.row(self.next, text);
+        let first = text.chars().next();
+        let Some(sizes) = first.and_then(|c| self.lengths.get(&c)) else {
+            return best;
+        };
+        let sizes = sizes.iter().take_while(|&&n| n <= text.len());
+        for places in sizes.filter_map(|&n| self.prefixes.get(text.get(..n)?)) {
+            for &i in places.iter().take(MAX_PLACES) {
+                if best.1 == text.len() {
+                    return best;
+                }
+                let row = self.row(i, text);
+                if row.1 > best.1 {
+                    best = row;
+                }
+            }
+        }
+        best
+    }
+
     fn locate(&mut self, text: &str) -> Option<Rect> {
         self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
-        let mut bounds: Option<Rect> = None;
-        while let Some(c) = rest.chars().next() {
-            let Some(sizes) = self.lengths.get(&c) else {
+        while !rest.is_empty() {
+            let (row, end) = self.best(rest);
+            if row.is_empty() {
                 break;
-            };
-            let Some(i) = sizes
-                .iter()
-                .take_while(|&&n| n <= rest.len())
-                .filter_map(|&n| self.prefixes.get(rest.get(..n)?)?.front().copied())
-                .min()
-            else {
-                break;
-            };
-            self.prefixes.get_mut(&self.keys[i])?.pop_front();
-            self.matched.push(i);
-            let rect = self.spans[i].bbox;
-            bounds = Some(bounds.map_or(rect, |b| b.union(&rect)));
-            rest = &rest[self.keys[i].len()..];
+            }
+            self.next = row.end;
+            for i in row {
+                self.used[i] = true;
+                self.matched.push(i);
+                if let Some(places) = self.prefixes.get_mut(&self.keys[i]) {
+                    while places.front().is_some_and(|&i| self.used[i]) {
+                        places.pop_front();
+                    }
+                }
+            }
+            rest = &rest[end..];
         }
-        bounds
+        (self.matched.iter())
+            .map(|&i| self.spans[i].bbox)
+            .reduce(|a, b| a.union(&b))
     }
 
     /// After taking a counter from one end, the other runs can locate
@@ -533,22 +583,38 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
 }
 
 /// What the library reads of a page before anything is decided about it.
-struct View {
+struct View<'p> {
     assumed_size: bool,
     media: (f32, f32, f32, f32),
     spans: Vec<TextSpan>,
     slanted: Vec<(Rect, String)>,
     drawings: std::sync::Arc<Vec<Vec<TextSpan>>>,
     sheet: Option<Sheet>,
-    /// Ruled tables, if they decide how the page is read.
+    /// Whether ruled tables decide how the page is read, and these tables.
+    ruled: bool,
     regions: Option<Vec<ruled::Region>>,
     text: String,
+    /// Whether the text is that of the second reader.
+    recovered: bool,
+    settled: Option<Settled>,
     /// The text comes without Markdown inference.
     plain: bool,
+    /// A text of the page and its last steps, if they were done ahead.
+    finish: Option<(String, Finish)>,
+    /// The pictures of the page, if they are asked for.
+    pictures: Option<doctwill_pdf::Result<Vec<PdfImageHandle<'p>>>>,
 }
 
-impl View {
-    fn of(pdf: &PdfDocument, i: usize, ruled: bool, cells: usize) -> Result<Self> {
+impl<'p> View<'p> {
+    /// With `notes` the page is also written as far as it needs no other one.
+    fn of(
+        pdf: &'p PdfDocument,
+        i: usize,
+        ruled: bool,
+        cells: usize,
+        notes: Option<&links::Annotations>,
+        pictures: bool,
+    ) -> Result<Self> {
         let declared = pdf.page_media_box(i).map_err(invalid)?;
         let media = declared.unwrap_or(PdfDocument::LETTER);
         let (mut spans, side, drawings) = pdf.page_layout(i).map_err(invalid)?;
@@ -572,6 +638,13 @@ impl View {
             pdf.body_text(i).map_err(invalid)?
         };
         let text = points.text(&spans, text);
+        let finish = notes
+            .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
+            .and_then(|notes| {
+                let view = (&*text, size, sheet.as_ref());
+                // The caller meets a failure at its own turn, if it gets there.
+                quietly(|| Finish::ahead(pdf, i, &spans, view, cells, notes)).ok()?
+            });
         Ok(Self {
             assumed_size: declared.is_none(),
             media,
@@ -579,11 +652,245 @@ impl View {
             slanted,
             drawings,
             sheet,
+            ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
             text,
+            recovered: false,
+            settled: None,
             plain,
+            finish,
+            pictures: pictures.then(|| pdf.page_image_handles(i)),
         })
     }
+
+    /// Whether the page has no text at all.
+    fn empty(&self) -> bool {
+        !self.ruled
+            && self.text.trim().is_empty()
+            && self.slanted.is_empty()
+            && self.drawings.is_empty()
+    }
+
+    /// Ask the second reader, and with `all` also do the steps in which it can
+    /// be asked again. It has the pages in their order, as it counts what it
+    /// reads in the whole document.
+    fn settle(
+        &mut self,
+        pdf: &PdfDocument,
+        i: usize,
+        cells: usize,
+        secondary: &mut Secondary,
+        all: bool,
+    ) {
+        let clear = self.slanted.is_empty() && self.drawings.is_empty();
+        // A second reading of the whole stream would put the diagonal
+        // text back into the body, then print it again below.
+        if clear
+            && readable(pdf, &self.text)
+            && let Ok(stream) = pdf.cached_page_content(i)
+            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream)
+        {
+            self.text = alt;
+            self.recovered = true;
+        }
+        if all && !self.empty() {
+            let (x, y, x2, y2) = self.media;
+            let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
+            let tables = (self.sheet.take(), self.regions.take());
+            let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
+            self.settled = Some(settled);
+        }
+    }
+}
+
+/// Whether a text is short enough for a comparison with a second reading.
+fn readable(pdf: &PdfDocument, md: &str) -> bool {
+    !md.is_empty() && md.len() <= 24_000 && !pdf.is_encrypted()
+}
+
+/// A page after the steps in which the second reader has a say.
+struct Settled {
+    text: String,
+    sheet: Option<Sheet>,
+    regions: Vec<ruled::Region>,
+    values: pdf_numbers::Values,
+    /// The text is that of the second reader.
+    recovered: bool,
+    /// Digits were put back, and lines were written again.
+    restored: bool,
+    reflowed: bool,
+}
+
+impl Settled {
+    /// `asks`: the second reader may be asked.
+    fn of(
+        pdf: &PdfDocument,
+        i: usize,
+        (spans, size, asks): (&[TextSpan], (f32, f32), bool),
+        text: &str,
+        (mut sheet, regions): (Option<Sheet>, Option<Vec<ruled::Region>>),
+        cells: usize,
+        secondary: &mut Secondary,
+    ) -> Self {
+        let mut regions = regions.unwrap_or_else(|| {
+            let regions;
+            (sheet, regions, _) = drawn(pdf, i, size, spans, cells);
+            regions
+        });
+        let visual = super::pdf_flow::visual_order(spans);
+        let visual = visual.as_deref();
+        let values = pdf_numbers::Values::positioned(spans, visual);
+        if let Some(items) = visual {
+            super::pdf_aligned::supplement(&mut regions, items, text, cells);
+        }
+        let mut md = text.to_owned();
+        let (mut recovered, mut restored, mut reflowed) = (false, false, false);
+        if regions.is_empty() {
+            let short = readable(pdf, text);
+            (restored, reflowed) = restore_lines(spans, visual, &mut md, size.0, &values);
+            if asks && let Some(alt) = secondary.reconcile(pdf, i, spans, &md, &values) {
+                recovered = true;
+                md = alt;
+            }
+            if asks
+                && !recovered
+                && short
+                && let Ok(stream) = pdf.cached_page_content(i)
+                && let Some(alt) = secondary.interleaved(pdf, i, spans, &md, &stream)
+            {
+                recovered = true;
+                md = alt;
+            }
+            reflowed |= repair_fields(pdf, i, spans, visual, &mut md);
+        }
+        Self {
+            text: md,
+            sheet,
+            regions,
+            values,
+            recovered,
+            restored,
+            reflowed,
+        }
+    }
+}
+
+/// The last steps of a page without ruled tables. They need no other page.
+struct Finish {
+    /// Whether the rows of its tables were put in order.
+    ordered: bool,
+    /// The text, if a step has changed it.
+    text: Option<String>,
+    accented: Option<String>,
+    painted: Option<compose::Better>,
+}
+
+impl Finish {
+    /// `tagged`: the tags of the page have completed the text.
+    fn of(
+        pdf: &PdfDocument,
+        i: usize,
+        spans: &[TextSpan],
+        (md, tagged): (&str, bool),
+        values: &pdf_numbers::Values,
+        geometry: (f32, Option<&Sheet>),
+        notes: &links::Annotations,
+    ) -> Self {
+        // Tags which completed the view decide the order themselves. The order of a
+        // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
+        let better = |view: &str| {
+            if tagged || pdf.follows_tags(i) {
+                return None;
+            }
+            let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
+            let links = notes.links(pdf, i);
+            let marks = pdf.heading_marks(i);
+            compose::recover(&spans, view, &marks, &links, values, geometry)
+        };
+        let whole = || better(md)?.paragraphs();
+        let ordered = row_order::recover(spans, md, values, whole);
+        let view = ordered.as_deref().unwrap_or(md);
+        let complete = super::pdf_signs::restore(spans, view);
+        let view = complete.as_deref().unwrap_or(view);
+        let parted = super::pdf_spaces::restore(pdf, i, spans, view);
+        let view = parted.as_deref().unwrap_or(view);
+        let accented = super::pdf_accents::attach(pdf, i, view);
+        // The runs lack the accents which were put back into the view, but they have its
+        // signs.
+        let painted = accented.is_none().then(|| better(view)).flatten();
+        Self {
+            ordered: ordered.is_some(),
+            text: parted.or(complete).or(ordered),
+            accented,
+            painted,
+        }
+    }
+
+    /// The steps for the text that `write` has if it needs no second reading.
+    fn ahead(
+        pdf: &PdfDocument,
+        i: usize,
+        spans: &[TextSpan],
+        (text, size, sheet): (&str, (f32, f32), Option<&Sheet>),
+        cells: usize,
+        notes: &links::Annotations,
+    ) -> Option<(String, Self)> {
+        let visual = super::pdf_flow::visual_order(spans);
+        let visual = visual.as_deref();
+        let mut regions = Vec::new();
+        if let Some(items) = visual {
+            super::pdf_aligned::supplement(&mut regions, items, text, cells);
+        }
+        if !regions.is_empty() {
+            return None;
+        }
+        let values = pdf_numbers::Values::positioned(spans, visual);
+        let mut md = text.to_owned();
+        restore_lines(spans, visual, &mut md, size.0, &values);
+        repair_fields(pdf, i, spans, visual, &mut md);
+        let geometry = (size.1, sheet);
+        let finish = Self::of(pdf, i, spans, (&md, false), &values, geometry, notes);
+        Some((md, finish))
+    }
+}
+
+/// Digits and lines that the text of a page has lost: whether some digits came
+/// back, and whether its lines were written again.
+fn restore_lines(
+    spans: &[TextSpan],
+    visual: Option<&[&TextSpan]>,
+    md: &mut String,
+    width: f32,
+    values: &pdf_numbers::Values,
+) -> (bool, bool) {
+    let digits = pdf_numbers::restore(spans, md) > 0;
+    let lines = visual.and_then(|items| super::pdf_flow::recover(items, md, width, values));
+    let again = lines.is_some();
+    if let Some(lines) = lines {
+        *md = lines;
+    }
+    (digits, again)
+}
+
+/// Numbers and dates that the text of a page has torn: whether its lines were
+/// written again from the glyphs.
+fn repair_fields(
+    pdf: &PdfDocument,
+    i: usize,
+    spans: &[TextSpan],
+    visual: Option<&[&TextSpan]>,
+    md: &mut String,
+) -> bool {
+    if let Some(items) = visual {
+        super::pdf_fields::inline_numbers(pdf, i, items, md);
+    }
+    super::pdf_fields::repair(spans, visual, md);
+    let lines = super::pdf_glyphs::recover(pdf, i, spans, md);
+    let again = lines.is_some();
+    if let Some(lines) = lines {
+        *md = lines;
+    }
+    again
 }
 
 /// The glyphs without text of a page, if its lines were read.
@@ -705,17 +1012,16 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
 }
 
 fn visible_pictures<'a>(
-    pdf: &'a PdfDocument,
+    mut images: Vec<PdfImageHandle<'a>>,
     layers: &super::pdf_layers::Layers<'_>,
     page: usize,
-) -> doctwill_pdf::Result<Vec<PdfImageHandle<'a>>> {
-    let mut images = pdf.page_image_handles(page)?;
+) -> Vec<PdfImageHandle<'a>> {
     // A hidden picture cannot set the resolution of the visible page.
     if let Some(hidden) = layers.hidden(page, &images) {
         let mut gone = hidden.into_iter();
         images.retain(|_| !gone.next().unwrap_or(false));
     }
-    Ok(images)
+    images
 }
 
 /// Draw the same full pages as OCR. PNG export has no place for partial
@@ -755,7 +1061,8 @@ pub(super) fn render_pages(
             None => {
                 let (x, y, x2, y2) = pdf.get_page_media_box(i).map_err(invalid)?;
                 let (spans, _) = pdf.layout_spans(i).map_err(invalid)?;
-                let images = visible_pictures(pdf, &layers, i).unwrap_or_default();
+                let images = pdf.page_image_handles(i).unwrap_or_default();
+                let images = visible_pictures(images, &layers, i);
                 page_dpi(&spans, &images, (x2 - x, y2 - y), limits.max_pixels)
             }
         };
@@ -822,31 +1129,53 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         document.pdf.reuse_header_spans();
     }
     let pdf = &document.pdf;
+    if steady {
+        let read = |i: usize| pdf.header_page(i);
+        let find = |read: &mut dyn FnMut(usize) -> _| pdf.find_running_headers(read);
+        super::pdf_ahead::in_order(pages, steady, read, find).map_err(invalid)?;
+    }
     let estimate = session.options.estimate_ocr && !session.media();
     let ruled = !session.ocr() && !estimate;
     let cells = out.limits.max_cells;
-    let view = |i: usize| View::of(pdf, i, ruled, cells);
-    super::pdf_ahead::in_order(pages, steady, view, |view| {
+    let notes = links::Annotations::of(pdf);
+    let ahead = (steady && pages >= super::pdf_ahead::MIN_PAGES).then_some(&notes);
+    let pictures = session.media() || session.options.image_references || estimate;
+    let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
+    let secondary = Mutex::new(Secondary::default());
+    // A page that OCR reads whole needs no more than the first question.
+    let all = !session.ocr();
+    let settle = |i: usize, view: &mut Result<View<'_>>| {
+        if let Ok(view) = view
+            && skipped.binary_search_by_key(&i, |(page, _)| *page).is_err()
+        {
+            view.settle(pdf, i, cells, &mut lock(&secondary), all);
+        }
+    };
+    super::pdf_ahead::in_turn(pages, steady, view, settle, |view| {
         write(
             out,
             session,
             &document,
             pages,
-            &corners,
+            (&corners, &notes),
             (&skipped, &plain, rebuilt),
-            view,
+            (view, &secondary),
         )
     })
 }
 
-fn write(
+fn lock(secondary: &Mutex<Secondary>) -> MutexGuard<'_, Secondary> {
+    secondary.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write<'p>(
     out: &mut Builder,
     session: &mut Session,
-    document: &super::pdf_upright::Upright,
+    document: &'p super::pdf_upright::Upright,
     pages: usize,
-    corners: &[(f32, f32)],
+    (corners, notes): (&[(f32, f32)], &links::Annotations),
     bounded: super::pdf_budget::Reduced<'_>,
-    view: &mut dyn FnMut(usize) -> Result<View>,
+    (view, secondary): (&mut dyn FnMut(usize) -> Result<View<'p>>, &Mutex<Secondary>),
 ) -> Result<()> {
     let super::pdf_upright::Upright {
         pdf,
@@ -855,7 +1184,6 @@ fn write(
         ..
     } = document;
     let untagged = super::pdf_tags::Untagged::of(pdf, pages);
-    let notes = links::Annotations::of(pdf);
     let mut desk = Desk::default();
     let labels = Labels::new(pdf, pages);
     let mut margins: Option<Margins> = None;
@@ -867,7 +1195,6 @@ fn write(
     let mut parts = super::pdf_parts::Parts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
-    let mut secondary = super::pdf_evidence::Secondary::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
@@ -930,9 +1257,14 @@ fn write(
             slanted,
             drawings,
             mut sheet,
-            regions: early_regions,
+            ruled: direct_grid,
+            regions,
             text: md,
+            recovered: second,
+            settled,
             plain,
+            finish,
+            pictures: handles,
         } = view(i)?;
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
@@ -957,35 +1289,16 @@ fn write(
         let (vx, vy, vx2, vy2) = pdf.get_page_visible_box(i).unwrap_or((x, y, x2, y2));
         let height = y2 - y;
         let cell_limit = out.limits.max_cells;
-        let direct_grid = early_regions.as_ref().is_some_and(|v| !v.is_empty());
-        let stream = if drawings.is_empty()
-            && (!md.is_empty() || direct_grid)
-            && md.len() <= 24_000
-            && !pdf.is_encrypted()
-        {
-            pdf.cached_page_content(i).ok()
-        } else {
-            None
-        };
-        // A second reading of the whole stream would put the diagonal
-        // text back into the body, then print it again below.
-        let mut md = if slanted.is_empty()
-            && let Some(ref data) = stream
-            && let Some(alt) = secondary.recover(pdf, i, &spans, &md, data)
-        {
+        if second {
             recovered.push(page);
-            alt
-        } else {
-            md
-        };
-
+        }
         let empty =
             !direct_grid && md.trim().is_empty() && slanted.is_empty() && drawings.is_empty();
         let shows = empty.then(|| super::without_text::page(pdf, i));
         let blank = shows == Some(Shows::Nothing);
         let mut pictures = Vec::new();
-        if session.media() || session.options.image_references || estimate {
-            match visible_pictures(pdf, &layers, i) {
+        if let Some(handles) = handles {
+            match handles.map(|all| visible_pictures(all, &layers, i)) {
                 Ok(images) => pictures = images,
                 Err(_) => {
                     session.incomplete = true;
@@ -1148,6 +1461,28 @@ fn write(
         }
         if !read && !empty {
             let page_start = out.doc.content.len();
+            let settled = settled.unwrap_or_else(|| {
+                let clear = slanted.is_empty() && drawings.is_empty();
+                let own = (&*spans, (x2 - x, height), clear && !second);
+                let tables = (sheet.take(), regions);
+                Settled::of(pdf, i, own, &md, tables, cell_limit, &mut lock(secondary))
+            });
+            if settled.recovered {
+                recovered.push(page);
+            }
+            if settled.restored {
+                restored.push(page);
+            }
+            if settled.reflowed {
+                reflowed.push(page);
+            }
+            let Settled {
+                text: mut md,
+                mut regions,
+                values,
+                ..
+            } = settled;
+            sheet = settled.sheet;
             // Running heads and page numbers are found on a page that stands
             // as the file draws it, or as a viewer shows it once turned: a
             // slide drawn on its side and turned by the page stands there.
@@ -1171,52 +1506,7 @@ fn write(
                 ));
             }
             wrapped.read(&spans);
-            let mut regions = early_regions.unwrap_or_else(|| {
-                let regions;
-                (sheet, regions, _) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
-                regions
-            });
-            let visual = super::pdf_flow::visual_order(&spans);
-            let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
-            if let Some(items) = visual.as_deref() {
-                super::pdf_aligned::supplement(&mut regions, items, &md, cell_limit);
-            }
             if regions.is_empty() {
-                if super::pdf_numbers::restore(&spans, &mut md) > 0 {
-                    restored.push(page);
-                }
-                if let Some(ref ordered) = visual
-                    && let Some(lines) = super::pdf_flow::recover(ordered, &md, x2 - x, &values)
-                {
-                    reflowed.push(page);
-                    md = lines;
-                }
-                if slanted.is_empty()
-                    && recovered.last() != Some(&page)
-                    && drawings.is_empty()
-                    && let Some(alt) = secondary.reconcile(pdf, i, &spans, &md, &values)
-                {
-                    recovered.push(page);
-                    md = alt;
-                }
-                if slanted.is_empty()
-                    && recovered.last() != Some(&page)
-                    && let Some(data) = stream.as_deref()
-                    && let Some(alt) = secondary.interleaved(pdf, i, &spans, &md, data)
-                {
-                    recovered.push(page);
-                    md = alt;
-                }
-                if let Some(items) = visual.as_deref() {
-                    super::pdf_fields::inline_numbers(pdf, i, items, &mut md);
-                }
-                super::pdf_fields::repair(&spans, visual.as_deref(), &mut md);
-                if let Some(alt) = super::pdf_glyphs::recover(pdf, i, &spans, &md) {
-                    md = alt;
-                    if reflowed.last() != Some(&page) {
-                        reflowed.push(page);
-                    }
-                }
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
                 // The text that the tags hide is welcome, but not another order
@@ -1230,29 +1520,22 @@ fn write(
                         reflowed.push(page);
                     }
                 }
-                let ordered = row_order::recover(&spans, &md, &values);
-                if ordered.is_some() {
+                let Finish {
+                    ordered,
+                    text,
+                    accented,
+                    painted,
+                } = match finish {
+                    Some((from, finish)) if !tagged && from == md => finish,
+                    _ => {
+                        let geometry = (height, sheet.as_ref());
+                        Finish::of(pdf, i, &spans, (&md, tagged), &values, geometry, notes)
+                    }
+                };
+                if ordered {
                     row_pages.push(page);
                 }
-                let view = ordered.as_deref().unwrap_or(&md);
-                let complete = super::pdf_signs::restore(&spans, view);
-                let view = complete.as_deref().unwrap_or(view);
-                let parted = super::pdf_spaces::restore(pdf, i, &spans, view);
-                let view = parted.as_deref().unwrap_or(view);
-                let accented = super::pdf_accents::attach(pdf, i, view);
-                // Tags which completed the view decide the order themselves. The
-                // runs lack the accents which were put back into the view, but
-                // they have its signs. The order of a trustworthy structure tree
-                // is the reading order (ISO 32000-1, 14.8.2.3.1).
-                let painted = (!tagged && accented.is_none() && !pdf.follows_tags(i))
-                    .then(|| {
-                        let spans = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                        let links = notes.links(pdf, i);
-                        let marks = pdf.heading_marks(i);
-                        let geometry = (height, sheet.as_ref());
-                        compose::recover(&spans, view, &marks, &links, &values, geometry)
-                    })
-                    .flatten();
+                let view = text.as_deref().unwrap_or(&md);
                 if painted.is_some() && reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
@@ -1266,7 +1549,7 @@ fn write(
                 let first = painted.is_none()
                     && led.is_none()
                     && accented.is_none()
-                    && ordered.is_none()
+                    && !ordered
                     && !pdf.follows_tags(i)
                     && reflowed.last() != Some(&page)
                     && recovered.last() != Some(&page);
@@ -1295,7 +1578,7 @@ fn write(
                         out,
                         &spans,
                         text,
-                        (ordered.is_some(), merged::Tables::of(pdf, i)),
+                        (ordered, merged::Tables::of(pdf, i)),
                         (page, height),
                         &mut desk,
                         &mut boxes,
@@ -1470,7 +1753,7 @@ fn write(
                 .into(),
         );
     }
-    if secondary.large {
+    if lock(secondary).large {
         out.warn(format!(
             "Complex pages were not read a second time: the object streams of this PDF would take more than {} GiB of memory. Some painted labels may be missing.",
             super::pdf_held::MAX_HELD >> 30
@@ -2035,4 +2318,100 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
             .join("\n\n");
     }
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pdf_update::sample::pages;
+    use super::*;
+
+    fn painted(finish: Finish) -> Option<Vec<(Rect, String)>> {
+        let body = |body: compose::Body| match body {
+            compose::Body::Text(text) => text,
+            compose::Body::Heading(text, level) => format!("{level} {text}"),
+            compose::Body::Table(rows, _) => format!("{rows:?}"),
+            compose::Body::Region(n) => n.to_string(),
+        };
+        match finish.painted? {
+            compose::Better::Page(parts) => {
+                Some(parts.into_iter().map(|p| (p.rect, body(p.body))).collect())
+            }
+            compose::Better::View(text) => Some(vec![(Rect::new(0., 0., 0., 0.), text)]),
+        }
+    }
+
+    /// Two columns of lines, and a page with a ruled table.
+    #[test]
+    fn the_pictures_of_a_page_are_found_by_the_thread_that_reads_it() {
+        let picture = "q 40 0 0 30 100 200 cm BI /W 1/H 1/CS/G/BPC 8 ID x EI Q";
+        let pdf = super::super::pdf_update::sample::pages(&[(String::new(), picture.into())], &[]);
+        let view = |asked| View::of(&pdf, 0, true, 1000, None, asked).unwrap().pictures;
+        assert!(view(false).is_none());
+        let found = view(true).unwrap().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bbox, Rect::new(100., 200., 40., 30.));
+    }
+
+    #[test]
+    fn a_page_is_finished_by_the_thread_that_reads_it() {
+        let show = |x: f32, y: f32, text: &str| format!("BT /F 10 Tf {x} {y} Td ({text}) Tj ET ");
+        let column = |x, name| {
+            (0..30).map(move |i| {
+                (
+                    x,
+                    700. - 12. * i as f32,
+                    format!("The {name} column has line {i} of its own"),
+                )
+            })
+        };
+        let text: String = (column(50., "left").chain(column(320., "right")))
+            .map(|(x, y, line)| show(x, y, &line))
+            .collect();
+        let grid = "50 600 m 350 600 l S 50 550 m 350 550 l S 50 500 m 350 500 l S \
+                    50 500 m 50 600 l S 200 500 m 200 600 l S 350 500 m 350 600 l S ";
+        let cells: String = [
+            (60., 570., "Month"),
+            (210., 570., "Rain"),
+            (60., 520., "May"),
+            (210., 520., "12"),
+        ]
+        .map(|(x, y, cell)| show(x, y, cell))
+        .concat();
+        let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned();
+        let pdf = pages(
+            &[(entries.clone(), text), (entries, grid.to_owned() + &cells)],
+            &[font],
+        );
+        let notes = links::Annotations::of(&pdf);
+        let view = |i, notes| View::of(&pdf, i, true, 1000, notes, false).unwrap();
+        assert!(view(0, None).finish.is_none());
+        let View {
+            spans,
+            sheet,
+            text,
+            finish,
+            ..
+        } = view(0, Some(&notes));
+        let (from, ahead) = finish.unwrap();
+        assert_eq!(from, text);
+        let visual = super::super::pdf_flow::visual_order(&spans);
+        let values = pdf_numbers::Values::positioned(&spans, visual.as_deref());
+        let later = Finish::of(
+            &pdf,
+            0,
+            &spans,
+            (&from, false),
+            &values,
+            (800., sheet.as_ref()),
+            &notes,
+        );
+        assert_eq!(ahead.ordered, later.ordered);
+        assert_eq!(ahead.text, later.text);
+        assert_eq!(ahead.accented, later.accented);
+        assert_eq!(painted(ahead), painted(later));
+        // The cells of a ruled table are written from the grid.
+        let ruled = view(1, Some(&notes));
+        assert!(ruled.regions.is_some_and(|all| !all.is_empty()) && ruled.finish.is_none());
+    }
 }
