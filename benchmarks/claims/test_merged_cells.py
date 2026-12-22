@@ -262,7 +262,7 @@ def passages(*texts):
     return json.dumps(texts)
 
 
-ADDRESSED = "\n".join(
+ADDRESSED = "\n".join(  # noqa: FLY002 - one row of the passage in each line
     [
         "R1C1:R2C2=Branch | R1C3:R1C4=Spring | R1C5:R1C6=Autumn",
         "R2C3=Sales | R2C4=Costs | R2C5=Orders | R2C6=Refunds",
@@ -316,7 +316,7 @@ def test_the_line_right_above_an_addressed_row():
     assert "North>Bergen" not in judge(passages(far), "passages")[0]
 
 
-SHEET = "\n".join(
+SHEET = "\n".join(  # noqa: FLY002 - one row of the passage in each line
     [
         "Report!A1:F6",
         "Branch | Branch | Spring | Spring | Autumn | Autumn",
@@ -598,7 +598,7 @@ def test_a_text_that_covers_the_value_the_other_way_makes_no_false_pair():
 
 def test_numbers_in_joined_names():
     find = cells.Finder(truth.forms("8") | truth.forms("2023") | truth.forms("Costs"), truth.forms("Spring"))
-    names = lambda text: {k for k, *_ in find(text)}  # noqa: E731
+    names = lambda text: {k for k, *_ in find(text)}
     assert names("2023 Costs") == truth.forms("2023") | truth.forms("Costs") == names("2023 Spring Costs")
     assert (
         not names("8 000,0") and not names("8 000 000") and not names("8 June 2015") and not names("8 to 9")

@@ -323,6 +323,55 @@ is dated where it stands.
       the 189 that comparison also showed what the five readers of such files give: 94 to 100 % of the strings. The
       benchmark's own workbooks have no such cell, and the one file of set B that has some was counted in full.
 
+    *Result of rule 14, added on 22 December, 23:47:* the new reference counts, and every number on words in Excel
+    files comes from it. Excel (XLSX): 14,892 workbooks count, before 11,781; Excel with macros (XLSM): 6,957
+    workbooks count, before 5,917. Each cell gives the old value and, in bold, the new one; averages over the files,
+    as on the results page. PyMuPDF4LLM reads no Excel files.
+
+    | Excel (XLSX) | Words found | Words that are really there | Files with none of the visible words |
+    | --- | ---: | ---: | ---: |
+    | DocTwill 0.3.2 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
+    | DocTwill 0.3.2 `ingest()` | 99.5 → **99.5 %** | 90.0 → **92.7 %** | 1 → **1** |
+    | DocTwill 0.3.1 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
+    | DocTwill 0.3.1 `ingest()` | 99.2 → **99.2 %** | 88.7 → **91.0 %** | 1 → **1** |
+    | Tika | 99.2 → **99.2 %** | 87.7 → **90.3 %** | 2 → **4** |
+    | Xberg | 92.6 → **92.6 %** | 87.2 → **90.3 %** | 24 → **26** |
+    | MarkItDown | 92.4 → **92.6 %** | 66.8 → **68.7 %** | 278 → **338** |
+    | Docling | 94.1 → **94.3 %** | 75.1 → **75.3 %** | 246 → **282** |
+
+    | Excel with macros (XLSM) | Words found | Words that are really there | Files with none of the visible words |
+    | --- | ---: | ---: | ---: |
+    | DocTwill 0.3.2 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
+    | DocTwill 0.3.2 `ingest()` | 98.5 → **98.5 %** | 80.3 → **84.2 %** | 3 → **8** |
+    | DocTwill 0.3.1 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
+    | DocTwill 0.3.1 `ingest()` | 97.6 → **97.5 %** | 80.9 → **85.0 %** | 3 → **8** |
+    | Tika | 98.2 → **98.2 %** | 62.0 → **63.4 %** | 9 → **11** |
+    | Xberg | 90.4 → **89.7 %** | 62.9 → **65.7 %** | 38 → **41** |
+    | MarkItDown | 89.7 → **88.7 %** | 33.9 → **35.2 %** | 231 → **346** |
+    | Docling | 93.1 → **93.2 %** | 53.9 → **55.4 %** | 149 → **169** |
+
+    How often the new reference differs from the old one, and why:
+
+    - **Names outside plain ASCII:** 3,698 (2,852 XLSX, 846 XLSM) workbooks count now, and in 1,752 (968 XLSX, 784
+      XLSM) others a lost sheet came back.
+    - **Plain names, sheets lost all the same** (the likely reason is the limit of memory): 263 workbooks count now,
+      and in 26 others a lost sheet came back.
+    - **Cells without an address:** 189 workbooks count now, and in 46 others the cells came back.
+    - **The day of the run:** in 75 workbooks only numbers and dates differ, in cells that show the present day or a
+      number by chance.
+    - **Links to other files:** in 21 workbooks a cell shows the folder in which LibreOffice ran.
+    - **Other reasons:** 5 workbooks.
+    - **Files that could not be read before:** 3 workbooks count now.
+    - **No longer counted:** 2 XLSM workbooks. LibreOffice did not write a visible sheet under its name, which is an
+      error now.
+    - In the other 15,771 of the 17,696 workbooks that counted before and count now, the words that count are the
+      same.
+    - **The control, workbooks with plain names only:** of the 15,907 that counted before, 15,732 (98.9 %) count now
+      with the same words. The others are among the cases above.
+    - **Without a count, for every reader:** 551 workbooks (108 XLSX, 443 XLSM). LibreOffice ran over 600 seconds on
+      347 of them, wrote no sheet for 16 and not every visible sheet under its name for 9; 6 files are damaged; in
+      173 a person sees no word.
+
 15. **Merged cells.** *Added on 22 December, 23:10, at the owner's word, after the scores of 0.3.2 and before any total
     of any reader in this test:* a heading can span several columns of a table, and a label several rows. The share of
     the values that a reader's output still ties to such a cell becomes a column of its own, "Merged cells", in the five
