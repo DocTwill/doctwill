@@ -61,17 +61,21 @@ def read(tmp_path, *content):
         ([body(b"about 10"), up(b"3"), body(b" cells")], "about 10<sup>3</sup> cells"),
         ([body(b"a field of 25 m"), up(b"2"), body(b" of sand")], "25 m<sup>2</sup> of sand"),
         ([body(b"at 1650 cm"), up(b"-1"), body(b" there")], "1650 cm<sup>-1</sup> there"),
-        ([body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
-         "with CO<sub>2</sub> and H<sub>2</sub>O"),
-        ([body(b"of biomolecules."), up(b"147"), body(b" Their form")],
-         "biomolecules.<sup>147</sup> Their form"),
+        (
+            [body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
+            "with CO<sub>2</sub> and H<sub>2</sub>O",
+        ),
+        (
+            [body(b"of biomolecules."), up(b"147"), body(b" Their form")],
+            "biomolecules.<sup>147</sup> Their form",
+        ),
         ([body(b"a sum of 1,234"), up(b"2"), body(b" dollars")], "1,234<sup>2</sup> dollars"),
-        ([body(b"John Miller"), up(b"1,2,*"), body(b" and Ann Lee"), up(b"1")],
-         "John Miller<sup>1,2,*</sup> and Ann Lee<sup>1</sup>"),
-        ([up(b"3"), body(b"Department of History, Example")],
-         "<sup>3</sup>Department of History"),
-        ([up(b"3"), body(b" Department of History, Example")],
-         "<sup>3</sup> Department of History"),
+        (
+            [body(b"John Miller"), up(b"1,2,*"), body(b" and Ann Lee"), up(b"1")],
+            "John Miller<sup>1,2,*</sup> and Ann Lee<sup>1</sup>",
+        ),
+        ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup>Department of History"),
+        ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
     ],
     ids=["power", "unit", "negative", "formula", "note", "amount", "authors", "before", "apart"],
 )
@@ -103,8 +107,7 @@ def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
 def test_a_mark_in_a_cell(tmp_path):
     rules = b"".join(
         b"%d %d m %d %d l S\n" % at
-        for at in [(72, y, 372, y) for y in (600, 630, 660, 690)]
-        + [(x, 600, x, 690) for x in (72, 222, 372)]
+        for at in [(72, y, 372, y) for y in (600, 630, 660, 690)] + [(x, 600, x, 690) for x in (72, 222, 372)]
     )
     doc = load(
         tmp_path,
@@ -130,8 +133,12 @@ def test_a_mark_in_a_cell(tmp_path):
         [body(b"on the 7"), up(b"th"), body(b" of May in 1")],
         # fractions, with a slash and without
         [body(b"add 2 "), up(b"1"), body(b"/"), down(b"2", rise=-1), body(b" cups of milk")],
-        [body(b"add 2"), up(b"1", rise=4, gap=1.5), down(b"2", rise=-4, gap=-w(b"1", 7)),
-         body(b" cups of milk")],
+        [
+            body(b"add 2"),
+            up(b"1", rise=4, gap=1.5),
+            down(b"2", rise=-4, gap=-w(b"1", 7)),
+            body(b" cups of milk"),
+        ],
         # small capitals stand on the line
         [body(b"by J"), up(b"OHN", 9, 0), body(b" and S"), up(b"MITH", 9, 0)],
         # a label beside a word, not at it
