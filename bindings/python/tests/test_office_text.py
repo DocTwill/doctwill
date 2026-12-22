@@ -1752,6 +1752,37 @@ def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
     assert "SECRET_VANISHED" not in doc.content
 
 
+def test_tables_and_counts_of_a_chunk_refer_to_the_whole_document(tmp_path):
+    """The tables of an embedded page kept the block numbers of that page, so its header row was
+    missing from the later passages of a long table."""
+    rows = "".join(f"<tr><td>Item {i}</td><td>{i} euros</td></tr>" for i in range(200))
+    page = (
+        "<p>Inside.</p><table><tr><th>Name</th><th>Price</th></tr>{}</table><p style='display:none'>LEAK</p>"
+    )
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    body = paragraph("First.") + paragraph("Second.") + '<w:altChunk r:id="c1"/>'
+    body += paragraph("Between.") + '<w:altChunk r:id="c2"/>' + paragraph("Last.")
+    files = {
+        "word/document.xml": f"<w:document {space}><w:body>{body}</w:body></w:document>",
+        "word/a.html": page.format("<tr><td>Bolt</td><td>4</td></tr>"),
+        "word/b.html": page.format(rows),
+    }
+    links = {"word/document.xml": [("c1", "aFChunk", "a.html"), ("c2", "aFChunk", "b.html")]}
+    data = package("word/document.xml", "wordprocessingml.document", files, links)
+    doc = read(data)
+    assert "LEAK" not in doc.content and doc.metadata["hidden_content"] == {"text": 2}
+    small, large = doc.tables
+    for table, count in ((small, 2), (large, 201)):
+        blocks = doc.blocks[table["start_block"] : table["end_block"]]
+        assert [b["kind"] for b in blocks] == ["table_header"] + ["table_row"] * (count - 1)
+    assert block_text(doc, doc.blocks[small["end_block"]]) == "Between."
+    file = tmp_path / "a.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file, chunk_size=1024)
+    parts = [c["text"] for c in result.chunks if "euros |" in c["text"]]
+    assert len(parts) > 1 and all("| Name | Price |" in text for text in parts)
+
+
 def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():
     html_chunk = (
         "<html><head><title>LeakedChunkTitle</title></head><body><p>HTML_CHUNK_BODY</p></body></html>"
