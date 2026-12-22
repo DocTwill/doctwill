@@ -2138,6 +2138,38 @@ End Sub"#,
 }
 
 #[test]
+fn a_dialog_for_files_says_what_people_see_in_it() {
+    let p = read(
+        r#"Sub Pick()
+a = Application.GetOpenFilename("Harvest lists (*.csv),*.csv,Old lists (*.txt),*.txt", , "Which harvest?")
+b = Application.GetOpenFilename(FileFilter:="All files (*.*), *.*", Title:="Which " & kind & " list?", MultiSelect:=True)
+c = Application.GetSaveAsFilename(InitialFileName:="Harvest " & Range("B2").Value & ".xlsx", FileFilter:="Excel (*.xlsx), *.xlsx", Title:="Keep the harvest")
+d = Application.GetSaveAsFilename("Weights.xlsx")
+e = Application.GetOpenFilename("Every file, *.*")
+f = Application.GetSaveAsFilename("C:\Users\LEAK1\Weights.xlsx", , , "Password LEAK2")
+g = Application.GetOpenFilename("Lists (*.csv),*.csv", , "\\LEAK3\lists")
+h = Application.GetSaveAsFilename(InitialFileName:=password, Title:="Keep " & apiKey)
+Range("A1").Value = a & b & c & d & e & f & g & h
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "sets a to the file that the user picks from “Harvest lists (*.csv)” or “Old lists (*.txt)” in the dialog “Which harvest?” (line 2)",
+        "sets b to the file that the user picks in the dialog “Which ” & kind & “ list?” (line 3)",
+        "sets c to the file name that the user gives for “Excel (*.xlsx)” in the dialog “Keep the harvest” (by default “Harvest ” & B2 & “.xlsx”) (line 4)",
+        "sets d to the file name that the user gives (by default “Weights.xlsx”) (line 5)",
+        "sets e to the file that the user picks (line 6)",
+        "sets f to the file name that the user gives (line 7)",
+        "sets g to the file that the user picks from “Lists (*.csv)” (line 8)",
+        "sets h to the file name that the user gives (line 9)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK") && !text.contains("apiKey"), "{text}");
+}
+
+#[test]
 fn members_of_excel_itself_are_no_functions_of_a_sheet() {
     let p = read(
         r#"Sub Ask()
@@ -2161,7 +2193,7 @@ End Function"#,
     let text = &p[0].description;
     for phrase in [
         "sets n to the answer to “How many?” (line 2)",
-        "sets f to the file that the user picks (line 3)",
+        "sets f to the file that the user picks from “Text (*.txt)” (line 3)",
         "sets x to Application.GetCustomListContents(1) (line 4)",
         "sets y to column 2 of List!A1:B9 in the row whose first cell is “a” (line 5)",
         "sets r to the last filled row of column A (line 6)",

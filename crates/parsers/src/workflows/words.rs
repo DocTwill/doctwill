@@ -469,6 +469,50 @@ impl<'a> Teller<'a> {
                 && (self.places.values.expression(t, true))
                     .is_some_and(|value| value.starts_with(HOME))
     }
+    /// What people answer in a dialog for files, with the kinds of files, the title and the name
+    /// that they see there. `at` is where these three stand in the call.
+    fn dialog(&mut self, text: &str, join: &str, t: &Words, at: [usize; 3], depth: usize) -> Told {
+        let mut text = text.to_owned();
+        // `Text (*.txt), *.txt, All files (*.*), *.*` has a pattern behind each kind. Only a text
+        // that stands there is looked at: a constant can hold what has to stay private.
+        let kinds = t.arg("filefilter", at[0]);
+        let typed = (kinds.iter()).all(|word| matches!(&*word.key, "string literal" | "&"));
+        let kinds = typed.then(|| self.places.values.text(kinds)).flatten();
+        let kinds = kinds.filter(|kinds| public(kinds));
+        let parts: Vec<_> = (kinds.iter()).flat_map(|kinds| kinds.split(',')).collect();
+        let kinds: Vec<_> = (parts.chunks(2))
+            .filter(|kind| !kind.iter().any(|part| part.contains("*.*")))
+            .map(|kind| kind[0].trim())
+            .filter(|kind| !kind.is_empty())
+            .take(KINDS)
+            .map(|kind| format!("“{kind}”"))
+            .collect();
+        if !kinds.is_empty() {
+            text = format!("{text} {join} {}", kinds.join(" or "));
+        }
+        if let Some(title) = self.aside(t.arg("title", at[1]), depth) {
+            text = format!("{text} in the dialog {title}");
+        }
+        if let Some(name) = self.aside(t.arg("initialfilename", at[2]), depth) {
+            text = format!("{text} (by default {name})");
+        }
+        said(text, Level::Where)
+    }
+    /// Words that may be missing. Where there are none for `t` or where they show something
+    /// private, the sentence goes on without them.
+    fn aside(&mut self, t: &Words, depth: usize) -> Option<String> {
+        let mut own = Teller::new(self.places, self.context, self.symbols, self.module);
+        let said = own.all(t, depth + 1)?.within(Level::Join);
+        (own.open() && !own.lost).then_some(())?;
+        self.gap();
+        self.quotes.push_str(&own.quotes);
+        self.gap();
+        self.texts += own.texts;
+        self.typed += own.typed;
+        self.used.extend(own.used);
+        self.names.extend(own.names);
+        Some(said)
+    }
     /// One entry of a list that an expression gives. The code counts the parts of a text from 0.
     fn entry(&mut self, list: &Said, at: &Words, depth: usize) -> Told {
         (at.position(",").is_none() && !at.is_empty()).then_some(())?;
@@ -731,8 +775,14 @@ impl<'a> Teller<'a> {
                     };
                     said(format!("the answer to {question}{start}"), Level::Where)?
                 }
-                "getopenfilename" => said("the file that the user picks", Level::Where)?,
-                "getsaveasfilename" => said("the file name that the user gives", Level::Where)?,
+                "getopenfilename" => {
+                    let text = "the file that the user picks";
+                    self.dialog(text, "from", inner, [0, 2, usize::MAX], depth)?
+                }
+                "getsaveasfilename" => {
+                    let text = "the file name that the user gives";
+                    self.dialog(text, "for", inner, [1, 3, 0], depth)?
+                }
                 "union"
                 | "run"
                 | "evaluate"
@@ -1283,6 +1333,8 @@ pub(super) fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
 
 /// What `Split` gives.
 const PARTS: &str = "the parts";
+/// Kinds of files to name that a dialog offers.
+const KINDS: usize = 3;
 /// Stands where the words leave out the rest of a long text.
 const MORE: &str = " & …";
 
