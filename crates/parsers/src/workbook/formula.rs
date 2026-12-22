@@ -64,8 +64,14 @@ pub(super) enum Token<'a> {
     Mark(char),
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\' | '?') || c > '\u{7f}'
+/// Whether a word has this byte. Every character beyond ASCII is part of one.
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'\\' | b'?') || b > 0x7f
+}
+
+/// Where the word at the start of the text ends.
+fn word(text: &str) -> usize {
+    text.bytes().position(|b| !is_word(b)).unwrap_or(text.len())
 }
 
 /// Where a run of characters ends.
@@ -157,12 +163,12 @@ fn corner(word: &str) -> Option<Corner> {
 
 /// Cells at the start of the text, and where they end.
 fn place(text: &str) -> Option<(Corner, Corner, usize)> {
-    let end = run(text, is_word);
+    let end = word(text);
     let first = corner(&text[..end]);
     if let Some(first) = first
         && let Some(rest) = text[end..].strip_prefix(':')
     {
-        let more = run(rest, is_word);
+        let more = word(rest);
         if let Some(last) = corner(&rest[..more])
             && first.row.is_some() == last.row.is_some()
             && first.column.is_some() == last.column.is_some()
@@ -227,10 +233,10 @@ impl<'a> Tokens<'a> {
         let text = self.rest;
         let mut end = open.unwrap_or(0);
         if !text.starts_with('\'') {
-            end += run(&text[end..], is_word);
+            end += word(&text[end..]);
             // The first and the last one of several sheets.
             if let Some(rest) = text[end..].strip_prefix(':') {
-                let more = run(rest, is_word);
+                let more = word(rest);
                 if more > 0 && rest[more..].starts_with('!') {
                     end += 1 + more;
                 }
@@ -244,12 +250,12 @@ impl<'a> Iterator for Tokens<'a> {
     type Item = Token<'a>;
 
     fn next(&mut self) -> Option<Token<'a>> {
-        let c = self.rest.chars().next()?;
-        if c == '"' {
+        let b = *self.rest.as_bytes().first()?;
+        if b == b'"' {
             let end = quoted(self.rest, b'"').unwrap_or(self.rest.len());
             return Some(Token::Text(self.take(end)));
         }
-        if c == '#' {
+        if b == b'#' {
             let end = run(&self.rest[1..], |c| {
                 c.is_ascii_alphanumeric() || matches!(c, '/' | '_')
             }) + 1;
@@ -260,9 +266,9 @@ impl<'a> Iterator for Tokens<'a> {
             }
             return Some(Token::Error(self.take(end)));
         }
-        if !is_word(c) && !matches!(c, '\'' | '[') {
-            self.take(c.len_utf8());
-            return Some(Token::Mark(c));
+        if !is_word(b) && !matches!(b, b'\'' | b'[') {
+            self.take(1);
+            return Some(Token::Mark(b.into()));
         }
         let open = self.closed(0);
         let sheet = self.sheet(open).map(|end| {
@@ -275,8 +281,8 @@ impl<'a> Iterator for Tokens<'a> {
         {
             // Only a sheet stands between single quotes, and only a table between brackets.
             let part = self.take(end);
-            return Some(match c {
-                '[' => Token::Table(None, part),
+            return Some(match b {
+                b'[' => Token::Table(None, part),
                 _ => Token::Text(part),
             });
         }
@@ -287,18 +293,18 @@ impl<'a> Iterator for Tokens<'a> {
         if sheet.is_some() && self.rest.starts_with('#') {
             return self.next();
         }
-        if sheet.is_none() && (c.is_ascii_digit() || c == '.') {
+        if sheet.is_none() && (b.is_ascii_digit() || b == b'.') {
             let end = number(self.rest);
             return Some(Token::Number(self.take(end)));
         }
-        let end = run(self.rest, is_word);
+        let end = word(self.rest);
         if end == 0 {
             // A quote or a bracket that never ends, or a sheet before nothing.
             return Some(match sheet {
                 Some(name) => Token::Name { sheet: None, name },
                 None => {
-                    self.take(c.len_utf8());
-                    Token::Mark(c)
+                    self.take(1);
+                    Token::Mark(b.into())
                 }
             });
         }
