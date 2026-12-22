@@ -288,6 +288,9 @@ impl Labels {
         rows::level(ir, bytes);
         self.boxes.apply(ir, out);
         self.symbols.show(ir);
+        if let Some(said) = crate::symbol_fonts::left_out(&self.symbols.unknown) {
+            out.warn(said);
+        }
         self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);

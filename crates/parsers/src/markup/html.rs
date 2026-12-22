@@ -10,6 +10,7 @@ use doctwill_core::{Builder, Error, Format, Kind, Limits, Result, Source, invali
 use htmd::{
     Element, HtmlToMarkdown,
     element_handler::{HandlerResult, Handlers},
+    node::Node as Dom,
 };
 use std::{
     borrow::Cow,
@@ -232,36 +233,10 @@ impl Reader {
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
-        // Keep recursive inline renderers away from excessively deep documents.
-        let mut node = tree.root();
-        let mut depth = 0;
-        'walk: loop {
-            if let Some(links) = &mut links {
-                links.visit(&node, limits.max_blocks)?;
-            }
-            if let Some(child) = node.first_child() {
-                if depth >= 160 {
-                    return Err(Error::Limit("markup_depth", 160));
-                }
-                depth += 1;
-                node = child;
-                continue;
-            }
-            // Leave each element whose content is done.
-            loop {
-                if let Some(next) = node.next_sibling() {
-                    node = next;
-                    break;
-                }
-                if depth == 0 {
-                    break 'walk;
-                }
-                depth -= 1;
-                node = node
-                    .parent()
-                    .ok_or_else(|| invalid("invalid HTML parent"))?;
-            }
-        }
+        walk(tree.root(), |node| match &mut links {
+            Some(links) => links.visit(node, limits.max_blocks),
+            None => Ok(()),
+        })?;
         let head = tree.root().find(|n| n.tag_name() == Some("head"));
         let stated = head.as_ref().map(stated).unwrap_or_default();
         let title = head
@@ -315,6 +290,36 @@ impl Reader {
         self.tables
             .lock()
             .map_err(|_| invalid("invalid table collector"))
+    }
+}
+
+/// Visits each node of a page, and keeps recursive readers away from excessively deep documents.
+pub(super) fn walk<'a>(root: Dom<'a>, mut visit: impl FnMut(&Dom<'a>) -> Result<()>) -> Result<()> {
+    let (mut node, mut depth) = (root, 0);
+    loop {
+        visit(&node)?;
+        if let Some(child) = node.first_child() {
+            if depth >= 160 {
+                return Err(Error::Limit("markup_depth", 160));
+            }
+            depth += 1;
+            node = child;
+            continue;
+        }
+        // Leave each element whose content is done.
+        loop {
+            if let Some(next) = node.next_sibling() {
+                node = next;
+                break;
+            }
+            if depth == 0 {
+                return Ok(());
+            }
+            depth -= 1;
+            node = node
+                .parent()
+                .ok_or_else(|| invalid("invalid HTML parent"))?;
+        }
     }
 }
 
@@ -463,7 +468,8 @@ fn converter(
 /// The end of the warning for the hidden parts of the pages of a document.
 const UNSEEN: &str = " of the page that nothing on it shows.";
 /// The warning for a page that shows none of its words until a script runs.
-const LOADING: &str = "The page hides all its text until a script shows it; it was read whole.";
+pub(super) const LOADING: &str =
+    "The page hides all its text until a script shows it; it was read whole.";
 
 /// The number of parts in the warning for hidden parts.
 fn unseen_count(warning: &str) -> Option<usize> {
@@ -488,8 +494,13 @@ pub(super) fn note_hidden(out: &mut Builder, counts: &[(&'static str, usize)]) {
         parts = parts.saturating_add(unseen_count(&warnings[at]).unwrap_or(0));
         warnings.remove(at);
     }
+    out.warn(left_out(parts));
+}
+
+/// The warning for so many hidden parts.
+pub(super) fn left_out(parts: usize) -> String {
     let plural = if parts == 1 { "" } else { "s" };
-    out.warn(format!("Left out {parts} hidden part{plural}{UNSEEN}"));
+    format!("Left out {parts} hidden part{plural}{UNSEEN}")
 }
 
 /// Markdown with a numbered slot, between two NUL characters, for each table.
@@ -548,13 +559,8 @@ impl Page {
     /// Count what the page leaves out because nothing on it can show it, and say so once.
     /// One warning says it for all pages of a document.
     pub(super) fn note_unseen(&self, out: &mut Builder) {
-        for name in &self.changes.missing {
-            out.warn(format!(
-                "Missing HTML closing tag </{name}>. The element may have ended early."
-            ));
-        }
-        if self.changes.flat {
-            out.warn("Deeply nested HTML was flattened to keep its text.".into());
+        for notice in self.changes.notices() {
+            out.warn(notice);
         }
         if self.loading {
             if !out.doc.warnings.iter().any(|w| w == LOADING) {

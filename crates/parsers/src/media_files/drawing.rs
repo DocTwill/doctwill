@@ -27,6 +27,11 @@ pub(crate) fn names(xml: &str, words: &[&str]) -> bool {
     words.iter().any(found)
 }
 
+/// Whether a slide names a sound or a film that [`Inventory::slide`] takes down.
+pub(crate) fn plays(zip: &mut Package<'_>, name: &str, xml: &str) -> bool {
+    links(zip, name).is_some() && names(xml, &MEDIA)
+}
+
 fn slides(zip: &mut Package<'_>) -> Option<HashMap<String, usize>> {
     // Slide filenames need not be numeric and numbering changes on reorder.
     let part = "ppt/presentation.xml";

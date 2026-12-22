@@ -1,5 +1,7 @@
 """Where a paragraph of a PDF begins and ends, told from the lines of its column."""
 
+import re
+
 import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
@@ -484,11 +486,16 @@ def entry(title, number):
     return f"{title} {'.' * int(room / width('.', FONT, SIZE))} {number}"
 
 
+def brief(line):
+    """An entry as it is read, with a tab for its leaders."""
+    return re.sub(r" \.{5,} ", "\t", line)
+
+
 @pytest.mark.parametrize("numbers", [(3, 7, 12, 15), ("iii", "vii", "xii", "xv")])
 def test_an_entry_of_a_table_of_contents_ends_with_its_number(tmp_path, numbers):
     titles = ["The mill by the river", "The flood", "The second wheel", "The oven in the cellar"]
     lines = [entry(title, number) for title, number in zip(titles, numbers)]
-    assert typed(tmp_path, lines) == lines
+    assert typed(tmp_path, lines) == [brief(line) for line in lines]
 
 
 @pytest.mark.parametrize("step", [12.0, 14.0])
@@ -504,7 +511,7 @@ def test_a_long_title_in_a_table_of_contents_stays_one(tmp_path, step):
             y -= step
         y -= 6
     canvas.save()
-    assert blocks(tmp_path) == [" ".join(lines) for lines in entries]
+    assert blocks(tmp_path) == [brief(" ".join(lines)) for lines in entries]
 
 
 def test_a_line_between_two_entries_with_numbers(tmp_path):
@@ -580,4 +587,4 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT, 760 - 16 * i, str(i + 1))
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
-    assert blocks(tmp_path) == [f"{i} {text}" for i, text in enumerate(entries, 1)]
+    assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]
