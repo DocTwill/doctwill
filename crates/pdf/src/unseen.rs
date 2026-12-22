@@ -938,6 +938,8 @@ struct Letter {
     cut: u16,
     /// The same after words are made whole.
     shown: u16,
+    /// A text that no clip cuts shows it too.
+    whole: bool,
 }
 
 /// What one text-showing operator shows.
@@ -2132,6 +2134,36 @@ impl<'d> Walk<'d> {
         gone.contains(&true).then_some(gone)
     }
 
+    /// The known letter that a glyph of a run repeats at the same place.
+    fn repeated(
+        &self,
+        letters: &[Letter],
+        places: &Grid,
+        run: &Run,
+        glyph: &Glyph,
+    ) -> Option<usize> {
+        let (spots, text) = (run.spots(glyph), run.kind.text(glyph));
+        let reach = 0.05 * run.size();
+        let repeats = |known: &Letter| {
+            let other = &self.runs[known.run];
+            let font = match (&run.kind.font, &other.kind.font) {
+                (Some(font), Some(other)) => Arc::ptr_eq(font, other),
+                _ => false,
+            };
+            let same = font && known.code[..] == *glyph.code;
+            let mut ends = known.ends.iter().zip([spots[0], spots[8]]);
+            (same || known.text.is_some() && known.text == text)
+                && run.layer == other.layer
+                && ends.all(|(a, b)| (0..2).all(|i| (a[i] - b[i]).abs() <= reach))
+        };
+        let [x, y] = spots[4];
+        let around = [[x - reach, y - reach], [x + reach, y + reach]];
+        cells(self.page, Area::around(around))
+            .flat_map(|(cell, _)| places.at(cell))
+            .take_while(|_| self.may(1))
+            .find(|known| repeats(&letters[*known]))
+    }
+
     /// A page that is painted in parts, each through a clip of its own, holds
     /// the text on the border once for each part, or only the letters that the
     /// part meets. What one of the copies shows is seen, so the copies of a
@@ -2150,7 +2182,6 @@ impl<'d> Walk<'d> {
             let Some(cut) = run.left() else {
                 continue;
             };
-            let reach = 0.05 * run.size();
             let mut text = Vec::with_capacity(run.count);
             run.kind.write(self.operands(run), |glyph| {
                 let spots = run.spots(&glyph);
@@ -2162,25 +2193,9 @@ impl<'d> Walk<'d> {
                     copies: SmallVec::new(),
                     cut: 0,
                     shown: 0,
+                    whole: false,
                 };
-                let repeats = |known: &Letter| {
-                    let other = &self.runs[known.run];
-                    let font = match (&run.kind.font, &other.kind.font) {
-                        (Some(font), Some(other)) => Arc::ptr_eq(font, other),
-                        _ => false,
-                    };
-                    let same = font && known.code == new.code;
-                    let mut ends = known.ends.iter().zip(&new.ends);
-                    (same || known.text.is_some() && known.text == new.text)
-                        && run.layer == other.layer
-                        && ends.all(|(a, b)| (0..2).all(|i| (a[i] - b[i]).abs() <= reach))
-                };
-                let [x, y] = spots[4];
-                let around = [[x - reach, y - reach], [x + reach, y + reach]];
-                let known = cells(self.page, Area::around(around))
-                    .flat_map(|(cell, _)| places.at(cell))
-                    .take_while(|_| self.may(1))
-                    .find(|known| repeats(&letters[*known]));
+                let known = self.repeated(&letters, &places, run, &glyph);
                 let letter = known.unwrap_or(letters.len());
                 if known.is_none() {
                     letters.push(new);
@@ -2195,6 +2210,25 @@ impl<'d> Walk<'d> {
         }
         if !self.may(letters.len()) {
             return;
+        }
+        // Where a shadow falls on a text, some producers paint it once more, in
+        // parts and as a clip. The text itself has all of the letters.
+        let cut = texts.iter().map(|(run, _)| self.runs[*run].core);
+        let cut = cut.fold(Area::NONE, |all, core| all.join(&core));
+        for run in &self.runs {
+            if run.layer || run.left().is_some() || !cut.meets(&run.core) {
+                continue;
+            }
+            let mut place = 0..run.count;
+            run.kind.write(self.operands(run), |glyph| {
+                let points = place.next().zip(run.points.as_ref());
+                if points.is_none_or(|(place, points)| shows(points[place])) {
+                    if let Some(known) = self.repeated(&letters, &places, run, &glyph) {
+                        letters[known].cut = ALL;
+                        letters[known].whole = true;
+                    }
+                }
+            });
         }
         // Whether the clip of a run hides what another one shows. Equal copies
         // stay as they are.
@@ -2229,8 +2263,9 @@ impl<'d> Walk<'d> {
             let copies = letter.copies.iter().rev();
             let best = copies.max_by_key(|(text, place)| worth[*text][*place]);
             for copy in &letter.copies {
-                if part || letter.copies.len() == 1 {
-                    let points = if best == Some(copy) { letter.shown } else { 0 };
+                if part || letter.copies.len() == 1 && !letter.whole {
+                    let keeps = best == Some(copy) && !letter.whole;
+                    let points = if keeps { letter.shown } else { 0 };
                     if let Some(own) = &mut self.runs[texts[copy.0].0].points {
                         own[copy.1] = points;
                     }

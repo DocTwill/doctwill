@@ -902,6 +902,13 @@ UNSEEN = {
     "other words in the second half": (
         BODY + _halves(121, _t(72, 600, "SEEN_a LEAK_a"), _t(72, 600, "LEAK_b SEEN_b")),
     ),
+    "painted over, and one word of it once more": (
+        BODY
+        + _t(72, 600, "LEAK SEEN_new LEAK")
+        + "1 g 60 590 400 30 re f 0 g q 103 590 58 30 re W n "
+        + _t(72, 600, "LEAK SEEN_new LEAK")
+        + "Q\n",
+    ),
     # Not painted at all, and no picture that shows it.
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
     # All that is left of a scan without its pictures.
@@ -919,6 +926,23 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
+
+
+@pytest.mark.parametrize("cut", [f"{x} 590 200 24" for x in (60, 113, 175, 240)])
+def test_a_line_painted_again_under_a_shadow_is_read_once(tmp_path, cut):
+    # Where a shadow falls on a text, Illustrator paints a picture of that part and another one through its letters.
+    line = "As your regional adviser it is our own concern to offer the best solutions"
+    place = f"{cut.split()[2]} 0 0 24 {cut.split()[0]} 590 cm"
+    content = (
+        _t(72, 600, line)
+        + f"q {cut} re W n q {place} /X1 Do Q Q\n"
+        + f"q {cut} re W n q BT 7 Tr /F1 12 Tf 72 600 Td ({line}) Tj ET {place} /X2 Do Q Q\n"
+    )
+    pictures = {6: _picture(230), 7: _picture(20)}
+    path = _page(tmp_path / "shadow.pdf", content, "/XObject<</X1 6 0 R/X2 7 0 R>>", "", pictures)
+    document = doctwill.load(path)
+    assert document.content.split() == line.split()
+    assert "text" not in document.metadata.get("hidden_content", {})
 
 
 RECT = "/Rect[72 600 300 620]"
