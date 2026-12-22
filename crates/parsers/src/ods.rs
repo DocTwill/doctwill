@@ -652,14 +652,12 @@ fn sheet<'a, 's: 'f, 'f>(
     Ok(images)
 }
 
-/// Puts the first cells of merged areas where the areas begin to show. Returns the first cells of
-/// those that have something below them there. Equal rows stay one, but for the first of them: only
-/// there a text can come from a hidden row above.
-fn placed<'a>(
-    rows: Vec<Row<'a>>,
-    spans: &mut [Dimensions],
-    hidden: &Hidden,
-) -> Result<(Vec<Row<'a>>, Vec<(u32, u32)>)> {
+/// The rows of a sheet, and the first cells of the merged areas that hide something below their text.
+type Placed<'a> = (Vec<Row<'a>>, Vec<(u32, u32)>);
+
+/// Puts the first cells of merged areas where the areas begin to show. Equal rows stay one, but for
+/// the first of them: only there a text can come from a hidden row above.
+fn placed<'a>(rows: Vec<Row<'a>>, spans: &mut [Dimensions], hidden: &Hidden) -> Result<Placed<'a>> {
     let moved = &uncover(spans, hidden);
     if moved.is_empty() {
         return Ok((rows, Vec::new()));
