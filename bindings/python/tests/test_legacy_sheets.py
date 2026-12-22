@@ -65,6 +65,8 @@ def book(rows, *, formats=None, bold=(), hide_rows=(), hide_columns=(), merges=(
         (-100, '#,##0.00 "Dr";#,##0.00 "Cr"', "100.00 Cr"),
         (-5, '0.0;"−"0.0', "−5.0"),
         (-5, "0.0;[Red]0.0", "-5.0"),
+        (20260314, "0000\\/00\\/00", "2026/03/14"),
+        (20260314, '0000"/"00"/"00', "2026/03/14"),
     ],
 )
 def test_displayed_number(value, code, shown):

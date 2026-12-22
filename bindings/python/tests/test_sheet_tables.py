@@ -77,6 +77,10 @@ def book(path, rows, *, bold=(), hide_rows=(), hide_columns=(), then=None):
         (-2.5, "[Red][<0]0.00;[Blue]0.00", "-2.50"),
         (1.5, "# ?/?", "1 1/2"),
         (7, "000", "007"),
+        # A slash in quotes or behind a backslash is text, not the bar of a fraction.
+        (20260314, "0000\\/00\\/00", "2026/03/14"),
+        (20260314, '0000"/"00"/"00', "2026/03/14"),
+        (-1234, '00\\/00_);(00"/"00)', "(12/34)"),
     ],
 )
 def test_displayed_number(tmp_path, value, code, shown):
