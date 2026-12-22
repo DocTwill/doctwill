@@ -1167,3 +1167,29 @@ def test_a_colon_with_names_below_it_is_no_form(tmp_path, make):
     (table,) = make(path, dict(enumerate(rows, 1))).tables
     assert table["header_rows"] == [1, 2, 3, 4]
     assert "Start of 2018" in table["headers"][2] and "of whom:" in table["headers"][3]
+
+
+def numbered(rows):
+    return dict(enumerate(rows, 1))
+
+
+@pytest.mark.parametrize("make", [book, ods])
+@pytest.mark.parametrize("blank", [2, 3])
+def test_names_some_blank_rows_above_their_values_are_their_header(tmp_path, make, blank):
+    values = [["Ulm", 1.5, 2.5], ["Jena", 3.5, 4.5], ["Trier", 5.5, 6.5]]
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    (table,) = make(path, numbered([["Site", "Rent", "Wages"], *[[]] * blank, *values])).tables
+    assert (table["headers"], table["header_rows"]) == (["Site", "Rent", "Wages"], [1])
+    assert table["range"] == f"A1:C{4 + blank}"
+    for apart in (
+        # A column of values without a name, a single column of values, and a list of words
+        [["Site", "Rent"], *[[]] * blank, *values],
+        [["Site", "Rent"], *[[]] * blank, *[row[:2] for row in values]],
+        [*[["Ada Lin", "Ulm", f"Street {i}"] for i in range(7)], *[[]] * blank, *values],
+        # Values that have names of their own
+        [["Site", "Plan", "Actual"], *[[]] * blank, ["Site", "Rent", "Wages"], *values],
+        # Marks in place of numbers, and numbers that are stored as texts
+        [["Celle", "*", "*"], *[[]] * blank, *values],
+        [["Celle", "41", "42"], *[[]] * blank, *values],
+    ):
+        assert len(make(path, numbered(apart)).tables) == 2

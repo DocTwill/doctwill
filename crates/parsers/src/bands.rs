@@ -3,9 +3,10 @@
 //! A blank row or column separates two tables. There are four exceptions, and each needs proof in
 //! the file: hidden rows and columns that hold data lie inside a table, a merged range holds its
 //! rows and columns together, the rows after a single blank row carry on the table above when they
-//! fit its columns and bring no header of their own, and values without labels of their own stay
-//! with the labels at their left. Tables beside each other can end at different rows, so what stands
-//! below the shorter one is read as if it stood alone. Hidden values never show.
+//! fit its columns and bring no header of their own, as they do some rows below names that have no
+//! values yet, and values without labels of their own stay with the labels at their left. Tables
+//! beside each other can end at different rows, so what stands below the shorter one is read as if
+//! it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
@@ -21,6 +22,8 @@ pub(super) const MAX_ROWS: u32 = 1_048_576;
 pub(super) const MAX_COLUMNS: u32 = 16_384;
 /// A header with its titles is not longer than this.
 const HEADER_ROWS: usize = 6;
+/// Rows that can part names from the values below them, where nothing else has these names.
+const FAR: u32 = 5;
 /// Rows of words above the first values of a table that can hold its names. A column that says `end
 /// of row` everywhere makes several cells of every title.
 const WORDS: usize = 16;
@@ -1006,6 +1009,27 @@ impl Band {
         self.last = self.last.max(below.last);
     }
 
+    /// Whether this is nothing but the names of the columns below, which some blank rows part from
+    /// them: two of them or more stand above values, and no column of values has none.
+    fn heads(&self, below: &Self) -> bool {
+        let (Some(names), Some(first)) = (&self.head, &below.head) else {
+            return false;
+        };
+        let values = below.columns.iter();
+        let mut values = values.filter(|(_, column)| column.kinds & VALUES != 0);
+        // A mark such as `*` is no name, nor is a number that is stored as a text.
+        let named = values.clone().filter(|&(&column, _)| {
+            let mut rows = self.names.iter().chain([&names.cells]);
+            rows.any(|row| at(row, column).is_some_and(|cell| cell.speaks))
+        });
+        below.first - self.last <= FAR
+            && self.rows.len() <= HEADER_ROWS
+            && (names.kinds | self.below) & !LABELS == 0
+            && first.kinds & VALUES != 0
+            && named.count() > 1
+            && values.all(|(column, _)| self.columns.contains_key(column))
+    }
+
     /// Whether the rows after one blank row carry on this table. `bold` has the heads in bold text.
     fn continues(&self, below: &Self, bold: &HashSet<u32>) -> bool {
         let (Some(header), Some(first)) = (&self.head, &below.head) else {
@@ -1445,23 +1469,21 @@ pub(super) fn join(
     let mut joined: Vec<Band> = Vec::with_capacity(bands.len());
     for band in bands {
         if let Some(above) = joined.last_mut()
-            && above.last + 2 == band.first
+            && (above.last + 2 == band.first || above.heads(&band))
         {
+            let blank = above.last + 1..band.first;
             let width = above.columns.len()
                 + band
                     .columns
                     .keys()
                     .filter(|&c| !above.columns.contains_key(c))
                     .count();
-            let rows = above.rows.len() + 1 + band.rows.len();
+            let rows = above.rows.len() + blank.len() + band.rows.len();
             let padding = width.saturating_mul(rows) - above.area() - band.area();
             // A wide table must not pad a long narrow one.
             if padding <= band.allowance() && padding <= *spare && above.continues(&band, bold) {
                 *spare -= padding;
-                let blank = above.last + 1;
-                if !hidden.row(blank) {
-                    above.rows.push(blank);
-                }
+                above.rows.extend(blank.filter(|&row| !hidden.row(row)));
                 above.rows.extend(&band.rows);
                 above.absorb(band);
                 continue;
