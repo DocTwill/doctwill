@@ -11,7 +11,7 @@ use crate::text::HyphenationHandler;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Place, Turn};
@@ -1040,24 +1040,27 @@ impl MarkdownOutputConverter {
     /// its words, so there the letters are much larger too.
     ///
     /// Lines in larger letters that are no title together have no level, and none of them is one.
-    /// `near` tells how many letters of the page are about as large and as bold as others, how many
-    /// are larger, and how many it has.
+    /// `own` tells whether a line has the letters of the text of its page.
     fn title_of_lines(
         &self,
         spans: &[&OrderedTextSpan],
         places: &[Option<Place>],
         runs: impl Iterator<Item = usize>,
         body: f32,
-        near: impl Fn(f32, bool) -> (usize, usize, usize),
+        own: impl Fn(&str, &TextSpan) -> bool,
     ) -> Option<(String, Option<u8>)> {
         let (mut text, mut level, mut lines) = (String::new(), 0, 0);
         let mut last: Option<&TextSpan> = None;
-        let (mut least, mut size, mut bold) = (f32::MAX, 0_f32, true);
+        let mut largest: Option<&TextSpan> = None;
+        let (mut least, mut bold) = (f32::MAX, true);
         for i in runs {
             let run = &spans[i].span;
             if alphabetic(&run.text) > 1 {
                 level = level.max(Self::level_of_type(run, body)?);
-                (least, size) = (least.min(run.font_size), size.max(run.font_size));
+                least = least.min(run.font_size);
+                if largest.is_none_or(|largest| run.font_size > largest.font_size) {
+                    largest = Some(run);
+                }
                 bold &= heavy(run);
             }
             lines += usize::from(places[i].is_some());
@@ -1079,13 +1082,6 @@ impl MarkdownOutputConverter {
             3 | 4 if bare => 0,
             _ => 20,
         };
-        // The text of a slide is larger than that of the other pages of a file.
-        let own = || {
-            let (alike, larger, all) = near(size, bold);
-            let rest = alike - alike.min(alphabetic(&text));
-            let slide = larger > 0 || rest > paragraphs::TITLE;
-            2 * alike > all && 2 * rest >= alike && slide
-        };
         // In very large letters the lines are a title too if its rest stands elsewhere.
         let words = match text.trim().rsplit_once(' ') {
             Some((words, _)) if level == 1 && super::reads_as_a_sentence_fragment(&text) => words,
@@ -1100,14 +1096,20 @@ impl MarkdownOutputConverter {
         let title = most > 0
             && (capitals || short || !sections::stops(&text))
             && Self::can_be_heading(words, most)
-            && (bold || !own());
+            && (bold || !own(&text, largest?));
         // A title above a text in large letters has its own size.
-        (title || size <= LIKE * least).then(|| (text, title.then_some(level)))
+        (title || largest?.font_size <= LIKE * least).then(|| (text, title.then_some(level)))
     }
 
     /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
     /// hold the number of a section alone, which then has the level of the title beside it.
-    fn printed_level(&self, spans: &[&OrderedTextSpan], at: usize, body: f32) -> Option<u8> {
+    fn printed_level(
+        &self,
+        spans: &[&OrderedTextSpan],
+        at: usize,
+        body: f32,
+        own: impl Fn(&str, &TextSpan) -> bool,
+    ) -> Option<u8> {
         let span = &spans[at].span;
         let (run, line) = match sections::beside(spans, at) {
             Some((title, line)) => {
@@ -1122,8 +1124,12 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
-            let step = sections::numbered_title(&line).is_some() && sections::sentence(spans, at);
-            return (!step).then_some(level);
+            // The number of a section tells a title in any letters, unless a sentence follows.
+            let text = match sections::numbered_title(&line) {
+                Some(_) => sections::sentence(spans, at),
+                None => own(&line, run),
+            };
+            return (!text).then_some(level);
         }
         let (line, level) = sections::bold(spans, at)?;
         Self::is_valid_heading_text(&line).then_some(level)
@@ -1498,9 +1504,9 @@ impl MarkdownOutputConverter {
         let mut misnamed = false;
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
-        let near = |size, bold| {
+        let own = |line: &str, run: &TextSpan| {
             let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
-            sizes.near(size, bold)
+            sizes.of_the_text(line, run)
         };
 
         for (idx, span) in sorted.iter().enumerate() {
@@ -1526,7 +1532,7 @@ impl MarkdownOutputConverter {
                         || levels.sign(&sorted, idx).is_some();
                     misnamed = item && named;
                     let found = (!item && !items.contains(idx))
-                        .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
+                        .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
                     // Tags can give each line of a title a level of its own. The first one counts.
@@ -1857,7 +1863,7 @@ impl MarkdownOutputConverter {
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size)
+                    self.printed_level(&sorted, idx, base_font_size, own)
                 }
                 _ => None,
             };
@@ -3557,40 +3563,73 @@ fn heavy(span: &TextSpan) -> bool {
 }
 
 /// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
-/// letters up to it, first of those that are not bold and then of those that are.
-struct Sizes([Vec<(f32, usize)>; 2]);
+/// letters up to it and of the small ones among them, first of those that are not bold and then of
+/// those that are, and the number of the letters in each font.
+struct Sizes<'a> {
+    sizes: [Vec<(f32, usize, usize)>; 2],
+    fonts: HashMap<&'a str, usize>,
+}
 
-impl Sizes {
-    fn of(spans: &[&OrderedTextSpan]) -> Self {
-        let mut found = [Vec::new(), Vec::new()];
+impl<'a> Sizes<'a> {
+    fn of(spans: &[&'a OrderedTextSpan]) -> Self {
+        let mut sizes = [Vec::new(), Vec::new()];
+        let mut fonts = HashMap::new();
         for run in spans {
-            let size = run.span.font_size;
-            found[usize::from(heavy(&run.span))].push((size, alphabetic(&run.span.text)));
+            let run = &run.span;
+            let letters = run.text.chars().filter(|c| c.is_alphabetic());
+            let (count, small) = letters.fold((0, 0), |(count, small), c| {
+                (count + 1, small + usize::from(c.is_lowercase()))
+            });
+            sizes[usize::from(heavy(run))].push((run.font_size, count, small));
+            *fonts.entry(font(run)).or_default() += count;
         }
-        for sizes in &mut found {
+        for sizes in &mut sizes {
             sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut all = 0;
-            for (_, count) in sizes {
-                all += *count;
-                *count = all;
+            let (mut all, mut small) = (0, 0);
+            for (_, count, few) in sizes {
+                (all, small) = (all + *count, small + *few);
+                (*count, *few) = (all, small);
             }
         }
-        Self(found)
+        Self { sizes, fonts }
     }
 
-    /// How many letters are about as large as `size` and as bold, how many are larger, and how many
-    /// there are.
-    fn near(&self, size: f32, bold: bool) -> (usize, usize, usize) {
-        let count = |sizes: &[(f32, usize)]| sizes.last().map_or(0, |s| s.1);
-        let below = |sizes: &[(f32, usize)], size: f32| {
-            count(&sizes[..sizes.partition_point(|s| s.0 < size)])
+    /// Whether a line has the letters of the text of its page: most of the page is as large and as
+    /// bold, and most of that stands in other lines. The text of a slide or of a page of a newspaper
+    /// can be larger than that of the other pages, and bold. `run` is one of the line. A font that few
+    /// letters have sets it apart, unless it is an italic one, as that of a caption, and so do
+    /// capitals where the text has small letters.
+    fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
+        let up_to = |sizes: &[(f32, usize, usize)], size: f32| {
+            let last = sizes.partition_point(|s| s.0 < size).checked_sub(1);
+            last.map_or((0, 0), |last| (sizes[last].1, sizes[last].2))
         };
-        let all: usize = self.0.iter().map(|sizes| count(sizes)).sum();
-        let least: usize = self.0.iter().map(|sizes| below(sizes, LIKE * size)).sum();
-        let same = &self.0[usize::from(bold)];
-        let alike = below(same, LIKE * size) - below(same, size / LIKE);
-        (alike, all - least, all)
+        let [all, least] = [f32::INFINITY, LIKE * run.font_size]
+            .map(|size| self.sizes.iter().map(|s| up_to(s, size).0).sum::<usize>());
+        let same = &self.sizes[usize::from(heavy(run))];
+        let (to, from) = (
+            up_to(same, LIKE * run.font_size),
+            up_to(same, run.font_size / LIKE),
+        );
+        let (alike, small) = (to.0 - from.0, to.1 - from.1);
+        let letters = alphabetic(line);
+        let rest = alike - alike.min(letters);
+        // The few lines of a cover are its title, in the same letters or not.
+        let more = all > least || rest > paragraphs::TITLE;
+        // A short form in capitals is a word as any other.
+        let capitals =
+            letters > 3 && line.contains(char::is_uppercase) && !line.contains(char::is_lowercase);
+        let font = self.fonts.get(font(run)).copied().unwrap_or(0);
+        let other = 4 * font < alike && alphabetic(&run.text) > 0 && !run.is_italic;
+        let apart = other || capitals && 2 * small > alike;
+        2 * alike > all && 2 * rest >= alike && more && !apart
     }
+}
+
+/// The name of the font of a run without the letters that tell the parts of a font apart.
+fn font(run: &TextSpan) -> &str {
+    let name = run.font_name.as_str();
+    name.split_once('+').map_or(name, |(_, name)| name)
 }
 
 /// The letters and digits of a line of Markdown, without the addresses of its links.

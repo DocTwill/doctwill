@@ -278,6 +278,54 @@ def test_the_text_of_a_slide_is_no_heading(tmp_path, sign):
     assert "#" not in "".join(rest)
 
 
+@pytest.mark.parametrize("font, size", [("Times-Bold", 13), (FONT, 19)], ids=["bold", "large"])
+def test_a_line_in_the_letters_of_its_page_is_no_heading(tmp_path, font, size):
+    """The text of a newspaper can be bold, and that of a programme large."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    lines = [
+        "The Wheel and the River",
+        "Bread for Nine Villages",
+        "A Walk with the Clerk of the Harbour",
+        "What the Flood Took",
+        "The Oven in the Cellar",
+        "Old Stones of the Mill",
+        "Ice Breaks in the Night",
+        "The Inn on the Other Bank",
+        "A Shaft of Iron from the Coast",
+        "The Feast of the Village",
+    ]
+    canvas.setFont(font, size)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, 690 - 45 * i, line)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title == "# Songs of the Evening"
+    assert [line.strip("*") for line in rest] == lines
+
+
+@pytest.mark.parametrize(
+    "font, title",
+    [("Courier", "Results of the Year"), (FONT, "RESULTS OF THE YEAR")],
+    ids=["font", "capitals"],
+)
+def test_a_title_as_large_as_the_text_of_its_page_is_a_heading(tmp_path, font, title):
+    """Its font or its capitals set it apart from the text of the page."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    canvas.setFont(FONT, 19)
+    for i, line in enumerate(wrap(canvas, WORDS + " " + MORE, 0)):
+        canvas.drawString(LEFT, 690 - 23 * i, line)
+    canvas.setFont(font, 19)
+    canvas.drawString(LEFT, 300, title)
+    canvas.save()
+    first, *rest = blocks(tmp_path)
+    assert first == "# Songs of the Evening"
+    assert [line for line in rest if line.startswith("#")] == [f"## {title}"]
+
+
 def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     lines = [["What the Flood of Last Spring", "Took from the Nine Villages"], ["The council of the county"]]
     title = " ".join(lines[0])
