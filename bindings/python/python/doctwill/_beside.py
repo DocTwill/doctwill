@@ -193,11 +193,20 @@ def titles(texts):
 
 
 def stands(lookup, above, below):
-    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block).
-    Each slide begins with its title. Behind another heading the same words can name another section, such as two
-    evenings of a programme with the same title, each below its date."""
-    last, first = lookup[above[2]], lookup[below[2]]
-    return above[:2] == below[:2] and (last.kind != "heading" or last.parent == first.parent)
+    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block): it
+    does in one section. Each slide begins with its title. The same words can name another section, such as two evenings of
+    a programme with the same title, or one room of a house after the other."""
+    return above[:2] == below[:2] and _section(lookup, above[2]) == _section(lookup, below[2])
+
+
+def _section(lookup, key):
+    """The heading above a block, or None."""
+    seen = {key}
+    while (key := lookup[key].parent) and key not in seen:
+        if lookup[key].text:
+            return key
+        seen.add(key)
+    return None
 
 
 def cut(chunk, head, texts):
