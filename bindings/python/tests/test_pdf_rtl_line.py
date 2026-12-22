@@ -148,6 +148,12 @@ def test_a_bracket_whose_partner_stands_on_the_line_above_is_not_turned(tmp_path
         assert "(ילדים, שלום" in found and "שנת 2009). חברה" in found
 
 
+def test_a_sign_that_ends_a_line_is_given_once(tmp_path):
+    line = [("R", "וזה פירוט השאלות החדשות של החברה"), ("S", ":")]
+    found = draw(tmp_path, [*([("R", text)] for text in HEBREW), line])
+    assert found[-1].endswith("של החברה:") and "".join(found).count(":") == 1
+
+
 def test_the_words_of_a_cell_stand_in_the_order_of_their_line(tmp_path):
     rows = [
         [[("R", "שם החברה")], [("R", "מספר "), ("L", "ISO 9001"), ("R", " שנתי")]],
