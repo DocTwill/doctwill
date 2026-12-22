@@ -387,7 +387,7 @@ def test_a_word_divided_at_the_end_of_a_line_stays_one_word(tmp_path):
     ]
     rows = [[("TD", 0, "Aldby", ""), ("TD", 2, "21.5", ""), ("TD", 4, "22.5", "")] for _ in range(2)]
     text = doctwill.load(tagged(tmp_path / "a.pdf", [[header, [], *rows]])).content
-    assert "Un-employment" in text and "Left- and right-hand" in text, text
+    assert "Unemployment" in text and "Left- and right-hand" in text, text
 
 
 def test_lines_that_end_with_a_blank_are_joined_by_one(tmp_path):
