@@ -966,6 +966,8 @@ pub struct PdfDocument {
     warning_sink: crate::extractors::warnings::WarningSink,
     flattened_tags: AtomicBool,
     incomplete_operands: AtomicBool,
+    /// Modified by DocTwill: the steps left to look at the forms of glyphs.
+    pub(crate) glyph_steps: crate::fonts::Allowance,
     /// Modified by DocTwill: the pages with more operators than are read.
     unread_rest: Mutex<std::collections::BTreeSet<usize>>,
 }
@@ -1609,6 +1611,7 @@ impl PdfDocument {
         // We now initialize eagerly to ensure the handler is ready when needed.
         let document = Self {
             load_lock: Mutex::new(()),
+            glyph_steps: crate::fonts::Allowance::new(source_bytes.len()),
             source_bytes,
             object_offsets,
             version,

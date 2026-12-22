@@ -50,6 +50,8 @@ pub(crate) mod weight;
 
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
+pub(crate) use outline_edges::Allowance;
+
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
 pub use page_font::PageFont;
 

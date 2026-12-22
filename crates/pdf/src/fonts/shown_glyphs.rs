@@ -4,7 +4,7 @@ use super::cff_encoding::cff_table;
 use super::font_dict::{CIDToGIDMap, FontInfo};
 use super::glyph_likeness::Form;
 use super::glyph_order::LEAST;
-use super::outline_edges::Outlines;
+use super::outline_edges::{Outlines, LOOK};
 use crate::{document::PdfDocument, object::Object};
 use std::collections::{BTreeMap, HashMap};
 use ttf_parser::{cff, Face, GlyphId};
@@ -111,8 +111,11 @@ pub(super) fn drawn_forms(
     let up = up.and_then(|matrix| number(matrix.get(3)?)).unwrap_or(1.);
     let form = |code: u8, name: &str| {
         let id = procedures.get(name)?.as_reference()?;
+        // Many fonts can share a long procedure.
+        doc.glyph_steps.take(LOOK)?;
         let object = doc.load_object(id).ok()?;
         let bytes = doc.decode_stream_with_encryption(&object, id).ok()?;
+        doc.glyph_steps.take(bytes.len() / 8)?;
         let mut parts = bytes
             .split(u8::is_ascii_whitespace)
             .filter(|part| !part.is_empty());
@@ -134,8 +137,11 @@ pub(super) fn drawn_forms(
             lines: None,
         })
     };
-    let forms = names.iter();
-    forms
+    // In the order of the codes, so that the steps end at the same glyph every time.
+    let mut names: Vec<_> = names.iter().collect();
+    names.sort_unstable();
+    names
+        .into_iter()
         .filter_map(|(&code, name)| Some((code, form(code, name)?)))
         .collect()
 }
@@ -151,7 +157,7 @@ struct Found {
 /// The glyphs with ink that a font shows, each with its form and its numbers.
 pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
     let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
-    let outlines = program.and_then(Outlines::new);
+    let outlines = program.and_then(|program| Outlines::new(program, &font.glyph_steps));
     let found = match font.subtype == "Type0" {
         true => of_cids(font, outlines?),
         false => of_bytes(font, outlines),

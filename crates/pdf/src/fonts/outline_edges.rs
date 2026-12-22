@@ -2,13 +2,38 @@
 //! Where the ink of a glyph ends above and below, which mark stands over it, and
 //! how many holes it has.
 //!
-//! A glyph can call others, and those others again. A few bytes would then keep
-//! us busy without end, so the work for one font has a limit.
+//! A glyph can call others, and those others again. Two bytes can stand for 256
+//! points, and a thousand fonts can share one program. A few bytes would then keep
+//! us busy without end, so the work has a limit for one font and for all of them.
 use super::cff_encoding::{cff_outlines, CffOutlines};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
 use ttf_parser::{glyf, hmtx, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
 
 /// Steps of drawing for all glyphs of a font. A letter has about 40 of them.
 const STEPS: u32 = 1 << 18;
+
+/// The steps that a glyph takes before it is drawn.
+pub(super) const LOOK: usize = 32;
+
+/// The steps for all fonts of a document. A whole font of Windows takes 100,000, a
+/// second or two are enough for the first number. A long file has more fonts, whose
+/// programs lie in it, and a program takes about one step for each of its bytes.
+#[derive(Clone, Debug)]
+pub(crate) struct Allowance(Arc<AtomicU64>);
+
+impl Allowance {
+    pub fn new(file_size: usize) -> Self {
+        Self(Arc::new(AtomicU64::new((1 << 26) + 4 * file_size as u64)))
+    }
+
+    /// Take some steps. `None` if there are not so many left. Then none are.
+    pub(super) fn take(&self, steps: usize) -> Option<()> {
+        let less = |left: u64| Some(left.saturating_sub(steps as u64));
+        let left = self.0.fetch_update(Relaxed, Relaxed, less).ok()?;
+        (left > steps as u64).then_some(())
+    }
+}
 
 /// The deepest nesting of subroutines (Technical Note 5177, appendix B).
 const DEEPEST: u8 = 10;
@@ -313,24 +338,85 @@ impl OutlineBuilder for Drawing {
 }
 
 /// The outlines of an embedded font program.
-pub(super) enum Outlines<'a> {
-    TrueType(TrueType<'a>),
-    Cff(CffOutlines<'a>, u32),
+pub(super) struct Outlines<'a> {
+    program: Program<'a>,
+    /// The steps that are left for this font, and for all of them.
+    steps: u32,
+    allowance: &'a Allowance,
 }
 
-pub(super) struct TrueType<'a> {
+enum Program<'a> {
+    TrueType(TrueType<'a>),
+    Cff(CffOutlines<'a>),
+}
+
+struct TrueType<'a> {
     glyphs: glyf::Table<'a>,
     places: loca::Table<'a>,
     data: &'a [u8],
     widths: Option<hmtx::Table<'a>>,
     em: f32,
-    steps: u32,
 }
 
 impl<'a> Outlines<'a> {
-    pub fn new(program: &'a [u8]) -> Option<Self> {
+    pub fn new(program: &'a [u8], allowance: &'a Allowance) -> Option<Self> {
+        Some(Self {
+            program: Program::new(program)?,
+            steps: STEPS,
+            allowance,
+        })
+    }
+
+    /// How many glyphs the program has.
+    pub fn count(&self) -> u16 {
+        match &self.program {
+            Program::TrueType(font) => font.places.len().saturating_sub(1),
+            Program::Cff(outlines) => outlines.glyphs.len().try_into().unwrap_or(u16::MAX),
+        }
+    }
+
+    /// The width that the program gives a glyph, in thousandths of the em. A CFF
+    /// program hides it in the drawing.
+    pub fn width(&self, glyph: u16) -> Option<f32> {
+        let Program::TrueType(font) = &self.program else {
+            return None;
+        };
+        let width = font.widths.as_ref()?.advance(GlyphId(glyph))?;
+        Some(f32::from(width) * 1000. / font.em)
+    }
+
+    /// The ink of a glyph. `None` if it has none or cannot be read.
+    pub fn ink(&mut self, glyph: u16) -> Option<Ink> {
+        self.allowance.take(1)?;
+        let before = self.steps;
+        let ink = match &self.program {
+            Program::TrueType(font) => {
+                font.bytes(GlyphId(glyph))?;
+                font.ink(GlyphId(glyph), &mut self.steps)
+            }
+            Program::Cff(outlines) => {
+                let mut charstring = Charstring {
+                    outlines,
+                    local: outlines.local(glyph),
+                    steps: &mut self.steps,
+                    numbers: Vec::new(),
+                    stems: 0,
+                    drawing: Drawing::new(1000.),
+                };
+                let code = outlines.glyphs.get(usize::from(glyph))?;
+                let is_read = charstring.run(code, 0).is_some();
+                is_read.then(|| charstring.drawing.ink()).flatten()
+            }
+        };
+        self.allowance.take((before - self.steps) as usize + LOOK)?;
+        ink
+    }
+}
+
+impl<'a> Program<'a> {
+    fn new(program: &'a [u8]) -> Option<Self> {
         if let Some(outlines) = cff_outlines(program) {
-            return Some(Self::Cff(outlines, STEPS));
+            return Some(Self::Cff(outlines));
         }
         let face = Face::parse(program, 0).ok()?;
         let raw = RawFace::parse(program, 0).ok()?;
@@ -346,46 +432,19 @@ impl<'a> Outlines<'a> {
             data: table(b"glyf")?,
             widths: tables.hmtx,
             em: tables.head.units_per_em.into(),
-            steps: STEPS,
         }))
     }
+}
 
-    /// How many glyphs the program has.
-    pub fn count(&self) -> u16 {
-        match self {
-            Self::TrueType(font) => font.places.len().saturating_sub(1),
-            Self::Cff(outlines, _) => outlines.glyphs.len().try_into().unwrap_or(u16::MAX),
-        }
-    }
-
-    /// The width that the program gives a glyph, in thousandths of the em. A CFF
-    /// program hides it in the drawing.
-    pub fn width(&self, glyph: u16) -> Option<f32> {
-        let Self::TrueType(font) = self else {
-            return None;
-        };
-        let width = font.widths.as_ref()?.advance(GlyphId(glyph))?;
-        Some(f32::from(width) * 1000. / font.em)
-    }
-
-    /// The ink of a glyph. `None` if it has none or cannot be read.
-    pub fn ink(&mut self, glyph: u16) -> Option<Ink> {
-        match self {
-            Self::TrueType(font) => font.ink(GlyphId(glyph)),
-            Self::Cff(outlines, steps) => {
-                let mut charstring = Charstring {
-                    outlines,
-                    local: outlines.local(glyph),
-                    steps,
-                    numbers: Vec::new(),
-                    stems: 0,
-                    drawing: Drawing::new(1000.),
-                };
-                charstring.run(outlines.glyphs.get(usize::from(glyph))?, 0)?;
-                charstring.drawing.ink()
-            }
-        }
-    }
+/// How many points a glyph has that is not made of others (OpenType 1.9, "Simple
+/// glyph description"): the last points of its lines are listed after the header.
+fn points(glyph: &[u8]) -> Option<usize> {
+    let number = |at: usize| {
+        let (pair, _) = glyph.get(at..)?.split_first_chunk()?;
+        Some(usize::from(u16::from_be_bytes(*pair)))
+    };
+    let lines = number(0)?;
+    Some(1 + number(10 + 2 * lines.checked_sub(1)?)?)
 }
 
 impl TrueType<'_> {
@@ -393,19 +452,19 @@ impl TrueType<'_> {
         self.data.get(self.places.glyph_range(glyph)?)
     }
 
-    fn ink(&mut self, glyph: GlyphId) -> Option<Ink> {
+    fn ink(&self, glyph: GlyphId, steps: &mut u32) -> Option<Ink> {
         let mut drawing = Drawing::new(self.em);
         // The number of lines comes first. It is negative for a glyph that is
         // made of others.
         if *self.bytes(glyph)?.first()? < 0x80 {
-            self.draw(glyph, &mut drawing)?;
+            self.draw(glyph, &mut drawing, steps)?;
             return drawing.ink();
         }
         // The header tells the edges without a walk through the others.
         let around = self.glyphs.bbox(glyph)?;
         let (low, high) = (around.y_min.into(), around.y_max.into());
         let width = f32::from(around.x_max) - f32::from(around.x_min);
-        let drawn = self.draw_parts(glyph, &mut drawing, 2);
+        let drawn = self.draw_parts(glyph, &mut drawing, steps, 2);
         let drawn = drawn.and_then(|()| drawing.ink());
         (low < high).then(|| Ink {
             low,
@@ -417,15 +476,23 @@ impl TrueType<'_> {
     }
 
     /// Draw a glyph that is not made of others.
-    fn draw(&mut self, glyph: GlyphId, drawing: &mut Drawing) -> Option<()> {
-        let size = self.bytes(glyph)?.len();
-        self.steps = self.steps.checked_sub(size.try_into().ok()?)?;
+    fn draw(&self, glyph: GlyphId, drawing: &mut Drawing, steps: &mut u32) -> Option<()> {
+        let bytes = self.bytes(glyph)?;
+        // A point can take less than a byte, for one flag can stand for many.
+        let size = points(bytes)?.max(bytes.len());
+        *steps = steps.checked_sub(size.try_into().ok()?)?;
         self.glyphs.outline(glyph, drawing).map(|_| ())
     }
 
     /// Draw a glyph that is made of others, such as a letter and its accent
     /// (OpenType 1.9, "Composite glyph description").
-    fn draw_parts(&mut self, glyph: GlyphId, drawing: &mut Drawing, depth: u8) -> Option<()> {
+    fn draw_parts(
+        &self,
+        glyph: GlyphId,
+        drawing: &mut Drawing,
+        steps: &mut u32,
+        depth: u8,
+    ) -> Option<()> {
         const WORDS: u16 = 1;
         const PLACES: u16 = 2;
         const MORE: u16 = 0x20;
@@ -460,12 +527,12 @@ impl TrueType<'_> {
         for &(glyph, x, y) in &parts[..count] {
             drawing.from = (from.0 + x, from.1 + y);
             if *self.bytes(glyph)?.first()? < 0x80 {
-                self.draw(glyph, drawing)?;
+                self.draw(glyph, drawing, steps)?;
             } else {
                 // Two dots are made of one.
                 let depth = depth.checked_sub(1)?;
-                self.steps = self.steps.checked_sub(1)?;
-                self.draw_parts(glyph, drawing, depth)?;
+                *steps = steps.checked_sub(1)?;
+                self.draw_parts(glyph, drawing, steps, depth)?;
             }
         }
         Some(())

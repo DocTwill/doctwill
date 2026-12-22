@@ -1,6 +1,8 @@
 """A font that only numbers its glyphs. The order of the glyphs tells the letters, and their forms must prove it."""
 
 import random
+import time
+import zlib
 from struct import pack
 
 import doctwill
@@ -87,9 +89,8 @@ def sfnt(tables):
 
 def truetype(glyphs):
     """A TrueType program with the drawing of a glyph for its place."""
-    count = max(glyphs) + 1
-    glyf, loca, hmtx = b"", pack(">I", 0), b""
-    for place in range(count):
+    glyf, ends, hmtx = b"", [0], b""
+    for place in range(max(glyphs) + 1):
         width, lines = glyphs.get(place, (500, []))
         if points := [point for line in lines for point in line]:
             xs, ys = zip(*points, strict=True)
@@ -100,8 +101,14 @@ def truetype(glyphs):
                 steps = zip((0, *axis), axis, strict=False)
                 glyf += b"".join(pack(">h", after - before) for before, after in steps)
             glyf += bytes(-len(glyf) % 4)
-        loca += pack(">I", len(glyf))
+        ends.append(len(glyf))
         hmtx += pack(">Hh", width, 0)
+    return program(glyf, ends, hmtx)
+
+
+def program(glyf, ends, hmtx):
+    """A TrueType program. Each glyph lies between two of the ends."""
+    count = len(ends) - 1
     head = bytearray(54)
     head[18:20], head[50:52] = pack(">H", 1000), pack(">H", 1)
     return sfnt(
@@ -110,7 +117,7 @@ def truetype(glyphs):
             b"hhea": pack(">I", 65536) + bytes(30) + pack(">H", count),
             b"maxp": pack(">IH", 0x5000, count),
             b"glyf": glyf,
-            b"loca": loca,
+            b"loca": b"".join(pack(">I", end) for end in ends),
             b"hmtx": hmtx,
         }
     )
@@ -272,7 +279,7 @@ FOX = "The quick brown fox jumps"
 
 
 @pytest.mark.parametrize("shift", [0, 28, 29, 30, 31])
-@pytest.mark.parametrize("figures", ["2019 4100 56738", "(2017: 4,100.50 / 56-738).", "over 7 dogs"])
+@pytest.mark.parametrize("figures", ["2019 4100 56738", "(17: 4,200.50 / 6-38).", "over 7 dogs"])
 def test_figures_in_the_order_of_the_letters(tmp_path, shift, figures):
     text = f"{FOX} {figures}"
     cids = {c: ord(c) - shift for c in set(text)}
@@ -363,3 +370,53 @@ def test_a_row_of_letters_that_is_not_cyrillic(tmp_path):
     found, warnings = by_cid(tmp_path / "other.pdf", RUSSIAN, cids, draws=draws)
     assert not found
     assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+def crowded():
+    """A glyph of 65,535 points in 528 bytes: a flag and a count stand for 256 points that do not move."""
+    flags = b"\1\1\1" + b"\x38\xff" * 255 + b"\x38\xfb"
+    moves = pack(">hhhhhh", 0, 1000, -500, 0, 0, 700)
+    return pack(">hhhhhHH", 1, 0, 0, 1000, 700, 65534, 0) + flags + moves + b"\0"
+
+
+def with_fonts(path, fonts, more):
+    """A page on which each of the fonts shows some letters."""
+    numbers = range(100, 100 + len(fonts))
+    names = b"".join(b"/F%d %d 0 R" % (at, at) for at in numbers)
+    letters = b"".join(b"/F%d 9 Tf <4142434445464748> Tj " % at for at in numbers)
+    resources = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 500]/Contents 4 0 R/Resources<</Font<<%s>>>>>>"
+    more |= {3: resources % names, 4: stream(b"BT 40 380 Td " + letters + b" ET")}
+    return page(path, b"", b"", more | dict(zip(numbers, fonts, strict=True)))
+
+
+@pytest.mark.parametrize("count", [60, 600])
+def test_many_fonts_with_one_program_of_crowded_glyphs(tmp_path, count):
+    glyph = crowded()
+    data = program(glyph, [0, len(glyph)] * 1024, pack(">Hh", 600, 0) * 2047)
+    font = b"<</Type/Font" + composite(descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap/Identity") + b">>"
+    fonts = [font.replace(b"Orchid", b"Orchid%d" % at) for at in range(count)]
+    descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 8 0 R>>"
+    path = with_fonts(tmp_path / "crowded.pdf", fonts, {7: descriptor, 8: stream(data)})
+    start = time.process_time()
+    doc = doctwill.load(path)
+    assert time.process_time() - start < 10
+    assert any("Page 1" in w and "Orchid" in w for w in doc.warnings)
+
+
+def test_many_fonts_with_one_long_drawing(tmp_path):
+    drawing = b"600 0 0 0 500 700 d1 " + b"0 0 500 700 re f\n" * 2_400_000
+    names = [b"C%d" % at for at in range(65, 85)]
+    procedures = b"/CharProcs<<%s>>" % b"".join(b"/%s 8 0 R" % name for name in names)
+    entries = b"/Encoding<</Differences[65/%s]>>/FirstChar 65/LastChar 84/Widths[%s]" % (
+        b"/".join(names),
+        b"600 " * 20,
+    )
+    font = b"<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[.001 0 0 .001 0 0]/Name/N%d" + procedures
+    fonts = [font.replace(b"N%d", b"N%d" % at) + entries + b">>" for at in range(60)]
+    path = with_fonts(
+        tmp_path / "long.pdf", fonts, {8: stream(zlib.compress(drawing), b"/Filter/FlateDecode")}
+    )
+    start = time.process_time()
+    doc = doctwill.load(path)
+    assert time.process_time() - start < 10
+    assert any("no Unicode mapping" in w for w in doc.warnings)
