@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
@@ -729,6 +731,29 @@ def test_a_note_stands_where_it_is_painted(tmp_path):
     words = [HEAD, (72, 640, 10, "Page of the register")]
     read = said(form(tmp_path / "note.pdf", words, [signature, note], more=looks))
     assert read == " ".join(["Application Number: 7-258", *signed, "Page of the register"])
+
+
+def test_words_typed_onto_a_form_stand_behind_their_labels(tmp_path):
+    """Nobody types exactly onto the line of dots, and a form can print a cell for each letter."""
+    dots = "." * 50
+    words = [
+        HEAD,
+        (72, 690, 10, f"Address: {dots}{dots}"),
+        (72, 668, 10, f"Postcode: |__|__|__|__| Town: {dots}"),
+        (72, 646, 10, "Remarks of the office"),
+    ]
+    notes, looks = [], {}
+    for number, (x, y, typed) in enumerate(
+        [(120, 689, "12 Mill Lane"), (122, 667, "3 3 7 0"), (232, 669, "Oslo")], 60
+    ):
+        notes.append(
+            f"<</Type/Annot/Subtype/FreeText/F 4/Rect[{x} {y} {x + 90} {y + 14}]/DA(/Helv 10 Tf 0 g)"
+            f"/Contents({typed})/AP<</N {number} 0 R>>>>"
+        )
+        looks[number] = look(f"BT /F 10 Tf 2 4 Td ({typed}) Tj ET", 90, 14)
+    read = said(form(tmp_path / "typed.pdf", words, notes, more=looks))
+    read = " ".join(re.sub(r"[.]{3,}", " ", read).split())
+    assert read == "Application Address: 12 Mill Lane Postcode: 3 3 7 0 Town: Oslo Remarks of the office"
 
 
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):

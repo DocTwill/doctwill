@@ -39,6 +39,8 @@ pub(super) struct Mark {
     pub words: Words,
     pub content: Option<(McidScope, u32)>,
     pub side: Side,
+    /// Typed onto the page, where any word far away can stand on its line by chance.
+    pub typed: bool,
     /// Where the strokes or blanks begin and end that the page prints for it.
     pub room: Option<(f32, f32)>,
 }
@@ -338,6 +340,9 @@ impl Beside {
                 return None;
             }
             let gap = before.max(after);
+            if mark.typed && gap > LABEL * run.font_size {
+                return None;
+            }
             let aside = gap > -0.25 * run.bbox.width.min(right - left).max(run.font_size);
             (aside && (low - more..=high + more).contains(&middle)).then_some((
                 i,
@@ -762,7 +767,7 @@ fn is_room(text: &str) -> bool {
     let sign = |c| {
         matches!(
             c,
-            '_' | '.' | '…' | '‥' | '·' | '-' | '/' | '‐'..='―' | '─' | '━'
+            '_' | '|' | '.' | '…' | '‥' | '·' | '-' | '/' | '‐'..='―' | '─' | '━'
         )
     };
     let signs = text.chars().filter(|c| !c.is_whitespace());

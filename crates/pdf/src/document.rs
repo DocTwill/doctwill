@@ -8744,7 +8744,8 @@ impl PdfDocument {
     /// human-readable text in their /Contents field. Widget annotations are already
     /// handled by `extract_widget_spans`; Popup annotations hold no independent
     /// content (their text belongs to the parent annotation).
-    fn annotation_content_spans(&self, page_index: usize) -> Vec<TextSpan> {
+    /// `joined` are the numbers of those that are read among the words of the page, ascending.
+    fn annotation_content_spans(&self, page_index: usize, joined: &[usize]) -> Vec<TextSpan> {
         use crate::geometry::Rect;
 
         let page_obj = match self.page(page_index) {
@@ -8767,9 +8768,11 @@ impl PdfDocument {
 
         let mut spans: Vec<TextSpan> = Vec::new();
         let base_sequence = 2_000_000usize; // sort after widget spans
-        let mut looks = crate::extractors::forms::MAX_LOOKS;
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
+            if joined.binary_search(&idx).is_ok() {
+                continue;
+            }
             let Some(annot) = self.deref_object(annot_obj) else {
                 continue;
             };
@@ -8870,9 +8873,6 @@ impl PdfDocument {
                 }
                 _ => continue,
             };
-            // Modified by DocTwill: the note stands where its letters are painted.
-            let painted = self.place_of_note(page_index, &dict, &rect, &mut looks);
-            let (rect, font_size) = painted.unwrap_or((rect, 12.0));
 
             spans.push(TextSpan {
                 provenance: None,
@@ -8880,7 +8880,7 @@ impl PdfDocument {
                 text,
                 bbox: rect,
                 font_name: String::new(),
-                font_size,
+                font_size: 12.0,
                 font_weight: crate::layout::text_block::FontWeight::Normal,
                 is_italic: false,
                 is_monospace: false,
@@ -11771,7 +11771,7 @@ impl PdfDocument {
         Self::merge_drop_cap_initials(&mut spans);
 
         // Modified by DocTwill: what a field shows stands in the lines of the page.
-        self.join_fields(page_index, &mut spans, &mut side);
+        let joined = self.join_fields(page_index, &mut spans, &mut side);
 
         // Apply page /Rotate to span geometry BEFORE reading-order sorting.
         //
@@ -11925,7 +11925,7 @@ impl PdfDocument {
         // Annotation text is horizontal (rotation_degrees == 0), so on a 90°/270°
         // page it stays raw, matching the horizontal content spans above.
         let pre_annotation_len = spans.len();
-        spans.extend(self.annotation_content_spans(page_index));
+        spans.extend(self.annotation_content_spans(page_index, &joined));
         if let Some((rot, llx, lly, w, h)) = page_rotation {
             for s in spans[pre_annotation_len..].iter_mut() {
                 if s.rotation_degrees == 0.0 && !half_turn {

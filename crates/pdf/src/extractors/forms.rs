@@ -59,8 +59,11 @@ pub const TURNED: &str = "DocTwillTurned";
 const MAX_FIELDS: usize = 20_000;
 /// Buttons beside one that are searched for another laid over it, at most.
 const MAX_OVER: usize = 50;
+/// Lines of a note, at most, that is read like the value of a field. A longer one is a text of its
+/// own.
+const MAX_TYPED: usize = 3;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
-pub(crate) const MAX_LOOKS: usize = 1 << 24;
+const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
@@ -182,6 +185,8 @@ struct Field {
     /// Its marked content, if a structure tree can name it.
     content: Option<u32>,
     shows: Shows,
+    /// The number of the note among those of the page, for words typed onto it without any field.
+    note: Option<usize>,
 }
 
 enum Shows {
@@ -212,16 +217,18 @@ struct Words {
 }
 
 impl PdfDocument {
-    /// Put what the fields of a page show among its runs.
+    /// Put what the fields of a page show among its runs, and what somebody typed onto it. Returns
+    /// the numbers of the notes that are read so.
     pub(crate) fn join_fields(
         &self,
         page: usize,
         spans: &mut Vec<TextSpan>,
         side: &mut Vec<TextSpan>,
-    ) {
+    ) -> Vec<usize> {
         let mut fields = self.fields_at(page, |_| true);
+        let typed = fields.iter().filter_map(|field| field.note).collect();
         if fields.is_empty() {
-            return;
+            return typed;
         }
         one_of_two(&mut fields);
         let named = self.tagged_fields(page);
@@ -231,6 +238,7 @@ impl PdfDocument {
             place,
             content,
             shows,
+            note,
         } in fields
         {
             let content = content.filter(|content| named.contains(content));
@@ -270,6 +278,7 @@ impl PdfDocument {
                 words,
                 content,
                 side,
+                typed: note.is_some(),
                 room: None,
             });
         }
@@ -292,6 +301,7 @@ impl PdfDocument {
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
+        typed
     }
 
     /// Add the tables of boxes to tick that no line divides, where no other table was found.
@@ -319,19 +329,31 @@ impl PdfDocument {
         }
     }
 
-    /// Where the first line of a note is painted, and in which size. The rectangle of a note is
-    /// often far larger than its letters.
-    pub(crate) fn place_of_note(
+    /// What somebody typed onto a page that has no field there, and where. Its rectangle is often far
+    /// larger than its letters, and these stand on the line of the form or a little above it.
+    fn typed(
         &self,
         page: usize,
         note: &Dict,
-        rect: &Rect,
+        place: &Rect,
         looks: &mut usize,
-    ) -> Option<(Rect, f32)> {
-        let words = look::in_one_piece(self.painted_lines(page, note, rect, looks))?;
-        let (left, right) = words.across?;
-        let y = words.middle - 0.3 * words.size;
-        Some((Rect::new(left, y, right - left, words.size), words.size))
+    ) -> Option<(Rect, Words)> {
+        let mut lines = self.painted_lines(page, note, place, looks);
+        if lines.len() > MAX_TYPED {
+            return None;
+        }
+        let text = note.get("Contents").map(|text| self.resolve_object(text));
+        let text = text.and_then(|text| Self::name_or_text(&text.ok()?));
+        let text = text.filter(|text| !text.trim().is_empty());
+        let same = text.as_ref().map(|text| take_value(&mut lines, text));
+        let mut words = look::in_one_piece(lines)?;
+        if let Some(text) = text.filter(|_| same != Some(Match::Same)) {
+            words.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            words.painted = false;
+        }
+        let ((left, right), size) = (words.across?, words.size);
+        let (low, high) = (words.last - 0.8 * size, words.middle + 0.5 * size);
+        Some((Rect::from_points(left, low, right, high), words))
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.
@@ -372,17 +394,18 @@ impl PdfDocument {
             .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
         let notes = notes.as_ref().and_then(Object::as_array);
         let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
-        let read = |note: &Object| {
+        let read = |(number, note): (usize, &Object)| {
             let id = note.as_reference();
             let note = self.resolve_object(note).ok()?;
             let widget = note.as_dict()?;
             let kind = widget.get("Subtype")?.as_name()?;
-            if !kind.eq_ignore_ascii_case("widget") {
+            let typed = kind.eq_ignore_ascii_case("freetext");
+            if !typed && !kind.eq_ignore_ascii_case("widget") {
                 return None;
             }
             any = true;
             if self.annotation_is_hidden(widget) {
-                hidden += usize::from(hidden < MAX_FIELDS && self.is_filled(widget));
+                hidden += usize::from(!typed && hidden < MAX_FIELDS && self.is_filled(widget));
                 return None;
             }
             let place = self.numbers(widget.get("Rect")?)?;
@@ -395,14 +418,24 @@ impl PdfDocument {
             if !area || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || !wanted(&place) {
                 return None;
             }
+            if typed {
+                let (place, words) = self.typed(page, widget, &place, &mut looks)?;
+                return Some(Field {
+                    place,
+                    content: None,
+                    shows: Shows::Words(words),
+                    note: Some(number),
+                });
+            }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
             Some(Field {
                 shows: self.shows(page, widget, &place, stale, &mut looks)?,
                 content: id.and_then(field_content),
                 place,
+                note: None,
             })
         };
-        let notes = notes.into_iter().flatten().filter_map(read);
+        let notes = notes.into_iter().flatten().enumerate().filter_map(read);
         let fields = notes.take(MAX_FIELDS).collect();
         if !any {
             self.without_fields.lock_or_recover().insert(page);
