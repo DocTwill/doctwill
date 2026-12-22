@@ -53,6 +53,134 @@ def test_ordered_rows_preserve_fields_and_locations(tmp_path, angle, heading):
     assert "Zone 0" in texts[1]
 
 
+def tables(text):
+    """The Markdown tables of a text, each a list of rows of cells."""
+    found, last = [], ""
+    for line in text.split("\n"):
+        if line.startswith("|"):
+            if not last.startswith("|"):
+                found.append([])
+            found[-1].append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        last = line
+    for rows in found:
+        assert set(rows[1]) == {"---"}
+        assert len({len(row) for row in rows}) == 1
+        del rows[1]
+    return found
+
+
+def statement(path, count, years, *, size=8, step=15, angle=0, right=True, first=0):
+    """A statement whose rows are painted one by one. Its header has no name for the labels, a row can lack
+    values, and one line is a title over the rows below it. The cells of a row are painted from the cell `first`
+    on, and then those before it."""
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    if angle:
+        page.translate(585, 100)
+        page.rotate(angle)
+    top = 490 if angle else 710
+    xs = [40, *(570 - 40 * (len(years) - j) for j in range(len(years)))]
+    rows = [["", *years]]
+    for i in range(count):
+        # A wide value and a narrow one do not reach over each other's column.
+        values = [f"{(7 * i + 3 * j + 11) * 10 ** (i % 4):,}" for j in range(len(years))]
+        rows.append(
+            [f"Creditor group {i + 1}", *("" if (i + 2 * j) % 5 == 0 else v for j, v in enumerate(values))]
+        )
+    rows.insert(8, ["Memorandum items of the public and the private sector", *[""] * len(years)])
+    page.setFont("Helvetica", size)
+    for i, row in enumerate(rows):
+        cells = list(zip(xs, row, strict=True))
+        for x, value in cells[first:] + cells[:first]:
+            if value and right and x > 40:
+                page.drawRightString(x + 25, top - step * i, value)
+            elif value:
+                page.drawString(x, top - step * i, value)
+    page.save()
+    return rows
+
+
+YEARS = ["1970", "1980", "1990", "1994", "1995", "1996", "1997", "1998", "1999", "2000"]
+
+
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_row_without_a_value_keeps_the_others_in_their_columns(tmp_path, right, angle):
+    path = tmp_path / "debt.pdf"
+    rows = statement(path, 20 if angle else 40, YEARS, size=6, step=9, angle=angle, right=right)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+
+
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, right, angle):
+    path = tmp_path / "debt.pdf"
+    rows = statement(path, 14, YEARS[:5], angle=angle, right=right)
+    assert tables(doctwill.load(path).content) == [rows]
+
+
+@pytest.mark.parametrize("first", [1, 4])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
+    # A producer writes the values of a row, and then goes back for the name before them.
+    path = tmp_path / "passes.pdf"
+    rows = statement(path, 20 if angle else 40, YEARS, size=6, step=9, angle=angle, first=first)
+    assert tables(doctwill.load(path).content) == [rows]
+
+
+def in_runs(path, count, years, *, size, step, missing):
+    """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
+    Every seventh value can be missing, and one line is a title over the rows below it."""
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", size)
+    towns = ["Aldby", "Barrow on Sea", "Corley", "Denham Green", "Elsdon", "Formby upon Water", "Garton"]
+    rows = [["", *years]]
+    for i in range(count):
+        values = [f"{11 + i},{137 + 31 * j}" for j in range(len(years))]
+        gone = [missing and (i + 2 * j) % 7 == 0 for j in range(len(years))]
+        rows.append(
+            [f"{towns[i % 7]} {i // 7 + 1}", *("" if g else v for g, v in zip(gone, values, strict=True))]
+        )
+    title = "Memorandum items of the public and the private sector in the northern districts"
+    rows.insert(8, [title, *[""] * len(years)])
+    width = page.stringWidth("11,137", "Helvetica", size)
+    pitch = width + 0.9 * size
+    left = 570 - pitch * len(years)
+    for i, row in enumerate(rows):
+        y = 710 - step * i
+        page.drawString(40, y, row[0])
+        # The header and every third row are painted value by value.
+        alone = i % 3 < 1 or i == 1
+        at = 1
+        while at < len(row):
+            end = at + 1
+            while row[at] and not alone and end < len(row) and row[end]:
+                end += 1
+            gap = pitch - width - page.stringWidth(" ", "Helvetica", size)
+            page.drawString(left + pitch * (at - 1), y, " ".join(row[at:end]), wordSpace=gap)
+            at = end
+    page.save()
+    return rows
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        ("ordered_table_pages", 14, 7, 6, 9, True),
+        ("reflowed_pages", 14, 5, 8, 15, False),
+        ("reflowed_pages", 24, 7, 8, 15, False),
+    ],
+)
+def test_values_painted_in_one_run_stand_in_their_own_columns(tmp_path, form):
+    way, count, width, size, step, missing = form
+    path = tmp_path / "bank.pdf"
+    rows = in_runs(path, count, YEARS[:width], size=size, step=step, missing=missing)
+    doc = doctwill.load(path)
+    assert doc.metadata[way] == [1]
+    assert tables(doc.content) == [rows]
+
+
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
     path = tmp_path / "columns.pdf"
     report(path, order="column")
@@ -141,3 +269,48 @@ def test_a_heading_painted_last_precedes_the_first_wrapped_label(tmp_path, angle
     assert text.index("Net receipts") < text.index("1990 1991 1992 1993") < text.index("Local walk-ins")
     assert text.index("Local walk-ins") < text.index("| District 1 | 12.0 | 15.0 | 18.0 | 21.0 |")
     assert text.index("District 14") < text.index("Continued")
+
+
+def test_row_order_preserves_touching_identifiers_across_font_switches(tmp_path):
+    """When syntax-highlighted code or mixed-font identifiers split one token
+    across font switches at zero gap (`bufToInt` + `64`, `bufio` + `.` +
+    `NewReader` + `(` + `rs` + `)`), row-order recovery must not insert spaces
+    between touching pieces whose joined spelling appears in the first view."""
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "code_rows.pdf"
+    page = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    xs = [42, 110, 260, 410]
+    for i in range(12):
+        y = 700 - 15 * i
+        page.setFont("Courier", 8)
+        page.drawString(xs[0], y, str(100 + i))
+        # Split identifier across Helvetica / Courier font switches at exact advance width (gap = 0).
+        x = xs[1]
+        for font, part in [
+            ("Courier-Bold", "bufToInt"),
+            ("Courier", "64"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part, font, 8)
+        x = xs[2]
+        for font, part in [
+            ("Courier", "bufio"),
+            ("Courier-Bold", "."),
+            ("Courier", "NewReader"),
+            ("Courier-Bold", "("),
+            ("Courier", f"r{i}"),
+            ("Courier-Bold", ")"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part, font, 8)
+        page.setFont("Courier", 8)
+        page.drawString(xs[3], y, f"{200 + i}")
+    page.save()
+    out = doctwill.load(path).content
+    assert "bufToInt64" in out, out
+    assert "bufToInt 64" not in out, out
+    assert "bufio.NewReader(r0)" in out, out
+    assert "bufio . NewReader" not in out, out

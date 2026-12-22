@@ -7,16 +7,75 @@
 //! what a Markdown reader shows.
 use super::{
     notes,
-    numbering::{self, CLOSE, OPEN},
+    numbering::{self, BULLET, CLOSE, OPEN},
 };
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign},
+    ir::{
+        Element, Heading, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
+        inline_to_text,
+    },
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     ops::Range,
 };
+
+/// Whether a character draws nothing and is neither the end of a line nor a tab.
+fn is_control(c: char) -> bool {
+    c.is_ascii_control() && !matches!(c, '\n' | '\t')
+}
+
+/// Take the control characters out of the text of a Word element. DOCX files can hold the end of a
+/// line as it was typed, and DOC files the end of a column, the place of a page number and damaged
+/// text. Word draws no sign for them, and many databases refuse a text with a NUL.
+pub(super) fn drop_controls(element: &mut Element) {
+    let content = match element {
+        Element::Paragraph(p) => &mut p.content,
+        Element::Heading(h) => &mut h.content,
+        Element::List(list) => return drop_controls_of_list(list),
+        Element::Table(table) => {
+            let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
+            return cells
+                .flat_map(|cell| &mut cell.content)
+                .for_each(drop_controls);
+        }
+        Element::Footnote(note) | Element::Endnote(note) => {
+            return note.content.iter_mut().for_each(drop_controls);
+        }
+        _ => return,
+    };
+    // Nearly every text has none. Looking at each byte lets the compiler take many at a time.
+    let control = |b: u8| b.is_ascii_control() & (b != b'\n') & (b != b'\t');
+    for item in content {
+        if let InlineContent::Text(span) = item
+            && span.text.bytes().fold(false, |found, b| found | control(b))
+        {
+            let text = span.text.replace("\r\n", "\n");
+            let lines = text.split(['\r', '\u{b}', '\u{c}', '\u{e}']);
+            let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
+            let mut drawn = String::with_capacity(text.len());
+            // Two words that only a control character parts stay two words.
+            for (i, part) in lines.join("\n").split(is_control).enumerate() {
+                let word = char::is_alphanumeric;
+                if i > 0 && drawn.ends_with(word) && part.starts_with(word) {
+                    drawn.push(' ');
+                }
+                drawn.push_str(part);
+            }
+            span.text = drawn;
+        }
+    }
+}
+
+fn drop_controls_of_list(list: &mut List) {
+    for item in &mut list.items {
+        item.content.iter_mut().for_each(drop_controls);
+        if let Some(nested) = &mut item.nested {
+            drop_controls_of_list(nested);
+        }
+    }
+}
 
 /// A longer row of letters is not a word that emphasis could cut in two.
 const WORD: usize = 64;
@@ -36,6 +95,11 @@ pub(super) struct Writer {
     labels: HashMap<(bool, u32), String>,
     given: HashMap<String, u32>,
     taken: HashSet<String>,
+    /// Footnotes and comments whose text no block has referred to yet, by whether
+    /// it is a comment and its id, and the references met since the last `called`.
+    aside: HashMap<(bool, u32), Note>,
+    calls: VecDeque<(bool, u32)>,
+    pub(super) chunks: super::altchunk::Chunks,
 }
 
 impl Writer {
@@ -47,6 +111,56 @@ impl Writer {
             labels: HashMap::new(),
             given: HashMap::new(),
             taken: HashSet::new(),
+            aside: HashMap::new(),
+            calls: VecDeque::new(),
+            chunks: super::altchunk::Chunks::default(),
+        }
+    }
+
+    /// Take the footnotes and comments out of `elements`, the end of the document,
+    /// where the shared reader collects them. Word shows a footnote on the page of
+    /// its mark and a comment beside the words it is about, so each comes back from
+    /// `called` after the block that refers to it. An empty note keeps the place of
+    /// one that nothing refers to. Endnotes stay where Word prints them, at the end.
+    pub(super) fn set_aside(&mut self, elements: &mut [Element]) {
+        for element in elements {
+            let (comment, note) = match element {
+                Element::Footnote(note) => (false, note),
+                Element::Endnote(note) if is_comment(note) => (true, note),
+                _ => continue,
+            };
+            // Of two notes with one id the later stays in its place.
+            if let Entry::Vacant(place) = self.aside.entry((comment, note.id)) {
+                let content = std::mem::take(&mut note.content);
+                place.insert(Note {
+                    content,
+                    ..note.clone()
+                });
+            }
+        }
+    }
+
+    /// Whether some footnote or comment still waits for its reference.
+    pub(super) fn waits(&self) -> bool {
+        !self.aside.is_empty()
+    }
+
+    /// The next footnote or comment that the text written so far refers to.
+    pub(super) fn called(&mut self) -> Option<Element> {
+        while let Some(key) = self.calls.pop_front() {
+            if let Some(note) = self.aside.remove(&key) {
+                return Some(match key.0 {
+                    true => Element::Endnote(note),
+                    false => Element::Footnote(note),
+                });
+            }
+        }
+        None
+    }
+
+    fn call(&mut self, comment: bool, id: u32) {
+        if self.waits() {
+            self.calls.push_back((comment, id));
         }
     }
 
@@ -58,7 +172,7 @@ impl Writer {
         if let Some(label) = self.labels.get(&(endnote, id)) {
             return format!("[^{label}]");
         }
-        let shown = self.shown.0[usize::from(endnote)].get(&id);
+        let shown = self.shown.shown[usize::from(endnote)].get(&id);
         // A label ends at a bracket and holds no space.
         let shown =
             shown.map(|mark| mark.replace(|c: char| c.is_whitespace() || "[]^".contains(c), ""));
@@ -98,8 +212,15 @@ impl Writer {
             };
             for item in text {
                 let mark = match item {
-                    InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                    InlineContent::FootnoteRef(r) => {
+                        self.call(false, r.note_id);
+                        self.mark(false, r.note_id)
+                    }
                     InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                    InlineContent::CommentRef(r) => {
+                        self.call(true, r.comment_id);
+                        continue;
+                    }
                     _ => continue,
                 };
                 *item = InlineContent::Text(TextSpan::plain(format!("{OPEN}{mark}{CLOSE}")));
@@ -134,7 +255,11 @@ impl Writer {
             Element::List(list) => {
                 let alone = list.items.len() == 1 && list.items[0].nested.is_none();
                 let mut lines = Vec::new();
+                // What the text before the list refers to belongs to no item.
+                let before = std::mem::take(&mut self.calls);
                 self.items(list, "", alone, &mut lines);
+                let left = std::mem::replace(&mut self.calls, before);
+                self.calls.extend(left);
                 lines.join("\n")
             }
             Element::Footnote(note) => self.note(note, false),
@@ -167,6 +292,7 @@ impl Writer {
             let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
             let blank = content.is_empty();
             let (marker, width, counted) = match label {
+                Some(label) if label == BULLET => (label, 2, false),
                 Some(label) if is_marker(&label) => {
                     let marker = format!("{} ", label.trim_end());
                     let width = marker.len();
@@ -191,6 +317,12 @@ impl Writer {
                 inner.extend(std::iter::repeat_n(' ', width));
                 number = number.saturating_add(1);
             }
+            // A list can run over many pages, so a note stands below its item.
+            while !alone && let Some(mut note) = self.called() {
+                let note = self.markdown(&mut note);
+                let filled = note.lines().filter(|line| !line.trim().is_empty());
+                lines.extend(filled.map(|line| format!("{inner}{line}")));
+            }
             if let Some(nested) = &mut item.nested {
                 self.items(nested, &inner, false, lines);
             }
@@ -198,21 +330,32 @@ impl Writer {
     }
 
     fn note(&mut self, note: &mut Note, endnote: bool) -> String {
+        let comment = endnote && is_comment(note);
+        if note.content.is_empty()
+            && endnote == comment
+            && let Some(waiting) = self.aside.remove(&(comment, note.id))
+        {
+            note.content = waiting.content;
+        }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
         if body.is_empty() {
             return String::new();
         }
         let Some(kind) = note.marker.as_deref() else {
-            let mark = self.mark(endnote, note.id);
-            // Deeper paragraphs belong to the note in Markdown.
-            return format!("{mark}: {}", body.join("\n\n    ").trim_start());
+            return self::note(&self.mark(endnote, note.id), &body.join("\n\n"));
         };
         let body = body.join("\n\n");
         // A comment says who made it. Other notes of this form carry only the
         // name of their kind.
         if note.author.is_none() && !kind.starts_with("Comment") {
             return body;
+        }
+        if kind.eq_ignore_ascii_case("comment") || kind.starts_with("Comment (") {
+            return format!(
+                "{} {body}",
+                comment_marker(note.author.as_deref().unwrap_or_default())
+            );
         }
         format!("{} {body}", note_marker(kind))
     }
@@ -226,8 +369,15 @@ impl Writer {
                     continue;
                 }
                 InlineContent::LineBreak => "  \n".to_owned(),
-                InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                InlineContent::FootnoteRef(r) => {
+                    self.call(false, r.note_id);
+                    self.mark(false, r.note_id)
+                }
                 InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                InlineContent::CommentRef(r) => {
+                    self.call(true, r.comment_id);
+                    continue;
+                }
                 _ => continue,
             };
             pieces.push(Piece {
@@ -240,6 +390,260 @@ impl Writer {
         pieces.retain(|piece| !piece.text.is_empty());
         pieces
     }
+}
+
+/// The shared reader gives a comment as an endnote with this label.
+pub(super) fn is_comment(note: &Note) -> bool {
+    note.marker
+        .as_deref()
+        .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
+}
+
+/// Paragraphs of a longer row in the style of a title are text in large type, such as a form.
+const TITLES: usize = 4;
+
+/// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
+/// style states no outline level, as a table of contents leaves the title out, so the shared
+/// reader gives plain text. Word stores its name in English, whatever the language of the user.
+pub(super) fn entitle(elements: &mut [Element]) {
+    let mut row = Vec::new();
+    for at in 0..=elements.len() {
+        match elements.get_mut(at) {
+            Some(Element::Paragraph(p)) => {
+                let name = p.style.as_deref().unwrap_or_default();
+                let title = name.eq_ignore_ascii_case("title");
+                if title || !row.is_empty() {
+                    let blank = inline_to_text(&p.content).trim().is_empty();
+                    if title && !blank {
+                        row.push(at);
+                    }
+                    if title || blank {
+                        continue;
+                    }
+                }
+            }
+            Some(Element::TextBox(frame)) => entitle(&mut frame.content),
+            _ => {}
+        }
+        let titles = std::mem::take(&mut row);
+        if titles.len() > TITLES {
+            continue;
+        }
+        for title in titles {
+            if let Element::Paragraph(p) = &mut elements[title] {
+                elements[title] = Element::Heading(Heading {
+                    level: 1,
+                    content: std::mem::take(&mut p.content),
+                    page_break_before: p.page_break_before,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
+/// Whether a paragraph names a table or a picture, where its style says so. Word has a style for
+/// captions, in any language, and one for the entries of a list of figures, which repeat them.
+pub(super) fn captions(element: &Element) -> Option<bool> {
+    let Element::Paragraph(p) = element else {
+        return None;
+    };
+    let style = p.style.as_deref()?;
+    if style.eq_ignore_ascii_case("caption") {
+        return Some(true);
+    }
+    (style.eq_ignore_ascii_case("table of figures")).then_some(false)
+}
+
+/// Whether a paragraph with this text names a table or a figure.
+pub(super) fn is_caption(text: &str) -> bool {
+    ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
+        text.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// After which blocks a note has to wait: a caption, its table or picture and the
+/// blank lines between them stay together. A caption between two tables names the
+/// one below it. The shared reader puts a picture behind its own paragraph.
+pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Caption,
+        Shown,
+        Other,
+    }
+    let mut holds = vec![false; elements.len()];
+    let parts: Vec<_> = (elements.iter().enumerate())
+        .filter_map(|(at, element)| {
+            let part = match element {
+                Element::Table(_) | Element::Image(_) => Part::Shown,
+                Element::Paragraph(p) => {
+                    let text = inline_to_text(&p.content).replace([OPEN, CLOSE], "");
+                    let text = text.trim();
+                    if text.is_empty() {
+                        holds[at] = matches!(elements.get(at + 1), Some(Element::Image(_)));
+                        return None;
+                    }
+                    if captions(element).unwrap_or_else(|| is_caption(text)) {
+                        Part::Caption
+                    } else {
+                        Part::Other
+                    }
+                }
+                Element::PageBreak | Element::ColumnBreak => return None,
+                _ => Part::Other,
+            };
+            Some((at, part))
+        })
+        .collect();
+    for (i, pair) in parts.windows(2).enumerate() {
+        let below = parts.get(i + 2).map(|(_, part)| *part);
+        let together = match (pair[0].1, pair[1].1) {
+            (Part::Caption, Part::Shown) => true,
+            (Part::Shown, Part::Caption) => below != Some(Part::Shown),
+            _ => false,
+        };
+        if together {
+            holds[pair[0].0..pair[1].0].fill(true);
+        }
+    }
+    holds
+}
+
+/// Whether any element inside a table cell carries an external hyperlink.
+pub(super) fn has_cell_links(elements: &[Element]) -> bool {
+    let mut open: Vec<&[Element]> = vec![elements];
+    let mut lists: Vec<&List> = Vec::new();
+    loop {
+        if let Some(list) = lists.pop() {
+            for item in &list.items {
+                open.push(&item.content);
+                lists.extend(&item.nested);
+            }
+            continue;
+        }
+        let Some(items) = open.pop() else {
+            return false;
+        };
+        for element in items {
+            let content = match element {
+                Element::Paragraph(p) => &p.content,
+                Element::Heading(h) => &h.content,
+                Element::List(list) => {
+                    lists.push(list);
+                    continue;
+                }
+                Element::TextBox(frame) => {
+                    open.push(&frame.content);
+                    continue;
+                }
+                _ => continue,
+            };
+            if content.iter().any(|item| {
+                matches!(
+                    item,
+                    InlineContent::Text(span)
+                        if span.hyperlink.as_deref().and_then(target).is_some()
+                )
+            }) {
+                return true;
+            }
+        }
+    }
+}
+
+/// Format external hyperlinks in a table cell as `[label](url)`, preserving
+/// leading/trailing whitespace and omitting redundant self-evident URLs.
+pub(super) fn link_cells(elements: &mut [Element]) {
+    for element in elements {
+        match element {
+            Element::Paragraph(p) => link_inlines(&mut p.content),
+            Element::Heading(h) => link_inlines(&mut h.content),
+            Element::List(list) => link_list(list),
+            Element::TextBox(frame) => link_cells(&mut frame.content),
+            _ => {}
+        }
+    }
+}
+
+fn link_list(list: &mut List) {
+    for item in &mut list.items {
+        link_cells(&mut item.content);
+        if let Some(nested) = &mut item.nested {
+            link_list(nested);
+        }
+    }
+}
+
+fn link_inlines(content: &mut Vec<InlineContent>) {
+    let raw: String = content
+        .iter()
+        .filter_map(|item| match item {
+            InlineContent::Text(span) => Some(span.text.as_str()),
+            InlineContent::LineBreak => Some("\n"),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(content.len());
+    let mut at = 0usize;
+    let mut items = std::mem::take(content).into_iter().peekable();
+    while let Some(item) = items.next() {
+        let InlineContent::Text(mut span) = item else {
+            if matches!(item, InlineContent::LineBreak) {
+                at += 1;
+            }
+            out.push(item);
+            continue;
+        };
+        let Some(url) = span.hyperlink.as_deref().and_then(target) else {
+            at += span.text.len();
+            out.push(InlineContent::Text(span));
+            continue;
+        };
+        let start = at;
+        at += span.text.len();
+        while let Some(InlineContent::Text(next)) = items.peek()
+            && next.hyperlink.as_deref().and_then(target).as_deref() == Some(url.as_str())
+        {
+            if let Some(InlineContent::Text(next)) = items.next() {
+                at += next.text.len();
+                span.text.push_str(&next.text);
+            }
+        }
+        let core = span.text.trim();
+        if !core.is_empty() {
+            let lead = span.text.len() - span.text.trim_start().len();
+            let first = start + lead;
+            let last = first + core.len();
+            if !evident(&raw, first..last, &url) {
+                let encoded = url
+                    .replace('(', "%28")
+                    .replace(')', "%29")
+                    .replace(' ', "%20");
+                let trailing = &span.text[lead + core.len()..];
+                let leading = &span.text[..lead];
+                span.text = format!("{leading}[{core}]({encoded}){trailing}");
+            }
+        }
+        span.hyperlink = None;
+        out.push(InlineContent::Text(span));
+    }
+    *content = out;
+}
+
+/// A note in Markdown. Deeper lines belong to it, also those of a table or a list.
+pub(crate) fn note(mark: &str, body: &str) -> String {
+    let mut text = format!("{mark}: ");
+    for (at, line) in body.trim_start().split('\n').enumerate() {
+        text.push_str(match at {
+            0 => "",
+            _ if line.trim().is_empty() => "\n",
+            _ => "\n    ",
+        });
+        text.push_str(line);
+    }
+    text
 }
 
 /// RTF and Word render a comment with the same label and escapes.
@@ -295,7 +699,8 @@ fn label(content: &mut [InlineContent]) -> Option<String> {
     Some(label)
 }
 
-fn is_marker(label: &str) -> bool {
+/// Whether a label is a marker of an ordered list in Markdown.
+pub(super) fn is_marker(label: &str) -> bool {
     let label = label.trim_end();
     label
         .strip_suffix(['.', ')'])
@@ -351,6 +756,13 @@ impl Style {
     /// Same link and script, whatever the weight and slant.
     fn continues(&self, other: &Self) -> bool {
         self.script == other.script && self.link == other.link
+    }
+    /// Same emphasis and link, whatever the script.
+    fn outer_eq(&self, other: &Self) -> bool {
+        self.bold == other.bold
+            && self.italic == other.italic
+            && self.strike == other.strike
+            && self.link == other.link
     }
 }
 
@@ -421,7 +833,10 @@ fn ordinals(pieces: Vec<Piece>) -> Vec<Piece> {
 fn whole_words(mut pieces: Vec<Piece>) -> Vec<Piece> {
     for i in 1..pieces.len() {
         let (left, right) = pieces.split_at_mut(i);
-        let (a, b) = (&mut left[i - 1], &mut right[0]);
+        let Some(prev) = (0..i).rev().find(|&k| !left[k].text.is_empty()) else {
+            continue;
+        };
+        let (a, b) = (&mut left[prev], &mut right[0]);
         let apart = a.fixed || b.fixed || !a.style.continues(&b.style);
         if apart || a.style.link.is_some() || a.style.script.is_some() {
             continue;
@@ -620,21 +1035,34 @@ fn write(pieces: &[Piece]) -> String {
         blank: true,
     };
     let mut at = 0;
-    for Piece { style, text, fixed } in pieces {
-        let end = at + text.len();
+    let mut i = 0;
+    while i < pieces.len() {
+        let style = &pieces[i].style;
+        let grouped = !pieces[i].fixed && (style.emphasised() || style.link.is_some());
+        let mut j = i + 1;
+        if grouped {
+            while j < pieces.len() && !pieces[j].fixed && style.outer_eq(&pieces[j].style) {
+                j += 1;
+            }
+        }
+        let group = &pieces[i..j];
+        let start = at;
+        let end = start + group.iter().map(|p| p.text.len()).sum::<usize>();
+        let whole = &raw[start..end];
         // Delimiters next to a space are not read as emphasis.
-        let core = text.trim();
-        if *fixed || core.is_empty() {
-            out.push(text);
+        let core = whole.trim();
+        if pieces[i].fixed || core.is_empty() {
+            out.push(whole);
             at = end;
+            i = j;
             continue;
         }
-        let first = at + text.len() - text.trim_start().len();
+        let first = start + whole.len() - whole.trim_start().len();
         let last = first + core.len();
-        out.push(&raw[at..first]);
-        at = end;
+        out.push(&raw[start..first]);
         let url = style.link.as_deref();
-        let shown = url.is_some_and(|url| evident(&raw, first..last, url));
+        let has_script = group.iter().any(|p| p.style.script.is_some());
+        let shown = !has_script && url.is_some_and(|url| evident(&raw, first..last, url));
         let link = url.filter(|_| !shown);
         let emphasis = match (style.bold, style.italic) {
             (true, true) => "***",
@@ -643,22 +1071,40 @@ fn write(pieces: &[Piece]) -> String {
             _ => "",
         };
         let strike = if style.strike { "~~" } else { "" };
+        let wrapped = style.emphasised() || link.is_some();
         if link.is_some() {
             out.text.push('[');
         }
         out.text.push_str(emphasis);
         out.text.push_str(strike);
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("<{tag}>"));
-        }
-        if shown {
-            out.push(core);
-        } else {
-            let wrapped = style.emphasised() || link.is_some();
-            out.escape(first..last, wrapped, link.is_some());
-        }
-        if let Some(tag) = style.script {
-            out.text.push_str(&format!("</{tag}>"));
+        let mut pos = start;
+        for piece in group {
+            let p_end = pos + piece.text.len();
+            let seg_start = pos.max(first);
+            let seg_end = p_end.min(last);
+            pos = p_end;
+            if seg_start >= seg_end {
+                continue;
+            }
+            if let Some(tag) = piece.style.script {
+                let seg = &raw[seg_start..seg_end];
+                let inner = seg.trim();
+                if inner.is_empty() {
+                    out.push(seg);
+                    continue;
+                }
+                let s_first = seg_start + seg.len() - seg.trim_start().len();
+                let s_last = s_first + inner.len();
+                out.push(&raw[seg_start..s_first]);
+                out.text.push_str(&format!("<{tag}>"));
+                out.escape(s_first..s_last, wrapped, link.is_some());
+                out.text.push_str(&format!("</{tag}>"));
+                out.push(&raw[s_last..seg_end]);
+            } else if shown {
+                out.push(&raw[seg_start..seg_end]);
+            } else {
+                out.escape(seg_start..seg_end, wrapped, link.is_some());
+            }
         }
         out.text.push_str(strike);
         out.text.push_str(emphasis);
@@ -670,6 +1116,8 @@ fn write(pieces: &[Piece]) -> String {
             out.text.push_str(&format!("]({url})"));
         }
         out.push(&raw[last..end]);
+        at = end;
+        i = j;
     }
     out.text
 }
@@ -817,5 +1265,41 @@ mod tests {
                 "{raw:?} {between:?} {bits:b}"
             );
         }
+    }
+
+    #[test]
+    fn comment_notes_normalize_author_and_case() {
+        let mut writer = Writer::new(true, notes::Marks::default());
+        let make = |marker: &str, author: Option<&str>, text: &str| {
+            Element::Endnote(Note {
+                id: 1,
+                marker: Some(marker.to_owned()),
+                author: author.map(str::to_owned),
+                content: vec![Element::Paragraph(office_oxide::ir::Paragraph {
+                    content: vec![InlineContent::Text(TextSpan::plain(text))],
+                    ..Default::default()
+                })],
+            })
+        };
+        assert_eq!(
+            writer.markdown(&mut make("Comment ()", Some(""), "empty")),
+            "**Comment:** empty"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some("Alice"), "doc signed")),
+            "**Comment (Alice):** doc signed"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", Some(""), "doc empty author")),
+            "**Comment:** doc empty author"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("comment", None, "doc merged")),
+            "doc merged"
+        );
+        assert_eq!(
+            writer.markdown(&mut make("footnote", None, "doc footnote")),
+            "doc footnote"
+        );
     }
 }

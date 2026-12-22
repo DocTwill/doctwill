@@ -157,6 +157,8 @@ def test_unruled_financial_rows_keep_column_groups(tmp_path: Path, seed):
 
     path = tmp_path / "summary.pdf"
     case = create(path, seed)
+    # The last column of one of them runs over the edge of its page.
+    path.write_bytes(path.read_bytes().replace(b"0 0 780 530", b"0 0 800 530"))
     check_table(path, case)
     md = doctwill.load(path).content
     parts = doctwill.split_table_text(md, max_size=650, measure=len, split_text=lambda v: [v])

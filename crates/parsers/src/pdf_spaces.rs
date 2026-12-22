@@ -28,8 +28,9 @@
 //! drawn digit by digit is still one number, and scripts that write no spaces
 //! between their words get none.
 use super::pdf_signs::{Text, lines, spaced};
-use doctwill_pdf::PdfDocument;
 use doctwill_pdf::layout::{TextChar, TextSpan};
+use doctwill_pdf::{NumberMap, PdfDocument};
+use memchr::memmem;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Larger pages keep their text as it is.
@@ -64,6 +65,27 @@ const ORIGIN: f32 = 0.01;
 /// tell nothing new about its width, and each glyph there looks at all.
 const LETTERS: usize = 256;
 
+/// Punctuation that can end a word and take a word space after it.
+fn closes_word(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.' | ';' | ':' | ')' | ']' | '}' | '?' | '!' | '"' | '\'' | '”' | '’' | '»' | '›'
+    )
+}
+
+/// Punctuation that can open a word and take a word space before it.
+fn opens_word(c: char) -> bool {
+    matches!(c, '(' | '[' | '{' | '"' | '\'' | '“' | '‘' | '«' | '‹')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PunctBreak {
+    /// A word space after the closing/separating punctuation `char`.
+    After(char),
+    /// A word space before the opening punctuation `char`.
+    Before(char),
+}
+
 /// A glyph of a line: its character, where it begins and how wide it is if
 /// that is known, its font size, and the mark that its letter has, if any.
 struct Glyph {
@@ -75,7 +97,7 @@ struct Glyph {
 
 /// The letters of the runs by character, size and place: the font of each
 /// and the bottom and top of its run.
-type Letters = HashMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
+type Letters = NumberMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
 
 /// The usual widths of the letters of the runs: the fonts and sizes of the
 /// runs by number, and the width of each letter in each of them, the lower
@@ -84,9 +106,9 @@ type Letters = HashMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
 #[derive(Default)]
 struct Usual<'a> {
     fonts: HashMap<(&'a str, u32), usize>,
-    widths: HashMap<(usize, char), f32>,
+    widths: NumberMap<(usize, char), f32>,
     /// The glyphs' own widths, without the character spacing, if read.
-    own: HashMap<(usize, char), f32>,
+    own: NumberMap<(usize, char), f32>,
 }
 
 impl<'a> Usual<'a> {
@@ -102,7 +124,7 @@ impl<'a> Usual<'a> {
             return usual;
         };
         let place = |x: f32| (x / ORIGIN).round() as i64;
-        let mut letters: Letters = HashMap::new();
+        let mut letters = Letters::default();
         for span in spans {
             let Some(font) = usual.font(span) else {
                 continue;
@@ -112,7 +134,7 @@ impl<'a> Usual<'a> {
             }
             let (low, high) = (span.bbox.y, span.bbox.y + span.bbox.height);
             for (c, &x) in span.text.chars().zip(&span.char_x_offsets) {
-                if c.is_alphanumeric() && x.is_finite() {
+                if !c.is_whitespace() && x.is_finite() {
                     let same = letters
                         .entry((c, span.font_size.to_bits(), place(x)))
                         .or_default();
@@ -122,9 +144,9 @@ impl<'a> Usual<'a> {
                 }
             }
         }
-        let mut own: HashMap<(usize, char), Vec<f32>> = HashMap::new();
+        let mut own: NumberMap<(usize, char), Vec<f32>> = NumberMap::default();
         for c in chars {
-            if !(c.char.is_alphanumeric() && c.advance_width.is_finite() && c.advance_width > 0.) {
+            if c.char.is_whitespace() || !c.advance_width.is_finite() || c.advance_width <= 0. {
                 continue;
             }
             let slack = c.font_size * 0.2;
@@ -143,8 +165,11 @@ impl<'a> Usual<'a> {
         usual.own = own
             .into_iter()
             .map(|(key, mut widths)| {
-                widths.sort_by(f32::total_cmp);
-                (key, widths[(widths.len() - 1) / 2])
+                let middle = (widths.len() - 1) / 2;
+                (
+                    key,
+                    *widths.select_nth_unstable_by(middle, f32::total_cmp).1,
+                )
             })
             .collect();
         usual
@@ -152,7 +177,7 @@ impl<'a> Usual<'a> {
 
     fn of(spans: &'a [TextSpan]) -> Self {
         let mut usual = Self::default();
-        let mut widths: HashMap<(usize, char), Vec<f32>> = HashMap::new();
+        let mut widths: NumberMap<(usize, char), Vec<f32>> = NumberMap::default();
         for span in spans {
             let count = span.text.chars().count();
             if span.char_widths.len() != count || span.char_x_offsets.len() != count {
@@ -161,7 +186,7 @@ impl<'a> Usual<'a> {
             let next = usual.fonts.len();
             let font = *usual.fonts.entry(Self::key(span)).or_insert(next);
             for (c, &width) in span.text.chars().zip(&span.char_widths) {
-                if c.is_alphanumeric() && width.is_finite() {
+                if !c.is_whitespace() && width.is_finite() {
                     widths.entry((font, c)).or_default().push(width);
                 }
             }
@@ -169,8 +194,11 @@ impl<'a> Usual<'a> {
         usual.widths = widths
             .into_iter()
             .map(|(key, mut widths)| {
-                widths.sort_by(f32::total_cmp);
-                (key, widths[(widths.len() - 1) / 2])
+                let middle = (widths.len() - 1) / 2;
+                (
+                    key,
+                    *widths.select_nth_unstable_by(middle, f32::total_cmp).1,
+                )
             })
             .collect();
         usual
@@ -222,7 +250,7 @@ fn runs(
     lines(spans)
         .into_iter()
         .map(|line| {
-            let mut glyphs = Vec::new();
+            let mut glyphs = Vec::with_capacity(line.iter().map(|span| span.text.len()).sum());
             for span in line {
                 let run = index.get(&(span as *const TextSpan)).copied();
                 let font = usual.font(span);
@@ -285,6 +313,8 @@ struct Page {
     letters: String,
     /// The letters that the pen parts from the one before them.
     parts: HashSet<usize>,
+    /// Punctuation-adjacent word breaks keyed by the following letter offset.
+    punct_parts: HashMap<usize, PunctBreak>,
     /// Letters that a wide gap parts from the one before them.
     cuts: Vec<usize>,
     /// Where each line ends in the letters, in order.
@@ -302,6 +332,13 @@ struct Line {
     /// page: where, how far the pen moved on in font sizes, and whether a
     /// space may go there.
     moves: Vec<(usize, f32, bool)>,
+    /// Punctuation-adjacent gaps between two alphanumeric letters without an
+    /// explicit space: following letter offset, break side/punct, gap in ems,
+    /// and whether a space may go there.
+    punct_moves: Vec<(usize, PunctBreak, f32, bool)>,
+    /// Punctuation-adjacent boundaries separated by explicit whitespace on the
+    /// page (used when confirming breaks on the glyph pass).
+    punct_spaced: Vec<(usize, PunctBreak)>,
     /// How far apart the letters stand that a space parts, in font sizes.
     spaces: Vec<f32>,
     /// Letters that a space parts from the one before them.
@@ -312,8 +349,8 @@ struct Line {
 
 /// The middle value, or None if there is none.
 fn median(values: &mut [f32]) -> Option<f32> {
-    values.sort_by(f32::total_cmp);
-    values.get(values.len() / 2).copied()
+    let middle = values.len() / 2;
+    (!values.is_empty()).then(|| *values.select_nth_unstable_by(middle, f32::total_cmp).1)
 }
 
 /// In justified text a line written entirely by moves can be tighter
@@ -374,6 +411,15 @@ impl Page {
         let mut spaced_from: Option<(f32, f32, bool)> = None;
         // The glyph before, of any kind: where it ends and its size.
         let mut glyph: Option<(f32, f32)> = None;
+        // Punctuation-boundary tracking between two alphanumeric glyphs.
+        let mut had_alnum = false;
+        let mut seen_alnum: Option<char> = None;
+        let mut prev_glyph: Option<(char, f32, f32)> = None;
+        let mut saw_punct = false;
+        let mut pending_before: Option<(char, f32)> = None;
+        let mut pending_cut = false;
+        let mut spaced_after_punct: Option<char> = None;
+        let mut spaced_before_punct: Option<char> = None;
         for &Glyph {
             c,
             place,
@@ -401,6 +447,54 @@ impl Page {
                         spaced_from = None;
                     }
                 }
+                if c.is_whitespace() {
+                    if had_alnum
+                        && spaced_after_punct.is_none()
+                        && let Some((p, ..)) = prev_glyph
+                        && closes_word(p)
+                    {
+                        spaced_after_punct = Some(p);
+                    }
+                    prev_glyph = None;
+                    seen_alnum = None;
+                    saw_punct = false;
+                    pending_before = None;
+                    spaced_before_punct = None;
+                    continue;
+                }
+                if spaced_after_punct.is_some() || (had_alnum && prev_glyph.is_none()) {
+                    if had_alnum && opens_word(c) && spaced_before_punct.is_none() {
+                        spaced_before_punct = Some(c);
+                    }
+                    spaced_after_punct = None;
+                } else if let (Some(before_alnum), Some((_, end, size)), Some((x, _))) =
+                    (seen_alnum, prev_glyph, place)
+                {
+                    let em = size.max(font_size);
+                    let gap = (x - end) / em;
+                    if em > 0. && gap > CUT {
+                        pending_cut = true;
+                        seen_alnum = None;
+                        saw_punct = false;
+                        pending_before = None;
+                        prev_glyph = place
+                            .map(|(x, width)| (c, x + width, font_size))
+                            .filter(|g| g.1.is_finite());
+                        continue;
+                    }
+                    if opens_word(c)
+                        && pending_before.is_none()
+                        && em > 0.
+                        && gap.is_finite()
+                        && spaced(before_alnum)
+                    {
+                        pending_before = Some((c, gap));
+                    }
+                }
+                saw_punct = seen_alnum.is_some();
+                prev_glyph = place
+                    .map(|(x, width)| (c, x + width, font_size))
+                    .filter(|g| g.1.is_finite());
                 continue;
             }
             let at = self.letters.len();
@@ -408,9 +502,20 @@ impl Page {
             if let Some(mark) = mark {
                 self.marks.insert(at, mark);
             }
+            if pending_cut {
+                self.cuts.push(at);
+                pending_cut = false;
+            }
             let Some((x, width)) = place else {
                 last = None;
                 spaced_from = None;
+                seen_alnum = None;
+                prev_glyph = None;
+                saw_punct = false;
+                pending_before = None;
+                spaced_after_punct = None;
+                spaced_before_punct = None;
+                had_alnum = true;
                 continue;
             };
             if let Some((end, size, true)) = spaced_from {
@@ -432,10 +537,43 @@ impl Page {
                         && spaced(c);
                     found.moves.push((at, gap, open));
                 }
+            } else if let Some(p) = spaced_after_punct.take() {
+                found.punct_spaced.push((at, PunctBreak::After(p)));
+            } else if let Some(p) = spaced_before_punct.take() {
+                found.punct_spaced.push((at, PunctBreak::Before(p)));
+            } else if saw_punct
+                && let (Some(before_alnum), Some((p, end, size))) = (seen_alnum, prev_glyph)
+            {
+                let em = size.max(font_size);
+                let gap = (x - end) / em;
+                if em > 0. && gap > CUT {
+                    self.cuts.push(at);
+                } else {
+                    let open = (before_alnum.is_alphabetic() || c.is_alphabetic())
+                        && spaced(before_alnum)
+                        && spaced(c);
+                    if closes_word(p) && em > 0. && gap.is_finite() {
+                        found
+                            .punct_moves
+                            .push((at, PunctBreak::After(p), gap, open));
+                    }
+                    if let Some((op, bgap)) = pending_before {
+                        found
+                            .punct_moves
+                            .push((at, PunctBreak::Before(op), bgap, open));
+                    }
+                }
             }
             let end = x + width;
             last = end.is_finite().then_some((c, end, font_size));
             spaced_from = end.is_finite().then_some((end, font_size, false));
+            had_alnum = true;
+            seen_alnum = end.is_finite().then_some(c);
+            prev_glyph = end.is_finite().then_some((c, end, font_size));
+            saw_punct = false;
+            pending_before = None;
+            spaced_after_punct = None;
+            spaced_before_punct = None;
         }
         found
     }
@@ -448,6 +586,7 @@ impl Page {
     fn mark(&mut self, line: Line, page: Option<Option<f32>>) {
         if page.is_none() {
             self.parts.extend(&line.spaced);
+            self.punct_parts.extend(line.punct_spaced);
         }
         let mut gaps: Vec<f32> = line.moves.iter().map(|m| m.1).collect();
         // Most letters of a line stand inside words.
@@ -468,6 +607,8 @@ impl Page {
                     Some(space) if line.unsure => {
                         self.unsure |= line.moves.iter().any(|&(_, gap, open)| {
                             open && gap - inside >= PART && gap * (1. + SPACE) >= space
+                        }) || line.punct_moves.iter().any(|&(_, _, gap, open)| {
+                            open && gap - inside >= PART && gap * (1. + SPACE) >= space
                         });
                         return;
                     }
@@ -481,6 +622,12 @@ impl Page {
             let spaced = space.is_none_or(|space| gap * (1. + SPACE) >= space);
             if open && gap - inside >= PART && spaced {
                 self.parts.insert(place);
+            }
+        }
+        for (place, kind, gap, open) in line.punct_moves {
+            let spaced = space.is_none_or(|space| gap * (1. + SPACE) >= space);
+            if open && gap - inside >= PART && spaced {
+                self.punct_parts.entry(place).or_insert(kind);
             }
         }
     }
@@ -534,27 +681,100 @@ fn search(
         }
         size = before + after;
         let (from, to) = (left[before - 1], right[after - 1]);
-        let needle = &letters[from..to];
+        let needle = &letters.as_bytes()[from..to];
         *work += letters.len() + found.letters.len();
         let mut count = 0;
         let mut clear = true;
-        for (other, _) in letters.match_indices(needle) {
+        for other in memmem::find_iter(letters.as_bytes(), needle) {
             clear &= like(other + at - from);
             count += 1;
         }
         if !clear {
             continue;
         }
-        let places: Vec<_> = found
-            .letters
-            .match_indices(needle)
-            .map(|(other, _)| other + at - from)
+        let places: Vec<_> = memmem::find_iter(found.letters.as_bytes(), needle)
+            .map(|other| other + at - from)
             .collect();
         if places.len() <= count {
             return places;
         }
     }
     Vec::new()
+}
+
+fn is_md_emphasis(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| matches!(b, b'*' | b'_' | b'`'))
+}
+
+/// True when `delim` is currently open on the line before `prefix`'s end, so
+/// `delim` closes an active inline emphasis/code span rather than opening one.
+fn delim_is_open(prefix: &str, delim: &str) -> bool {
+    let line = prefix.rsplit('\n').next().unwrap_or(prefix);
+    if delim == "**" {
+        line.matches("**").count() % 2 == 1
+    } else if delim.len() == 1 {
+        let b = delim.as_bytes()[0];
+        let count = if b == b'*' {
+            line.replace("**", "")
+                .bytes()
+                .filter(|&x| x == b'*')
+                .count()
+        } else {
+            line.bytes().filter(|&x| x == b).count()
+        };
+        count % 2 == 1
+    } else {
+        false
+    }
+}
+
+/// Byte offset inside `gap` where a punctuation-adjacent word space belongs,
+/// preserving inline Markdown emphasis delimiters (`**`, `*`, `_`, `` ` ``).
+fn punct_insert_offset(text: &str, gap: std::ops::Range<usize>, kind: PunctBreak) -> Option<usize> {
+    let slice = &text[gap.clone()];
+    if slice.is_empty()
+        || slice.chars().any(char::is_whitespace)
+        || slice.contains("](")
+        || slice.contains('|')
+    {
+        return None;
+    }
+    match kind {
+        PunctBreak::After(p) => {
+            let pos = slice.rfind(p)?;
+            let after_pos = gap.start + pos + p.len_utf8();
+            let tail = &text[after_pos..gap.end];
+            if tail.is_empty() {
+                Some(after_pos)
+            } else if is_md_emphasis(tail) {
+                if delim_is_open(&text[..after_pos], tail) {
+                    Some(gap.end)
+                } else {
+                    Some(after_pos)
+                }
+            } else {
+                None
+            }
+        }
+        PunctBreak::Before(p) => {
+            let pos = slice.find(p)?;
+            let p_start = gap.start + pos;
+            let head = &text[gap.start..p_start];
+            if head.is_empty() {
+                Some(gap.start)
+            } else if is_md_emphasis(head) {
+                if delim_is_open(&text[..gap.start], head) {
+                    Some(p_start)
+                } else {
+                    Some(gap.start)
+                }
+            } else if head.chars().all(closes_word) {
+                Some(p_start)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// The places of the text, as byte offsets, where a space goes: the page
@@ -570,6 +790,21 @@ fn places(page: &Page, found: &Text, text: &str) -> BTreeSet<usize> {
         }) {
             if found.gap(text, place).is_empty() {
                 spaces.insert(found.places[place]);
+            }
+        }
+    }
+    let mut punct_parts: Vec<_> = page
+        .punct_parts
+        .iter()
+        .map(|(&at, &kind)| (at, kind))
+        .collect();
+    punct_parts.sort_unstable_by_key(|&(at, _)| at);
+    for (at, kind) in punct_parts {
+        for place in search(page, found, at, &mut work, CONTEXT, |p| {
+            page.punct_parts.get(&p) == Some(&kind)
+        }) {
+            if let Some(offset) = punct_insert_offset(text, found.gap(text, place), kind) {
+                spaces.insert(offset);
             }
         }
     }
@@ -598,8 +833,11 @@ fn mend(
     if spans.len() > MAX_SPANS || text.len() > MAX_TEXT {
         return None;
     }
-    let found = Text::of(text);
     let page = Page::of(runs(spans, &HashMap::new(), None), true);
+    if page.parts.is_empty() && page.punct_parts.is_empty() && !page.unsure {
+        return None;
+    }
+    let found = Text::of(text);
     let mut spaces = places(&page, &found, text);
     if spaces.is_empty() && !page.unsure {
         return None;

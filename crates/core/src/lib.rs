@@ -5,11 +5,14 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
 mod shown;
 pub use agent::AgentView;
+#[doc(hidden)]
+pub use names::shorter_names;
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -127,12 +130,16 @@ impl Format {
         )
     }
 
+    /// Whether a batch reads a file with this name from a folder or an archive: the endings that
+    /// [Format::detect] knows, and those of templates, add-ins and flat XML files. The content of the
+    /// latter says what they are.
+    #[doc(hidden)]
+    pub fn is_read_in_batch(path: &Path) -> bool {
+        Self::detect(path).is_ok() || KNOWN_BY_CONTENT.contains(&ending(path).as_str())
+    }
+
     pub fn detect(path: &Path) -> Result<Self> {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let ext = ending(path);
         Ok(match ext.as_str() {
             "txt" | "text" | "log" => Self::Txt,
             "md" | "markdown" => Self::Md,
@@ -173,8 +180,8 @@ impl Format {
             "eps" | "epsi" | "ept" => Self::Eps,
             "eml" => Self::Eml,
             "rtf" => Self::Rtf,
-            "doc" => Self::Doc,
-            "ppt" => Self::Ppt,
+            "doc" | "dot" => Self::Doc,
+            "ppt" | "pot" => Self::Ppt,
             "pps" => Self::Pps,
             "xlsm" => Self::Xlsm,
             "pbix" => Self::Pbix,
@@ -183,12 +190,24 @@ impl Format {
             "pbir" => Self::Pbir,
             "bim" => Self::Bim,
             "tmdl" => Self::Tmdl,
-            "docx" => Self::Docx,
-            "pptx" => Self::Pptx,
+            "docx" | "docm" | "dotx" | "dotm" => Self::Docx,
+            "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" => Self::Pptx,
             "xlsx" => Self::Xlsx,
             _ => return Err(Error::Unsupported(ext)),
         })
     }
+}
+
+/// Endings of templates, add-ins, master documents and flat XML files of Excel, PowerPoint and
+/// OpenDocument programs.
+const KNOWN_BY_CONTENT: [&str; 14] = [
+    "xltx", "xltm", "xlam", "xlt", "xla", "ppa", "ott", "odm", "oth", "ots", "otp", "fodt", "fods",
+    "fodp",
+];
+
+fn ending(path: &Path) -> String {
+    let ending = path.extension().and_then(|s| s.to_str());
+    ending.unwrap_or("").to_ascii_lowercase()
 }
 
 /// Resource limits for one document or batch. Byte limits use binary units.
@@ -287,6 +306,10 @@ pub struct Options {
     pub include_formulas: bool,
     /// Collect static spreadsheet workflow evidence, without running any macros.
     pub include_workflows: bool,
+    /// Add the source code of each macro to the workflow evidence, with its line numbers. Code can
+    /// hold passwords, server names and paths. The source of a locked project or of a hidden sheet
+    /// stays out.
+    pub include_macro_source: bool,
     /// Retain nonempty cells and merge anchors before Markdown escaping.
     pub include_table_cells: bool,
 }
@@ -533,6 +556,10 @@ pub struct Table {
     /// Empty where no row names the columns.
     #[serde(default)]
     pub header_rows: Vec<usize>,
+    /// The table that holds the header instead, as its position in Document.tables. Blank rows of
+    /// a sheet part its rows from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_table: Option<usize>,
     pub merges: Vec<Merge>,
     pub range: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -667,6 +694,7 @@ impl Builder {
             _ => (),
         }
     }
+    #[inline]
     pub fn append(&mut self, text: &str) -> Result<()> {
         if text.len()
             > self

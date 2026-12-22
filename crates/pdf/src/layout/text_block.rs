@@ -164,6 +164,11 @@ pub struct TextSpan {
     /// serialized.
     #[serde(skip)]
     pub page_rotation_applied: i32,
+    /// True when the span was emitted in an invisible or glyphless OCR
+    /// rendering mode (`3 Tr`, `7 Tr`, or a `GlyphLessFont`). Runtime metadata
+    /// — deliberately not serialized.
+    #[serde(skip)]
+    pub is_invisible: bool,
     /// Provenance of this span's Unicode text — which ISO 32000-1 §9.10.2
     /// mapping tier the font offered, as a
     /// [`MappingProvenance`](crate::fonts::MappingProvenance). `None` when the
@@ -225,6 +230,7 @@ impl Default for TextSpan {
             rtl_keep_order: false,
             mirrored: false,
             page_rotation_applied: 0,
+            is_invisible: false,
             provenance: None,
         }
     }

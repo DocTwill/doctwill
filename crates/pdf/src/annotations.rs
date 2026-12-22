@@ -541,11 +541,16 @@ impl PdfDocument {
                         Object::String(s) => Some(String::from_utf8_lossy(s).to_string()),
                         Object::Name(n) => Some(n.clone()),
                         Object::Array(inner) if !inner.is_empty() => {
-                            // Option can be [export_value, display_value]
-                            inner.first().and_then(|first| match first {
-                                Object::String(s) => Some(String::from_utf8_lossy(s).to_string()),
-                                _ => None,
-                            })
+                            // Option can be [export_value, display_value]; prefer display text.
+                            inner
+                                .get(1)
+                                .or_else(|| inner.first())
+                                .and_then(|val| match val {
+                                    Object::String(s) => {
+                                        Some(String::from_utf8_lossy(s).to_string())
+                                    }
+                                    _ => None,
+                                })
                         }
                         _ => None,
                     })

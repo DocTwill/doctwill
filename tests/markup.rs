@@ -440,11 +440,11 @@ fn html_listings_are_fenced_and_never_change() {
     // Headings, lists and tables do not belong to the listing around them.
     let doc = read(
         "page.html",
-        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1</table><br>end</pre>",
+        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1<td>2</table><br>end</pre>",
     );
     assert_eq!(
         doc.content,
-        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 |\n| --- |\n\n```\nend\n```"
+        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 | 2 |\n| --- | --- |\n\n```\nend\n```"
     );
     assert_eq!(kinds(&doc, Kind::Heading), ["## 1. [Scope](#s)"]);
     assert_eq!(doc.tables.len(), 1);
@@ -524,9 +524,10 @@ fn html_links_name_their_target_once() {
             "### [Card](/c)\n\none",
         ),
         ("<a href='/l'><ol><li>1</li></ol></a>", "1.  [1](/l)"),
+        ("<a href='/t'><table><tr><td>1</table></a>", "[1](/t)"),
         (
-            "<a href='/t'><table><tr><td>1</table></a>",
-            "| 1 |\n| --- |",
+            "<a href='/t'><table><tr><td>1<td>2</table></a>",
+            "| 1 | 2 |\n| --- | --- |",
         ),
         (
             "<img src='data:image/gif;base64,AA' data-src=b.png alt=B>",
@@ -536,6 +537,41 @@ fn html_links_name_their_target_once() {
     ] {
         assert_eq!(html(link), expected, "{link}");
     }
+}
+
+#[test]
+fn html_image_map_areas_emit_accessible_links_and_skip_hidden_or_decorative_ones() {
+    let doc = read(
+        "map.html",
+        "<p>Overview</p>\
+         <img src=\"campus.png\" usemap=\"#zones\" alt=\"Campus map\">\
+         <map name=\"zones\">\
+           <area shape=\"rect\" coords=\"0,0,50,50\" href=\"https://example.org/north\" alt=\"North Wing\">\
+           <area shape=\"rect\" coords=\"50,0,100,50\" href=\"https://example.org/south\" alt=\"South [B]\">\
+           <area shape=\"rect\" coords=\"0,50,50,100\" href=\"https://example.org/secret\" alt=\"Hidden Wing\" hidden>\
+           <area shape=\"rect\" coords=\"50,50,100,100\" href=\"https://example.org/decor\" alt=\"Decor\" aria-hidden=\"true\">\
+           <area shape=\"rect\" coords=\"100,0,150,50\" href=\"javascript:void(0)\" alt=\"Scripted\">\
+         </map>\
+         <table><thead><tr><th>Zone</th><th>Map</th></tr></thead><tbody>\
+         <tr><td>Main</td><td><map name=\"t\"><area href=\"https://example.org/cell\" alt=\"CellHotspot\"></map></td></tr>\
+         </tbody></table>",
+    );
+    assert!(
+        doc.content
+            .contains("[North Wing](https://example.org/north)"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("South [B]") && doc.content.contains("https://example.org/south"),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("Scripted"), "{}", doc.content);
+    assert!(doc.content.contains("CellHotspot"), "{}", doc.content);
+    assert!(!doc.content.contains("Hidden Wing"), "{}", doc.content);
+    assert!(!doc.content.contains("Decor"), "{}", doc.content);
+    assert!(!doc.content.contains("javascript:"), "{}", doc.content);
 }
 
 #[test]
@@ -601,12 +637,23 @@ fn html_tables_that_only_place_content_are_read_in_order() {
             "<table><tr><th>Notes<tr><td><p>a</p><p>b</p></table>",
             (2, 1),
         ),
-        ("<table border=1><tr><td><p>a</p><p>b</p></table>", (1, 1)),
-        ("<table><tr><td>one</table>", (1, 1)),
+        (
+            "<table border=1><tr><td><p>a</p><p>b</p><td>c</table>",
+            (1, 2),
+        ),
+        ("<table><tr><td>one<td>two</table>", (1, 2)),
     ] {
         let doc = read("page.html", table);
         assert_eq!(doc.tables.len(), 1, "{table}");
         assert_eq!((doc.tables[0].rows, doc.tables[0].columns), cells);
+    }
+    // One cell has nothing beside it that it could belong to.
+    for (table, text) in [
+        ("<table border=1><tr><td><p>a</p><p>b</p></table>", "a\n\nb"),
+        ("<table><tr><td>one</table>", "one"),
+    ] {
+        let doc = read("page.html", table);
+        assert_eq!((&*doc.content, doc.tables.len()), (text, 0), "{table}");
     }
 }
 
@@ -614,7 +661,7 @@ fn html_tables_that_only_place_content_are_read_in_order() {
 fn html_lists_keep_their_labels_and_nesting() {
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),
-        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n\n6.\n\n7.  seven"
+        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n6.\n7.  seven"
     );
     assert_eq!(
         html("<ol type=I start=4><li>a<li>b</ol><ol reversed><li>c<li>d</ol><ul><li><li>e</ul>"),
@@ -716,7 +763,7 @@ fn deep_html_keeps_text_and_shallow_structure_on_pages_and_in_mail() {
 fn deep_tables_keep_their_text_in_the_last_safe_cell() {
     let html = format!(
         "{}deepest{}",
-        "<table border=1><tr><td>label ".repeat(45),
+        "<table border=1><tr><td>no<td>label ".repeat(45),
         "</td></tr></table>".repeat(45)
     );
     let doc = read("a.html", &html);
@@ -1011,6 +1058,28 @@ fn rtf_tables_keep_merges_headers_and_nested_tables() {
 }
 
 #[test]
+fn rtf_nested_table_preserves_preceding_outer_cell_text() {
+    let doc = rtf(r"{\rtf1\ansi
+\trowd\cellx2000\cellx4000
+\intbl OuterLeft\cell OuterRight{\*\nesttableprops\trowd\cellx1000}\intbl\itap2 InnerCell\nestcell\nestrow\cell\row
+}");
+    assert_eq!(doc.tables.len(), 2, "{}", doc.content);
+    assert!(
+        doc.content.contains("| OuterLeft | OuterRight |"),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("| InnerCell |"), "{}", doc.content);
+    assert!(
+        !doc.content.contains("OuterRightInnerCell"),
+        "{}",
+        doc.content
+    );
+    let parent = doc.tables[1].parent_cell.as_ref().unwrap();
+    assert_eq!((parent.table_index, parent.row, parent.column), (0, 1, 2));
+}
+
+#[test]
 fn rtf_reads_unicode_escapes_code_pages_and_symbols() {
     let doc = rtf(
         r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}{\f1\fcharset136 PMingLiU;}{\f2\fcharset2 Symbol;}{\f3\fcharset128 MS Mincho;}}
@@ -1053,13 +1122,25 @@ fn rtf_reads_the_text_box_of_a_shape_unless_the_shape_is_hidden() {
         )
     };
     let property = |name: &str, value: &str| format!(r"{{\sp{{\sn {name}}}{{\sv {value}}}}}");
+    let after = format!(
+        r"{{\shp{{\*\shpinst{{\shptxt \pard\plain Hidden after\par}}{}}}}}",
+        property("fHidden", "1")
+    );
+    let group = format!(
+        r"{{\shpgrp{{\*\shpinst{}{}}}}}",
+        shape("", "Hidden group child"),
+        property("fHidden", "1")
+    );
     let doc = rtf(&format!(
-        r"{{\rtf1\ansi Body.{}{}{}{}{}{}\par}}",
+        r"{{\rtf1\ansi Body.{}{}{}{}{}{}{}{}\par}}",
         shape(&property("fHidden", "1"), "Hidden box"),
         shape(
             &format!("{}{}", property("fFilled", "0"), property("fHidden", " 1")),
             "Hidden too"
         ),
+        // `fHidden` after `shptxt` and on a group after a child shape still hides them.
+        after,
+        group,
         // Near misses: switched off, another property, a value longer than any, none.
         shape(&property("fHidden", "0"), "Open box"),
         shape(&property("fFilled", "1"), "Filled box"),
@@ -1070,6 +1151,33 @@ fn rtf_reads_the_text_box_of_a_shape_unless_the_shape_is_hidden() {
     for text in ["Body.", "Open box", "Filled box", "Long box", "Plain box"] {
         assert!(doc.content.contains(text), "{text} in {}", doc.content);
     }
+}
+
+#[test]
+fn rtf_reads_wordart_and_watermark_gtext_unless_hidden_or_disabled() {
+    let prop = |name: &str, value: &str| format!(r"{{\sp{{\sn {name}}}{{\sv {value}}}}}");
+    let shape = |a: (&str, &str), b: (&str, &str)| {
+        format!(
+            r"{{\shp{{\*\shpinst{}{}}}}}",
+            prop(a.0, a.1),
+            prop(b.0, b.1)
+        )
+    };
+    let doc = rtf(&format!(
+        r"{{\rtf1\ansi{{\header \pard{}}}{}{}{}{}Body text\par}}",
+        shape(("gtextUNICODE", "CONFIDENTIAL"), ("fGtext", "1")),
+        shape(("gtextUNICODE", "Quarterly Banner"), ("fHidden", "0")),
+        shape(("gtextUNICODE", "HiddenAfterGtext"), ("fHidden", "1")),
+        shape(("fHidden", "1"), ("gtextUNICODE", "HiddenBeforeGtext")),
+        shape(("gtextUNICODE", "DisabledGtext"), ("fGtext", "0")),
+    ));
+    assert!(doc.content.contains("Body text"), "{}", doc.content);
+    assert!(doc.content.contains("CONFIDENTIAL"), "{}", doc.content);
+    assert!(doc.content.contains("Quarterly Banner"), "{}", doc.content);
+    for hidden in ["HiddenAfterGtext", "HiddenBeforeGtext", "DisabledGtext"] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(unseen(&doc), r#"{"text":2}"#);
 }
 
 #[test]
@@ -1655,6 +1763,264 @@ fn mail_reads_status_and_returned_message_and_counts_the_unread_parts() {
 }
 
 #[test]
+fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
+    let raw = concat!(
+        "Subject: Design Review\r\n",
+        "From: host@example.org\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=cal\r\n\r\n",
+        "--cal\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "First line\r\nSecond line\r\n",
+        "--cal\r\n",
+        "Content-Type: message/delivery-status\r\n\r\n",
+        "Reporting-MTA: dns; mx.example\r\nAction: delivered\r\n",
+        "--cal\r\n",
+        "Content-Type: text/calendar; charset=utf-8; method=REQUEST; name=invite.ics\r\n\r\n",
+        "BEGIN:VCALENDAR\r\n",
+        "BEGIN:VTIMEZONE\r\nTZID:Asia/Taipei\r\nEND:VTIMEZONE\r\n",
+        "BEGIN:VEVENT\r\n",
+        "SUMMARY:Quarterly Turbine\\, Valve \r\n Review\r\n",
+        "DTSTART;TZID=Asia/Taipei:20261222T093000\r\n",
+        "DTEND;TZID=Asia/Taipei:20261222T103000\r\n",
+        "RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20270331T010000Z;INTERVAL=2\r\n",
+        "LOCATION:Room 4B\\; Building 2\r\n",
+        "ORGANIZER;CN=\"Alice Lin\":mailto:alice@example.org\r\n",
+        "ATTENDEE;CN=Bob Wu:mailto:bob@example.org\r\n",
+        "DESCRIPTION:Bring notes\\nCheck specs\r\n",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:AlarmNoise\r\nEND:VALARM\r\n",
+        "END:VEVENT\r\n",
+        "BEGIN:VEVENT\r\n",
+        "SUMMARY:Valve holiday\r\nDTSTART;VALUE=DATE:20261224\r\nDURATION:P1D\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+        "--cal--\r\n",
+    );
+    let doc = read("invite.eml", raw);
+    assert!(!doc.content.contains('\r'), "{:?}", doc.content);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "First line\nSecond line",
+        "Reporting-MTA: dns; mx.example\nAction: delivered",
+        "## invite.ics",
+        "Summary: Quarterly Turbine, Valve Review",
+        "Start: 2026-12-22 09:30 (Asia/Taipei)",
+        "End: 2026-12-22 10:30 (Asia/Taipei)",
+        "Repeats: every 2 weeks, until 2027-03-31 01:00 UTC",
+        "Summary: Valve holiday\nStart: 2026-12-24\nDuration: 1 d",
+        "Location: Room 4B; Building 2",
+        "Organizer: Alice Lin <alice@example.org>",
+        "Attendees: Bob Wu <bob@example.org>",
+        "Description: Bring notes\nCheck specs",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+    assert!(!doc.content.contains("AlarmNoise"));
+    assert!(!doc.content.contains("VTIMEZONE"));
+}
+
+#[test]
+fn xml_flat_opendocument_reads_structured_text_sheets_and_slides() {
+    let ns = concat!(
+        r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" "#,
+        r#"xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" "#,
+        r#"xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" "#,
+        r#"xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" "#,
+        r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" "#,
+        r#"xmlns:xlink="http://www.w3.org/1999/xlink""#,
+    );
+    let fodt = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.text">
+          <office:styles><style:style style:name="H" style:family="text"><style:text-properties text:display="none"/></style:style></office:styles>
+          <office:master-styles><style:master-page style:name="Standard"><style:header><text:p>FlatHeader</text:p></style:header></style:master-page></office:master-styles>
+          <office:body><office:text>
+            <text:h text:outline-level="1">FlatTitle</text:h>
+            <text:p>Intro <text:span text:style-name="H">SecretSpan</text:span> <text:a xlink:href="https://example.org/flat">SpecLink</text:a></text:p>
+            <table:table table:name="T"><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table>
+          </office:text></office:body></office:document>"#
+    );
+    let doc = read("note.fodt", &fodt);
+    assert!(doc.content.contains("FlatHeader"), "{}", doc.content);
+    assert!(doc.content.contains("# FlatTitle"), "{}", doc.content);
+    assert!(
+        doc.content.contains("[SpecLink](https://example.org/flat)"),
+        "{}",
+        doc.content
+    );
+    assert!(!doc.content.contains("SecretSpan"), "{}", doc.content);
+    assert!(!doc.content.contains("style:name"), "{}", doc.content);
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(unseen(&doc), r#"{"text":1}"#);
+
+    let fods = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+          <office:body><office:spreadsheet><table:table table:name="Grid">
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Part</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>Qty</text:p></table:table-cell></table:table-row>
+            <table:table-row table:visibility="collapse"><table:table-cell office:value-type="string"><text:p>HiddenRow</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Bolt</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell></table:table-row>
+          </table:table></office:spreadsheet></office:body></office:document>"#
+    );
+    let sheet = read("sheet.fods", &fods);
+    assert!(
+        sheet.content.contains("# Grid") && sheet.content.contains("| Bolt | 7 |"),
+        "{}",
+        sheet.content
+    );
+    assert!(!sheet.content.contains("HiddenRow"), "{}", sheet.content);
+    assert_eq!(unseen(&sheet), r#"{"rows":1}"#);
+
+    let fodp = format!(
+        r#"<office:document {ns} office:mimetype="application/vnd.oasis.opendocument.presentation">
+          <office:body><office:presentation><draw:page draw:name="s1">
+            <draw:frame><draw:text-box><text:p>FlatSlideText</text:p></draw:text-box></draw:frame>
+          </draw:page></office:presentation></office:body></office:document>"#
+    );
+    let deck = read("deck.fodp", &fodp);
+    assert!(deck.content.contains("FlatSlideText"), "{}", deck.content);
+    assert_eq!(deck.metadata.fields["slide_count"], 1);
+}
+
+#[test]
+fn mail_reads_bare_text_subtype_mdn_and_text_attachments() {
+    // Bare `Content-Type: text` without a subtype defaults to text/plain (RFC 2045 §5.2).
+    let bare = read(
+        "bare.eml",
+        "Subject: Legacy\r\nContent-Type: text; charset=us-ascii\r\n\r\nBare text body.\r\n",
+    );
+    assert!(bare.content.contains("Bare text body."), "{}", bare.content);
+    assert!(bare.warnings.is_empty(), "{:?}", bare.warnings);
+
+    // MDN read receipts and CSV/TSV/Markdown text attachments are read under their headings.
+    let raw = concat!(
+        "Subject: Receipt\r\n",
+        "Content-Type: multipart/mixed; boundary=m\r\n\r\n",
+        "--m\r\nContent-Type: text/plain\r\n\r\nBody line\r\n",
+        "--m\r\nContent-Type: message/disposition-notification\r\n\r\n",
+        "Disposition: manual-action/MDN-sent-manually; displayed\r\n",
+        "--m\r\nContent-Type: text/csv; name=data.csv\r\n",
+        "Content-Disposition: attachment; filename=data.csv\r\n\r\n",
+        "Metric,Value\r\nFlow,42\r\n",
+        "--m\r\nContent-Type: text/markdown; name=note.md\r\n",
+        "Content-Disposition: attachment; filename=note.md\r\n\r\n",
+        "# Summary\r\nDone\r\n",
+        "--m--\r\n",
+    );
+    let doc = read("mdn.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "Body line",
+        "## message/disposition-notification",
+        "MDN-sent-manually; displayed",
+        "## data.csv",
+        "Flow,42",
+        "## note.md",
+        "# Summary\nDone",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+}
+
+#[test]
+fn mail_reads_rfc1896_text_enriched_parts() {
+    let raw = concat!(
+        "Subject: Enriched Memo\r\n",
+        "Content-Type: text/enriched; charset=utf-8\r\n\r\n",
+        "<bold>Quarterly Update</bold>\r\n\r\n",
+        "<fontfamily><param>Helvetica</param>Value <<10\r\n",
+        "and wrapped</fontfamily><comment>HiddenNote</comment>\r\n\r\n",
+        "<nofill>\r\n",
+        "CodeLine1\r\n",
+        "CodeLine2\r\n",
+        "</nofill>\r\n",
+    );
+    let doc = read("memo.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    assert!(
+        doc.content
+            .contains("Quarterly Update\nValue <10 and wrapped"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("CodeLine1\nCodeLine2"),
+        "{}",
+        doc.content
+    );
+    assert!(!doc.content.contains("Helvetica"), "{}", doc.content);
+    assert!(!doc.content.contains("HiddenNote"), "{}", doc.content);
+    assert!(!doc.content.contains("<bold>"), "{}", doc.content);
+
+    let legacy = concat!(
+        "Subject: Legacy Richtext\r\n",
+        "Content-Type: text/richtext; charset=us-ascii\r\n\r\n",
+        "<bold>Richtext Title</bold><nl><nl>",
+        "Ratio <lt> 5\r\nand <italic>more</italic><comment>Hidden</comment><nl>",
+        "Tail.\r\n",
+    );
+    let rdoc = read("rich.eml", legacy);
+    assert!(rdoc.warnings.is_empty(), "{:?}", rdoc.warnings);
+    assert!(
+        rdoc.content
+            .contains("Richtext Title\n\nRatio < 5 and more\nTail."),
+        "{}",
+        rdoc.content
+    );
+    assert!(!rdoc.content.contains("Hidden"), "{}", rdoc.content);
+    assert!(!rdoc.content.contains("<nl>"), "{}", rdoc.content);
+}
+
+#[test]
+fn mail_reads_vcard_attachments_and_skips_binary_photos() {
+    let raw = concat!(
+        "Subject: Contact\r\n",
+        "Content-Type: multipart/mixed; boundary=v\r\n\r\n",
+        "--v\r\nContent-Type: text/plain\r\n\r\nPlease reach Bob.\r\n",
+        "--v\r\nContent-Type: text/vcard; charset=utf-8; name=bob.vcf\r\n",
+        "Content-Disposition: attachment; filename=bob.vcf\r\n\r\n",
+        "BEGIN:VCARD\r\n",
+        "VERSION:3.0\r\n",
+        "FN:Bob Meridian\r\n",
+        "ORG:Meridian Labs;R&D\r\n",
+        "TITLE:Lead Engineer\r\n",
+        "item1.EMAIL;TYPE=WORK:bob@meridian.test\r\n",
+        "TEL;TYPE=CELL:+1-555-0123\r\n",
+        "ADR:;;100 Main St;Zurich;;8001;CH\r\n",
+        "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/\r\n",
+        "NOTE:Call after 14:00\\, UTC.\r\n",
+        "END:VCARD\r\n",
+        "--v--\r\n",
+    );
+    let doc = read("card.eml", raw);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    for expected in [
+        "Please reach Bob.",
+        "## bob.vcf",
+        "Name: Bob Meridian",
+        "Organization: Meridian Labs, R&D",
+        "Title: Lead Engineer",
+        "Email: bob@meridian.test",
+        "Phone: +1-555-0123",
+        "Address: 100 Main St, Zurich, 8001, CH",
+        "Note: Call after 14:00, UTC.",
+    ] {
+        assert!(
+            doc.content.contains(expected),
+            "{expected}\n{}",
+            doc.content
+        );
+    }
+    assert!(!doc.content.contains("/9j/4AAQ"), "{}", doc.content);
+}
+
+#[test]
 fn decoded_bytes_are_shared_across_attached_messages() {
     let mut loader = Loader::default();
     loader.options.limits.max_archive_bytes = 9;
@@ -1697,6 +2063,21 @@ Y2Fmw6kgdGV4dA==
     let doc = read("note.eml", "Subject: x\r\nFrom: a@example.com\r\n");
     assert_eq!(doc.content, "# x\n\nFrom: a@example.com");
     assert!(doc.warnings.is_empty());
+    let no_nl = read("hdr.eml", "Subject: last");
+    assert_eq!(no_nl.content, "# last");
+    assert!(no_nl.warnings.is_empty());
+    let multi_no_nl = read("hdr2.eml", "From: a@example.com\nSubject: first\n second");
+    assert_eq!(multi_no_nl.content, "# first second\n\nFrom: a@example.com");
+    assert!(multi_no_nl.warnings.is_empty());
+    let date_no_nl = read(
+        "date.eml",
+        "Subject: x\nDate: Tue, 1 Jul 2003 10:52:37 +0200",
+    );
+    assert_eq!(
+        date_no_nl.content,
+        "# x\n\nDate: Tue, 1 Jul 2003 10:52:37 +0200"
+    );
+    assert!(date_no_nl.warnings.is_empty());
     let deep: String = (0..10)
         .map(|i| format!("Subject: level {i}\nContent-Type: message/rfc822\n\n"))
         .collect();
@@ -1740,6 +2121,100 @@ fn html_hidden_text_that_nothing_on_the_page_shows_is_left_out_and_counted() {
         doc.warnings,
         ["Left out 5 hidden parts of the page that nothing on it shows."]
     );
+}
+
+#[test]
+fn html_visibility_collapse_hides_rows_and_blocks_while_allowing_visible_descendants() {
+    let doc = read(
+        "page.html",
+        "<table><thead><tr><th>Item</th><th>Qty</th></tr></thead><tbody>\
+         <tr><td>Bolt</td><td>4</td></tr>\
+         <tr style=\"visibility: collapse\"><td>CollapsedRowSecret</td><td>9</td></tr>\
+         </tbody></table>\
+         <div style=\"visibility:collapse\">CollapsedBlockSecret \
+         <span style=\"visibility:visible\">ShownChild</span></div>",
+    );
+    assert!(doc.content.contains("Bolt"), "{}", doc.content);
+    assert!(doc.content.contains("ShownChild"), "{}", doc.content);
+    assert!(
+        !doc.content.contains("CollapsedRowSecret"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        !doc.content.contains("CollapsedBlockSecret"),
+        "{}",
+        doc.content
+    );
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(doc.tables[0].rows, 2);
+    assert_eq!(unseen(&doc), r#"{"rows":1,"text":1}"#);
+}
+
+#[test]
+fn html_hidden_table_columns_are_left_out_and_counted() {
+    let doc = read(
+        "cols.html",
+        "<table>\
+           <colgroup><col><col style=\"visibility:collapse\"><col style=\"visibility:hidden\"><col></colgroup>\
+           <thead><tr><th colspan=\"4\">Summary Banner</th></tr>\
+           <tr><th>Name</th><th>SecretCol</th><th>VisHiddenKept</th><th>City</th></tr></thead>\
+           <tbody>\
+           <tr><td rowspan=\"2\">Alice</td><td rowspan=\"2\">HiddenVal1</td><td>Kept1</td><td>Paris</td></tr>\
+           <tr><td>Kept2</td><td>Lyon</td></tr>\
+           </tbody>\
+         </table>",
+    );
+    for shown in [
+        "Summary Banner",
+        "Name",
+        "VisHiddenKept",
+        "City",
+        "Alice",
+        "Kept1",
+        "Paris",
+        "Kept2",
+        "Lyon",
+    ] {
+        assert!(doc.content.contains(shown), "{shown}: {}", doc.content);
+    }
+    for hidden in ["SecretCol", "HiddenVal1"] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(doc.tables.len(), 1);
+    assert_eq!(doc.tables[0].columns, 3);
+    assert_eq!(unseen(&doc), r#"{"columns":1}"#);
+}
+
+#[test]
+fn html_css_comments_in_style_do_not_hide_visible_or_leak_hidden_text() {
+    let doc = read(
+        "page.html",
+        "<p>Intro</p>\
+         <p style=\"/* note; display:none; */ color:blue\">CommentedOutRuleShown</p>\
+         <p style=\"display:/*x*/none\">CommentInsideDisplayHidden</p>\
+         <p style=\"/* lead */visibility:/*mid*/hidden/*end*/\">CommentInsideVisHidden</p>\
+         <p style=\"content:'/*'; display:none\">StringSlashStarStillHidden</p>\
+         <p style=\"/* unclosed; display:none\">UnclosedCommentShown</p>",
+    );
+    assert!(
+        doc.content.contains("CommentedOutRuleShown"),
+        "{}",
+        doc.content
+    );
+    assert!(
+        doc.content.contains("UnclosedCommentShown"),
+        "{}",
+        doc.content
+    );
+    for hidden in [
+        "CommentInsideDisplayHidden",
+        "CommentInsideVisHidden",
+        "StringSlashStarStillHidden",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+    assert_eq!(unseen(&doc), r#"{"text":3}"#);
 }
 
 #[test]
@@ -2046,4 +2521,157 @@ fn html_one_rule_for_what_is_hidden_in_listings_options_and_drawings() {
         assert!(!doc.content.contains(text), "{text}: {}", doc.content);
     }
     assert_eq!(unseen(&doc), r#"{"text":4}"#);
+}
+
+#[test]
+fn xml_spreadsheetml_2003_reads_sheets_formats_merges_and_hides_styles() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:o="urn:schemas-microsoft-com:office:office"
+          xmlns:x="urn:schemas-microsoft-com:office:excel"
+          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+    <Author>Reporting Bot</Author>
+    <Title>Quarterly Summary</Title>
+  </DocumentProperties>
+  <Styles>
+    <Style ss:ID="Default"><Font ss:FontName="Arial" ss:Size="10"/></Style>
+    <Style ss:ID="pct" ss:Parent="Default"><NumberFormat ss:Format="0.0%"/></Style>
+    <Style ss:ID="masked"><NumberFormat ss:Format=";;;"/></Style>
+  </Styles>
+  <Worksheet ss:Name="Summary">
+    <Table>
+      <Column ss:Index="4" ss:Hidden="1"/>
+      <Row>
+        <Cell ss:MergeAcross="2"><Data ss:Type="String">Quarterly Banner</Data></Cell>
+      </Row>
+      <Row>
+        <Cell><Data ss:Type="String">Item</Data></Cell>
+        <Cell><Data ss:Type="String">Share</Data></Cell>
+        <Cell><Data ss:Type="String">Date</Data></Cell>
+        <Cell><Data ss:Type="String">SecretCol</Data></Cell>
+      </Row>
+      <Row>
+        <Cell><Data ss:Type="String">Turbine</Data><Comment><ss:Data>Check bearing</ss:Data></Comment></Cell>
+        <Cell ss:StyleID="pct"><Data ss:Type="Number">0.125</Data></Cell>
+        <Cell><Data ss:Type="DateTime">2026-07-15T00:00:00.000</Data></Cell>
+        <Cell><Data ss:Type="String">HiddenColVal</Data></Cell>
+        <Cell ss:Index="5" ss:StyleID="masked"><Data ss:Type="Number">99999</Data></Cell>
+      </Row>
+      <Row ss:Hidden="1">
+        <Cell><Data ss:Type="String">HiddenRowVal</Data></Cell>
+      </Row>
+    </Table>
+  </Worksheet>
+  <Worksheet ss:Name="Vault">
+    <Table>
+      <Row><Cell><Data ss:Type="String">HiddenSheetVal</Data></Cell></Row>
+    </Table>
+    <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+      <Visible>SheetHidden</Visible>
+    </WorksheetOptions>
+  </Worksheet>
+</Workbook>"#;
+    let doc = read("export.xls", xml);
+    assert!(doc.content.contains("# Summary"), "{}", doc.content);
+    assert!(doc.content.contains("Quarterly Banner"), "{}", doc.content);
+    assert!(doc.content.contains("12.5%"), "{}", doc.content);
+    assert!(doc.content.contains("2026-07-15"), "{}", doc.content);
+    assert_eq!(doc.tables.len(), 1, "{}", doc.content);
+    assert_eq!(doc.tables[0].merges.len(), 1);
+    for absent in [
+        "FontName",
+        "Styles",
+        "SecretCol",
+        "HiddenColVal",
+        "HiddenRowVal",
+        "HiddenSheetVal",
+        "99999",
+        "Check bearing",
+    ] {
+        assert!(!doc.content.contains(absent), "{absent}: {}", doc.content);
+    }
+    assert_eq!(
+        doc.metadata
+            .fields
+            .get("sheet_names")
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(r#"["Summary"]"#)
+    );
+    assert_eq!(
+        unseen(&doc),
+        r#"{"sheets":1,"rows":1,"columns":1,"cells":1,"notes":1}"#
+    );
+}
+
+#[test]
+fn html_inline_svg_skips_non_rendered_definitions() {
+    let doc = read(
+        "diagram.html",
+        "<p>Diagram</p>\
+         <svg>\
+           <defs><text>TemplateLabel</text></defs>\
+           <symbol id=\"icon\"><text>SymbolLabel</text></symbol>\
+           <clipPath id=\"clip\"><text>ClipLabel</text></clipPath>\
+           <mask id=\"m\"><text>MaskLabel</text></mask>\
+           <pattern id=\"p\"><text>PatternLabel</text></pattern>\
+           <marker id=\"mk\"><text>MarkerLabel</text></marker>\
+           <metadata><text>MetaLabel</text></metadata>\
+           <g><text>VisibleSvgLabel</text></g>\
+         </svg>",
+    );
+    assert!(doc.content.contains("VisibleSvgLabel"), "{}", doc.content);
+    for hidden in [
+        "TemplateLabel",
+        "SymbolLabel",
+        "ClipLabel",
+        "MaskLabel",
+        "PatternLabel",
+        "MarkerLabel",
+        "MetaLabel",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
+}
+
+#[test]
+fn html_inline_svg_respects_display_and_visibility_presentation_attributes() {
+    let doc = read(
+        "svg_attrs.html",
+        "<p>Lead</p>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\">\
+           <text>SvgVisible</text>\
+           <g display=\"none\"><text visibility=\"visible\">DisplayNoneSubtree</text></g>\
+           <g visibility=\"hidden\">\
+             <text>VisHiddenGroup</text>\
+             <text visibility=\"visible\">VisRevivedChild</text>\
+           </g>\
+           <text visibility=\"collapse\">VisCollapsedText</text>\
+           <text>Prefix <tspan display=\"none\">HiddenTspan</tspan>\
+             <tspan visibility=\"hidden\">HiddenSpan<tspan visibility=\"visible\">ShownSpan</tspan></tspan>\
+           </text>\
+         </svg>\
+         <svg display=\"none\"><text>WholeSvgHidden</text></svg>",
+    );
+    for shown in [
+        "Lead",
+        "SvgVisible",
+        "VisRevivedChild",
+        "Prefix",
+        "ShownSpan",
+    ] {
+        assert!(doc.content.contains(shown), "{shown}: {}", doc.content);
+    }
+    for hidden in [
+        "DisplayNoneSubtree",
+        "VisHiddenGroup",
+        "VisCollapsedText",
+        "HiddenTspan",
+        "HiddenSpan",
+        "WholeSvgHidden",
+    ] {
+        assert!(!doc.content.contains(hidden), "{hidden}: {}", doc.content);
+    }
 }

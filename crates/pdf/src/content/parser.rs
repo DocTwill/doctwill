@@ -786,17 +786,17 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     // embedded inside the binary data is tolerated
                     // because the surrounding bytes are unlikely to
                     // be whitespace).
+                    let head = &data[i..len.min(i + 1024)];
+                    let entries = memchr::memmem::find(head, b"ID").unwrap_or(0);
+                    let ascii85 = in_ascii85(&head[..entries]);
                     let mut j = i;
                     while j + 1 < len {
-                        if data[j] == b'E' && data[j + 1] == b'I' {
-                            let before_ok = j == 0 || data[j - 1].is_ascii_whitespace();
-                            let after_ok = j + 2 >= len
-                                || data[j + 2].is_ascii_whitespace()
-                                || matches!(data[j + 2], b'(' | b'<' | b'[' | b'/' | b'%');
-                            if before_ok && after_ok {
-                                j += 2;
-                                break;
-                            }
+                        if data[j] == b'E'
+                            && data[j + 1] == b'I'
+                            && ends_inline_image(data, i, j, ascii85)
+                        {
+                            j += 2;
+                            break;
                         }
                         j += 1;
                     }
@@ -2501,20 +2501,19 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
         }
     }
 
+    let ascii85 = in_ascii85(&input[..input.len() - remaining.len()]);
+
     // Step 2: Skip whitespace after ID
     let (inp, _) = multispace0.parse(remaining)?;
     remaining = inp;
 
     // Step 3: Read binary image data until we find EI
     // EI must be preceded and followed by whitespace
-    let (_inp, data) = find_and_extract_image_data(remaining)?;
-    let data_len = data.len();
-    remaining = &remaining[data_len..];
+    let (_inp, end) = find_ei_operator(remaining, ascii85)?;
+    let data = remaining[..end].to_vec();
 
-    // Step 4: Skip past the EI operator
-    // Find EI preceded by whitespace and skip it
-    let (_inp, ei_pos) = find_ei_operator(remaining)?;
-    remaining = &remaining[ei_pos + 2..]; // Skip past whitespace and "EI"
+    // Step 4: Skip the whitespace behind the data and the EI operator
+    remaining = &remaining[end + 3..];
 
     // Step 5: Return the InlineImage operator
     Ok((
@@ -2526,16 +2525,34 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
     ))
 }
 
+/// Whether the entries of an inline image name the filter of ASCII85 data.
+pub(crate) fn in_ascii85(entries: &[u8]) -> bool {
+    let named = |name: &[u8]| memchr::memmem::find(entries, name).is_some();
+    named(b"/A85") || named(b"/ASCII85Decode")
+}
+
+/// Whether the `EI` at a place ends the data of an inline image, which begin
+/// at `start`. A line of ASCII85 data can begin with `EI`, and a bracket or a
+/// slash can follow it there: such data end behind their own mark.
+pub(crate) fn ends_inline_image(data: &[u8], start: usize, at: usize, ascii85: bool) -> bool {
+    let marked = || data[start..at].trim_ascii_end().ends_with(b"~>");
+    at > 0
+        && is_whitespace(data[at - 1])
+        && data.get(at + 2).is_none_or(|b| {
+            is_whitespace(*b) || is_whitespace_or_delimiter(*b) && (!ascii85 || marked())
+        })
+}
+
 /// Find the EI operator in the input, which must be preceded by whitespace.
 /// Returns the position of the whitespace before EI.
-fn find_ei_operator(input: &[u8]) -> IResult<&[u8], usize> {
+fn find_ei_operator(input: &[u8], ascii85: bool) -> IResult<&[u8], usize> {
     for i in 0..input.len().saturating_sub(2) {
         // Check if we have whitespace followed by "EI"
-        if is_whitespace(input[i]) && input.len() > i + 2 && &input[i + 1..i + 3] == b"EI" {
-            // Check that EI is followed by whitespace, end of stream, or another operator
-            if input.len() == i + 3 || is_whitespace_or_delimiter(input[i + 3]) {
-                return Ok((input, i));
-            }
+        if is_whitespace(input[i])
+            && &input[i + 1..i + 3] == b"EI"
+            && ends_inline_image(input, 0, i + 1, ascii85)
+        {
+            return Ok((input, i));
         }
     }
 
@@ -2545,19 +2562,13 @@ fn find_ei_operator(input: &[u8]) -> IResult<&[u8], usize> {
     )))
 }
 
-/// Extract image data up to (but not including) the whitespace before EI.
-fn find_and_extract_image_data(input: &[u8]) -> IResult<&[u8], Vec<u8>> {
-    let (inp, ei_pos) = find_ei_operator(input)?;
-    Ok((inp, input[..ei_pos].to_vec()))
-}
-
 /// Check if a byte is whitespace (null, tab, LF, FF, CR, space — PDF spec Table 1).
-fn is_whitespace(byte: u8) -> bool {
+pub(crate) fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b'\x00' | b'\t' | b'\r' | b'\n' | b'\x0C' | b' ')
 }
 
 /// Check if a byte is whitespace or a PDF delimiter.
-fn is_whitespace_or_delimiter(byte: u8) -> bool {
+pub(crate) fn is_whitespace_or_delimiter(byte: u8) -> bool {
     is_whitespace(byte)
         || matches!(
             byte,
@@ -2611,13 +2622,50 @@ enum ScanResult<'a> {
 /// Returns a fixed-size array. Returns None if not enough parseable numbers.
 #[inline]
 fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
-    let s = std::str::from_utf8(data).ok()?;
-    let mut iter = s.split_ascii_whitespace();
+    if !data.is_ascii() {
+        std::str::from_utf8(data).ok()?;
+    }
+    let mut iter = data
+        .split(u8::is_ascii_whitespace)
+        .filter(|token| !token.is_empty());
     let mut result = [0.0f32; N];
     for val in &mut result {
-        *val = iter.next()?.parse::<f32>().ok()?;
+        *val = parse_float(iter.next()?)?;
     }
     Some(result)
+}
+
+/// The number that `str::parse` gives. A drawing has millions of them, nearly
+/// all with few digits. Their digits and the power of ten are exact numbers
+/// then, so that one division gives the nearest number, as `parse` does.
+#[inline]
+fn parse_float(token: &[u8]) -> Option<f32> {
+    const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    let other = || std::str::from_utf8(token).ok()?.parse().ok();
+    let digits = token.strip_prefix(b"-").unwrap_or(token);
+    if digits.len() > TENS.len() {
+        return other();
+    }
+    let (mut value, mut count, mut places) = (0u32, 0, None);
+    for &byte in digits {
+        match byte {
+            b'0'..=b'9' => {
+                value = value * 10 + u32::from(byte - b'0');
+                count += 1;
+            }
+            b'.' if places.is_none() => places = Some(count),
+            _ => return other(),
+        }
+    }
+    if count == 0 || count == TENS.len() {
+        return other();
+    }
+    let number = value as f32 / TENS[count - places.unwrap_or(count)];
+    Some(if digits.len() < token.len() {
+        -number
+    } else {
+        number
+    })
 }
 
 /// Parse 6 float operands from a raw byte slice (for inline `cm` parsing).
@@ -3030,7 +3078,7 @@ impl LiteralRecovery {
 // return None so the caller can skip one byte (matching current error
 // recovery).
 
-fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     i += 1; // past opening '('
     let mut depth: u32 = 1;
     while i < data.len() && depth > 0 {
@@ -3054,7 +3102,7 @@ fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     i += 1; // past opening '<'
     while i < data.len() {
         if data[i] == b'>' {
@@ -3066,7 +3114,7 @@ fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
 }
 
 #[inline]
-fn skip_name_raw(data: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_name_raw(data: &[u8], mut i: usize) -> usize {
     i += 1; // past '/'
     while i < data.len() && !is_whitespace_or_delimiter(data[i]) {
         i += 1;
@@ -3206,7 +3254,7 @@ enum FastOperand {
 
 /// Parse a float directly from bytes. Returns (value, bytes_consumed).
 #[inline]
-fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
+pub(crate) fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
     let mut i = 0;
     let negative = if i < data.len() && (data[i] == b'-' || data[i] == b'+') {
         let neg = data[i] == b'-';
@@ -3245,7 +3293,7 @@ fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
 
 /// Parse a literal string `(...)` from bytes. Returns (decoded_bytes, position_after_close_paren).
 #[inline]
-fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut i = start + 1; // past opening '('
     let mut depth: u32 = 1;
 
@@ -3359,7 +3407,7 @@ fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usiz
 
 /// Parse a hex string `<...>` from bytes. Returns (decoded_bytes, position_after_close_angle).
 #[inline]
-fn parse_hex_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn parse_hex_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut i = start + 1; // past opening '<'
     let mut result = Vec::new();
     let mut high_nibble: Option<u8> = None;
@@ -3963,16 +4011,16 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
 // 5 = '/' — name start
 // 6 = '%' — comment start
 // 7 = other (unknown byte)
-const SCAN_SKIP: u8 = 0;
-const SCAN_ALPHA: u8 = 1;
-const SCAN_PAREN: u8 = 2;
-const SCAN_ANGLE: u8 = 3;
+pub(crate) const SCAN_SKIP: u8 = 0;
+pub(crate) const SCAN_ALPHA: u8 = 1;
+pub(crate) const SCAN_PAREN: u8 = 2;
+pub(crate) const SCAN_ANGLE: u8 = 3;
 const SCAN_BRACKET: u8 = 4;
-const SCAN_SLASH: u8 = 5;
-const SCAN_PERCENT: u8 = 6;
+pub(crate) const SCAN_SLASH: u8 = 5;
+pub(crate) const SCAN_PERCENT: u8 = 6;
 const SCAN_OTHER: u8 = 7;
 
-static BYTE_CLASS: [u8; 256] = {
+pub(crate) static BYTE_CLASS: [u8; 256] = {
     let mut t = [SCAN_OTHER; 256];
     // Whitespace
     t[b' ' as usize] = SCAN_SKIP;
@@ -4299,6 +4347,65 @@ fn scan_graphics_region<'a>(
 #[cfg(test)]
 mod literal_tests {
     use super::*;
+
+    #[test]
+    fn operands_are_the_numbers_of_the_standard_library() {
+        fn library<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
+            let text = std::str::from_utf8(data).ok()?;
+            let mut tokens = text.split_ascii_whitespace();
+            let mut numbers = [0.0; N];
+            for number in &mut numbers {
+                *number = tokens.next()?.parse().ok()?;
+            }
+            Some(numbers)
+        }
+        fn same<const N: usize>(data: &[u8]) {
+            let bits = |numbers: Option<[f32; N]>| numbers.map(|all| all.map(f32::to_bits));
+            assert_eq!(
+                bits(parse_floats::<N>(data)),
+                bits(library::<N>(data)),
+                "{data:?}"
+            );
+        }
+        for data in [
+            &b"0 -0 1. .5 -.5 007"[..],
+            b"9999999 16777217 .0000001 .9999999 12345678 0.3",
+            b". 1 1 1 1 1",
+            b"- 1 1 1 1 1",
+            b"-- 1 1 1 1 1",
+            b"1.2.3 1 1 1 1 1",
+            b"+1 1e5 -1E-3 inf nan -infinity",
+            b"\t1\n2\r3\x0c4 5 \r\n 6 q",
+            b"1\x0b2 3 4 5 6 7",
+            b"1 2 3 4 5",
+            b"",
+            b"1 2 3 4 5 6 \xff",
+            "1 2 3 4 5 6 \u{2003}7".as_bytes(),
+            "1 2 3\u{a0}4 5 6 7".as_bytes(),
+        ] {
+            same::<1>(data);
+            same::<2>(data);
+            same::<6>(data);
+        }
+        // All short numbers with a point at each place, and some more forms.
+        for digits in 0..10_000u32 {
+            for places in 0..=7 {
+                let text = format!("{digits:07}");
+                let (whole, rest) = text.split_at(7 - places);
+                same::<1>(format!("{whole}.{rest}").as_bytes());
+                same::<1>(format!("-{}.{rest}", whole.trim_start_matches('0')).as_bytes());
+            }
+        }
+        let mut state = 7u32;
+        for _ in 0..100_000 {
+            let mut token = [0; 9];
+            for byte in &mut token {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = b"0123456789012345678901234567890.. -+e"[(state >> 16) as usize % 37];
+            }
+            same::<1>(&token);
+        }
+    }
 
     #[test]
     fn late_text_switches_to_the_forward_scan_and_keeps_marked_content() {

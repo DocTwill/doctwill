@@ -172,13 +172,20 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
             .count()
     };
     let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    // Shattering intact words or numbers into short fragments/isolated digits
+    // inflates the distinct-token count (`added > lost * 2`) without recovering
+    // any new characters (`count(extra) <= count(primary)`). Reject `richer`
+    // when no extra alphanumeric content was recovered and fragmentation grew.
+    let not_shattered = count(extra) > count(primary)
+        || (fragments(&after) <= fragments(&before)
+            && NumberShape::of(extra).isolated <= NumberShape::of(primary).isolated);
     let coherent = fragmented
         && shared >= 40
         && shared * 100 >= before.len() * 85
         && shared * 100 >= after.len() * 85
         && count(extra) * 100 >= count(primary) * 96
         && fragments(&before) >= fragments(&after) + 4;
-    if richer(before.len(), after.len(), shared) || coherent {
+    if (not_shattered && richer(before.len(), after.len(), shared)) || coherent {
         return true;
     }
     // Retry on letter runs only when a presentation ligature explains
@@ -199,7 +206,7 @@ fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
     let before = vocabulary(primary);
     let after = vocabulary(extra);
     let shared = before.intersection(&after).count();
-    richer(before.len(), after.len(), shared)
+    not_shattered && richer(before.len(), after.len(), shared)
 }
 
 impl Secondary {
@@ -451,5 +458,18 @@ mod tests {
             original,
             "Appendix corporate forecast page six 2022 2023 2024 imports corn oil"
         ));
+    }
+
+    #[test]
+    fn richer_rejects_shattered_words_and_digits_with_no_new_content() {
+        let primary = "Policy schedule motor vehicle cover note Liability Only (Private Car) UIN :IRDAN152RP0006V02201819";
+        let shattered = "Policy schedule motor vehicle cover note Li abi l i ty Onl y ( Pri vate Car) UIN :IRDAN1 5 2 RP0 0 0 6 V0 2 2 0 1 8 1 9";
+        assert!(!super::credible(primary, shattered, true));
+        // Shattering only words into short fragments without recovering new text must also fail.
+        let primary_words =
+            "Policy schedule motor vehicle cover note Liability Only Private Driver";
+        let shattered_words =
+            "Policy schedule motor vehicle cover note Li abi l i ty Onl y Pri vate Driv er";
+        assert!(!super::credible(primary_words, shattered_words, true));
     }
 }

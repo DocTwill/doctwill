@@ -1,6 +1,6 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
-    bands::{self, Bands, Hiding, Writer},
+    bands::{self, Bands, Hiding, Names, Writer},
     display::{self, Style},
     office::sheet_title,
     services::Session,
@@ -80,15 +80,28 @@ impl Shared {
 }
 
 pub(super) fn address(row: u32, mut col: u32) -> String {
-    let mut label = String::new();
+    // From the end: ten digits and seven letters at most.
+    let (mut text, mut at) = ([0; 17], 17);
+    let mut put = |c: u8, more: u32| {
+        at -= 1;
+        text[at] = c + more as u8;
+    };
+    let mut row = row + 1;
     loop {
-        label.insert(0, (b'A' + (col % 26) as u8) as char);
+        put(b'0', row % 10);
+        row /= 10;
+        if row == 0 {
+            break;
+        }
+    }
+    loop {
+        put(b'A', col % 26);
         if col < 26 {
             break;
         }
         col = col / 26 - 1;
     }
-    format!("{label}{}", row + 1)
+    str::from_utf8(&text[at..]).expect("ASCII").to_owned()
 }
 
 /// The place of a cell such as `$B$12`, from zero.
@@ -127,8 +140,9 @@ fn value<'a>(cell: &'a DataRef<'_>) -> bands::Value<'a> {
         DataRef::SharedString(text) => bands::Value::Text(text),
         DataRef::Int(n) => bands::Value::Number(*n as f64),
         DataRef::Float(n) => bands::Value::Number(*n),
-        DataRef::DateTime(_) | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => {
-            bands::Value::Date
+        DataRef::DateTime(date) => bands::Value::Date(date.as_f64().to_bits()),
+        DataRef::DateTimeIso(text) | DataRef::DurationIso(text) => {
+            bands::Value::Date(bands::mark(text))
         }
         _ => bands::Value::Other,
     }
@@ -301,7 +315,7 @@ fn read(
         out.field("incomplete", true);
     }
     let visibility = index.sheets;
-    if index.repaired.is_some() {
+    if index.metadata_repaired {
         out.warn("Normalized a nonstandard worksheet visibility flag or incomplete dimension hint. Cell addresses are unchanged.".into());
         out.field("worksheet_metadata_repaired", true);
     }
@@ -335,7 +349,17 @@ fn read(
         .collect();
     let (mut shapes, whole) = super::sheet_shapes::read(out, bytes, session, &names, &visibility)?;
     if session.options.include_workflows {
-        super::workflows::inspect(out, bytes, &visibility, &names, &shapes, whole);
+        let named = session.book.is_some();
+        super::workflows::inspect(
+            out,
+            bytes,
+            &visibility,
+            &names,
+            &shapes,
+            whole,
+            named,
+            session.options.include_macro_source,
+        );
     }
     let mut worksheet_merges = serde_json::Map::new();
     let mut remaining = out.limits.max_cells;
@@ -434,12 +458,15 @@ fn read(
                     if formulas.len() + told.len() >= out.limits.max_blocks {
                         return Err(Error::Limit("max_blocks", out.limits.max_blocks));
                     }
-                    let cached = (!empty).then(|| Data::from(cell.value.clone()).to_string());
-                    let formula = format!("={}", f.trim_start_matches('='));
-                    told.push((
-                        (r, c),
-                        json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached}),
-                    ));
+                    // Without a list, the formulas of hidden cells count all the same.
+                    let entry = if session.unlisted {
+                        Value::Null
+                    } else {
+                        let cached = (!empty).then(|| Data::from(cell.value.clone()).to_string());
+                        let formula = format!("={}", f.trim_start_matches('='));
+                        json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})
+                    };
+                    told.push(((r, c), entry));
                 }
             } else if empty {
                 continue;
@@ -544,6 +571,7 @@ fn read(
         let styles = styles(cells.styles());
         let mut unseen = Unseen::new(spans, secret(hidden, cells.styles()));
         let mut next = cells.next_cell_with_style_id().map_err(invalid)?;
+        let mut names = Names::default();
         for band in bands {
             remaining = remaining
                 .checked_sub(band.area())
@@ -608,7 +636,7 @@ fn read(
                 }
             }
             if let Some(writer) = writer {
-                writer.finish(out)?;
+                writer.finish(out, &mut names)?;
             }
         }
         // There need not be any visible band after a formula returning "".
@@ -626,7 +654,7 @@ fn read(
         let untold = |(position, _): &&(_, Value)| unseen.formulas.contains(position);
         crate::visibility::left_out(out, "formulas", told.iter().filter(untold).count());
         told.retain(|(position, _)| unseen.tells(*position));
-        for (position, formula) in &mut told {
+        for (position, formula) in told.iter_mut().filter(|_| !session.unlisted) {
             if let Some(words) = unseen.words.get(position) {
                 formula["cached"] = words.as_str().into();
             } else if unseen.blank.contains(position) {
@@ -657,10 +685,10 @@ fn read(
         if let Some(book) = &mut session.book {
             book.drawn(drawn..out.doc.blocks.len());
         }
-        // Every note has a box in the older drawing of its sheet, as the passages read them.
-        // The text leaves out every note of the sheet; the passages hold those of shown cells
-        // and lack those of hidden rows and columns. Each count tells what its output lacks.
-        if hidden.cut || hidden.rest.contains("legacyDrawing") {
+        // The text leaves out every note or threaded comment of the sheet; the passages hold
+        // those of shown cells and lack those of hidden rows and columns. Each count tells what
+        // its output lacks.
+        if hidden.has_notes {
             let notes = notes.get_or_insert_with(|| crate::workbook::Notes::open(bytes));
             if let Some(notes) = notes {
                 let passages = session.book.is_some();
@@ -683,7 +711,7 @@ fn read(
     if session.book.is_none() {
         uncached.report(out);
     }
-    if session.options.include_formulas {
+    if session.options.include_formulas && !session.unlisted {
         out.field("formulas", Value::Array(formulas));
     }
     if session.media() {
@@ -708,4 +736,30 @@ fn read(
         book.close(visibility, opts.date_system == DateSystem::Date1904);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_count_in_letters_and_from_one() {
+        for (place, name) in [
+            ((0, 0), "A1"),
+            ((8, 25), "Z9"),
+            ((9, 26), "AA10"),
+            ((98, 51), "AZ99"),
+            ((99, 52), "BA100"),
+            ((0, 701), "ZZ1"),
+            ((0, 702), "AAA1"),
+            ((1_048_575, 16_383), "XFD1048576"),
+            ((u32::MAX - 1, u32::MAX), "MWLQKWV4294967295"),
+        ] {
+            assert_eq!(address(place.0, place.1), name);
+        }
+        for column in 0..16_384 {
+            let name = address(column / 7, column);
+            assert_eq!(position(&name), Some((column / 7, column)), "{name}");
+        }
+    }
 }

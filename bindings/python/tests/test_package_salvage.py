@@ -200,3 +200,38 @@ def test_corrupt_optional_picture_does_not_cost_the_document_body():
     assert "Visible" in doc.content and "Secret" not in doc.content
     assert doc.metadata["incomplete"] and "word/media/art.png" in str(doc.warnings)
     assert part in parts(_native._recover_package(cut, "out.docx", 1 << 22)[0])
+
+
+@pytest.mark.parametrize("fmt", ["pptx", "docx"])
+@pytest.mark.parametrize("cut_into", [2, 5, 35])
+def test_package_truncated_inside_trailing_local_header_keeps_verified_parts(fmt, cut_into):
+    raw, required = document(fmt)
+    files = parts(raw)
+    tail = "ppt/presProps.xml" if fmt == "pptx" else "word/webSettings.xml"
+    files[tail] = b"<optional/>"
+    ordered = {k: v for k, v in files.items() if k != tail}
+    ordered[tail] = files[tail]
+    packed = pack(ordered)
+    with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+        offset = archive.getinfo(tail).header_offset
+    cut = packed[: offset + cut_into]
+    doc = doctwill.load_bytes(f"cut.{fmt}", cut)
+    assert "Visible" in doc.content and "Secret" not in doc.content
+    assert doc.metadata["incomplete"] and doc.metadata["package_recovered"]
+    assert any("truncated" in w or "directory" in w for w in doc.warnings)
+
+    # Cutting inside the local header of a required part (slide / document.xml) must still fail.
+    req_last = {k: v for k, v in files.items() if k != required}
+    req_last[required] = files[required]
+    packed_req = pack(req_last)
+    with zipfile.ZipFile(io.BytesIO(packed_req)) as archive:
+        req_offset = archive.getinfo(required).header_offset
+    with pytest.raises(doctwill.DocumentError):
+        doctwill.load_bytes(f"missing.{fmt}", packed_req[: req_offset + cut_into])
+
+    # An encrypted flag in a truncated trailing local header still reports password protection.
+    if cut_into >= 10:
+        encrypted = bytearray(cut)
+        encrypted[offset + 6] |= 1
+        with pytest.raises(doctwill.DocumentError, match="password"):
+            doctwill.load_bytes(f"enc.{fmt}", bytes(encrypted))

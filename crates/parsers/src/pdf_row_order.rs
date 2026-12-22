@@ -1,25 +1,72 @@
 //! Some producers paint one table row at a time, including wrapped values.
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
-use super::{clean_key, pdf_evidence, pdf_numbers};
+use super::columns::{Gaps, parted};
+use super::{clean_key, paint, pdf_evidence, pdf_numbers};
 use doctwill_pdf::layout::TextSpan;
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
-struct Cell {
+struct Cell<'a> {
     start: f32,
     end: f32,
+    /// Where its letters begin and end, without the blanks around them.
+    ink: (f32, f32),
+    /// Its runs, each with whether it goes on the last word. None if it has several lines.
+    runs: Vec<(&'a TextSpan, bool)>,
     text: String,
 }
 
-struct Line {
+struct Line<'a> {
     axis: i8,
     y: f32,
     em: f32,
-    cells: Vec<Cell>,
+    cells: Vec<Cell<'a>>,
+    /// The cell painted last.
+    at: usize,
     digits: bool,
 }
 
-impl Line {
+impl Cell<'_> {
+    /// Its texts with the columns that they stand over, if it holds values of several columns.
+    fn divided(&self, columns: &[(f32, f32)], least: f32) -> Option<Row<'_>> {
+        let mut inks: Vec<(f32, f32)> = vec![];
+        for &(run, joined) in &self.runs {
+            let mut words = paint::words(run)?.into_iter();
+            if joined && let (Some(last), Some(next)) = (inks.last_mut(), words.next()) {
+                last.1 = last.1.max(next.1);
+            }
+            inks.extend(words);
+        }
+        let words: Vec<&str> = self.text.split_whitespace().collect();
+        if words.len() != inks.len() {
+            return None;
+        }
+        let only = |ink: &(f32, f32)| {
+            let mut under = (0..columns.len()).filter(|&k| overlap(columns[k], *ink) > least);
+            under.next().filter(|_| under.next().is_none())
+        };
+        let places: Vec<_> = words.iter().copied().zip(inks.iter().map(only)).collect();
+        let text = |(at, part): (usize, Range<usize>)| (at, Cow::Owned(words[part].join(" ")));
+        Some(parted(&places)?.into_iter().map(text).collect())
+    }
+}
+
+impl Line<'_> {
+    /// The cell which a run of size `em` goes on, or the place of a new one.
+    ///
+    /// A row may be painted in two passes, its values first and then the name
+    /// before them. The second pass is the same row if its places are free.
+    fn place(&self, start: f32, end: f32, em: f32) -> Option<(usize, bool)> {
+        let last = &self.cells[self.at];
+        let free = |k: usize| self.cells.get(k).is_none_or(|next| end <= next.start);
+        if start >= last.start - 0.25 * em && free(self.at + 1) {
+            let new = start - last.end >= em * 0.5;
+            return Some((self.at + usize::from(new), new));
+        }
+        let k = self.cells.partition_point(|c| c.start < start);
+        (free(k) && (k == 0 || self.cells[k - 1].end <= start)).then_some((k, true))
+    }
+
     fn counted(&self) -> bool {
         self.digits
             && (3..=48).contains(&self.cells.len())
@@ -63,11 +110,109 @@ impl Line {
     }
 }
 
-fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
+/// Where the letters of a run which starts at `x` begin and end.
+fn ink(s: &TextSpan, x: f32) -> (f32, f32) {
+    let blank = |c: &char| c.is_whitespace();
+    let n = s.text.chars().count();
+    let (first, last) = (
+        s.text.chars().take_while(blank).count(),
+        n - s.text.chars().rev().take_while(blank).count(),
+    );
+    let width = |from: usize, to: usize| match s.char_widths.get(from..to) {
+        Some(widths) if s.char_widths.len() == n => widths.iter().sum(),
+        _ => s.bbox.width * (to - from) as f32 / n as f32,
+    };
+    (x + width(0, first), x + s.bbox.width - width(last, n))
+}
+
+/// How far two stretches of a line lie over each other.
+fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
+    a.1.min(b.1) - a.0.max(b.0)
+}
+
+/// The texts of a row with the columns they stand in.
+type Row<'a> = Vec<(usize, Cow<'a, str>)>;
+
+/// The rows of a table with the column of each text, and how many columns there are.
+///
+/// Cells that stand above each other share a column. A title over two cells of
+/// another row joins none: it stands in the first one below it, and at the front
+/// if its row holds nothing else. There is no table if two cells of a row would
+/// share a column.
+fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
+    let least = |row: &Line| 0.15 * row.em;
+    let pairs = rows.iter().flat_map(|row| row.cells.windows(2));
+    let gaps = Gaps::new(pairs.map(|pair| (pair[0].ink.1, pair[1].ink.0)));
+    let wide: Vec<Vec<bool>> = rows
+        .iter()
+        .map(|row| {
+            let under = |c: &Cell| gaps.under(c.ink.0, c.ink.1, least(row));
+            row.cells.iter().map(under).collect()
+        })
+        .collect();
+    let mut inks: Vec<(f32, f32, f32)> = rows
+        .iter()
+        .zip(&wide)
+        .flat_map(|(row, wide)| {
+            row.cells
+                .iter()
+                .zip(wide)
+                .filter(|(_, wide)| !**wide)
+                .map(|(c, _)| (c.ink.0, c.ink.1, least(row)))
+        })
+        .collect();
+    inks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut columns: Vec<(f32, f32)> = vec![];
+    for (start, end, least) in inks {
+        match columns.last_mut() {
+            Some(last) if last.1 - start > least => last.1 = last.1.max(end),
+            _ => columns.push((start, end)),
+        }
+    }
+    // Every row gets all columns, so their number is limited.
+    if !(2..=96).contains(&columns.len()) {
+        return None;
+    }
+    let places = rows
+        .iter()
+        .zip(&wide)
+        .map(|(row, wide)| {
+            let least = least(row);
+            let over = |cell: &Cell, from: usize| {
+                (from..columns.len()).find(|&k| overlap(columns[k], cell.ink) > least)
+            };
+            let mut out: Row = vec![];
+            for (i, cell) in row.cells.iter().enumerate() {
+                let next = row.cells.get(i + 1).and_then(|next| over(next, 0));
+                let free = |parts: &Row| {
+                    out.last().is_none_or(|last| last.0 < parts[0].0)
+                        && next.is_none_or(|next| parts[parts.len() - 1].0 < next)
+                };
+                let parts = wide[i].then(|| cell.divided(&columns, least)).flatten();
+                if let Some(parts) = parts.filter(free) {
+                    out.extend(parts);
+                } else if matches!(wide[..], [true]) {
+                    out.push((0, Cow::Borrowed(&*cell.text)));
+                } else {
+                    let from = out.last().map_or(0, |last| last.0 + 1);
+                    out.push((over(cell, from)?, Cow::Borrowed(&*cell.text)));
+                }
+            }
+            Some(out)
+        })
+        .collect::<Option<_>>()?;
+    Some((places, columns.len()))
+}
+
+fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
     let mut visible: Vec<_> = spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
     visible.sort_by_key(|s| s.sequence);
+    let plain_no_bold = current.replace("**", "");
+    let plain_no_stars = current.replace('*', "");
+    let no_bold_tokens: Vec<&str> = plain_no_bold.split_whitespace().collect();
+    let no_star_tokens: Vec<&str> = plain_no_stars.split_whitespace().collect();
     let mut rows: Vec<Line> = vec![];
-    let mut last = None;
+    let mut last: Option<&TextSpan> = None;
     for s in visible {
         let (x, y, axis) = match s.rotation_degrees.round() as i32 {
             0 => (s.bbox.x, s.bbox.y, 0),
@@ -84,54 +229,77 @@ fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
         {
             return None;
         }
-        if rows.last().is_none_or(|r| {
-            r.axis != axis
-                || (r.y - y).abs() > 0.35 * em
-                || r.cells.last().is_some_and(|c| x < c.start - 0.25 * em)
-        }) {
+        let right = x + s.bbox.width;
+        let place = rows
+            .last()
+            .filter(|r| r.axis == axis && (r.y - y).abs() <= 0.35 * em)
+            .and_then(|r| r.place(x, right, em));
+        if place.is_none() {
             rows.push(Line {
                 axis,
                 y,
                 em,
                 cells: vec![],
+                at: 0,
                 digits: false,
             });
         }
         let row = rows.last_mut()?;
         let t = s.text.trim();
         row.digits |= t.bytes().any(|c| c.is_ascii_digit());
-        if let Some(c) = row.cells.last_mut()
-            && x - c.end < em * 0.5
-        {
+        let (at, new) = place.unwrap_or((0, true));
+        row.at = at;
+        if !new {
+            let c = &mut row.cells[at];
             let sep = last
                 .and_then(|prev| pdf_numbers::join_fragments(prev, s))
                 .unwrap_or(" ");
             let gap = x - c.end;
             // Font changes and a tightly fitted initial are not necessarily
-            // word boundaries. Require the same spelling in the first view.
+            // word boundaries (including syntax-highlighted identifiers,
+            // digits, and punctuation such as `bufToInt64` or
+            // `bufio.NewReader(rs)`). Require the same joined spelling in the
+            // first view.
             let mut joined = false;
             if (-0.16..=0.07).contains(&(gap / em))
+                && !last.is_some_and(|prev| prev.text.ends_with(char::is_whitespace))
                 && !s.text.starts_with(char::is_whitespace)
-                && let Some(left) = c.text.rsplit(|ch: char| !ch.is_alphabetic()).next()
-                && let Some(right) = t.split(|ch: char| !ch.is_alphanumeric()).next()
+                && let Some(left) = c.text.rsplit(char::is_whitespace).next()
+                && let Some(right) = t.split(char::is_whitespace).next()
                 && !left.is_empty()
                 && !right.is_empty()
-                && left.len() + right.len() < 64
-                && (right.starts_with(char::is_alphabetic) || em < row.em * 0.87)
+                && left.len() + right.len() < 128
+                && !(left.bytes().all(|b| b.is_ascii_digit())
+                    && right.bytes().all(|b| b.is_ascii_digit()))
             {
-                joined = current.contains(&format!("{left}{right}"));
+                let pair = format!("{left}{right}");
+                let tokens = if pair.contains('*') {
+                    &no_bold_tokens
+                } else {
+                    &no_star_tokens
+                };
+                joined = tokens.iter().any(|tok| {
+                    tok.starts_with(&pair)
+                        || tok.ends_with(&pair)
+                        || (pair.len() >= 3 && tok.contains(&pair))
+                });
             }
             if !joined {
                 c.text.push_str(sep);
             }
             c.text.push_str(t);
-            c.end = c.end.max(x + s.bbox.width);
+            c.end = c.end.max(right);
+            c.ink.1 = c.ink.1.max(ink(s, x).1);
+            c.runs.push((s, joined || sep.is_empty()));
         } else {
-            row.cells.push(Cell {
+            let cell = Cell {
                 start: x,
-                end: x + s.bbox.width,
+                end: right,
+                ink: ink(s, x),
+                runs: vec![(s, false)],
                 text: t.to_owned(),
-            });
+            };
+            row.cells.insert(at, cell);
         }
         last = Some(s);
     }
@@ -141,7 +309,7 @@ fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
 // Wrapped labels are sometimes painted one cell at a time. Only group
 // neighbouring lines if the text advances to a non-overlapping column or
 // if it wraps within the current column and returns to the same row band.
-fn wrapped(lines: Vec<Line>) -> Vec<Line> {
+fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
     let mut rows: Vec<Line> = vec![];
     for mut line in lines {
         if let Some(prev) = rows.last_mut()
@@ -160,6 +328,8 @@ fn wrapped(lines: Vec<Line>) -> Vec<Line> {
                 prev.digits |= line.digits;
                 if wrap {
                     c.end = c.end.max(next.end);
+                    c.ink = (c.ink.0.min(next.ink.0), c.ink.1.max(next.ink.1));
+                    c.runs.clear();
                     c.text.push(' ');
                     c.text.push_str(&next.text);
                 } else {
@@ -289,54 +459,69 @@ pub(super) fn recover(
         .map(|l| (clean_key(l), l))
         .collect();
     let mut text = String::new();
-    let mut prior = false;
-    for (i, row) in rows.iter().enumerate() {
-        if !text.is_empty() {
-            text.push_str(if table[i] && prior { "\n" } else { "\n\n" });
+    // Bytes that only show where a row has no value.
+    let mut blank = 0;
+    let mut at = 0;
+    while at < rows.len() {
+        let end = at + table[at..].iter().take_while(|&&t| t).count();
+        if at > 0 {
+            text.push_str("\n\n");
         }
-        prior = table[i];
-        if table[i] {
-            text.push_str("| ");
-            for (j, cell) in row.cells.iter().enumerate() {
-                if j > 0 {
-                    text.push_str(" | ");
-                }
-                for v in cell.text.chars() {
-                    if matches!(v, '|' | '\\') {
-                        text.push('\\');
+        // Titles above the first row with columns are lines of text.
+        let titles = rows[at..end].iter().take_while(|r| r.cells.len() < 2);
+        let first = at + titles.count();
+        if let Some((places, width)) = columns(&rows[first..end]) {
+            for row in &rows[at..first] {
+                text.push_str(&row.string(" "));
+                text.push_str("\n\n");
+            }
+            for (i, row) in places.into_iter().enumerate() {
+                text.push_str(match i {
+                    0 => "|",
+                    _ => "\n|",
+                });
+                let mut cells = row.into_iter().peekable();
+                for k in 0..width {
+                    text.push(' ');
+                    match cells.next_if(|(at, _)| *at == k) {
+                        Some((_, cell)) => escape(&cell, &mut text),
+                        None => blank += 3,
                     }
-                    text.push(v);
+                    text.push_str(" |");
+                }
+                if i == 0 {
+                    let from = text.len();
+                    text.push_str("\n|");
+                    text.push_str(&" --- |".repeat(width));
+                    blank += text.len() - from;
                 }
             }
-            text.push_str(" |");
-            if !rows[i].digits
-                && (i == 0 || !table[i - 1])
-                && row.cells.len() >= 3
-                && row
-                    .cells
-                    .iter()
-                    .all(|c| c.text.chars().any(char::is_alphabetic))
-                && rows[i + 1..]
-                    .iter()
-                    .zip(&table[i + 1..])
-                    .take_while(|(_, t)| **t)
-                    .all(|(r, _)| r.cells.len() == row.cells.len())
-            {
-                text.push_str("\n|");
-                for _ in &row.cells {
-                    text.push_str(" --- |");
-                }
-            }
-        } else {
-            let line = row.string(" ");
-            if let Some(old) = headings.get(&clean_key(&line)) {
-                text.push_str(old);
-            } else {
-                text.push_str(&line);
-            }
+            at = end;
+            continue;
         }
+        if end > at {
+            for (i, row) in rows[at..end].iter().enumerate() {
+                text.push_str(if i > 0 { "\n| " } else { "| " });
+                for (j, cell) in row.cells.iter().enumerate() {
+                    if j > 0 {
+                        text.push_str(" | ");
+                    }
+                    escape(&cell.text, &mut text);
+                }
+                text.push_str(" |");
+            }
+            at = end;
+            continue;
+        }
+        let line = rows[at].string(" ");
+        if let Some(old) = headings.get(&clean_key(&line)) {
+            text.push_str(old);
+        } else {
+            text.push_str(&line);
+        }
+        at += 1;
     }
-    if text.len() > current.len() * 3
+    if text.len() - blank > current.len() * 3
         || headings.values().any(|v| !text.contains(*v))
         || !pdf_evidence::keeps_words(current, &text)
         || values.missing(&text) > values.missing(current)
@@ -363,6 +548,15 @@ pub(super) fn recover(
         return None;
     }
     Some(text)
+}
+
+fn escape(cell: &str, text: &mut String) {
+    for v in cell.chars() {
+        if matches!(v, '|' | '\\') {
+            text.push('\\');
+        }
+        text.push(v);
+    }
 }
 
 fn preserves_runs(before: &str, after: &str) -> bool {

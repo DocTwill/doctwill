@@ -22,8 +22,8 @@ struct Cipher {
 }
 
 impl Cipher {
-    fn open(pdf: &PdfDocument) -> Option<Self> {
-        let reader = pdf.update_cipher()?;
+    /// None when the file encrypts nothing but its attachments.
+    fn of(reader: EncryptionHandler) -> Option<Self> {
         let key = reader.encryption_key()?.to_vec();
         let writer = EncryptionWriteHandler::from_key(key, reader.algorithm(), true);
         Some(Self { reader, writer })
@@ -45,7 +45,7 @@ impl<'a> Update<'a> {
     /// None when the key of an encrypted file is not known.
     pub fn new(pdf: &'a PdfDocument) -> Option<Self> {
         let cipher = match pdf.is_encrypted() {
-            true => Some(Cipher::open(pdf)?),
+            true => Cipher::of(pdf.update_cipher()?),
             false => None,
         };
         let trailer = pdf.trailer().as_dict();
@@ -62,6 +62,11 @@ impl<'a> Update<'a> {
 
     /// The decoded content of a stream in the document.
     pub fn stream(&self, id: ObjectRef) -> Option<Vec<u8>> {
+        if !self.pdf.is_encrypted()
+            && let Some(form) = self.pdf.known_form(id)
+        {
+            return Some(form.to_vec());
+        }
         let object = self.pdf.load_object(id).ok()?;
         match &self.cipher {
             Some(cipher) => object.decode_stream_data_with_decryption(
@@ -181,10 +186,30 @@ impl<'a> Update<'a> {
 
     /// The corrected document, if it has the same pages and holds every
     /// appended stream.
-    pub fn open(mut self, pages: usize) -> Option<PdfDocument> {
+    pub fn open(self, pages: usize) -> Option<PdfDocument> {
+        self.reopen(pages, None)
+    }
+
+    /// Like `open`, for an update that writes no part of a font. What was read
+    /// stays known, except for the objects that are written, and the first
+    /// document forgets it.
+    pub fn open_pages(self, pages: usize) -> Option<PdfDocument> {
+        self.reopen(pages, Some(true))
+    }
+
+    /// Like `open_pages`, for an update of fonts.
+    pub fn open_fonts(self, pages: usize) -> Option<PdfDocument> {
+        self.reopen(pages, Some(false))
+    }
+
+    fn reopen(mut self, pages: usize, fonts: Option<bool>) -> Option<PdfDocument> {
         self.table().ok()?;
         let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
         let copy = PdfDocument::from_bytes(copy).ok()?;
+        if let Some(fonts) = fonts {
+            let written = self.offsets.keys().copied().collect();
+            copy.take_over(self.pdf, &written, fonts);
+        }
         let complete = copy.page_count().is_ok_and(|n| n == pages)
             && self.streams.iter().all(|(id, data)| {
                 matches!(copy.load_object(*id), Ok(Object::Stream { data: stored, .. })
@@ -350,5 +375,60 @@ pub(super) mod sample {
         write_object(&mut out, &id, &<[u8]>::to_vec).unwrap();
         write!(out, ">>\nstartxref\n{table}\n%%EOF\n").unwrap();
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reopened_document_shows_what_was_written() {
+        let page = |text: &str| {
+            (
+                "/Resources<</Font<</F 3 0 R>>>>".to_owned(),
+                format!("BT /F 12 Tf 20 700 Td ({text}) Tj ET"),
+            )
+        };
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned();
+        let read = |pdf: &PdfDocument| {
+            [0, 1, 2].map(|index| {
+                let span = pdf.extract_spans(index).unwrap().remove(0);
+                (span.text, span.font_name)
+            })
+        };
+        let shown = |texts: [&str; 3], font: &str| texts.map(|text| (text.into(), font.into()));
+        let pdf = || {
+            let pdf = sample::pages(
+                &[page("one"), page("two"), page("three")],
+                std::slice::from_ref(&font),
+            );
+            assert_eq!(read(&pdf), shown(["one", "two", "three"], "Helvetica"));
+            pdf
+        };
+        let first = pdf();
+        let mut update = Update::new(&first).unwrap();
+        let Object::Dictionary(mut entries) = first.get_page(1).unwrap() else {
+            panic!("no page");
+        };
+        let contents = update.add(&Object::Stream {
+            dict: Default::default(),
+            data: page("new").1.into_bytes().into(),
+        });
+        entries.insert("Contents".into(), Object::Reference(contents));
+        let pages = crate::pdf_upright::page_ids(&first, 3).unwrap();
+        update.replace(pages[1], &Object::Dictionary(entries));
+        let second = update.open_pages(3).unwrap();
+        assert_eq!(read(&second), shown(["one", "new", "three"], "Helvetica"));
+
+        let mut update = Update::new(&second).unwrap();
+        let mut entries = second.load_object(ObjectRef::new(3, 0)).unwrap();
+        let Object::Dictionary(names) = &mut entries else {
+            panic!("no font");
+        };
+        names.insert("BaseFont".into(), Object::Name("Courier-Bold".into()));
+        update.replace(ObjectRef::new(3, 0), &entries);
+        let third = update.open_fonts(3).unwrap();
+        assert_eq!(read(&third), shown(["one", "new", "three"], "Courier-Bold"));
     }
 }

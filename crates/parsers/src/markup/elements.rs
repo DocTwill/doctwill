@@ -1,14 +1,16 @@
 //! Elements the Markdown converter drops, flattens or splits.
 use super::{
-    Node, Words, fenced,
+    Node, Words, fenced, hidden_columns,
     html::{hashes, marks, plain},
-    numeral, row_groups,
+    lists, row_groups,
 };
 use doctwill_core::Result;
 use htmd::{
     Element, HtmlToMarkdownBuilder,
     element_handler::{Context, HandlerResult, Handlers},
 };
+
+type Dom<'a> = htmd::node::Node<'a>;
 
 /// Register a function for each group of elements. Tables come separately,
 /// because they need a place to leave their cells.
@@ -26,19 +28,21 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
             "ix:hidden",
         ])
         .add_handler(vec!["sup", "sub", "del", "s", "strike", "q", "rt"], inline)
+        .add_handler(vec!["b", "strong", "i", "em"], emphasis)
         .add_handler(vec!["h1", "h2", "h3", "h4", "h5", "h6"], heading)
         .add_handler(vec!["div", "p"], titled)
         .add_handler(vec!["dt"], term)
         .add_handler(vec!["dd"], definition)
-        .add_handler(vec!["ol"], ordered)
-        .add_handler(vec!["li"], entry)
+        .add_handler(vec!["ol", "ul"], lists::list)
+        .add_handler(vec!["li"], lists::entry)
         .add_handler(vec!["a"], link)
+        .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
 }
 
 /// Text with its line ends and the space around them as single spaces.
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
     text.split('\n')
         .map(str::trim)
         .filter(|part| !part.is_empty())
@@ -47,7 +51,7 @@ fn line(text: &str) -> String {
 }
 
 /// Lines below the first one moved under it. Empty ones stay empty.
-fn indented(text: &str, margin: usize) -> String {
+pub(super) fn indented(text: &str, margin: usize) -> String {
     let mut result = String::with_capacity(text.len());
     for (i, line) in text.split_inclusive('\n').enumerate() {
         if i > 0 && !line.trim().is_empty() {
@@ -92,22 +96,157 @@ fn inline(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     Some(format!("{before}{start}{text}{end}{after}").into())
 }
 
-/// A line break does not end a heading.
+/// The sign around the text of an element that is bold or italic
+fn emphasized(node: &Dom) -> Option<&'static str> {
+    match node.tag_name()? {
+        "b" | "strong" => Some("**"),
+        "i" | "em" => Some("*"),
+        _ => None,
+    }
+}
+
+/// Whether the converter reads two elements as one, which it does if both hold nothing but text.
+fn combined(one: &Dom, two: &Dom) -> bool {
+    let text = |node: &Dom| {
+        let children = node.children();
+        children.len() == 1 && children.first().is_some_and(|child| child.text().is_some())
+    };
+    let attributes = |node: &Dom| {
+        let tag = node.opening_tag().unwrap_or_default();
+        tag.split_once(' ').map(|(_, rest)| rest.to_owned())
+    };
+    text(one) && text(two) && attributes(one) == attributes(two)
+}
+
+/// Whether no other sign stands where the text of an element begins or ends.
+fn unmarked(node: &Dom, end: bool) -> bool {
+    let sign = emphasized(node);
+    let mut inner = Some(node.clone());
+    while let Some(node) = inner {
+        if emphasized(&node).is_some_and(|other| Some(other) != sign) {
+            return false;
+        }
+        inner = if end {
+            node.last_child()
+        } else {
+            node.first_child()
+        };
+    }
+    true
+}
+
+/// Whether an element shows words, and no blocks, pictures or line breaks between them.
+fn worded(node: &Dom) -> bool {
+    const TAGS: [&str; 12] = [
+        "b", "strong", "i", "em", "u", "a", "span", "font", "small", "big", "sup", "sub",
+    ];
+    let mut words = false;
+    let mut nodes = vec![node.clone()];
+    while let Some(node) = nodes.pop() {
+        match node.tag_name() {
+            Some(tag) if TAGS.contains(&tag) => {
+                if Node::Html(node.clone()).hidden() {
+                    return false;
+                }
+                nodes.extend(std::iter::successors(node.first_child(), Dom::next_sibling));
+            }
+            Some(_) => return false,
+            None => words |= node.text().is_some_and(|text| !text.trim().is_empty()),
+        }
+    }
+    words
+}
+
+/// Bold and italic text. Programs write one text as several elements, side by side or one in the
+/// other, and signs between these would split its words.
+fn emphasis(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let sign = emphasized(el.node);
+    let same = |node: &Dom| emphasized(node) == sign;
+    let around = std::iter::successors(el.node.parent(), Dom::parent)
+        .take_while(|node| !matches!(node.tag_name(), None | Some("p" | "div" | "li" | "td")));
+    // In code, a sign would be a part of the text.
+    if el.context.literal || around.into_iter().any(|node| same(&node)) {
+        return Some(handlers.walk_children_content(el.node, el.context).into());
+    }
+    let mut text = handlers.fallback(el)?.content;
+    let sign = sign?;
+    let joined = |next: &Dom, beyond: Option<Dom>, end: bool| {
+        let apart = beyond.is_none_or(|beyond| !same(&beyond) || !combined(next, &beyond));
+        // The signs of both sides would run into one another.
+        let seam = || unmarked(el.node, end) || unmarked(next, !end);
+        same(next) && apart && worded(next) && worded(el.node) && seam()
+    };
+    let next = el.node.next_sibling();
+    if next.is_some_and(|next| joined(&next, next.next_sibling(), true))
+        && let Some(end) = text.rfind(sign)
+    {
+        text.replace_range(end..end + sign.len(), "");
+    }
+    let last = el.node.prev_sibling();
+    if last.is_some_and(|last| joined(&last, last.prev_sibling(), false))
+        && let Some(start) = text.find(sign)
+    {
+        text.replace_range(start..start + sign.len(), "");
+    }
+    Some(text.into())
+}
+
+/// Whether a text begins with a block that is no paragraph. The converter escapes such signs in
+/// the words of a page.
+fn begins_block(text: &str) -> bool {
+    let entry = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let signs = ["*   ", "* * *", "> ", "```", "\0", "\u{1}"];
+    entry.len() < text.len() && entry.starts_with(".  ")
+        || signs.iter().any(|sign| text.starts_with(sign))
+}
+
+/// A line break does not end a heading, but a list or a table in it does.
 fn heading(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let block = |node: &Dom| {
+        let blocks = ["ul", "ol", "dl", "pre", "blockquote", "hr", "table"];
+        node.tag_name().is_some_and(|tag| blocks.contains(&tag))
+    };
+    if !el.context.is_inline() && el.node.find(block).is_some() {
+        let body = handlers.walk_children_content(el.node, Context::BLOCK);
+        let body = body.trim_matches('\n');
+        let (words, below) = match begins_block(body) {
+            true => ("", body),
+            false => body.split_once("\n\n").unwrap_or((body, "")),
+        };
+        let level = usize::from(el.tag.as_bytes()[1] - b'0');
+        let words = headline(&format!("{} {}", "#".repeat(level), line(words)));
+        return Some(format!("{}\n\n{below}\n\n", words.unwrap_or_default()).into());
+    }
     let text = handlers.fallback(el)?.content;
     if el.context.is_inline() || text.contains('\0') {
         return Some(text.into());
     }
-    let text = line(&text);
+    headline(&line(&text)).map(HandlerResult::from)
+}
+
+/// A heading of its own, unless it has no words
+fn headline(text: &str) -> Option<String> {
     if text.trim_matches('#').trim().is_empty() {
         return None;
     }
-    let (signs, words) = text.split_at(hashes(&text));
-    Some(format!("\n\n{signs}{}\n\n", words.trim()).into())
+    let (signs, words) = text.split_at(hashes(text));
+    // A heading is bold as it is.
+    let words = words.trim();
+    let bold = words
+        .strip_prefix("**")
+        .and_then(|words| words.strip_suffix("**"))
+        .filter(|words| !words.is_empty() && !words.contains("**"));
+    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)))
 }
 
-/// Headings that only their role tells from other paragraphs.
+/// Headings that only their role tells from other paragraphs, and entries of lists that only
+/// their style tells.
 fn titled(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if !el.context.is_inline()
+        && let Some(entry) = lists::paragraph(handlers, el.node)
+    {
+        return Some(entry.into());
+    }
     if el.context.is_inline() || attribute(el.node, "role").as_deref() != Some("heading") {
         return handlers.fallback(el);
     }
@@ -145,56 +284,6 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     Some(format!("\n: {}", indented(body, 2)).into())
 }
 
-/// A list numbered with letters or Roman numerals, backwards or with gaps.
-fn ordered(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let style = attribute(el.node, "type")
-        .filter(|style| matches!(style.as_str(), "a" | "A" | "i" | "I"))
-        .unwrap_or_default();
-    let reversed = el.node.attr("reversed").is_some();
-    let children = el.node.children();
-    let entries = || children.iter().filter(|n| n.tag_name() == Some("li"));
-    if style.is_empty() && !reversed && !entries().any(|n| n.attr("value").is_some()) {
-        return handlers.fallback(el);
-    }
-    let number = |node: &htmd::node::Node, name| attribute(node, name)?.parse::<i32>().ok();
-    let first = if reversed {
-        entries().count() as i32
-    } else {
-        1
-    };
-    let mut next = number(el.node, "start").unwrap_or(first);
-    let mut parts = vec![];
-    for child in children.iter() {
-        let Some(result) = handlers.handle(&child, Context::BLOCK) else {
-            continue;
-        };
-        let text = result.content.trim_matches('\n');
-        if child.tag_name() != Some("li") {
-            parts.extend((!text.trim().is_empty()).then(|| text.to_owned()));
-            continue;
-        }
-        let value = number(&child, "value").unwrap_or(next);
-        next = value.saturating_add(if reversed { -1 } else { 1 });
-        parts.push(if style.is_empty() {
-            let mark = format!("{value}.  ");
-            format!("{mark}{}", indented(text, mark.len()))
-        } else {
-            format!("{}. {text}", numeral(&style, value))
-        });
-    }
-    // Markdown has no labels but numbers: each such entry is a paragraph.
-    let tight = style.is_empty() && !parts.iter().any(|part| part.contains("\n\n"));
-    let gap = if tight { "\n" } else { "\n\n" };
-    Some(format!("\n\n{}\n\n", parts.join(gap)).into())
-}
-
-/// An entry without content would leave a lone bullet.
-fn entry(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let result = handlers.fallback(el)?;
-    let bullet = result.content.trim_matches(['\n', ' ']) == "*";
-    (!bullet).then_some(result)
-}
-
 /// Where a link leads, unless only a script or this page knows.
 fn target(href: &str) -> Option<String> {
     let href: String = href
@@ -228,6 +317,36 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     // Blocks inside of a link stay blocks.
     let body = handlers.walk_children_content(el.node, el.context);
     linked(el, body)
+}
+
+/// Image-map hotspot labels, linked when they point to a destination.
+fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if !announced(el) {
+        return None;
+    }
+    let label = attribute(el.node, "alt")
+        .or_else(|| attribute(el.node, "aria-label"))
+        .or_else(|| attribute(el.node, "title"))?;
+    let url = el
+        .node
+        .attr("href")
+        .and_then(|href| target(&href))
+        .filter(|_| !el.context.literal);
+    let words = literal(&label);
+    let text = match url {
+        Some(url) => {
+            let escaped = words.replace('[', "\\[").replace(']', "\\]");
+            let title = title(el, &label);
+            let same = |address: &str| address.strip_suffix('/').unwrap_or(address) == label;
+            if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
+                words
+            } else {
+                format!("[{escaped}]({url}{title})")
+            }
+        }
+        None => words,
+    };
+    Some(format!(" {text} ").into())
 }
 
 pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
@@ -336,10 +455,17 @@ pub(super) fn shown(node: &Node) -> Result<Option<String>> {
             Some(options.join(" / "))
         }
         "svg" => {
+            if svg_display_none(node) {
+                return Ok(Some(String::new()));
+            }
+            let visible = svg_visible(node, true);
             let mut words = Words::default();
-            labels(node, "text", &mut words)?;
-            if words.text.is_empty() && node.attr("aria-hidden").as_deref() != Some("true") {
-                labels(node, "title", &mut words)?;
+            labels(node, "text", visible, &mut words, 1)?;
+            if words.text.is_empty()
+                && visible
+                && node.attr("aria-hidden").as_deref() != Some("true")
+            {
+                labels(node, "title", true, &mut words, 1)?;
             }
             Some(words.finish())
         }
@@ -370,13 +496,81 @@ fn choices(node: &Node, options: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn labels<'a>(node: &Node<'a>, tag: &str, words: &mut Words<'a>) -> Result<()> {
+/// Whether an SVG element is removed from rendering by a `display="none"`
+/// presentation attribute (which descendants cannot undo, unlike `visibility`).
+fn svg_display_none(node: &Node) -> bool {
+    node.attr("display")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+}
+
+/// Effective SVG visibility from inline CSS `style` (higher precedence) or the
+/// SVG `visibility` presentation attribute, inheriting from the parent when unset.
+fn svg_visible(node: &Node, inherited: bool) -> bool {
+    if let Some(v) = super::unseen::visibility(node.attr("style").as_deref()) {
+        return v;
+    }
+    match node.attr("visibility").as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") => false,
+        Some(v) if v.eq_ignore_ascii_case("visible") => true,
+        _ => inherited,
+    }
+}
+
+fn svg_text<'a>(node: &Node<'a>, visible: bool, words: &mut Words<'a>, depth: usize) -> Result<()> {
+    if depth > 160 {
+        return Err(doctwill_core::Error::Limit("markup_depth", 160));
+    }
+    for child in node.children() {
+        match &child {
+            Node::Html(n) if n.text().is_some() => {
+                if visible && let Some(text) = n.text() {
+                    words.flow(&text, false);
+                }
+            }
+            Node::Xml(n) if n.is_text() => {
+                if visible {
+                    words.flow(n.text().unwrap_or_default(), true);
+                }
+            }
+            _ if child.tag().is_empty() => {}
+            _ => {
+                if child.hidden()
+                    || svg_display_none(&child)
+                    || super::xml::svg_definition(child.tag())
+                {
+                    continue;
+                }
+                let child_visible = svg_visible(&child, visible);
+                svg_text(&child, child_visible, words, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn labels<'a>(
+    node: &Node<'a>,
+    tag: &str,
+    visible: bool,
+    words: &mut Words<'a>,
+    depth: usize,
+) -> Result<()> {
+    if depth > 160 {
+        return Err(doctwill_core::Error::Limit("markup_depth", 160));
+    }
     for child in node.children().filter(|n| !n.hidden()) {
+        if child.tag().is_empty() || svg_display_none(&child) {
+            continue;
+        }
+        let child_visible = svg_visible(&child, visible);
         if child.tag() == tag {
-            child.text(words, 1)?;
-            words.text.push(' ');
-        } else {
-            labels(&child, tag, words)?;
+            let before = words.text.len();
+            svg_text(&child, child_visible, words, depth + 1)?;
+            if words.text.len() > before {
+                words.text.push(' ');
+            }
+        } else if !super::xml::svg_definition(child.tag()) {
+            labels(&child, tag, child_visible, words, depth + 1)?;
         }
     }
     Ok(())
@@ -455,31 +649,67 @@ fn listing(
     }
 }
 
-/// Whether a table only places the parts of a page: it has no cell with text
-/// of its own, or at most one row has columns and a cell holds several blocks.
-pub(super) fn arranges(table: &Node) -> Result<bool> {
+/// Whether a table only places the parts of a page. A browser tells it by the same signs: nothing
+/// in it is declared as data, and
+/// - no cell has text of its own, only tables or pictures without words, or
+/// - no row has two cells with something in them, so nothing stands beside anything, or
+/// - only one row has, and a cell holds several blocks.
+pub(super) fn arranges(table: &Node) -> bool {
+    // Only the reader of a data table leaves out the columns that the page hides.
+    if !hidden_columns(table).is_empty() {
+        return false;
+    }
     if matches!(table.attr("role").as_deref(), Some("presentation" | "none")) {
-        return Ok(true);
+        return true;
     }
     let declared = |n: Node| matches!(n.tag(), "caption" | "thead" | "tfoot");
-    if table.number("border").is_some_and(|n| n > 0) || table.children().any(declared) {
-        return Ok(false);
-    }
-    let (mut columns, mut text, mut parts) = (0, false, false);
+    let mut declared =
+        table.number("border").is_some_and(|n| n > 0) || table.children().any(declared);
+    let (mut cells, mut heads, mut columns) = (0, 0, 0);
+    let (mut text, mut parts) = (false, false);
     for row in row_groups(table).into_iter().flatten() {
-        let mut cells = 0;
+        let mut filled = 0;
         for cell in row.children().filter(|n| !n.hidden()) {
             match cell.tag() {
-                "th" => return Ok(false),
-                "td" => cells += 1,
+                "th" => heads += 1,
+                "td" => (),
                 _ => continue,
             }
-            text = text || !cell.value(&mut vec![])?.is_empty();
+            cells += 1;
+            let own = shows(&cell, false);
+            text |= own;
+            filled += usize::from(own || shows(&cell, true));
             parts = parts || blocks(&cell, 2) > 1;
         }
-        columns += usize::from(cells > 1);
+        columns += usize::from(filled > 1);
+        // A header cell names what other cells hold.
+        declared |= heads > 0 && cells > heads;
+        if cells > 1 && declared || text && columns > 1 {
+            return false;
+        }
     }
-    Ok(!text || columns < 2 && parts)
+    cells == 1 || !declared && (!text || columns == 0 || columns == 1 && parts)
+}
+
+/// Whether anything in an element shows: words, the words of a picture, or a field. With `tables`,
+/// also in the tables inside.
+fn shows(node: &Node, tables: bool) -> bool {
+    node.children().any(|child| {
+        if let Node::Html(n) = &child
+            && let Some(text) = n.text()
+        {
+            return !super::blank(&text);
+        }
+        match child.tag() {
+            "" => false,
+            "table" if !tables => false,
+            _ if child.hidden() || child.copy() => false,
+            "img" | "area" | "input" | "select" | "svg" | "math" => {
+                child.value(&mut vec![]).is_ok_and(|text| !text.is_empty())
+            }
+            _ => shows(&child, tables),
+        }
+    })
 }
 
 /// Elements that begin on a line of their own.

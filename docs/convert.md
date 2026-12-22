@@ -18,7 +18,7 @@ These examples run with `pip install doctwill`. The converter needs no Python ex
 
 ## What goes in
 
-`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
+`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, include_macro_source=False)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
 
 A recognized signature usually determines the reader. A Markdown file named `report.pdf` is read as Markdown and `convert()` emits a `doctwill.DocumentWarning`. Text formats without a signature can use a recognized text extension. For example, CSV data named `notes.txt` reads as plain text. With no recognized text extension, DocTwill samples the contents. When text has no declared encoding, DocTwill uses UTF-8 if valid and reports any inferred encoding or replacement of damaged bytes. `load`, `ingest` and the command line use the same format detection and decoding for documents. Streaming chooses by extension. [Streaming rows and records](loaders.md#streaming-rows-and-records)
 
@@ -38,6 +38,13 @@ A part that the text can do without costs only what it held, with a warning that
 | CAD drawings | DXF (text or binary), DWG |
 | Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
 | Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
+
+Templates, add-ins and flat XML files count as the documents that they hold:
+
+- Excel: `.xltx`, `.xltm`, `.xlam`, `.xlt` and `.xla`. The sheets of an add-in are read like those of a workbook, although Excel does not show them. A sheet, row or column that the file itself hides stays out, as in a workbook.
+- Word: `.docm`, `.dotx`, `.dotm` and `.dot`.
+- PowerPoint: `.pptm`, `.potx`, `.potm`, `.ppsx`, `.ppsm`, `.pot` and `.ppa`.
+- OpenDocument: `.ott`, `.odm`, `.oth`, `.fodt`, `.ots`, `.fods`, `.otp` and `.fodp`.
 
 Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` share a format name. The reader renders supported drawing commands with local fonts and reports skipped records or unavailable fonts. An uncompressed SVG document keeps its existing XML or plain text. OCR and PNG export render a [limited set of SVG elements](ocr.md#every-picture-like-object). An empty metafile or EPS file without a supported preview can return identifying metadata and a warning. A request for its pixels, including OCR or image export, can raise `UnsupportedFormatError`. Archives contain separate documents and have their own batch limits. [Reading pictures](ocr.md#every-picture-like-object) · [Batch limits](loaders.md#reading-many-files)
 
@@ -70,7 +77,7 @@ Each chunk is a plain dictionary that `json.dumps` takes.
 
 `size` counts ordinary o200k tokens, as `chunk_size` does for `ingest()`. The default is 4,096 and the minimum is 4, enough for any one character. A row, section or slide can end a passage early. `size` and `layers` apply to chunks. `convert(..., to="chunks")` and `ingest()` give the same passages.
 
-Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
+Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet or macro passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
 
 Only chunk output accepts a custom `size` or `layers`. Pass a single layer name or a nonempty iterable to select from these views.
 
@@ -110,7 +117,7 @@ All outputs include recognized text. Structured outputs also identify the source
 
 ## Many files
 
-Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
+Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
 
 By default four workers read ahead, or one when you pass your own recognizer or recording callback. An explicit worker count takes precedence. `max_batch_bytes` defaults to 256 MiB and controls admission of new inputs while earlier ones are being read or waiting for delivery. A single file runs on the caller. [Batch memory and closing](loaders.md#reading-many-files)
 

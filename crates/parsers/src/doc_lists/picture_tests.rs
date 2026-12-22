@@ -243,3 +243,354 @@ fn a_floating_picture_is_hidden_by_its_anchor_or_its_drawing() {
         );
     }
 }
+
+fn emf_record(kind: u32, payload: &[u8]) -> Vec<u8> {
+    let pad = (4 - (payload.len() % 4)) % 4;
+    let size = (8 + payload.len() + pad) as u32;
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend(kind.to_le_bytes());
+    out.extend(size.to_le_bytes());
+    out.extend(payload);
+    out.resize(size as usize, 0);
+    out
+}
+
+fn emf_text(text: &str) -> Vec<u8> {
+    let mut font = Vec::new();
+    font.extend(1u32.to_le_bytes());
+    font.extend((-20i32).to_le_bytes());
+    font.extend([0i32; 3].into_iter().flat_map(i32::to_le_bytes));
+    font.extend(400i32.to_le_bytes());
+    font.extend([0u8; 8]);
+    let mut face = [0u8; 64];
+    for (i, u) in "Arial".encode_utf16().enumerate() {
+        face[2 * i..2 * i + 2].copy_from_slice(&u.to_le_bytes());
+    }
+    font.extend(face);
+    let create_font = emf_record(82, &font);
+    let select_font = emf_record(37, &1u32.to_le_bytes());
+
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut raw: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let pad = (4 - (raw.len() % 4)) % 4;
+    raw.resize(raw.len() + pad, 0);
+    let mut ext = Vec::new();
+    for v in [0i32, 0, 319, 159] {
+        ext.extend(v.to_le_bytes());
+    }
+    ext.extend(1u32.to_le_bytes());
+    ext.extend(1.0f32.to_le_bytes());
+    ext.extend(1.0f32.to_le_bytes());
+    ext.extend(10i32.to_le_bytes());
+    ext.extend(40i32.to_le_bytes());
+    ext.extend((units.len() as u32).to_le_bytes());
+    ext.extend(76u32.to_le_bytes());
+    ext.extend(0u32.to_le_bytes());
+    ext.extend([0i32; 4].into_iter().flat_map(i32::to_le_bytes));
+    ext.extend(((76 + raw.len()) as u32).to_le_bytes());
+    ext.extend(raw);
+    for _ in 0..units.len() {
+        ext.extend(10u32.to_le_bytes());
+    }
+    let text_rec = emf_record(84, &ext);
+    let eof = emf_record(
+        14,
+        &[0u32, 16, 20]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let body = [create_font, select_font, text_rec, eof].concat();
+
+    let mut head = Vec::new();
+    for v in [0i32, 0, 319, 159, 0, 0, 8467, 4233] {
+        head.extend(v.to_le_bytes());
+    }
+    head.extend(b" EMF");
+    head.extend(0x10000u32.to_le_bytes());
+    head.extend(((88 + body.len()) as u32).to_le_bytes());
+    head.extend(5u32.to_le_bytes());
+    head.extend(12u16.to_le_bytes());
+    head.extend(0u16.to_le_bytes());
+    for v in [0u32, 0, 0] {
+        head.extend(v.to_le_bytes());
+    }
+    for v in [960i32, 960, 254, 254] {
+        head.extend(v.to_le_bytes());
+    }
+    [emf_record(1, &head), body].concat()
+}
+
+fn emf_blip(emf: &[u8]) -> Vec<u8> {
+    let mut body = vec![7u8; 16];
+    body.extend((emf.len() as u32).to_le_bytes());
+    for v in [0i32, 0, 320, 160, 320, 160] {
+        body.extend(v.to_le_bytes());
+    }
+    body.extend((emf.len() as u32).to_le_bytes());
+    body.extend([0xfe, 0xfe]);
+    body.extend(emf);
+    record(0xf01a, 0x3d4 << 4, &body)
+}
+
+fn emf_picf(
+    emf: &[u8],
+    goal: (i16, i16),
+    picmid_crop_right: i16,
+    fopt_crop: Option<i32>,
+) -> Vec<u8> {
+    let mut data = vec![0u8; 68];
+    data[4] = 68;
+    data[6] = 0x64;
+    data[28..30].copy_from_slice(&goal.0.to_le_bytes());
+    data[30..32].copy_from_slice(&goal.1.to_le_bytes());
+    data[32..34].copy_from_slice(&1000u16.to_le_bytes());
+    data[34..36].copy_from_slice(&1000u16.to_le_bytes());
+    data[40..42].copy_from_slice(&picmid_crop_right.to_le_bytes());
+    let sp_body = if let Some(crop) = fopt_crop {
+        let mut props = Vec::new();
+        props.extend(0x0103u16.to_le_bytes());
+        props.extend((crop as u32).to_le_bytes());
+        record(0xf00b, (1 << 4) | 3, &props)
+    } else {
+        Vec::new()
+    };
+    data.extend(record(0xf004, 15, &sp_body));
+    data.extend(emf_blip(emf));
+    let len = data.len();
+    put(&mut data, 0, len);
+    data
+}
+
+#[test]
+fn binary_doc_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size() {
+    // Uncropped inline EMF -> text extracted.
+    let ok = emf_picf(&emf_text("SEENdoc"), (2000, 1000), 0, None);
+    let doc = super::load(make("\x01Intro", &[run(0, &[])], &ok, |_, _| {}));
+    assert!(doc.content.contains("Intro") && doc.content.contains("SEENdoc"));
+    assert!(!doc.metadata.fields.contains_key("incomplete"));
+
+    // Cropped via PICMID dxaCropRight -> withheld.
+    let picmid_crop = emf_picf(&emf_text("LEAKpicmid"), (2000, 1000), 200, None);
+    let doc = super::load(make("\x01Intro", &[run(0, &[])], &picmid_crop, |_, _| {}));
+    assert!(!doc.content.contains("LEAKpicmid"));
+    assert!(
+        doc.warnings
+            .iter()
+            .any(|w| w.contains("parts of it may be hidden"))
+    );
+
+    // Cropped via Escher FOPT cropFromRight (0x0103) -> withheld.
+    let fopt_crop = emf_picf(&emf_text("LEAKfopt"), (2000, 1000), 0, Some(6554));
+    let doc = super::load(make("\x01Intro", &[run(0, &[])], &fopt_crop, |_, _| {}));
+    assert!(!doc.content.contains("LEAKfopt"));
+    assert!(
+        doc.warnings
+            .iter()
+            .any(|w| w.contains("parts of it may be hidden"))
+    );
+
+    // Zero-size PICMID (dxaGoal == 0) -> withheld.
+    let zero = emf_picf(&emf_text("LEAKzero"), (0, 1000), 0, None);
+    let doc = super::load(make("\x01Intro", &[run(0, &[])], &zero, |_, _| {}));
+    assert!(!doc.content.contains("LEAKzero"));
+    assert!(
+        doc.warnings
+            .iter()
+            .any(|w| w.contains("parts of it may be hidden"))
+    );
+
+    // Floating EMF: uncropped positive FSPA -> read; zero-size FSPA or FOPT crop -> withheld.
+    for (bounds, crop, expected_seen) in [
+        ([0i32, 0, 2000, 1000], None, true),
+        ([0i32, 0, 0, 1000], None, false),
+        ([0i32, 0, 2000, 1000], Some(6554), false),
+    ] {
+        let data = emf_blip(&emf_text("FLOATdoc"));
+        let doc = super::load(make("\x08P", &[vec![0x55, 8, 1]], &data, |doc, table| {
+            let mut plc = [0u8; 34];
+            put(&mut plc, 4, 3);
+            put(&mut plc, 8, 107);
+            for (i, v) in bounds.into_iter().enumerate() {
+                plc[12 + 4 * i..16 + 4 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            append(doc, table, 0x1da, &plc);
+            let mut entry = vec![0u8; 36];
+            entry[2..18].fill(7);
+            let store = record(0xf001, 31, &record(0xf007, 2, &entry));
+            let mut art = record(0xf000, 15, &store);
+            let mut props = vec![4, 0x41, 1, 0, 0, 0];
+            let mut count = 1u16;
+            if let Some(c) = crop {
+                props.extend(0x0103u16.to_le_bytes());
+                props.extend((c as u32).to_le_bytes());
+                count += 1;
+            }
+            let shape = record(
+                0xf004,
+                15,
+                &[
+                    record(0xf00a, 2, &[107, 0, 0, 0, 0, 0, 0, 0]),
+                    record(0xf00b, (count << 4) | 3, &props),
+                ]
+                .concat(),
+            );
+            art.push(0);
+            art.extend(record(0xf002, 15, &record(0xf003, 15, &shape)));
+            append(doc, table, 0x22a, &art);
+        }));
+        assert_eq!(doc.content.contains("FLOATdoc"), expected_seen);
+    }
+}
+
+#[test]
+fn binary_doc_withholds_tiny_hidden_group_unanchored_and_style_hidden_metafiles() {
+    // 1. Sub-point inline PICF (19x24 twips = < 1 pt, as LibreOffice writes for 0x0) -> withheld.
+    let mut tiny_picf = emf_picf(&emf_text("LEAKtinypicf"), (9600, 4800), 0, None);
+    tiny_picf[32..34].copy_from_slice(&2u16.to_le_bytes());
+    tiny_picf[34..36].copy_from_slice(&5u16.to_le_bytes());
+    let doc = super::load(make("\x01Intro", &[run(0, &[])], &tiny_picf, |_, _| {}));
+    assert!(!doc.content.contains("LEAKtinypicf"));
+    assert!(
+        doc.warnings
+            .iter()
+            .any(|w| w.contains("parts of it may be hidden"))
+    );
+
+    // 2. Sub-point floating FSPA (1x1 twip) -> withheld.
+    let data = emf_blip(&emf_text("LEAKtinyfspa"));
+    let doc = super::load(make("\x08P", &[vec![0x55, 8, 1]], &data, |doc, table| {
+        let mut plc = [0u8; 34];
+        put(&mut plc, 4, 3);
+        put(&mut plc, 8, 107);
+        for (i, v) in [0i32, 0, 1, 1].into_iter().enumerate() {
+            plc[12 + 4 * i..16 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        append(doc, table, 0x1da, &plc);
+        let mut entry = vec![0u8; 36];
+        entry[2..18].fill(7);
+        let store = record(0xf001, 31, &record(0xf007, 2, &entry));
+        let mut art = record(0xf000, 15, &store);
+        let props = vec![4, 0x41, 1, 0, 0, 0];
+        let shape = record(
+            0xf004,
+            15,
+            &[
+                record(0xf00a, 2, &[107, 0, 0, 0, 0, 0, 0, 0]),
+                record(0xf00b, (1 << 4) | 3, &props),
+            ]
+            .concat(),
+        );
+        art.push(0);
+        art.extend(record(0xf002, 15, &record(0xf003, 15, &shape)));
+        append(doc, table, 0x22a, &art);
+    }));
+    assert!(!doc.content.contains("LEAKtinyfspa"));
+
+    // 3. Unanchored floating EMF (no 0x08 anchor in text!) -> must fail closed and NOT leak.
+    let data = emf_blip(&emf_text("LEAKunanchored"));
+    let doc = super::load(make("PlainText", &[], &data, |doc, table| {
+        let mut plc = [0u8; 34];
+        put(&mut plc, 4, 3);
+        put(&mut plc, 8, 107);
+        for (i, v) in [0i32, 0, 2000, 1000].into_iter().enumerate() {
+            plc[12 + 4 * i..16 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        append(doc, table, 0x1da, &plc);
+        let mut entry = vec![0u8; 36];
+        entry[2..18].fill(7);
+        let store = record(0xf001, 31, &record(0xf007, 2, &entry));
+        let mut art = record(0xf000, 15, &store);
+        let props = vec![4, 0x41, 1, 0, 0, 0];
+        let shape = record(
+            0xf004,
+            15,
+            &[
+                record(0xf00a, 2, &[107, 0, 0, 0, 0, 0, 0, 0]),
+                record(0xf00b, (1 << 4) | 3, &props),
+            ]
+            .concat(),
+        );
+        art.push(0);
+        art.extend(record(0xf002, 15, &record(0xf003, 15, &shape)));
+        append(doc, table, 0x22a, &art);
+    }));
+    assert!(!doc.content.contains("LEAKunanchored"));
+
+    // 4. Floating EMF inside a hidden Escher group (fHidden on group shape) -> must NOT leak.
+    let data = emf_blip(&emf_text("LEAKdocgroup"));
+    let doc = super::load(make("\x08P", &[vec![0x55, 8, 1]], &data, |doc, table| {
+        let mut plc = [0u8; 34];
+        put(&mut plc, 4, 3);
+        put(&mut plc, 8, 200);
+        for (i, v) in [0i32, 0, 2000, 1000].into_iter().enumerate() {
+            plc[12 + 4 * i..16 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        append(doc, table, 0x1da, &plc);
+        let mut entry = vec![0u8; 36];
+        entry[2..18].fill(7);
+        let store = record(0xf001, 31, &record(0xf007, 2, &entry));
+        let mut art = record(0xf000, 15, &store);
+        let patriarch = record(0xf004, 15, &record(0xf00a, 2, &[1, 0, 0, 0, 0x05, 0, 0, 0]));
+        let mut grp_props = vec![0xbf, 3, 0, 0, 0, 0];
+        put(&mut grp_props, 2, 0x20002);
+        let grp_head = record(
+            0xf004,
+            15,
+            &[
+                record(0xf00a, 2, &[200, 0, 0, 0, 0x01, 0, 0, 0]),
+                record(0xf00b, (1 << 4) | 3, &grp_props),
+            ]
+            .concat(),
+        );
+        let child_anchor: Vec<u8> = [0i32, 0, 1000, 1000]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect();
+        let child_shape = record(
+            0xf004,
+            15,
+            &[
+                record(0xf00a, 2, &[201, 0, 0, 0, 0x02, 0, 0, 0]),
+                record(0xf00b, (1 << 4) | 3, &[4, 0x41, 1, 0, 0, 0]),
+                record(0xf00f, 0, &child_anchor),
+            ]
+            .concat(),
+        );
+        let inner_grp = record(0xf003, 15, &[grp_head, child_shape].concat());
+        art.push(0);
+        art.extend(record(
+            0xf002,
+            15,
+            &record(0xf003, 15, &[patriarch, inner_grp].concat()),
+        ));
+        append(doc, table, 0x22a, &art);
+    }));
+    assert!(!doc.content.contains("LEAKdocgroup"));
+
+    // 5. Vanished inline picture character (sprmCFVanish=1) & hidden character style (STSH) -> 0 LEAK.
+    let ok_v = emf_picf(&emf_text("LEAKvanish01"), (2000, 1000), 0, None);
+    let doc = super::load(make("\x01Body", &[run(0, &[0x3c, 8, 1])], &ok_v, |_, _| {}));
+    assert!(!doc.content.contains("LEAKvanish01"));
+    assert_eq!(doc.metadata.fields["hidden_content"]["pictures"], 1);
+
+    let ok_s = emf_picf(&emf_text("LEAKcharstyle"), (2000, 1000), 0, None);
+    let style = |doc: &mut [u8], table: &mut Vec<u8>| {
+        let mut sheet = vec![4, 0, 2, 0, 10, 0, 0, 0];
+        let mut entry = vec![0; 14];
+        entry[2..4].copy_from_slice(&0xfff2u16.to_le_bytes());
+        entry[4] = 1;
+        entry.extend([3, 0, 0x3c, 8, 1, 0]);
+        sheet.extend((entry.len() as u16).to_le_bytes());
+        sheet.extend(entry);
+        append(doc, table, 0xa2, &sheet)
+    };
+    let doc = super::load(make(
+        "\x01Body",
+        &[run(0, &[0x30, 0x4a, 1, 0])],
+        &ok_s,
+        style,
+    ));
+    assert!(!doc.content.contains("LEAKcharstyle"));
+    assert_eq!(doc.metadata.fields["hidden_content"]["pictures"], 1);
+}

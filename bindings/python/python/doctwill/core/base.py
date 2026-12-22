@@ -108,6 +108,33 @@ class DocumentFormat(Enum):
     EMZ = "emz"
     WMZ = "wmz"
     SVGZ = "svgz"
+    DOT = "dot"
+    POT = "pot"
+    DOCM = "docm"
+    DOTX = "dotx"
+    DOTM = "dotm"
+    PPTM = "pptm"
+    POTX = "potx"
+    POTM = "potm"
+    PPSX = "ppsx"
+    PPSM = "ppsm"
+
+    # Templates, add-ins, master documents and flat XML files. Native metadata has the name of the
+    # format that they hold, for example "xlsx" for a .xltx file.
+    XLTX = "xltx"
+    XLTM = "xltm"
+    XLAM = "xlam"
+    XLT = "xlt"
+    XLA = "xla"
+    PPA = "ppa"
+    OTT = "ott"
+    ODM = "odm"
+    OTH = "oth"
+    OTS = "ots"
+    OTP = "otp"
+    FODT = "fodt"
+    FODS = "fods"
+    FODP = "fodp"
 
 
 class OutputFormat(Enum):

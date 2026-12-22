@@ -5,7 +5,9 @@
 //! shows, Word shows what is left of the paragraph at the start of the next one,
 //! with the properties of that one. The shared reader keeps every paragraph, so
 //! a list item that Word does not show would take a line and a number. Here such
-//! paragraphs are joined to the next one in the document part.
+//! paragraphs are joined to the next one in the document part. A drop cap, the large
+//! first letter of a paragraph, stands in a paragraph of its own and is joined too:
+//! nobody finds `Once` in `O` and `nce`.
 use super::numbering::{Properties, is_on, next, reader, setting};
 use super::package::{self, Edits};
 use quick_xml::events::Event;
@@ -36,6 +38,7 @@ struct Chain {
     /// Each paragraph whole, with the empty paragraph that can stand in its place.
     whole: Vec<(Range<usize>, String)>,
     shown: bool,
+    noted: bool,
 }
 
 struct Paragraph {
@@ -47,6 +50,8 @@ struct Paragraph {
     hidden: bool,
     /// Some text or picture of the paragraph shows.
     shown: bool,
+    /// It holds the mark of a comment that shows.
+    noted: bool,
     /// The empty paragraph of the same name.
     blank: String,
     /// Paragraphs before it that it takes in.
@@ -69,6 +74,7 @@ pub(super) fn join(xml: &str, hidden: &mut usize) -> Option<String> {
     if !["vanish", "del", "moveFrom"]
         .iter()
         .any(|name| holds(xml, name))
+        && memchr::memmem::find(xml.as_bytes(), b"dropCap").is_none()
     {
         return None;
     }
@@ -127,10 +133,17 @@ pub(super) fn join(xml: &str, hidden: &mut usize) -> Option<String> {
                     }
                     "t" | "drawing" | "pict" | "object" if !hidden_run && deleted == 0 => {
                         stretch = false;
-                        if let Some(paragraph) =
-                            open.iter_mut().rev().find_map(|o| o.paragraph.as_mut())
-                        {
+                        if let Some(paragraph) = innermost(&mut open) {
                             paragraph.shown = true;
+                        }
+                    }
+                    // The mark of a note is text. That of a comment only has a place.
+                    "footnoteReference" | "endnoteReference" | "commentReference"
+                        if !hidden_run && deleted == 0 =>
+                    {
+                        if let Some(paragraph) = innermost(&mut open) {
+                            paragraph.shown |= name != "commentReference";
+                            paragraph.noted |= name == "commentReference";
                         }
                     }
                     _ => {}
@@ -144,6 +157,7 @@ pub(super) fn join(xml: &str, hidden: &mut usize) -> Option<String> {
                         removed: false,
                         hidden: false,
                         shown: false,
+                        noted: false,
                         blank: blank_of(tag.name().as_ref()),
                         chain: None,
                     });
@@ -180,10 +194,15 @@ pub(super) fn join(xml: &str, hidden: &mut usize) -> Option<String> {
     (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
 
+/// The paragraph that the element read last stands in.
+fn innermost(open: &mut [Open]) -> Option<&mut Paragraph> {
+    open.iter_mut().rev().find_map(|o| o.paragraph.as_mut())
+}
+
 /// Whether `xml` can hold an element of this local name, in any namespace.
 fn holds(xml: &str, name: &str) -> bool {
     let bytes = xml.as_bytes();
-    xml.match_indices(name).any(|(at, _)| {
+    memchr::memmem::find_iter(bytes, name).any(|at| {
         let before = at.checked_sub(1).map(|i| bytes[i]);
         let after = bytes.get(at + name.len()).copied();
         matches!(before, Some(b'<' | b':'))
@@ -200,6 +219,7 @@ fn paragraph(name: &str, start: usize, end: usize, chain: Chain) -> Paragraph {
         removed: false,
         hidden: false,
         shown: false,
+        noted: false,
         blank: blank_of(name),
         chain: Some(chain),
     }
@@ -228,6 +248,7 @@ fn ended(
             chain.cuts.extend([paragraph.head, end]);
             chain.whole.push(whole);
             chain.shown |= paragraph.shown;
+            chain.noted |= paragraph.noted;
             Some(chain)
         }
         Some(chain) => {
@@ -243,6 +264,7 @@ fn ended(
             cuts: vec![end],
             whole: vec![whole],
             shown: paragraph.shown,
+            noted: paragraph.noted,
         }),
         None => None,
     }
@@ -250,7 +272,7 @@ fn ended(
 
 /// No paragraph follows the chain. If nothing of it shows, it leaves nothing.
 fn blank(edits: &mut Edits, chain: Chain) {
-    if !chain.shown {
+    if !chain.shown && !chain.noted {
         edits.extend(chain.whole);
     }
 }

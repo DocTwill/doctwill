@@ -1,7 +1,29 @@
 //! Construct citable line spans without duplicating the text in each block.
 use doctwill_core::{Builder, Kind, Result, Source};
 use regex::Regex;
+use std::iter::{Enumerate, Peekable};
+use std::str::Split;
 use std::sync::LazyLock;
+
+mod drawn;
+mod markdown;
+mod plain;
+pub use markdown::front_matter;
+
+type Lines<'a> = Peekable<Enumerate<Split<'a, char>>>;
+
+/// The number of words between white space.
+fn words(text: &str) -> usize {
+    if !text.is_ascii() {
+        return text.split_whitespace().count();
+    }
+    let space = |b: u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let text = text.as_bytes();
+    let first = usize::from(text.first().is_some_and(|b| !space(*b)));
+    let next = text.get(1..).unwrap_or_default();
+    let pairs = text.iter().zip(next);
+    first + pairs.filter(|(a, b)| space(**a) & !space(**b)).count()
+}
 
 /// Whether every letter of a line is a capital, and there is one.
 fn capitals(line: &str) -> bool {
@@ -46,25 +68,56 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
     let mut lines = 0;
     let mut headings = 0;
     let mut fence: Option<(char, usize)> = None;
+    let mut front = markdown && front_matter(input).is_some();
+    let mut titles = plain::Titles::new(input);
+    let mut tables = drawn::Tables::new(input);
+    // Whether the next line only underlines this one
+    let mut rule = false;
+    let mut written = false;
+    // Whether an empty line has to follow, since a table ends at one
+    let mut parted = false;
     // Each line is judged beside the lines before and after it.
     let mut previous: Option<&str> = None;
     let mut rest = input.split('\n').enumerate().peekable();
     while let Some((i, line)) = rest.next() {
         let before = previous.replace(line);
-        if i > 0 {
+        // Plain text gets the mark of a heading instead of the lines around a title.
+        if !markdown && (std::mem::take(&mut rule) || plain::above(line, &rest)) {
+            lines += 1;
+            continue;
+        }
+        if !markdown && let Some(table) = tables.read(out, line, i, &mut rest) {
+            lines += table.lines.end - i;
+            while let Some((_, line)) = rest.next_if(|(at, _)| *at < table.lines.end) {
+                previous = Some(line);
+            }
+            table.write(out)?;
+            (written, parted) = (true, true);
+            continue;
+        }
+        if std::mem::replace(&mut written, true) {
+            out.append("\n")?;
+        }
+        if std::mem::take(&mut parted) && !line.trim().is_empty() {
             out.append("\n")?;
         }
         lines += 1;
-        if line.trim().is_empty() {
+        let s = line.trim_start();
+        if s.is_empty() || std::mem::take(&mut rule) {
             out.append(line)?;
             continue;
         }
-        let s = line.trim_start();
         let start = out.doc.content.len();
         let mut kind = Kind::Text;
         let mut level = None;
+        // The title of the whole text and the number of its lines
+        let mut whole = None;
         if markdown {
-            if let Some((ch, n)) = fence {
+            let next = rest.peek().map(|&(_, next)| next);
+            if front {
+                front = i == 0 || !markdown::ends_front_matter(line);
+                previous = previous.filter(|_| front);
+            } else if let Some((ch, n)) = fence {
                 kind = Kind::Code;
                 if s.starts_with(ch)
                     && s.len() - s.trim_start_matches(ch).len() >= n
@@ -76,6 +129,14 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                 let ch = s.as_bytes()[0] as char;
                 fence = Some((ch, s.len() - s.trim_start_matches(ch).len()));
                 kind = Kind::Code;
+            } else if let Some(names) = next.and_then(|next| markdown::header(line, next)) {
+                lines += markdown::table(out, line, i, &names, &mut rest)?;
+                continue;
+            } else if let Some(depth) =
+                next.and_then(|next| markdown::underlined(before, line, next))
+            {
+                level = Some(depth);
+                rule = true;
             } else {
                 let rest = s.trim_start_matches('#');
                 let depth = s.len() - rest.len();
@@ -83,35 +144,54 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                     level = Some(depth as u8);
                 }
             }
+        } else if headings == 0
+            && i < plain::OPENING
+            && before.is_none_or(|line| line.trim().is_empty())
+            && let Some((title, count)) = plain::centered(input, line, &mut rest)
+        {
+            lines += count - 1;
+            level = Some(1);
+            whole = Some((title, count));
+        } else if let Some((depth, underlined)) = titles.level(before, line, &mut rest) {
+            level = Some(depth as u8);
+            rule = underlined;
         } else if uppercase_heading(before, line, rest.peek().map(|&(_, next)| next)) {
-            out.append("## ")?;
             level = Some(2);
+        }
+        if let Some(level) = level.filter(|_| !markdown) {
+            out.append(&"#".repeat(usize::from(level)))?;
+            out.append(" ")?;
         }
         if level.is_some() {
             kind = Kind::Heading;
             headings += 1;
         }
-        out.append(if !markdown && level.is_some() {
-            line.trim()
-        } else {
-            line
+        out.append(match &whole {
+            Some((title, _)) => title,
+            None if !markdown && level.is_some() => line.trim(),
+            None => line,
         })?;
         out.finish_block(
             start,
             kind,
             Source::Lines {
                 first: i + 1,
-                last: i + 1,
+                last: i + whole.map_or(1, |(_, count)| count),
             },
             level,
         )?;
     }
     out.field("line_count", lines as u64);
-    out.field("word_count", input.split_whitespace().count());
+    out.field("word_count", words(input));
     if markdown {
         out.field("header_count", headings as u64);
-        out.field("link_count", LINKS.find_iter(input).count());
-        out.field("image_count", IMAGES.find_iter(input).count());
+        // Both have this sign, and many files have neither.
+        let count = |links: &Regex| match input.contains("](") {
+            true => links.find_iter(input).count(),
+            false => 0,
+        };
+        out.field("link_count", count(&LINKS));
+        out.field("image_count", count(&IMAGES));
     }
     Ok(())
 }

@@ -1,17 +1,12 @@
 //! Read-ahead for convert_all and ingest. A native result crosses into
 //! Python only when the consumer needs it. Preserve the package only where
 //! the Python layout pass needs a second view.
-use super::{PyDocument, Stream, count, exception, options, workbook};
+use super::{PyDocument, Stream, exception, options, workbook};
 use doctwill::{
     Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
     route, workbook::Workbook,
 };
-use pyo3::{
-    exceptions::PyStopIteration,
-    prelude::*,
-    pybacked::PyBackedBytes,
-    types::{PyBytes, PyList},
-};
+use pyo3::{exceptions::PyStopIteration, prelude::*, pybacked::PyBackedBytes, types::PyList};
 use std::path::{Path, PathBuf};
 
 enum Read {
@@ -24,7 +19,7 @@ struct Parsed {
     name: String,
     notice: Option<String>,
     package: Option<Vec<u8>>,
-    /// The speaker notes of each shown slide of a PPT deck, by its one-based number.
+    /// The speaker notes of each shown slide of a deck, by its one-based number.
     notes: Vec<(usize, String)>,
 }
 
@@ -85,7 +80,7 @@ impl Parsed {
         let mut loader = loader.clone();
         let is_book = matches!(routed.format, Format::Xlsx | Format::Xlsm);
         loader.options.include_formulas = true;
-        loader.options.include_workflows = is_book;
+        loader.options.include_workflows = is_book || routed.format == Format::Xls;
         // Stored model rows are flat, and each passage already retains
         // the complete text. Avoid a second copy of millions of cells.
         loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;
@@ -98,30 +93,30 @@ impl Parsed {
                 .powerbi_passages(Path::new(&name), &bytes, loader.options)?;
             (Read::Document(Box::new(doc)), None)
         } else if is_book {
-            let (book, package) = loader.services.workbook_with_package(
-                Path::new(&name),
+            let measure = workbook::measure();
+            // Only a result with readings of recordings shows its metadata.
+            let read = match loader.services.video {
+                Some(_) => doctwill::Services::workbook,
+                None => doctwill::Services::passages,
+            };
+            let path = Path::new(&name);
+            let book = read(
+                &loader.services,
+                path,
                 bytes,
                 loader.options,
                 size,
-                &count,
+                &measure,
             )?;
-            (Read::Workbook(Box::new(book)), Some(package))
-        } else if let Some(original) = package {
-            let (doc, recovered) =
+            (Read::Workbook(Box::new(book)), None)
+        } else if matches!(routed.format, Format::Pptx | Format::Ppt | Format::Pps) {
+            // The passages give the speaker notes of each shown slide after its text.
+            let (doc, recovered, spoken) =
                 loader
                     .services
-                    .load_with_package(Path::new(&name), bytes, loader.options)?;
-            (
-                Read::Document(Box::new(doc)),
-                Some(recovered.unwrap_or(original)),
-            )
-        } else if matches!(routed.format, Format::Ppt | Format::Pps) {
-            // The passages give the speaker notes of each shown slide after its text.
-            let (doc, spoken) = loader
-                .services
-                .deck(Path::new(&name), bytes, loader.options)?;
+                    .deck(Path::new(&name), bytes, loader.options)?;
             notes = spoken;
-            (Read::Document(Box::new(doc)), None)
+            (Read::Document(Box::new(doc)), recovered.or(package))
         } else {
             (
                 Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),
@@ -228,16 +223,14 @@ impl Parsed {
                 (book.document, Some((packets, book.lost)))
             }
         };
-        let package = match self.package {
-            Some(data) if packets.is_none() => Some(super::deck::Archive::package(py, data)?),
-            Some(data) => Some(PyBytes::new(py, &data).into_any()),
-            None => None,
-        };
+        let package = self
+            .package
+            .map(|data| super::deck::Archive::package(py, data));
         Ok((
             self.name,
             self.notice,
             PyDocument(document),
-            package,
+            package.transpose()?,
             packets,
             self.notes,
         ))

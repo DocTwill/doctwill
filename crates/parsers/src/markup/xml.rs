@@ -1578,7 +1578,7 @@ pub(crate) fn parse(
 
 pub(crate) fn svg_definition(tag: &str) -> bool {
     matches!(tag, "defs" | "style" | "symbol" | "metadata")
-        || matches!(tag, "clipPath" | "mask" | "pattern" | "marker")
+        || matches!(tag, "clipPath" | "clippath" | "mask" | "pattern" | "marker")
 }
 
 /// In a fragment even the *only* text may be hidden. Do not let an
@@ -1655,6 +1655,27 @@ fn write<'a>(
     out.field("root_tag", tag);
     if tag.eq_ignore_ascii_case("html") {
         return html::html(out, text).map(drop);
+    }
+    if tag == "Workbook" && root.tag_name().namespace() == Some(super::spreadsheetml::NAMESPACE) {
+        return super::spreadsheetml::parse(out, root);
+    }
+    if tag == "document"
+        && root.tag_name().namespace() == Some("urn:oasis:names:tc:opendocument:xmlns:office:1.0")
+        && let Some(format) = root
+            .children()
+            .find(|n| name(*n) == "body")
+            .and_then(|body| body.children().find(|n| n.is_element()))
+            .and_then(|kind| match name(kind) {
+                "text" => Some(doctwill_core::Format::Odt),
+                "spreadsheet" => Some(doctwill_core::Format::Ods),
+                "presentation" => Some(doctwill_core::Format::Odp),
+                _ => None,
+            })
+    {
+        return crate::odf::parse_flat(out, format, text);
+    }
+    if crate::wordml::is_wordml(root) {
+        return crate::wordml::parse(out, root);
     }
     let mut walk = Walk {
         links: citations::Xml::new(text, out.limits.max_blocks),

@@ -3,6 +3,7 @@
 //! deck does not build a Python ZipInfo object per image, layout and theme.
 //! For packages with ambiguous names or damaged entries the Python reader
 //! still makes the decision and gives its own error.
+use super::shapes::{self, Link, Shape};
 use pyo3::{exceptions::PyValueError, prelude::*, pybacked::PyBackedBytes, types::PyBytes};
 use std::{
     collections::HashMap,
@@ -144,5 +145,60 @@ impl Archive {
         let at = self.index(name)?;
         let bytes = py.detach(|| self.read(at, limit))?;
         Some(PyBytes::new(py, &bytes))
+    }
+
+    /// The size of an XML part, and the part without what the slide graph never looks at. Nothing
+    /// if a parser has to see the whole part.
+    fn read_outline<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+        limit: u64,
+    ) -> Option<(usize, Bound<'py, PyBytes>)> {
+        let at = self.index(name)?;
+        let (size, kept) = py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            Some((bytes.len(), super::outline::outline(&bytes)?))
+        })?;
+        Some((size, PyBytes::new(py, &kept)))
+    }
+
+    /// The size of a slide, layout or master, whether it shows, and its shapes. Nothing if a parser
+    /// has to see the part.
+    fn read_shapes(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        limit: u64,
+    ) -> Option<(usize, Option<String>, Vec<Shape>)> {
+        let at = self.index(name)?;
+        py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            let (show, shapes) = shapes::of_slide(&bytes)?;
+            Some((bytes.len(), show, shapes))
+        })
+    }
+
+    /// The size of the main part, and the links to the slides. Nothing if a parser has to see it.
+    fn read_slides(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        limit: u64,
+    ) -> Option<(usize, Vec<Option<String>>)> {
+        let at = self.index(name)?;
+        py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            Some((bytes.len(), shapes::slides(&bytes)?))
+        })
+    }
+
+    /// The size of a list of links, and the links. Nothing if a parser has to see the list.
+    fn read_links(&mut self, py: Python<'_>, name: &str, limit: u64) -> Option<(usize, Vec<Link>)> {
+        let at = self.index(name)?;
+        py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            Some((bytes.len(), shapes::links(&bytes)?))
+        })
     }
 }

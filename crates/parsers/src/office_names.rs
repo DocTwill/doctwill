@@ -250,7 +250,8 @@ fn refused(error: office_oxide::OfficeError, name: &str) -> Error {
 /// Most packages do not need a second visit. The shared reader gives an
 /// empty relationship when it guessed a slide by file name and no styles
 /// when it did not recognise a single style id. Master and layout links
-/// have a visible effect only in the static text that reaches the reader.
+/// have a visible effect only in the static text that reaches the reader,
+/// and pictures as bullets only where the body text of a slide says nothing.
 pub(super) fn open(
     bytes: bytes::Bytes,
     kind: Office,
@@ -266,9 +267,19 @@ pub(super) fn open(
     // also supply media slices. A Bytes clone keeps that allocation shared.
     let read =
         |bytes| Document::from_reader_with(Cursor::new(bytes), kind, settings).map_err(invalid);
-    let document = read(bytes.clone());
+    let mut bytes = bytes;
+    let mut document = read(bytes.clone());
+    if kind == Office::Docx
+        && matches!(&document, Err(Error::Invalid(msg)) if msg.contains("integer parse error"))
+        && let Ok(Some(patched)) = repair_docx_decimals(&bytes)
+    {
+        bytes = bytes::Bytes::from(patched);
+        document = read(bytes.clone());
+    }
+    let mut dots = false;
     let (order, styles, fixed) = if let Ok(doc) = &document {
         if let Some(deck) = doc.as_pptx() {
+            dots = super::bullets::undeclared(deck);
             (
                 deck.presentation
                     .slides
@@ -295,31 +306,37 @@ pub(super) fn open(
     } else {
         (kind == Office::Pptx, false, false)
     };
-    if !order && !styles && !fixed {
+    // Only their fixed text calls for a look at what layouts and masters hide.
+    let hides = order || fixed;
+    if !hides && !styles && !dots {
         return document;
     }
     let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
+    // A picture bullet matters only on the layouts and masters that the slides have, not on all of them.
+    let deck = document.as_ref().ok().and_then(Document::as_pptx);
+    let used = deck.filter(|_| dots && !hides).and_then(used);
+    let used = used.filter(|used| used.iter().all(|n| package.index_for_name(n).is_some()));
     let names: Vec<_> = package
         .file_names()
         .flatten()
         .filter(|n| {
             (order && n == "ppt/presentation.xml")
                 || (styles && n == "word/styles.xml")
-                || ((order || fixed)
+                || ((hides || dots)
                     && (n.starts_with("ppt/slideLayouts/") || n.starts_with("ppt/slideMasters/"))
-                    && n.ends_with(".xml"))
+                    && n.ends_with(".xml")
+                    && used.as_ref().is_none_or(|used| used.contains(&n[..])))
         })
         .map(|n| n.into_owned())
         .collect();
-    let deck = document.as_ref().ok().and_then(Document::as_pptx);
-    let unshown = deck.map(unshown).unwrap_or_default();
+    let unshown = deck.filter(|_| hides).map(unshown).unwrap_or_default();
     let mut parts = HashMap::new();
     for name in names {
         if unshown.contains(&name) {
             parts.insert(name, super::slides::EMPTY.to_owned());
             continue;
         }
-        let drawn = name.starts_with("ppt/slide");
+        let drawn = hides && name.starts_with("ppt/slide");
         package.broken = false;
         let xml = match package::text(&mut package, &name) {
             Ok(xml) => xml,
@@ -335,7 +352,12 @@ pub(super) fn open(
         if lost && drawn {
             fixed_text.lost.push(name.clone());
         }
-        if let Some(changed) = visible.flatten().or(normal) {
+        let shown = visible.flatten();
+        let dotted = (shown.as_deref().or(xml).filter(|_| dots)).and_then(super::bullets::dots);
+        let changed = dotted.or(shown);
+        let signs =
+            (changed.as_deref().or(xml).filter(|_| drawn)).and_then(super::slides::draw_signs);
+        if let Some(changed) = signs.or(changed).or(normal) {
             parts.insert(name, changed);
         }
     }
@@ -349,13 +371,131 @@ pub(super) fn open(
     };
     let before = texts(&document);
     drop(document);
-    let copy = package::replace(&mut package, &parts)?;
+    let copy = match super::held::places(&mut package, &parts) {
+        Some(places) => {
+            drop(package);
+            places.put(bytes.into(), &parts)
+        }
+        None => {
+            let copy = package::replace(&mut package, &parts)?;
+            drop(package);
+            drop(bytes);
+            copy
+        }
+    };
     drop(parts);
-    drop(package);
-    drop(bytes);
     let document = read(copy.into());
     fixed_text.hidden = before.saturating_sub(texts(&document));
     document
+}
+
+/// Cold-path recovery when `office_oxide::docx` rejects decimal, whitespace-padded,
+/// or scientific-notation measurement attributes (e.g. `w:before=" 240.5 "`,
+/// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
+/// without altering any text or visibility elements.
+#[cold]
+fn repair_docx_decimals(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?);
+    let names: Vec<String> = package
+        .file_names()
+        .flatten()
+        .filter(|n| {
+            n.starts_with("word/")
+                && n.ends_with(".xml")
+                && !n.starts_with("word/media/")
+                && !n.starts_with("word/embeddings/")
+                && !n.starts_with("word/theme/")
+                && !n.starts_with("word/charts/")
+                && !n.starts_with("word/diagrams/")
+        })
+        .map(|n| n.into_owned())
+        .collect();
+    let mut parts = HashMap::new();
+    for name in names {
+        let Ok(Some(xml)) = package::text(&mut package, &name) else {
+            continue;
+        };
+        if let Some(fixed) = normalize_wml_measurements(&xml) {
+            parts.insert(name, fixed);
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    package::replace(&mut package, &parts).map(Some)
+}
+
+fn wml_measurement_unsigned(elem: &str, attr: &str) -> Option<bool> {
+    match (elem, attr) {
+        ("spacing", "before" | "after" | "line" | "beforeLines" | "afterLines")
+        | (
+            "ind",
+            "firstLine" | "hanging" | "leftChars" | "rightChars" | "firstLineChars"
+            | "hangingChars",
+        )
+        | ("sz" | "szCs" | "trHeight" | "defaultTabStop" | "kern" | "w", "val")
+        | ("tblW" | "tcW" | "gridCol", "w")
+        | ("pgSz", "w" | "h")
+        | ("pgMar", "left" | "right" | "header" | "footer" | "gutter")
+        | (
+            "top" | "bottom" | "left" | "right" | "insideH" | "insideV" | "between",
+            "sz" | "space",
+        )
+        | ("cols", "space" | "num")
+        | ("docGrid", "linePitch" | "charSpace") => Some(true),
+        ("spacing" | "position", "val")
+        | ("ind", "left" | "right" | "start" | "end")
+        | ("tblInd", "w")
+        | ("pgMar", "top" | "bottom")
+        | ("tab", "pos") => Some(false),
+        _ => None,
+    }
+}
+
+fn normalize_wml_measurements(xml: &str) -> Option<String> {
+    let doc = crate::tree::parse(xml).ok()?;
+    let mut edits = package::Edits::new();
+    for node in doc.descendants().filter(Node::is_element) {
+        if !matches!(node.tag_name().namespace(), Some(ns::WML | ns::STRICT_WML)) {
+            continue;
+        }
+        let elem = node.tag_name().name();
+        for attr in node.attributes() {
+            let Some(unsigned) = wml_measurement_unsigned(elem, attr.name()) else {
+                continue;
+            };
+            let raw = attr.value();
+            if (unsigned && raw.parse::<u32>().is_ok()) || (!unsigned && raw.parse::<i32>().is_ok())
+            {
+                continue;
+            }
+            let trimmed = raw
+                .trim()
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+            let parsed = if let Ok(f) = trimmed.parse::<f64>()
+                && f.is_finite()
+            {
+                f.round().clamp(i32::MIN as f64, i32::MAX as f64) as i64
+            } else if trimmed.contains(',')
+                && let Ok(f) = trimmed.replace(',', ".").parse::<f64>()
+                && f.is_finite()
+            {
+                f.round().clamp(i32::MIN as f64, i32::MAX as f64) as i64
+            } else if let Some(hex) = raw
+                .trim()
+                .strip_prefix("0x")
+                .or_else(|| raw.trim().strip_prefix("0X"))
+                && let Ok(v) = i64::from_str_radix(hex, 16)
+            {
+                v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+            } else {
+                0
+            };
+            let rounded = if unsigned && parsed < 0 { 0 } else { parsed };
+            edits.push((attr.range_value(), rounded.to_string()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
 
 /// What is missing from the fixed text of the layouts and masters.
@@ -365,6 +505,18 @@ pub(super) struct Fixed {
     pub hidden: usize,
     /// Parts that cannot be read, or not far enough to tell what they hide.
     pub lost: Vec<String>,
+}
+
+/// The layouts of all slides and the masters of those. Nothing if the shared reader has missed one.
+fn used(deck: &office_oxide::pptx::PptxDocument) -> Option<HashSet<&str>> {
+    let whole = deck.slides.iter().all(|slide| slide.layout_index.is_some())
+        && deck
+            .layouts
+            .iter()
+            .all(|layout| layout.master_index.is_some());
+    let layouts = deck.layouts.iter().map(|layout| &layout.part_name);
+    let names = layouts.chain(deck.masters.iter().map(|master| &master.part_name));
+    whole.then(|| names.map(|name| name.trim_start_matches('/')).collect())
 }
 
 /// The layouts and masters that only hidden slides use.

@@ -59,11 +59,14 @@ pub mod pipeline;
 pub mod rendering;
 pub mod structure;
 mod text;
+mod unseen;
 pub mod xref;
 mod xref_reconstruction;
+pub use cache::NumberMap;
 pub use document::PdfDocument;
 pub use error::{Error, Result};
 pub use fonts::global_cache::set_global_font_cache_capacity;
+pub use unseen::{ShownForm, ShownPage};
 
 pub(crate) mod utils {
     //! Internal utility functions for the library.
@@ -364,6 +367,16 @@ pub(crate) mod utils {
                 a.partial_cmp(&b).unwrap()
             }
         }
+    }
+
+    /// Keep `value` between two bounds that a file gives, in either order.
+    ///
+    /// A run whose letters follow each other from right to left has a box of
+    /// negative width, and `f32::clamp` panics on bounds that are swapped or
+    /// not a number.
+    #[inline]
+    pub fn within(value: f32, a: f32, b: f32) -> f32 {
+        value.max(a.min(b)).min(a.max(b))
     }
 
     /// Sort `items` into row-band reading order, computing each element's band

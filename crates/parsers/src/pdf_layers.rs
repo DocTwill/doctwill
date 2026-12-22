@@ -47,7 +47,7 @@ impl<'p> Layers<'p> {
     /// listed, or painted only in a hidden layer, cannot spoil those pixels.
     pub(crate) fn omission(&mut self, page: usize) -> Option<&'static str> {
         if self.rebuilt
-            && let Some(owner) = self.pdf.get_page(page).ok()
+            && let Some(owner) = self.pdf.page(page).ok()
             && let Some(entry) = owner.as_dict()?.get("Contents")
             && !matches!(entry, Object::Null)
         {

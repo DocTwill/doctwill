@@ -1,6 +1,6 @@
 //! [MS-EMF] LogFont and EmrText, [MS-WMF] Font and TextOut. A font
 //! name is a query against the system catalogue, never a path.
-use super::*;
+use super::{widths::Widths, *};
 use fontdb::{Family, Query, Style, Weight};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, PlatformId};
 
@@ -13,6 +13,10 @@ pub(super) struct Font {
     pub charset: u8,
     pub underline: bool,
     pub strikeout: bool,
+    /// The average width that the font is asked for, or 0.
+    pub width: f32,
+    /// All its letters are as wide, or may be.
+    pub fixed: bool,
     pub(super) resolved: std::sync::OnceLock<(Option<fontdb::ID>, bool)>,
 }
 impl Default for Font {
@@ -26,6 +30,8 @@ impl Default for Font {
             charset: 0,
             underline: false,
             strikeout: false,
+            width: 0.,
+            fixed: false,
             resolved: Default::default(),
         }
     }
@@ -88,6 +94,8 @@ impl Font {
         Ok(Self {
             name,
             height: number(0)?,
+            width: number(1)?.abs(),
+            fixed: flags[7] & 3 == 1 || flags[7] >> 4 == 3,
             angle: -number(2)? / 10.,
             weight: number(4)? as u16,
             italic: flags[0] != 0,
@@ -96,6 +104,35 @@ impl Font {
             resolved: Default::default(),
             charset: flags[3],
         })
+    }
+    /// How wide these letters may be at most, in heights of the font.
+    pub(super) fn widest(&self, letters: &str) -> f32 {
+        let height = if self.height == 0. {
+            12.
+        } else {
+            self.height.abs()
+        };
+        // From 550 on, Windows takes the bold letters. Each letter is set to whole pixels, which
+        // makes a line a little longer or shorter.
+        let table = Widths::of(&self.name, self.weight >= 550, self.italic);
+        if let Some(length) = table.and_then(|t| t.length(letters, height, self.width)) {
+            return 1.05 * length / height;
+        }
+        let natural: f32 = letters
+            .chars()
+            .map(|c| match c {
+                'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.2,
+                _ if self.fixed => 0.7,
+                'i' | 'j' | 'l' | '\'' => 0.4,
+                'f' | 't' | 'r' | 'I' | ' ' | '!' | '"' | '(' | ')' | '*' | ',' | '-' | '.'
+                | '/' | ':' | ';' | '[' | ']' | '|' => 0.55,
+                'a'..='z' | '0'..='9' => 0.7,
+                'A'..='Z' => 0.9,
+                _ => 1.1,
+            })
+            .sum();
+        // A font that is asked for a width is stretched to it.
+        natural * (self.width / (0.4 * height)).max(1.)
     }
     fn id(&self) -> (Option<fontdb::ID>, bool) {
         *self.resolved.get_or_init(|| self.lookup())
@@ -177,9 +214,32 @@ pub(super) struct Text<'a> {
     pub flags: u32,
     pub advances: Vec<Point>,
     pub area: Option<Rect>,
+    /// Its letters stay upright whichever way the axes of the drawing point. Only the advanced
+    /// mode of an EMF record mirrors them.
+    pub upright: bool,
 }
 
 impl Text<'_> {
+    /// How its letters are turned and scaled. GDI writes them upright and to the right, and where
+    /// one axis points the other way it turns them the other way round.
+    pub(super) fn stands(&self, angle: f32, t: Transform) -> (f32, Transform) {
+        if !self.upright || t.kx != 0. || t.ky != 0. {
+            return (angle, t);
+        }
+        let angle = if t.sx * t.sy < 0. { -angle } else { angle };
+        let (sx, sy) = (t.sx.abs(), t.sy.abs());
+        (angle, Transform { sx, sy, ..t })
+    }
+    /// Where its letters end that are so long, from where they start.
+    pub(super) fn end(&self, long: Point, angle: f32, t: Transform) -> Point {
+        let mut end = long;
+        Transform::from_rotate(angle).map_point(&mut end);
+        if self.upright && t.kx == 0. && t.ky == 0. && t.sx < 0. {
+            // To the right all the same.
+            end = Point::from_xy(-end.x, -end.y);
+        }
+        end
+    }
     fn letters(&self, charset: u8) -> String {
         if self.flags & 0x10 != 0 {
             String::new()
@@ -254,7 +314,7 @@ impl Drawing<'_> {
         if text.value.len().div_ceil(if text.wide { 2 } else { 1 }) > self.limits.max_blocks {
             return Err(Error::Limit("max_blocks", self.limits.max_blocks));
         }
-        if self.pieces.is_some() {
+        if self.scene.is_some() {
             let letters = text.letters(font.charset);
             return self.keep(&text, letters);
         }
@@ -392,12 +452,12 @@ impl Drawing<'_> {
         } else {
             text.at
         };
-        let mut rotation = Transform::from_rotate(font.angle);
         if align & 1 != 0 {
-            let mut end = advance;
-            rotation.map_point(&mut end);
+            let end = text.end(advance, font.angle, matrix);
             self.dc.current = Point::from_xy(at.x + end.x, at.y + end.y);
         }
+        let (angle, mut local) = text.stands(font.angle, matrix);
+        let mut rotation = Transform::from_rotate(angle);
         let dx = match align & 6 {
             2 => -advance.x,
             6 => -advance.x * 0.5,
@@ -412,7 +472,6 @@ impl Drawing<'_> {
         };
         rotation = rotation.pre_translate(dx, dy);
         matrix.map_point(&mut at);
-        let mut local = matrix;
         local.tx = at.x;
         local.ty = at.y;
         let t = rotation.post_concat(local);

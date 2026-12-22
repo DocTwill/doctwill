@@ -83,6 +83,7 @@ mod tests {
             rtl_keep_order: false,
             mirrored: false,
             page_rotation_applied: 0,
+            is_invisible: false,
         }
     }
 

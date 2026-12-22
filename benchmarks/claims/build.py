@@ -2563,10 +2563,18 @@ def unanswerable_measures(panel, scope):
         dpart = sum(r["_v"] for r in dec_rows)
         apart = sum(r["_v"] for r in ans_rows)
         declined.put(
-            a, dv, text=f"{dv:.1%} ({dpart:,}/{len(mine):,}, {dlo:.1%}–{dhi:.1%})", part=dpart, whole=len(mine)
+            a,
+            dv,
+            text=f"{dv:.1%} ({dpart:,}/{len(mine):,}, {dlo:.1%}–{dhi:.1%})",
+            part=dpart,
+            whole=len(mine),
         )
         answered.put(
-            a, av, text=f"{av:.1%} ({apart:,}/{len(mine):,}, {alo:.1%}–{ahi:.1%})", part=apart, whole=len(mine)
+            a,
+            av,
+            text=f"{av:.1%} ({apart:,}/{len(mine):,}, {alo:.1%}–{ahi:.1%})",
+            part=apart,
+            whole=len(mine),
         )
     return [declined, answered]
 

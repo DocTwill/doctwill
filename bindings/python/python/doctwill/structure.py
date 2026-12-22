@@ -18,7 +18,24 @@ _SUB = re.compile(
     re.IGNORECASE,
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
+# The ASCII characters that a text which one of these three matches can begin with.
+_BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
+# Leaders of a list of contents, and three numbers in a row.
+_LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
+# An entry of a contents list ends in its page, which a tab or a row of signs sets off from the title.
+_ENTRY = re.compile(r"\s*\S+\s+\S.*?(?:\t| {3}|(?:[.…·_]\s?){3})\s*(?:\d{1,4}|[ivxlc]{1,7})\W*$")
+# These characters take the room of two letters, and a line can end between any two of them.
+_WIDE = r"\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60"
+_ROOM = re.compile(f"[{_WIDE}]")
+_FIRST = re.compile(rf"[^\s{_WIDE}]{{1,20}}|\S")
+_STOPS = (".", "!", "?", ":", ";", "。", "！", "？", "：", "；")
+# Room between or before words sets a mark at the right side of the page, or parts the columns of a table.
+_GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
+# Signs of a program or a mark, which a title in capitals has not: `MIDDLEWARE = [`, `> [!NOTE]`
+_SIGNS = re.compile(r"[_=\[\]{}<>$;\\`]")
+# Wrapped lines are rarely shorter. In a list, or below a title, all lines can be.
+_WRAPPED = 50
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
 _ANCHORS = {"heading", "sheet", "grid"}
 _BOUND = {
@@ -43,7 +60,9 @@ def _scope(b):
 
 
 def _clean(text):
-    return " ".join(_MARKUP.sub("", text).split())
+    if "**" in text or "__" in text or text.startswith("#"):
+        text = _MARKUP.sub("", text)
+    return " ".join(text.split())
 
 
 def _height(b):
@@ -54,6 +73,9 @@ def _height(b):
 
 
 def _numbering(text):
+    first = text[:1]
+    if first not in _BEGINS and first.isascii():
+        return None
     if _SCOPE.match(text):
         return 1
     if _SUB.match(text):
@@ -61,6 +83,59 @@ def _numbering(text):
     if m := _NUM.match(text):
         return min(6, 1 + m[1].count("."))
     return None
+
+
+def _columns(text):
+    return len(text.expandtabs()) + (0 if text.isascii() else len(_ROOM.findall(text)))
+
+
+class Lines:
+    """The lines of a text file as they stand below each other, from the kind, the source and the text of its blocks."""
+
+    def __init__(self, blocks):
+        self._blocks, self._joined = blocks, {}
+
+    def joined(self, at):
+        """How a line goes on with the lines around it. `True` is a part of a wrapped text: it ends, or the line above
+        ends, where the next word had no room. `False` stands right below a line that ends no sentence."""
+        if at not in self._joined:
+            if not self._joined:
+                # Few documents have a line that somebody asks about.
+                self._blocks = list(self._blocks)
+            self._read(at)
+        return self._joined[at]
+
+    def _number(self, at):
+        kind, source, _ = self._blocks[at] if 0 <= at < len(self._blocks) else (None, None, None)
+        return source["first"] if kind == "text" and source.get("type") == "lines" else None
+
+    def _read(self, at):
+        number = self._number(at)
+        self._joined[at] = None
+        if number is None:
+            return
+        first = last = at
+        while self._number(first - 1) == number - (at - first) - 1:
+            first -= 1
+        while self._number(last + 1) == number + (last - at) + 1:
+            last += 1
+        texts = [self._blocks[place][2].rstrip() for place in range(first, last + 1)]
+        columns = [_columns(text) for text in texts]
+        room = max(_WRAPPED, *columns)
+        self._joined.update(dict.fromkeys(range(first, last + 1)))
+        for place, (above, text) in enumerate(itertools.pairwise(texts)):
+            word = _FIRST.search(text)
+            # A sentence ends there, or the line is drawn.
+            if not word or above.endswith(_STOPS) or not any(map(str.isalnum, above)):
+                continue
+            full = columns[place] + 1 + _columns(word[0]) > room and not _GAP.search(above)
+            self._joined[first + place + 1] = full
+            if full:
+                self._joined[first + place] = True
+
+
+def is_entry(text):
+    return bool(_ENTRY.match(text))
 
 
 def _candidates(graph):
@@ -71,25 +146,33 @@ def _candidates(graph):
     body = median(heights) if heights else 0
     seen = Counter()
     out = []
+    lines = Lines((b.kind, b.source, b.text) for b in graph.blocks)
     for i, b in enumerate(graph.blocks):
         if b.kind not in _TEXT or not b.text or b.source.get("sheet") or b.source.get("slide"):
             continue
         if b.attributes.get("numeric_field") or len(b.text) > 192:
             continue
         text = _clean(b.text)
-        if not 2 <= len(text) <= 150 or not any(c.isalpha() for c in text):
-            continue
-        if "|" in text or re.search(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}", text):
+        if not 2 <= len(text) <= 150:
             continue
         level = _numbering(text)
-        bold = b.text.strip().startswith("**") and b.text.strip().endswith("**")
+        bold = "**" in b.text and b.text.strip().startswith("**") and b.text.strip().endswith("**")
         capitals = text.isupper() and sum(v.isalpha() for v in text) >= 5
         large = body > 0 and _height(b) >= body * 1.25 and "\n" not in b.text
         if not (level or bold or capitals or large or b.kind == "heading"):
             continue
+        if b.kind != "heading":
+            part = lines.joined(i)
+            # A line in capitals within other lines is one of a list or of a program.
+            other = part is False or b.source.get("type") == "lines" and _SIGNS.search(text)
+            if part or other and not level or is_entry(b.text):
+                continue
         if not level and (
             len(text) > 112 or text.endswith((".", ",", "。", "；", ";")) or len(text.split()) > 14
         ):
+            continue
+        # The slowest questions come last, for the few lines that are left.
+        if "|" in text or _LISTED.search(text) or not any(c.isalpha() for c in text):
             continue
         if b.kind == "heading":
             reason = "native"
@@ -111,6 +194,8 @@ def _candidates(graph):
         }
         seen[text.casefold()] += 1
         out.append(rec)
+    if not out:
+        return out
     pages = len({b.source.get("page") for b in graph.blocks})
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
 

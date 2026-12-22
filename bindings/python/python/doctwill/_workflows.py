@@ -2,19 +2,108 @@
 
 import re
 from collections import defaultdict
+from functools import lru_cache
 
 # The button's anchor and source lines belong to the citation. Repeating
 # them in a short index text can make a button match every cell lookup.
 _ANCHOR = re.compile(r" at [A-Z]{1,3}\d+ on sheet ")
+# Behind the name of cells that call a function stands their address.
+_CELLS = re.compile(r" \([A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?\)(?=,| on sheet )")
 _REGION = re.compile(
     r"the (?:region around|range from) \$?[A-Z]{1,3}\$?\d+(?: down to the end of the region)? on "
 )
 
 
+# What stands in brackets behind a name only says where the cells are.
+_PLACE = re.compile(r" \((?:named range |columns? [A-Z]{1,3}\b|[^()!]*![A-Z]{1,3}\d)")
+_ROW = re.compile(
+    r"(\bcolumn [A-Z]{1,3}(?: of (?:sheet [^,()]+|the sheet in \w+))?), row [^,()]+(?: \(below[^()]*\))?"
+)
+
+
+_NAMED = re.compile(r"^named range ([^,()]+)")
+_OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
+_BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
+_QUOTED = re.compile(r"(“[^”]*”)")
+_COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
+_WORD = re.compile(r"\w+")
+# A name that code writes as one word. A constant of Excel or Office is no name of the author's.
+_CODE = re.compile(r"(?!(?:xl|mso|wd|ol|vb|pp|ad)[A-Z])(?:[A-Za-z]\w*[a-z0-9][A-Z]\w*|[A-Za-z]+\d*_\w+)")
+# Conditions without words of their own: the step stands behind an early exit, or nothing tells what is tested.
+_NO_WORDS = {"if this branch is taken", "if the condition holds"}
+# A step in the description of a macro, with the line of the code at its end.
+_STEP = re.compile(r" *• (.+?)(?: \(lines? \d+(?:–\d+)?\))?:?$")
+# What a called macro does stands behind the step that names it.
+_CALLED = re.compile(r" *\S+ \(lines \d+–\d+\)\. (.+)$")
+
+
+@lru_cache(maxsize=4096)
+def _spoken(name):
+    """The words of a name that code writes as one: `ImportBankStatement`, `import_bank_statement`. People ask
+    with these words, and a search by words cannot see them inside of the name. Empty for a single word."""
+    words = [""]
+    for i, c in enumerate(name):
+        before, after = name[i - 1 : i], name[i + 1 : i + 2]
+        if c == "_":
+            words.append("")
+            continue
+        # A capital starts a word, but the last one of `PDFReport` belongs to the next word.
+        capital = c.isupper() and before.isalpha() and (not before.isupper() or after.islower())
+        if capital or before.isalnum() and c.isdigit() != before.isdigit():
+            words.append("")
+        words[-1] += c
+    mixed = not name.isupper()
+    words = [word if mixed and len(word) > 1 and word.isupper() else word.lower() for word in words if word]
+    return " ".join(words) if len(words) > 1 else ""
+
+
+@lru_cache(maxsize=4096)
+def _told_name(word):
+    return _spoken(word) if _CODE.fullmatch(word) else ""
+
+
+def _told_names(lines):
+    """The names in these lines in words, each once: `last row, unit price` for `lastRow` and `unit_price`. Texts in
+    quotes are words already. The lines keep the names as the code writes them, for a search with the exact name."""
+    words = (word for line in lines for part in _QUOTED.split(line)[::2] for word in _WORD.findall(part))
+    return ", ".join(dict.fromkeys(filter(None, map(_told_name, words))))
+
+
+def _brief(text, seen_sheets=None):
+    """A step or a condition with each named range and first mention of each sheet in place of its address."""
+    start = 0
+    while match := _PLACE.search(text, start):
+        depth, end = 0, match.start() + 1
+        while end < len(text):
+            depth += (text[end] == "(") - (text[end] == ")")
+            end += 1
+            if depth == 0:
+                break
+        inner = text[match.start() + 2 : end - 1]
+        kept = []
+        if m := _NAMED.match(inner):
+            kept.append(m[1].strip())
+        sheet = ""
+        if m := _OF_SHEET.search(inner):
+            sheet = m[1].strip()
+        elif m := _BANG_SHEET.search(inner):
+            cand = m[1].strip()
+            if not cand.startswith(("column", "named range")):
+                sheet = cand
+        if sheet and sheet not in kept and (seen_sheets is None or sheet not in seen_sheets):
+            kept.append(sheet)
+            if seen_sheets is not None:
+                seen_sheets.add(sheet)
+        note = f" ({', '.join(kept)})" if kept else ""
+        text = text[: match.start()] + note + text[end:]
+        start = match.start() + len(note)
+    return _ROW.sub(r"\1", text)
+
+
 def _view(proc, procedures):
-    """Describe the actions first, with the exact caption and code identifiers.
+    """Describe the actions, loops and conditions with the exact caption, named ranges and sheet names.
     Only collapse address lists whose owner is known. Keep the complete text
-    and references in the cited passage, including values and conditions.
+    and references in the cited passage, including rows and the values of variables.
     """
     lines = []
     refs = defaultdict(dict)
@@ -22,49 +111,139 @@ def _view(proc, procedures):
         if ref["sheet"]:
             refs[ref["line"]].setdefault(ref["access"], ref)
     expanded = set()
+    seen_conds = set()
+    seen_sheets = set()
     for step in proc["steps"]:
         action = step["action"]
         if action in {"exit", "toggle_filter"} and len(proc["steps"]) > 1:
             continue
-        text = step["text"]
+        raw = step["text"]
+        if action == "flow" or step.get("covered") or raw == "otherwise":
+            continue
+        text = _brief(raw, seen_sheets)
+        if m := _OF_SHEET.search(text):
+            seen_sheets.add(m[1].strip())
+        if action == "if":
+            seen_conds.add(raw)
         if action in {"read", "write", "clear", "filter", "toggle_filter", "paste", "sort", "copy"}:
-            target, mark, value = text.partition("“")
+            parts = _QUOTED.split(text)
             if ref := refs[step["line"]].get(action):
-                target = target.replace(f"{ref['sheet']}!{ref['address']}", ref["sheet"], 1)
-            target = _REGION.sub("cells on ", target)
-            text = target + mark + value
+                # Words in quotes are data, also where they look like an address.
+                whole = f"{ref['sheet']}!{ref['address']}"
+                parts[::2] = [part.replace(whole, ref["sheet"]) for part in parts[::2]]
+                seen_sheets.add(ref["sheet"])
+            parts[::2] = [_REGION.sub("cells on ", part) for part in parts[::2]]
+            text = "".join(parts)
         if action == "filter" and " by field " in text:
             area, _, key = text.partition(" by field ")
             # Recorded filter sequences repeat the same region and differ only
             # by column. The evidence retains every numbered field in order.
-            if "“" not in key:
-                text = area
-        if step["condition"]:
-            text = f"Conditional action · {text}"
+            if (field := key.removesuffix(" for all values")).isdigit():
+                # Without a criterion all rows show again, which a person can ask for.
+                text = area + key[len(field) :]
+        if step["condition"] and action != "if":
+            # A single-line `If cond Then action` stores its condition only on this step.
+            lead = _COND_SPLIT.split(step["condition"], 1)[0]
+            if lead.startswith("if ") and lead not in seen_conds and lead not in _NO_WORDS:
+                text = f"{_brief(lead, seen_sheets)}, {text}"
         lines.append(text)
         if proc["entry"] and "target" in step and step["target"] not in expanded:
             helper = procedures[step["target"]]
             if helper is not proc and helper["steps"]:
-                lines.append(helper["summary"])
+                lines.append(_brief(helper["summary"], seen_sheets))
             expanded.add(step["target"])
+    told = _told_names(lines)
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
-            lines.append(_ANCHOR.sub(" · ", start.removeprefix("when you click the ")))
-    lines.append(f"Excel VBA macro {proc['module']}.{proc['name']}")
-    return "\n".join(dict.fromkeys(lines))
+            lines.append(_CELLS.sub("", _ANCHOR.sub(" on sheet ", start)))
+    lines += [*_names(proc["module"], proc["name"]), told]
+    return "\n".join(dict.fromkeys(filter(None, lines)))
+
+
+def _names(module, name):
+    # `Module1` says nothing, `modBankImport` can say more than the name of the macro.
+    owner = "" if module[-1:].isdigit() else _spoken(module)
+    return [f"Excel VBA macro {module}.{name}", *filter(None, [_spoken(name), owner])]
+
+
+def stretch_view(text):
+    """The short words of `_view` for a stretch of a description: its steps, what starts the macro and what it is
+    called. Lines of another kind stay out. Empty where the stretch has no step."""
+    steps, starts, names, seen = [], [], [], set()
+    for line in text.split("\n"):
+        if match := _STEP.match(line):
+            if match[1] != "otherwise":
+                steps.append(_brief(match[1], seen))
+        elif match := _CALLED.match(line):
+            steps.append(_brief(match[1], seen))
+        elif line.startswith("Macro ") and " (lines " in line:
+            module, _, name = line[len("Macro ") :].partition(" (lines ")[0].partition(".")
+            names = _names(module, name)
+        elif line.startswith("Starts ") and line != "Starts from Excel’s Macros dialog":
+            starts.append(_CELLS.sub("", _ANCHOR.sub(" on sheet ", line[len("Starts ") :])))
+    lines = [*steps, *starts, *names, _told_names(steps)]
+    return "\n".join(dict.fromkeys(filter(None, lines))) if steps else ""
 
 
 def macro_index(chunks, lookup, measure, budget):
-    """Only index complete procedures. A split must never refer to an action outside the passage."""
+    """Index a procedure by its short words. A split must never refer to an action outside the passage."""
     for chunk in chunks:
-        if lookup[chunk.block_ids[0]].kind != "procedure":
+        if lookup[chunk.block_ids[0]].kind not in {"procedure", "code"}:
             continue
         blocks = [lookup[key] for key in chunk.block_ids]
+        if not all("search" in b.attributes for b in blocks):
+            continue
         if not chunk.text.endswith("\n".join(b.text for b in blocks)):
+            if len(blocks) == 1 and blocks[0].kind == "procedure":
+                index = stretch_view(chunk.text)
+                if index and measure(index) <= budget:
+                    chunk.index_text = index
             continue
         index = "\n".join(b.attributes["search"] for b in blocks)
         if measure(index) <= budget:
             chunk.index_text = index
+
+
+def add_source(graph, inventory, size, measure):
+    """The code that the caller asked for, each procedure with its line numbers behind its description."""
+    owners = inventory.get("code_names", {})
+    described = {
+        (b.source["module"], b.source["procedure"]): b for b in graph.blocks if b.kind == "procedure"
+    }
+    roots = {b.source["sheet"]: b.id for b in graph.blocks if b.kind == "sheet"}
+    parts = [(p["module"], "", p["lines"][0], p["source"]) for p in inventory.get("declarations", ())]
+    parts += [
+        (p["module"], p["name"], p["start_line"], p["source"])
+        for p in inventory["procedures"]
+        if "source" in p
+    ]
+    for module, name, first, source in parts:
+        what = f"macro {module}.{name}" if name else f"module {module}, outside of its procedures"
+        lines = [f"{n} | {line}" for n, line in enumerate(source.split("\n"), first)]
+        while lines:
+            # A long procedure is cut between its lines, and each part says which lines it has.
+            room, count = size - 64, 0
+            while count < len(lines) and (room := room - measure(lines[count] + "\n")) >= 0:
+                count += 1
+            count = max(count, 1)
+            last = first + count - 1
+            loc = {"module": module, "lines": [first, last]}
+            if name:
+                loc["procedure"] = name
+            if sheet := owners.get(module):
+                loc["sheet"] = sheet
+            title = f"Source of {what}, lines {first}–{last}"
+            bid = graph.add(
+                "code",
+                "\n".join([title, *lines[:count]]),
+                loc,
+                roots.get(sheet),
+                language="vba",
+                search=f"Source code of Excel VBA {what}",
+            )
+            if owner := described.get((module, name)):
+                graph.link(bid, "source_of", owner.id)
+            lines, first = lines[count:], last + 1
 
 
 def add_workflows(graph, inventory):
@@ -84,7 +263,7 @@ def add_workflows(graph, inventory):
             proc["description"],
             loc,
             roots.get(sheet),
-            **{k: v for k, v in proc.items() if k not in {"kind", "description"}},
+            **{k: v for k, v in proc.items() if k not in {"kind", "description", "source"}},
             declaration=proc["kind"],
             helper=not proc["entry"],
             search=_view(proc, procedures),
@@ -102,7 +281,11 @@ def add_workflows(graph, inventory):
     for control in inventory["controls"]:
         label, target, sheet = control["label"], control["target"], control["sheet"]
         proc_id = by_name.get((control.get("module"), control.get("procedure")))
-        loc = {"sheet": sheet, "control": label}
+        loc = {"control": label}
+        if sheet:
+            loc["sheet"] = sheet
+        if tab := control.get("tab"):
+            loc["tab"] = tab
         if cell := control.get("cell"):
             loc["cell"] = cell
         bid = graph.add(

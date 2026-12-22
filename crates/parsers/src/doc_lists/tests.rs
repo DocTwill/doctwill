@@ -1,5 +1,6 @@
 //! Generate a compound Word document, including its piece table and PAPXs.
 //! No installed office suite or binary fixtures required.
+use super::records::long;
 use doctwill_core::{Document, Options};
 use std::{
     io::{Cursor, Write},
@@ -341,6 +342,27 @@ fn a_cut_override_never_falls_back_to_sequential_digits() {
 }
 
 #[test]
+fn a_list_table_can_count_its_levels_in_its_size_or_be_missing() {
+    let omitted = |doc: &Document| doc.warnings.iter().any(|w| w.contains("list labels"));
+    let level = || vec![lvl(1, 0, "\0.")];
+    let rows = [("One", 1, 0, false), ("Two", 1, 0, false)];
+    let doc = load(make_with(&rows, level(), &[vec![]], |doc, _| {
+        let [lists, overrides] = [0x2e2, 0x2ea].map(|at| long(doc, at).unwrap() as usize);
+        put(doc, 0x2e6, overrides - lists);
+    }));
+    assert_eq!(lines(&doc), ["1. One", "2. Two"]);
+    assert!(!omitted(&doc));
+
+    // Without lists there is no list table, only an empty table of overrides.
+    let missing = |ilfo| {
+        let rows = [("One", ilfo, 0, false)];
+        load(make_with(&rows, level(), &[], |doc, _| put(doc, 0x2e6, 0)))
+    };
+    assert!(!omitted(&missing(0)));
+    assert!(omitted(&missing(1)));
+}
+
+#[test]
 fn an_invisible_counter_can_set_the_parent_number_without_printing_a_line() {
     let doc = load(make_with(
         &[("甲", 1, 0, false), ("", 1, 0, false), ("乙", 1, 1, false)],
@@ -366,23 +388,78 @@ fn an_invisible_counter_can_set_the_parent_number_without_printing_a_line() {
 }
 
 #[test]
+fn the_end_of_a_section_alone_takes_no_number() {
+    let build = |text: &str| {
+        let rows = [
+            ("One", 1, 0, false),
+            (text, 1, 0, false),
+            ("Two", 1, 0, false),
+        ];
+        let end = 5 + text.len();
+        let levels = vec![lvl(1, 0, "\0.")];
+        load(make_with(&rows, levels, &[vec![]], |doc, table| {
+            // The mark of the second paragraph ends the first of two sections.
+            doc[2048 + 2 * (end - 1)] = 12;
+            let mut sections = [0xff; 36];
+            for (i, cp) in [0, end, end + 4].into_iter().enumerate() {
+                put(&mut sections, 4 * i, cp);
+            }
+            append(doc, table, 0xca, &sections);
+        }))
+    };
+    assert_eq!(lines(&build("")), ["1. One", "2. Two"]);
+    assert_eq!(lines(&build("Last")), ["1. One", "2. Last", "3. Two"]);
+}
+
+#[test]
 fn separate_stories_never_consume_the_body_counter_or_each_others() {
+    let record = |tag: u16, data: &[u8]| {
+        let size = (data.len() as u32).to_le_bytes();
+        [&[15, 0][..], &tag.to_le_bytes(), &size, data].concat()
+    };
+    let shape = |id: u8, flags: u8| record(0xf004, &record(0xf00a, &[id, 0, 0, 0, flags, 0, 0, 0]));
     let doc = load(make_with(
         &[
-            ("本", 1, 0, false),
+            // The shape of the box is anchored to the first character.
+            ("\u{8}本", 1, 0, false),
             ("注", 1, 0, false),
             ("評", 1, 0, false),
             ("枠", 1, 0, false),
         ],
         vec![lvl(2, 4, "(\0)")],
         &[vec![]],
-        |doc, _| {
-            for field in [0x4c, 0x50, 0x5c, 0x64] {
-                put(doc, field, 2);
+        |doc, table| {
+            for (field, length) in [(0x4c, 3), (0x50, 2), (0x5c, 2), (0x64, 2)] {
+                put(doc, field, length);
             }
+            let page = &mut doc[3584..];
+            put(page, 0, 2048);
+            put(page, 4, 2050);
+            (page[8], page[511]) = (200, 1);
+            page[400..404].copy_from_slice(&[3, 0x55, 8, 1]);
+            let index = [2048u32, 2050, 7].map(u32::to_le_bytes).concat();
+            append(doc, table, 0xfa, &index);
+            let mut place = [0; 34];
+            put(&mut place, 4, 3);
+            put(&mut place, 8, 7);
+            append(doc, table, 0x1da, &place);
+            let mut texts = [0; 56];
+            put(&mut texts, 4, 2);
+            put(&mut texts, 8, 3);
+            put(&mut texts, 12 + 14, 7);
+            append(doc, table, 0x25a, &texts);
+            let drawing = record(
+                0xf002,
+                &record(0xf003, &[shape(1, 5), shape(7, 0)].concat()),
+            );
+            let drawings = [record(0xf000, &[]), vec![0], drawing].concat();
+            append(doc, table, 0x22a, &drawings);
         },
     ));
-    assert_eq!(lines(&doc), ["(b) 本", "(b) 注", "(b) 評", "(b) 枠"]);
+    assert_eq!(
+        lines(&doc),
+        ["(b) 本", "(b) 枠", "(b) 注", "**Comment:** (b) 評"]
+    );
 }
 
 #[test]
@@ -594,4 +671,231 @@ fn an_unwritable_doc_reports_the_hidden_text_and_preserves_the_words() {
             .count(),
         1
     );
+}
+
+#[test]
+fn doc_headers_and_footers_respect_facing_pages_and_title_page() {
+    let build = |even: bool, title: bool| {
+        // Body followed by 6 fixed separator stories and 6 section stories:
+        // even header, odd/default header, even footer, odd/default footer,
+        // first-page header, first-page footer ([MS-DOC] "Plcfhdd").
+        let stories = [
+            "Body text.",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Even header",
+            "Default header",
+            "Even footer",
+            "Default footer",
+            "First header",
+            "First footer",
+        ];
+        let rows: Vec<_> = stories.iter().map(|&s| (s, 0, 0, false)).collect();
+        load(make_with(&rows, vec![], &[], |doc, table| {
+            doc[0x2e2..0x2f2].fill(0);
+            let body_len = stories[0].encode_utf16().count() + 1;
+            let mut hdd_cps = Vec::with_capacity(stories.len());
+            let mut cp = 0usize;
+            for story in &stories[1..] {
+                hdd_cps.push(cp);
+                cp += story.encode_utf16().count() + 1;
+            }
+            hdd_cps.push(cp);
+            // Trailing guard CP of PlcfHdd ([MS-DOC] "Plcfhdd": 14 CPs = 56 bytes for 1 section).
+            hdd_cps.push(cp);
+            put(doc, 0x4c, body_len);
+            put(doc, 0x54, cp);
+
+            let mut plcf_hdd = Vec::with_capacity(hdd_cps.len() * 4);
+            for pos in hdd_cps {
+                plcf_hdd.extend((pos as u32).to_le_bytes());
+            }
+            append(doc, table, 0xf2, &plcf_hdd);
+
+            let mut dop = [0u8; 84];
+            dop[0] = u8::from(even);
+            append(doc, table, 0x192, &dop);
+
+            // Single section in PlcfSed pointing at a Sepx with sprmSFTitlePage (0x300A).
+            let sepx_at = 1900usize;
+            doc[sepx_at..sepx_at + 5].copy_from_slice(&[3, 0, 0x0a, 0x30, u8::from(title)]);
+            let mut sed = [0u8; 20];
+            put(&mut sed, 0, 0);
+            put(&mut sed, 4, body_len);
+            put(&mut sed, 10, sepx_at);
+            append(doc, table, 0xca, &sed);
+        }))
+    };
+
+    let plain = build(false, false);
+    assert_eq!(
+        lines(&plain),
+        ["Default header", "Body text.", "Default footer"]
+    );
+    assert_eq!(
+        plain.blocks.first().map(|b| &b.source),
+        Some(&doctwill_core::Source::Header { section: 1 })
+    );
+    assert_eq!(
+        plain.blocks.last().map(|b| &b.source),
+        Some(&doctwill_core::Source::Footer { section: 1 })
+    );
+
+    let facing = build(true, false);
+    assert_eq!(
+        lines(&facing),
+        [
+            "Default header",
+            "Even header",
+            "Body text.",
+            "Default footer",
+            "Even footer",
+        ]
+    );
+
+    let both = build(true, true);
+    assert_eq!(
+        lines(&both),
+        [
+            "First header",
+            "Default header",
+            "Even header",
+            "Body text.",
+            "First footer",
+            "Default footer",
+            "Even footer",
+        ]
+    );
+}
+
+#[test]
+fn word6_single_byte_codepage_follows_font_charset_and_run_language() {
+    let build = |text: &[u8], chs: u8, chpx_grp: &[u8]| {
+        let mut doc = vec![0u8; 2048];
+        // Word 6.0 / Word 95 FIB: wIdent=0xA5DC, nFib=0x0068, lid=0x0409 (en-US).
+        doc[0..2].copy_from_slice(&0xa5dcu16.to_le_bytes());
+        doc[2..4].copy_from_slice(&0x0068u16.to_le_bytes());
+        doc[6..8].copy_from_slice(&0x0409u16.to_le_bytes());
+        let fc_min = 512usize;
+        let fc_mac = fc_min + text.len() + 1;
+        put(&mut doc, 0x18, fc_min);
+        put(&mut doc, 0x1c, fc_mac);
+        put(&mut doc, 0x34, text.len() + 1);
+        doc[fc_min..fc_min + text.len()].copy_from_slice(text);
+        doc[fc_min + text.len()] = b'\r';
+
+        // Word 6 Sttbfffn at 0xD0: [u16 cbTotal], font 0 (chs=0), font 1 (chs).
+        let mut ffn = Vec::new();
+        ffn.extend_from_slice(&0u16.to_le_bytes());
+        for (c, name) in [(0u8, b"Times\0".as_slice()), (chs, b"Local\0".as_slice())] {
+            let mut rec = vec![0u8; 5];
+            rec[3] = c;
+            rec.extend_from_slice(name);
+            ffn.push(rec.len() as u8);
+            ffn.extend_from_slice(&rec);
+        }
+        let len = ffn.len() as u16;
+        ffn[0..2].copy_from_slice(&len.to_le_bytes());
+        let ffn_at = 700usize;
+        doc[ffn_at..ffn_at + ffn.len()].copy_from_slice(&ffn);
+        put(&mut doc, 0xd0, ffn_at);
+        put(&mut doc, 0xd4, ffn.len());
+
+        // Word 6 CHPX FKP on page 2 (offset 1024) + PlcBteChpx at offset 800.
+        let mut page = [0u8; 512];
+        put(&mut page, 0, fc_min);
+        put(&mut page, 4, fc_mac);
+        page[8] = 200; // CHPX at byte offset 400
+        page[400] = chpx_grp.len() as u8;
+        page[401..401 + chpx_grp.len()].copy_from_slice(chpx_grp);
+        page[511] = 1;
+        doc[1024..1536].copy_from_slice(&page);
+
+        let bte_at = 800usize;
+        put(&mut doc, bte_at, fc_min);
+        put(&mut doc, bte_at + 4, fc_mac);
+        doc[bte_at + 8..bte_at + 10].copy_from_slice(&2u16.to_le_bytes());
+        put(&mut doc, 0xb8, bte_at);
+        put(&mut doc, 0xbc, 10);
+
+        let mut bytes = Vec::new();
+        {
+            let mut file = cfb::CompoundFile::create(Cursor::new(&mut bytes)).unwrap();
+            file.create_stream("/WordDocument")
+                .unwrap()
+                .write_all(&doc)
+                .unwrap();
+        }
+        load(bytes)
+    };
+
+    // CP1251 "Привет" with sprmCFtc=1 -> font[1].chs=0xCC (RUSSIAN_CHARSET).
+    let ru = build(&[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], 0xcc, &[0x5d, 1, 0]);
+    assert_eq!(lines(&ru), ["# Привет"]);
+    assert!(!ru.metadata.fields.contains_key("hidden_content"));
+
+    // CP1250 "před" with sprmCLid=0x0405 (Czech).
+    let cz = build(&[b'p', 0xf8, b'e', b'd'], 0x00, &[0x61, 0x05, 0x04]);
+    assert_eq!(lines(&cz), ["# před"]);
+
+    // CP1252 "Café" stays Windows-1252 when no non-Western charset/lid applies.
+    let fr = build(&[b'C', b'a', b'f', 0xe9], 0x00, &[0x5d, 1, 0]);
+    assert_eq!(lines(&fr), ["# Café"]);
+}
+
+#[test]
+fn resultless_eq_and_macrobutton_fields_show_their_display_text() {
+    let ruby =
+        "\x13EQ \\* jc2 \\* \"Font:MS Mincho\" \\* hps11 \\o\\ad(\\s\\up 10(とうきょう),東京)\x15";
+    let eq = "\x13 EQ x = \\f(a + b, 2) \x15";
+    let btn = "\x13 MACROBUTTON NoMacro [Document Title] \x15";
+    let nested = "\x13 IF \x13 EQ \\f(1,2)\x15 = 1 \"y\" \"n\" \x14kept\x15";
+    let secret = "\x13 MACROBUTTON NoMacro SECRET_VANISHED \x15";
+    let doc = load(make_with(
+        &[
+            (ruby, 0, 0, false),
+            (eq, 0, 0, false),
+            (btn, 0, 0, false),
+            (nested, 0, 0, false),
+            (secret, 0, 0, false),
+        ],
+        vec![],
+        &[],
+        |doc, table| {
+            doc[0x2e2..0x2f2].fill(0);
+            // Mark the 5th paragraph (secret MACROBUTTON) as sprmCFVanish=1.
+            let mut off = 2048usize;
+            for row in [ruby, eq, btn, nested] {
+                off += (row.encode_utf16().count() + 1) * 2;
+            }
+            let secret_end = off + (secret.encode_utf16().count() + 1) * 2;
+            let mut page = [0u8; 512];
+            put(&mut page, 0, 2048);
+            put(&mut page, 4, off);
+            put(&mut page, 8, secret_end);
+            page[511] = 2;
+            page[13] = 200; // CHPX for run 1 (off..secret_end) at offset 400
+            page[400..404].copy_from_slice(&[3, 0x3c, 0x08, 1]);
+            doc[3584..4096].copy_from_slice(&page);
+            let mut bte = [0u8; 12];
+            put(&mut bte, 0, 2048);
+            put(&mut bte, 4, secret_end);
+            put(&mut bte, 8, 7);
+            append(doc, table, 0xfa, &bte);
+        },
+    ));
+    assert_eq!(
+        lines(&doc),
+        [
+            "# 東京(とうきょう)",
+            "x = (a + b)/2",
+            "[Document Title]",
+            "kept"
+        ]
+    );
+    assert!(!doc.content.contains("SECRET_VANISHED"));
 }

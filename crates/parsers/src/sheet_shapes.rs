@@ -31,6 +31,10 @@ pub(crate) struct Shape {
     /// A visible ActiveX control links to its event procedure by name, not by caption.
     pub control: Option<String>,
     pub kind: Option<String>,
+    /// The cell linked to a form or ActiveX control (`FmlaLink` / `LinkedCell`).
+    pub link: Option<String>,
+    /// The input range of a drop-down or list box (`FmlaRange` / `ListFillRange`).
+    pub range: Option<String>,
 }
 
 /// The kind of a shape whose lines only describe a picture. They do not show on the sheet.
@@ -335,12 +339,22 @@ fn controls(
         let number = id.and_then(|id| id.rsplit_once("_s")?.1.parse().ok());
         let caption = number.and_then(|n| captions.get(&n));
         if lines.is_empty() {
-            lines.extend(caption.map(|c| c.text.clone()));
+            lines.extend(
+                caption
+                    .filter(|c| !c.text.is_empty())
+                    .map(|c| c.text.clone()),
+            );
         }
         let control = caption.and_then(|c| c.name.clone());
         let kind = data.attribute("ObjectType").map(str::to_owned);
         let action = value("FmlaMacro").map(str::to_owned);
-        if lines.is_empty() && action.is_none() {
+        let link = value("FmlaLink")
+            .map(str::to_owned)
+            .or_else(|| caption.and_then(|c| c.link.clone()));
+        let range = value("FmlaRange")
+            .map(str::to_owned)
+            .or_else(|| caption.and_then(|c| c.range.clone()));
+        if lines.is_empty() && action.is_none() && link.is_none() && range.is_none() {
             continue;
         }
         // Columns and rows of the corners, each with the distance from its start.
@@ -371,6 +385,8 @@ fn controls(
                 action,
                 control,
                 kind,
+                link,
+                range,
             },
             hider,
         );
@@ -414,6 +430,22 @@ fn caption(bytes: &[u8]) -> Option<Option<String>> {
         }
         _ => return Some(None),
     };
+    caption_body(numbers, wide, body)
+}
+
+/// Extract the caption of a persisted MS-OFORMS control record from a UserForm's `o` stream,
+/// selected by its `OleSiteConcrete.ClsidCacheIndex` (MS-OFORMS §2.2.10.10.1).
+pub(crate) fn oforms_caption(clsid_index: u16, body: &[u8]) -> Option<Option<String>> {
+    let (numbers, wide): (&Numbers, usize) = match clsid_index {
+        0x0011 => (BUTTON, 4),          // CommandButton
+        0x0015 => (LABEL, 4),           // Label
+        0x001a..=0x001c => (CHOICE, 8), // CheckBox, OptionButton, ToggleButton
+        _ => return Some(None),
+    };
+    caption_body(numbers, wide, body)
+}
+
+fn caption_body(numbers: &Numbers, wide: usize, body: &[u8]) -> Option<Option<String>> {
     let number = |at: usize| {
         let four = body.get(at..at + 4)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))
@@ -464,26 +496,40 @@ fn caption(bytes: &[u8]) -> Option<Option<String>> {
     (sound && at <= body.len()).then_some(caption)
 }
 
-/// The caption of one ActiveX control, from the part that describes it.
-fn described<R: Read + Seek>(zip: &mut ZipArchive<R>, part: &str) -> Result<Option<String>> {
+/// The caption and optional linked cell/range of one ActiveX control, from the part that describes it.
+fn described<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    part: &str,
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
     let xml = crate::tree::text(zip, part)?;
     let doc = crate::tree::parse(&xml)?;
-    let mut properties = doc.root_element().children();
-    let named = properties.find(|n| attribute(*n, "name") == Some("Caption"));
-    if let Some(value) = named.and_then(|n| attribute(n, "value")) {
-        return Ok(Some(value.to_owned()));
+    let prop = |wanted: &str| {
+        doc.root_element()
+            .children()
+            .find(|n| attribute(*n, "name") == Some(wanted))
+            .and_then(|n| attribute(n, "value"))
+            .and_then(|v| filled(Some(v)))
+            .map(str::to_owned)
+    };
+    let link = prop("LinkedCell");
+    let range = prop("ListFillRange");
+    if let Some(value) = prop("Caption") {
+        return Ok((Some(value), link, range));
     }
     let links = relations(zip, part)?;
     let Some(stored) = links.iter().find(|l| l.kind == "activeXControlBinary") else {
-        return Ok(None);
+        return Ok((None, link, range));
     };
     let bytes = crate::tree::bytes(zip, &stored.part)?;
-    caption(&bytes).ok_or_else(|| invalid("a control that does not add up"))
+    let cap = caption(&bytes).ok_or_else(|| invalid("a control that does not add up"))?;
+    Ok((cap, link, range))
 }
 
 struct Caption {
     text: String,
     name: Option<String>,
+    link: Option<String>,
+    range: Option<String>,
 }
 
 /// The captions of the ActiveX controls of a sheet by the numbers of their shapes.
@@ -529,10 +575,20 @@ fn captions<R: Read + Seek>(
             continue;
         }
         match described(zip, part) {
-            Ok(text) => captions.extend(
-                text.and_then(|t| paragraph(&t))
-                    .map(|text| (number, Caption { text, name })),
-            ),
+            Ok((text, link, range)) => {
+                let text = text.and_then(|t| paragraph(&t));
+                if text.is_some() || link.is_some() || range.is_some() {
+                    captions.insert(
+                        number,
+                        Caption {
+                            text: text.unwrap_or_default(),
+                            name,
+                            link,
+                            range,
+                        },
+                    );
+                }
+            }
             Err(error) => lost.push(format!("{part}: {error}")),
         }
     }

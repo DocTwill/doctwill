@@ -8,6 +8,8 @@ use super::{bitmap::Transfer, text::Text};
 struct Opened<'a> {
     records: Vec<(u32, Record<'a>)>,
     size: Point,
+    /// The header tells the frame. Without it, the size is that of what is painted.
+    framed: bool,
     device: Transform,
     units: f32,
     dual: bool,
@@ -61,15 +63,24 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
     })
 }
 
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
-    let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
-    drawing.gather(opened.size);
-    let walked = opened
-        .records
-        .iter()
-        .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
-    let words = drawing.words(walked)?;
+    let mut words = gathered(|broad| {
+        let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
+        drawing.broad = broad;
+        drawing.gather(opened.size, crop, opened.framed);
+        let walked = opened
+            .records
+            .iter()
+            .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
+        (drawing, walked)
+    })?;
+    // Without other records beside them, what EMF+ records paint and clip is not looked at
+    // closely enough to tell which words show.
+    if words.doubt && !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r)) {
+        words.hidden += words.lines.len();
+        words.lines.clear();
+    }
     Ok(match pdf(&opened.records) {
         Some(data) => Drawn::Pdf(data, words),
         None => Drawn::Records(words),
@@ -148,7 +159,8 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     };
     // The frame in 0.01 mm, unlike the ink bounds in pixels, includes
     // margins. If a producer omitted the frame use the inclusive bounds.
-    let (origin, size) = if end.x > frame.x && end.y > frame.y {
+    let framed = end.x > frame.x && end.y > frame.y;
+    let (origin, size) = if framed {
         (
             Point::from_xy(frame.x * 96. / 2540., frame.y * 96. / 2540.),
             Point::from_xy(
@@ -167,6 +179,7 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     Ok(Opened {
         records,
         size,
+        framed,
         device,
         units,
         dual,
@@ -176,69 +189,8 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
 }
 
 impl Drawing<'_> {
-    /// While the words are gathered: clips that may hide part of the text, and the
-    /// colours of solid fills.
-    fn watch_emf(&mut self, k: u32, r: Record<'_>) {
-        match k {
-            30 => {
-                let rect = r.pair(8).and_then(|p| bounds(p, r.pair(16)?)).ok();
-                self.clipped(rect, self.matrix().ok());
-            }
-            // Offset, exclude and path clips.
-            26 | 29 | 67 => self.hidden = true,
-            75 => {
-                let whole = || -> Option<bool> {
-                    let n = r.dword(8).ok()? as usize;
-                    let mode = r.dword(12).ok()?;
-                    if n == 0 {
-                        return Some(mode == 5);
-                    }
-                    let region = Record(r.slice(16, n).ok()?);
-                    if region.dword(8).ok()? != 1 || !matches!(mode, 1 | 2 | 5) {
-                        return Some(false);
-                    }
-                    let rect = bounds(region.pair(32).ok()?, region.pair(40).ok()?).ok();
-                    Some(self.covers(rect, Some(self.device)))
-                };
-                if whole() != Some(true) {
-                    self.hidden = true;
-                }
-            }
-            // Areas filled with the brush of the context.
-            3 | 8 | 42..=44 | 46 | 47 | 53 | 62 | 63 | 74 | 86 | 91 => self.filled(self.dc.fill),
-            71 => {
-                let brush = r.dword(28).ok().and_then(|id| self.brush_color(id));
-                self.filled(brush);
-            }
-            76 if r.dword(88).ok() == Some(0) => match r.dword(40).ok() {
-                Some(0x00F0_0021) => self.filled(self.dc.fill),
-                Some(0x0000_0042) => self.filled(Some(Color::BLACK)),
-                Some(0x00FF_0062) => self.filled(Some(Color::WHITE)),
-                _ => (),
-            },
-            70 => {
-                // EMF+ clips: SetClipRect, SetClipPath, SetClipRegion, OffsetClip.
-                let data = r.dword(8).ok().and_then(|n| r.slice(12, n as usize).ok());
-                if let Some(data) = data.filter(|d| d.starts_with(b"EMF+")) {
-                    let mut at = 4;
-                    while let (Some(kind), Some(size)) = (le16(data, at), le32(data, at + 4)) {
-                        if matches!(kind, 0x4032..=0x4035) {
-                            self.hidden = true;
-                        }
-                        if size < 12 {
-                            break;
-                        }
-                        at += size as usize;
-                    }
-                }
-            }
-            _ => (),
-        }
-    }
     fn emf(&mut self, k: u32, r: Record<'_>, dual: bool) -> Result<()> {
-        if self.pieces.is_some() {
-            self.watch_emf(k, r);
-        }
+        self.watch_emf(k, r);
         match k {
             1 | 14 => (),
             9 => self.dc.win_size = r.pair(8)?,
@@ -247,7 +199,7 @@ impl Drawing<'_> {
             12 => self.dc.viewport = r.pair(8)?,
             13 => self.dc.origin = r.pair(8)?,
             17 => self.dc.mode = r.dword(8)?,
-            18 => self.dc.opaque = r.dword(8)? == 2,
+            18 => (self.dc.opaque, self.dc.told) = (r.dword(8)? == 2, true),
             19 => {
                 self.dc.rule = if r.dword(8)? == 2 {
                     FillRule::Winding
@@ -445,7 +397,7 @@ impl Drawing<'_> {
                 };
                 let dx = r.dword(72)? as usize;
                 let mut advances = Vec::new();
-                if dx != 0 && (self.canvas.is_some() || self.pieces.is_some()) {
+                if dx != 0 && (self.canvas.is_some() || self.scene.is_some()) {
                     for i in 0..n {
                         advances.push(if flags & 0x2000 != 0 {
                             r.pair(dx + 8 * i)?
@@ -462,18 +414,17 @@ impl Drawing<'_> {
                         wide,
                         advances,
                         area,
+                        upright: r.dword(24)? != 2,
                     },
                     k,
                 )?;
             }
             115 if r.dword(8)? == 0 => (), // LAYOUT_LTR
             98 if r.dword(8)? == 1 => (),  // ICM_OFF
-            _ if self.canvas.is_none() => {
-                // Records that paint lines, areas or pictures.
-                self.inked |=
-                    matches!(k, 2..=8 | 15 | 42..=47 | 55 | 62..=64 | 76..=81 | 85..=91 | 114);
-            }
-            2..=8 | 85..=91 => self.poly(k, r)?,
+            93 | 94 if self.scene.is_some() => self.insert(r.dword(8)?, Self::pattern())?,
+            // Records that paint lines, areas or pictures.
+            _ if self.canvas.is_none() => (),
+            2..=8 | 42..=47 | 55 | 85..=91 => self.figure_emf(k, r)?,
             15 => {
                 let p = r.pair(8)?;
                 let rect = Rect::from_xywh(p.x, p.y, 1., 1.).ok_or_else(short)?;
@@ -484,6 +435,15 @@ impl Drawing<'_> {
                     None,
                 )?;
             }
+            76 | 77 | 80 | 81 | 114 => self.blit(r, k)?,
+            _ => self.miss(k),
+        }
+        Ok(())
+    }
+    /// Lines, polygons and curves.
+    pub(super) fn figure_emf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
+        match k {
+            2..=8 | 85..=91 => self.poly(k, r)?,
             42 | 43 => {
                 let (Ok(p), Ok(q)) = (r.pair(8), r.pair(16)) else {
                     self.miss(k);
@@ -505,7 +465,7 @@ impl Drawing<'_> {
                 )?;
             }
             44 => self.round_rect(bounds(r.pair(8)?, r.pair(16)?)?, r.pair(24)?)?,
-            45..=47 | 55 => self.arc(
+            _ => self.arc(
                 bounds(r.pair(8)?, r.pair(16)?)?,
                 r.pair(24)?,
                 r.pair(32)?,
@@ -516,8 +476,6 @@ impl Drawing<'_> {
                     _ => arcs::Closure::FromCurrent,
                 },
             )?,
-            76 | 77 | 80 | 81 | 114 => self.blit(r, k)?,
-            _ => self.miss(k),
         }
         Ok(())
     }
@@ -566,7 +524,7 @@ impl Drawing<'_> {
             let points = if append { p.as_slice() } else { &p[1..] };
             let builder = if append {
                 self.dc.current = p[n - 1];
-                self.path.as_mut().unwrap_or(&mut pb)
+                self.open_path().unwrap_or(&mut pb)
             } else {
                 &mut pb
             };

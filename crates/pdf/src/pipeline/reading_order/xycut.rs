@@ -28,6 +28,7 @@ use crate::error::Result;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderInfo};
+use crate::utils::within;
 
 /// Maximum density-array length for XY-cut projection profiles.
 ///
@@ -519,6 +520,11 @@ impl XYCutStrategy {
                 result.extend(self.partition_indexed_depth(all_spans, &below, depth + 1));
                 return result;
             }
+            if let Some(result) =
+                self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
+            {
+                return result;
+            }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
                 .copied()
@@ -539,14 +545,21 @@ impl XYCutStrategy {
         // Narrow-gutter prose detector — second pass for layouts
         // where the line-start cluster shape is masked by outlier
         // singletons (title / caption / equation rows scattering
-        // extra clusters that block the primary detector). Cuts
-        // directly at the gap-cluster centre WITHOUT peeling a
-        // Y-band first: for these pages `find_vertical_split`
-        // tends to fire on mid-body paragraph gaps and bisect
-        // the body across the peel — both halves then lose
-        // enough gutter signal that the column cut never reaches
-        // them on recursion.
-        if let Some(gutter_x) = self.detect_narrow_gutter_prose(all_spans, indices, region_kind) {
+        // extra clusters that block the primary detector). Separate
+        // full-width / centered band rows that cross or bridge the
+        // gutter before cutting columns at `gutter_x` so titles,
+        // authors, affiliations, emails, and footers stay intact in
+        // their vertical band (§14.8.3) while body columns stay
+        // unbisected by mid-body paragraph gaps.
+        let narrow = self
+            .detect_narrow_gutter_prose(all_spans, indices, region_kind)
+            .or_else(|| Self::first_gutter_of_prose(all_spans, indices, region_kind));
+        if let Some(gutter_x) = narrow {
+            if let Some(result) =
+                self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
+            {
+                return result;
+            }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
                 .copied()
@@ -574,36 +587,311 @@ impl XYCutStrategy {
             return vec![self.sort_indices(all_spans, indices)];
         }
 
-        let split_h =
-            |s: &Self, sp: &[TextSpan], idx: &[usize]| s.find_horizontal_split_indexed(sp, idx);
-        let split_v =
-            |s: &Self, sp: &[TextSpan], idx: &[usize]| s.find_vertical_split_indexed(sp, idx);
-
-        let first_split = if self.prefer_horizontal {
-            split_h
-        } else {
-            split_v
-        };
-        let second_split = if self.prefer_horizontal {
-            split_v
-        } else {
-            split_h
-        };
-
-        if let Some((a, b)) = first_split(self, all_spans, indices) {
+        let try_h = || -> Option<Vec<Vec<usize>>> {
+            let (split_x, a, b) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            if depth == 0 && region_kind == RegionKind::Prose {
+                if let Some(banded) =
+                    self.split_two_column_with_bands(all_spans, indices, split_x, depth)
+                {
+                    return Some(banded);
+                }
+            }
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
-            return result;
-        }
-
-        if let Some((a, b)) = second_split(self, all_spans, indices) {
+            Some(result)
+        };
+        let try_v = || -> Option<Vec<Vec<usize>>> {
+            let (a, b) = self.find_vertical_split_indexed(all_spans, indices)?;
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
+            Some(result)
+        };
+
+        if self.prefer_horizontal {
+            if let Some(result) = try_h().or_else(try_v) {
+                return result;
+            }
+        } else if let Some(result) = try_v().or_else(try_h) {
             return result;
         }
 
         // No split found, return as single group
         vec![self.sort_indices(all_spans, indices)]
+    }
+
+    /// Separate full-width / centered band rows (titles, authors, affiliations,
+    /// emails, mid-body headings, footers) from two-column body blocks around
+    /// `gutter_x` per ISO 32000-1 §14.8.3.
+    ///
+    /// Returns `None` when no visual row crosses or word-bridges `gutter_x` (so
+    /// pure two-column regions fall through to the caller's plain `(left, right)`
+    /// split unchanged) or when separating bands would leave no genuine
+    /// two-column block.
+    fn split_two_column_with_bands(
+        &self,
+        all_spans: &[TextSpan],
+        indices: &[usize],
+        gutter_x: f32,
+        depth: u32,
+    ) -> Option<Vec<Vec<usize>>> {
+        if indices.len() < 4 {
+            return None;
+        }
+        let mut x_min = f32::MAX;
+        let mut x_max = f32::MIN;
+        for &idx in indices {
+            x_min = x_min.min(all_spans[idx].bbox.left());
+            x_max = x_max.max(all_spans[idx].bbox.right());
+        }
+        let region_w = x_max - x_min;
+        if region_w < 100.0 {
+            return None;
+        }
+        // Only apply two-column band separation around a roughly centered
+        // two-column gutter (excludes 3-column 1/3 cuts and narrow sidebars).
+        let gutter_frac = (gutter_x - x_min) / region_w;
+        if !(0.40..=0.60).contains(&gutter_frac) {
+            return None;
+        }
+        let ink_left = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_start().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.right();
+            }
+            let lead = all - trimmed;
+            if lead == 0 {
+                return s.bbox.left();
+            }
+            if s.char_x_offsets.len() == all {
+                within(s.char_x_offsets[lead], s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (lead as f32 / all as f32)
+            }
+        };
+        let ink_right = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_end().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.left();
+            }
+            let raw_right = if trimmed == all {
+                s.bbox.right()
+            } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                within(end, s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
+            };
+            // Cap against inflated advance widths so a left-column line cannot
+            // falsely reach across a narrow gutter into the right column.
+            let max_ink = s.bbox.left() + trimmed as f32 * (s.font_size * 0.70).max(3.5);
+            raw_right.min(max_ink)
+        };
+
+        let mut sorted: Vec<usize> = indices.to_vec();
+        sorted.sort_by(|&a, &b| {
+            crate::utils::safe_float_cmp(all_spans[b].bbox.y, all_spans[a].bbox.y).then_with(|| {
+                crate::utils::safe_float_cmp(all_spans[a].bbox.left(), all_spans[b].bbox.left())
+            })
+        });
+
+        // Group into visual rows. Allow a smaller raised/lowered superscript or
+        // subscript (e.g. author affiliation marks) that vertically overlaps the
+        // row to stay on its host row without merging equal-size adjacent lines.
+        // With each row the runs of its text, from left to right: their ends and size.
+        let mut rows: Vec<(Vec<usize>, Vec<(f32, f32, f32)>)> = Vec::new();
+        let mut i = 0;
+        while i < sorted.len() {
+            let anchor = &all_spans[sorted[i]];
+            let mut y0 = anchor.bbox.y;
+            let mut h0 = anchor.bbox.height.abs().max(anchor.font_size).max(1.0);
+            let mut y1 = y0 + h0;
+            let mut row_fs = anchor.font_size.max(1.0);
+            let mut row = vec![sorted[i]];
+            i += 1;
+            while i < sorted.len() {
+                let s = &all_spans[sorted[i]];
+                let dy = (s.bbox.y - y0).abs();
+                let sh = s.bbox.height.abs().max(s.font_size).max(1.0);
+                let sy0 = s.bbox.y;
+                let sy1 = sy0 + sh;
+                let overlap = y1.min(sy1) - y0.max(sy0);
+                let small_script = s.font_size < row_fs * 0.85 || row_fs < s.font_size * 0.85;
+                let same_row = dy <= 3.0
+                    || (small_script
+                        && dy <= 0.55 * row_fs.max(s.font_size)
+                        && overlap >= 0.45 * h0.min(sh));
+                if !same_row {
+                    break;
+                }
+                if s.font_size > row_fs {
+                    y0 = sy0;
+                    h0 = sh;
+                    y1 = sy1;
+                    row_fs = s.font_size;
+                }
+                row.push(sorted[i]);
+                i += 1;
+            }
+            row.sort_by(|&a, &b| {
+                crate::utils::safe_float_cmp(all_spans[a].bbox.left(), all_spans[b].bbox.left())
+            });
+            let non_blank: Vec<usize> = row
+                .iter()
+                .copied()
+                .filter(|&idx| !all_spans[idx].text.trim().is_empty())
+                .collect();
+            let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+            for &idx in &non_blank {
+                let s = &all_spans[idx];
+                let (sl, sr) = (ink_left(s), ink_right(s));
+                match runs.last_mut() {
+                    Some(run) if sl - run.1 <= 0.50 * run.2.min(s.font_size).clamp(6.0, 18.0) => {
+                        run.1 = run.1.max(sr);
+                        run.2 = run.2.max(s.font_size);
+                    }
+                    _ => runs.push((sl, sr, s.font_size)),
+                }
+            }
+            rows.push((row, runs));
+        }
+
+        // Require a genuine multi-row body (>= 12 rows) and ensure rows with text
+        // over the gutter remain a minority (< 1/3) of the region (guards against
+        // single-column pages, short math/form sub-regions, and 3-column pages
+        // whose middle column crosses `gutter_x` on most rows).
+        let crosses = |run: &(f32, f32, f32)| run.0 < gutter_x - 8.0 && run.1 > gutter_x + 8.0;
+        let crossing = rows.iter().filter(|row| row.1.iter().any(crosses)).count();
+        if rows.len() < 12 || crossing == 0 || crossing * 3 >= rows.len() {
+            return None;
+        }
+
+        // The rows around one, more than a page of small print has: the time for a
+        // page grows with its rows, not with their square.
+        const NEAR: usize = 250;
+        let near = |k: usize| k.saturating_sub(NEAR)..(k + NEAR).min(rows.len());
+
+        // Several runs are one line where the other rows fill the gaps between them:
+        // these are wide spaces between words. A gap that many rows have stands
+        // between columns, of which the middle one of three crosses the gutter too.
+        // So does one between letters of two sizes that goes on in the next row: a
+        // quotation stands between the lines of the columns.
+        let one_line = |k: usize| {
+            rows[k].1.windows(2).all(|pair| {
+                let x = (pair[0].1 + pair[1].0) / 2.0;
+                let open = |row: &(Vec<usize>, Vec<(f32, f32, f32)>)| {
+                    let next = row.1.partition_point(|run| run.1 <= x);
+                    match row.1.get(next) {
+                        Some(run) if run.0 < x => Some(false),
+                        Some(_) if next > 0 => Some(true),
+                        _ => None,
+                    }
+                };
+                let rows_near = || rows[near(k)].iter().map(open);
+                let count = |is: bool| rows_near().filter(|&gap| gap == Some(is)).count();
+                let (size, other) = (pair[0].2, pair[1].2);
+                let goes_on = || {
+                    rows[near(k).start..k].iter().rev().find_map(open) == Some(true)
+                        || rows[k + 1..near(k).end].iter().find_map(open) == Some(true)
+                };
+                count(true) * 5 <= count(false)
+                    && ((size - other).abs() <= 0.1 * size.max(other) || !goes_on())
+            })
+        };
+        // The ends of the text of each row that is one line across the gutter.
+        let across: Vec<Option<(f32, f32)>> = (0..rows.len())
+            .map(|k| {
+                let runs = &rows[k].1;
+                let line = runs.iter().any(crosses) && one_line(k);
+                line.then(|| (runs[0].0, runs[runs.len() - 1].1))
+            })
+            .collect();
+
+        // Such a line is a band only where the columns stop for it. A quotation
+        // in large letters between two columns, or a headline above some of
+        // several, has text beside it. Cutting there would read each column in
+        // slices.
+        let extent = |s: &TextSpan| (s.bbox.y, s.bbox.y + s.bbox.height.abs().max(1.0));
+        let shown = |&&i: &&usize| !all_spans[i].text.trim().is_empty();
+        let beside = |k: usize| {
+            let Some((left, right)) = across[k] else {
+                return false;
+            };
+            let line = rows[k].0.iter().filter(shown).map(|&i| &all_spans[i]);
+            let line = line.filter(|s| ink_right(s) > left && ink_left(s) < right);
+            let (lo, hi) = line.fold((f32::MAX, f32::MIN), |(lo, hi), s| {
+                (lo.min(extent(s).0), hi.max(extent(s).1))
+            });
+            let columns = near(k).filter(|&j| across[j].is_none());
+            let mut texts = columns.flat_map(|j| rows[j].0.iter().filter(shown));
+            texts.any(|&i| {
+                let s = &all_spans[i];
+                let (from, to) = extent(s);
+                hi.min(to) - lo.max(from) >= 0.25 * (hi - lo).min(to - from)
+                    && (ink_right(s) <= left || ink_left(s) >= right)
+            })
+        };
+        let bands: Vec<bool> = (0..rows.len())
+            .map(|k| across[k].is_some() && !beside(k))
+            .collect();
+        let rows: Vec<_> = rows.into_iter().map(|row| row.0).zip(bands).collect();
+        if !rows.iter().any(|row| row.1) {
+            return None;
+        }
+        let mut col_left = 0usize;
+        let mut col_right = 0usize;
+        for (r, is_band) in &rows {
+            if !is_band {
+                for &idx in r {
+                    if all_spans[idx].bbox.left() < gutter_x {
+                        col_left += 1;
+                    } else {
+                        col_right += 1;
+                    }
+                }
+            }
+        }
+        let col_total = col_left + col_right;
+        if col_total == 0 || col_left * 4 < col_total || col_right * 4 < col_total {
+            return None;
+        }
+
+        let mut result: Vec<Vec<usize>> = Vec::new();
+        let mut band_buf: Vec<usize> = Vec::new();
+        let mut col_buf: Vec<usize> = Vec::new();
+
+        let flush_cols = |col_buf: &mut Vec<usize>, result: &mut Vec<Vec<usize>>| {
+            if col_buf.is_empty() {
+                return;
+            }
+            let (left, right): (Vec<usize>, Vec<usize>) = std::mem::take(col_buf)
+                .into_iter()
+                .partition(|&idx| all_spans[idx].bbox.left() < gutter_x);
+            if !left.is_empty() {
+                result.extend(self.partition_indexed_depth(all_spans, &left, depth + 1));
+            }
+            if !right.is_empty() {
+                result.extend(self.partition_indexed_depth(all_spans, &right, depth + 1));
+            }
+        };
+
+        for (mut row, is_band) in rows {
+            if is_band {
+                flush_cols(&mut col_buf, &mut result);
+                band_buf.append(&mut row);
+            } else {
+                if !band_buf.is_empty() {
+                    result.push(std::mem::take(&mut band_buf));
+                }
+                col_buf.append(&mut row);
+            }
+        }
+        if !band_buf.is_empty() {
+            result.push(band_buf);
+        }
+        flush_cols(&mut col_buf, &mut result);
+        Some(result)
     }
 
     /// Classifier verdict for a region — used to gate the tight-gutter
@@ -1250,6 +1538,75 @@ impl XYCutStrategy {
         Some(best_center)
     }
 
+    /// The first gutter of prose whose columns stand close together, where the
+    /// detectors above find none: of three columns the widest gap of a line lies
+    /// now in one gutter and now in the next, and lines that start further in or
+    /// at other heights hide the two edges of two. Here a gutter is a place where
+    /// lines start, one after the other, behind lines that end before it, and
+    /// which hardly a line crosses. All of them are prose: the cells of a table
+    /// hold fewer letters.
+    fn first_gutter_of_prose(
+        all_spans: &[TextSpan],
+        indices: &[usize],
+        region_kind: RegionKind,
+    ) -> Option<f32> {
+        /// Letters of a line in a narrow column, and lines that show an edge.
+        const LETTERS: usize = 15;
+        const LINES: usize = 8;
+        /// How far before the gutter the lines of ragged text may end.
+        const RAGGED_PT: f32 = 60.0;
+        if indices.len() < 2 * LINES || region_kind != RegionKind::Prose {
+            return None;
+        }
+        struct Run {
+            left: f32,
+            right: f32,
+            letters: usize,
+        }
+        let mut shown: Vec<&TextSpan> = indices.iter().map(|&i| &all_spans[i]).collect();
+        shown.retain(|s| !s.text.trim().is_empty());
+        shown.sort_by(|a, b| crate::utils::safe_float_cmp(b.bbox.y, a.bbox.y));
+        // Without the blanks at its end, which reach into the gutter.
+        let right = |s: &TextSpan| {
+            let (all, ink) = (s.text.chars().count(), s.text.trim_end().chars().count());
+            s.bbox.left() + s.bbox.width * ink as f32 / all.max(1) as f32
+        };
+        let mut runs: Vec<Run> = Vec::new();
+        for row in shown.chunk_by(|a, b| (a.bbox.y - b.bbox.y).abs() <= 1.5) {
+            let mut row = row.to_vec();
+            row.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
+            let start = runs.len();
+            for s in row {
+                let letters = s.text.chars().filter(|c| c.is_alphabetic()).count();
+                match runs[start..].last_mut() {
+                    Some(run) if s.bbox.left() - run.right < (0.6 * s.font_size).max(4.0) => {
+                        run.right = run.right.max(right(s));
+                        run.letters += letters;
+                    }
+                    _ => runs.push(Run {
+                        left: s.bbox.left(),
+                        right: right(s),
+                        letters,
+                    }),
+                }
+            }
+        }
+        let prose = || runs.iter().filter(|run| run.letters >= LETTERS);
+        let mut lefts: Vec<f32> = prose().map(|run| run.left).collect();
+        lefts.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
+        let edges = lefts.chunk_by(|a, b| b - a <= 1.5);
+        let gutter = edges.filter(|edge| edge.len() >= LINES).find(|edge| {
+            let x = edge[0];
+            let before = prose().filter(|run| run.right < x && run.right > x - RAGGED_PT);
+            let over = runs
+                .iter()
+                .filter(|run| run.left < x - 8.0 && run.right >= x);
+            let lines = edge.len().min(before.count());
+            lines >= LINES && over.count() * 4 <= lines
+        });
+        gutter.map(|edge| edge[0] - 2.0)
+    }
+
     /// Heuristic: does the region look like a single column of body text?
     ///
     /// Called **before** horizontal split attempts. When true, the region
@@ -1469,6 +1826,15 @@ impl XYCutStrategy {
         all_spans: &[TextSpan],
         indices: &[usize],
     ) -> Option<(Vec<usize>, Vec<usize>)> {
+        let (_, left, right) = self.find_horizontal_split_with_x(all_spans, indices)?;
+        Some((left, right))
+    }
+
+    fn find_horizontal_split_with_x(
+        &self,
+        all_spans: &[TextSpan],
+        indices: &[usize],
+    ) -> Option<(f32, Vec<usize>, Vec<usize>)> {
         let profile = self.horizontal_projection_indexed(all_spans, indices)?;
 
         // The corridor the cut is taken through: the profile's valley where
@@ -1678,49 +2044,103 @@ impl XYCutStrategy {
         // that exposed this has `no` five points after `is` and `file` ten
         // points after `no`: the corridor runs through the middle of a line.
         let band = |y: f32| (y / crate::utils::ROW_BAND_TOLERANCE_PT).round() as i32;
-        // Per row: (left, ink right, has letters, font size), non-crossing.
-        let mut rows: std::collections::BTreeMap<i32, Vec<(f32, f32, bool, f32)>> =
+        let span_ink_right = |s: &TextSpan| -> f32 {
+            let all = s.text.chars().count();
+            let trimmed = s.text.trim_end().chars().count();
+            if all == 0 || trimmed == 0 {
+                return s.bbox.left();
+            }
+            let raw_right = if trimmed == all {
+                s.bbox.right()
+            } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                within(end, s.bbox.left(), s.bbox.right())
+            } else {
+                s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
+            };
+            let max_ink = s.bbox.left() + trimmed as f32 * (s.font_size * 0.70).max(3.5);
+            raw_right.min(max_ink)
+        };
+        // Per row: (left, ink right, has letters, font size, is_crossing).
+        // Include crossing spans so a long left-side prose run (>55% of measure)
+        // followed by a short inline code/italic run at the right margin is still
+        // recognised as one continuous divided row; standalone banner headings
+        // have no right-side span and are skipped by `letters_left && letters_right`.
+        let mut rows: std::collections::BTreeMap<i32, Vec<(f32, f32, bool, f32, bool)>> =
             std::collections::BTreeMap::new();
         for (&i, &crossing) in indices.iter().zip(crosses.iter()) {
-            if crossing {
+            let s = &all_spans[i];
+            if s.text.trim().is_empty() {
                 continue;
             }
-            let s = &all_spans[i];
             let letters = s.text.chars().any(|c| c.is_alphabetic());
-            let chars = s.text.chars().filter(|c| !c.is_whitespace()).count().max(1) as f32;
-            let ink_right =
-                (s.bbox.left() + chars * (s.font_size * 0.45).max(2.5)).min(s.bbox.right());
+            let ink_right = span_ink_right(s);
             rows.entry(band(s.bbox.y)).or_default().push((
                 s.bbox.left(),
                 ink_right,
                 letters,
                 s.font_size,
+                crossing,
             ));
         }
         let (mut divided, mut divided_with_text) = (0usize, 0usize);
+        let (mut bridged, mut filled) = (0usize, 0usize);
+        let (mut left_of_it, mut right_of_it) = (0usize, 0usize);
         for runs in rows.values() {
             let letters_left = runs.iter().any(|r| r.2 && r.0 < split_x);
             let letters_right = runs.iter().any(|r| r.2 && r.0 >= split_x);
+            left_of_it += usize::from(letters_left);
+            right_of_it += usize::from(letters_right);
+            let crossed = runs.iter().any(|r| r.0 < corridor.0 && r.1 > corridor.1);
             if !(letters_left && letters_right) {
+                filled += usize::from(crossed);
                 continue;
             }
             divided += 1;
             let continues_the_row = runs.iter().any(|r| {
-                if !r.2 || r.0 < corridor.0 || r.1 > corridor.1 {
+                if r.4 || !r.2 || r.0 < corridor.0 || r.1 > corridor.1 {
                     return false;
                 }
                 let word_space = 1.5 * r.3;
                 runs.iter()
-                    .any(|l| l.1 <= r.0 + 0.5 && r.0 - l.1 <= word_space && l.0 < r.0)
+                    .any(|l| !l.4 && l.1 <= r.0 + 0.5 && r.0 - l.1 <= word_space && l.0 < r.0)
             });
-            if continues_the_row {
-                divided_with_text += 1;
-            }
+            // Single-column lines broken into adjacent spans by inline font
+            // switches (italic/bold/monospace code) often span well past the
+            // corridor rather than fitting inside it: the rightmost run starting
+            // left of `split_x` either crosses `split_x` itself or stops within
+            // one ordinary word space (`<= 0.75 em`) of the leftmost right-side
+            // run. Real two-column gutters are at least ~1.0 em wide.
+            let bridges_split = {
+                let left_edge = runs
+                    .iter()
+                    .filter(|r| r.0 < split_x)
+                    .max_by(|a, b| crate::utils::safe_float_cmp(a.1, b.1));
+                let right_edge = runs
+                    .iter()
+                    .filter(|r| r.0 >= split_x)
+                    .min_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+                if let (Some(l), Some(r)) = (left_edge, right_edge) {
+                    let em = l.3.max(r.3).max(1.0);
+                    let word_gap = 0.75 * em;
+                    l.1 >= split_x - word_gap && (r.0 - l.1) <= word_gap
+                } else {
+                    false
+                }
+            };
+            divided_with_text += usize::from(continues_the_row);
+            bridged += usize::from(continues_the_row || bridges_split);
+            filled += usize::from(continues_the_row || bridges_split || crossed);
         }
+        // Lines set in several fonts fill the corridor also on most rows of the
+        // side that has fewer, and so do the headings over the points of a list. A
+        // title or a box over both columns, set in several runs itself, does so on
+        // its own few rows, and each column has many more.
         const ROWS_THAT_FILL_A_CORRIDOR: usize = 2;
-        let corridor_holds_text =
-            divided_with_text >= ROWS_THAT_FILL_A_CORRIDOR && divided_with_text * 2 >= divided;
-        if corridor_holds_text {
+        let fill = |rows: usize, of: usize| rows >= ROWS_THAT_FILL_A_CORRIDOR && rows * 2 >= of;
+        if fill(divided_with_text, divided)
+            || (fill(bridged, divided) && fill(filled, left_of_it.min(right_of_it)))
+        {
             return None;
         }
         let region_height = (left_hi.max(right_hi) - left_lo.min(right_lo)).max(1.0);
@@ -1917,7 +2337,7 @@ impl XYCutStrategy {
             return None;
         }
 
-        Some((left, right))
+        Some((split_x, left, right))
     }
 
     /// Fallback column split: find the deepest trough between the two
@@ -2383,5 +2803,221 @@ impl ReadingOrderStrategy for XYCutStrategy {
 
     fn name(&self) -> &'static str {
         "XYCutStrategy"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Rect;
+
+    fn span(text: &str, x: f32, y: f32, w: f32, fs: f32, seq: usize) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            bbox: Rect::new(x, y, w, fs),
+            font_size: fs,
+            sequence: seq,
+            ..TextSpan::default()
+        }
+    }
+
+    /// The names of lines, each its first word, in the order in which they are
+    /// read; a name that follows itself is told once.
+    fn told(spans: Vec<TextSpan>) -> Vec<String> {
+        let ordered = XYCutStrategy::default()
+            .apply(spans, &ReadingOrderContext::new())
+            .unwrap();
+        let first = |s: &OrderedTextSpan| s.span.text.split(' ').next().map(str::to_owned);
+        let mut names: Vec<String> = ordered.iter().filter_map(first).collect();
+        names.dedup();
+        names
+    }
+
+    #[test]
+    fn a_title_in_several_fonts_does_not_join_the_columns_below_it() {
+        // Boxes of a public form. The second run of each title line starts in the
+        // corridor between the columns, and hardly another line has text on both
+        // sides of it, since the columns stand at heights of their own.
+        let boxes = [
+            ("title", 55, 36.0, 591.9, 290.7),
+            ("title", 44, 327.5, 591.9, 251.8),
+            ("title", 68, 152.4, 547.2, 358.3),
+            ("title", 14, 510.8, 547.2, 68.5),
+            ("east", 51, 324.0, 464.7, 254.9),
+            ("west", 14, 36.0, 463.0, 71.0),
+            ("west", 33, 36.0, 242.2, 163.0),
+            ("east", 48, 342.1, 225.5, 236.9),
+            ("west", 45, 36.0, 219.3, 254.9),
+            ("east", 35, 401.6, 211.7, 177.4),
+            ("west", 50, 36.0, 205.5, 254.9),
+            ("east", 11, 521.4, 184.1, 57.7),
+            ("west", 47, 36.0, 177.9, 254.9),
+            ("east", 18, 342.1, 170.3, 83.3),
+            ("west", 8, 36.0, 164.1, 41.5),
+        ];
+        let spans = boxes.iter().zip(0..);
+        let spans = spans.map(|(&(name, letters, x, y, width), seq)| {
+            let line = format!(
+                "{name} of a line that goes on in the next one, below it or right beside it"
+            );
+            let size = if name == "title" { 13.0 } else { 12.0 };
+            span(&line[..letters], x, y, width, size, seq)
+        });
+        assert_eq!(told(spans.collect()), ["title", "west", "east"]);
+    }
+
+    #[test]
+    fn three_columns_with_little_space_between_them_are_read_one_by_one() {
+        // Each column stands a little lower than the one before it, so that no
+        // two of them share a line, and the space between them is narrower than a
+        // valley of the page has to be.
+        let mut spans = Vec::new();
+        for row in 0..30 {
+            for (column, name) in ["one", "two", "three"].iter().enumerate() {
+                let text = format!("{name} line of a story that goes on below");
+                let x = 48.0 + 175.3 * column as f32;
+                let y = 700.0 - 10.6 * row as f32 - 1.8 * column as f32;
+                spans.push(span(&text, x, y, 169.3, 9.0, spans.len()));
+            }
+        }
+        assert_eq!(told(spans), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn a_title_with_wide_spaces_between_its_words_stands_between_the_columns() {
+        let mut spans = Vec::new();
+        for (part, rows) in [("above", 0..14), ("below", 15..29)] {
+            for row in rows {
+                let y = 700.0 - 12.0 * row as f32;
+                for (side, x) in [("west", 48.0), ("east", 310.0)] {
+                    let text = format!("{side}-{part} line of a story that goes on");
+                    spans.push(span(&text, x, y, 240.0, 10.0, spans.len()));
+                }
+            }
+        }
+        let y = 700.0 - 12.0 * 14.0;
+        spans.push(span("title with wide", 48.0, y, 80.0, 10.0, 90));
+        spans.push(span(
+            "title spaces between all of its words",
+            140.0,
+            y,
+            340.0,
+            10.0,
+            91,
+        ));
+        let order = [
+            "west-above",
+            "east-above",
+            "title",
+            "west-below",
+            "east-below",
+        ];
+        assert_eq!(told(spans), order);
+    }
+
+    #[test]
+    fn single_column_prose_with_inline_code_and_listing_is_not_column_split() {
+        // A single-column technical page: full-measure prose lines broken into
+        // adjacent spans by inline monospace identifiers (gap 3-5 pt = 0.25-0.40 em),
+        // above a left-aligned code listing (narrower than 60% of measure) and a
+        // bottom discussion paragraph. XY-Cut must NOT slice the prose lines at a
+        // spurious mid-page projection trough and shove their right halves to the end.
+        let mut spans = Vec::new();
+        let mut seq = 0;
+        let mut push = |text: &str, x: f32, y: f32, w: f32, fs: f32| {
+            spans.push(span(text, x, y, w, fs, seq));
+            seq += 1;
+        };
+        // Running header with right-aligned page number
+        push("A.2. STRUCTURAL PATTERNS", 113.0, 735.0, 172.0, 12.0);
+        push("105", 484.0, 735.0, 18.0, 12.0);
+        // Top prose paragraph with inline code font switches (3-5 pt gaps)
+        push("Part.", 113.0, 703.0, 32.0, 12.0);
+        push("CheckFunctionality", 154.0, 703.0, 129.0, 12.0);
+        push("overrides the embedded", 288.0, 703.0, 135.0, 12.0);
+        push("DefaultCom-", 428.0, 703.0, 76.0, 12.0);
+        push("positePart.CheckFunctionality.", 113.0, 685.0, 211.0, 12.0);
+        push("CheckFunctionality", 328.0, 685.0, 129.0, 12.0);
+        push("prints a", 461.0, 685.0, 41.0, 12.0);
+        push(
+            "message on the console and then calls",
+            113.0,
+            667.0,
+            202.0,
+            12.0,
+        );
+        push("CheckFunctionality", 318.0, 667.0, 129.0, 12.0);
+        push("of the em-", 450.0, 667.0, 54.0, 12.0);
+        push(
+            "bedded type. The implementation of",
+            113.0,
+            649.0,
+            191.0,
+            12.0,
+        );
+        push("Engine", 307.0, 649.0, 43.0, 12.0);
+        push("and Tire are similar to Car,", 353.0, 649.0, 150.0, 12.0);
+        push("but omitted for brevity.", 113.0, 631.0, 123.0, 12.0);
+        // Dense left-aligned code listing (creates strong left density peak)
+        for i in 0..18 {
+            let y = 590.0 - i as f32 * 14.0;
+            push("engine.Add(NewPiston())", 113.0, y, 115.0, 8.0);
+        }
+        // Bottom paragraph with inline code word at the right margin
+        push("Discussion", 113.0, 190.0, 60.0, 12.0);
+        push(
+            "Like in Java, interfaces can be extended in Go too. This is",
+            185.0,
+            190.0,
+            317.0,
+            12.0,
+        );
+        push(
+            "done by one interface embedding another interface. Interfaces can embed",
+            113.0,
+            172.0,
+            389.0,
+            12.0,
+        );
+        push(
+            "multiple interfaces. In the example above the interface",
+            113.0,
+            154.0,
+            293.0,
+            12.0,
+        );
+        push("CompositePart", 409.0, 154.0, 93.0, 12.0);
+
+        let strat = XYCutStrategy::default();
+        let ordered = strat.apply(spans, &ReadingOrderContext::new()).unwrap();
+        let texts: Vec<&str> = ordered.iter().map(|s| s.span.text.as_str()).collect();
+        let pos_check = texts
+            .iter()
+            .position(|&t| t == "CheckFunctionality")
+            .unwrap();
+        let pos_overrides = texts
+            .iter()
+            .position(|&t| t == "overrides the embedded")
+            .unwrap();
+        let pos_default = texts.iter().position(|&t| t == "DefaultCom-").unwrap();
+        let pos_posite = texts
+            .iter()
+            .position(|&t| t == "positePart.CheckFunctionality.")
+            .unwrap();
+        assert_eq!(
+            pos_overrides,
+            pos_check + 1,
+            "line 1 was column-split: {texts:?}"
+        );
+        assert_eq!(
+            pos_default,
+            pos_overrides + 1,
+            "line 1 was column-split: {texts:?}"
+        );
+        assert_eq!(
+            pos_posite,
+            pos_default + 1,
+            "line 2 did not follow line 1: {texts:?}"
+        );
     }
 }

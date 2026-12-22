@@ -150,3 +150,21 @@ def test_a_column_beside_a_caption_stays_out_of_it(tmp_path):
     text = words(doctwill.load(caption(tmp_path / "column.pdf", column=True)).content)
     assert "Tabla 3. – Ångström p<0.05 12.5 naïve" in text
     assert "before the change after the change and the difference" in text
+
+
+def test_indented_single_spaced_paragraph_keeps_line_break(tmp_path):
+    """In single-spaced body text (~1.1 em leading, below `same_line_threshold`'s
+    1.2 em bound), an indented new paragraph (+1.0..1.5 em right of the previous
+    line's left margin, starting left of its right edge) must break onto its own
+    line rather than concatenating onto the previous paragraph's closing word."""
+    content = (
+        text(51.0, 720.0, "Inline norm | x | keeps plain text assembly active.", size=10)
+        + text(51.0, 700.0, "Site C scored 13.4 points.", size=10)
+        + text(63.0, 688.9, "Although all sites improved after training.", size=10)
+        + text(51.0, 677.8, "Second line returns to the left margin.", size=10)
+    )
+    # Also include a standalone pipe span so plain body_text assembly is exercised directly.
+    content += text(360.0, 720.0, "|", size=10)
+    out = doctwill.load(page(tmp_path / "indented_para.pdf", content, (595, 842))).content
+    assert "points.Although" not in out, out
+    assert "points." in out and "Although all sites improved" in out, out

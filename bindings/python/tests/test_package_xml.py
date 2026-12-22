@@ -121,3 +121,39 @@ def test_utf16_shared_values_are_read_in_the_right_cell(order, bom):
     files["xl/sharedStrings.xml"] = wide(values.encode(), order, bom, False)
     doc = doctwill.load_bytes("table.xlsx", pack(files))
     assert plain.content == doc.content
+
+
+def test_rich_text_runs_keep_boundary_whitespace_without_xml_space(tmp_path):
+    rows = (
+        '<row r="1">'
+        '<c r="A1" t="s"><v>0</v></c>'
+        '<c r="B1" t="s"><v>1</v></c>'
+        '<c r="C1" t="s"><v>2</v></c>'
+        '<c r="D1" t="inlineStr"><is><r><t>InlineA</t></r><r><t> InlineB</t></r></is></c>'
+        '<c r="E1" t="inlineStr"><is><t>  TrimMe  </t></is></c>'
+        "</row>"
+    )
+    files = parts(book(rows=rows))
+    files[LINKS] = files[LINKS].replace(
+        b"</Relationships>",
+        b'<Relationship Id="values" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>',
+    )
+    files["xl/sharedStrings.xml"] = (
+        b'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">'
+        b"<si><r><t>Gamma</t></r><r><t> Delta</t></r></si>"
+        b"<si><r><t>Epsilon </t></r><r><rPr><b/></rPr><t>Zeta</t></r></si>"
+        b"<si><r><t>Eta</t></r><r><t> </t></r><r><t>Theta</t></r></si>"
+        b"</sst>"
+    )
+    raw = pack(files)
+    doc = doctwill.load_bytes("rich.xlsx", raw)
+    assert not doc.warnings and "worksheet_metadata_repaired" not in doc.metadata
+    for expected in ("Gamma Delta", "Epsilon Zeta", "Eta Theta", "InlineA InlineB"):
+        assert expected in doc.content
+    assert "| TrimMe |" in doc.content
+
+    target = tmp_path / "rich.xlsx"
+    target.write_bytes(raw)
+    joined = "\n".join(str(c) for item in doctwill.ingest(target) for c in item.chunks)
+    for expected in ("Gamma Delta", "Epsilon Zeta", "Eta Theta", "InlineA InlineB"):
+        assert expected in joined

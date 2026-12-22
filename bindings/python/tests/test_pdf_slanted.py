@@ -110,3 +110,53 @@ def test_diagonal_only_obeys_crop_and_block_limit(tmp_path):
     assert doc.metadata["page_routes"] == ["native"]
     with pytest.raises(doctwill.LimitError, match="max_blocks"):
         doctwill.load(path, max_blocks=1)
+
+
+def test_synthetic_oblique_shear_does_not_inflate_horizontal_advance(tmp_path):
+    """Synthetic italic/oblique text sets a non-zero `c` shear in `Tm` (e.g.
+    `1 0 0.25 1 x y Tm`). Per ISO 32000-1 §9.4.4, horizontal text advance along
+    `(1, 0)` scales by `hypot(rm.a, rm.b)` of `T_rm = T_m × CTM`, NOT
+    `hypot(a, c)`. Including the `c` shear inflated `bbox.width` by ~3% per char,
+    creating a phantom overlap that broke cross-font word gluing on long oblique
+    words (`dictionar` + `y` → `dictionar y`)."""
+    from test_pdf_characters import stream, write
+
+    step = 6.0  # 600/1000 em at 10pt
+    rows_data = [
+        (b"979", b"First", b"objectArra", b"y"),
+        (b"980", b"Second", b"dictionar", b"y"),
+        (b"981", b"Third", b"XRefTableEntr", b"y"),
+        (b"982", b"Fourth", b"subsequent", b"s"),
+    ]
+    ops = []
+    for idx, (num, col2, stem, tail) in enumerate(rows_data):
+        y = 700 - 16 * idx
+        ops.append(
+            b"BT /F1 10 Tf 1 0 0.25 1 40 %d Tm (%s) Tj "
+            b"60 0 Td (%s) Tj "
+            b"80 0 Td (%s) Tj "
+            b"/F2 10 Tf %.3f 0 Td (%s) Tj ET" % (y, num, col2, stem, step * len(stem), tail)
+        )
+    warr = b"[%s]" % b" ".join(b"600" for _ in range(32, 127))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+        ),
+        4: stream(b"\n".join(ops)),
+        5: (
+            b"<</Type/Font/Subtype/Type1/BaseFont/ObliqueA/Encoding/WinAnsiEncoding"
+            b"/FirstChar 32/LastChar 126/Widths" + warr + b">>"
+        ),
+        6: (
+            b"<</Type/Font/Subtype/Type1/BaseFont/ObliqueB/Encoding/WinAnsiEncoding"
+            b"/FirstChar 32/LastChar 126/Widths" + warr + b">>"
+        ),
+    }
+    doc = doctwill.load(write(tmp_path / "oblique_word.pdf", objects))
+    for expected in ("objectArray", "dictionary", "XRefTableEntry", "subsequents"):
+        assert expected in doc.content, doc.content
+    for bad in ("objectArra y", "dictionar y", "XRefTableEntr y"):
+        assert bad not in doc.content, doc.content

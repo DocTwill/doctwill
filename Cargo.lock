@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "doctwill-core",
  "serde",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "doctwill",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-layout"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "acadrust",
  "aes 0.9.4",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-pdf"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes 0.9.4",
  "brotli",
@@ -883,6 +883,7 @@ dependencies = [
  "fast_image_resize",
  "fax 0.3.0",
  "flate2",
+ "foldhash",
  "fontdb",
  "getrandom",
  "harfrust 0.13.3",
@@ -911,12 +912,15 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "doctwill",
+ "foldhash",
  "mimalloc",
  "pyo3",
  "pythonize",
+ "regex-syntax",
+ "roxmltree",
  "serde",
  "tiktoken-rs",
  "zip",
@@ -924,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "doctwill-core",
  "serde_json",

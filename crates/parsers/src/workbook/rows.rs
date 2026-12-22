@@ -199,7 +199,7 @@ pub(super) fn passages(
             .map(|i| maker.count(&table.name(i, NAME)) + 1)
             .collect(),
         cost: maker.count(name),
-        paired: !table.header.is_empty() && table.columns.len() > BY_PLACE,
+        paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
         told,
     };
     let groups = frame.groups(maker);
@@ -232,10 +232,6 @@ pub(super) fn heading(maker: &Maker<'_>, table: &Table<'_>) -> (String, Vec<Stri
 }
 
 impl<'a> Frame<'a> {
-    fn header(&self) -> &[Line<'a>] {
-        &self.table.lines[self.table.header.clone()]
-    }
-
     /// Columns that one passage can hold, as positions. The labels at the left are in each group.
     fn groups(&self, maker: &Maker<'_>) -> Vec<Vec<usize>> {
         let table = self.table;
@@ -309,7 +305,7 @@ impl<'a> Frame<'a> {
 
     /// The line with the column names, empty when the table has none.
     fn names(&self, group: &[usize]) -> String {
-        if self.table.header.is_empty() {
+        if self.table.headers().is_empty() {
             return String::new();
         }
         let names: Vec<_> = group.iter().map(|&i| self.table.name(i, NAME)).collect();
@@ -322,7 +318,7 @@ impl<'a> Frame<'a> {
         let lines = &self.table.lines;
         let gap = |i: usize| i < lines.len() && lines[i].row > lines[i - 1].row + 1;
         i > self.table.body
-            && !self.table.header.is_empty()
+            && !self.table.headers().is_empty()
             && lines[i].cells.len() * 2 < self.table.columns.len()
             && (gap(i) || (i > 1 && gap(i - 1)))
             && (i + 1 >= lines.len() || gap(i + 1) || i + 2 >= lines.len() || gap(i + 2))
@@ -339,7 +335,7 @@ impl<'a> Frame<'a> {
         };
         if cell.kind != Kind::Text
             || !table.columns[..table.labels].contains(&cell.column)
-            || (table.columns.len() < 3 && table.header.is_empty())
+            || (table.columns.len() < 3 && table.headers().is_empty())
         {
             return false;
         }
@@ -439,7 +435,7 @@ impl<'a> Frame<'a> {
     ) -> (String, Vec<Place>) {
         let table = self.table;
         let (mut text, mut places) = (String::new(), Vec::with_capacity(line.cells.len()));
-        let mut named = !table.header.is_empty() && !loose;
+        let mut named = !table.headers().is_empty() && !loose;
         let filled = group
             .iter()
             .filter(|&&i| cell_at(line, table.columns[i]).is_some())
@@ -450,8 +446,9 @@ impl<'a> Frame<'a> {
             named = false;
         }
         let sheet = table.sheet;
-        let pairs =
-            table.columns.len() == 2 && table.header.is_empty() && line.cells[0].kind == Kind::Text;
+        let pairs = table.columns.len() == 2
+            && table.headers().is_empty()
+            && line.cells[0].kind == Kind::Text;
         let mut empty = 0;
         for (n, &i) in group.iter().enumerate() {
             let column = table.columns[i];
@@ -561,7 +558,7 @@ impl<'a> Frame<'a> {
                 .filter_map(|&i| Some((i, cell_at(line, table.columns[i])?)))
                 .collect();
             let (text, places) = self.line(line, group, &tall, loose);
-            let cost = maker.count(&text) + 1;
+            let cost = maker.whole(&text) + 1;
             let fields = self.fields(&cells);
             let below = rows.last().is_some_and(|last| last.row + 1 == line.row);
             let mut proof = fields + cost + self.formulas(maker, &cells, below);
@@ -866,9 +863,13 @@ impl<'a> Frame<'a> {
     /// The cells that name the columns of a group.
     fn headers(&self, group: &[usize]) -> Vec<&'a Cell> {
         let table = self.table;
-        let cells = self.header().iter().flat_map(|line| line.cells);
+        let cells = table.headers().iter().flat_map(|line| line.cells);
         cells
-            .filter(|cell| group.binary_search(&table.position(cell.column)).is_ok())
+            .filter(|cell| {
+                // One further up can name more columns than these.
+                let i = table.position(cell.column);
+                table.columns.get(i) == Some(&cell.column) && group.binary_search(&i).is_ok()
+            })
             .collect()
     }
 
@@ -975,7 +976,7 @@ impl<'a> Frame<'a> {
     ) -> Packet {
         let table = self.table;
         let sheet = &self.book.sheets[self.sheet].name;
-        let header: Vec<_> = self.header().iter().map(|line| line.row + 1).collect();
+        let header: Vec<_> = table.headers().iter().map(|line| line.row + 1).collect();
         let (mut cells, mut evidence) = (Vec::new(), Vec::new());
         if let (Some(upper), Some(lower)) = (rows.first(), rows.last()) {
             let (left, right) = (group[0], group[group.len() - 1]);

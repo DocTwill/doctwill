@@ -286,6 +286,7 @@ fn parse_structure_tree_inner(
                         elem_obj,
                         &struct_tree.role_map,
                         &page_map,
+                        None,
                         deadline,
                         &mut element_count,
                         &mut visited,
@@ -301,6 +302,7 @@ fn parse_structure_tree_inner(
                     &k_obj,
                     &struct_tree.role_map,
                     &page_map,
+                    None,
                     deadline,
                     &mut element_count,
                     &mut visited,
@@ -353,6 +355,45 @@ fn structure_object<'a>(
     Ok(Some(value))
 }
 
+/// Sentinel `StructElem.page` value for an explicit `/Pg` reference whose target
+/// object is absent from the document's `/Pages` tree (e.g. a split/extracted
+/// PDF whose `/StructTreeRoot` retains stale nodes from removed pages). Using a
+/// sentinel distinct from `None` prevents bare integer MCIDs and inherited `/MCR`
+/// entries under those stale nodes from defaulting to page 0 and colliding with
+/// page 1's marked content.
+const ABSENT_PAGE: u32 = u32::MAX;
+
+/// Keep the `/RowSpan` and `/ColSpan` of a table cell (ISO 32000-1:2008,
+/// 14.8.5.7, Table 349) where it takes more than one row or column. `/A` holds
+/// one attribute object or an array of them, with revision numbers in between.
+fn cell_spans(document: &PdfDocument, owners: &Object, spans: &mut HashMap<String, Object>) {
+    let Ok(owners) = resolve_object(document, owners) else {
+        return;
+    };
+    for owner in owners
+        .as_array()
+        .map_or(std::slice::from_ref(&*owners), Vec::as_slice)
+    {
+        let Ok(owner) = resolve_object(document, owner) else {
+            continue;
+        };
+        let Some(entries) = owner
+            .as_dict()
+            .filter(|d| d.get("O").and_then(Object::as_name) == Some("Table"))
+        else {
+            continue;
+        };
+        for key in ["RowSpan", "ColSpan"] {
+            let count = entries
+                .get(key)
+                .and_then(|value| resolve_object(document, value).ok()?.as_integer());
+            if let Some(count) = count.filter(|n| *n > 1) {
+                spans.insert(key.to_owned(), Object::Integer(count));
+            }
+        }
+    }
+}
+
 fn element_header(
     document: &PdfDocument,
     obj: &Object,
@@ -390,14 +431,23 @@ fn element_header(
         struct_elem.source_role = Some(s_name.to_string());
     }
 
-    // Get /Pg (page) - optional, resolve to page number
-    if let Some(Object::Reference(pg_ref)) = dict.get("Pg") {
-        if let Some(&page_num) = page_map.get(&pg_ref.id) {
-            struct_elem.page = Some(page_num);
-        }
+    // Get /Pg (page) - optional, resolve to page number.
+    // An explicit `/Pg` pointing outside `/Pages` marks the element as
+    // `ABSENT_PAGE` so its MCIDs never default to page 0.
+    if let Some(pg_obj) = dict.get("Pg") {
+        struct_elem.page = Some(match pg_obj {
+            Object::Reference(pg_ref) => page_map.get(&pg_ref.id).copied().unwrap_or(ABSENT_PAGE),
+            _ => ABSENT_PAGE,
+        });
     }
 
-    // Skip /A (attributes) during text extraction — not needed for reading order.
+    // Of the attributes in /A only the rows and columns that a table cell
+    // takes matter for its text.
+    if matches!(struct_elem.struct_type, StructType::TH | StructType::TD) {
+        if let Some(owners) = dict.get("A") {
+            cell_spans(document, owners, &mut struct_elem.attributes);
+        }
+    }
     // Skip /Alt (alternate description) — not needed for text extraction.
 
     // Get /ActualText (replacement text) - optional, per PDF spec Section 14.9.4
@@ -424,6 +474,7 @@ fn parse_struct_elem(
     obj: &Object,
     role_map: &HashMap<String, String>,
     page_map: &HashMap<u32, u32>,
+    inherited_page: Option<u32>,
     deadline: ParseBudget,
     element_count: &mut usize,
     visited: &mut HashSet<u32>,
@@ -444,6 +495,9 @@ fn parse_struct_elem(
     let Some(mut struct_elem) = element_header(document, &obj, role_map, page_map)? else {
         return Ok(None);
     };
+    if struct_elem.page.is_none() {
+        struct_elem.page = inherited_page;
+    }
     // Parse /K (children)
     if let Some(k_obj_raw) = obj.as_dict().and_then(|d| d.get("K")) {
         // When /K is an indirect reference that resolves to a struct elem dictionary
@@ -525,12 +579,14 @@ fn parse_k_children(
             // Single MCID — bare integer child references the page's
             // own content stream (ISO 32000-1:2008 §14.7.5.4.2 "MCR"
             // form is reserved for cross-stream refs).
-            let page = parent.page.unwrap_or(0);
-            parent.add_child(StructChild::MarkedContentRef {
-                mcid: *mcid as u32,
-                page,
-                scope: crate::structure::McidScope::Page(page),
-            });
+            if parent.page != Some(ABSENT_PAGE) {
+                let page = parent.page.unwrap_or(0);
+                parent.add_child(StructChild::MarkedContentRef {
+                    mcid: *mcid as u32,
+                    page,
+                    scope: crate::structure::McidScope::Page(page),
+                });
+            }
         }
 
         Object::Array(arr) => {
@@ -560,12 +616,14 @@ fn parse_k_children(
                 match child_obj.as_ref() {
                     Object::Integer(mcid) => {
                         // Bare integer MCID — page's own content stream.
-                        let page = parent.page.unwrap_or(0);
-                        parent.add_child(StructChild::MarkedContentRef {
-                            mcid: *mcid as u32,
-                            page,
-                            scope: crate::structure::McidScope::Page(page),
-                        });
+                        if parent.page != Some(ABSENT_PAGE) {
+                            let page = parent.page.unwrap_or(0);
+                            parent.add_child(StructChild::MarkedContentRef {
+                                mcid: *mcid as u32,
+                                page,
+                                scope: crate::structure::McidScope::Page(page),
+                            });
+                        }
                     }
 
                     Object::Dictionary(_) => {
@@ -575,6 +633,7 @@ fn parse_k_children(
                             &child_obj,
                             role_map,
                             page_map,
+                            parent.page,
                             deadline,
                             element_count,
                             visited,
@@ -582,9 +641,12 @@ fn parse_k_children(
                             parent.add_child(StructChild::StructElem(Box::new(child_elem)));
                         } else {
                             // Try parsing as marked content reference
-                            if let Some(mcr) =
-                                parse_marked_content_ref(document, &child_obj, page_map)?
-                            {
+                            if let Some(mcr) = parse_marked_content_ref_with_parent(
+                                document,
+                                &child_obj,
+                                page_map,
+                                parent.page,
+                            )? {
                                 parent.add_child(mcr);
                             }
                         }
@@ -607,14 +669,18 @@ fn parse_k_children(
                                     &resolved,
                                     role_map,
                                     page_map,
+                                    parent.page,
                                     deadline,
                                     element_count,
                                     visited,
                                 )? {
                                     parent.add_child(StructChild::StructElem(Box::new(child_elem)));
-                                } else if let Some(mcr) =
-                                    parse_marked_content_ref(document, &resolved, page_map)?
-                                {
+                                } else if let Some(mcr) = parse_marked_content_ref_with_parent(
+                                    document,
+                                    &resolved,
+                                    page_map,
+                                    parent.page,
+                                )? {
                                     parent.add_child(mcr);
                                 }
                             }
@@ -643,6 +709,7 @@ fn parse_k_children(
                 k_obj,
                 role_map,
                 page_map,
+                parent.page,
                 deadline,
                 element_count,
                 visited,
@@ -650,7 +717,9 @@ fn parse_k_children(
                 parent.add_child(StructChild::StructElem(Box::new(child_elem)));
             } else {
                 // Try parsing as marked content reference
-                if let Some(mcr) = parse_marked_content_ref(document, k_obj, page_map)? {
+                if let Some(mcr) =
+                    parse_marked_content_ref_with_parent(document, k_obj, page_map, parent.page)?
+                {
                     parent.add_child(mcr);
                 }
             }
@@ -673,14 +742,18 @@ fn parse_k_children(
                         &resolved,
                         role_map,
                         page_map,
+                        parent.page,
                         deadline,
                         element_count,
                         visited,
                     )? {
                         parent.add_child(StructChild::StructElem(Box::new(child_elem)));
-                    } else if let Some(mcr) =
-                        parse_marked_content_ref(document, &resolved, page_map)?
-                    {
+                    } else if let Some(mcr) = parse_marked_content_ref_with_parent(
+                        document,
+                        &resolved,
+                        page_map,
+                        parent.page,
+                    )? {
                         parent.add_child(mcr);
                     }
                 }
@@ -741,6 +814,9 @@ fn append_deep_content(
                 continue;
             }
             Object::Integer(mcid) => {
+                if inherited_page == Some(ABSENT_PAGE) {
+                    continue;
+                }
                 let page = inherited_page.unwrap_or(0);
                 StructChild::MarkedContentRef {
                     mcid: mcid as u32,
@@ -777,7 +853,13 @@ fn append_deep_content(
                     owners.push(elem);
                     continue;
                 }
-                let Some(mcr) = parse_marked_content_ref(document, &value, page_map)? else {
+                let Some(mcr) = parse_marked_content_ref_with_parent(
+                    document,
+                    &value,
+                    page_map,
+                    inherited_page,
+                )?
+                else {
                     continue;
                 };
                 mcr
@@ -818,10 +900,20 @@ fn append_deep_content(
 ///     - `/PatternType 1` → Tiling Pattern scope
 ///     - anything else → falls back to Page scope with a debug log,
 ///       since we can't classify the stream.
+#[cfg(test)]
 fn parse_marked_content_ref(
     document: &PdfDocument,
     obj: &Object,
     page_map: &HashMap<u32, u32>,
+) -> Result<Option<StructChild>, Error> {
+    parse_marked_content_ref_with_parent(document, obj, page_map, None)
+}
+
+fn parse_marked_content_ref_with_parent(
+    document: &PdfDocument,
+    obj: &Object,
+    page_map: &HashMap<u32, u32>,
+    inherited_page: Option<u32>,
 ) -> Result<Option<StructChild>, Error> {
     let dict = match obj.as_dict() {
         Some(d) => d,
@@ -843,17 +935,21 @@ fn parse_marked_content_ref(
         None => return Ok(None), // Missing /MCID, skip gracefully
     };
 
-    // Get /Pg (page reference) and resolve to page number.
-    let page = dict
-        .get("Pg")
-        .and_then(|pg_obj| {
-            if let Object::Reference(pg_ref) = pg_obj {
-                page_map.get(&pg_ref.id).copied()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0); // Default to page 0 if no /Pg
+    // Get /Pg (page reference) and resolve to page number. If `/Pg` is present
+    // but targets a page absent from `/Pages`, skip the stale MCR instead of
+    // aliasing it onto page 0.
+    let page = match dict.get("Pg") {
+        Some(Object::Reference(pg_ref)) => match page_map.get(&pg_ref.id) {
+            Some(&page_num) => page_num,
+            None => return Ok(None),
+        },
+        Some(_) => return Ok(None),
+        None => match inherited_page {
+            Some(ABSENT_PAGE) => return Ok(None),
+            Some(p) => p,
+            None => 0,
+        },
+    };
 
     // Resolve /Stm to determine the MCID's content-stream scope.
     // `/StmOwn` is the "inline image" form (§14.7.5.4.2) — out of

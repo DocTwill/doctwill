@@ -2,12 +2,13 @@
 
 import io
 import json
+import zipfile
 
 import doctwill
 import pytest
-from test_hidden_pictures import drawing, one_cell, para, run, word
+from test_hidden_pictures import RELATIONSHIP, W, drawing, one_cell, para, run, word
 from test_hidden_workbook import picture as png
-from test_office_text import deck, picture, shape
+from test_office_text import deck, picture, replaced, shape
 from test_sheet_shapes import book, box
 
 CAPTIONS = (
@@ -106,6 +107,31 @@ def test_office_descriptions_share_worksheet_rules(tmp_path, ext):
             assert value not in text
 
 
+def test_a_comment_on_a_picture_follows_the_picture_and_its_caption():
+    # Its mark stands in the paragraph of the picture, which has no words.
+    body = [
+        para(run(drawing(1, "Turbine")), run('<w:commentReference w:id="4"/>')),
+        para(run("<w:t>Figure 1: The mill</w:t>")),
+        para(run("<w:t>After it.</w:t>")),
+    ]
+    link = f'<Relationship Id="c" Type="{RELATIONSHIP}/comments" Target="comments.xml"/></Relationships>'
+    data = replaced(
+        word(body, {1: png().getvalue()}),
+        "word/_rels/document.xml.rels",
+        lambda text: text.replace("</Relationships>", link),
+    )
+    out = io.BytesIO(data)
+    with zipfile.ZipFile(out, "a") as package:
+        remark = para(run("<w:t>Too dark.</w:t>"))
+        package.writestr(
+            "word/comments.xml",
+            f'<w:comments {W}><w:comment w:id="4" w:author="Ada">{remark}</w:comment></w:comments>',
+        )
+    doc = doctwill.load_bytes("mill.docx", out.getvalue())
+    remark = "**Comment (Ada):** Too dark."
+    assert doc.content.split("\n\n") == ["*Turbine*", "Figure 1: The mill", remark, "After it."]
+
+
 def test_chart_descriptions_are_not_series_or_titles(tmp_path):
     import xlsxwriter
 
@@ -185,3 +211,42 @@ def test_a_described_shape_does_not_rename_its_button(tmp_path):
     doc = doctwill.load(path, include_workflows=True)
     assert doc.metadata["workflows"]["controls"][0]["label"] == "Visible Button"
     assert "Click here to run" in doc.content
+
+
+@pytest.mark.parametrize("ext", ["docx", "pptx"])
+def test_decorative_office_pictures_omit_alt_text(tmp_path, ext):
+    def adec(val):
+        return (
+            '<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">'
+            f'<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="{val}"/>'
+            "</a:ext></a:extLst>"
+        )
+
+    path = tmp_path / f"decor.{ext}"
+    if ext == "pptx":
+        decor_pic = picture("DECOR_OMIT").replace(
+            'descr="DECOR_OMIT"/>', f'descr="DECOR_OMIT">{adec("1")}</p:cNvPr>'
+        )
+        non_decor_pic = picture("EXPLICIT_KEEP").replace(
+            'descr="EXPLICIT_KEEP"/>', f'descr="EXPLICIT_KEEP">{adec("0")}</p:cNvPr>'
+        )
+        plain_pic = picture("REGULAR_KEEP")
+        data = deck(shape("Slide prose") + decor_pic + non_decor_pic + plain_pic)
+    else:
+        d1 = drawing(1, "DECOR_OMIT").replace(
+            'descr="DECOR_OMIT"/>', f'descr="DECOR_OMIT">{adec("1")}</wp:docPr>'
+        )
+        d2 = drawing(2, "EXPLICIT_KEEP").replace(
+            'descr="EXPLICIT_KEEP"/>', f'descr="EXPLICIT_KEEP">{adec("0")}</wp:docPr>'
+        )
+        d3 = drawing(3, "REGULAR_KEEP")
+        data = word(
+            [para(run(d1)), para(run(d2)), para(run(d3))],
+            {1: png().getvalue(), 2: png().getvalue(), 3: png().getvalue()},
+        )
+    path.write_bytes(data)
+    (item,) = doctwill.ingest(path)
+    for text in (doctwill.load(path).content, "\n".join(p["text"] for p in item.chunks)):
+        assert "DECOR_OMIT" not in text
+        assert "EXPLICIT_KEEP" in text
+        assert "REGULAR_KEEP" in text

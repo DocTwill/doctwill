@@ -9,7 +9,8 @@
 
 use crate::color::cmyk_to_rgb;
 
-use crate::content::graphics_state::{GraphicsStateStack, Matrix};
+use super::cells::{spread, Columns, Parted};
+use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
 use crate::error::Result;
@@ -98,15 +99,122 @@ fn simple_utf8<'a>(font: &FontInfo, bytes: &'a [u8]) -> Option<&'a str> {
     (letters >= 2).then_some(text)
 }
 
+// Legacy Chinese/Japanese/Korean PDF writers (older Word/WPS/Acrobat/Founder)
+// emit simple TrueType fonts with `/Encoding /WinAnsiEncoding` (no `/ToUnicode`)
+// and a legacy CJK `/BaseFont` (either ASCII like `SimSun` / `FangSong_GB2312`
+// or `#XX`-escaped raw GBK/Big5/Shift-JIS/EUC-KR bytes like `/#CB#CE#CC#E5` =
+// "宋体") while placing raw multi-byte CJK strings directly in `Tj`/`TJ`.
+fn simple_legacy_cjk_encoding(font: &FontInfo) -> Option<&'static encoding_rs::Encoding> {
+    if font.to_unicode.is_some()
+        || !matches!(&font.encoding, crate::fonts::Encoding::Standard(name)
+            if matches!(name.as_str(), "StandardEncoding" | "WinAnsiEncoding" | "MacRomanEncoding"))
+    {
+        return None;
+    }
+    let stripped = font
+        .base_font
+        .split_once('+')
+        .filter(|(p, _)| p.len() == 6 && p.bytes().all(|b| b.is_ascii_uppercase()))
+        .map_or(font.base_font.as_str(), |(_, rest)| rest);
+
+    let upper = stripped.to_ascii_uppercase();
+    if upper.contains("GB2312") || upper.contains("GBK") || upper.contains("GB18030") {
+        return Some(encoding_rs::GBK);
+    }
+    if upper.contains("BIG5") {
+        return Some(encoding_rs::BIG5);
+    }
+
+    if !stripped.is_ascii() && stripped.chars().all(|c| (c as u32) <= 0xFF) {
+        let raw: Vec<u8> = stripped.chars().map(|c| c as u8).collect();
+        if std::str::from_utf8(&raw).is_err() {
+            const GBK_STEMS: &[char] = &[
+                '宋', '黑', '楷', '仿', '明', '圆', '隶', '幼', '雅', '书', '体', '标', '正', '细',
+                '粗', '华', '文', '方', '汉', '微', '新', '小',
+            ];
+            if let Some(name) =
+                encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| GBK_STEMS.contains(&c)) {
+                    return Some(encoding_rs::GBK);
+                }
+            }
+            const BIG5_STEMS: &[char] = &['體', '細', '標', '正', '圓', '書', '華', '微'];
+            if let Some(name) =
+                encoding_rs::BIG5.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| BIG5_STEMS.contains(&c)) {
+                    return Some(encoding_rs::BIG5);
+                }
+            }
+            const SJIS_STEMS: &[char] = &['明', '朝', 'ゴ', 'シ', 'ッ', 'ク', 'メ', 'イ', '游'];
+            if let Some(name) =
+                encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| SJIS_STEMS.contains(&c)) {
+                    return Some(encoding_rs::SHIFT_JIS);
+                }
+            }
+            if let Some(name) =
+                encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(&raw)
+            {
+                if name.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)) {
+                    return Some(encoding_rs::EUC_KR);
+                }
+            }
+        }
+    }
+
+    let stem = stripped.split([',', '-', ' ']).next().unwrap_or(stripped);
+    match stem {
+        "SimSun" | "NSimSun" | "SimHei" | "SimKai" | "SimFang" | "SimLi" | "SimYou"
+        | "FangSong" | "KaiTi" | "STSong" | "STFangsong" | "STKaiti" | "STHeiti"
+        | "STZhongsong" | "STXihei" | "FZXBSJW" | "FZSSJW" | "FZHTJW" | "FZKTJW" | "FZFSJW"
+        | "MicrosoftYaHei" => Some(encoding_rs::GBK),
+        "MingLiU" | "PMingLiU" | "DFKai" | "MicrosoftJhengHei" => Some(encoding_rs::BIG5),
+        "MSMincho" | "MSPMincho" | "MSGothic" | "MSPGothic" | "Meiryo" | "YuGothic"
+        | "YuMincho" => Some(encoding_rs::SHIFT_JIS),
+        "Batang" | "Dotum" | "Gulim" | "Gungsuh" | "MalgunGothic" => Some(encoding_rs::EUC_KR),
+        _ => None,
+    }
+}
+
+fn simple_legacy_cjk(font: &FontInfo, bytes: &[u8]) -> Option<(String, Vec<usize>, &'static str)> {
+    if bytes.is_ascii() {
+        return None;
+    }
+    let enc = simple_legacy_cjk_encoding(font)?;
+    let decoded = enc
+        .decode_without_bom_handling_and_without_replacement(bytes)?
+        .into_owned();
+    if !decoded.chars().any(|c| c >= '\u{2000}') {
+        return None;
+    }
+    let is_sjis = std::ptr::eq(enc, encoding_rs::SHIFT_JIS);
+    let mut lens = Vec::with_capacity(decoded.chars().count());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let step = if b < 0x80 || (is_sjis && (0xA1..=0xDF).contains(&b)) {
+            1
+        } else {
+            2.min(bytes.len() - i)
+        };
+        lens.push(step);
+        i += step;
+    }
+    Some((decoded, lens, enc.name()))
+}
+
 fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) {
     let ch = table[byte as usize];
     if ch != '\0' {
         out.push(ch);
-    } else if let Some(text) = font.char_to_unicode(byte.into()) {
+    } else if let Some(text) = font.glyph_text(byte.into(), 0) {
         // A replacement entry for a control slot is still a positioned
         // blank for layout. Suppress only its unreadable-ink diagnostic
         // when no glyph is assigned, retaining the advance in show_text.
-        if byte < 32 && text == "\u{fffd}" {
+        if byte < 32 && &*text == "\u{fffd}" {
             if let Some(blank) = font.blank_text(byte.into()) {
                 out.push_str(&blank);
                 return;
@@ -770,9 +878,19 @@ pub(crate) fn is_monospace_font(font_name: &str) -> bool {
         "consolas",
         "menlo",
         "fira code",
+        "firacode",
         "fira mono",
+        "firamono",
         "source code",
+        "sourcecode",
+        "jetbrains",
+        "cascadia",
         "inconsolata",
+        "nimbusmon", // URW Ghostscript Nimbus Mono L (Type1 Courier clone)
+        "monaco",
+        "lucida console",
+        "lucidaconsole",
+        "cousine",
         "cmtt",   // pdfTeX Computer Modern Typewriter
         "lmmono", // Latin Modern Mono (pdfTeX)
         "letter gothic",
@@ -1015,6 +1133,177 @@ impl Bases {
     }
 }
 
+/// Contiguous horizontal text runs on each baseline, built lazily for raised
+/// superscript verification in [`TextExtractor::snap_superscript_baselines`].
+///
+/// Prevents oversized / vertically-stretched glyphs (e.g. a 126 pt grouping
+/// brace `{` or a 36 pt display numeral) from vacuuming adjacent body-prose
+/// lines — or the leading glyphs of glyph-by-glyph prose lines — onto their
+/// baseline as if they were raised superscripts.
+struct LineCluster {
+    y: f32,
+    left: f32,
+    right: f32,
+    font_size: f32,
+    nonspace_chars: usize,
+}
+
+struct RaisedClusters {
+    /// Same-baseline contiguous prose clusters (gap <= 0.65 em), sorted by `y`
+    /// ascending.
+    lines: Vec<LineCluster>,
+    /// Index into `lines` for each span (`usize::MAX` for non-finite / rotated).
+    span_line: Vec<usize>,
+    /// Left edge of each span's tightly joined word (intra-word gap <= 0.15 em).
+    word_left: Vec<f32>,
+}
+
+impl RaisedClusters {
+    fn new(snapshot: &[(f32, f32, f32, f32)], by_order: &[usize], spans: &[TextSpan]) -> Self {
+        let n = spans.len();
+        let mut span_line = vec![usize::MAX; n];
+        let mut word_left = vec![0.0f32; n];
+        let mut lines: Vec<LineCluster> = Vec::new();
+        let mut band: Vec<usize> = Vec::new();
+        let mut band_y = f32::NAN;
+
+        let flush = |band: &mut Vec<usize>,
+                     lines: &mut Vec<LineCluster>,
+                     span_line: &mut [usize],
+                     word_left: &mut [f32]| {
+            if band.is_empty() {
+                return;
+            }
+            band.sort_by(|&a, &b| {
+                crate::utils::safe_float_cmp(snapshot[a].0, snapshot[b].0).then_with(|| a.cmp(&b))
+            });
+            let mut cur_line: Option<usize> = None;
+            let mut prev_right = f32::NEG_INFINITY;
+            let mut prev_fs = 0.0f32;
+            let mut cur_word_left = 0.0f32;
+            let mut prev_word_right = f32::NEG_INFINITY;
+            let mut prev_nonspace = false;
+
+            for &idx in band.iter() {
+                let (x, y, raw_w, fs) = snapshot[idx];
+                let w = raw_w.max(0.0);
+                let right = x + w;
+                let nonspace = spans[idx]
+                    .text
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .count();
+                let same_size = cur_line.is_some() && fs >= prev_fs * 0.85 && fs <= prev_fs * 1.18;
+                let max_fs = prev_fs.max(fs);
+                let gap = x - prev_right;
+
+                if let Some(li) = cur_line {
+                    if same_size && gap <= max_fs * 0.65 && gap >= -max_fs {
+                        let line = &mut lines[li];
+                        if x >= line.right - max_fs * 0.3 {
+                            line.nonspace_chars += nonspace;
+                        }
+                        line.right = line.right.max(right);
+                        span_line[idx] = li;
+                        let word_gap = x - prev_word_right;
+                        if nonspace > 0
+                            && prev_nonspace
+                            && word_gap <= max_fs * 0.15
+                            && word_gap >= -max_fs * 0.35
+                        {
+                            word_left[idx] = cur_word_left;
+                        } else {
+                            cur_word_left = x;
+                            word_left[idx] = x;
+                        }
+                        prev_right = prev_right.max(right);
+                        prev_word_right = right;
+                        prev_fs = fs;
+                        prev_nonspace = nonspace > 0;
+                        continue;
+                    }
+                }
+
+                let li = lines.len();
+                lines.push(LineCluster {
+                    y,
+                    left: x,
+                    right,
+                    font_size: fs,
+                    nonspace_chars: nonspace,
+                });
+                span_line[idx] = li;
+                cur_line = Some(li);
+                cur_word_left = x;
+                word_left[idx] = x;
+                prev_right = right;
+                prev_word_right = right;
+                prev_fs = fs;
+                prev_nonspace = nonspace > 0;
+            }
+            band.clear();
+        };
+
+        for &idx in by_order {
+            let (x, y, w, fs) = snapshot[idx];
+            if !x.is_finite()
+                || !y.is_finite()
+                || !w.is_finite()
+                || !fs.is_finite()
+                || fs <= 0.0
+                || spans[idx].wmode != 0
+                || spans[idx].rotation_degrees != 0.0
+            {
+                continue;
+            }
+            if !band.is_empty() && (y - band_y).abs() > PLACE_SLACK_PT {
+                flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+            }
+            if band.is_empty() {
+                band_y = y;
+            }
+            band.push(idx);
+        }
+        flush(&mut band, &mut lines, &mut span_line, &mut word_left);
+
+        Self {
+            lines,
+            span_line,
+            word_left,
+        }
+    }
+
+    /// True when another baseline of comparable-sized text also sits beside
+    /// base `j` within its vertical extent `[by, by + bfs]`, proving `j` is a
+    /// multi-line display/grouping glyph (brace, drop-cap, oversized numeral)
+    /// rather than the base of an inline superscript.
+    fn has_stacked_line_beside(
+        &self,
+        cand_y: f32,
+        sfs: f32,
+        by: f32,
+        bfs: f32,
+        base_right: f32,
+    ) -> bool {
+        let min_sep = sfs * 0.9;
+        let min_fs = sfs * 0.8;
+        let max_fs = sfs * 1.25;
+        let x_lo = base_right - bfs * 0.25;
+        let x_hi = base_right + bfs;
+        let matches = |c: &LineCluster| {
+            c.font_size >= min_fs && c.font_size <= max_fs && c.left >= x_lo && c.left <= x_hi
+        };
+        let below_lo = self.lines.partition_point(|c| c.y < by - PLACE_SLACK_PT);
+        let below_hi = self.lines.partition_point(|c| c.y <= cand_y - min_sep);
+        if below_lo < below_hi && self.lines[below_lo..below_hi].iter().any(matches) {
+            return true;
+        }
+        let above_lo = self.lines.partition_point(|c| c.y < cand_y + min_sep);
+        let above_hi = self.lines.partition_point(|c| c.y <= by + bfs);
+        above_lo < above_hi && self.lines[above_lo..above_hi].iter().any(matches)
+    }
+}
+
 /// True when any drawn glyph run puts ink inside the horizontal gap between
 /// `left` and `right`, overlapping their vertical band.
 ///
@@ -1110,6 +1399,8 @@ fn should_insert_space(
     next_bbox: Option<&crate::geometry::Rect>,
     prev_font_size: f32,
     next_font_size: f32,
+    horizontal_scaling: f32,
+    is_invisible: bool,
 ) -> SpaceDecision {
     // PHASE 10: PDF Spec-Compliant Space Detection
     // Per ISO 32000-1:2008 Section 9.4.3 and 9.4.4
@@ -1291,18 +1582,33 @@ fn should_insert_space(
     // - Strong geometric signal alone is sufficient (gap > 2× threshold)
 
     // Rule 1: TJ Offset Signal (Section 9.4.3) - PDF-spec explicit signal
-    // Calculate font-aware geometric threshold for consensus checking
+    // Calculate font-aware geometric threshold for consensus checking.
+    // Per ISO 32000-1 §9.3.4, horizontal scaling (`Tz`) scales glyph advances
+    // (including space width). Invisible OCR text layers (`3 Tr` / `7 Tr` /
+    // `GlyphLessFont`) frequently use Courier purely for positioning; treat
+    // them as proportional rather than applying visible monospace's 1.2×
+    // Courier cell-width margin.
+    let h_scale = if horizontal_scaling.is_finite() && horizontal_scaling > 0.0 {
+        (horizontal_scaling / 100.0).clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let invisible_mono_ocr = is_invisible
+        && (is_monospace_font(font_name) || font_name.to_ascii_uppercase().contains("GLYPHLESS"));
     let geometric_threshold = if let Some(font_info) = font {
         // Font found: use space glyph width for calculation
-        let space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
-        let space_width_pt = (space_width_units / 1000.0) * font_size;
+        let mut space_width_units = font_info.get_space_glyph_width(); // in 1000ths of em
+        if invisible_mono_ocr {
+            space_width_units = space_width_units.min(300.0);
+        }
+        let space_width_pt = (space_width_units / 1000.0) * font_size * h_scale;
         // monospace fonts emit one show-text
         // op per glyph at one-em-advance positioning, so the gap
         // between glyphs in normal tokens briefly exceeds the
         // proportional-font threshold. Use a 1.2× ratio for monospace
         // so spurious spaces around punctuation in code listings
         // (`function add (a , b )` → `function add(a, b)`) don't fire.
-        let mut word_margin_ratio = if is_monospace_font(font_name) {
+        let mut word_margin_ratio = if !is_invisible && is_monospace_font(font_name) {
             1.2
         } else {
             WORD_MARGIN // 50% of space width (proportional default)
@@ -1341,7 +1647,7 @@ fn should_insert_space(
             font_name,
             font_size
         );
-        font_size * 0.25
+        font_size * 0.25 * h_scale
     };
 
     // suppress space insertion at AGL-
@@ -1794,6 +2100,8 @@ struct TjBuffer {
     font_name: Option<String>,
     /// Fill color RGB when buffer started
     fill_color_rgb: (f32, f32, f32),
+    /// Font size (Tfs) in text-space units when buffer started
+    font_size: f32,
     /// Character spacing (Tc) when buffer started
     char_space: f32,
     /// Word spacing (Tw) when buffer started
@@ -1817,6 +2125,8 @@ struct TjBuffer {
     is_italic: bool,
     /// Whether the font is monospaced (from FixedPitch flag or name heuristic).
     is_monospace: bool,
+    /// Whether the run was emitted in an invisible / glyphless OCR mode.
+    is_invisible: bool,
     /// Per-character advance widths in text-space units (before user_h_scale).
     char_widths: Vec<f32>,
     /// Pre-computed user-space position (CTM applied to text matrix origin).
@@ -1859,6 +2169,10 @@ struct TjBuffer {
     /// inside the run sets that width to its move as measured in the space
     /// the matrix maps into, which is text space only for a matrix of scale 1.
     pen_offset: f32,
+    /// True while a visual-order RTL `TJ` buffer is held in `tj_span_buffer`
+    /// awaiting a possible touching same-baseline `tx 0 Td` + `TJ` continuation
+    /// (e.g. Ghostscript `pdfwrite` splitting long lines mid-word across `TJ`s).
+    deferred_rtl_tj: bool,
 }
 
 /// Use the painted axis to identify diagonals. For axis-aligned runs keep
@@ -1921,7 +2235,42 @@ fn run_is_mirrored(combined: &Matrix) -> bool {
     combined.a * combined.d - combined.b * combined.c < 0.0
 }
 
+/// True when a negative `Tw` (ISO 32000-1 §9.3.3) collapses ASCII 0x20's
+/// rendered advance to a tiny intra-word kerning adjustment (`< 0.08 em` and
+/// `< 35%` of the font's nominal space width), as emitted by Adobe Distiller /
+/// Ghostscript / Troff (`-1.98 Tw (pi l) Tj`). Such bytes advance the pen as
+/// kerning rather than separating words.
+fn is_collapsed_tw_space(
+    word_space_scaled: f32,
+    space_glyph_adv: f32,
+    net_space_adv: f32,
+    font_size_scaled: f32,
+) -> bool {
+    word_space_scaled < 0.0
+        && space_glyph_adv > 0.0
+        && font_size_scaled > 0.0
+        && net_space_adv > -0.20 * font_size_scaled
+        && net_space_adv < (0.08 * font_size_scaled).min(space_glyph_adv * 0.35)
+}
+
 impl TjBuffer {
+    /// The run's width in text space, up to the end of its last glyph. A `Tm`
+    /// inside the run leaves `accumulated_width` in the units its matrix maps
+    /// into and may note a word space that no string has followed yet: under
+    /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
+    /// and the letter of another font behind it seemed to step back a line.
+    ///
+    /// The invisible text layer of a scan keeps the width as it was counted.
+    /// There each word has a matrix of its own, and the steps that put such a
+    /// page in order do not yet stand its true widths: a third column, a run
+    /// over the gutter and wide word gaps then mix the lines of its columns.
+    fn text_width(&self) -> f32 {
+        if self.is_invisible {
+            return self.accumulated_width;
+        }
+        self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
+    }
+
     /// Create a new empty buffer with current state.
     fn new(state: &crate::content::graphics_state::GraphicsState, mcid: Option<u32>) -> Self {
         let cached_font = state.font.clone();
@@ -1929,8 +2278,12 @@ impl TjBuffer {
         let combined = state.ctm.multiply(&state.text_matrix);
         let effective_font_size =
             state.font_size * (combined.d * combined.d + combined.b * combined.b).sqrt();
-        // Pre-compute horizontal scale for converting text-space widths to user space
-        let user_h_scale = (combined.a * combined.a + combined.c * combined.c).sqrt();
+        // Pre-compute horizontal scale for converting text-space widths to user
+        // space per ISO 32000-1 §9.4.4 (`T_rm = T_m × CTM`, mapping `(1, 0)` to
+        // `(rm.a, rm.b)`). Using `hypot(a, c)` conflated synthetic oblique shear
+        // (`c`) with horizontal advance, inflating widths by ~3% per character.
+        let rm = state.text_matrix.multiply(&state.ctm);
+        let user_h_scale = rm.a.hypot(rm.b);
         let font_weight = match &cached_font {
             Some(f) if f.is_bold() => FontWeight::Bold,
             _ => FontWeight::Normal,
@@ -1949,19 +2302,10 @@ impl TjBuffer {
         // fences narrative prose as code (#1024).
         let is_invisible_or_glyphless = state.render_mode == 3
             || state.render_mode == 7
-            || cached_font
-                .as_ref()
-                .is_some_and(|f| f.base_font.to_uppercase().contains("GLYPHLESS"));
+            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
-                if f.flags.is_some_and(|flags| flags & 1 != 0) {
-                    return true;
-                }
-                let name = f.base_font.to_uppercase();
-                name.contains("COURIER")
-                    || name.contains("CONSOLAS")
-                    || name.contains("MONO")
-                    || name.contains("FIXED")
+                f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
             });
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
@@ -1983,6 +2327,7 @@ impl TjBuffer {
             start_matrix: state.text_matrix,
             font_name: state.font_name.clone(),
             fill_color_rgb: state.fill_color_rgb,
+            font_size: state.font_size,
             char_space: state.char_space,
             word_space: state.word_space,
             horizontal_scaling: state.horizontal_scaling,
@@ -1993,6 +2338,7 @@ impl TjBuffer {
             font_weight,
             is_italic,
             is_monospace,
+            is_invisible: is_invisible_or_glyphless,
             char_widths: Vec::new(),
             user_pos_x: user_pos.x,
             user_pos_y: user_pos.y,
@@ -2008,6 +2354,7 @@ impl TjBuffer {
             render_mode: state.render_mode,
             pending_space: None,
             pen_offset: 0.0,
+            deferred_rtl_tj: false,
         }
     }
 
@@ -2019,12 +2366,18 @@ impl TjBuffer {
     /// Resolve one painted buffer before sorting destroys the order
     /// of the advances (§9.4.4). Widths were adjusted for TJ offsets.
     /// An OCR layer and an explicit replacement already supply text.
+    ///
+    /// Returns `(text, rtl_draw_logical, still_visual_reversed)` where
+    /// `still_visual_reversed` is true when the buffer was painted inside a
+    /// `/ReversedChars` marked-content sequence (ISO 32000-1 §14.8.2.3.2) and
+    /// has not yet been reversed to logical order.
     fn take_text(
         &mut self,
         candidates: &mut HashMap<usize, bool>,
         proofs: &mut HashSet<usize>,
         sequence: usize,
-    ) -> (String, bool) {
+        in_reversed_chars: bool,
+    ) -> (String, bool, bool) {
         use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
         let text = std::mem::take(&mut self.unicode);
         let mut numeric_or_mark = false;
@@ -2037,12 +2390,21 @@ impl TjBuffer {
         });
         if letters.next().is_none() {
             // A number or punctuation from an RTL block alone is not
-            // evidence for the new run pass. Retain the numeric path.
-            if numeric_or_mark && self.accumulated_width > 0.0 && !matches!(self.render_mode, 3 | 7)
+            // evidence for the new run pass. Retain the numeric path, but
+            // never turn the letters of another script.
+            let other = |c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::L;
+            if numeric_or_mark
+                && !text.contains(other)
+                && self.accumulated_width > 0.0
+                && !matches!(self.render_mode, 3 | 7)
             {
-                return (crate::text::bidi::reverse_rtl_keep_numbers(&text), false);
+                return (
+                    crate::text::bidi::reverse_rtl_keep_numbers(&text),
+                    false,
+                    false,
+                );
             }
-            return (text, false);
+            return (text, false, in_reversed_chars);
         }
         let resolved = letters.next().is_some();
         // A composite font paints shaped glyphs in visual order when its
@@ -2064,13 +2426,29 @@ impl TjBuffer {
             || self.mirrored
             || self.replacement
         {
+            // Inside `/ReversedChars BMC ... EMC` (§14.8.2.3.2), Chrome/Skia
+            // emits per-glyph `/Span<</ActualText ...>>` (including 2-char
+            // logical Lam-Alef ligatures like `لأ`) in visual LTR order. Keep
+            // a multi-char ligature cluster indivisible (`rtl_draw_logical = true`)
+            // without setting `keep_order = true`, which would lock the entire
+            // enclosing `/ReversedChars` line backwards.
+            if in_reversed_chars
+                && !matches!(self.render_mode, 3 | 7)
+                && self.wmode == 0
+                && !self.mirrored
+                && (!resolved || self.replacement)
+            {
+                self.keep_order = false;
+                return (text, resolved, true);
+            }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
 
         // With unshaped Arabic at increasing x the file may have supplied
         // the original logical text. Without evidence of contextual
-        // shaping do not infer its direction from the advance alone.
+        // shaping do not infer its direction from the advance alone —
+        // unless `/ReversedChars` explicitly declares visual LTR order.
         let needs_position = !self.shaped
             && !text.chars().any(presentation)
             && text
@@ -2081,6 +2459,10 @@ impl TjBuffer {
             .as_ref()
             .is_some_and(|font| font.subtype == "Type0");
         if needs_position && self.origins.is_empty() {
+            if in_reversed_chars {
+                self.keep_order = false;
+                return (text, false, true);
+            }
             // A later show at this size can establish the direction for
             // this page. Keep only visible, strictly advancing simple runs.
             // The marks of a composite font advance by nothing; its letters
@@ -2111,7 +2493,7 @@ impl TjBuffer {
                 candidates.insert(sequence, self.joining_forms);
             }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
         let mut x = self.user_pos_x;
         let mut widths = self.char_widths.iter();
@@ -2134,8 +2516,12 @@ impl TjBuffer {
                 if needs_position && rtl_letter(c) {
                     if previous_letter && explicit.is_none() {
                         if !composite {
+                            if in_reversed_chars {
+                                self.keep_order = false;
+                                return (text, false, true);
+                            }
                             self.keep_order = resolved;
-                            return (text, resolved);
+                            return (text, resolved, false);
                         }
                         deferred = true;
                     }
@@ -2146,18 +2532,22 @@ impl TjBuffer {
             if !inside || !composite {
                 let Some(w) = widths.next() else {
                     self.keep_order = resolved;
-                    return (text, resolved);
+                    return (text, resolved, false);
                 };
                 x += w * self.user_h_scale;
             }
         }
         if deferred {
+            if in_reversed_chars {
+                self.keep_order = false;
+                return (text, false, true);
+            }
             if self.clusters.is_empty() && widths.as_slice().is_empty() && visual_order(&positions)
             {
                 candidates.insert(sequence, false);
             }
             self.keep_order = resolved;
-            return (text, resolved);
+            return (text, resolved, false);
         }
         if plain
             && positions.len() >= 2
@@ -2166,7 +2556,7 @@ impl TjBuffer {
         {
             // Keep plain Hebrew in the existing path. Its page pass uses
             // measured glyphs to stamp each origin and check word order.
-            return (text.chars().rev().collect(), false);
+            return (text.chars().rev().collect(), false, false);
         }
         if widths.next().is_none() && (visual_order(&positions) || lone_word(&positions)) {
             // Shaped Arabic in visual order also decides for the other runs
@@ -2184,11 +2574,11 @@ impl TjBuffer {
             {
                 crate::text::bidi::attach_marks(&mut positions);
                 let grouped: String = positions.iter().map(|&(c, _)| c).collect();
-                return (logical_run(&grouped, &[]), true);
+                return (logical_run(&grouped, &[]), true, false);
             }
-            return (logical_run(&text, &self.clusters), true);
+            return (logical_run(&text, &self.clusters), true, false);
         }
-        (text, resolved)
+        (text, resolved, in_reversed_chars && !resolved)
     }
 
     fn append_replacement(&mut self, text: &str) {
@@ -2279,14 +2669,48 @@ impl TjBuffer {
                 .extend(std::iter::repeat_n(width / n as f32, n));
             return width;
         }
+        if let Some((decoded, lens, _)) = simple_legacy_cjk(font, bytes) {
+            let width = bytes.iter().map(|&b| advance(b)).sum::<f32>();
+            let n = decoded.chars().count();
+            self.unicode.push_str(&decoded);
+            if lens.len() == n {
+                let mut pos = 0;
+                for len in lens {
+                    let w: f32 = bytes[pos..pos + len].iter().map(|&b| advance(b)).sum();
+                    self.char_widths.push(w);
+                    pos += len;
+                }
+            } else {
+                self.char_widths
+                    .extend(std::iter::repeat_n(width / n as f32, n));
+            }
+            return width;
+        }
         let table = font.get_byte_to_char_table();
+        let space_glyph_adv = widths[32] * scale.0 * scale.1;
+        let space_is_kern = is_collapsed_tw_space(
+            word,
+            space_glyph_adv,
+            space_glyph_adv + spacing + word,
+            self.font_size * scale.1.abs(),
+        ) && (table[32] == ' '
+            || (table[32] == '\0' && font.char_to_unicode(32).as_deref() == Some(" ")));
         let mut total = 0.;
+        let mut leading_kern = 0.0f32;
         let start_of_show = self.unicode.len();
         for &byte in bytes {
-            let start = self.unicode.len();
-            append_byte(&mut self.unicode, font, byte, table);
             let width = advance(byte);
             total += width;
+            if byte == 32 && space_is_kern {
+                if let Some(last_w) = self.char_widths.last_mut() {
+                    *last_w = (*last_w + width).max(0.0);
+                } else {
+                    leading_kern += width;
+                }
+                continue;
+            }
+            let start = self.unicode.len();
+            append_byte(&mut self.unicode, font, byte, table);
             let n = self.unicode[start..].chars().count();
             if n > 1 {
                 Self::record_destination(
@@ -2297,8 +2721,15 @@ impl TjBuffer {
                 );
             }
             if n > 0 {
+                let eff_w = if leading_kern != 0.0 {
+                    let w = (width + leading_kern).max(0.0);
+                    leading_kern = 0.0;
+                    w
+                } else {
+                    width
+                };
                 self.char_widths
-                    .extend(std::iter::repeat_n(width / n as f32, n));
+                    .extend(std::iter::repeat_n(eff_w / n as f32, n));
             }
         }
         if font.to_unicode.is_some()
@@ -2328,6 +2759,10 @@ impl TjBuffer {
             if font.subtype != "Type0" {
                 if let Some(decoded) = simple_utf8(font, bytes) {
                     self.unicode.push_str(decoded);
+                    return Ok(());
+                }
+                if let Some((decoded, _, _)) = simple_legacy_cjk(font, bytes) {
+                    self.unicode.push_str(&decoded);
                     return Ok(());
                 }
                 let table = font.get_byte_to_char_table();
@@ -2414,7 +2849,7 @@ pub enum PaginationSubtype {
 
 /// Scripts that part their words with spaces: not Thai, Lao, Myanmar, Khmer,
 /// Han, Kana or the full-width forms.
-fn spaced_script(c: char) -> bool {
+pub(crate) fn spaced_script(c: char) -> bool {
     !matches!(
         c,
         '\u{e00}'..='\u{eff}'
@@ -2482,9 +2917,8 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
                     pending = 0.0;
                     // An unassigned slot advances the pen but provides
                     // no letter to measure tracking between words.
-                    let text = font
-                        .and_then(|f| f.text_for_width(u32::from(code), bytes))
-                        .unwrap_or_default();
+                    let text = font.and_then(|f| f.glyph_text(u32::from(code), bytes));
+                    let text = text.as_deref().unwrap_or_default();
                     if !text.is_empty() && text.chars().all(char::is_whitespace) {
                         gap += font.map_or(0.0, |f| f.width_for_code(code, bytes));
                         spaced = true;
@@ -2572,7 +3006,9 @@ fn tracking_threshold(
         let starts = stray(inner.iter().map(|p| p.1 + p.0).collect());
         let middles = stray(inner.iter().map(|p| p.0 + (p.1 + p.2) * 0.5).collect());
         let ends = stray(inner.iter().map(|p| p.0 + p.2).collect());
-        if starts.min(middles).min(ends) < gaps {
+        // Many letters of a font share one width, so equal moves stray by
+        // rounding alone.
+        if starts.min(middles).min(ends) < gaps - 0.01 * usual {
             return None;
         }
     }
@@ -2595,6 +3031,7 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
     let mut moves = Vec::new();
     let mut pairs = Vec::new();
     let mut spaces = Vec::new();
+    let mut places = 0;
     let mut previous: Option<&TextSpan> = None;
     let mut space = false;
     for s in line {
@@ -2604,7 +3041,6 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
             || s.text_rise != 0.
             || s.offset_semantic
             || s.split_boundary_before
-            || s.char_widths.len() != 1
             || s.bbox.y != first.bbox.y
             || s.mcid_scope != first.mcid_scope
             || s.mcid != first.mcid
@@ -2619,23 +3055,33 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
             space = true;
             continue;
         }
-        let c = s.text.chars().next()?;
-        if s.text.len() != c.len_utf8()
-            || !c.is_alphabetic()
-            || !spaced_script(c)
-            || crate::text::rtl_detector::is_rtl_text(c as u32)
-        {
+        let part = |c: char| {
+            let sign =
+                c.is_ascii_punctuation() || matches!(c, '\u{2010}'..='\u{2026}' | '©' | '®' | '·');
+            (c.is_alphanumeric() || sign)
+                && spaced_script(c)
+                && !crate::text::rtl_detector::is_rtl_text(c as u32)
+        };
+        if !s.text.chars().all(part) {
             return None;
         }
+        // Digits, signs and two letters that kerning keeps together stand in a
+        // tracked line as well, but prove nothing.
+        let letter = |s: &TextSpan| {
+            let mut text = s.text.chars();
+            text.next().is_some_and(char::is_alphabetic) && text.next().is_none()
+        };
+        places += s.text.chars().count() - 1;
         if let Some(p) = previous {
             let gap = s.bbox.x - (p.bbox.x + p.bbox.width);
+            places += usize::from(!space);
             if space {
                 spaces.push(gap);
-            } else if gap > 0. {
+            } else if gap <= 0. {
+                return None;
+            } else if letter(s) && letter(p) {
                 moves.push(gap);
                 pairs.push((gap, p.bbox.width, s.bbox.width));
-            } else {
-                return None;
             }
         }
         previous = Some(s);
@@ -2644,7 +3090,7 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
     if spaces.is_empty() {
         return None;
     }
-    tracking_threshold(&moves, &pairs, &spaces, moves.len())
+    tracking_threshold(&moves, &pairs, &spaces, places)
 }
 
 #[derive(Clone, Copy)]
@@ -2748,8 +3194,35 @@ struct DrawingState {
     excluded_ink: bool,
 }
 
+/// Modified by DocTwill: what else a form takes from the page that shows it
+/// (ISO 32000-1 §8.10.1) and its text depends on.
+fn text_state(state: &GraphicsState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let (ctm, fill, stroke) = (&state.ctm, state.fill_color_rgb, state.stroke_color_rgb);
+    let numbers = [
+        [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f],
+        [fill.0, fill.1, fill.2, stroke.0, stroke.1, stroke.2],
+        [
+            state.char_space,
+            state.word_space,
+            state.horizontal_scaling,
+            state.leading,
+            state.text_rise,
+            state.fill_alpha,
+        ],
+    ];
+    let clip = state.text_clip.map(|r| [r.x, r.y, r.width, r.height]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    numbers.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    clip.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    state.stroke_alpha.to_bits().hash(&mut hasher);
+    (state.render_mode, &state.font_name).hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) struct FormSpans {
     inherited: InheritedFont,
+    taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
     spans: Vec<(TextSpan, Option<Arc<FontInfo>>)>,
@@ -2769,6 +3242,9 @@ pub struct TextExtractor<'doc> {
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
     fonts: HashMap<String, Arc<FontInfo>>,
+    /// Cells that the words of this content stream are spread over, once an
+    /// array looks like it.
+    columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<HashMap<String, Arc<FontInfo>>>,
@@ -2825,6 +3301,9 @@ pub struct TextExtractor<'doc> {
     /// word spaces between cursively-adjacent Arabic letters (which would shatter
     /// words, e.g. `إسبريسو` → `إس بر يسو`).
     saw_reversed_chars: bool,
+    /// Span sequences emitted inside `/ReversedChars BMC ... EMC`
+    /// (ISO 32000-1 §14.8.2.3.2) whose text is still in visual LTR order.
+    reversed_chars_runs: HashSet<usize>,
     /// Whether we're currently inside an /Artifact marked content context
     ///
     /// Per PDF Spec Section 14.6, artifact content should be excluded from text extraction.
@@ -2954,6 +3433,7 @@ impl<'doc> TextExtractor<'doc> {
         Self {
             state_stack: GraphicsStateStack::new(),
             fonts: HashMap::new(),
+            columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
             spans: Vec::new(),
@@ -2977,6 +3457,7 @@ impl<'doc> TextExtractor<'doc> {
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
             saw_reversed_chars: false,
+            reversed_chars_runs: HashSet::new(),
             inside_artifact: false, // Track artifact state
             excluded_layers: HashSet::new(),
             inside_excluded_layer: false,
@@ -3084,25 +3565,43 @@ impl<'doc> TextExtractor<'doc> {
     // ========================================================================
 
     /// Tc is added to the advance and TJ subtracts its move (§9.4.4).
-    /// In a run that writes its word spaces, a move can just undo negative
-    /// character spacing. Compare the remaining gap in thousandths of an em.
-    /// Scaling and the text matrix affect both displacements equally.
-    /// Leave runs that rely on moves alone to the usual spacing rules.
+    /// In a run that writes its word spaces — or a glyph-by-glyph TJ array
+    /// whose elements are single characters (e.g. InDesign/Acrobat small-caps
+    /// runs setting `-0.385 Tc` and cancelling it with `-385` moves) — a move
+    /// can just undo negative character spacing. Compare the remaining gap in
+    /// thousandths of an em. Scaling and the text matrix affect both
+    /// displacements equally. Leave multi-character runs without explicit
+    /// spaces to the usual spacing rules.
     fn negative_tracking(&self, array: &[TextElement]) -> f32 {
         let state = self.state_stack.current();
         if state.char_space >= 0. || state.font_size <= 0. || state.text_wmode != 0 {
             return 0.;
         }
         let font = state.font.as_deref();
-        let space = array.iter().any(|element| match element {
-            TextElement::String(s) => TextCharIter::new(s, font).any(|(code, n)| {
-                n == 1
-                    && code == 32
-                    && font.is_none_or(|f| f.text_for_width(32, n).as_deref() == Some(" "))
-            }),
-            TextElement::Offset(_) => false,
-        });
-        if space {
+        let mut has_space = false;
+        let mut strings = 0usize;
+        let mut all_single_glyph = true;
+        for element in array {
+            if let TextElement::String(s) = element {
+                let mut count = 0usize;
+                for (code, n) in TextCharIter::new(s, font) {
+                    count += 1;
+                    if n == 1
+                        && code == 32
+                        && font.is_none_or(|f| f.glyph_text(32, n).as_deref() == Some(" "))
+                    {
+                        has_space = true;
+                    }
+                }
+                if count > 0 {
+                    strings += 1;
+                    if count != 1 {
+                        all_single_glyph = false;
+                    }
+                }
+            }
+        }
+        if has_space || (strings >= 2 && all_single_glyph) {
             1000. * state.char_space / state.font_size
         } else {
             0.
@@ -3826,6 +4325,7 @@ impl<'doc> TextExtractor<'doc> {
         self.span_fonts.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
+        self.reversed_chars_runs.clear();
         self.placements.clear();
 
         self.run_content_stream(content_stream)?;
@@ -3872,6 +4372,12 @@ impl<'doc> TextExtractor<'doc> {
             self.deduplicate_overlapping_spans();
             std::mem::swap(&mut self.spans, drawing);
         }
+
+        // Merge consecutive rotated glyph spans emitted in separate `BT..ET`
+        // blocks (e.g. SolidWorks/AutoCAD/Matplotlib rotated dimensions and
+        // axis labels) while spans are still in content-stream draw order,
+        // before `sort_spans_by_reading_order` flips +90° runs backward.
+        self.merge_rotated_glyph_spans();
 
         // A diagonal run has no horizontal baseline. Separate it before
         // columns, raised letters and overprints are decided, even when
@@ -4053,6 +4559,30 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     fn run_content_stream(&mut self, content_stream: &[u8]) -> Result<()> {
+        let outer = self.columns.take();
+        let result = self.run_operators(content_stream);
+        self.columns = outer;
+        result
+    }
+
+    /// Look for words spread over cells, once an array may hold one.
+    fn look_for_columns(&mut self, op: &Operator, content: &[u8]) {
+        if let (None, Operator::TJ { array }) = (&self.columns, op) {
+            if spread(array) {
+                self.columns = Some(Columns::find(content, &self.fonts));
+            }
+        }
+    }
+
+    /// Which moves of an array part words, if its letters fill cells.
+    fn parted(&self, array: &[TextElement]) -> Option<Parted> {
+        let state = self.state_stack.current();
+        let plain = state.char_space == 0.0 && state.word_space == 0.0 && state.text_wmode == 0;
+        let columns = self.columns.as_ref().filter(|_| plain)?;
+        columns.parted(array, state.font.as_deref()?, state.font_size)
+    }
+
+    fn run_operators(&mut self, content_stream: &[u8]) -> Result<()> {
         // The large-stream pre-scan visits isolated text objects and can
         // lose an enclosing placement or clip, also in a nested form.
         let drawing =
@@ -4063,11 +4593,15 @@ impl<'doc> TextExtractor<'doc> {
                 if drawing && self.clip_points(&op) {
                     continue;
                 }
+                self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)?;
             }
             incomplete
         } else {
-            execute_with_recovery(content_stream, |op| self.execute_operator(op))?
+            execute_with_recovery(content_stream, |op| {
+                self.look_for_columns(&op, content_stream);
+                self.execute_operator(op)
+            })?
         };
         if incomplete {
             if let Some(document) = self.document {
@@ -4272,6 +4806,10 @@ impl<'doc> TextExtractor<'doc> {
     ///   falls between the base's right edge and one base font_size
     ///   beyond (the position a superscript would appear when typeset
     ///   directly after the base); or
+    /// - it is raised by exactly half an em, about as large as the base, short,
+    ///   and starts right where the base ends. WeasyPrint sets every `<sup>`
+    ///   and `<sub>` half an em of its own size off the line, and its smaller
+    ///   size is often more than nine tenths of the size around it; or
     /// - it is short and holds a letter or digit (an index or an exponent,
     ///   not an accent or a stop drawn apart), is lowered, smaller than
     ///   the base or of its size, and starts right where the base ends
@@ -4301,6 +4839,12 @@ impl<'doc> TextExtractor<'doc> {
             let text = spans[i].text.trim();
             text.chars().take(SCRIPT_CHARS + 1).count() <= SCRIPT_CHARS
                 && text.chars().any(char::is_alphanumeric)
+        };
+        // Signs that stand raised beside a word, as letters and digits do.
+        let sign = |i: usize| {
+            let text = spans[i].text.trim();
+            let mut signs = text.chars().take(SCRIPT_CHARS);
+            !text.is_empty() && signs.all(|c| "®™℠©*†‡§¶".contains(c))
         };
         // How a run ends: with a glyph at all, and with a digit.
         let ends = |j: usize| {
@@ -4440,6 +4984,7 @@ impl<'doc> TextExtractor<'doc> {
                 .iter()
                 .all(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite()))
         .then(|| Bases::new(&snapshot));
+        let raised: std::cell::OnceCell<RaisedClusters> = std::cell::OnceCell::new();
         let mut near = Vec::new();
         let mut moves: Vec<(usize, f32)> = Vec::new();
         for i in 0..n {
@@ -4468,7 +5013,11 @@ impl<'doc> TextExtractor<'doc> {
                 // A long line of equal-size glyphs has no larger base at or
                 // below its baseline. Skip that whole prefix in one search.
                 // Keep the original range on non-finite coordinates or sizes.
+                // But one of its own size, raised by half an em, has its base
+                // about that far below it.
                 let lo = if sy.is_finite() && max_fs <= sfs * 1.15 && regular_sizes {
+                    let below = ys_sorted[lo..hi].partition_point(|&y| y <= sy - sfs * 0.4);
+                    near.extend_from_slice(&by_order[lo..lo + below]);
                     lo + ys_sorted[lo..hi].partition_point(|&y| y <= sy)
                 } else {
                     lo
@@ -4482,18 +5031,44 @@ impl<'doc> TextExtractor<'doc> {
                 let (bx, by, bw, bfs) = snapshot[j];
                 let y_offset = sy - by;
                 let smaller = bfs > sfs * 1.15;
+                // Off the base's line by half an em of the run or of the base.
+                let half_line = || {
+                    [sfs, bfs]
+                        .iter()
+                        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
+                };
                 // A run on or above the base's baseline is a script only when
-                // it is smaller: most pairs of a line leave here.
-                if y_offset >= 0.0 && !smaller {
+                // it is smaller or half an em above it: most pairs of a line
+                // leave here.
+                let raised_line = y_offset >= 0.0 && !smaller;
+                if raised_line && !half_line() {
                     continue;
                 }
                 let half_em = bfs * 0.5;
-                if y_offset > half_em || y_offset < -(half_em + PLACE_SLACK_PT) {
+                if !raised_line && (y_offset > half_em || y_offset < -(half_em + PLACE_SLACK_PT)) {
                     continue;
                 }
                 let base_right = bx + bw;
                 let dx = sx - base_right;
-                if y_offset >= 0.0 {
+                if raised_line {
+                    // As large as its base, it is short, touches the end of the
+                    // last glyph, and its baseline holds far less text than the
+                    // base's line. Its glyphs are no part of a square grid or
+                    // of a column of glyphs.
+                    let script = dx.abs() <= bfs * SCRIPT_TOUCH
+                        && sfs <= bfs * 1.15
+                        && upright(i)
+                        && upright(j)
+                        && (short(i) || sign(i))
+                        && ends(j).0
+                        && !full_width(i)
+                        && line_width(sy) * 2.0 <= line_width(by)
+                        && !continued(i)
+                        && !stacked(i);
+                    if !script {
+                        continue;
+                    }
+                } else if y_offset >= 0.0 {
                     // X adjacency: the candidate's left edge must sit
                     // near the base's right edge — within one base
                     // font_size to the right and a small slack to the
@@ -4501,7 +5076,41 @@ impl<'doc> TextExtractor<'doc> {
                     // excluded by the size-ratio gate above (they
                     // typically share font_size with their base
                     // letter, failing `bfs > sfs * 1.15`).
-                    if dx < -bfs * 0.25 || dx > bfs {
+                    //
+                    // Reject non-script prose standing beside a tall or
+                    // vertically-stretched glyph (grouping braces `{`/`}`,
+                    // oversized section numerals, display letters): a real
+                    // superscript is at least a quarter of its base's size,
+                    // belongs to a short contiguous run whose word starts
+                    // next to a non-blank base, and does not share the
+                    // base's vertical span with stacked sibling lines.
+                    if dx < -bfs * 0.25
+                        || dx > bfs
+                        || sfs < bfs * 0.25
+                        || !upright(i)
+                        || !upright(j)
+                        || spans[j].text.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    let rc =
+                        raised.get_or_init(|| RaisedClusters::new(&snapshot, &by_order, spans));
+                    let line_idx = rc.span_line[i];
+                    if line_idx == usize::MAX {
+                        continue;
+                    }
+                    let line = &rc.lines[line_idx];
+                    let word_dx = rc.word_left[i] - base_right;
+                    if word_dx < -bfs * 0.25
+                        || word_dx > bfs
+                        || line.right - line.left > sfs * 10.0
+                        || line.nonspace_chars > 16
+                    {
+                        continue;
+                    }
+                    if bfs >= sfs * 2.0
+                        && rc.has_stacked_line_beside(line.y, sfs, by, bfs, base_right)
+                    {
                         continue;
                     }
                 } else {
@@ -4517,8 +5126,8 @@ impl<'doc> TextExtractor<'doc> {
                     // line are not, and joins no number to a number. One of
                     // the base's own size cannot be told from the next line of
                     // a table or chart by its size, so it is lowered by the
-                    // full half em that bounds every script, a half line, and
-                    // follows no digit. Its glyphs are narrower than an em, as
+                    // full half em that bounds every script, a half line, or by
+                    // half an em of its own, and follows no digit. Its glyphs are narrower than an em, as
                     // the glyphs of a square grid are not, and no glyph stands
                     // one em above it, as the glyph before it does in a column
                     // of vertical writing set glyph by glyph.
@@ -4527,7 +5136,7 @@ impl<'doc> TextExtractor<'doc> {
                         && if smaller {
                             sfs >= bfs * 0.5 && -y_offset >= bfs * SCRIPT_SHIFT
                         } else {
-                            sfs <= bfs * 1.15 && (y_offset + half_em).abs() <= PLACE_SLACK_PT
+                            sfs <= bfs * 1.15 && half_line()
                         }
                         && spans[i].color == spans[j].color
                         && upright(i)
@@ -5351,12 +5960,31 @@ impl<'doc> TextExtractor<'doc> {
                 prev = None;
                 continue;
             }
+            if self.reversed_chars_runs.contains(&self.spans[i].sequence) {
+                prev = None;
+                continue;
+            }
             if let Some(p) = prev {
                 let same_line = (self.spans[i].bbox.y - self.spans[p].bbox.y).abs()
                     < self.spans[p].font_size.max(1.0) * 0.6;
                 // The incoming glyph sits to the LEFT of the previous one on the
                 // same baseline ⇒ right-to-left placement ⇒ logical storage.
-                if same_line && self.spans[i].bbox.x < self.spans[p].bbox.x - 0.5 {
+                // Require the same MCID so separate RTL table cells painted
+                // right-to-left across a row are never mistaken for one word.
+                // Word marks each word of a line by itself. Hebrew is turned
+                // string by string before, so there it is enough to stand
+                // beside each other.
+                let (before, after) = (&self.spans[p], &self.spans[i]);
+                let hebrew = |span: &TextSpan| {
+                    let letter = |c| crate::text::rtl_detector::is_hebrew_letter(c as u32);
+                    span.text.chars().any(letter)
+                };
+                let gap = before.bbox.x - after.bbox.x - after.bbox.width;
+                let beside = gap < 1.5 * before.font_size && (hebrew(before) || hebrew(after));
+                if same_line
+                    && (before.mcid == after.mcid || beside)
+                    && after.bbox.x < before.bbox.x - 0.5
+                {
                     self.spans[i].rtl_draw_logical = true;
                     self.spans[p].rtl_draw_logical = true;
                 }
@@ -5516,6 +6144,120 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Strict intra-word merge for consecutive rotated (`rotation != 0`)
+    /// spans emitted in separate `BT ... Tm (ch) Tj ET` blocks (e.g.
+    /// SolidWorks/AutoCAD/Matplotlib rotated dimensions and axis labels).
+    ///
+    /// Runs while `self.spans` is still in content-stream draw order, before
+    /// `sort_spans_by_reading_order` sorts by page-Y descending (which flips
+    /// +90° runs backward and interleaves side-by-side rotated tokens).
+    /// Projects origin displacement onto the span's own writing axis so
+    /// parallel rotated lines and out-of-order subscripts never merge, and
+    /// refuses to cross whitespace (preserving piece-by-piece labels like
+    /// `Percent `, `of all `, `loans`).
+    fn merge_rotated_glyph_spans(&mut self) {
+        if self.inside_placed_pdf
+            || self.spans.len() < 2
+            || !self.spans.iter().any(|s| s.rotation_degrees != 0.0)
+        {
+            return;
+        }
+        let spans = std::mem::take(&mut self.spans);
+        let mut out = Vec::with_capacity(spans.len());
+        let mut current: Option<TextSpan> = None;
+
+        for span in spans {
+            let Some(mut cur) = current.take() else {
+                current = Some(span);
+                continue;
+            };
+            let same_face = match (
+                self.span_fonts[cur.sequence].as_ref(),
+                self.span_fonts[span.sequence].as_ref(),
+            ) {
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b)
+                        && (cur.mcid_scope != span.mcid_scope || cur.font_name == span.font_name)
+                }
+                (None, None) => cur.font_name == span.font_name,
+                _ => false,
+            };
+            let can_merge = cur.wmode == 0
+                && span.wmode == 0
+                && !cur.mirrored
+                && !span.mirrored
+                && cur.rotation_degrees != 0.0
+                && (cur.rotation_degrees - span.rotation_degrees).abs() < 1.0
+                && same_face
+                && (cur.font_size - span.font_size).abs() < 0.01
+                && cur.font_weight == span.font_weight
+                && cur.is_italic == span.is_italic
+                && cur.mcid == span.mcid
+                && cur.mcid_scope == span.mcid_scope
+                && cur.artifact_type == span.artifact_type
+                && (cur.text_rise - span.text_rise).abs() < 0.01
+                && !cur.text.is_empty()
+                && !span.text.is_empty()
+                && !cur
+                    .text
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace)
+                && !span.text.chars().next().is_some_and(char::is_whitespace)
+                && !crate::text::bidi::looks_rtl(&cur.text)
+                && !crate::text::bidi::looks_rtl(&span.text);
+            if can_merge {
+                let rad = cur.rotation_degrees.to_radians();
+                let (ux, uy) = (rad.cos(), rad.sin());
+                let dx = span.bbox.x - cur.bbox.x;
+                let dy = span.bbox.y - cur.bbox.y;
+                let along = ux * dx + uy * dy;
+                let perp = -uy * dx + ux * dy;
+                let fs = cur.font_size.max(span.font_size);
+                let perp_tol = (0.08 * fs).max(0.5);
+                let rot_gap = along - cur.bbox.width;
+                if along.is_finite()
+                    && perp.abs() <= perp_tol
+                    && along > 0.0
+                    && rot_gap >= -0.25 * fs
+                    && rot_gap <= 0.22 * fs
+                {
+                    let cur_chars = cur.text.chars().count();
+                    let span_chars = span.text.chars().count();
+                    let pad = if fs > 0.0 { fs * 0.25 } else { 1.0 };
+                    if cur.char_widths.is_empty() && cur_chars > 0 {
+                        let per = (cur.bbox.width / cur_chars as f32).max(0.0);
+                        cur.char_widths.resize(cur_chars, per);
+                    } else if cur.char_widths.len() != cur_chars {
+                        cur.char_widths.resize(cur_chars, pad);
+                    }
+                    if let Some(last_w) = cur.char_widths.last_mut() {
+                        *last_w = (*last_w + rot_gap).max(0.0);
+                    }
+                    cur.text.push_str(&span.text);
+                    cur.bbox.width = (along + span.bbox.width).max(cur.bbox.width);
+                    cur.bbox.height = cur.bbox.height.max(span.bbox.height);
+                    let merged_chars = cur.text.chars().count();
+                    if span.char_widths.is_empty() && span_chars > 0 {
+                        let per = (span.bbox.width / span_chars as f32).max(0.0);
+                        cur.char_widths.extend(std::iter::repeat_n(per, span_chars));
+                    } else {
+                        cur.char_widths.extend_from_slice(&span.char_widths);
+                        cur.char_widths.resize(merged_chars, pad);
+                    }
+                    current = Some(cur);
+                    continue;
+                }
+            }
+            out.push(cur);
+            current = Some(span);
+        }
+        if let Some(cur) = current {
+            out.push(cur);
+        }
+        self.spans = out;
+    }
+
     /// This matches the behavior of industry-standard PDF tools.
     fn merge_adjacent_spans(&mut self, has_rtl: bool) {
         if self.spans.is_empty() {
@@ -5553,7 +6295,9 @@ impl<'doc> TextExtractor<'doc> {
                 words.push(start..end);
             }
         };
-        let finish = |mut span: TextSpan, words: &mut Vec<std::ops::Range<usize>>| {
+        let finish = |mut span: TextSpan,
+                      words: &mut Vec<std::ops::Range<usize>>,
+                      reversed: bool| {
             // One resolved word can share the line with an unresolved
             // amount or name. Keep the word indivisible in that case too.
             let mixed = match words.as_slice() {
@@ -5564,9 +6308,16 @@ impl<'doc> TextExtractor<'doc> {
                     .any(char::is_alphanumeric),
                 _ => true,
             };
+            // A span merged from `/ReversedChars BMC ... EMC` (§14.8.2.3.2) is
+            // explicitly in visual LTR order (unless it was a single indivisible
+            // logical ligature that never merged with any visual neighbour).
+            let has_visual_reversed = reversed
+                && !(words.is_empty() && span.rtl_draw_logical)
+                && span.text.chars().any(crate::text::bidi::rtl_letter);
             if !span.rtl_keep_order
-                && mixed
-                && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))
+                && (has_visual_reversed
+                    || (mixed
+                        && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))))
             {
                 span.text = crate::text::bidi::logical_run(&span.text, words);
                 span.rtl_draw_logical = true;
@@ -5579,10 +6330,12 @@ impl<'doc> TextExtractor<'doc> {
             span
         };
         let mut current_span: Option<TextSpan> = None;
+        let mut current_reversed = false;
 
         for (span_idx, span) in spans.into_iter().enumerate() {
             if current_span.is_none() {
                 // First span — move, no clone needed
+                current_reversed = self.reversed_chars_runs.contains(&span.sequence);
                 current_span = Some(span);
                 continue;
             }
@@ -5870,19 +6623,27 @@ impl<'doc> TextExtractor<'doc> {
 
             // The line is put together from left to right. A resolved
             // right-to-left word has its last blank at its left end there.
-            let ordered = |s: &str, logical| {
+            // A visual `/ReversedChars` run whose `rtl_draw_logical` is false
+            // has NOT been reversed yet and must not be marked ordered.
+            let span_reversed = self.reversed_chars_runs.contains(&span.sequence);
+            let ordered = |s: &str, logical: bool, is_visual_reversed: bool| {
                 logical
-                    || (has_rtl && s.chars().nth(1).is_some() && crate::text::bidi::plain_hebrew(s))
+                    || (!is_visual_reversed
+                        && has_rtl
+                        && s.chars().nth(1).is_some()
+                        && crate::text::bidi::plain_hebrew(s))
             };
             let mut span = span;
             if (decimal_merge || should_merge || cross_font_word_glue)
                 && !current.rtl_keep_order
                 && !span.rtl_keep_order
             {
-                if words.is_empty() && ordered(&current.text, current.rtl_draw_logical) {
+                if words.is_empty()
+                    && ordered(&current.text, current.rtl_draw_logical, current_reversed)
+                {
                     crate::text::bidi::turn_blanks(&mut current.text);
                 }
-                if ordered(&span.text, span.rtl_draw_logical) {
+                if ordered(&span.text, span.rtl_draw_logical, span_reversed) {
                     crate::text::bidi::turn_blanks(&mut span.text);
                 }
             }
@@ -5899,7 +6660,7 @@ impl<'doc> TextExtractor<'doc> {
                 );
                 current.text.push('.');
                 current.text.push_str(&span.text);
-            } else if cross_font_word_glue || small_caps_glue {
+            } else if cross_font_word_glue || (small_caps_glue && same_mcid) {
                 // Mid-word font/weight change: concatenate without any space
                 // or space-heuristic — these are same-word character runs.
                 //
@@ -5947,6 +6708,8 @@ impl<'doc> TextExtractor<'doc> {
                         Some(&span.bbox),
                         current.font_size,
                         span.font_size,
+                        current.horizontal_scaling,
+                        current.is_invisible,
                     );
 
                     // #847 M2: narrow-word-gap rescue. The fixed intra-word
@@ -6077,13 +6840,20 @@ impl<'doc> TextExtractor<'doc> {
 
             if decimal_merge || should_merge || cross_font_word_glue {
                 if words.is_empty()
-                    && ordered(&current.text[..original_len], current.rtl_draw_logical)
+                    && ordered(
+                        &current.text[..original_len],
+                        current.rtl_draw_logical,
+                        current_reversed,
+                    )
                 {
                     remember(&mut words, 0, &current.text[..original_len]);
                 }
-                if current.bbox.x < span.bbox.x && ordered(&span.text, span.rtl_draw_logical) {
+                if current.bbox.x < span.bbox.x
+                    && ordered(&span.text, span.rtl_draw_logical, span_reversed)
+                {
                     remember(&mut words, current.text.len() - span.text.len(), &span.text);
                 }
+                current_reversed |= span_reversed;
                 current.rtl_draw_logical |= span.rtl_draw_logical;
                 current.rtl_keep_order |= span.rtl_keep_order;
                 // Extend bounding box to include both spans
@@ -6220,6 +6990,11 @@ impl<'doc> TextExtractor<'doc> {
                     current.text.len()
                 );
 
+                // Keep trailing word's Tz and visibility so the next boundary's
+                // space width matches the word that precedes it.
+                current.horizontal_scaling = span.horizontal_scaling;
+                current.is_invisible = span.is_invisible;
+
                 // Put modified current back
                 current_span = Some(current);
             } else {
@@ -6240,14 +7015,15 @@ impl<'doc> TextExtractor<'doc> {
                         );
                     }
                 }
-                merged.push(finish(current, &mut words));
+                merged.push(finish(current, &mut words, current_reversed));
+                current_reversed = span_reversed;
                 current_span = Some(span);
             }
         }
 
         // Don't forget the last span
         if let Some(last) = current_span {
-            merged.push(finish(last, &mut words));
+            merged.push(finish(last, &mut words, current_reversed));
         }
 
         log::debug!(
@@ -6445,7 +7221,8 @@ impl<'doc> TextExtractor<'doc> {
         let font = self.state_stack.current().font.clone();
         let mut letters: Option<Option<f32>> = None;
         let mut tracking = None;
-        for element in array {
+        let parted = self.parted(array);
+        for (idx, element) in array.iter().enumerate() {
             if self.extract_spans && self.glyph_limit == 0 {
                 break;
             }
@@ -6473,13 +7250,18 @@ impl<'doc> TextExtractor<'doc> {
                     // This adapts to different font sizes and families.
                     // Fallback: static threshold if font unavailable or adaptive disabled.
                     let threshold = self.calculate_adaptive_tj_threshold();
-                    if *offset < threshold
-                        && *offset
-                            < threshold
-                                + *tracking.get_or_insert_with(|| self.negative_tracking(array))
-                        && letters
-                            .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
-                            .is_none_or(|bound| *offset < bound)
+                    let mut wide = || {
+                        *offset < threshold
+                            && *offset
+                                < threshold
+                                    + *tracking.get_or_insert_with(|| self.negative_tracking(array))
+                            && letters
+                                .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
+                                .is_none_or(|bound| *offset < bound)
+                    };
+                    if parted
+                        .as_ref()
+                        .map_or_else(&mut wide, |parted| parted.moves[idx])
                     {
                         let text_matrix = state.text_matrix;
                         let ctm = state.ctm;
@@ -6547,6 +7329,93 @@ impl<'doc> TextExtractor<'doc> {
         if result.is_err() || self.chars.capacity() > self.glyph_limit {
             self.discard_glyphs();
         }
+    }
+
+    /// Whether the character spacing sets every glyph into a column of its own.
+    ///
+    /// Beyond an em, digits and signs of one string are the cells of a row.
+    /// Letters are so from two ems on: the words of a heading can stand with
+    /// their letters more than an em apart. A Chinese, Japanese or Korean label
+    /// is one word at any distance, spread over the width of its cell. Beyond
+    /// 40 ems, more than half of a page, there are ornaments at both ends of a
+    /// line. Taken for cells, they hide where the columns of the page end.
+    fn sets_columns<'a>(&self, strings: impl IntoIterator<Item = &'a Vec<u8>>) -> bool {
+        let state = self.state_stack.current();
+        let apart = state.char_space / state.font_size;
+        if !(1.0..40.0).contains(&apart) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let mut cells = false;
+        for string in strings {
+            let glyphs = TextCharIter::new(string, Some(font));
+            let text: String = glyphs
+                .filter_map(|(code, bytes)| font.text_for_width(code.into(), bytes))
+                .collect();
+            let mut shown = text.chars().filter(|c| !c.is_whitespace());
+            if text.contains(crate::pipeline::converters::is_cjk_char) && shown.clone().count() > 1
+            {
+                return false;
+            }
+            cells |= shown.any(|c| match c {
+                '\u{e000}'..='\u{f8ff}' | '\u{fffd}' => false,
+                c if c.is_alphabetic() => apart >= 2.0,
+                c => !c.is_control(),
+            });
+        }
+        cells
+    }
+
+    /// Show strings whose character spacing sets columns.
+    ///
+    /// Some producers write a row of a table like this: a spacing of several
+    /// ems parts the values of one digit, and moves in the array take it back
+    /// between the letters of a word. The spacing moves the pen after each
+    /// glyph like a number of -1000 Tc / Tfs in an array (ISO 32000-1, 9.4.4).
+    /// Written as such, it parts cells like any other move. The word spacing
+    /// goes with it: it can take the character spacing back after a blank.
+    fn show_columns(&mut self, array: &[TextElement]) -> Result<()> {
+        self.flush_tj_span_buffer()?;
+        let state = self.state_stack.current();
+        let (chars, words) = (state.char_space, state.word_space);
+        let size = state.font_size;
+        let font = state.font.clone();
+        let (mut moves, mut rest) = (Vec::new(), 0.);
+        for element in array {
+            let s = match element {
+                TextElement::String(s) => s,
+                TextElement::Offset(offset) => {
+                    rest += offset;
+                    continue;
+                }
+            };
+            let mut from = 0;
+            for (code, bytes) in TextCharIter::new(s, font.as_deref()) {
+                let to = s.len().min(from + bytes);
+                let blank = bytes == 1 && code == 32;
+                let step = -1000. * (chars + if blank { words } else { 0. }) / size;
+                moves.push(TextElement::Offset(std::mem::replace(&mut rest, step)));
+                moves.push(TextElement::String(s[from..to].to_vec()));
+                from = to;
+            }
+        }
+        let state = self.state_stack.current_mut();
+        (state.char_space, state.word_space) = (0., 0.);
+        let shown = if self.extract_spans {
+            self.capture_glyphs(|this| {
+                this.show_array(&moves)?;
+                this.advance_position_for_offset(rest)
+            });
+            self.process_tj_array(&moves)
+        } else {
+            self.show_array(&moves)
+        };
+        let state = self.state_stack.current_mut();
+        (state.char_space, state.word_space) = (chars, words);
+        shown?;
+        self.advance_position_for_offset(rest)
     }
 
     fn discard_glyphs(&mut self) {
@@ -6647,57 +7516,72 @@ impl<'doc> TextExtractor<'doc> {
                     && match self.tj_span_buffer {
                         Some(ref mut buffer)
                             if !buffer.is_empty()
+                                && !buffer.deferred_rtl_tj
                                 && a == buffer.start_matrix.a
                                 && b == buffer.start_matrix.b
                                 && c == buffer.start_matrix.c
-                                && d == buffer.start_matrix.d
-                                // The raw-matrix band and forward test are kept
-                                // ANDed with the frame-correct rule rather than
-                                // replaced by it. Substituting reads better and
-                                // is what the writing-axis helper was built for,
-                                // but it changes what a quarter-turn run does:
-                                // the raw band collapses to its 0.5 pt floor
-                                // there, so rotated runs never merge today, and
-                                // letting them merge concatenates them in
-                                // content-stream order. That defeats the
-                                // writing-axis ordering the rotated line
-                                // grouping performs — a chart label drawing its
-                                // subscript last reads "H02" instead of "H2O".
-                                // Merging rotated runs is worth doing (a run set
-                                // glyph by glyph yields one span per glyph), but
-                                // only together with an ordering rule that
-                                // survives it, which is not this change.
-                                && (f - buffer.start_matrix.f).abs()
-                                    <= ((cur_font_size * buffer.start_matrix.d).abs() * 0.5)
-                                        .max(0.5)
-                                && e >= buffer.start_matrix.e =>
+                                && d == buffer.start_matrix.d =>
                         {
-                            match Self::run_continuation_along(
-                                buffer.start_matrix,
-                                buffer.wmode,
-                                e,
-                                f,
-                                cur_font_size,
-                                buffer.accumulated_width,
-                            ) {
-                                // Same line, same transform, forward along the
-                                // run → carry the visual extent forward.
-                                Some(along) => {
-                                    if buffer.unicode.chars().next_back().is_some_and(|c| {
-                                        crate::text::rtl_detector::is_rtl_text(c as u32)
-                                    }) {
-                                        let at = buffer.unicode.len();
-                                        match buffer.origins.last_mut() {
-                                            Some((prev, x)) if *prev == at => *x = along,
-                                            _ => buffer.origins.push((at, along)),
+                            let upright_ok = (f - buffer.start_matrix.f).abs()
+                                <= ((cur_font_size * buffer.start_matrix.d).abs() * 0.5).max(0.5)
+                                && e >= buffer.start_matrix.e;
+                            if upright_ok {
+                                match Self::run_continuation_along(
+                                    buffer.start_matrix,
+                                    buffer.wmode,
+                                    e,
+                                    f,
+                                    cur_font_size,
+                                    buffer.accumulated_width,
+                                ) {
+                                    // Same line, same transform, forward along the
+                                    // run → carry the visual extent forward.
+                                    Some(along) => {
+                                        if buffer.unicode.chars().next_back().is_some_and(|c| {
+                                            crate::text::rtl_detector::is_rtl_text(c as u32)
+                                        }) {
+                                            let at = buffer.unicode.len();
+                                            match buffer.origins.last_mut() {
+                                                Some((prev, x)) if *prev == at => *x = along,
+                                                _ => buffer.origins.push((at, along)),
+                                            }
                                         }
+                                        // Here `along` lies in the units of the matrix: the
+                                        // call sets `pen_offset` to what parts it from the
+                                        // pen in text space. The other two ways to go on
+                                        // return text space, and their offset is 0.
+                                        Self::note_word_space(buffer, along);
+                                        buffer.accumulated_width = along;
+                                        buffer.array_shown = false;
+                                        true
                                     }
-                                    Self::note_word_space(buffer, along);
-                                    buffer.accumulated_width = along;
-                                    buffer.array_shown = false;
-                                    true
+                                    None => false,
                                 }
-                                None => false,
+                            } else if b.abs() > 1e-4 || a < 0.0 {
+                                let trailing_space = buffer
+                                    .unicode
+                                    .chars()
+                                    .next_back()
+                                    .is_some_and(char::is_whitespace);
+                                match Self::rotated_glyph_continuation(
+                                    buffer.start_matrix,
+                                    buffer.wmode,
+                                    e,
+                                    f,
+                                    cur_font_size,
+                                    buffer.accumulated_width,
+                                    trailing_space,
+                                ) {
+                                    Some(along) => {
+                                        buffer.accumulated_width = along;
+                                        buffer.pen_offset = 0.0;
+                                        buffer.array_shown = false;
+                                        true
+                                    }
+                                    None => false,
+                                }
+                            } else {
+                                false
                             }
                         }
                         _ => false,
@@ -6713,15 +7597,129 @@ impl<'doc> TextExtractor<'doc> {
                 state.glyph_matrix = state.text_matrix;
             }
             Operator::Td { tx, ty } => {
-                // Flush Tj buffer before changing text position
-                self.flush_tj_span_buffer()?;
-                let state = self.state_stack.current_mut();
                 // Per ISO 32000-1:2008 §9.4.2, Table 108:
                 // Tlm_new = T(tx,ty) × Tlm_old
                 // The translation is in text-line space, so it must be
                 // pre-multiplied to be scaled by the existing Tlm transform.
-                let tm = Matrix::translation(tx, ty);
-                state.text_line_matrix = tm.multiply(&state.text_line_matrix);
+                let state = self.state_stack.current();
+                let new_tlm = Matrix::translation(tx, ty).multiply(&state.text_line_matrix);
+                let cur_font_size = state.font_size;
+                let cur_char_space = state.char_space;
+                let cur_word_space = state.word_space;
+                let cur_h_scale = state.horizontal_scaling;
+                let cur_rise = if cur_font_size > 0.0 {
+                    state.text_rise / cur_font_size
+                } else {
+                    0.0
+                };
+                let cur_color = state.fill_color_rgb;
+                let cur_render = state.render_mode;
+                let cur_mcid = self.current_mcid;
+                let is_continuation = if self.merging_config.merge_tm_tj_runs
+                    && !self.inside_placed_pdf
+                    && ty.abs() <= 1e-4
+                    && cur_font_size > 0.0
+                {
+                    match self.tj_span_buffer {
+                        Some(ref mut buffer)
+                            if !buffer.is_empty()
+                                && !buffer.array_shown
+                                && buffer.wmode == 0
+                                && !buffer.replacement
+                                && buffer.mcid == cur_mcid
+                                && buffer.fill_color_rgb == cur_color
+                                && buffer.render_mode == cur_render
+                                && buffer.char_space == cur_char_space
+                                && buffer.word_space == cur_word_space
+                                && buffer.horizontal_scaling == cur_h_scale
+                                && buffer.text_rise == cur_rise
+                                && new_tlm.a == buffer.start_matrix.a
+                                && new_tlm.b == buffer.start_matrix.b
+                                && new_tlm.c == buffer.start_matrix.c
+                                && new_tlm.d == buffer.start_matrix.d
+                                && !buffer.unicode.chars().next_back().is_some_and(|c| {
+                                    crate::text::rtl_detector::is_rtl_text(c as u32)
+                                }) =>
+                        {
+                            match Self::td_intra_word_continuation(
+                                buffer.start_matrix,
+                                new_tlm.e,
+                                new_tlm.f,
+                                cur_font_size,
+                                buffer.accumulated_width,
+                            ) {
+                                Some(along) => {
+                                    let gap = along - buffer.accumulated_width;
+                                    if let Some(last_w) = buffer.char_widths.last_mut() {
+                                        *last_w = (*last_w + gap).max(0.0);
+                                    }
+                                    buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
+                                    true
+                                }
+                                None => false,
+                            }
+                        }
+                        Some(ref mut buffer)
+                            if !buffer.is_empty()
+                                && buffer.deferred_rtl_tj
+                                && buffer.wmode == 0
+                                && !buffer.replacement
+                                && !buffer.mirrored
+                                && buffer.mcid == cur_mcid
+                                && buffer.fill_color_rgb == cur_color
+                                && buffer.render_mode == cur_render
+                                && buffer.char_space == cur_char_space
+                                && buffer.word_space == cur_word_space
+                                && buffer.horizontal_scaling == cur_h_scale
+                                && buffer.text_rise == cur_rise
+                                && (buffer.font_size - cur_font_size).abs() <= 1e-3
+                                && new_tlm.a == buffer.start_matrix.a
+                                && new_tlm.b == buffer.start_matrix.b
+                                && new_tlm.c == buffer.start_matrix.c
+                                && new_tlm.d == buffer.start_matrix.d
+                                && buffer
+                                    .cached_font
+                                    .as_ref()
+                                    .zip(state.font.as_ref())
+                                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b)) =>
+                        {
+                            // Ghostscript `pdfwrite` splits long visual-order RTL
+                            // lines mid-word across `TJ` + touching `tx 0 Td` + `TJ`.
+                            // Keep them in one buffer before UAX #9 reordering.
+                            match Self::td_intra_word_continuation(
+                                buffer.start_matrix,
+                                new_tlm.e,
+                                new_tlm.f,
+                                cur_font_size,
+                                buffer.accumulated_width,
+                            ) {
+                                Some(along)
+                                    if (along - buffer.accumulated_width).abs()
+                                        <= cur_font_size * 0.12 =>
+                                {
+                                    let gap = along - buffer.accumulated_width;
+                                    if let Some(last_w) = buffer.char_widths.last_mut() {
+                                        *last_w = (*last_w + gap).max(0.0);
+                                    }
+                                    buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
+                                    true
+                                }
+                                _ => false,
+                            }
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                if !is_continuation {
+                    // Flush Tj buffer before changing text position
+                    self.flush_tj_span_buffer()?;
+                }
+                let state = self.state_stack.current_mut();
+                state.text_line_matrix = new_tlm;
                 state.text_matrix = state.text_line_matrix;
                 state.glyph_matrix = state.text_matrix;
             }
@@ -6820,6 +7818,8 @@ impl<'doc> TextExtractor<'doc> {
                             buffer.accumulated_width += w;
                         }
                     }
+                } else if self.sets_columns([&text]) {
+                    self.show_columns(&[TextElement::String(text)])?;
                 } else {
                     // No ActualText - use standard text extraction
                     if self.extract_spans {
@@ -6936,6 +7936,11 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
+                } else if self.sets_columns(array.iter().filter_map(|e| match e {
+                    TextElement::String(s) => Some(s),
+                    TextElement::Offset(_) => None,
+                })) {
+                    self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
                     if self.extract_spans {
@@ -6972,7 +7977,9 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.extract_spans {
+                if self.sets_columns([&text]) {
+                    self.show_columns(&[TextElement::String(text)])?;
+                } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
                         self.tj_span_buffer =
                             Some(TjBuffer::new(self.state_stack.current(), self.current_mcid));
@@ -7004,7 +8011,9 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.extract_spans {
+                if self.sets_columns([&text]) {
+                    self.show_columns(&[TextElement::String(text)])?;
+                } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
                         self.tj_span_buffer =
                             Some(TjBuffer::new(self.state_stack.current(), self.current_mcid));
@@ -7822,7 +8831,10 @@ impl<'doc> TextExtractor<'doc> {
                     // Per ISO 32000-1:2008 Section 8.11.2:
                     //  - Direct OCG: << /Type /OCG /Name /LayerName >>
                     //  - OCMD:       << /Type /OCMD /OCGs [refs...] /P /policy >>
-                    if tag == "OC" && !self.excluded_layers.is_empty() {
+                    // Evaluate even when `excluded_layers` is empty because an
+                    // OCMD with `/P /AllOff`, `/P /AnyOff`, or `/VE [/Not ...]`
+                    // hides content when its referenced OCGs are ON.
+                    if tag == "OC" {
                         is_excluded_layer = self.check_ocg_excluded(&props_dict);
                     }
                 }
@@ -8084,16 +9096,22 @@ impl<'doc> TextExtractor<'doc> {
             && !self.inside_placed_pdf
             && !has_filters
             && !self.is_content_suppressed()
+            && self.pending_clip.is_none()
+            && !self.complex_path
             && self
                 .marked_content_stack
                 .iter()
                 .all(|ctx| ctx.actual_text.is_none());
         let mcid = self.current_mcid;
         let artifact = self.current_artifact_type();
+        let taken = text_state(self.state_stack.current());
         if cacheable {
             let mut cache = doc.xobject_spans_cache.lock().unwrap();
             if let Some(hit) = cache.get(&spans_cache_key).filter(|hit| {
-                hit.inherited == inherited && hit.mcid == mcid && hit.artifact == artifact
+                hit.inherited == inherited
+                    && hit.taken == taken
+                    && hit.mcid == mcid
+                    && hit.artifact == artifact
             }) {
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
@@ -8119,11 +9137,9 @@ impl<'doc> TextExtractor<'doc> {
         };
 
         // The placement tag can also be inside the form itself.
-        if !self.excluded_layers.is_empty()
-            && xobject_dict.get("OC").is_some_and(|oc| {
-                crate::optional_content::annotation_is_excluded(oc, doc, &self.excluded_layers)
-            })
-        {
+        if xobject_dict.get("OC").is_some_and(|oc| {
+            crate::optional_content::annotation_is_excluded(oc, doc, &self.excluded_layers)
+        }) {
             return Ok(());
         }
         let subtype = xobject_dict.get("Subtype").and_then(|s| s.as_name());
@@ -8291,16 +9307,14 @@ impl<'doc> TextExtractor<'doc> {
                 // when decoding this form has no other effect on the
                 // enclosing stream. Marked content and nested forms can
                 // update page-wide bookkeeping even with a local q/Q stack.
-                let isolated = cacheable
+                let alone = cacheable
                     && loaded
                     && has_own_resources
-                    && self.xobject_depth == 0
-                    && self.pending_clip.is_none()
-                    && !self.complex_path
                     && memchr::memmem::find(&stream_data, b"Do").is_none()
                     && memchr::memmem::find(&stream_data, b"BMC").is_none()
                     && memchr::memmem::find(&stream_data, b"BDC").is_none()
                     && memchr::memmem::find(&stream_data, b"EMC").is_none();
+                let isolated = alone && self.xobject_depth == 0;
                 if !isolated {
                     self.discard_glyphs();
                 }
@@ -8308,6 +9322,7 @@ impl<'doc> TextExtractor<'doc> {
                 let fonts_before = self.span_fonts.len();
                 let spans_before = self.spans.len();
                 let arabic_before = self.arabic_runs.len();
+                let reversed_before = self.reversed_chars_runs.len();
                 let chars_before = self.chars.len();
 
                 // A form inherits a copy of the caller's state (§8.10.1).
@@ -8467,10 +9482,17 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
 
-                if has_own_resources
-                    && cacheable
+                // Modified by DocTwill: store only what a hit gives back in
+                // full. TJ statistics also survive a form and can change the
+                // caller's next word boundary.
+                if alone
+                    && complete
+                    && self.pending_clip.is_none()
+                    && !self.complex_path
+                    && self.tj_offset_history.len() == offsets_before
                     && self.placements.len() == placements_before
                     && self.arabic_runs.len() == arabic_before
+                    && self.reversed_chars_runs.len() == reversed_before
                     && self.font_fallbacks == fallbacks_before
                     // Replaying a clipped placement would close holes
                     // in the paint sequence of the enclosing page.
@@ -8478,14 +9500,8 @@ impl<'doc> TextExtractor<'doc> {
                 {
                     // At a hit the placement gets one sequence number per
                     // surviving span. A clipped span leaves a hole in the
-                    // original sequence. TJ statistics also survive a form
-                    // and can change the caller's next word boundary.
-                    if isolated
-                        && complete
-                        && self.pending_clip.is_none()
-                        && !self.complex_path
-                        && self.tj_offset_history.len() == offsets_before
-                    {
+                    // original sequence.
+                    if isolated {
                         self.replayable_forms += 1;
                     }
                     let spans = self.spans[spans_before..]
@@ -8496,6 +9512,7 @@ impl<'doc> TextExtractor<'doc> {
                         spans_cache_key,
                         FormSpans {
                             inherited,
+                            taken,
                             mcid,
                             artifact,
                             spans,
@@ -8541,6 +9558,30 @@ impl<'doc> TextExtractor<'doc> {
             .find_map(|ctx| ctx.artifact_type.clone())
     }
 
+    /// When a run carries strong negative character spacing (`Tc <= -0.15 * Tfs`),
+    /// ISO 32000-1 §9.4.4 applies `Tc` after the final glyph too, pulling the pen
+    /// backward into the final glyph's ink. Restore that trailing `-Tc * Th` on
+    /// the emitted span's bounding box and final `char_width` so adjacent runs
+    /// (e.g. small-caps transitions or zero-advance digit runs) do not see a
+    /// phantom gap past the final glyph.
+    fn restore_trailing_negative_tc(buffer: &mut TjBuffer) {
+        if buffer.wmode == 0
+            && buffer.font_size > 0.0
+            && buffer.char_space <= -0.15 * buffer.font_size
+            && buffer
+                .unicode
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            let restore = -buffer.char_space * (buffer.horizontal_scaling / 100.0);
+            buffer.accumulated_width += restore;
+            if let Some(last_w) = buffer.char_widths.last_mut() {
+                *last_w += restore;
+            }
+        }
+    }
+
     /// Flush accumulated TJ buffer into a single TextSpan.
     ///
     /// This creates one span for the entire buffer content, properly calculating
@@ -8552,7 +9593,7 @@ impl<'doc> TextExtractor<'doc> {
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
-        let total_width = buffer.accumulated_width * buffer.user_h_scale;
+        let total_width = buffer.text_width() * buffer.user_h_scale;
 
         // Use pre-computed values from buffer creation (avoids
         // matrix multiply + sqrt + HashMap lookup + transform_point per flush)
@@ -8566,11 +9607,20 @@ impl<'doc> TextExtractor<'doc> {
             .take()
             .unwrap_or_else(|| "Unknown".to_string());
 
-        let (text, rtl_draw_logical) = buffer.take_text(
+        let seq = self.span_fonts.len();
+        let in_reversed_chars = self
+            .marked_content_stack
+            .iter()
+            .any(|ctx| ctx.tag == "ReversedChars");
+        let (text, rtl_draw_logical, still_visual) = buffer.take_text(
             &mut self.arabic_runs,
             &mut self.arabic_proofs,
-            self.span_fonts.len(),
+            seq,
+            in_reversed_chars,
         );
+        if still_visual {
+            self.reversed_chars_runs.insert(seq);
+        }
         let span = TextSpan {
             provenance: None,
             text,
@@ -8617,6 +9667,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: buffer.keep_order,
             mirrored: buffer.mirrored,
             page_rotation_applied: 0,
+            is_invisible: buffer.is_invisible,
         };
         self.push_span(span, buffer.cached_font);
         Ok(())
@@ -8642,6 +9693,7 @@ impl<'doc> TextExtractor<'doc> {
         } else {
             self.arabic_runs.remove(&span.sequence);
             self.arabic_proofs.remove(&span.sequence);
+            self.reversed_chars_runs.remove(&span.sequence);
         }
     }
 
@@ -8694,11 +9746,51 @@ impl<'doc> TextExtractor<'doc> {
         let char_space = self.state_stack.current().char_space;
         let word_space = self.state_stack.current().word_space;
 
-        let mut buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+        let mut buffer = if self
+            .tj_span_buffer
+            .as_ref()
+            .is_some_and(|b| b.deferred_rtl_tj)
+        {
+            let state = self.state_stack.current();
+            let cur_rise = if state.font_size > 0.0 {
+                state.text_rise / state.font_size
+            } else {
+                0.0
+            };
+            let matches = self.tj_span_buffer.as_ref().is_some_and(|b| {
+                b.wmode == state.text_wmode
+                    && b.mcid == self.current_mcid
+                    && b.fill_color_rgb == state.fill_color_rgb
+                    && b.render_mode == state.render_mode
+                    && b.char_space == state.char_space
+                    && b.word_space == state.word_space
+                    && b.horizontal_scaling == state.horizontal_scaling
+                    && b.text_rise == cur_rise
+                    && (b.font_size - state.font_size).abs() <= 1e-3
+                    && b.cached_font
+                        .as_ref()
+                        .zip(state.font.as_ref())
+                        .is_some_and(|(a, f)| Arc::ptr_eq(a, f))
+            });
+            if matches {
+                let mut prev = self.tj_span_buffer.take().expect("checked above");
+                prev.deferred_rtl_tj = false;
+                prev
+            } else {
+                self.flush_tj_span_buffer()?;
+                TjBuffer::new(self.state_stack.current(), self.current_mcid)
+            }
+        } else {
+            TjBuffer::new(self.state_stack.current(), self.current_mcid)
+        };
         let mut _element_count = 0;
         // Where the runs of this show begin, and the moves that part its words.
         let (first, runs) = (self.span_fonts.len(), self.arabic_runs.len());
         let mut gaps = Vec::new();
+        let parted = self.parted(array);
+        let start = self.spans.len();
+        let mut begun = false;
+        let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
 
         for (idx, element) in array.iter().enumerate() {
             _element_count += 1;
@@ -8749,6 +9841,7 @@ impl<'doc> TextExtractor<'doc> {
 
                     // Single-pass: append unicode + compute width + advance position
                     self.append_advance_buffer(&mut buffer, s)?;
+                    begun |= !s.is_empty();
                 }
                 TextElement::Offset(offset) => {
                     // Track TJ offset for statistical analysis
@@ -8775,14 +9868,18 @@ impl<'doc> TextExtractor<'doc> {
                     // Per PDF spec: negative offsets increase spacing
                     // Use geometry-based adaptive threshold
                     let threshold = self.calculate_adaptive_tj_threshold();
-                    if *offset < threshold
-                        && *offset
-                            < threshold
-                                + *tracking.get_or_insert_with(|| self.negative_tracking(array))
-                        && letters
-                            .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
-                            .is_none_or(|bound| *offset < bound)
-                    {
+                    let mut wide = || {
+                        *offset < threshold
+                            && *offset
+                                < threshold
+                                    + *tracking.get_or_insert_with(|| self.negative_tracking(array))
+                            && letters
+                                .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
+                                .is_none_or(|bound| *offset < bound)
+                    };
+                    let blank = parted.as_ref().map(|parted| parted.moves[idx]);
+                    // Before the first word of cells the place tells.
+                    if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
                         // Note: #365 split-word symptoms ("diffe rent", "cha nge",
                         // "equivalen t") are handled at the higher level by the
                         // intra-word kerning guard in `should_insert_space`. An
@@ -8826,7 +9923,11 @@ impl<'doc> TextExtractor<'doc> {
                         };
 
                         // Only insert space if neither side already has whitespace
-                        if !buffer_ends_with_space && !next_element_starts_with_space {
+                        if !buffer_ends_with_space
+                            && !next_element_starts_with_space
+                            && blank != Some(false)
+                            && (begun || !self.closes_up(*offset))
+                        {
                             // Insert space character as separate span
                             self.insert_space_as_span()?;
                         }
@@ -8840,6 +9941,31 @@ impl<'doc> TextExtractor<'doc> {
                         self.advance_position_for_offset(*offset)?;
 
                         // Start new buffer with current state
+                        buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+                    } else if *offset > 0.0 && !buffer.is_empty() && {
+                        // A large positive TJ offset that pushes the last
+                        // glyph's net advance well past negative one em (after
+                        // accounting for Tc/Tw already included in `last_w`,
+                        // which some PDF writers cancel with a matching positive
+                        // TJ offset) is a backward reposition, not kerning or
+                        // diacritic placement. Folding it into
+                        // `char_widths`/`accumulated_width` would turn the last
+                        // glyph's width negative and scramble digit order in
+                        // layout. Flush the run intact, move the matrix, and
+                        // start a fresh buffer without inserting a space.
+                        let state = self.state_stack.current();
+                        let em = if state.text_wmode == 0 {
+                            (state.font_size * state.horizontal_scaling / 100.0).abs()
+                        } else {
+                            state.font_size.abs()
+                        };
+                        let adv = -*offset / 1000.0 * em;
+                        let last_w = buffer.char_widths.last().copied().unwrap_or(0.0);
+                        last_w + adv < -em
+                    } {
+                        gaps.push(idx);
+                        self.flush_tj_buffer(buffer)?;
+                        self.advance_position_for_offset(*offset)?;
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else {
                         // Sub-threshold offset: matrix advances but the
@@ -8858,21 +9984,84 @@ impl<'doc> TextExtractor<'doc> {
                         // multi-point undershoot. Folding keeps
                         // `sum(char_widths) == accumulated_width == matrix
                         // advance` by construction.
-                        self.fold_offset_into_buffer(&mut buffer, *offset);
+                        let last = !array[idx + 1..]
+                            .iter()
+                            .any(|e| matches!(e, TextElement::String(s) if !s.is_empty()));
+                        self.fold_offset_into_buffer(&mut buffer, *offset, last);
                     }
                 }
             }
         }
 
-        // Flush remaining buffer
+        // Flush remaining buffer — or hold an unbroken visual-order RTL `TJ`
+        // buffer briefly in `tj_span_buffer` so a touching same-baseline
+        // `tx 0 Td` + `TJ` continuation (Ghostscript mid-word line split) joins
+        // before per-buffer UAX #9 reordering runs.
         if !buffer.is_empty() {
-            self.flush_tj_buffer(buffer)?;
+            // Defer only runs that `take_text` would immediately reorder (Type0,
+            // shaped Presentation Forms, or Hebrew); simple-font base-form Arabic
+            // must flush here so `find_joining_forms` below sees `arabic_runs`.
+            let immediate_rtl = font.as_deref().is_some_and(|f| f.subtype == "Type0")
+                || buffer.unicode.chars().any(|c| {
+                    crate::text::bidi::presentation(c)
+                        || crate::text::rtl_detector::is_hebrew_letter(c as u32)
+                });
+            let defer_rtl = gaps.is_empty()
+                && self.tj_span_buffer.is_none()
+                && self.merging_config.merge_tm_tj_runs
+                && !self.inside_placed_pdf
+                && buffer.wmode == 0
+                && !buffer.replacement
+                && !buffer.mirrored
+                && !matches!(buffer.render_mode, 3 | 7)
+                && immediate_rtl
+                && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
+            if defer_rtl {
+                buffer.deferred_rtl_tj = true;
+                buffer.array_shown = true;
+                self.tj_span_buffer = Some(buffer);
+            } else {
+                // A move back after the last string is not in the widths.
+                if !matches!(array.last(), Some(TextElement::Offset(o)) if *o <= 0.0) {
+                    Self::restore_trailing_negative_tc(&mut buffer);
+                }
+                self.flush_tj_buffer(buffer)?;
+            }
         }
 
         if self.arabic_runs.len() > runs {
             self.find_joining_forms(font.as_deref(), array, &gaps, first);
         }
+        if let Some(parted) = parted {
+            self.fill_cells(start, &parted, unit);
+        }
         Ok(())
+    }
+
+    /// Give the first and the last of some new spans the room that belongs to
+    /// their cells, so that words without a blank cell between them touch.
+    fn fill_cells(&mut self, start: usize, parted: &Parted, unit: f32) {
+        let level = |span: &&mut TextSpan| span.rotation_degrees == 0.0 && !span.mirrored;
+        let spans = self.spans.get_mut(start..).unwrap_or_default();
+        if let Some(first) = spans.first_mut().filter(level) {
+            let room = parted.before * unit;
+            first.bbox.x -= room;
+            first.bbox.width += room;
+            first
+                .char_widths
+                .iter_mut()
+                .take(1)
+                .for_each(|width| *width += room);
+        }
+        if let Some(last) = spans.last_mut().filter(level) {
+            let room = parted.after * unit;
+            last.bbox.width += room;
+            last.char_widths
+                .iter_mut()
+                .rev()
+                .take(1)
+                .for_each(|width| *width += room);
+        }
     }
 
     /// Look for joined forms in all words of a TJ array.
@@ -9166,6 +10355,11 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
+            is_invisible: matches!(state.render_mode, 3 | 7)
+                || state
+                    .font
+                    .as_ref()
+                    .is_some_and(|f| f.base_font.to_ascii_uppercase().contains("GLYPHLESS")),
         };
 
         self.push_span(span, state.font.clone());
@@ -9439,7 +10633,12 @@ impl<'doc> TextExtractor<'doc> {
         };
         let utf8 =
             !bytes.is_ascii() && font.subtype != "Type0" && simple_utf8(font, bytes).is_some();
-        if !(font.substituted || utf8) || self.is_content_suppressed() {
+        let legacy_cjk = if !utf8 && !bytes.is_ascii() && font.subtype != "Type0" {
+            simple_legacy_cjk(font, bytes).map(|(_, _, name)| name)
+        } else {
+            None
+        };
+        if !(font.substituted || utf8 || legacy_cjk.is_some()) || self.is_content_suppressed() {
             return;
         }
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
@@ -9467,6 +10666,8 @@ impl<'doc> TextExtractor<'doc> {
             let map = font.to_unicode.as_ref().and_then(|m| m.get());
             if utf8 {
                 doc.note_substitute(*page as usize, &font.base_font, "UTF-8");
+            } else if let Some(enc_name) = legacy_cjk {
+                doc.note_substitute(*page as usize, &font.base_font, enc_name);
             } else if bytes.iter().any(|&code| {
                 font.uses_substitute(code)
                     && map
@@ -9688,6 +10889,27 @@ impl<'doc> TextExtractor<'doc> {
         Ok(())
     }
 
+    /// Whether a move ends right behind a text of the same line. Letters that
+    /// touch are not parted, however the pen gets there.
+    fn closes_up(&self, offset: f32) -> bool {
+        let state = self.state_stack.current();
+        if state.text_wmode != 0 {
+            return false;
+        }
+        let along = -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0;
+        let on_page = |x: f32| {
+            let pen = state.text_matrix.transform_point(x, 0.0);
+            state.ctm.transform_point(pen.x, pen.y)
+        };
+        let (pen, em) = (on_page(along), on_page(along + state.font_size));
+        let size = (em.x - pen.x).hypot(em.y - pen.y);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1 * size;
+        self.spans.iter().rev().take(16).any(|span| {
+            let last = &span.bbox;
+            near(last.y, pen.y) && near(last.x + last.width, pen.x) && !span.text.ends_with(' ')
+        })
+    }
+
     /// Insert a space character as a separate span.
     fn insert_space_as_span(&mut self) -> Result<()> {
         let mcid_scope = self.current_mcid_scope();
@@ -9800,6 +11022,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_keep_order: false,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
+            is_invisible: matches!(state.render_mode, 3 | 7),
         };
         log::trace!(
             "PUSH space span with offset_semantic={}",
@@ -9855,17 +11078,31 @@ impl<'doc> TextExtractor<'doc> {
     /// spacing after it), so it is added to the last recorded advance; if no
     /// glyph has been recorded yet the matrix move alone already positions the
     /// next buffer, so there is nothing to fold.
-    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32) {
-        let Some(last) = buffer.char_widths.last_mut() else {
+    ///
+    /// Behind the `last` string of an array a move back places no glyph of the
+    /// run. It takes back the spacing (`Tc`, `Tw`) that follows the last glyph,
+    /// never the glyph's own width (9.4.3, 9.4.4): Ghostscript ends an array
+    /// with the whole width of its last glyph, `[(s)-20(n)556]TJ`, and sets the
+    /// next letter, of another font, by a matrix of its own right behind it. A
+    /// glyph without a Unicode value (U+FFFD) is no letter: it is left out of
+    /// the text later, and its place is then the gap between two words.
+    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
+        let blank = buffer.unicode.ends_with(' ');
+        let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
         let state = self.state_stack.current();
-        let adv = if state.text_wmode == 0 {
+        let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
         } else {
             -offset / 1000.0 * state.font_size
         };
-        *last += adv;
+        if last && adv < 0.0 && state.text_wmode == 0 && !buffer.unicode.ends_with('\u{fffd}') {
+            let word = if blank { state.word_space } else { 0.0 };
+            let spacing = (state.char_space + word) * state.horizontal_scaling / 100.0;
+            adv = adv.max(-spacing.max(0.0));
+        }
+        *width += adv;
         buffer.accumulated_width += adv;
     }
 
@@ -9945,6 +11182,76 @@ impl<'doc> TextExtractor<'doc> {
         // so the two agree by construction rather than by coincidence.
         let limit = ((font_size * 3.0).max(30.0) * axis.max(1e-6)).abs();
         (along - accumulated <= limit).then_some(along)
+    }
+
+    /// Strict intra-word continuation for rotated (`b != 0` or `a < 0`) `Tm`
+    /// runs drawn glyph-by-glyph (e.g. LibreOffice Calc / Matplotlib / Cairo
+    /// rotated chart axis titles).
+    ///
+    /// Requires the next glyph to sit strictly on the same baseline (never
+    /// absorbing lowered subscripts drawn out of order), advance monotonically
+    /// forward with an intra-word gap (`<= 0.22 * em`, never merging distinct
+    /// words across a space), and never continue past trailing whitespace.
+    /// Returns the new `accumulated_width` in text space.
+    fn rotated_glyph_continuation(
+        start: Matrix,
+        wmode: u8,
+        e: f32,
+        f: f32,
+        font_size: f32,
+        accumulated: f32,
+        trailing_space: bool,
+    ) -> Option<f32> {
+        if wmode != 0 || trailing_space || font_size <= 0.0 {
+            return None;
+        }
+        let axis = start.a.hypot(start.b);
+        if axis <= 1e-6 {
+            return None;
+        }
+        let (ux, uy) = (start.a / axis, start.b / axis);
+        let (dx, dy) = (e - start.e, f - start.f);
+        let along = (ux * dx + uy * dy) / axis;
+        let perp = -uy * dx + ux * dy;
+        let line_scale = start.c.hypot(start.d);
+        let perp_tol = (0.05 * font_size * line_scale).max(0.5);
+        if perp.abs() > perp_tol || along <= 0.0 {
+            return None;
+        }
+        let gap = along - accumulated;
+        (gap >= -0.25 * font_size && gap <= 0.22 * font_size).then_some(along)
+    }
+
+    /// Strict intra-word continuation for same-baseline `tx 0 Td` moves used by
+    /// glyph-by-glyph producers (ArcGIS, Illustrator, Cairo) that position each
+    /// character with `Td` under `/F 1 Tf` + scaled `Tm` (upright, tilted, or
+    /// quarter-turned). Keeps kerning/glyph-advance steps (`[-0.25..+0.14] em`)
+    /// inside one span while flushing on word-space moves (`>= 0.19 em`).
+    fn td_intra_word_continuation(
+        start: Matrix,
+        e: f32,
+        f: f32,
+        font_size: f32,
+        accumulated: f32,
+    ) -> Option<f32> {
+        if font_size <= 0.0 {
+            return None;
+        }
+        let axis = start.a.hypot(start.b);
+        if axis <= 1e-6 {
+            return None;
+        }
+        let (ux, uy) = (start.a / axis, start.b / axis);
+        let (dx, dy) = (e - start.e, f - start.f);
+        let along = (ux * dx + uy * dy) / axis;
+        let perp = -uy * dx + ux * dy;
+        let line_scale = start.c.hypot(start.d);
+        let perp_tol = (0.05 * font_size * line_scale).max(0.5);
+        if !along.is_finite() || perp.abs() > perp_tol || along <= 0.0 {
+            return None;
+        }
+        let gap = along - accumulated;
+        (gap >= -0.25 * font_size && gap <= 0.14 * font_size).then_some(along)
     }
 
     /// Note a word space where a `Tm` that continues the run at `along` (text
@@ -10056,10 +11363,18 @@ impl<'doc> TextExtractor<'doc> {
     /// which accumulates consecutive Tj operators.
     fn flush_tj_span_buffer(&mut self) -> Result<()> {
         if let Some(mut buffer) = self.tj_span_buffer.take() {
+            if buffer.deferred_rtl_tj {
+                if !buffer.is_empty() {
+                    Self::restore_trailing_negative_tc(&mut buffer);
+                    self.flush_tj_buffer(buffer)?;
+                }
+                return Ok(());
+            }
             if !buffer.is_empty() {
+                Self::restore_trailing_negative_tc(&mut buffer);
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
-                let total_width = buffer.accumulated_width * buffer.user_h_scale;
+                let total_width = buffer.text_width() * buffer.user_h_scale;
 
                 // Use pre-computed values from buffer creation (avoids
                 // matrix multiply + sqrt + HashMap lookup per flush)
@@ -10111,11 +11426,20 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
 
-                let (text, rtl_draw_logical) = buffer.take_text(
+                let seq = self.span_fonts.len();
+                let in_reversed_chars = self
+                    .marked_content_stack
+                    .iter()
+                    .any(|ctx| ctx.tag == "ReversedChars");
+                let (text, rtl_draw_logical, still_visual) = buffer.take_text(
                     &mut self.arabic_runs,
                     &mut self.arabic_proofs,
-                    self.span_fonts.len(),
+                    seq,
+                    in_reversed_chars,
                 );
+                if still_visual {
+                    self.reversed_chars_runs.insert(seq);
+                }
                 let span = TextSpan {
                     provenance: None,
                     text,
@@ -10140,7 +11464,7 @@ impl<'doc> TextExtractor<'doc> {
                     offset_semantic: false,
                     char_spacing: 0.0, // Tc - per ISO 32000-1:2008 Section 9.3.1
                     word_spacing: 0.0, // Tw - per ISO 32000-1:2008 Section 9.3.1
-                    horizontal_scaling: 100.0, // Tz - per ISO 32000-1:2008 Section 9.3.1
+                    horizontal_scaling: buffer.horizontal_scaling, // Tz - per ISO 32000-1:2008 Section 9.3.1
                     is_italic: is_italic_buf,
                     is_monospace: buffer.is_monospace,
                     primary_detected: false,
@@ -10162,6 +11486,7 @@ impl<'doc> TextExtractor<'doc> {
                     rtl_keep_order: buffer.keep_order,
                     mirrored: buffer.mirrored,
                     page_rotation_applied: 0,
+                    is_invisible: buffer.is_invisible,
                 };
                 log::trace!(
                     "FLUSH_TJ_SPAN_BUFFER creating span: text='{}', offset_semantic={} (space-only spans marked as offset_semantic)",
@@ -10210,22 +11535,19 @@ impl<'doc> TextExtractor<'doc> {
             let text_matrix = state.text_matrix;
 
             // Get Unicode string using font mapping
-            let unicode_string = if let Some(font) = font {
+            let known = font.and_then(|font| font.glyph_text(char_code as u32, nbytes));
+            let mut ascii = [0; 4];
+            let unicode_string: &str = match (&known, font) {
+                (Some(text), _) => text,
                 // Only a CID or a declared replacement character is a
                 // blank glyph for layout. An unassigned simple-font byte
                 // still advances but supplies no additional position.
-                font.text_for_width(char_code as u32, nbytes)
-                    .unwrap_or_else(|| {
-                        if font.subtype == "Type0" {
-                            "\u{fffd}".to_owned()
-                        } else {
-                            String::new()
-                        }
-                    })
-            } else if char_code < 256 && (char_code as u8).is_ascii() {
-                (char_code as u8 as char).to_string()
-            } else {
-                "?".to_string()
+                (None, Some(font)) if font.subtype == "Type0" => "\u{fffd}",
+                (None, Some(_)) => "",
+                (None, None) if char_code < 256 && (char_code as u8).is_ascii() => {
+                    (char_code as u8 as char).encode_utf8(&mut ascii)
+                }
+                (None, None) => "?",
             };
 
             // Calculate character position in user space
@@ -10277,27 +11599,37 @@ impl<'doc> TextExtractor<'doc> {
                     .unwrap_or(crate::fonts::VerticalMetrics::SPEC_DEFAULT.w1y);
                 w1y * fs_factor + char_space + if ws_applies { word_space } else { 0.0 }
             };
+            if ws_applies
+                && wmode == 0
+                && unicode_string == " "
+                && is_collapsed_tw_space(
+                    word_space * hs_factor,
+                    glyph_width_user_space,
+                    tx,
+                    font_size * hs_factor.abs(),
+                )
+            {
+                self.state_stack.current_mut().advance_text_matrix(tx);
+                continue;
+            }
 
             // For TextChar, we use the device-space width
             let glyph_width_device_space = glyph_width_user_space * combined_char.a.abs();
             let height_device_space = effective_font_size;
             let rotation_degrees = combined_char.b.atan2(combined_char.a).to_degrees();
 
-            // Guard against malformed fonts
-            let unicode_string = if unicode_string.chars().count() > 8 {
-                unicode_string.chars().next().unwrap_or('?').to_string()
-            } else {
-                unicode_string
-            };
-
             // Process each character in the expanded string (ligatures)
-            let char_count = unicode_string.chars().count();
+            let mut char_count = unicode_string.chars().count();
+            // Guard against malformed fonts
+            if char_count > 8 {
+                char_count = 1;
+            }
             let char_width_device = if char_count > 0 {
                 glyph_width_device_space / char_count as f32
             } else {
                 glyph_width_device_space
             };
-            for (char_index, unicode_char) in unicode_string.chars().enumerate() {
+            for (char_index, unicode_char) in unicode_string.chars().take(char_count).enumerate() {
                 let should_skip = unicode_char == '\0'
                     || (unicode_char.is_control()
                         && unicode_char != '\t'

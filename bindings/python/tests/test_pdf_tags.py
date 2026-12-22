@@ -127,3 +127,192 @@ def test_nested_divisions_keep_the_heading_and_paragraph_in_tag_order(tmp_path, 
     doc = doctwill.load(write(tmp_path / "nested.pdf", objects))
     assert doc.content.index("Weather") < doc.content.index("Rain in spring")
     assert any("flattened" in str(w) for w in doc.warnings) == (depth == 300)
+
+
+def test_tagged_ordered_list_and_note_labels_do_not_get_bullet_prefix(tmp_path):
+    """Tagged ordered list labels (<LI><Lbl>1.</Lbl>) and note labels (<Note><Lbl>1</Lbl>)
+    must not receive a spurious '- ' bullet prefix."""
+    content = (
+        b"/P<</MCID 0>>BDC BT /F 11 Tf 72 700 Td (Lead paragraph.) Tj ET EMC\n"
+        b"/Lbl<</MCID 1>>BDC BT /F 11 Tf 90 676 Td (1.) Tj ET EMC\n"
+        b"/LBody<</MCID 2>>BDC BT /F 11 Tf 108 676 Td (First step) Tj ET EMC\n"
+        b"/Lbl<</MCID 3>>BDC BT /F 11 Tf 90 658 Td (2.) Tj ET EMC\n"
+        b"/LBody<</MCID 4>>BDC BT /F 11 Tf 108 658 Td (Second step) Tj ET EMC\n"
+        b"/Lbl<</MCID 5>>BDC BT /F 11 Tf 90 640 Td ((a)) Tj ET EMC\n"
+        b"/LBody<</MCID 6>>BDC BT /F 11 Tf 108 640 Td (Lettered step) Tj ET EMC\n"
+        b"/Lbl<</MCID 7>>BDC BT /F 11 Tf 90 622 Td (\\225) Tj ET EMC\n"
+        b"/LBody<</MCID 8>>BDC BT /F 11 Tf 108 622 Td (Bullet step) Tj ET EMC\n"
+        b"/Lbl<</MCID 9>>BDC BT /F 10 Tf 72 100 Td (1) Tj ET EMC\n"
+        b"/P<</MCID 10>>BDC BT /F 10 Tf 86 100 Td (Footnote body text.) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 13 0 R 26 0 R]>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 0>>",
+        13: b"<</Type/StructElem/S/L/P 11 0 R/K[14 0 R 17 0 R 20 0 R 23 0 R]>>",
+        14: b"<</Type/StructElem/S/LI/P 13 0 R/K[15 0 R 16 0 R]>>",
+        15: b"<</Type/StructElem/S/Lbl/P 14 0 R/Pg 3 0 R/K 1>>",
+        16: b"<</Type/StructElem/S/LBody/P 14 0 R/Pg 3 0 R/K 2>>",
+        17: b"<</Type/StructElem/S/LI/P 13 0 R/K[18 0 R 19 0 R]>>",
+        18: b"<</Type/StructElem/S/Lbl/P 17 0 R/Pg 3 0 R/K 3>>",
+        19: b"<</Type/StructElem/S/LBody/P 17 0 R/Pg 3 0 R/K 4>>",
+        20: b"<</Type/StructElem/S/LI/P 13 0 R/K[21 0 R 22 0 R]>>",
+        21: b"<</Type/StructElem/S/Lbl/P 20 0 R/Pg 3 0 R/K 5>>",
+        22: b"<</Type/StructElem/S/LBody/P 20 0 R/Pg 3 0 R/K 6>>",
+        23: b"<</Type/StructElem/S/LI/P 13 0 R/K[24 0 R 25 0 R]>>",
+        24: b"<</Type/StructElem/S/Lbl/P 23 0 R/Pg 3 0 R/K 7>>",
+        25: b"<</Type/StructElem/S/LBody/P 23 0 R/Pg 3 0 R/K 8>>",
+        26: b"<</Type/StructElem/S/Note/P 11 0 R/K[27 0 R 28 0 R]>>",
+        27: b"<</Type/StructElem/S/Lbl/P 26 0 R/Pg 3 0 R/K 9>>",
+        28: b"<</Type/StructElem/S/P/P 26 0 R/Pg 3 0 R/K 10>>",
+    }
+    doc = doctwill.load(write(tmp_path / "lists_and_note.pdf", objects))
+    lines = [line.strip() for line in doc.content.splitlines() if line.strip()]
+    assert "1. First step" in lines, doc.content
+    assert "2. Second step" in lines, doc.content
+    assert "(a) Lettered step" in lines, doc.content
+    assert "- Bullet step" in lines, doc.content
+    assert "- 1. First step" not in doc.content, doc.content
+    assert "- 2. Second step" not in doc.content, doc.content
+    assert "- (a)" not in doc.content, doc.content
+    assert "- 1" not in lines, doc.content
+    assert "Footnote body text." in doc.content, doc.content
+
+
+def test_scrambled_same_line_mcids_inside_one_tagged_block_read_left_to_right(tmp_path):
+    """Acrobat's auto-tagger can list MCIDs of one single horizontal LTR line
+    out of visual order inside one `<Span>` (e.g. `/K [ 4 2 0 1 3 5 ]`). When
+    all pieces share one tagged block and one horizontal baseline and form a
+    contiguous LTR line, they must be sorted left-to-right."""
+    # Exact Helvetica advances at 18pt / 14pt:
+    # "Range" (14pt): R(722)+a(556)+n(556)+g(556)+e(556) = 2946 -> 41.24pt -> x=72..113.24
+    # "R" (14pt): 722 -> 10.11pt -> x=113.24..123.35
+    # "s in Class" (14pt): s(500)+ (278)+i(222)+n(556)+ (278)+C(722)+l(222)+a(556)+s(500)+s(500) = 4334 -> 60.68pt -> x=123.35..184.03
+    # "R" (14pt): 722 -> 10.11pt -> x=184.03..194.14
+    # "oom appli" (14pt): o(556)+o(556)+m(833)+ (278)+a(556)+p(556)+p(556)+l(222)+i(222) = 4335 -> 60.69pt -> x=194.14..254.83
+    # "C" (14pt): 722 -> 10.11pt -> x=254.83..264.94
+    # "ation" (14pt): x=264.94
+    content = (
+        b"/Span<</MCID 0>>BDC BT /F 14 Tf 72 700 Td (Range) Tj ET EMC\n"
+        b"/Span<</MCID 1>>BDC BT /F 14 Tf 113.24 700 Td (R) Tj ET EMC\n"
+        b"/Span<</MCID 2>>BDC BT /F 14 Tf 123.35 700 Td (s in Class) Tj ET EMC\n"
+        b"/Span<</MCID 3>>BDC BT /F 14 Tf 184.03 700 Td (R) Tj ET EMC\n"
+        b"/Span<</MCID 4>>BDC BT /F 14 Tf 194.14 700 Td (oom appli) Tj ET EMC\n"
+        b"/Span<</MCID 5>>BDC BT /F 14 Tf 254.83 700 Td (C) Tj ET EMC\n"
+        b"/Span<</MCID 6>>BDC BT /F 14 Tf 264.94 700 Td (ation) Tj ET EMC\n"
+        b"/P<</MCID 7>>BDC BT /F 11 Tf 72 660 Td (Submit application by email.) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 14 0 R]>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/K 13 0 R>>",
+        # Scrambled MCID order inside one <Span>, exactly like Acrobat XFA output:
+        13: b"<</Type/StructElem/S/Span/P 12 0 R/Pg 3 0 R/K[5 3 1 0 2 4 6]>>",
+        14: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 7>>",
+    }
+    doc = doctwill.load(write(tmp_path / "scrambled_span.pdf", objects))
+    assert "RangeRs in ClassRoom appliCation" in doc.content, doc.content
+    assert "Submit application by email." in doc.content, doc.content
+
+
+def test_small_caps_across_distinct_mcids_does_not_duplicate_tail(tmp_path):
+    """When a multi-char run (21pt 'Class') and a smaller touching run (14.7pt
+    'Room') sit in different MCIDs, `merge_spans` must not append 'Room' onto
+    'Class' via `small_caps_glue` while also emitting 'Room' as its own span
+    ('ClassRoomRoom')."""
+    # Helvetica "Class" at 21pt: C(722)+l(222)+a(556)+s(500)+s(500) = 2500 -> 52.5pt -> x=72..124.5
+    content = (
+        b"/Span<</MCID 0>>BDC BT /F 21 Tf 72 700 Td (Class) Tj ET EMC\n"
+        b"/Span<</MCID 1>>BDC BT /F 14.7 Tf 124.5 700 Td (Room) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K 12 0 R>>",
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K[0 1]>>",
+    }
+    doc = doctwill.load(write(tmp_path / "small_caps_mcid.pdf", objects))
+    assert "ClassRoom" in doc.content, doc.content
+    assert "ClassRoomRoom" not in doc.content, doc.content
+
+
+def test_stale_struct_tree_nodes_for_deleted_pages_do_not_alias_onto_page_one(tmp_path):
+    """When a single page is extracted from a multi-page tagged PDF, the retained
+    `/StructTreeRoot` often still holds `<Table>` / `<TD>` / `<MCR>` elements
+    whose `/Pg` points to deleted page objects absent from `/Pages`. Those stale
+    nodes must never default to page 0 and duplicate page 1's MCIDs into phantom
+    tables."""
+    content = (
+        b"/P<</MCID 0>>BDC BT /F 12 Tf 72 720 Td (Quarterly Summary) Tj ET EMC\n"
+        b"/TD<</MCID 1>>BDC BT /F 10 Tf 72 680 Td (Segment) Tj ET EMC\n"
+        b"/TD<</MCID 2>>BDC BT /F 10 Tf 220 680 Td (Revenue) Tj ET EMC\n"
+        b"/TD<</MCID 3>>BDC BT /F 10 Tf 72 660 Td (North) Tj ET EMC\n"
+        b"/TD<</MCID 4>>BDC BT /F 10 Tf 220 660 Td (420) Tj ET EMC\n"
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        # Stale page object 99 is NOT in /Pages /Kids (simulates a deleted page from a split PDF).
+        99: b"<</Type/Page/MediaBox[0 0 612 792]>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K[12 0 R 20 0 R 30 0 R 40 0 R]>>",
+        # Real page 1 heading + table (Pg = 3 0 R):
+        12: b"<</Type/StructElem/S/P/P 11 0 R/Pg 3 0 R/K 0>>",
+        20: b"<</Type/StructElem/S/Table/P 11 0 R/K[21 0 R 22 0 R]>>",
+        21: b"<</Type/StructElem/S/TR/P 20 0 R/K[23 0 R 24 0 R]>>",
+        22: b"<</Type/StructElem/S/TR/P 20 0 R/K[25 0 R 26 0 R]>>",
+        23: b"<</Type/StructElem/S/TH/P 21 0 R/Pg 3 0 R/K 1>>",
+        24: b"<</Type/StructElem/S/TH/P 21 0 R/Pg 3 0 R/K 2>>",
+        25: b"<</Type/StructElem/S/TD/P 22 0 R/Pg 3 0 R/K 3>>",
+        26: b"<</Type/StructElem/S/TD/P 22 0 R/Pg 3 0 R/K 4>>",
+        # Stale deleted-page table #1 with direct /Pg 99 0 R on TD/TH colliding with MCIDs 1..4:
+        30: b"<</Type/StructElem/S/Table/P 11 0 R/K[31 0 R 32 0 R]>>",
+        31: b"<</Type/StructElem/S/TR/P 30 0 R/K[33 0 R 34 0 R]>>",
+        32: b"<</Type/StructElem/S/TR/P 30 0 R/K[35 0 R 36 0 R]>>",
+        33: b"<</Type/StructElem/S/TH/P 31 0 R/Pg 99 0 R/K 4>>",
+        34: b"<</Type/StructElem/S/TH/P 31 0 R/Pg 99 0 R/K 3>>",
+        35: b"<</Type/StructElem/S/TD/P 32 0 R/Pg 99 0 R/K 2>>",
+        36: b"<</Type/StructElem/S/TD/P 32 0 R/Pg 99 0 R/K 1>>",
+        # Stale deleted-page table #2 with /Pg 99 0 R on Table + /MCR dict referencing /Pg 99 0 R:
+        40: b"<</Type/StructElem/S/Table/P 11 0 R/Pg 99 0 R/K[41 0 R 42 0 R]>>",
+        41: b"<</Type/StructElem/S/TR/P 40 0 R/K[43 0 R 44 0 R]>>",
+        42: b"<</Type/StructElem/S/TR/P 40 0 R/K[45 0 R 46 0 R]>>",
+        43: b"<</Type/StructElem/S/TH/P 41 0 R/K 2>>",
+        44: b"<</Type/StructElem/S/TH/P 41 0 R/K 1>>",
+        45: b"<</Type/StructElem/S/TD/P 42 0 R/K <</Type/MCR/Pg 99 0 R/MCID 4>>>>",
+        46: b"<</Type/StructElem/S/TD/P 42 0 R/K <</Type/MCR/Pg 99 0 R/MCID 3>>>>",
+    }
+    doc = doctwill.load(write(tmp_path / "stale_pg.pdf", objects))
+    assert doc.content.count("Revenue") == 1, doc.content
+    assert doc.content.count("North") == 1, doc.content
+    assert doc.content.count("420") == 1, doc.content
+    assert "Quarterly Summary" in doc.content, doc.content

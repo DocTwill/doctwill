@@ -37,20 +37,28 @@ struct Record {
     body: Range<usize>,
 }
 
-/// The records that fill `range` exactly, or `None` when one runs past it: such a file is read as
-/// it is.
-fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
+/// Valid records from the start of `range` until the first record that would run past `range.end`,
+/// matching how `office_oxide` walks `SlideListWithText`, plus whether `range` was completely read.
+fn records_prefix(data: &[u8], range: Range<usize>) -> (Vec<Record>, bool) {
     let mut out = Vec::new();
     let mut at = range.start;
     while at < range.end {
-        let head = data.get(at..at.checked_add(HEADER)?)?;
+        let Some(head) = at
+            .checked_add(HEADER)
+            .filter(|&end| end <= range.end)
+            .and_then(|end| data.get(at..end))
+        else {
+            return (out, false);
+        };
         let word = u16::from_le_bytes([head[0], head[1]]);
         let kind = u16::from_le_bytes([head[2], head[3]]);
         let length = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        let end = (at + HEADER).checked_add(length)?;
-        if end > range.end {
-            return None;
-        }
+        let Some(end) = (at + HEADER)
+            .checked_add(length)
+            .filter(|&end| end <= range.end)
+        else {
+            return (out, false);
+        };
         out.push(Record {
             at,
             container: word & 0xF == 0xF,
@@ -59,7 +67,14 @@ fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
         });
         at = end;
     }
-    Some(out)
+    (out, true)
+}
+
+/// The records that fill `range` exactly, or `None` when one runs past it: such a file is read as
+/// it is.
+fn records(data: &[u8], range: Range<usize>) -> Option<Vec<Record>> {
+    let (out, complete) = records_prefix(data, range);
+    complete.then_some(out)
 }
 
 fn long(data: &[u8], at: usize) -> Option<u32> {
@@ -91,7 +106,8 @@ fn padded(stream: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
         {
             let before = slots.len();
             let mut open = None;
-            for record in records(stream, list.body.clone())? {
+            let (items, complete) = records_prefix(stream, list.body.clone());
+            for record in items {
                 match record.kind {
                     TEXT_HEADER | SLIDE_PERSIST => {
                         slots.extend(open.take());
@@ -103,7 +119,9 @@ fn padded(stream: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
                     _ => {}
                 }
             }
-            slots.extend(open);
+            if complete {
+                slots.extend(open);
+            }
             grown.push((list.at, slots.len() - before));
         }
         grown.push((document.at, slots.len() - inside));
@@ -162,7 +180,9 @@ fn read<F: Read + Seek>(file: &mut cfb::CompoundFile<F>, path: &str) -> Option<V
     Some(data)
 }
 
-fn write(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, path: &str, data: &[u8]) -> Option<()> {
+type Held = cfb::CompoundFile<Cursor<Vec<u8>>>;
+
+fn write(file: &mut Held, path: &str, data: &[u8]) -> Option<()> {
     let mut stream = file.open_stream(path).ok()?;
     stream.set_len(data.len() as u64).ok()?;
     stream.seek(SeekFrom::Start(0)).ok()?;
@@ -170,19 +190,34 @@ fn write(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, path: &str, data: &[u8])
     stream.flush().ok()
 }
 
-/// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
-/// already does or the file cannot be rewritten safely (encrypted, damaged): the shared reader then
-/// reads the original as before.
-pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).ok()?;
-    let (main, user) = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
-        (
+/// A copy of the deck, and the paths of its main stream and of its `Current User`.
+fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2])> {
+    let file = Held::open(Cursor::new(bytes.to_vec())).ok()?;
+    let paths = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
+        [
             "/PP97_DUALSTORAGE/PowerPoint Document",
             "/PP97_DUALSTORAGE/Current User",
-        )
+        ]
     } else {
-        ("/PowerPoint Document", "/Current User")
+        ["/PowerPoint Document", "/Current User"]
     };
+    Some((file, paths))
+}
+
+/// A copy of the deck with another main stream, or `None` when the file cannot be rewritten safely.
+pub(crate) fn replaced(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
+    let (mut file, [main, _]) = open(bytes)?;
+    write(&mut file, main, stream)?;
+    file.flush().ok()?;
+    Some(file.into_inner().into_inner())
+}
+
+/// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
+/// already does or the file cannot be rewritten safely (encrypted, damaged): the shared reader then
+/// reads the original as before. `stream` is the main stream of the deck.
+pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
+    let (stream, slots) = padded(stream)?;
+    let (mut file, [main, user]) = open(bytes)?;
     // The offset of the current edit is moved only in the CurrentUserAtom of a clear file; without
     // one the shared reader looks for the last edit itself, which the new atoms do not hide.
     let current = read(&mut file, user)
@@ -192,9 +227,6 @@ pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let current = current.filter(|_| token == Some(CLEAR));
-    let (stream, slots) = padded(&read(&mut file, main)?)?;
-    drop(file);
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).ok()?;
     write(&mut file, main, &stream)?;
     if let Some(mut data) = current {
         let offset = moved(&slots, long(&data, 16)?)?;
@@ -313,6 +345,7 @@ mod tests {
         let at = directory as usize + 8;
         put(&mut stream, at, 1 | 9 << 20);
         assert!(padded(&stream).is_none());
-        assert!(pad(b"not a compound file").is_none());
+        let (stream, _) = deck(&[header(0), header(1), chars("Body")]);
+        assert!(pad(b"not a compound file", &stream).is_none());
     }
 }

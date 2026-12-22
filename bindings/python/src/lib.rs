@@ -1,7 +1,13 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
+mod json_size;
+mod memory;
+mod o200k;
+mod o200k_tables;
+mod outline;
 mod parsed;
 mod png;
+mod shapes;
 mod stream;
 mod token_count;
 mod workbook;
@@ -20,11 +26,6 @@ use std::{
     borrow::Cow, cell::Cell, fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex,
     time::Duration,
 };
-
-/// A document becomes millions of short texts, and a fifth of the time went
-/// into the allocator of the system. Python keeps its own.
-#[global_allocator]
-static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// A recognizer written in Python: `OCRAgent`, or a caller's own object with
 /// `recognize(picture, neighbors)`. It may name its `provider`, `model` and
@@ -563,7 +564,7 @@ fn options(workers: usize, max_batch_bytes: Option<usize>) -> BatchOptions {
 #[pymethods]
 impl PyLoader {
     #[new]
-    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
+    #[pyo3(signature=(*,delimiter=None,strict_jsonl=false,max_input_bytes=None,max_output_bytes=None,max_archive_bytes=None,max_entries=None,max_blocks=None,max_cells=None,max_media_bytes=None,max_pixels=None,extract_images=false,image_references=false,estimate_ocr=false,location_markers=false,include_formulas=false,include_workflows=false,include_macro_source=false,include_table_cells=false,ocr=None,video=None,max_video_seconds=None,max_video_calls=32,cache_dir=None,cache_ttl=None,force_ocr=false,context_pages=0,languages="eng",timeout=60,encoding=None,table_style="minimal_html"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         delimiter: Option<char>,
@@ -582,6 +583,7 @@ impl PyLoader {
         location_markers: bool,
         include_formulas: bool,
         include_workflows: bool,
+        include_macro_source: bool,
         include_table_cells: bool,
         ocr: Option<Py<PyAny>>,
         video: Option<Py<PyAny>>,
@@ -645,7 +647,8 @@ impl PyLoader {
         opts.estimate_ocr = estimate_ocr;
         opts.location_markers = location_markers;
         opts.include_formulas = include_formulas;
-        opts.include_workflows = include_workflows;
+        opts.include_workflows = include_workflows || include_macro_source;
+        opts.include_macro_source = include_macro_source;
         opts.include_table_cells = include_table_cells;
         opts.force_ocr = force_ocr;
         if let Some(n) = max_media_bytes {
@@ -712,7 +715,7 @@ impl PyLoader {
             .map(PyDocument)
             .map_err(exception)
     }
-    /// The document of a PPT or PPS deck, and the speaker notes of each shown slide by its
+    /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
     /// one-based number, which the document leaves out.
     fn _deck(
         &self,
@@ -727,7 +730,7 @@ impl PyLoader {
             )));
         }
         py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, notes)| (PyDocument(doc), notes))
+            .map(|(doc, _, notes)| (PyDocument(doc), notes))
             .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
@@ -1037,17 +1040,8 @@ fn archive(data: &[u8]) -> Option<&'static str> {
 /// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
 #[pyfunction]
 fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
-    py.detach(|| tokens(text))
+    py.detach(|| token_count::ordinary(text))
         .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
-}
-
-fn tokens(text: &str) -> Option<usize> {
-    doctwill::quietly(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text)).ok()
-}
-
-/// The same for a limit. Text that has no token count takes one token per byte, the most there is.
-fn count(text: &str) -> usize {
-    tokens(text).unwrap_or(text.len())
 }
 
 /// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
@@ -1055,21 +1049,17 @@ fn count(text: &str) -> usize {
 #[pyfunction]
 fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
     py.detach(|| {
-        doctwill::quietly(|| {
-            let bpe = tiktoken_rs::o200k_base_singleton();
-            let mut ends = Vec::new();
-            let (mut bytes, mut chars) = (0, 0);
-            let mut starts = text.char_indices().map(|(at, _)| at).peekable();
-            for token in bpe._decode_native_and_split(bpe.encode_ordinary(text)) {
-                bytes += token.len();
-                while starts.next_if(|&at| at < bytes).is_some() {
-                    chars += 1;
-                }
-                ends.push(chars);
+        let mut ends = Vec::new();
+        let mut chars = 0;
+        let mut starts = text.char_indices().map(|(at, _)| at).peekable();
+        token_count::ends(text, |end| {
+            while starts.next_if(|&at| at < end).is_some() {
+                chars += 1;
             }
-            ends
+            ends.push(chars);
         })
-        .map_err(|_| PyValueError::new_err("Cannot tokenize this input"))
+        .map(|()| ends)
+        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     })
 }
 
@@ -1148,6 +1138,19 @@ fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, Py
     project(text, doctwill::plain_index_rows)
 }
 
+/// Column names that take at most `room` tokens as a row of a Markdown table, shortened where they
+/// need more, or None without room for all of them.
+#[pyfunction]
+fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec<String>> {
+    let names: Vec<_> = names.iter().map(|name| &**name).collect();
+    let fits = |names: &[String]| {
+        let row = format!("| {} |", names.join(" | "));
+        // Text that has no token count takes one token per byte, the most there is.
+        token_count::ordinary(&row).unwrap_or(row.len()) <= room
+    };
+    py.detach(|| doctwill::shorter_names(&names, fits))
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1194,7 +1197,11 @@ fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyRes
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    memory::keep();
     stream::register(m)?;
+    m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json_within, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;
     m.add_class::<deck::Archive>()?;
     m.add_class::<token_count::Counter>()?;
@@ -1211,6 +1218,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(_shorter_names, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;

@@ -64,7 +64,8 @@ def pieces(parts, y=700):
     out = b"BT /F1 %d Tf 72 %d Td " % (SIZE, y)
     move = 0.0
     for text, tc, tw in parts:
-        out += b"%g Tc %g Tw %.4f 0 Td (%s) Tj " % (tc, tw, move, text)
+        esc = text.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+        out += b"%g Tc %g Tw %.4f 0 Td (%s) Tj " % (tc, tw, move, esc)
         move = advance(text, tc, tw) - tc
     return out + b"ET "
 
@@ -128,3 +129,156 @@ def test_spacing_inside_a_word_parts_nothing(tmp_path, tc):
     content = pieces(line, 715) + pieces(justified(first, spaced))
     text = read(tmp_path, content)
     assert "The office was open today." in text, text
+
+
+def test_negative_word_spacing_space_as_kern_does_not_split_words(tmp_path):
+    """Distiller/Ghostscript/Troff PDFs compress intra-word kerning by setting a
+    negative `Tw` that cancels almost all of ASCII 0x20's advance (e.g.
+    `space=3.0pt, Tw=-2.7pt -> net=0.30pt = 0.025em`) and emitting `(pi l) Tj`
+    or `(gu ag) Tj`. Such collapsed 0x20 bytes are micro-kerns, not word spaces,
+    while normal/tight word spaces (`Tw=0` or `Tw=-0.5`) remain spaces."""
+    line = [
+        (b"Go ", 0, 0),
+        (b"is a ", 0, -0.5),
+        (b"com", 0, 0),
+        (b"pi l", 0, -2.7),
+        (b"ed lan", 0, 0),
+        (b"gu ag", 0, -2.95),
+        (b"e ", 0, 0),
+        (b"func tion", 0, -2.6),
+    ]
+    text = read(tmp_path, pieces(line, 700))
+    assert text == "Go is a compiled language function", text
+
+
+def test_punctuation_adjacent_character_spacing_restores_spaces(tmp_path):
+    """Ghostscript/LaTeX/Distiller PDFs also encode word spaces via positive `Tc`
+    across punctuation boundaries (`,s`, `.I`, `)i`, `o(`). Normalizing non-space
+    punctuation widths prevents a `+Tc` punctuation glyph from poisoning the whole
+    line as overlapping, and restores spaces after closing punctuation and before
+    opening punctuation without splitting tight code/decimals (`flag.Value`, `3.14`,
+    `len(s)`)."""
+    space_tc = width(32) * SIZE / 1000 + 0.968
+    line1 = [
+        (b"On", 0, 0.968),
+        (b"eo", space_tc, 0.968),
+        (b"ft", space_tc, 0.968),
+        (b"he most usefu", 0, 0.968),
+        (b"la", space_tc, 0.968),
+        (b"spects of G", 0, 0.968),
+        (b"o(", space_tc, 0.968),
+        (b"and a paper", 0, 0.968),
+    ]
+    line2 = [
+        (b"error", 0, 0.968),
+        (b",s", space_tc, 0.968),
+        (b"killed today", 0, 0.968),
+        (b".I", space_tc, 0.968),
+        (b"n flag.Value 3.14 len(s) book", 0, 0.968),
+        (b")i", space_tc, 0.968),
+        (b"s open.", 0, 0.968),
+    ]
+    content = pieces(line1, 700) + pieces(line2, 685) + pieces(justified(*PARAGRAPH[0]), 670)
+    text = read(tmp_path, content)
+    assert "One of the most useful aspects of Go (and a paper" in text, text
+    assert "error, skilled today. In flag.Value 3.14 len(s) book) is open." in text, text
+
+
+def page(path, content, signs="", size=(612, 792)):
+    """One page with a standard font, and a font /G whose letters A, B, C ... stand for `signs`."""
+    pairs = " ".join(f"<{65 + i:02X}> <{ord(sign):04X}>" for i, sign in enumerate(signs))
+    names = f"begincmap 1 begincodespacerange <00> <FF> endcodespacerange {len(signs)} beginbfchar {pairs} endbfchar endcmap"
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Contents 4 0 R/Resources<</Font<</F 5 0 R/G 6 0 R>>>>>>"
+            % size,
+            4: stream(content.encode()),
+            5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+            6: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/ToUnicode 7 0 R>>",
+            7: stream(names.encode()),
+        },
+    )
+
+
+@pytest.mark.parametrize("ems", [1.2, 2.4, 4.75])
+def test_spacing_of_more_than_an_em_parts_the_cells_of_a_row(tmp_path, ems):
+    """Distiller writes a row whose values have one digit as one string: the spacing parts them, and moves take
+    it back between the letters of the label."""
+    rows = [("Bonds", "00040091"), ("Loans", "12034050"), ("Grants", "00000000"), ("Leases", "70000300")]
+    lines = []
+    for i, (name, values) in enumerate(rows):
+        label = f"){1000 * ems:g}(".join(name)
+        lines.append(f"8 0 0 8 60 {700 - 12 * i} Tm {ems} Tc [({label})-6000({values})] TJ 0 Tc")
+    text = doctwill.load(page(tmp_path / "row.pdf", f"BT /F 1 Tf {' '.join(lines)} ET")).content
+    shown = [" ".join(line.replace("|", " ").split()) for line in text.split("\n")]
+    for name, values in rows:
+        assert " ".join([name, *values]) in shown
+
+
+@pytest.mark.parametrize("operator", ["Tj", "'", '"', "TJ"])
+def test_every_operator_parts_the_cells_of_a_row(tmp_path, operator):
+    show = {"Tj": "T* ({}) Tj", "TJ": "T* [({})] TJ", "'": "({}) '", '"': '0 20 ({}) "'}[operator]
+    rows = " ".join(show.format(row) for row in ("LMMJVSD", "1234567", "8901234"))
+    text = doctwill.load(page(tmp_path / "days.pdf", f"BT /F 10 Tf 20 Tc 14 TL 60 700 Td {rows} ET")).content
+    assert "| L | M | M | J | V | S | D |" in text
+    assert "| 8 | 9 | 0 | 1 | 2 | 3 | 4 |" in text
+
+
+@pytest.mark.parametrize("ems", [0.2, 0.5, 0.9, 1.4, 1.9])
+def test_the_letters_of_a_spaced_heading_stay_together(tmp_path, ems):
+    text = doctwill.load(
+        page(tmp_path / "heading.pdf", f"BT /F 14 Tf {14 * ems:g} Tc 60 700 Td (SUMMARY TABLES) Tj ET")
+    ).content
+    assert "SUMMARY TABLES" in text
+
+
+@pytest.mark.parametrize("ems", [1.3, 2.9, 7.2, 10.5])
+@pytest.mark.parametrize("label", ["現金股利", "ご住所", "유형자산", "106年度"])
+def test_a_label_spread_over_the_width_of_its_cell_is_one_word(tmp_path, label, ems):
+    codes = "".join(chr(65 + i) for i in range(len(label)))
+    content = (
+        f"BT /G 10 Tf {10 * ems:g} Tc 60 700 Td ({codes}) Tj ET BT /F 10 Tf 0 Tc 60 660 Td (Total 480) Tj ET"
+    )
+    assert label in doctwill.load(page(tmp_path / "label.pdf", content, label)).content
+
+
+TALE = (
+    "the rain fell on the quiet harbour while old boats waited for a wind that never came and men sat by their "
+    "doors mending nets or telling stories about winters when ice had closed the bay for weeks so that nobody could "
+    "leave before spring had opened it again"
+)
+STORY = TALE.split()
+
+
+def newspaper(columns, wide, size=9):
+    """Justified columns, each line written by itself. Returns the content and the words of each column."""
+    measured = pytest.importorskip("reportlab.pdfbase.pdfmetrics").stringWidth
+    room, lines, texts, at = (wide - 2 * 32 - 14 * (columns - 1)) / columns, [], [], 0
+    for column in range(columns):
+        x, words = 32 + column * (room + 14), []
+        for row in range(57):
+            line = []
+            while measured(" ".join([*line, STORY[at % len(STORY)]]), "Helvetica", size) < room - 4:
+                line.append(STORY[at % len(STORY)])
+                at += 1
+            blank = (room - measured(" ".join(line), "Helvetica", size)) / (len(line) - 1) / size
+            place = f"{size} 0 0 {size} {x:.2f} {660 - 11 * row} Tm"
+            lines.append(f"BT /F 1 Tf 0 Tc {blank:.4f} Tw {place} ({' '.join(line)}) Tj ET")
+            words += line
+        texts.append(" ".join(words))
+    return lines, texts
+
+
+@pytest.mark.parametrize("signs", ["\ue044\ue064", "Hh"])
+@pytest.mark.parametrize("columns", [3, 4])
+def test_ornaments_at_both_ends_of_a_page_are_no_cells(tmp_path, columns, signs):
+    """A newspaper prints two ornaments in the lower corners of a page as one string whose spacing is nearly the
+    width of the page. Its columns are read one after the other."""
+    lines, texts = newspaper(columns, 702)
+    lines.append("q BT /G 1 Tf 72.9 Tc -72.9 Tw 9 0 0 9 18 0.2 Tm (AB) Tj ET Q")
+    path = page(tmp_path / "news.pdf", "\n".join(lines), signs, size=(702, 720))
+    text = " ".join(doctwill.load(path).content.split())
+    assert [column in text for column in texts] == [True] * columns

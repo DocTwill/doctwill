@@ -428,9 +428,6 @@ pub fn annotation_is_excluded(
     doc: &PdfDocument,
     excluded: &HashSet<String>,
 ) -> bool {
-    if excluded.is_empty() {
-        return false;
-    }
     let resolved = if let Some(r) = oc_obj.as_reference() {
         match doc.load_object(r) {
             Ok(o) => o,
@@ -443,6 +440,11 @@ pub fn annotation_is_excluded(
         Some(d) => d,
         None => return false,
     };
+    // Plain OCG cannot be excluded when the excluded set is empty, whereas an
+    // OCMD with /P /AllOff, /P /AnyOff or /VE [/Not ...] can still hide content.
+    if excluded.is_empty() && dict.get("Name").is_some() {
+        return false;
+    }
     check_ocg_excluded(dict, doc, excluded)
 }
 

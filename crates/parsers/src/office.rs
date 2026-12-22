@@ -1,19 +1,29 @@
+#[path = "office_altchunk.rs"]
+mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
+#[path = "office_bullets.rs"]
+pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
 mod doc_lists;
 #[path = "office_encoding.rs"]
 pub(crate) mod encoding;
+#[path = "office_fields.rs"]
+mod fields;
+#[path = "office_held.rs"]
+pub(crate) mod held;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
 pub(crate) mod main;
 #[path = "office_margins.rs"]
-mod margins;
+pub(crate) mod margins;
 #[path = "office_marks.rs"]
 mod marks;
+#[path = "office_math.rs"]
+mod math;
 #[path = "office_mend.rs"]
 mod mend;
 #[path = "office_names.rs"]
@@ -23,7 +33,7 @@ mod nesting;
 #[path = "office_notes.rs"]
 mod notes;
 #[path = "office_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 #[path = "office_opc.rs"]
 mod opc;
 #[path = "office_origins.rs"]
@@ -44,18 +54,25 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
-pub(crate) use text::comment_marker;
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
-use crate::services::Session;
+use crate::{charts::Exchange, services::Session};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
+    cfb::CfbReader,
     ir::{Element, Section},
+    pptx::{BulletStyle, TextBody},
 };
-use std::io::{Cursor, Read};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+    rc::Rc,
+    sync::Arc,
+};
 use zip::ZipArchive;
 
 /// A slide often needs several parts. Use the shared Office reader's
@@ -80,13 +97,32 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     }
     session.settled = false;
     let bytes = bytes::Bytes::from(bytes);
+    session.file = Some(bytes.clone());
     let before = out.doc.warnings.len();
-    match read(out, bytes.clone(), session, true) {
+    let result = read(out, bytes, session, true);
+    let file = session.file.take().unwrap_or_default();
+    match result {
         Err(error) if salvage::retry(&error, out, session) => {
-            salvage::again(out, &bytes, session, before, error)
+            salvage::again(out, &file, session, before, error)
         }
         result => result,
     }
+}
+
+/// Add to the buffer of a package. It starts with the file, which is kept for a second attempt. A
+/// second hold on the buffer would copy it, so the file is found again in the new one.
+fn extend(
+    bytes: bytes::Bytes,
+    session: &mut Session,
+    add: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> bytes::Bytes {
+    let file = session.file.take_if(|file| file.as_ptr() == bytes.as_ptr());
+    let length = file.map(|file| file.len());
+    let bytes = bytes::Bytes::from(add(bytes.into()));
+    if let Some(length) = length {
+        session.file = Some(bytes.slice(..length));
+    }
+    bytes
 }
 
 fn read(
@@ -100,10 +136,13 @@ fn read(
         panic!("failed before recovery");
     }
     let format = out.doc.metadata.format;
+    let size = bytes.len();
     let mut aligned = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
+    let mut chunks = altchunk::Chunks::default();
     let mut even = false;
+    let mut master_bullets = Vec::new();
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
         format,
@@ -182,6 +221,13 @@ fn read(
             drop(bytes);
             return read(out, copy.into(), session, true);
         }
+        // From here on several passes and the shared reader open the same parts.
+        if office && let Some(parts) = held::find(&bytes) {
+            drop(package);
+            bytes = extend(bytes, session, |bytes| parts.hold(bytes));
+            let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+            package = package::Package::new(zip);
+        }
         check |= crate::properties::package(out, &mut package.zip);
         // A retry is bounded to one private copy, before any content
         // is emitted or a picture is sent to a provider.
@@ -196,6 +242,33 @@ fn read(
                         return read(out, copy.into(), session, false);
                     }
                     out.doc.warnings.extend(warnings);
+                }
+            };
+        }
+        // Changed parts take the place of the old ones for the passes that follow.
+        macro_rules! exchange {
+            ($parts:expr) => {
+                let parts = $parts;
+                // Keep the previous error order for parts awaiting a Unicode repair.
+                if package.transcode && !parts.is_empty() {
+                    aligned = Some(package::replace(&mut package, &parts)?);
+                }
+                if package.transcode {
+                    recover!();
+                } else if !parts.is_empty() {
+                    let broken = package.broken
+                        && !(format == Format::Pptx && package::goes_on(&bytes[..size], &parts));
+                    if let Some(places) = held::places(&mut package, &parts) {
+                        drop(package);
+                        // Stored media still refers to offsets in the original
+                        // members. Add before sharing any slices with readers.
+                        bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
+                        let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+                        package = package::Package::new(zip);
+                    } else {
+                        aligned = Some(package::replace(&mut package, &parts)?);
+                    }
+                    package.broken = broken;
                 }
             };
         }
@@ -253,7 +326,7 @@ fn read(
         styled = format == Format::Docx && package.index_for_name("word/styles.xml").is_some();
         if format == Format::Docx {
             let mut found = word::Found::default();
-            aligned = word::prepare(
+            let parts = word::prepare(
                 &mut package,
                 remaining,
                 out.limits.max_cells,
@@ -262,18 +335,18 @@ fn read(
                 &mut media,
                 &out.limits,
             )?;
-            if package.transcode {
-                recover!();
-            }
+            exchange!(parts);
             skipped.append(&mut found.skipped);
             for name in found.lost {
                 skipped.push(format!("Left out {name}: it is missing or cannot be read."));
                 out.field("incomplete", true);
             }
             marks = found.marks;
+            chunks = found.chunks;
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
+            crate::visibility::left_out(out, "shapes", found.shapes);
             let nested = found.nested;
             if nested > 0 {
                 out.warn(format!("Tables nested more than {} levels deep: {nested}. Their text was read as paragraphs of the cell around them.", nesting::DEPTH));
@@ -288,23 +361,9 @@ fn read(
                 &mut media,
                 &out.limits,
             )?;
-            // Keep the previous error order for parts awaiting a Unicode repair.
-            if package.transcode && !parts.is_empty() {
-                aligned = Some(package::replace(&mut package, &parts)?);
-            }
-            if package.transcode {
-                recover!();
-            } else if !parts.is_empty() {
-                if let Some(names) = package::editable(&mut package, &parts) {
-                    drop(package);
-                    // Stored media still refers to offsets in the original
-                    // members. Append before sharing any slices with readers.
-                    bytes = package::append(bytes.into(), &parts, names)?.into();
-                    let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
-                    package = package::Package::new(zip);
-                } else {
-                    aligned = Some(package::replace(&mut package, &parts)?);
-                }
+            exchange!(parts);
+            if session.notes.is_some() {
+                master_bullets = bullets::notes_master(&mut package);
             }
             crate::visibility::left_out(out, "shapes", hidden.shapes);
             crate::visibility::left_out(out, "pictures", hidden.pictures);
@@ -333,8 +392,10 @@ fn read(
             {
                 recover!();
             }
-            let xml = xml?;
+            let mut xml = xml?;
+            crate::odf::usual_prefixes_first(&mut xml);
             let mut styles = String::new();
+            let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
                 let result = crate::tree::text(&mut package.zip, "styles.xml");
                 if !result
@@ -350,9 +411,13 @@ fn read(
                     {
                         return Err(invalid(mend::UNSTYLED));
                     }
-                    Ok(text) => styles = text,
+                    Ok(mut text) => {
+                        crate::odf::usual_prefixes_first(&mut text);
+                        styles = text;
+                    }
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
+                        styles_untrusted = true;
                     }
                     Err(error) => return Err(error),
                 }
@@ -361,12 +426,49 @@ fn read(
                 media.odp(&mut package, &out.limits, &xml, &styles);
                 media.report(out, session, &bytes);
             }
-            if !session.ocr() && !(format == Format::Odp && session.services.video.is_some()) {
+            let mut formulas = std::collections::HashMap::new();
+            if matches!(format, Format::Odt | Format::Odp) {
+                let mut candidates = Vec::new();
+                for i in 0..package.len() {
+                    if let Ok(part) = package.by_index_data(i)
+                        && let Ok(name) = std::str::from_utf8(part.name_raw())
+                        && let Some(folder) = name.strip_suffix("/content.xml")
+                        && !folder.is_empty()
+                    {
+                        candidates
+                            .push((name.to_owned(), folder.trim_start_matches("./").to_owned()));
+                    }
+                }
+                for (name, key) in candidates {
+                    if let Ok(part_xml) = crate::tree::text(&mut package.zip, &name)
+                        && part_xml.contains("http://www.w3.org/1998/Math/MathML")
+                        && let Some(rendered) = crate::markup::mathml(&part_xml)
+                    {
+                        formulas.insert(key, rendered);
+                    }
+                }
+            }
+            let metafiles = matches!(format, Format::Odt | Format::Odp)
+                && (0..package.len()).any(|i| {
+                    package.by_index_data(i).is_ok_and(|part| {
+                        let name = part.name_raw();
+                        name.len() >= 4
+                            && matches!(
+                                name[name.len() - 4..].to_ascii_lowercase().as_slice(),
+                                b".emf" | b".wmf" | b".emz" | b".wmz"
+                            )
+                    })
+                });
+            if !session.ocr()
+                && !metafiles
+                && !(format == Format::Odp && session.services.video.is_some())
+            {
                 return crate::odf::parse(
                     out,
                     None,
                     &xml,
                     &styles,
+                    &formulas,
                     session.options.location_markers,
                 );
             }
@@ -386,22 +488,32 @@ fn read(
                 })?;
                 Ok(data)
             };
+            if metafiles && styles_untrusted {
+                session.cut = Some(None);
+            }
             let pictures = crate::media::Pictures {
                 session,
                 parts: &mut parts,
             };
             let markers = pictures.session.options.location_markers;
-            return crate::odf::parse(out, Some(pictures), &xml, &styles, markers);
+            return crate::odf::parse(out, Some(pictures), &xml, &styles, &formulas, markers);
         }
         // The chart reader needs a new directory only after a rewrite.
-        let size = aligned.as_ref().map_or(bytes.len(), Vec::len);
+        let length = aligned.as_ref().map_or(bytes.len(), Vec::len);
         let archive = if let Some(copy) = &aligned {
             ZipArchive::new(Cursor::new(copy.as_slice())).map_err(invalid)?
         } else {
             package.zip
         };
-        if let Some(copy) = session.charts.prepare(out, archive, size) {
-            aligned = Some(copy);
+        match (session.charts.prepare(out, archive, length), aligned.take()) {
+            (Some(Exchange::Copy(copy)), _) => aligned = Some(copy),
+            (Some(Exchange::Parts(places, parts)), Some(copy)) => {
+                aligned = Some(places.put(copy, &parts));
+            }
+            (Some(Exchange::Parts(places, parts)), None) => {
+                bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
+            }
+            (None, copy) => aligned = copy,
         }
     }
     if !matches!(format, Format::Docx | Format::Pptx) {
@@ -421,6 +533,14 @@ fn read(
     let mut settings = office_oxide::options::ParseOptions::default();
     settings.limits.embedded_depth = 0;
     settings.limits.package_entries = package_limit(&out.limits);
+    // The budget for text grows with the file, not with the parts that are held behind it.
+    if matches!(kind, Office::Docx | Office::Pptx) {
+        use office_oxide::limits::{TEXT_BUDGET_CHARS_PER_INPUT_BYTE, TEXT_BUDGET_FLOOR_CHARS};
+        let scaled = (size as u64).saturating_mul(TEXT_BUDGET_CHARS_PER_INPUT_BYTE);
+        let scaled = usize::try_from(scaled).unwrap_or(usize::MAX);
+        let most = &mut settings.limits.text_chars;
+        *most = (*most).min(scaled.max(TEXT_BUDGET_FLOOR_CHARS));
+    }
     let records = match kind {
         Office::Xls => {
             let (records, clear) =
@@ -431,7 +551,21 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
-    let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
+    let mut streams = None;
+    if kind == Office::Ppt
+        && let Ok(mut file) = CfbReader::new(Cursor::new(&bytes[..]))
+    {
+        if crate::ppt95::try_parse(out, &mut file, session)? {
+            return Ok(());
+        }
+        streams = crate::ppt_pictures::streams(&mut file);
+    }
+    let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
+    if let Some(deck) = &mut streams
+        && !crate::ppt_hidden::conceal(&mut bytes, deck, std::mem::take(&mut shapes.covered), out)
+    {
+        return Ok(());
+    }
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
@@ -439,19 +573,32 @@ fn read(
         labels.conceal(&mut original, out);
         bytes = original.into();
     }
-    if kind == Office::Ppt
-        && let Some(padded) = crate::ppt_outline::pad(&bytes)
+    if let Some(old) = &streams
+        && let Some(padded) = crate::ppt_outline::pad(&bytes, &old.main)
     {
         bytes = padded.into();
+        streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+    }
+    // Without OCR or `extract_images` nobody looks at a photo.
+    let mut whole = None;
+    if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
+        let length = bytes.len();
+        bytes = extend(bytes, session, held::thin);
+        whole = (bytes.len() > length).then(|| bytes.slice(..length));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    let doc_bytes = (kind == Office::Doc).then(|| bytes.clone());
+    let xls_bytes =
+        (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
-    let name = &out.doc.metadata.filename;
-    let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
+    let name = out.doc.metadata.filename.clone();
+    let name = name.as_str();
+    let mut document = names::open(bytes, kind, &settings, name, &mut fixed)?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
     if !fixed.lost.is_empty() && !session.settled && salvage::fresh(out, session) {
         return Err(invalid(mend::SKIPPED));
@@ -472,17 +619,36 @@ fn read(
     if let Some(doc) = document.as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
-    let mut ir = document.to_ir();
+    let mut ir = tree(&mut document, whole, kind, &settings, name)?;
+    if let Some(doc) = document.as_docx() {
+        let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+    }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {
         return Err(invalid(mend::SKIPPED));
     }
     if let Some(labels) = labels {
-        labels.apply(&mut ir, out);
+        even = labels.even();
+        session.cut = Some(labels.cut(document.as_doc()).map(Into::into));
+        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
+    }
+    // The notes of each slide, for an index that reads them beside the text.
+    let mut spoken = match &session.notes {
+        Some(_) => spoken(&document, &master_bullets),
+        None => Vec::new(),
+    };
+    if let Some(streams) = streams {
+        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir, &mut spoken);
+        // The cells of tables are told by their text, so its signs are drawn after them.
+        for section in &mut ir.sections {
+            crate::symbol_fonts::draw(&mut section.elements);
+        }
     }
     reports::remove(&document, &mut ir);
-    let origins: Vec<_> = document
+    let mut origins: Vec<_> = document
         .as_pptx()
         .into_iter()
         .flat_map(|deck| {
@@ -492,6 +658,13 @@ fn read(
                 .map(|(slide, section)| origins::for_slide(slide, section))
         })
         .collect();
+    if let Some(deck) = document.as_pptx() {
+        let slides = deck.slides.iter().zip(&mut ir.sections);
+        for ((slide, section), ids) in slides.zip(&mut origins) {
+            bullets::apply(slide, section);
+            bullets::diagrams(section, ids);
+        }
+    }
     let mut shape_ids = Vec::new();
     let count = document
         .as_pptx()
@@ -550,29 +723,16 @@ fn read(
             .count();
         crate::visibility::left_out(out, "notes", notes);
     }
-    // The notes body of each slide, for an index that reads them beside the text. A text atom
-    // ends its paragraphs with `\r` and a soft return with `\x0B`; blank lines say nothing.
-    let mut spoken: Vec<String> = match (&session.notes, document.as_ppt()) {
-        (Some(_), Some(deck)) => deck
-            .slides
-            .iter()
-            .map(|slide| {
-                let lines: Vec<&str> = slide
-                    .text_runs
-                    .iter()
-                    .filter(|run| run.text_type == office_oxide::ppt::TextType::Notes)
-                    .flat_map(|run| run.text.split(['\r', '\n', '\u{b}']))
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect();
-                lines.join("\n")
-            })
-            .collect(),
-        _ => Vec::new(),
+    if kind == Office::Ppt {
+        session.cut = Some(shapes.cut(document.as_ppt()));
+    }
+    // Only legacy worksheets are read again, and the pictures of legacy slides are placed one slide
+    // after the other. The rest is freed before writing.
+    let document = matches!(kind, Office::Xls | Office::Ppt).then_some(document);
+    let deck_pictures = {
+        let slides = document.as_ref().and_then(|document| document.as_ppt());
+        shapes.place(out, slides, &mut ir.sections)
     };
-    let unseen = shapes.place(document.as_ppt());
-    // Only legacy worksheets are read again. The rest is freed before writing.
-    let document = records.is_some().then_some(document);
     let mut sheets = records
         .zip(document.as_ref().and_then(|document| document.as_xls()))
         .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
@@ -589,13 +749,26 @@ fn read(
         out.field("slide_count", count);
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
+    writer.chunks = chunks;
+    if matches!(kind, Office::Doc | Office::Docx)
+        && let Some(last) = ir.sections.last_mut()
+    {
+        writer.set_aside(&mut last.elements);
+    }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
     let mut silent = silent::Silent::default();
-    let mut margins = margins::Margins::new(kind == Office::Docx, even);
+    // A pass that failed may have left some notes.
+    session.notes.iter_mut().for_each(Vec::clear);
+    let mut heard = 0;
+    let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
+        deck_pictures.put(index, &mut section.elements);
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
+        if matches!(kind, Office::Doc | Office::Docx) {
+            text::entitle(&mut section.elements);
+        }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {
             // Hidden sheets and slides.
@@ -607,12 +780,16 @@ fn read(
             continue;
         }
         if let Some(notes) = session.notes.as_mut()
-            && let Some(text) = spoken.get_mut(index).map(std::mem::take)
-            && !text.is_empty()
+            && let Some(text) = spoken.get(index)
+            && !text.trim().is_empty()
         {
-            notes.push((index + 1, text));
+            heard += text.len();
+            let limit = out.limits.max_output_bytes;
+            if heard > limit {
+                return Err(Error::Limit("max_output_bytes", limit));
+            }
+            notes.push((index + 1, text.to_string()));
         }
-        unseen.strip(out, index, &mut section.elements);
         if let Some(sheets) = &sheets
             && !sheets.strip(out, index, &mut section)
         {
@@ -648,7 +825,12 @@ fn read(
         };
         let before = out.doc.blocks.len();
         let mut ids = origins.get(index).into_iter().flatten();
-        for item in section.elements {
+        let holds = if writer.waits() {
+            text::holds(&section.elements)
+        } else {
+            Vec::new()
+        };
+        for (at, item) in section.elements.into_iter().enumerate() {
             // A footer stands before the notes that end the document.
             if matches!(item, Element::Footnote(_) | Element::Endnote(_)) {
                 margins.end(out, session, &mut writer)?;
@@ -683,6 +865,12 @@ fn read(
                 shape_ids.resize(start, None);
                 shape_ids.resize(out.doc.blocks.len(), Some(id));
             }
+            while !holds.get(at).is_some_and(|&holds| holds)
+                && let Some(note) = writer.called()
+            {
+                element += 1;
+                render(out, session, &mut writer, note, Source::Element { element })?;
+            }
         }
         if let Some(sheets) = &sheets {
             sheets.shapes(out, index)?;
@@ -703,11 +891,36 @@ fn read(
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
     }
+    if let (Some(sheets), Some(xls_bytes)) = (&sheets, &xls_bytes) {
+        sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+    }
     crate::media::drawn_report(out, session);
     if let Some(deck) = &deck {
         silent.backdrops(deck);
     }
     silent.report(out, session, &mut writer, slides)
+}
+
+/// The tree that the shared reader makes of a document. From a total size on it leaves pictures out,
+/// and says so. A document that may come near is read again as it was before its photos gave way.
+fn tree(
+    document: &mut office_oxide::Document,
+    whole: Option<bytes::Bytes>,
+    kind: Office,
+    settings: &office_oxide::options::ParseOptions,
+    name: &str,
+) -> Result<DocumentIR> {
+    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
+    let outline = document.as_xls().and_then(crate::xls_outline::read);
+    let ir = outline.unwrap_or_else(|| document.to_ir());
+    // The limit is half of this memory. A picture in a header counts one time more than it is drawn.
+    match whole.filter(|_| held::drawn(&ir) > settings.limits.memory_bytes / 4) {
+        Some(whole) => {
+            *document = names::open(whole, kind, settings, name, &mut names::Fixed::default())?;
+            Ok(document.to_ir())
+        }
+        None => Ok(ir),
+    }
 }
 
 fn render(
@@ -717,6 +930,9 @@ fn render(
     mut item: Element,
     source: Source,
 ) -> Result<()> {
+    if matches!(out.doc.metadata.format, Format::Docx | Format::Doc) {
+        text::drop_controls(&mut item);
+    }
     let mut drawing = None;
     let (kind, level) = match &mut item {
         Element::TextBox(frame) => {
@@ -748,21 +964,22 @@ fn render(
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
     };
+    let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
+    let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let trimmed = text.trim_matches('*');
-        let kind = if kind == Kind::Text
-            && ["Table ", "Figure ", "表 ", "圖 "].iter().any(|prefix| {
-                trimmed.starts_with(prefix)
-                    && trimmed[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
-            }) {
+        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind
         };
         out.block(&text, kind, source.clone(), level)?;
         out.escaped();
+    }
+    for chunk in alt_chunks {
+        writer.chunks.emit(chunk, out, session, &source, None)?;
     }
     for chart in charts {
         session.charts.emit(chart, out, &source, None)?;
@@ -772,6 +989,52 @@ fn render(
         crate::media::drawn(out, session, source, &data)?;
     }
     Ok(())
+}
+
+/// The notes of each slide of a deck. A text atom of a binary one ends its paragraphs with `\r` and a
+/// soft return with `\x0B`; blank lines say nothing. Its lists come with those of the slides.
+fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> Vec<Rc<str>> {
+    if let Some(deck) = document.as_pptx() {
+        // Any number of slides can name one page of notes.
+        let mut known: HashMap<_, Rc<str>> = HashMap::new();
+        let notes = deck.slides.iter().map(|slide| slide.notes.as_ref());
+        let mut spoken = |notes: &Arc<TextBody>| {
+            let text = || bullets::spoken(notes, master).into();
+            (known.entry(Arc::as_ptr(notes)).or_insert_with(text)).clone()
+        };
+        return notes
+            .map(|notes| notes.map_or_else(Rc::default, &mut spoken))
+            .collect();
+    }
+    let slides = document.as_ppt().map_or(&[][..], |deck| &deck.slides);
+    let spoken = slides.iter().map(|slide| {
+        let runs = slide.text_runs.iter();
+        let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
+        let lines = runs.flat_map(|run| run.text.split(['\r', '\n', '\u{b}']));
+        let lines: Vec<&str> = lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.join("\n").into()
+    });
+    spoken.collect()
+}
+
+/// No page or column ends inside a cell, and a drawn line has no text. The shared reader still
+/// splits a paragraph there and would write a form feed.
+fn drop_breaks(content: &mut Vec<Element>) {
+    let drawn = |item: &Element| {
+        matches!(
+            item,
+            Element::PageBreak | Element::ColumnBreak | Element::ThematicBreak
+        )
+    };
+    content.retain(|item| !drawn(item));
+    for item in content {
+        if let Element::TextBox(frame) = item {
+            drop_breaks(&mut frame.content);
+        }
+    }
 }
 
 /// Paragraphs of one cell are lines of one value, without a blank line between.
@@ -793,6 +1056,7 @@ fn render_table(
     }
     let mut nested = Vec::new();
     let mut charts = Vec::new();
+    let mut alt_chunks = Vec::new();
     let mut literals = std::collections::HashMap::new();
     let height = table.rows.len();
     let mut occupied = Vec::new();
@@ -831,6 +1095,7 @@ fn render_table(
                     crate::media::drawn(out, session, source.clone(), data)?;
                 }
             }
+            drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
             let section = Section {
@@ -851,15 +1116,47 @@ fn render_table(
                 sections: vec![section],
                 ..Default::default()
             };
-            let text = cell_text(&ir);
+            let has_links = text::has_cell_links(&ir.sections[0].elements);
+            let plain_text = (has_links && out.include_table_cells).then(|| cell_text(&ir));
+            let text = if has_links {
+                if out.include_table_cells {
+                    let mut linked = ir.clone();
+                    text::link_cells(&mut linked.sections[0].elements);
+                    cell_text(&linked)
+                } else {
+                    text::link_cells(&mut ir.sections[0].elements);
+                    cell_text(&ir)
+                }
+            } else {
+                cell_text(&ir)
+            };
             let (text, found) = session.charts.cut(&text);
             charts.extend(found.into_iter().map(|chart| (r + 1, column + 1, chart)));
-            if out.include_table_cells
-                && matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
-                && let Some(plain) = word::literal(&mut ir, text.contains(numbering::OPEN))
-            {
-                let (plain, _) = session.charts.cut(&plain);
-                literals.insert((r + 1, column + 1), plain.into_owned());
+            let (text, found_chunks) = writer.chunks.cut(&text);
+            alt_chunks.extend(
+                found_chunks
+                    .into_iter()
+                    .map(|chunk| (r + 1, column + 1, chunk)),
+            );
+            if out.include_table_cells {
+                let marked = plain_text
+                    .as_deref()
+                    .unwrap_or(&text)
+                    .contains(numbering::OPEN);
+                if matches!(out.doc.metadata.format, Format::Docx | Format::Doc)
+                    && let Some(plain) = word::literal(&mut ir, marked)
+                {
+                    let (plain, _) = session.charts.cut(&plain);
+                    let (plain, _) = writer.chunks.cut(&plain);
+                    literals.insert((r + 1, column + 1), plain.into_owned());
+                } else if let Some(plain_text) = plain_text {
+                    let (plain, _) = session.charts.cut(&plain_text);
+                    let (plain, _) = writer.chunks.cut(&plain);
+                    literals.insert(
+                        (r + 1, column + 1),
+                        numbering::shown(&plain).trim().to_owned(),
+                    );
+                }
             }
             values.push(numbering::shown(&text).trim().to_owned());
             values.resize_with(end, String::new);
@@ -883,6 +1180,14 @@ fn render_table(
         for (row, column, chart) in charts {
             let parent = Some((table_index, row, column));
             session.charts.emit(chart, out, &source, parent)?;
+        }
+        for (row, column, chunk) in alt_chunks {
+            let parent = Some(doctwill_core::ParentCell {
+                table_index,
+                row,
+                column,
+            });
+            writer.chunks.emit(chunk, out, session, &source, parent)?;
         }
         for (row, column, mut element) in nested {
             let Element::Table(child) = &mut element else {

@@ -469,6 +469,7 @@ def _read(
     video=None,
     max_video_seconds=None,
     max_video_calls=32,
+    include_macro_source=False,
 ):
     """Read one file. Returns (status, output, notes, format) or raises the reader's exception."""
     # Without OCR, a note on a picture says how to read its text.
@@ -484,7 +485,9 @@ def _read(
         elif parsed is None:
             if data is None:
                 data = Path(path).read_bytes()  # type: ignore[arg-type]
-            result = _one(name, data, size, ocr, video, max_video_seconds, max_video_calls)
+            result = _one(
+                name, data, size, ocr, video, max_video_seconds, max_video_calls, include_macro_source
+            )
             notice = None
         else:
             reader, notice, doc, package, book, notes = parsed
@@ -526,6 +529,7 @@ def convert(
     video: Any = None,
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
+    include_macro_source: bool = False,
 ) -> str: ...
 @overload
 def convert(
@@ -538,6 +542,7 @@ def convert(
     video: Any = None,
     max_video_seconds: float | None = None,
     max_video_calls: int = 32,
+    include_macro_source: bool = False,
 ) -> list[Chunk]: ...
 def convert(
     source,
@@ -549,6 +554,7 @@ def convert(
     video=None,
     max_video_seconds=None,
     max_video_calls=32,
+    include_macro_source=False,
 ):
     """Convert one local path, byte string or binary stream.
 
@@ -569,9 +575,14 @@ def convert(
     archives. To request a separate reading of embedded sound or video,
     set video to a provider, Video configuration or callback. The defaults
     allow 600 seconds and 32 calls per document.
+
+    include_macro_source adds the VBA source of macro workbooks to chunks and
+    json. Source code can hold passwords, server names and paths.
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
+    if include_macro_source and output not in ("chunks", "json"):
+        raise ValueError("include_macro_source needs to='chunks' or to='json'")
     # The OCR setting means what it means for Loader; a wrong one stops here, before any reading.
     loader = Loader(
         **_OPTIONS.get(output, {}),
@@ -579,6 +590,7 @@ def convert(
         video=video,
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
+        include_macro_source=include_macro_source,
     )
     name, path, data = _source(source)
     try:
@@ -594,6 +606,7 @@ def convert(
             video=video,
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
+            include_macro_source=include_macro_source,
         )
     except (DocumentError, LimitError, UnsupportedFormatError) as exc:
         raise _explain(exc, name) from None
@@ -640,10 +653,16 @@ def _workers(ocr, workers, video=None):
     return 1 if callable(video) or any(callable(getattr(v, "recognize", None)) for v in (ocr, video)) else 4
 
 
+def _direct(text):
+    """A path as it is, unless Path would write it in another way: without empty steps and those to the same folder."""
+    odd = os.sep != "/" or not text or text[0] == "." or text[-1] == "/" or "//" in text or "/." in text
+    return Path(text) if odd else text
+
+
 def _parsed(source, loader, workers, max_batch_bytes, size, convert):
     if isinstance(source, (str, os.PathLike)):
         text = os.fsdecode(os.fspath(source))
-        path = Path(text)
+        path = Path(text) if convert else _direct(text)
         if convert:
             if _URL.match(text):
                 raise ValueError(
@@ -676,6 +695,7 @@ def convert_all(
     max_video_calls=32,
     workers=None,
     max_batch_bytes=None,
+    include_macro_source=False,
 ) -> Iterator[Converted]:
     """Yield one Converted result per input in order, with options as for convert().
 
@@ -690,12 +710,15 @@ def convert_all(
     """
     output = _output(to)
     size, chosen = _chunking(output, size, layers)
+    if include_macro_source and output not in ("chunks", "json"):
+        raise ValueError("include_macro_source needs to='chunks' or to='json'")
     loader = Loader(
         **_OPTIONS.get(output, {}),
         ocr=ocr,
         video=video,
         max_video_seconds=max_video_seconds,
         max_video_calls=max_video_calls,
+        include_macro_source=include_macro_source,
     )
     workers = _workers(ocr, workers, video)
     chunk_size = size if output == "chunks" else None

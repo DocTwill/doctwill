@@ -1,5 +1,6 @@
-//! Reads the rows that DocTwill writes for a table, in each of its styles, never other markup.
-use doctwill_core::{Merge, Table};
+//! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
+//! file, never other markup.
+use doctwill_core::{Merge, Source, Table};
 use std::borrow::Cow;
 
 /// A cell, with its text escaped as in a Markdown row and on one line.
@@ -23,6 +24,8 @@ impl Cell<'_> {
 pub(super) struct Rows<'a> {
     merges: &'a [Merge],
     columns: usize,
+    /// Whether the rows are lines of a Markdown file, which can begin and end without a bar
+    lines: bool,
     row: usize,
     /// The cells from above that reach down into the next row.
     tall: Vec<Cell<'a>>,
@@ -33,6 +36,7 @@ impl<'a> Rows<'a> {
         Self {
             merges: &table.merges,
             columns: table.columns,
+            lines: matches!(table.source, Source::Lines { .. }),
             row: 0,
             tall: Vec::new(),
         }
@@ -44,13 +48,14 @@ impl<'a> Rows<'a> {
         self.row += 1;
         let line = block.lines().find(|line| line.starts_with(['|', '<']));
         let line = match line {
+            _ if self.lines => block.lines().next().unwrap_or(""),
             // The first line of a merged table can be its tag or the list of its ranges.
             Some(line) if line.starts_with("<table") || line.starts_with("<!--") => {
                 block.lines().nth(1).unwrap_or("")
             }
             line => line.unwrap_or(""),
         };
-        let html = line.starts_with('<');
+        let html = !self.lines && line.starts_with('<');
         let mut fields = fields(line).into_iter();
         let mut above = std::mem::take(&mut self.tall).into_iter().peekable();
         let mut cells: Vec<Cell> = Vec::new();
@@ -119,9 +124,9 @@ fn fields(line: &str) -> Vec<&str> {
         }
         return fields;
     }
-    let mut from = 1;
+    let mut from = usize::from(line.starts_with('|'));
     let mut escaped = false;
-    for (i, b) in line.bytes().enumerate().skip(1) {
+    for (i, b) in line.bytes().enumerate().skip(from) {
         match b {
             _ if escaped => escaped = false,
             b'\\' => escaped = true,
@@ -131,6 +136,10 @@ fn fields(line: &str) -> Vec<&str> {
             }
             _ => {}
         }
+    }
+    let last = line[from..].trim_matches(' ');
+    if !last.is_empty() {
+        fields.push(last);
     }
     fields
 }

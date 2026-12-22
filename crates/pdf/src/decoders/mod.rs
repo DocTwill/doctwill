@@ -175,23 +175,23 @@ pub fn decode_stream_with_params(
     filters: &[String],
     params: Option<&DecodeParams>,
 ) -> Result<Vec<u8>> {
-    let mut current = data.to_vec();
+    let mut current = std::borrow::Cow::from(data);
 
     // Apply filters in order
     for filter_name in filters {
         let decoder = create_decoder(filter_name)?;
 
-        current = decoder.decode(&current)?;
+        current = decoder.decode(&current)?.into();
     }
 
     // Apply predictor if specified
     if let Some(params) = params {
         if params.predictor != 1 {
-            current = decode_predictor(&current, params)?;
+            current = decode_predictor(&current, params)?.into();
         }
     }
 
-    Ok(current)
+    Ok(current.into_owned())
 }
 
 #[cfg(test)]

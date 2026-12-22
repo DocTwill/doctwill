@@ -24,10 +24,10 @@ F7: =MAX(0,E7-D7) → 4
 
 Macro Purchasing.CreateOrder (lines 1–9) · sub
 Starts when you click the button “Create order” at H3 on sheet Stock
-• for each iteration, reads column F of sheet Stock, in a row found at run time (line 5)
-• if the condition holds during the loop, calls AddLine (line 5)
+• for each r from 4 to 7 (line 4):
+  • if To order (column F of sheet Stock, row r) is more than 0, calls AddLine with r (line 5)
 …
-• writes to Order!B2 (line 7)
+• writes today's date to Date (Order!B2) (line 7)
 • shows a message “The order is ready. Check it before you send it.” (line 8)
 """
 DRAWING = """\

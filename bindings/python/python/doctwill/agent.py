@@ -11,24 +11,36 @@ from pathlib import Path
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
-from ._native import Loader, cad_lettering
+from ._native import Loader, _fits_bytes, _json, _json_within, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
 
 
 def _encode(payload):
+    text = _json(payload)
+    if text is not None:
+        return text
+    # A value that only this encoder knows how to write, or refuses.
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def _fits(payload, limit, measure):
+    bounded = getattr(measure, "_byte_bound", False)
+    counter = getattr(measure, "_counter", None) if bounded else None
+    if counter is not None:
+        # Nothing for a value whose JSON only the Python encoder knows, or refuses.
+        found = counter.fits_json(payload, limit)
+        if found is not None:
+            return found
+    elif bounded and _fits_bytes(payload, limit):
+        return True
     text = _encode(payload)
-    if getattr(measure, "_byte_bound", False):
+    if bounded:
         if len(text.encode()) <= limit:
             return True
-        counter = getattr(measure, "_counter", None)
-        if counter is not None and counter.proves_fit(text, limit):
-            return True
+        if counter is not None:
+            return counter.fits(text, limit)
     return measure(text) <= limit
 
 
@@ -154,6 +166,8 @@ def _repeatable(value):
     """Whether each packet can repeat a value: whether its JSON, as _encode writes it, is at most _REPEATED
     characters long. A string that holds nothing JSON escapes is measured by its length; a list or object is first
     bounded from below; anything else is written out and measured."""
+    if (found := _json_within(value, _REPEATED)) is not None:
+        return found
     if isinstance(value, str):
         if len(value) + 2 > _REPEATED:
             return False
@@ -227,8 +241,9 @@ class _Native:
 class AgentDocument:
     """One parsed document, its source graph, and individually citable evidence packets."""
 
-    def __init__(self, doc, graph):
-        if graph.digest != doc.metadata["sha256"]:
+    def __init__(self, doc, graph, _meta=None):
+        self._meta = doc.metadata if _meta is None else _meta
+        if graph.digest != self._meta["sha256"]:
             raise ValueError("Document changed during layout extraction")
         self.document = doc
         self.graph = graph
@@ -250,7 +265,6 @@ class AgentDocument:
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
         self._tables = doc._table_layout()
-        self._meta = doc.metadata
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }
@@ -387,7 +401,7 @@ class AgentDocument:
                         "id": self._ids[node.id],
                         "kind": node.kind,
                         "source": node.source,
-                        "summary": node.text,
+                        "summary": node.attributes.get("summary") or node.text,
                         "references": self._dependencies(node),
                         "targets": [self._ids[e["target"]] for e in edges],
                         "unresolved": node.attributes.get("unresolved", 0)
@@ -660,9 +674,11 @@ class AgentDocument:
             return
         item["limitations"].append("incomplete evidence: increase max_size before answering")
         for field in ("drawing", "context", "program", "data"):
+            if field not in item:
+                continue
+            item.pop(field)
             if _fits(item, max_size, measure):
                 break
-            item.pop(field, None)
         if not _fits(item, max_size, measure):
             raise ValueError("max_size cannot hold the text and its citations")
         yield item
@@ -892,24 +908,61 @@ class AgentDocument:
                 return 1, -i
             return 2, -i
 
+        # Pack context nodes in priority order using per-item token estimates so large
+        # reference lists stay linear instead of re-encoding the full packet per candidate.
+        exact = getattr(measure, "_counter", None) or measure
+        base = {**packet, "context_nodes": [], "context_omitted": len(refs)}
         chosen = {}
-        for i in sorted(range(len(refs)), key=priority):
-            ref = refs[i]
-            options = [ref]
-            if "value" in ref and "source" in ref:
-                options.append({k: v for k, v in ref.items() if k not in ("kind", "title")})
-            else:
-                options.append({k: ref[k] for k in ("id", "title", "signal") if k in ref})
-            for option in options:
-                candidate = {**chosen, i: option}
+        if _fits(base, budget, measure):
+            used = exact(_encode(base))
+            order = sorted(range(len(refs)), key=priority)
+            kept_order = []
+            resyncs = 0
+            last_resync_used = -1
+            for i in order:
+                ref = refs[i]
+                options = [ref]
+                if "value" in ref and "source" in ref:
+                    options.append({k: v for k, v in ref.items() if k not in ("kind", "title")})
+                else:
+                    options.append({k: ref[k] for k in ("id", "title", "signal") if k in ref})
+                picked = None
+                for option in options:
+                    step = exact(_encode(option)) + 1
+                    if used + step <= budget:
+                        picked = (option, step)
+                        break
+                if picked is None and resyncs < 3 and chosen and used != last_resync_used:
+                    trial = {
+                        **packet,
+                        "context_nodes": [chosen[n] for n in sorted(chosen)],
+                        "context_omitted": len(refs) - len(chosen),
+                    }
+                    real = exact(_encode(trial))
+                    resyncs += 1
+                    last_resync_used = real
+                    if real < used:
+                        used = real
+                        for option in options:
+                            step = exact(_encode(option)) + 1
+                            if used + step <= budget:
+                                picked = (option, step)
+                                break
+                if picked is not None:
+                    chosen[i], step = picked
+                    used += step
+                    kept_order.append(i)
+                elif used >= budget - 4:
+                    break
+            while chosen:
                 trial = {
                     **packet,
-                    "context_nodes": [candidate[n] for n in sorted(candidate)],
-                    "context_omitted": len(refs) - len(candidate),
+                    "context_nodes": [chosen[n] for n in sorted(chosen)],
+                    "context_omitted": len(refs) - len(chosen),
                 }
                 if _fits(trial, budget, measure):
-                    chosen = candidate
                     break
+                chosen.pop(kept_order.pop())
         compact = [chosen[n] for n in sorted(chosen)]
         # A workbook row with lots of formula edges can still be partitioned.
         # Split only when the complete primary record itself was not clipped.

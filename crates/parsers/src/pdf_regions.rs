@@ -18,8 +18,13 @@ impl Item<'_, '_> {
     fn beside(&self, other: &Self) -> bool {
         // A blank line between the two baselines ends a run of text. A grid
         // owns its entire interval, including whitespace inside its cells.
-        let space = self.line.map_or(0., |p| p.em);
-        self.line.is_some() && other.line.is_some() && self.base - other.top <= space
+        // A larger heading (e.g. a card title) commonly carries up to 1.5 em
+        // bottom margin before its body paragraph.
+        let (Some(a), Some(b)) = (self.line, other.line) else {
+            return false;
+        };
+        let space = if a.em > b.em * 1.05 { a.em * 1.5 } else { a.em };
+        self.base - other.top <= space
     }
 }
 
@@ -30,18 +35,34 @@ fn prose(lines: &[&Piece], gutter: f32, paired: bool) -> bool {
     if lines.len() < 3 {
         return false;
     }
+    let headed = lines[0].em > lines[1].em * 1.05;
     let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
     let mut joins = 0;
-    for pair in lines.windows(2) {
+    let mut body_joins = 0;
+    for (idx, pair) in lines.windows(2).enumerate() {
         let (a, b) = (pair[0], pair[1]);
         // Each column must be a single stack, never adjacent fields. A
         // blank line on one side can separate a table's wrapped records.
-        if a.y <= b.y || a.y - b.y > a.em + b.em || a.x0 >= b.x1 || b.x0 >= a.x1 {
+        // A larger card heading above its body paragraph may carry a slightly
+        // wider bottom margin than ordinary body leading.
+        let max_step = if idx == 0 && headed {
+            (a.em * 2.5).max(a.em + b.em)
+        } else {
+            a.em + b.em
+        };
+        if a.y <= b.y || a.y - b.y > max_step || a.x0 >= b.x1 || b.x0 >= a.x1 {
             return false;
         }
-        joins += usize::from(runs_on(a, b, right));
+        let wraps = usize::from(runs_on(a, b, right));
+        joins += wraps;
+        if idx >= 1 {
+            body_joins += wraps;
+        }
     }
     if joins * 2 > lines.len() - 1 {
+        return true;
+    }
+    if headed && body_joins * 2 > lines.len() - 2 {
         return true;
     }
     if paired {
@@ -172,9 +193,13 @@ pub(super) fn split(blocks: &mut Vec<Block>, areas: &[Rect]) {
             found = true;
             plan.extend(cols.into_iter().map(|col| (None, col)));
         } else {
-            // Do not cut an unknown alignment in the middle of its rows
-            // merely because a different part of the page contains prose.
-            if body.windows(2).any(|w| w[0].base < w[1].top) {
+            // Do not cut an unknown multi-row alignment in the middle of its
+            // rows merely because a different part of the page contains prose.
+            // A single horizontal row (such as a two-sided running header or
+            // footer like `URL` + `1/1`) has no rows to split and stays intact.
+            let single_row = body.iter().map(|i| i.top).fold(f32::MAX, f32::min)
+                > body.iter().map(|i| i.base).fold(f32::MIN, f32::max);
+            if !single_row && body.windows(2).any(|w| w[0].base < w[1].top) {
                 return;
             }
             let mut rest: Vec<_> = body.iter().map(|i| i.index).collect();

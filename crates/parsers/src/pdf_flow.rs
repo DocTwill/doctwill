@@ -61,40 +61,6 @@ fn join(prev: &TextSpan, next: &TextSpan) -> bool {
                 && b.starts_with(|c: char| c.is_ascii_alphanumeric())))
 }
 
-// A full-height gap between two populated panels must not turn the
-// right chart's axis ticks into extra columns of a left-hand data row.
-pub fn panel_gutter(items: &[&TextSpan], width: f32) -> Option<f32> {
-    if items.len() < 24 || !width.is_finite() || width <= 0.0 {
-        return None;
-    }
-    let mid = width * 0.5;
-    let mut left = 0.0_f32;
-    let mut right = width;
-    let mut counts = [0, 0];
-    let mut crossing = 0;
-    for s in items {
-        if s.bbox.y < width * 0.08 {
-            continue;
-        }
-        let x = s.bbox.x;
-        let end = x + s.bbox.width;
-        let side = if end <= mid {
-            left = left.max(end);
-            0
-        } else if x >= mid {
-            right = right.min(x);
-            1
-        } else {
-            crossing += 1;
-            continue;
-        };
-        if s.text.bytes().any(|c| c.is_ascii_digit()) {
-            counts[side] += 1;
-        }
-    }
-    (crossing <= 2 && counts.iter().all(|n| *n >= 8) && right - left >= width * 0.03).then_some(mid)
-}
-
 pub fn visual_order(spans: &[TextSpan]) -> Option<Vec<&TextSpan>> {
     if !spans
         .iter()

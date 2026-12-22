@@ -8,7 +8,7 @@ mod segments;
 mod storage;
 pub use rows::ModelRows;
 mod mashup;
-mod model;
+pub(crate) mod model;
 mod project;
 mod report;
 mod sqlite;

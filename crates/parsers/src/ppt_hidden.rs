@@ -1,0 +1,230 @@
+//! The words that a binary deck hides.
+//!
+//! The shared reader takes the text of every shape, also of one that a flag of its own or of a group
+//! around it hides ([MS-ODRAW] 2.3.4.44, `fHidden`). `ppt_pictures` walks the shapes of a deck and tells
+//! the hidden ones here. They lose their words in place, so that every offset of the deck stays.
+//!
+//! A text becomes blank and does not go away. Where the shared reader finds no text on the slides, it
+//! takes the outline and all slides of earlier saves for the deck: hidden words would come back, deleted
+//! ones would appear, and all pictures would stand on one slide. So a deck without a text gets a blank one.
+use crate::ppt_pictures::{DeckStreams, FLAGS, properties, record, records};
+use doctwill_core::Builder;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+pub(crate) const COLOR_SCHEME: u16 = 0x07F0;
+const ROUND_TRIP_PLACEHOLDER: u16 = 0x0420;
+const OBJECT_REFERENCE: u16 = 0x0BC1;
+const PLACEHOLDER: u16 = 0x0BC3;
+const OUTLINE_REFERENCE: u16 = 0x0F9E;
+pub(crate) const TEXT_CHARS: u16 = 0x0FA0;
+pub(crate) const TEXT_BYTES: u16 = 0x0FA8;
+const GROUP: u16 = 0xF003;
+const CHILD_ANCHOR: u16 = 0xF00F;
+const CLIENT_DATA: u16 = 0xF011;
+const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+/// The words of WordArt, and a whole shape as a package: `gtextUNICODE` and `metroBlob`.
+const WORDED: [u16; 2] = [0x00C0, 0x03A9];
+/// What hides a shape whose flags cannot be read.
+pub(crate) const UNREAD: usize = usize::MAX - 1;
+
+/// Where a shape stands.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    /// On a slide that shows.
+    Slide,
+    /// On a master of such a slide.
+    Master,
+    /// On a page of notes, a hidden slide or one that is no longer in the deck.
+    Aside,
+}
+
+/// The records of a deck that hold hidden words.
+#[derive(Default)]
+pub(crate) struct Covered {
+    records: Vec<Range<usize>>,
+    /// The hidden shapes and groups with words on slides.
+    shapes: HashSet<usize>,
+    /// The words of those on masters. A deck has a copy of them for each layout.
+    fixed: HashMap<usize, String>,
+    /// Whether a shape is covered because its flags cannot be read.
+    unread: bool,
+    /// Whether the last save names every slide.
+    pub(crate) complete: bool,
+    /// Whether one of these has a text.
+    pub(crate) spoken: bool,
+    /// The first color scheme of a slide.
+    pub(crate) scheme: Option<Range<usize>>,
+}
+
+/// Whether nothing of a shape is cut, so that all its flags can be read.
+pub(crate) fn whole(shape: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some((_, count, kind, body, next)) = record(shape, at) {
+        let length = shape[at + 4..at + 8]
+            .try_into()
+            .map_or(0, u32::from_le_bytes);
+        if length as usize != body.len()
+            || PROPERTIES.contains(&kind) && body.len() < 6 * usize::from(count)
+        {
+            return false;
+        }
+        at = next;
+    }
+    let tables = records(shape).filter(|record| PROPERTIES.contains(&record.2));
+    !properties(tables).any(|(id, complex, _)| id == FLAGS && complex)
+}
+
+/// Whether the shared reader finds a text on a slide. It does not count the text of tables, which are
+/// groups. `outline` says whether the outline of the deck has a text of the slide.
+pub(crate) fn speaks(slide: &[u8], outline: bool) -> bool {
+    let mut open = vec![(slide, false)];
+    while let Some((data, grouped)) = open.pop() {
+        for (version, _, kind, body) in records(data) {
+            match kind {
+                TEXT_CHARS | TEXT_BYTES if !body.is_empty() => return true,
+                OUTLINE_REFERENCE if outline => return true,
+                GROUP if grouped => {}
+                _ if version == 0xF => open.push((body, grouped || kind == GROUP)),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+impl Covered {
+    /// Cover a shape whose body begins at `base`. `unit` is the shape that hides it, or the group if it
+    /// stands in a hidden one.
+    pub(crate) fn hide(
+        &mut self,
+        shape: &[u8],
+        base: usize,
+        unit: usize,
+        grouped: bool,
+        place: Place,
+    ) {
+        // The words of a placeholder of a master only prompt for those of a slide.
+        if place == Place::Master && placeholder(shape) {
+            return;
+        }
+        let (mut words, mut worded) = (String::new(), false);
+        let mut open = vec![(shape, base)];
+        while let Some((data, base)) = open.pop() {
+            let mut at = 0;
+            while let Some((version, count, kind, body, next)) = record(data, at) {
+                let covers = match kind {
+                    TEXT_CHARS | TEXT_BYTES => {
+                        words.push_str(&decode(kind, body));
+                        true
+                    }
+                    OUTLINE_REFERENCE => {
+                        worded = true;
+                        true
+                    }
+                    OBJECT_REFERENCE => true,
+                    // A table is told by the places of its cells.
+                    CHILD_ANCHOR => grouped,
+                    _ if PROPERTIES.contains(&kind) => {
+                        let table = std::iter::once((version, count, kind, body));
+                        let holds = properties(table)
+                            .any(|(id, complex, _)| complex && WORDED.contains(&id));
+                        worded |= holds;
+                        holds
+                    }
+                    _ => {
+                        if version == 0xF {
+                            open.push((body, base + at + 8));
+                        }
+                        false
+                    }
+                };
+                if covers {
+                    self.records.push(base + at..base + next);
+                }
+                at = next;
+            }
+        }
+        // The sign for a date or a number is no word.
+        if !worded && words.chars().all(|c| c.is_whitespace() || c == '*') {
+            return;
+        }
+        match place {
+            Place::Aside => {}
+            _ if unit == UNREAD => self.unread = true,
+            Place::Slide => drop(self.shapes.insert(unit)),
+            Place::Master => drop(self.fixed.entry(unit).or_insert(words)),
+        }
+    }
+}
+
+fn placeholder(shape: &[u8]) -> bool {
+    let data = records(shape).filter(|record| record.2 == CLIENT_DATA);
+    data.flat_map(|record| records(record.3))
+        .any(|record| matches!(record.2, PLACEHOLDER | ROUND_TRIP_PLACEHOLDER))
+}
+
+fn decode(kind: u16, body: &[u8]) -> String {
+    if kind == TEXT_BYTES {
+        return body.iter().map(|&byte| char::from(byte)).collect();
+    }
+    let units = body.as_chunks::<2>().0.iter();
+    char::decode_utf16(units.map(|&unit| u16::from_le_bytes(unit)))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// Take the words out of a record: a text becomes blank, what stands for a text becomes a blank one, and
+/// any other record becomes one that no reader knows.
+fn blank(stream: &mut [u8], own: Range<usize>) {
+    let (head, body) = stream[own].split_at_mut(8);
+    match u16::from_le_bytes([head[2], head[3]]) {
+        TEXT_CHARS => (body.as_chunks_mut::<2>().0.iter_mut()).for_each(|unit| *unit = [b' ', 0]),
+        TEXT_BYTES => body.fill(b' '),
+        OUTLINE_REFERENCE | COLOR_SCHEME => {
+            head[2..4].copy_from_slice(&TEXT_BYTES.to_le_bytes());
+            body.fill(b' ');
+        }
+        _ => head[..4].fill(0),
+    }
+}
+
+/// Take the hidden words out of a deck. Says whether its text may be given.
+pub(crate) fn conceal(
+    bytes: &mut bytes::Bytes,
+    deck: &mut DeckStreams,
+    mut covered: Covered,
+    out: &mut Builder,
+) -> bool {
+    let hides = !covered.records.is_empty();
+    if covered.complete && (hides || !covered.spoken) {
+        covered.records.extend(covered.scheme.take());
+    }
+    if covered.records.is_empty() || deck.encrypted() {
+        return true;
+    }
+    let fixed: HashSet<_> = covered.fixed.into_values().collect();
+    crate::visibility::left_out(out, "shapes", covered.shapes.len() + fixed.len());
+    if covered.unread {
+        out.field("incomplete", true);
+        out.warn("Left out shapes of a slide that are damaged: they may be hidden.".into());
+    }
+    // An older slide may show what the last save hides.
+    let told = covered.complete || covered.shapes.is_empty();
+    for own in covered.records {
+        blank(&mut deck.main, own);
+    }
+    if let Some(changed) = told
+        .then(|| crate::ppt_outline::replaced(bytes, &deck.main))
+        .flatten()
+    {
+        *bytes = changed.into();
+    } else if hides {
+        out.field("incomplete", true);
+        out.warn("Left out the text: the file is damaged and hides some of it.".into());
+        return false;
+    }
+    true
+}

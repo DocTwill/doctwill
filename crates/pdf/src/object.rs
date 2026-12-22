@@ -2,6 +2,7 @@
 //! PDF object types.
 
 use crate::error::{Error, Result};
+use std::borrow::Cow;
 
 /// PDF object representation.
 #[derive(Debug, Clone, PartialEq)]
@@ -217,7 +218,7 @@ impl Object {
                 // IMPORTANT: For encrypted streams, we must NOT trim whitespace before decryption
                 // because encrypted data is binary and trimming might corrupt it (especially for AES
                 // where the first 16 bytes are the IV). We only trim for unencrypted streams.
-                let decrypted_data = if let Some(decrypt) = decryption_fn {
+                let decrypted_data: Cow<[u8]> = if let Some(decrypt) = decryption_fn {
                     log::debug!(
                         "Decrypting stream for object {} {} (length: {} bytes)",
                         obj_num,
@@ -228,7 +229,7 @@ impl Object {
                     match decrypt(data) {
                         Ok(data) => {
                             log::debug!("Decryption successful: {} bytes", data.len());
-                            data
+                            data.into()
                         }
                         Err(e) => {
                             log::error!(
@@ -248,7 +249,7 @@ impl Object {
                     // CR/LF here would corrupt binary streams that
                     // legitimately start with 0x0A or 0x0D — e.g. an
                     // Indexed palette whose first CMYK byte is 0x0D.
-                    data.to_vec()
+                    data.as_ref().into()
                 };
 
                 // Step 2: Apply filters (decompression)
@@ -260,7 +261,7 @@ impl Object {
 
                 if filters.is_empty() {
                     // No filters, return decrypted data
-                    Ok(decrypted_data)
+                    Ok(decrypted_data.into_owned())
                 } else {
                     // Get decode parameters if present
                     // PDF Spec: ISO 32000-1:2008, Section 7.4.2 - DecodeParms

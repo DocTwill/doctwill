@@ -180,6 +180,26 @@ def test_name_and_decimal_in_a_rotated_hebrew_line(tmp_path, rotate):
     assert "שלום Anna 12.34 עולם" in text
 
 
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_upright_multi_span_line_on_rotated_page_keeps_order_and_spacing(tmp_path, rotate):
+    """Upright (0-degree Tm) spans placed on a /Rotate 180 page must stay in
+    their natural upright reading order just like on /Rotate 90 and /Rotate 270,
+    rather than having their coordinates mirrored backwards and colliding."""
+    text = positioned(
+        tmp_path,
+        [
+            (60, 300, "םולש"),
+            (110, 300, "hello"),
+            (160, 300, "םלוע"),
+            (60, 260, "second line"),
+        ],
+        rotate,
+    )
+    assert "שלוםעולם" not in text and "עולםשלום" not in text, text
+    assert "hello" in text and "שלום" in text and "עולם" in text, text
+    assert text.index("hello") < text.index("second line"), text
+
+
 def test_numbers_stay_in_their_column_below_hebrew_headers(tmp_path):
     table = [
         (32, 295, "USD ריחמ"),
@@ -269,3 +289,44 @@ def test_a_word_gap_does_not_prove_arabic_shaping(tmp_path, text):
 
 def test_invisible_ocr_words_are_not_reordered_by_tj_advances(tmp_path):
     assert mapped(tmp_path, "שלום עולם", invisible=True, gaps=True) == "שלום עולם"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # Segoe UI has one glyph for both kinds of parentheses.
+        (
+            "mens \ufd3eDBA\ufd3f je nach Art \ufd3ez. B. Italien\ufd3f",
+            "mens (DBA) je nach Art (z. B. Italien)",
+        ),
+        ("A rate of 5\u066a a year", "A rate of 5\u066a a year"),
+        ("Pages \u0663\u0664 and 35", "Pages \u0663\u0664 and 35"),
+    ],
+)
+def test_signs_of_arabic_do_not_turn_the_words_of_another_script(tmp_path, text, expected):
+    assert mapped(tmp_path, text) == expected
+
+
+def test_ornate_parentheses_stay_beside_arabic(tmp_path):
+    text = mapped(tmp_path, "\ufd3eمالس\ufd3f")
+    assert "سلام" in text and {"\ufd3e", "\ufd3f"} <= set(text)
+
+
+def test_hebrew_lines_as_word_writes_them(tmp_path):
+    """Pieces from right to left, each marked by itself. Some hold a few words, with a move after each blank."""
+    line = "נגיפים| |(וירוסים)| |הינם |ממחוללי| |המחלה החקלאיים החשובים| |לנזקים קשים "
+    letters = sorted(set(line) - {"|"})
+    table = [b"%d beginbfchar" % len(letters)]
+    table += [b"<%04x> <%04x>" % (i, ord(c)) for i, c in enumerate(letters, 1)] + [b"endbfchar"]
+    blank, shown, x = b"%04x" % (letters.index(" ") + 1), b"ET ", 380
+    for number, piece in enumerate(line.split("|")):
+        x -= 4.8 * len(piece) + (1.1 * piece.count(" ") if len(piece) > 1 else 0)
+        seen = piece[::-1].translate(str.maketrans("()", ")("))
+        codes = b"".join(b"%04x" % (letters.index(c) + 1) for c in seen)
+        if len(piece) > 1:
+            codes = codes.replace(blank, blank + b">-137<")
+        place = b"BT /Ink 8 Tf 1 0 0 1 %.2f 100 Tm [<%s>] TJ ET" % (x, codes)
+        shown += b"/P <</MCID %d>> BDC %s EMC " % (number, place)
+    font, cmap = composite(extra=b"/ToUnicode 7 0 R"), to_unicode(b"\n".join(table), width=2)
+    text = doctwill.load(page(tmp_path / "word.pdf", font, shown + b"BT", {7: stream(cmap)})).content
+    assert text.translate(dict.fromkeys(range(0x2066, 0x206A))).split() == line.replace("|", "").split()

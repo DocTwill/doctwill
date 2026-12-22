@@ -441,16 +441,6 @@ fn sid_to_name(sid: u16) -> Option<&'static str> {
     }
 }
 
-/// Look up the SID for a standard glyph name by searching the predefined SID table.
-fn glyph_name_to_sid(name: &str) -> Option<u16> {
-    for sid in 0u16..391 {
-        if sid_to_name(sid) == Some(name) {
-            return Some(sid);
-        }
-    }
-    None
-}
-
 /// Parse a CFF INDEX structure, returning byte slices for each entry.
 fn parse_index(data: &[u8], offset: usize) -> Option<(Vec<&[u8]>, usize)> {
     if offset + 2 > data.len() {
@@ -978,9 +968,98 @@ fn parse_charset(data: &[u8], offset: usize, num_glyphs: usize) -> Option<Vec<u1
     Some(sids)
 }
 
-/// Parse the CFF encoding table.
-/// Returns character code → GID mapping.
-fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> {
+/// Adobe CFF Tech Note #5176 Appendix B, Table B-1: StandardEncoding (byte → SID, 0 = unmapped).
+#[rustfmt::skip]
+const CFF_STANDARD_ENCODING: [u16; 256] = [
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15,  16,
+     17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,
+     33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,
+     49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,
+     65,  66,  67,  68,  69,  70,  71,  72,  73,  74,  75,  76,  77,  78,  79,  80,
+     81,  82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  94,  95,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,  96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+      0, 111, 112, 113, 114,   0, 115, 116, 117, 118, 119, 120, 121, 122,   0, 123,
+      0, 124, 125, 126, 127, 128, 129, 130, 131,   0, 132, 133,   0, 134, 135, 136,
+    137,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0, 138,   0, 139,   0,   0,   0,   0, 140, 141, 142, 143,   0,   0,   0,   0,
+      0, 144,   0,   0,   0, 145,   0,   0, 146, 147, 148, 149,   0,   0,   0,   0,
+];
+
+/// Adobe CFF Tech Note #5176 Appendix B, Table B-2: ExpertEncoding (byte → SID, 0 = unmapped).
+#[rustfmt::skip]
+const CFF_EXPERT_ENCODING: [u16; 256] = [
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      1, 229, 230,   0, 231, 232, 233, 234, 235, 236, 237, 238,  13,  14,  15,  99,
+    239, 240, 241, 242, 243, 244, 245, 246, 247, 248,  27,  28, 249, 250, 251, 252,
+      0, 253, 254, 255, 256, 257,   0,   0,   0, 258,   0,   0, 259, 260, 261, 262,
+      0,   0, 263, 264, 265,   0, 266, 109, 110, 267, 268, 269,   0, 270, 271, 272,
+    273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288,
+    289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+      0, 304, 305, 306,   0,   0, 307, 308, 309, 310, 311,   0, 312,   0,   0, 313,
+      0,   0, 314, 315,   0,   0, 316, 317, 318,   0,   0,   0, 158, 155, 163, 319,
+    320, 321, 322, 323, 324, 325,   0,   0, 326, 150, 164, 169, 327, 328, 329, 330,
+    331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346,
+    347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362,
+    363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378,
+];
+
+/// Adobe CFF Tech Note #5176 Appendix C: Predefined Expert charset (GID → SID).
+#[rustfmt::skip]
+const CFF_EXPERT_CHARSET: [u16; 166] = [
+      0,   1, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,  13,  14,  15,  99,
+    239, 240, 241, 242, 243, 244, 245, 246, 247, 248,  27,  28, 249, 250, 251, 252,
+    253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 109, 110,
+    267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282,
+    283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298,
+    299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314,
+    315, 316, 317, 318, 158, 155, 163, 319, 320, 321, 322, 323, 324, 325, 326, 150,
+    164, 169, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340,
+    341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356,
+    357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372,
+    373, 374, 375, 376, 377, 378,
+];
+
+/// Adobe CFF Tech Note #5176 Appendix C: Predefined ExpertSubset charset (GID → SID).
+#[rustfmt::skip]
+const CFF_EXPERT_SUBSET_CHARSET: [u16; 87] = [
+      0,   1, 231, 232, 235, 236, 237, 238,  13,  14,  15,  99, 239, 240, 241, 242,
+    243, 244, 245, 246, 247, 248,  27,  28, 249, 250, 251, 253, 254, 255, 256, 257,
+    258, 259, 260, 261, 262, 263, 264, 265, 266, 109, 110, 267, 268, 269, 270, 272,
+    300, 301, 302, 305, 314, 315, 158, 155, 163, 320, 321, 322, 323, 324, 325, 326,
+    150, 164, 169, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339,
+    340, 341, 342, 343, 344, 345, 346,
+];
+
+/// Resolve a CFF charset (predefined 0/1/2 or custom offset) to GID → SID.
+fn resolve_charset_sids(
+    cff_data: &[u8],
+    charset_offset: i32,
+    num_glyphs: usize,
+) -> Option<Vec<u16>> {
+    match charset_offset {
+        0 => Some((0..num_glyphs.min(229) as u16).collect()),
+        1 => Some(CFF_EXPERT_CHARSET[..num_glyphs.min(CFF_EXPERT_CHARSET.len())].to_vec()),
+        2 => Some(
+            CFF_EXPERT_SUBSET_CHARSET[..num_glyphs.min(CFF_EXPERT_SUBSET_CHARSET.len())].to_vec(),
+        ),
+        offset if offset > 2 => parse_charset(cff_data, offset as usize, num_glyphs),
+        _ => None,
+    }
+}
+
+/// Parse the CFF encoding table, separating Format 0/1 (code → GID) entries
+/// from optional supplement (code → SID) entries per CFF spec §12.
+fn parse_encoding_with_supplements(
+    data: &[u8],
+    offset: usize,
+) -> Option<(HashMap<u8, u16>, Vec<(u8, u16)>)> {
     if offset >= data.len() {
         return None;
     }
@@ -1003,7 +1082,7 @@ fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> 
                     break;
                 }
                 let code = data[pos];
-                code_to_gid.insert(code, gid as u16);
+                code_to_gid.entry(code).or_insert(gid as u16);
                 pos += 1;
             }
         }
@@ -1024,15 +1103,15 @@ fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> 
                 pos += 2;
                 for i in 0..=n_left {
                     let code = first.wrapping_add(i as u8);
-                    code_to_gid.insert(code, gid);
-                    gid += 1;
+                    code_to_gid.entry(code).or_insert(gid);
+                    gid = gid.saturating_add(1);
                 }
             }
         }
         _ => return None,
     }
 
-    // Handle supplement (additional code → SID mappings)
+    let mut supplements = Vec::new();
     if has_supplement && pos < data.len() {
         let n_sups = data[pos] as usize;
         pos += 1;
@@ -1043,12 +1122,19 @@ fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> 
             let code = data[pos];
             let sid = u16::from_be_bytes([data[pos + 1], data[pos + 2]]);
             pos += 3;
-            // For supplements, we use SID directly as a pseudo-GID
-            // The caller will need to handle this via the charset
-            code_to_gid.insert(code, sid);
+            supplements.push((code, sid));
         }
     }
 
+    Some((code_to_gid, supplements))
+}
+
+/// Parse the CFF encoding table (legacy code list helper for `custom_codes_without_charset`).
+fn parse_encoding_table(data: &[u8], offset: usize) -> Option<HashMap<u8, u16>> {
+    let (mut code_to_gid, supplements) = parse_encoding_with_supplements(data, offset)?;
+    for (code, sid) in supplements {
+        code_to_gid.insert(code, sid);
+    }
     Some(code_to_gid)
 }
 
@@ -1110,7 +1196,11 @@ fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
 /// Extract the built-in encoding from a CFF font program.
 ///
 /// Returns a HashMap mapping character codes (u8) to Unicode characters.
-/// This implements the CFF encoding → charset → glyph name → Unicode pipeline.
+/// This implements the CFF encoding → charset → glyph name → Unicode pipeline
+/// per Adobe CFF Tech Note #5176 §12–§13, including predefined charsets
+/// (`ISOAdobe`, `Expert`, `ExpertSubset`) and predefined encodings
+/// (`StandardEncoding`, `ExpertEncoding`), which `ttf-parser`'s `sid_to_gid`
+/// leaves unimplemented.
 /// Also handles OpenType-wrapped CFF data (FontFile3 with sfnt container).
 pub fn parse_cff_encoding(
     font_data: &[u8],
@@ -1121,18 +1211,80 @@ pub fn parse_cff_encoding(
     } else {
         extract_cff_from_opentype(font_data)?
     };
-    // CFF §13-14. The Encoding selects a GID and the charset names it.
-    // In particular a custom charset does not make the byte a GID, and
-    // supplements contain SIDs. Let the font parser make both lookups.
     let table = ttf_parser::cff::Table::parse(bytes)?;
+    if bytes.len() < 4 || bytes[0] != 1 {
+        return None;
+    }
+    let hdr_size = bytes[2] as usize;
+    let (_, after_name) = parse_index(bytes, hdr_size)?;
+    let (top_dicts, after_top_dict) = parse_index(bytes, after_name)?;
+    let top_dict = top_dicts.first()?;
+    let (string_index, _) = parse_index(bytes, after_top_dict)?;
+
+    // CID-keyed CFF fonts have no byte-level encoding.
+    if top_dict_has_ros(top_dict) {
+        return Some(HashMap::new());
+    }
+
+    let (charstrings_offset, encoding_offset, charset_offset) =
+        parse_top_dict_with_charstrings(top_dict);
+    let num_glyphs = if charstrings_offset > 0 {
+        read_index_count(bytes, charstrings_offset as usize)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| table.number_of_glyphs() as usize)
+    } else {
+        table.number_of_glyphs() as usize
+    };
+
+    let charset_sids = resolve_charset_sids(bytes, charset_offset, num_glyphs)?;
+    let mut sid_to_gid: HashMap<u16, u16> = HashMap::with_capacity(charset_sids.len());
+    for (gid, &sid) in charset_sids.iter().enumerate().skip(1) {
+        sid_to_gid.entry(sid).or_insert(gid as u16);
+    }
+
     let mut encoding = HashMap::new();
-    for byte in 0..=255 {
-        let Some(gid) = table.glyph_index(byte) else {
-            continue;
-        };
-        if let Some(name) = table.glyph_name(gid) {
-            super::font_dict::program_name(&mut encoding, strings, byte, name);
+    match encoding_offset {
+        0 | 1 => {
+            let table_sids = if encoding_offset == 0 {
+                &CFF_STANDARD_ENCODING
+            } else {
+                &CFF_EXPERT_ENCODING
+            };
+            for (byte_idx, &sid) in table_sids.iter().enumerate() {
+                if sid != 0 && sid_to_gid.contains_key(&sid) {
+                    if let Some(name) = resolve_glyph_name(sid, &string_index) {
+                        super::font_dict::program_name(
+                            &mut encoding,
+                            strings,
+                            byte_idx as u8,
+                            &name,
+                        );
+                    }
+                }
+            }
         }
+        offset if offset >= 2 => {
+            let (code_to_gid, supplements) =
+                parse_encoding_with_supplements(bytes, offset as usize)?;
+            for (code, gid) in code_to_gid {
+                if gid == 0 {
+                    continue;
+                }
+                if let Some(&sid) = charset_sids.get(gid as usize) {
+                    if let Some(name) = resolve_glyph_name(sid, &string_index) {
+                        super::font_dict::program_name(&mut encoding, strings, code, &name);
+                    }
+                }
+            }
+            for (code, sid) in supplements {
+                if sid != 0 && sid_to_gid.contains_key(&sid) {
+                    if let Some(name) = resolve_glyph_name(sid, &string_index) {
+                        super::font_dict::program_name(&mut encoding, strings, code, &name);
+                    }
+                }
+            }
+        }
+        _ => return None,
     }
     // A parsed charset without a single recognizable name is still
     // the program's encoding. It has no implicit StandardEncoding slots.
@@ -1165,52 +1317,65 @@ pub fn parse_cff_gid_mapping(font_data: &[u8]) -> Option<HashMap<u8, u16>> {
     }
 
     let (_string_index, _after_string) = parse_index(cff_data, after_top_dict)?;
-    let (encoding_offset, charset_offset) = parse_top_dict(top_dicts[0]);
+    let (charstrings_offset, encoding_offset, charset_offset) =
+        parse_top_dict_with_charstrings(top_dicts[0]);
+    let num_glyphs = if charstrings_offset > 0 {
+        read_index_count(cff_data, charstrings_offset as usize)
+            .map(|n| n as usize)
+            .unwrap_or(256)
+    } else {
+        256
+    };
+    let charset_sids = resolve_charset_sids(cff_data, charset_offset, num_glyphs);
+    let sid_to_gid: HashMap<u16, u16> = charset_sids
+        .as_ref()
+        .map(|sids| {
+            let mut map = HashMap::with_capacity(sids.len());
+            for (gid, &sid) in sids.iter().enumerate().skip(1) {
+                map.entry(sid).or_insert(gid as u16);
+            }
+            map
+        })
+        .unwrap_or_default();
 
-    if encoding_offset == 0 && charset_offset > 2 {
-        // StandardEncoding + custom charset:
-        // byte_code → SID (via CFF Standard Encoding) → GID (via charset)
-        let num_glyphs = 256usize;
-        if let Some(charset_sids) = parse_charset(cff_data, charset_offset as usize, num_glyphs) {
-            // Build SID → GID reverse map from charset
-            let mut sid_to_gid: HashMap<u16, u16> = HashMap::new();
-            for (gid, &sid) in charset_sids.iter().enumerate() {
-                if gid > 0 {
-                    sid_to_gid.entry(sid).or_insert(gid as u16);
+    if encoding_offset == 0 || encoding_offset == 1 {
+        let table_sids = if encoding_offset == 0 {
+            &CFF_STANDARD_ENCODING
+        } else {
+            &CFF_EXPERT_ENCODING
+        };
+        let mut map = HashMap::new();
+        for (byte_code, &sid) in table_sids.iter().enumerate() {
+            if sid != 0 {
+                if let Some(&gid) = sid_to_gid.get(&sid) {
+                    map.insert(byte_code as u8, gid);
                 }
             }
-            // CFF Standard Encoding: byte_code → SID
-            // Map byte codes through standard encoding to SIDs, then to GIDs
-            let mut map = HashMap::new();
-            for byte_code in 0u16..256 {
-                // Get the glyph name for this byte code using standard encoding
-                let glyph_name = super::font_dict::FontInfo::gid_to_standard_glyph_name(byte_code);
-                if let Some(name) = glyph_name {
-                    // Find the SID for this glyph name
-                    if let Some(sid) = glyph_name_to_sid(name) {
-                        if let Some(&gid) = sid_to_gid.get(&sid) {
-                            map.insert(byte_code as u8, gid);
-                        }
-                    }
-                }
-            }
-            if !map.is_empty() {
-                log::debug!(
-                    "CFF StandardEncoding→charset GID mapping: {} entries",
-                    map.len()
-                );
-                return Some(map);
-            }
+        }
+        if !map.is_empty() {
+            log::debug!(
+                "CFF predefined encoding→charset GID mapping: {} entries",
+                map.len()
+            );
+            return Some(map);
         }
         return None;
     }
 
-    if encoding_offset <= 1 {
+    if encoding_offset < 2 {
         return None;
     }
 
-    // Custom encoding: parse byte_code → GID mapping directly
-    parse_encoding_table(cff_data, encoding_offset as usize)
+    // Custom encoding: parse byte_code → GID mapping directly, resolving any
+    // supplement (code → SID) entries through the charset.
+    let (mut code_to_gid, supplements) =
+        parse_encoding_with_supplements(cff_data, encoding_offset as usize)?;
+    for (code, sid) in supplements {
+        if let Some(&gid) = sid_to_gid.get(&sid) {
+            code_to_gid.insert(code, gid);
+        }
+    }
+    Some(code_to_gid)
 }
 
 /// Build the byte → GID map for a simple CFF font using the PDF font
@@ -1285,14 +1450,7 @@ pub fn parse_cff_gid_mapping_with_pdf_encoding(
         256
     };
 
-    let charset_sids = if charset_offset > 2 {
-        parse_charset(cff_data, charset_offset as usize, num_glyphs)?
-    } else {
-        // charset_offset 0 or 1 = ISOAdobe / Expert / ExpertSubset
-        // predefined charsets. The CFF Standard Encoding + charset path in
-        // `parse_cff_gid_mapping` handles these; defer.
-        return parse_cff_gid_mapping(font_data);
-    };
+    let charset_sids = resolve_charset_sids(cff_data, charset_offset, num_glyphs)?;
 
     let resolved =
         resolve_bytes_via_pdf_encoding(&charset_sids, &string_index, pdf_encoding, differences);

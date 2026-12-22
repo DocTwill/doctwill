@@ -6,11 +6,11 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Bands, Hiding, Writer},
+    bands::{self, Bands, Hiding, Names, Writer},
     display::{self, Style},
     unseen::Unseen,
     visibility::left_out,
-    xls_records::{Records, Shown, style},
+    xls_records::{Codes, Records, Shown, style},
 };
 use calamine::{DataRef, Dimensions};
 use doctwill_core::{Builder, Error, Result};
@@ -19,7 +19,10 @@ use office_oxide::{
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap, HashSet},
+};
 
 /// Whether a cell shows something.
 fn filled(value: &CellValue) -> bool {
@@ -33,19 +36,22 @@ fn filled(value: &CellValue) -> bool {
 /// How the cells of a workbook show.
 struct Looks {
     options: FormatOptions,
-    styles: Vec<Option<Style>>,
+    codes: Codes,
+    /// The number formats in use. Each is read when the first cell asks for it, for most
+    /// workbooks have formats for cells that they do not hold.
+    styles: Vec<(u16, OnceCell<Option<Style>>)>,
     /// For each XF the place of its style, and whether its font is bold. Without such a table every
     /// number shows as it is.
     xf: Option<Vec<Option<(usize, bool)>>>,
 }
 
 impl Looks {
-    fn new(records: &Records) -> Self {
+    fn new(records: &mut Records) -> Self {
         let mut slots = HashMap::new();
         let mut styles = Vec::new();
         let mut slot = |format: u16| {
             *slots.entry(format).or_insert_with(|| {
-                styles.push(style(format, &records.codes));
+                styles.push((format, OnceCell::new()));
                 styles.len() - 1
             })
         };
@@ -62,6 +68,7 @@ impl Looks {
                 },
                 ..Default::default()
             },
+            codes: std::mem::take(&mut records.codes),
             styles,
             xf: looks,
         }
@@ -74,7 +81,9 @@ impl Looks {
         };
         let id = *sheet.xf.get(row)?.get(column)?;
         let (slot, bold) = (*xf.get(usize::from(id))?)?;
-        Some((self.styles[slot].as_ref()?, bold))
+        let (format, look) = &self.styles[slot];
+        let look = look.get_or_init(|| style(*format, &self.codes));
+        Some((look.as_ref()?, bold))
     }
 
     /// What a cell shows, and the value behind it if `stored` asks for that. Nothing for a cell
@@ -162,7 +171,7 @@ fn table(
             };
             let kind = match value {
                 CellValue::String(s) => bands::Value::Text(s),
-                CellValue::Number(_) if style.date() => bands::Value::Date,
+                CellValue::Number(n) if style.date() => bands::Value::Date(n.to_bits()),
                 CellValue::Number(n) => bands::Value::Number(*n),
                 _ => bands::Value::Other,
             };
@@ -191,6 +200,7 @@ fn table(
     let mut unseen = Unseen::new(spans, Vec::new());
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
+    let mut names = Names::default();
     for band in bands {
         budget.remaining = budget
             .remaining
@@ -217,7 +227,7 @@ fn table(
             }
             writer.row(out, &mut values)?;
         }
-        writer.finish(out)?;
+        writer.finish(out, &mut names)?;
     }
     left_out(out, "rows", rows);
     left_out(out, "columns", columns);
@@ -280,7 +290,7 @@ pub(super) struct Sheets<'a> {
 impl<'a> Sheets<'a> {
     pub fn new(
         out: &mut Builder,
-        records: Records,
+        mut records: Records,
         book: &'a XlsDocument,
         sections: &mut [Section],
     ) -> Self {
@@ -301,7 +311,7 @@ impl<'a> Sheets<'a> {
         left_out(out, "pictures", records.unseen());
         Self {
             book,
-            looks: Looks::new(&records),
+            looks: Looks::new(&mut records),
             budget: Budget {
                 total: 0,
                 remaining: out.limits.max_cells,
@@ -423,5 +433,65 @@ impl<'a> Sheets<'a> {
             );
         }
         crate::sheet_shapes::emit(out, None, &sheet.name, captions.visible)
+    }
+
+    /// Analyze legacy VBA macros embedded in `_VBA_PROJECT_CUR/`, mapping only visible sheets.
+    pub fn workflows(&self, out: &mut Builder, bytes: &[u8], with_source: bool) {
+        let visible: Vec<(String, Option<String>)> = self
+            .book
+            .sheets
+            .iter()
+            .zip(&self.records.sheets)
+            .filter(|(_, shown)| shown.open == Some(true))
+            .map(|(sheet, shown)| (sheet.name.clone(), shown.code_name.clone()))
+            .collect();
+        crate::workflows::inspect_xls(
+            out,
+            bytes,
+            self.records.workbook_code_name.as_deref(),
+            &visible,
+            self.records.macro_sheets,
+            with_source,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_format_is_read_when_a_cell_has_it() {
+        let mut records = Records::default();
+        records.looks = Some(vec![
+            Some((0, false)),
+            Some((164, true)),
+            Some((165, false)),
+            None,
+            Some((164, false)),
+        ]);
+        records.codes = Codes::from([(164, Some("0.0".into())), (165, None)]);
+        let looks = Looks::new(&mut records);
+        let sheet = Sheet {
+            xf: vec![vec![1, 4, 2, 3, 9]],
+            ..Default::default()
+        };
+        let read = || {
+            let read = looks.styles.iter().filter(|(_, look)| look.get().is_some());
+            read.map(|(format, _)| *format).collect::<Vec<_>>()
+        };
+        assert!(read().is_empty());
+        let shows = |column| {
+            let (style, bold) = looks.of(&sheet, 0, column)?;
+            let text = display::text(&DataRef::Float(2.25), Some(style), &looks.options);
+            Some((text, bold))
+        };
+        assert_eq!(shows(0), Some(("2.3".into(), true)));
+        assert_eq!(shows(1), Some(("2.3".into(), false)));
+        assert_eq!(read(), [164]);
+        // A format that the file does not give, a style that is cut short, one that is not there and
+        // a cell without one say nothing.
+        assert_eq!([2, 3, 4, 5].map(shows), [None, None, None, None]);
+        assert_eq!(read(), [164, 165]);
     }
 }

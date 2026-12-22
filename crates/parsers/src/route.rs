@@ -738,9 +738,66 @@ fn root_streams(data: &[u8]) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// No NUL and hardly any control characters, in UTF-8, UTF-16 or one legacy encoding.
+/// Whether `data` begins with a UTF-32LE (`FF FE 00 00`) or UTF-32BE (`00 00 FE FF`)
+/// byte order mark whose leading 4-byte units are valid non-NUL Unicode scalars.
+/// Checking the scalars distinguishes UTF-32LE from a UTF-16LE file starting with NUL.
+pub(crate) fn utf32_bom(data: &[u8]) -> Option<(&'static str, bool)> {
+    let (name, le) = if data.starts_with(&[0xff, 0xfe, 0x00, 0x00]) {
+        ("utf-32le", true)
+    } else if data.starts_with(&[0x00, 0x00, 0xfe, 0xff]) {
+        ("utf-32be", false)
+    } else {
+        return None;
+    };
+    let rest = &data[4..];
+    if rest.is_empty() {
+        return (!le).then_some((name, le));
+    }
+    if rest.len() < 4 {
+        return None;
+    }
+    let check = &rest[..rest.len().min(256) & !3];
+    let valid = check.as_chunks::<4>().0.iter().all(|&c| {
+        let code = if le {
+            u32::from_le_bytes(c)
+        } else {
+            u32::from_be_bytes(c)
+        };
+        code != 0 && char::from_u32(code).is_some()
+    });
+    valid.then_some((name, le))
+}
+
+/// Decode UTF-32LE/BE bytes following the 4-byte BOM. Returns the UTF-8 string
+/// and whether any invalid scalar or trailing truncated bytes occurred.
+pub(crate) fn decode_utf32(data: &[u8], le: bool) -> (String, bool) {
+    let body = data.get(4..).unwrap_or_default();
+    let mut out = String::with_capacity(body.len() / 2);
+    let (chunks, rem) = body.as_chunks::<4>();
+    let mut errors = !rem.is_empty();
+    for &chunk in chunks {
+        let code = if le {
+            u32::from_le_bytes(chunk)
+        } else {
+            u32::from_be_bytes(chunk)
+        };
+        match char::from_u32(code) {
+            Some(ch) => out.push(ch),
+            None => {
+                out.push('\u{fffd}');
+                errors = true;
+            }
+        }
+    }
+    (out, errors)
+}
+
+/// No NUL and hardly any control characters, in UTF-8, UTF-16, UTF-32 or one legacy encoding.
 fn looks_like_text(sample: &[u8]) -> bool {
-    if sample.starts_with(b"\xff\xfe") || sample.starts_with(b"\xfe\xff") {
+    if sample.starts_with(b"\xff\xfe")
+        || sample.starts_with(b"\xfe\xff")
+        || sample.starts_with(b"\x00\x00\xfe\xff")
+    {
         return true;
     }
     let nul = sample.contains(&0);
@@ -855,6 +912,10 @@ pub(super) fn inferred(data: &[u8]) -> (&'static Encoding, usize) {
 /// The start of the text, decoded for telling formats apart.
 fn sample_text(data: &[u8]) -> Cow<'_, str> {
     let sample = &data[..data.len().min(SAMPLE)];
+    if let Some((_, le)) = utf32_bom(sample) {
+        let aligned = &sample[..sample.len() & !3];
+        return Cow::Owned(decode_utf32(aligned, le).0);
+    }
     let encoding = Encoding::for_bom(sample)
         .map(|(e, _)| e)
         .unwrap_or_else(|| match std::str::from_utf8(sample) {

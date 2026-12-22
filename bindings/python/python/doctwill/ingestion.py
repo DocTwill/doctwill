@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import sys
 import zipfile
 from collections.abc import Iterable, Iterator
 from contextlib import closing
@@ -29,7 +31,7 @@ from ._native import (
 from ._row_units import separate_tables
 from ._title import lead, title
 from ._units import place
-from ._workflows import add_workflows
+from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
 from .layout import DocumentGraph, _native_graph, _pages, _slides
@@ -84,19 +86,34 @@ def _spoken(warning, noted):
     return True
 
 
+class _Name:
+    """The name of a document without its folders, and its ending, as Path gives them."""
+
+    __slots__ = ("name", "suffix")
+
+    def __init__(self, name):
+        if os.sep != "/" or "/" in name or name[:1] in ("", "."):
+            path = Path(name)
+            self.name, self.suffix = path.name, path.suffix
+        else:
+            # Most names. They need no Path to take them apart.
+            dot = name.rfind(".")
+            self.name, self.suffix = name, name[dot:] if 0 < dot < len(name) - 1 else ""
+
+
 def _graph(doc, data, name, ocr, notes=()):
+    # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
+    # deck tells, as the notes of worksheet cells are in the passages of a workbook. The native reader gives
+    # them beside its document.
     meta = doc.metadata
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
     if fmt == "pptx" and ocr is None:
         deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
-        # The passages give the speaker notes of each shown slide: what the speaker says there is part of what
-        # the deck tells, as the notes of worksheet cells are in the passages of a workbook.
-        _slides(graph, deck, None, True, native=doc)
+        _slides(graph, deck, None, True, native=doc, notes=notes)
     elif fmt in ("docx", "pdf"):
         _pages(graph, name, ocr, doc)
     else:
-        # The native reader of a PPT deck gives the speaker notes of each shown slide beside its document.
         _native_graph(graph, name, ocr, doc, notes)
     return graph
 
@@ -111,9 +128,19 @@ class _Tokens:
     on memory; a line that fell out is counted again."""
 
     def __init__(self):
-        self.count = _TokenCounter() if count_tokens is _ordinary else count_tokens
-        self.line = lru_cache(maxsize=1 << 16)(self.count)
         self.last = ("", 0)
+        if count_tokens is _ordinary:
+            self.count = _TokenCounter()
+            self.lines = self.count.lines
+            return
+        self.count = count_tokens
+        line = lru_cache(maxsize=1 << 16)(count_tokens)
+
+        def lines(text):
+            parts = text.split("\n")
+            return sum(line(part) for part in parts if part) + len(parts) - 1
+
+        self.lines = lines
 
     def __call__(self, text):
         if "\n" not in text:
@@ -123,11 +150,9 @@ class _Tokens:
             return value
         at = len(known)
         if known and text[at : at + 1] == "\n" and text.startswith(known):
-            rest = text[at + 1 :]
+            value += 1 + self.lines(text[at + 1 :])
         else:
-            rest, value = text, -1
-        lines = rest.split("\n")
-        value += sum(self.line(line) for line in lines if line) + len(lines)
+            value = self.lines(text)
         self.last = (text, value)
         return value
 
@@ -157,13 +182,15 @@ def _timed(doc, graph, meta):
         )
 
 
-def _packets(doc, graph, size, kinds=None):
+def _packets(doc, graph, size, kinds=None, meta=None):
     # Coordinate maps, CAD vertex lists and fully cited formulas can be much
     # larger than their index passage. Keep the serialized evidence bounded
     # independently so metadata cannot force the text to use the whole budget.
-    if "video" in (meta := doc.metadata):
+    # Each look at the metadata of a document makes new objects of all of it.
+    meta = doc.metadata if meta is None else meta
+    if "video" in meta:
         _timed(doc, graph, meta)
-    source = AgentDocument(doc, graph)
+    source = AgentDocument(doc, graph, meta)
     tokens = _Tokens()
 
     def cost(s):
@@ -175,7 +202,7 @@ def _packets(doc, graph, size, kinds=None):
         return tokens(s)
 
     cost._byte_bound = True
-    cost._line_tokens = tokens.line
+    cost._line_tokens = tokens.lines
     cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
@@ -188,7 +215,7 @@ def _packets(doc, graph, size, kinds=None):
     room = tokens(name) + 1 if name else 0
     if room > size // 4:
         name, room = "", 0
-    budget = max(4096, size * 8)
+    budget = _packet_budget(size)
     packets = [
         p
         for p in source.chunks(
@@ -213,6 +240,12 @@ def _packets(doc, graph, size, kinds=None):
                 packet["index_text"] = index.removeprefix(f"Stored data · {ref.get('sheet')}\n")
     separate_tables(packets)
     return packets
+
+
+def _packet_budget(size):
+    # A valid chunk size can be close to the platform word limit. A
+    # serialized packet cannot have more bytes than a Python bytes object.
+    return min(sys.maxsize, max(4096, size * 8))
 
 
 def _finish(packet, name, texts, measure, size, budget):
@@ -257,12 +290,21 @@ def _renamed(value, key=None):
 
 def _linked(doc, name, size, count):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
-    flows = doc.metadata["workflows"]
-    if not (flows["procedures"] or flows["controls"]):
+    meta = doc.metadata
+    flows = meta.get("workflows")
+    if not flows or not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
-    graph = DocumentGraph(name.name, doc.metadata["sha256"])
-    sheets = {name: graph.add("sheet", name, {"sheet": name}) for name in doc.metadata["sheet_names"]}
+    graph = DocumentGraph(name.name, meta["sha256"])
+    sheet_names = list(meta.get("sheet_names") or ())
+    if not sheet_names:
+        sheet_names = list(
+            dict.fromkeys(
+                s for b in doc.blocks if isinstance(b.get("source"), dict) and (s := b["source"].get("sheet"))
+            )
+        )
+    sheets = {sheet: graph.add("sheet", sheet, {"sheet": sheet}) for sheet in sheet_names}
     add_workflows(graph, flows)
+    add_source(graph, flows, size, count_tokens)
     for block in graph.blocks:
         if block.kind != "procedure":
             continue
@@ -286,13 +328,21 @@ def _linked(doc, name, size, count):
                     sheet=sheet,
                     range=cells,
                 )
-    packets = _packets(doc, graph, size, frozenset({"procedure", "control"}))
+    packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}), meta)
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
-    budget = max(4096, size * 8)
+    budget = _packet_budget(size)
+    counter = _TokenCounter() if count_tokens is _ordinary else None
     for packet in packets:
         linked = packet.get("context_nodes", [])
-        if linked and count_tokens(json.dumps(packet, ensure_ascii=False)) > budget:
+        if not linked:
+            continue
+        # A text has at most as many tokens as bytes. Only a large packet needs the exact count.
+        text = json.dumps(packet, ensure_ascii=False)
+        fits = len(text.encode()) <= budget
+        if not fits:
+            fits = counter.fits(text, budget) if counter else count_tokens(text) <= budget
+        if not fits:
             packet["limitations"].append("Some linked context is omitted to fit the packet.")
             packet["context_omitted"] = packet.get("context_omitted", 0) + len(linked)
             packet["context_nodes"] = []
@@ -307,7 +357,7 @@ def _named(exc):
     return kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
 
-def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
+def _workbook(name, reader_name, size, notices, doc, packets, lost):
     """Passages of a workbook. The native reader writes those of the sheets and says what is missing."""
     meta = doc.metadata
     chunks = [ChunkPacket(packet, size, units) for packet, units in packets]
@@ -315,9 +365,9 @@ def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
         chunks += _linked(doc, reader_name, size, len(chunks))
     except Exception as exc:  # noqa: BLE001 - a damaged part costs its own passages, not the file
         lost.append("Macros are missing from the passages: " + _named(exc))
-    path = Path(name).name
+    title = _Name(name).name
     for chunk in chunks:
-        chunk["document"]["name"] = path
+        chunk["document"]["name"] = title
     return IngestedDocument(
         name,
         "partial" if lost or "video" in meta and meta.get("incomplete") else "ok" if chunks else "empty",
@@ -331,7 +381,16 @@ def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
     )
 
 
-def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_calls=32):
+def _one(
+    name,
+    data,
+    size,
+    ocr,
+    video=None,
+    max_video_seconds=None,
+    max_video_calls=32,
+    include_macro_source=False,
+):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
     fmt, notice = route(path.name, data)
@@ -356,10 +415,14 @@ def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_ca
             video=video,
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
+            include_macro_source=include_macro_source,
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
-        return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
-    if fmt in ("ppt", "pps"):
+        return _workbook(name, reader_name, size, notices, doc, packets, lost)
+    if fmt == "xls":
+        options["include_workflows"] = True
+        options["include_macro_source"] = include_macro_source
+    if fmt in ("pptx", "ppt", "pps"):
         doc, notes = Loader(**options)._deck(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []
@@ -368,8 +431,8 @@ def _one(name, data, size, ocr, video=None, max_video_seconds=None, max_video_ca
 
 def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     if book is not None:
-        return _workbook(name, reader_name, data, size, notices, doc, *book)
-    path = Path(name)
+        return _workbook(name, reader_name, size, notices, doc, *book)
+    path = _Name(name)
     meta = doc.metadata
     result = IngestedDocument(
         name,
@@ -385,10 +448,15 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "needs_ocr"
         result.warnings.append("No usable image transcription.")
         return result
+    linked = []
     try:
         graph = _graph(doc, data, reader_name, ocr, notes)
         graph.filename = path.name
-        result.chunks = _packets(doc, graph, size)
+        result.chunks = _packets(doc, graph, size, meta=meta)
+        if meta.get("format") == "xls" and "workflows" in meta:
+            linked = _linked(doc, reader_name, size, len(result.chunks))
+            for chunk in linked:
+                chunk["document"]["name"] = path.name
         result.warnings.extend(graph.warnings)
         if noted := {b.source["slide"] for b in graph.blocks if b.kind == "notes"}:
             # A slide that shows only its speaker notes has text in the passages. hidden_content still counts the
@@ -401,7 +469,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         graph = DocumentGraph(path.name, meta["sha256"])
         _native_graph(graph, reader_name, None, doc)
         result.chunks = _packets(doc, graph, size)
-    if not result.chunks and not meta.get("incomplete_svg"):
+    if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
         meta.get("incomplete")
@@ -415,6 +483,8 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         result.status = "partial"
         if not result.warnings:
             result.warnings.append("Review incomplete context or packet limitations.")
+    if linked:
+        result.chunks.extend(linked)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 
@@ -429,6 +499,7 @@ def ingest(
     max_video_calls: int = 32,
     workers: int | None = None,
     max_batch_bytes: int | None = None,
+    include_macro_source: bool = False,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
 
@@ -436,6 +507,10 @@ def ingest(
     TAR or iterable of individual inputs. chunk_size bounds passage text in
     ordinary o200k tokens (minimum 4, default 4096). Metadata is separate.
     Use packet.units for search or records() for one index text per packet.
+
+    include_macro_source adds the VBA source of macro workbooks with its line
+    numbers, behind the description of each macro. Source code can hold
+    passwords, server names and paths, so it is off by default.
 
     OCR and video readings are off by default. The optional recording limits
     are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
@@ -449,7 +524,11 @@ def ingest(
         stream = _parsed(
             source,
             Loader(
-                ocr=ocr, video=video, max_video_seconds=max_video_seconds, max_video_calls=max_video_calls
+                ocr=ocr,
+                video=video,
+                max_video_seconds=max_video_seconds,
+                max_video_calls=max_video_calls,
+                include_macro_source=include_macro_source,
             ),
             workers,
             max_batch_bytes,
@@ -469,7 +548,7 @@ def ingest(
                         raise error
                     reader, notice, doc, data, book, notes = parsed
                     notices = [notice] if notice else []
-                    result = _ingested(name, Path(reader), doc, data, book, chunk_size, ocr, notices, notes)
+                    result = _ingested(name, _Name(reader), doc, data, book, chunk_size, ocr, notices, notes)
                 except UnsupportedFormatError as exc:
                     result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
                 except LimitError as exc:

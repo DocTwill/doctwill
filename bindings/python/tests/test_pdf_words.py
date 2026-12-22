@@ -387,3 +387,90 @@ def test_points_that_the_page_draws_stay(tmp_path):
     words = content(path)
     assert words.count("Rate 4.76 percent") == 2
     assert re.search(r"123 ?\. ?45", words)
+
+
+def test_standard14_non_ascii_and_differences_use_afm_widths(tmp_path):
+    """Standard-14 fonts omitting /Widths must resolve Adobe Core-14 AFM widths
+    for non-ASCII WinAnsi/MacRoman/Standard and /Differences glyphs (such as
+    /ellipsis, /Eacute, /Ntilde, /eacute, /iacute, /oacute) so same-line Td
+    continuations neither insert spaces nor split words."""
+    times_diff_enc = (
+        b"<</Type/Encoding/Differences[133/ellipsis 201/Eacute 209/Ntilde 233/eacute 237/iacute 243/oacute]>>"
+    )
+    times_font = b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding 7 0 R>>"
+    lines = (
+        b"BT /F2 10 Tf 50 700 Td (\x85\x85\x85\x85\x85\x85 domicili) Tj 95.84 0 Td (o actual) Tj ET\n"
+        b"BT /F2 10 Tf 50 670 Td (B\xc9JAR PE\xd1ARANDA DE BRAC) Tj 139.17 0 Td (AMONTE) Tj ET\n"
+        b"BT /F2 10 Tf 50 640 Td (t\xedtulo est\xe9 a disp) Tj 65.28 0 Td (osici\xf3n) Tj ET\n"
+    )
+    path = page(
+        tmp_path / "std14_diff_widths.pdf",
+        lines,
+        {6: times_font, 7: times_diff_enc},
+        fonts=b"/F2 6 0 R",
+    )
+    out = doctwill.load(path).content
+    assert "domicilio actual" in out, out
+    assert "BRACAMONTE" in out, out
+    assert "disposición" in out, out
+
+
+def test_scaled_1tf_glyph_by_glyph_td_batches_upright_rotated_and_shadow(tmp_path):
+    """Producers like ArcGIS/Illustrator/Cairo set `/F 1 Tf` with a scaled `Tm`
+    and step each glyph with `tx 0 Td`. Intra-word `Td` moves must batch into
+    intact spans so upright words, 90-degree rotated labels, and drop-shadow
+    duplicates do not shatter into 1-char spans or leave `i`/`l`/`t` ghosts."""
+
+    def td_word(text_bytes, tm, kerns=None):
+        kerns = kerns or {}
+        extra_widths = {"-": 333, " ": 278}
+        ops = [b"BT /F1 1 Tf %b Tm" % tm]
+        for i, byte in enumerate(text_bytes):
+            ch = chr(byte)
+            ops.append(b"(%b) Tj" % bytes([byte]))
+            if i + 1 < len(text_bytes):
+                w = HELVETICA.get(ch, extra_widths.get(ch, 556)) / 1000.0 + kerns.get(i, 0.0)
+                ops.append(b"%.5f 0 Td" % w)
+        ops.append(b"ET\n")
+        return b" ".join(ops)
+
+    # 1. Upright 1 Tf scaled title with slight kerning before final 't' + number '250'.
+    title = td_word(b"d\xe9veloppement", b"14.16 0 0 14.16 80 700", kerns={11: 0.017})
+    num = td_word(b"250", b"9.84 0 0 9.84 400 700", kerns={0: -0.024, 1: 0.005})
+    # 2. Drop-shadow duplicated label at (-0.96, +0.96) pt offset.
+    shadow1 = td_word(b"Municipalit\xe9 de Saint-Sauveur", b"10.08 0 0 10.08 80 620")
+    shadow2 = td_word(b"Municipalit\xe9 de Saint-Sauveur", b"10.08 0 0 10.08 79.04 620.96")
+    # 3. 90-degree rotated labels drawn glyph-by-glyph with Td on an upright page.
+    rot1 = td_word(b"Zones inondables", b"0 14 -14 0 520 200")
+    rot2 = td_word(b"Saint-Sauveur", b"0 14 -14 0 545 200")
+    filler = b"".join(
+        b"BT /F1 10 Tf 80 %d Td (Upright map legend description line %02d.) Tj ET\n" % (580 - i * 18, i)
+        for i in range(25)
+    )
+    out = doctwill.load(
+        page(tmp_path / "td_glyphs.pdf", [title, num, shadow1, shadow2, rot1, rot2, filler])
+    ).content
+    assert "développement" in out, out
+    assert "250" in out, out
+    assert "Zones inondables" in out, out
+    assert "Saint-Sauveur" in out, out
+    assert "i i" not in out and "lit" not in out.replace("Municipalité", ""), out
+
+
+def test_invisible_ocr_courier_with_horizontal_scaling_preserves_word_spaces(tmp_path):
+    """Scanned OCR text layers (PubMed Central / Archive.org / ABBYY) emit
+    invisible (`3 Tr`) Courier words compressed with `Tz` (~50-65%) and positioned
+    word-by-word with `Td`. Space detection must scale by `Tz` and must not apply
+    visible monospace's 1.2x Courier cell-width margin to invisible OCR text."""
+    ocr = (
+        b"BT 3 Tr 50 700 Td /F2 9.90 Tf 58.00 Tz (an) Tj "
+        b"59.90 Tz -0.36 Ts 10.20 0 Td (adjustable) Tj "
+        b"62.40 Tz -0.42 Ts 37.86 0 Td (pressure) Tj "
+        b"63.47 Tz -0.48 Ts 31.80 0 Td (timing) Tj "
+        b"49.49 Tz -0.54 Ts 24.72 0 Td (circuit,) Tj "
+        b"/F2 9.80 Tf 63.27 Tz 25.86 0 Td (the) Tj "
+        b"58.00 Tz 13.50 0 Td (valve) Tj ET\n"
+    )
+    path = page(tmp_path / "ocr_courier_tz.pdf", ocr, {6: COURIER}, fonts=b"/F2 6 0 R")
+    out = doctwill.load(path).content
+    assert "an adjustable pressure timing circuit, the valve" in out, out

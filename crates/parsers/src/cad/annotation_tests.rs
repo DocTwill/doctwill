@@ -65,6 +65,11 @@ fn single_line_codes_are_signs_and_a_backslash_is_text() {
         // A position without a sign stays as stored, so no digit is lost.
         ("%%7%%176 %%999", "%%7° %%999"),
         ("10%%20 KG %%150", "10%%20 KG %%150"),
+        // AutoCAD \U+XXXX Unicode escapes decode while Windows paths stay literal.
+        (
+            r"C:\Users\Plan \U+65E5\U+672C\U+8A9E \U+20AC50 \U+ZZZZ",
+            r"C:\Users\Plan 日本語 €50 \U+ZZZZ",
+        ),
     ];
     let doc = drawing(cases.map(|(raw, _)| text(raw, "STANDARD")));
     assert_eq!(lines(&doc), cases.map(|(_, shown)| shown));

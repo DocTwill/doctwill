@@ -4,12 +4,15 @@ mod arcs;
 mod bitmap;
 mod emf;
 mod plus;
+mod sight;
 mod text;
+mod widths;
 mod wmf;
 mod words;
 pub(crate) use words::Words;
 
 use super::{Page, le16, le32, vector};
+use crate::office_cut::Crop;
 use doctwill_core::{Error, Limits, Result, invalid};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -101,6 +104,7 @@ enum Object {
     Pattern(Arc<image::RgbImage>),
     Font(Arc<Font>),
     Palette,
+    Region,
 }
 
 #[derive(Clone)]
@@ -116,6 +120,8 @@ struct State {
     ink: Color,
     paper: Color,
     opaque: bool,
+    /// A record says whether text paints its background.
+    told: bool,
     align: u32,
     world: Transform,
     window: Point,
@@ -126,6 +132,9 @@ struct State {
     current: Point,
     rule: FillRule,
     clip: Option<Arc<Mask>>,
+    /// What the clip surely shows, and the meta region, while the words are gathered.
+    shows: sight::Sight,
+    meta: sight::Sight,
 }
 
 impl Default for State {
@@ -142,6 +151,7 @@ impl Default for State {
             ink: Color::BLACK,
             paper: Color::WHITE,
             opaque: true,
+            told: false,
             align: 0,
             world: Transform::identity(),
             window: Point::zero(),
@@ -152,6 +162,8 @@ impl Default for State {
             current: Point::zero(),
             rule: FillRule::EvenOdd,
             clip: None,
+            shows: sight::Sight::default(),
+            meta: sight::Sight::default(),
         }
     }
 }
@@ -227,20 +239,18 @@ struct Drawing<'a> {
     intersection: Option<Intersection>,
     last_region: Option<(Vec<u8>, FillRule, Arc<Mask>)>,
     path: Option<PathBuilder>,
-    /// The runs of text, when the words of the drawing are wanted.
-    pieces: Option<Vec<words::Piece>>,
+    /// The runs of text and what may hide them, when the words of the drawing are wanted.
+    scene: Option<sight::Scene>,
     /// Runs that do not say which characters they draw.
     unread: usize,
-    /// Something has been painted, so a white letter can stand on it.
-    inked: bool,
     /// The size of the drawing in its pixels.
     frame: Point,
-    /// Something may hide part of the text, so the drawing gives none.
-    hidden: bool,
-    /// Runs left out because they stand on their own colour.
-    withheld: usize,
-    /// The colours of the solid fills painted so far, to six bits a channel.
-    fills: HashSet<[u8; 3]>,
+    /// A clip does not simply hold the whole drawing.
+    doubt: bool,
+    /// The width of the widest line, in pixels, while the words are gathered.
+    widest: f32,
+    /// Lines from this width on are followed too, because they can hide letters.
+    broad: Option<f32>,
 }
 
 impl<'a> Drawing<'a> {
@@ -270,13 +280,12 @@ impl<'a> Drawing<'a> {
             intersection: None,
             last_region: None,
             path: None,
-            pieces: None,
+            scene: None,
             unread: 0,
-            inked: false,
             frame: Point::zero(),
-            hidden: false,
-            withheld: 0,
-            fills: HashSet::new(),
+            doubt: false,
+            widest: 0.,
+            broad: None,
         }
     }
     fn begin(&mut self, size: Point, dpi: Option<u32>) -> Result<()> {
@@ -329,6 +338,9 @@ impl<'a> Drawing<'a> {
         Ok(())
     }
     fn geometry(&mut self, n: usize) -> Result<()> {
+        if self.canvas.is_none() {
+            return Ok(());
+        }
         self.segments = self.segments.saturating_add(n);
         if self.segments > self.limits.max_blocks.min(65536) {
             return Err(invalid("metafile segment limit exceeded"));
@@ -414,7 +426,7 @@ impl<'a> Drawing<'a> {
                 }
                 Some(Object::Pen(p)) => self.dc.pen = p.clone(),
                 Some(Object::Font(f)) => self.dc.font = Arc::clone(f),
-                Some(Object::Palette) => (),
+                Some(Object::Palette | Object::Region) => (),
                 None => self.miss(k),
             }
         }
@@ -422,11 +434,24 @@ impl<'a> Drawing<'a> {
     fn brush(&mut self, k: u32, style: u32, color: Color) -> Object {
         if style > 1 {
             self.miss(k);
+            if self.scene.is_some() {
+                return Self::pattern();
+            }
         }
         Object::Brush((style == 0).then_some(color))
     }
+    /// A brush whose colours are not looked at.
+    fn pattern() -> Object {
+        Object::Pattern(Arc::new(image::RgbImage::new(1, 1)))
+    }
+    /// The path that takes what is drawn now. Between its end and its use, lines are drawn at
+    /// once, which only the words of a drawing need to know.
+    fn open_path(&mut self) -> Option<&mut PathBuilder> {
+        let open = self.scene.is_none() || self.tracing();
+        self.path.as_mut().filter(|_| open)
+    }
     fn move_to(&mut self, point: Point) {
-        if let Some(path) = self.path.as_mut() {
+        if let Some(path) = self.open_path() {
             path.move_to(point.x, point.y);
         }
         self.dc.current = point;
@@ -434,11 +459,13 @@ impl<'a> Drawing<'a> {
     fn line_to(&mut self, point: Point) -> Result<()> {
         let from = self.dc.current;
         self.dc.current = point;
-        if let Some(path) = self.path.as_mut() {
+        if let Some(path) = self.open_path() {
             if path.is_empty() {
                 path.move_to(from.x, from.y);
             }
             path.line_to(point.x, point.y);
+        } else if self.canvas.is_none() && self.broad.is_none() {
+            self.drawn();
         } else {
             let mut path = PathBuilder::new();
             path.move_to(from.x, from.y);
@@ -451,6 +478,11 @@ impl<'a> Drawing<'a> {
     }
     fn shape(&mut self, path: Path, fill: bool, stroke: bool) -> Result<()> {
         if self.canvas.is_none() {
+            if let Some(active) = self.open_path() {
+                active.push_path(&path);
+            } else if stroke {
+                self.stroked(&path);
+            }
             return Ok(());
         }
         self.geometry(path.len())?;
@@ -542,6 +574,9 @@ impl<'a> Drawing<'a> {
         stroke: Option<&Stroke>,
     ) -> Result<()> {
         if self.canvas.is_none() {
+            if stroke.is_none() {
+                self.painted_path(path, t, color);
+            }
             return Ok(());
         }
         let rect = self.path_cost(path, t)?;
@@ -673,12 +708,27 @@ pub(crate) enum Drawn<'a> {
 
 /// The text of a metafile without painting it: the PDF it carries, or the lines
 /// of its text records.
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, enhanced: bool) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(
+    bytes: &'a [u8],
+    limits: &Limits,
+    enhanced: bool,
+    crop: Option<Crop>,
+) -> Result<Drawn<'a>> {
     if enhanced {
-        emf::words(bytes, limits)
+        emf::words(bytes, limits, crop)
     } else {
-        wmf::words(bytes, limits).map(Drawn::Records)
+        wmf::words(bytes, limits, crop).map(Drawn::Records)
     }
+}
+
+/// The words of a drawing from one walk over its records, or from a second one that follows its
+/// lines too, where one of them is wide enough to hide a letter.
+fn gathered<'a>(walk: impl Fn(Option<f32>) -> (Drawing<'a>, Result<()>)) -> Result<Words> {
+    let (mut drawing, mut walked) = walk(None);
+    if let Some(broad) = drawing.hiding() {
+        (drawing, walked) = walk(Some(broad));
+    }
+    drawing.words(walked)
 }
 
 /// Letters of the runs of one drawing that are kept for its words.
@@ -696,14 +746,7 @@ fn near(a: [u8; 3], b: [u8; 3]) -> bool {
 }
 
 impl Drawing<'_> {
-    /// While the words are gathered, a clip to `rect` hides nothing only when it
-    /// holds the whole drawing. Any other clip, or one that cannot be placed, may
-    /// hide part of the text.
-    fn clipped(&mut self, rect: Option<Rect>, t: Option<Transform>) {
-        if self.pieces.is_some() && !self.covers(rect, t) {
-            self.hidden = true;
-        }
-    }
+    /// Whether a clip to `rect` holds the whole drawing.
     fn covers(&self, rect: Option<Rect>, t: Option<Transform>) -> bool {
         let (Some(rect), Some(t)) = (rect, t) else {
             return false;
@@ -715,46 +758,33 @@ impl Drawing<'_> {
         let mut b = Point::from_xy(rect.right(), rect.bottom());
         t.map_point(&mut a);
         t.map_point(&mut b);
-        let (sx, sy) = (1. + 0.01 * self.frame.x, 1. + 0.01 * self.frame.y);
+        // A pixel is much of a drawing that is only a few pixels large.
+        let near = |size: f32| (1. + 0.01 * size).min(0.05 * size);
+        let (sx, sy) = (near(self.frame.x), near(self.frame.y));
         a.x.min(b.x) <= sx
             && a.y.min(b.y) <= sy
             && a.x.max(b.x) >= self.frame.x - sx
             && a.y.max(b.y) >= self.frame.y - sy
     }
-    /// While the words are gathered, a solid fill in `color` was painted.
-    fn filled(&mut self, color: Option<Color>) {
-        if self.pieces.is_some()
-            && let Some(color) = color
-            && self.fills.len() < 4096
-        {
-            self.fills.insert(level(color));
-        }
-    }
-    /// Letters in this colour may stand on a fill of the same colour.
-    fn on_fill(&self, color: Color) -> bool {
-        if self.fills.len() >= 4096 {
-            return true;
-        }
-        let [r, g, b] = level(color);
-        let around = |v: u8| v.saturating_sub(1)..=v.saturating_add(1).min(63);
-        around(r).any(|r| around(g).any(|g| around(b).any(|b| self.fills.contains(&[r, g, b]))))
-    }
-    /// The colour of a brush, by its handle, when it is a solid one.
-    fn brush_color(&self, id: u32) -> Option<Color> {
-        if id & 0x8000_0000 != 0 {
-            let n = id & 0x7fff_ffff;
-            let v = *[255u8, 192, 128, 64, 0].get(n as usize)?;
-            return Some(Color::from_rgba8(v, v, v, 255));
-        }
-        match self.objects.get(&id) {
-            Some(Object::Brush(color)) => *color,
-            _ => None,
-        }
-    }
-    /// Gather the runs of text while the records are walked once.
-    fn gather(&mut self, size: Point) {
-        self.pieces = Some(Vec::new());
+    /// Gather the runs of text while the records are walked once. A crop is a clip that no
+    /// record takes back. It is measured on the `frame` of the drawing, so without one it may
+    /// hide any part.
+    fn gather(&mut self, size: Point, crop: Option<Crop>, frame: bool) {
         self.frame = size;
+        let mut shown = size;
+        if let Some([left, top, right, bottom]) = crop {
+            self.doubt = true;
+            let part = [
+                left * size.x,
+                top * size.y,
+                (1. - right) * size.x,
+                (1. - bottom) * size.y,
+            ];
+            let some = frame && part[0] < part[2] && part[1] < part[3];
+            self.dc.meta = sight::Sight::only(some.then_some((part, true)));
+            shown = Point::from_xy(part[2] - part[0], part[3] - part[1]);
+        }
+        self.scene = Some(sight::Scene::sized(shown));
     }
     /// The words that the walk gathered. A record that could not be read ends
     /// the drawing there, and the words before it are kept.
@@ -766,66 +796,38 @@ impl Drawing<'_> {
             }
             Err(_) => true,
         };
-        let pieces = self.pieces.take().unwrap_or_default();
+        let scene = self.scene.take().unwrap_or_default();
+        let (pieces, hidden) = scene.settle(self.budget);
         Ok(Words {
             lines: words::lines(pieces),
             unread: self.unread,
             cut,
-            hidden: self.hidden,
-            withheld: self.withheld,
+            hidden,
+            doubt: self.doubt,
         })
     }
-    /// A run of text and where it starts, when the words are gathered. The run
-    /// counts only when it says which characters it draws and could be seen:
-    /// it starts on the drawing, its clip is not empty, and its letters are
-    /// not white on a drawing where nothing was painted yet.
+    /// A run of text and where it stands, when the words are gathered. It counts only when it
+    /// says which characters it draws and starts on the drawing; what else may hide it is
+    /// looked at once the whole drawing is known.
     fn keep(&mut self, text: &text::Text<'_>, letters: String) -> Result<()> {
-        if self.pieces.is_none() {
+        if self.scene.is_none() {
             return Ok(());
         }
         let font = Arc::clone(&self.dc.font);
-        if text.flags & 0x10 != 0 || font.charset == 2 {
-            self.unread += 1;
-            return Ok(());
-        }
-        if letters.trim().is_empty() {
-            return Ok(());
-        }
-        self.letters = self.letters.saturating_add(letters.len());
-        if self.letters > MAX_LETTERS {
-            return Err(invalid(
-                "metafile text exceeds the letters kept for its words",
-            ));
-        }
-        // Letters in the colour of a solid fill painted before them, white letters
-        // before anything was painted, and letters on a background of their own
-        // colour may not be seen. Where they stand is not known exactly, so the
-        // drawing gives no text at all.
-        let ink = self.dc.ink;
-        let white = |c: Color| c.red() > 0.95 && c.green() > 0.95 && c.blue() > 0.95;
-        let opaque = self.dc.opaque || text.flags & 2 != 0;
-        if self.on_fill(ink)
-            || (white(ink) && !self.inked)
-            || (opaque && near(level(self.dc.paper), level(ink)))
-        {
-            self.hidden = true;
-            self.withheld += 1;
-            return Ok(());
-        }
         if let Some(area) = text.area
-            && text.flags & 4 != 0
-            && (area.width() < 1. || area.height() < 1.)
+            && text.flags & 2 != 0
         {
-            return Ok(());
+            self.backed(area)?;
         }
-        let t = self.matrix()?;
         let height = if font.height == 0. {
             12.
         } else {
             font.height.abs()
         };
-        let advance: f32 = if text.advances.is_empty() {
-            // Without the advances of its letters, a wide letter is as wide as it is high.
+        let stored: Option<f32> =
+            (!text.advances.is_empty()).then(|| text.advances.iter().map(|a| a.x).sum());
+        // Without the advances of its letters, a wide letter is as wide as it is high.
+        let advance = stored.unwrap_or_else(|| {
             letters
                 .chars()
                 .map(|c| {
@@ -836,10 +838,47 @@ impl Drawing<'_> {
                     }
                 })
                 .sum()
+        });
+        let anchor = if self.dc.align & 1 != 0 {
+            let from = self.dc.current;
+            let t = self.matrix().unwrap_or_default();
+            let end = text.end(Point::from_xy(advance, 0.), font.angle, t);
+            self.dc.current = Point::from_xy(from.x + end.x, from.y + end.y);
+            from
         } else {
-            text.advances.iter().map(|a| a.x).sum()
+            text.at
         };
-        let turn = Transform::from_rotate(font.angle).post_concat(t);
+        let unread = text.flags & 0x10 != 0 || font.charset == 2;
+        self.unread += usize::from(unread);
+        // Such a run still covers what stood there before.
+        let blank = unread || letters.trim().is_empty();
+        if blank && !self.dc.opaque {
+            return Ok(());
+        }
+        if !blank {
+            self.letters = self.letters.saturating_add(letters.len());
+            if self.letters > MAX_LETTERS {
+                return Err(invalid(
+                    "metafile text exceeds the letters kept for its words",
+                ));
+            }
+        }
+        if let Some(area) = text.area
+            && text.flags & 4 != 0
+            && (area.width() < 1. || area.height() < 1.)
+        {
+            return Ok(());
+        }
+        let t = match self.matrix() {
+            Err(_) if blank => return Ok(()),
+            t => t?,
+        };
+        let (angle, scale) = text.stands(font.angle, t);
+        let turn = Transform::from_rotate(angle).post_concat(scale);
+        if turn.sx * turn.sy - turn.kx * turn.ky < 0. {
+            self.unplaced(letters);
+            return Ok(());
+        }
         let measure = |dx: f32, dy: f32| {
             let mut v = Point::from_xy(dx, dy);
             Transform::from_row(turn.sx, turn.ky, turn.kx, turn.sy, 0., 0.).map_point(&mut v);
@@ -859,34 +898,39 @@ impl Drawing<'_> {
             let n = unit.x.hypot(unit.y).max(f32::MIN_POSITIVE);
             Point::from_xy(unit.x / n, unit.y / n)
         };
-        let anchor = if self.dc.align & 1 != 0 {
-            self.dc.current
-        } else {
-            text.at
-        };
-        if self.dc.align & 1 != 0 {
-            let mut end = Point::from_xy(advance, 0.);
-            Transform::from_rotate(font.angle).map_point(&mut end);
-            self.dc.current = Point::from_xy(anchor.x + end.x, anchor.y + end.y);
-        }
         let mut at = anchor;
         t.map_point(&mut at);
-        let shift = match self.dc.align & 6 {
-            2 => -length,
-            6 => -length / 2.,
-            _ => 0.,
-        };
         // Across the baseline, towards the foot of the letters.
         let down = Point::from_xy(-along.y, along.x);
-        let lower = match self.dc.align & 24 {
+        let align = self.dc.align;
+        let lower = match align & 24 {
             24 => 0.,
             8 => -0.2 * size,
             _ => 0.8 * size,
         };
-        let start = Point::from_xy(
-            at.x + along.x * shift + down.x * lower,
-            at.y + along.y * shift + down.y * lower,
-        );
+        let body = |length: f32| {
+            let shift = match align & 6 {
+                2 => -length,
+                6 => -length / 2.,
+                _ => 0.,
+            };
+            sight::Body {
+                start: Point::from_xy(
+                    at.x + along.x * shift + down.x * lower,
+                    at.y + along.y * shift + down.y * lower,
+                ),
+                along,
+                down,
+                length,
+                size,
+            }
+        };
+        let known = body(length);
+        let below = self.ground(known, stored.is_some());
+        if blank {
+            return Ok(());
+        }
+        let start = known.start;
         let edge = size;
         if start.x < -edge
             || start.y < -edge
@@ -895,15 +939,42 @@ impl Drawing<'_> {
         {
             return Ok(());
         }
-        if let Some(pieces) = self.pieces.as_mut() {
-            pieces.push(words::Piece {
-                text: letters,
-                start,
-                along,
-                length,
-                height: size,
+        let reach = match stored {
+            Some(_) => known,
+            None => body(length * font.widest(letters.trim_end()) * height / advance),
+        };
+        // The rectangle of the record itself. Where the widths of the letters are not stored,
+        // only letters that would not even fit when narrow are surely cut.
+        let fits = text.flags & 4 == 0
+            || text.area.is_none_or(|area| {
+                let narrow = if stored.is_some() { 1. } else { 0.8 };
+                self.fits(area, t, body(length * narrow))
             });
+        let piece = |letters: &str, body: sight::Body| words::Piece {
+            text: letters.to_owned(),
+            start: body.start,
+            along,
+            length: body.length,
+            height: size,
+        };
+        // Of a run that is cut, the words that stand inside still show. A run that is read from
+        // right to left does not say which those are.
+        let backwards = text.flags & 0x80 != 0 || align & 0x100 != 0;
+        let (parts, rest) = if backwards || fits && self.clear(reach) {
+            Default::default()
+        } else {
+            let area = text.area.filter(|_| text.flags & 4 != 0);
+            let within = |body| area.is_none_or(|area| self.fits(area, t, body));
+            self.uncut(&letters, &text.advances, known, within)
+        };
+        if parts.is_empty() {
+            self.lettered(piece(&letters, known), reach, fits, below);
+            return Ok(());
         }
+        for (part, body) in parts {
+            self.lettered(piece(&letters[part], body), body, true, below);
+        }
+        self.concealed(rest);
         Ok(())
     }
 }

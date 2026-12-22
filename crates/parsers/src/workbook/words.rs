@@ -7,6 +7,7 @@ use super::{
     expression::{Node, Op, parse},
     formula::Corner,
 };
+use std::collections::HashSet;
 
 /// Bytes of one sentence. A longer one explains nothing.
 const LONG: usize = 700;
@@ -46,6 +47,60 @@ pub(super) fn brief(sentence: &str) -> String {
         }
     }
     text
+}
+
+/// The names in a text that are written as one word, each once and in the words that people use for
+/// them: `Safety_Stock`, `dueDate`. A search by words does not see those inside of the name. What
+/// stands between quotes is a text of its own.
+pub(super) fn spoken(text: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for part in text.split('“') {
+        let part = part.rsplit_once('”').map_or(part, |(_, after)| after);
+        for word in part.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if word.starts_with(char::is_alphabetic) && seen.insert(word) {
+                names.extend(words_of(word).filter(|words| !names.contains(words)));
+            }
+        }
+    }
+    names.join(", ")
+}
+
+/// The words of a name that writes several of them as one.
+fn words_of(name: &str) -> Option<String> {
+    let mixed = name.chars().any(char::is_lowercase);
+    let (mut words, mut before) = (vec![String::new()], '_');
+    // `Q1FY25` is a code, and the capital in `kWh` or `GmbH` begins no word.
+    let mut joined = name.trim_matches('_').contains('_');
+    let mut letters = name.chars().enumerate().peekable();
+    while let Some((i, c)) = letters.next() {
+        let last = std::mem::replace(&mut before, c);
+        if c == '_' {
+            words.push(String::new());
+            continue;
+        }
+        let next = letters.peek().map_or('_', |&(_, next)| next);
+        let after = last.is_lowercase() || mixed && last.is_numeric();
+        joined |= c.is_uppercase() && after && i > 1 && next.is_alphanumeric();
+        // The last capital of `myPDFReport` belongs to the next word.
+        let capital = c.is_uppercase()
+            && last.is_alphabetic()
+            && (!last.is_uppercase() || next.is_lowercase());
+        if capital || last != '_' && c.is_numeric() != last.is_numeric() {
+            words.push(String::new());
+        }
+        words.last_mut()?.push(c);
+    }
+    words.retain(|word| !word.is_empty());
+    if !joined || words.len() < 2 {
+        return None;
+    }
+    // `myPDFReport` keeps its `PDF`, but `SAFETY_STOCK` is written in small letters like all others.
+    let word = |word: String| match mixed && word.len() > 1 && !word.contains(char::is_lowercase) {
+        true => word,
+        false => word.to_lowercase(),
+    };
+    Some(words.into_iter().map(word).collect::<Vec<_>>().join(" "))
 }
 
 /// What the workbook calls the things that a formula names.
@@ -618,11 +673,13 @@ impl<'n> Teller<'n> {
         let name = plain(name).to_ascii_uppercase();
         // What a function gets is looked through only where that function does so.
         let through = std::mem::take(&mut self.through);
-        let rules: [Rule<'n>; 5] = [
+        let rules: [Rule<'n>; 7] = [
             Self::of_all,
             Self::logic,
             Self::totals,
             Self::forms,
+            Self::math_and_dates,
+            Self::arrays_and_choices,
             Self::found,
         ];
         let mut said = None;
@@ -876,6 +933,36 @@ impl<'n> Teller<'n> {
             ("CHAR", [code]) if matches!(number(code), Some(10 | 13)) => {
                 Ok(Some(atom("line break")))
             }
+            ("TEXTJOIN", [delim, _ignore, parts @ ..]) if !parts.is_empty() => {
+                let delim = self.part(delim)?;
+                let items = self.all(parts, Level::Phrase)?;
+                phrase(format!("{} joined with {delim}", list(items, "and")))
+            }
+            ("MID", [value, start, count]) => phrase(format!(
+                "{} characters of {} from character {}",
+                self.part(count)?,
+                self.part(value)?,
+                self.part(start)?
+            )),
+            ("SUBSTITUTE", [value, old, new]) => phrase(format!(
+                "{} with {} in place of {}",
+                self.part(value)?,
+                self.part(new)?,
+                self.part(old)?
+            )),
+            ("REPT", [value, count]) => phrase(format!(
+                "{} repeated {} times",
+                self.part(value)?,
+                self.part(count)?
+            )),
+            ("FIND" | "SEARCH", [what, value]) => phrase(format!(
+                "position of {} in {}",
+                self.part(what)?,
+                self.part(value)?
+            )),
+            ("TEXT", [value, Node::Number(format)]) => {
+                phrase(format!("{} written as “{format}”", self.part(value)?))
+            }
             ("TEXT", [value, Node::Text(format)]) => {
                 let format = self.quote(format).text;
                 phrase(format!("{} written as {format}", self.part(value)?))
@@ -893,6 +980,169 @@ impl<'n> Teller<'n> {
             ("HYPERLINK", [_, text]) => {
                 let text = self.value(text)?.within(Level::Join);
                 phrase(format!("link with the text {text}"))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    #[inline(never)]
+    fn math_and_dates(&mut self, name: &str, nodes: &[Node<'_>]) -> Told<Option<Said>> {
+        match (name, nodes) {
+            ("POWER", [base, exp]) => {
+                let base = self.value(base)?.within(Level::Phrase);
+                let exp = self.value(exp)?.within(Level::Phrase);
+                Ok(Some(Said {
+                    text: format!("{base} ^ {exp}"),
+                    level: Level::Power,
+                }))
+            }
+            ("FLOOR" | "FLOOR.MATH" | "FLOOR.PRECISE", [value, rest @ ..]) if rest.len() < 2 => {
+                let to = match rest.first() {
+                    None | Some(Node::Empty) => "a whole number".into(),
+                    Some(sig) => format!("multiples of {}", self.part(sig)?),
+                };
+                phrase(format!("{} rounded down to {to}", self.part(value)?))
+            }
+            (
+                "CEILING" | "CEILING.MATH" | "CEILING.PRECISE" | "ISO.CEILING",
+                [value, rest @ ..],
+            ) if rest.len() < 2 => {
+                let to = match rest.first() {
+                    None | Some(Node::Empty) => "a whole number".into(),
+                    Some(sig) => format!("multiples of {}", self.part(sig)?),
+                };
+                phrase(format!("{} rounded up to {to}", self.part(value)?))
+            }
+            ("MROUND", [value, mult]) => phrase(format!(
+                "{} rounded to the nearest multiple of {}",
+                self.part(value)?,
+                self.part(mult)?
+            )),
+            ("TRUNC", [value, rest @ ..]) if rest.len() < 2 => {
+                let to = match rest.first() {
+                    None | Some(Node::Empty) => "a whole number".into(),
+                    Some(places) => match number(places) {
+                        Some(0) => "a whole number".into(),
+                        Some(1) => "1 decimal".into(),
+                        Some(n) if n > 1 => format!("{n} decimals"),
+                        _ => format!("{} decimals", self.part(places)?),
+                    },
+                };
+                phrase(format!("{} truncated to {to}", self.part(value)?))
+            }
+            ("RANDBETWEEN", [low, high]) => phrase(format!(
+                "random whole number from {} to {}",
+                self.part(low)?,
+                self.part(high)?
+            )),
+            ("EDATE", [start, months]) => phrase(format!(
+                "{} shifted by {} months",
+                self.part(start)?,
+                self.part(months)?
+            )),
+            ("EOMONTH", [start, months]) => {
+                let start = self.part(start)?;
+                let text = match number(months) {
+                    Some(0) => format!("end of the month of {start}"),
+                    _ => format!("end of month {} months from {start}", self.part(months)?),
+                };
+                phrase(text)
+            }
+            ("WORKDAY", [start, days]) => phrase(format!(
+                "{} working days after {}",
+                self.part(days)?,
+                self.part(start)?
+            )),
+            ("NETWORKDAYS", [start, end]) => phrase(format!(
+                "working days from {} to {}",
+                self.part(start)?,
+                self.part(end)?
+            )),
+            ("DAYS", [end, start]) => phrase(format!(
+                "days from {} to {}",
+                self.part(start)?,
+                self.part(end)?
+            )),
+            ("DATE", [y, m, d]) => phrase(format!(
+                "date {}-{}-{}",
+                self.part(y)?,
+                self.part(m)?,
+                self.part(d)?
+            )),
+            ("DATEDIF", [start, end, Node::Text(unit)]) => {
+                let what = match unit.to_ascii_uppercase().as_str() {
+                    "Y" => "whole years",
+                    "M" => "whole months",
+                    "D" => "days",
+                    _ => return Ok(None),
+                };
+                phrase(format!(
+                    "{what} from {} to {}",
+                    self.part(start)?,
+                    self.part(end)?
+                ))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    #[inline(never)]
+    fn arrays_and_choices(&mut self, name: &str, nodes: &[Node<'_>]) -> Told<Option<Said>> {
+        match (name, nodes) {
+            ("SORT", [area]) => self.of("sorted values of", std::slice::from_ref(area)),
+            ("TRANSPOSE", [area]) => {
+                phrase(format!("rows and columns of {} swapped", self.area(area)?))
+            }
+            ("ANCHORARRAY", [cell]) => phrase(format!("spilled results of {}", self.part(cell)?)),
+            ("SINGLE", [inner]) => Ok(Some(self.value(inner)?)),
+            ("FILTER", [area, include, rest @ ..]) if rest.len() < 2 => {
+                let area = self.area(area)?;
+                let include = self.test(include)?.text;
+                let other = match rest.first() {
+                    None | Some(Node::Empty) => String::new(),
+                    Some(other) => {
+                        format!(", or {} where none", self.value(other)?.within(Level::Join))
+                    }
+                };
+                phrase(format!("{area} where {include}{other}"))
+            }
+            ("SWITCH", [expr, rest @ ..]) if rest.len() >= 2 => {
+                let expr = self.part(expr)?;
+                let mut arms = Vec::new();
+                let (pairs, remainder) = rest.as_chunks::<2>();
+                for [key, val] in pairs {
+                    let key = self.value(key)?.within(Level::Join);
+                    let val = self.value(val)?.within(Level::Or);
+                    arms.push(format!("if {key}: {val}"));
+                }
+                if let [default] = remainder {
+                    arms.push(format!(
+                        "otherwise {}",
+                        self.value(default)?.within(Level::Or)
+                    ));
+                }
+                choice(format!("by {expr}: {}", arms.join("; ")))
+            }
+            ("CHOOSE", [index, choices @ ..]) if !choices.is_empty() => {
+                let index = self.part(index)?;
+                let parts = self.all(choices, Level::Join)?;
+                phrase(format!("choice {index} from {}", list(parts, "or")))
+            }
+            ("LARGE" | "SMALL", [area, k]) => {
+                let which = if name == "LARGE" {
+                    "largest"
+                } else {
+                    "smallest"
+                };
+                let area = self.area(area)?;
+                let rank = match number(k) {
+                    Some(1) => format!("{which} of {area}"),
+                    Some(2) => format!("2nd {which} of {area}"),
+                    Some(3) => format!("3rd {which} of {area}"),
+                    Some(n) if n > 3 => format!("{n}th {which} of {area}"),
+                    _ => format!("entry {} ({which} first) of {area}", self.part(k)?),
+                };
+                phrase(rank)
             }
             _ => Ok(None),
         }
@@ -924,20 +1174,70 @@ impl<'n> Teller<'n> {
                 self.lookup(name == "VLOOKUP", value, area, at, rest.first())
             }
             ("XLOOKUP", [value, keys, results, rest @ ..])
-                if rest.len() < 2 && self.namer.aligned(keys, results) =>
+                if rest.len() <= 3 && self.namer.aligned(keys, results) =>
             {
-                let (results, keys) = (self.area(results)?, self.area(keys)?);
-                let value = self.part(value)?;
-                let other = match rest.first() {
-                    None | Some(Node::Empty) => String::new(),
-                    Some(other) => {
-                        let other = self.value(other)?.within(Level::Join);
-                        format!(", or {other} where there is none")
-                    }
-                };
-                phrase(format!("{results} where {keys} is {value}{other}"))
+                self.xlookup(value, keys, results, rest)
             }
-            ("INDEX", [area, Node::Call(inner, keys)])
+            ("INDEX", [area, rest @ ..]) if matches!(rest.len(), 1 | 2) => self.index(area, rest),
+            ("MATCH", [value, area, exact]) if number(exact) == Some(0) => {
+                let (value, area) = (self.part(value)?, self.area(area)?);
+                phrase(format!("position of {value} in {area}"))
+            }
+            ("XMATCH", [value, area, rest @ ..])
+                if rest.is_empty()
+                    || (rest.len() == 1
+                        && (matches!(rest[0], Node::Empty) || number(&rest[0]) == Some(0))) =>
+            {
+                let (value, area) = (self.part(value)?, self.area(area)?);
+                phrase(format!("position of {value} in {area}"))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    #[inline(never)]
+    fn xlookup(
+        &mut self,
+        value: &Node<'_>,
+        keys: &Node<'_>,
+        results: &Node<'_>,
+        rest: &[Node<'_>],
+    ) -> Told<Option<Said>> {
+        let mode = match rest.get(1) {
+            None | Some(Node::Empty) => Some(0),
+            Some(node) => number(node).filter(|n| matches!(n, -1..=2)),
+        };
+        let Some(mode) = mode else {
+            return Ok(None);
+        };
+        let tail = match rest.get(2) {
+            None | Some(Node::Empty) => "",
+            Some(node) if matches!(number(node), Some(1 | 2)) => "",
+            Some(node) if matches!(number(node), Some(-1 | -2)) => " (from the end)",
+            Some(_) => return Ok(None),
+        };
+        let (results, keys) = (self.area(results)?, self.area(keys)?);
+        let value = self.part(value)?;
+        let other = match rest.first() {
+            None | Some(Node::Empty) => String::new(),
+            Some(other) => {
+                let other = self.value(other)?.within(Level::Join);
+                format!(", or {other} where there is none")
+            }
+        };
+        let cond = match mode {
+            0 => format!("where {keys} is {value}"),
+            -1 => format!("at {value} or the next smaller entry of {keys}"),
+            1 => format!("at {value} or the next larger entry of {keys}"),
+            _ => format!("where {keys} fits {value}"),
+        };
+        phrase(format!("{results} {cond}{tail}{other}"))
+    }
+
+    #[inline(never)]
+    fn index(&mut self, area: &Node<'_>, rest: &[Node<'_>]) -> Told<Option<Said>> {
+        match rest {
+            [Node::Call(inner, keys)]
                 if plain(inner).eq_ignore_ascii_case("MATCH")
                     && keys.len() == 3
                     && number(&keys[2]) == Some(0)
@@ -946,13 +1246,52 @@ impl<'n> Teller<'n> {
                 let (area, keyed) = (self.area(area)?, self.area(&keys[1])?);
                 phrase(format!("{area} where {keyed} is {}", self.part(&keys[0])?))
             }
-            ("INDEX", [area, at]) if !matches!(at, Node::Empty) && number(at) != Some(0) => {
+            [Node::Call(row_fn, row_args), Node::Call(col_fn, col_args)]
+                if plain(row_fn).eq_ignore_ascii_case("MATCH")
+                    && plain(col_fn).eq_ignore_ascii_case("MATCH")
+                    && row_args.len() == 3
+                    && col_args.len() == 3
+                    && number(&row_args[2]) == Some(0)
+                    && number(&col_args[2]) == Some(0) =>
+            {
+                let area = self.area(area)?;
+                let (r_keys, r_val) = (self.area(&row_args[1])?, self.part(&row_args[0])?);
+                let (c_keys, c_val) = (self.area(&col_args[1])?, self.part(&col_args[0])?);
+                phrase(format!(
+                    "{area} at the row where {r_keys} is {r_val} and the column where {c_keys} is {c_val}"
+                ))
+            }
+            [Node::Call(row_fn, row_args), col]
+                if plain(row_fn).eq_ignore_ascii_case("MATCH")
+                    && row_args.len() == 3
+                    && number(&row_args[2]) == Some(0)
+                    && !matches!(col, Node::Empty)
+                    && number(col) != Some(0) =>
+            {
+                let (r_keys, r_val) = (self.area(&row_args[1])?, self.part(&row_args[0])?);
+                let n = number(col).filter(|&n| n > 0);
+                let picked = n.and_then(|n| part(area, n, true));
+                if n.is_some() && picked.is_none() && matches!(area, Node::Place { .. }) {
+                    return Ok(None);
+                }
+                match picked {
+                    Some(slice) if self.namer.aligned(&slice, &row_args[1]) => {
+                        phrase(format!("{} where {r_keys} is {r_val}", self.area(&slice)?))
+                    }
+                    Some(slice) => phrase(format!(
+                        "{} at the row where {r_keys} is {r_val}",
+                        self.area(&slice)?
+                    )),
+                    None => phrase(format!(
+                        "column {} of {} at the row where {r_keys} is {r_val}",
+                        self.part(col)?,
+                        self.area(area)?
+                    )),
+                }
+            }
+            [at] if !matches!(at, Node::Empty) && number(at) != Some(0) => {
                 let (area, at) = (self.area(area)?, self.part(at)?);
                 phrase(format!("entry {at} of {area}"))
-            }
-            ("MATCH", [value, area, exact]) if number(exact) == Some(0) => {
-                let (value, area) = (self.part(value)?, self.area(area)?);
-                phrase(format!("position of {value} in {area}"))
             }
             _ => Ok(None),
         }
@@ -1023,6 +1362,17 @@ impl<'n> Teller<'n> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_are_written_as_one_word_are_told_in_words() {
+        let text =
+            "tbl_Sales: dueDate − myPDFReport × SAFETY_STOCK + “not_this” ÷ dueDate + Größe_in_cm";
+        let names = "tbl sales, due date, my PDF report, safety stock, größe in cm";
+        assert_eq!(spoken(text), names);
+        // Words, codes and units are none.
+        let none = "Total of KPIs in B7:C9 − Q1FY25 × 12 kWh ÷ Qty2024 & GmbH · _x · TODAY(iPhone) + 2010_11";
+        assert_eq!(spoken(none), "");
+    }
 
     /// Names each area by its address.
     struct Plain;
@@ -1283,5 +1633,62 @@ mod tests {
             told,
             [true, true, true, true, false, false, true, true, false]
         );
+    }
+
+    #[test]
+    fn extended_lookup_rounding_date_text_and_dynamic_functions_read_as_words() {
+        for (formula, expected) in [
+            (
+                "INDEX(B2:D4,MATCH(I2,A2:A4,0),MATCH(D2,B1:D1,0))",
+                "B2:D4 at the row where A2:A4 is I2 and the column where B1:D1 is D2",
+            ),
+            (
+                "INDEX(B2:D4,MATCH(I2,A2:A4,0),2)",
+                "C2:C4 where A2:A4 is I2",
+            ),
+            (
+                "XLOOKUP(I3,A2:A4,B2:B4,\"Missing\",0,1)",
+                "B2:B4 where A2:A4 is I3, or “Missing” where there is none",
+            ),
+            (
+                "XLOOKUP(I3,A2:A4,B2:B4,,0,-1)",
+                "B2:B4 where A2:A4 is I3 (from the end)",
+            ),
+            ("XMATCH(A1,B1:B9)", "position of A1 in B1:B9"),
+            (
+                "SWITCH(A1,\"A\",1,\"B\",2,0)",
+                "by A1: if “A”: 1; if “B”: 2; otherwise 0",
+            ),
+            (
+                "CHOOSE(B1,\"Low\",\"Medium\",\"High\")",
+                "choice B1 from “Low”, “Medium” or “High”",
+            ),
+            ("CEILING.MATH(G2,10)", "G2 rounded up to multiples of 10"),
+            ("FLOOR.MATH(G4,50)", "G4 rounded down to multiples of 50"),
+            ("MROUND(G3,5)", "G3 rounded to the nearest multiple of 5"),
+            ("TRUNC(A1,2)", "A1 truncated to 2 decimals"),
+            ("POWER(A1,3)", "A1 ^ 3"),
+            ("EDATE(E2,D2)", "E2 shifted by D2 months"),
+            ("EOMONTH(E3,0)", "end of the month of E3"),
+            ("WORKDAY(E4,90)", "90 working days after E4"),
+            ("NETWORKDAYS(A1,B1)", "working days from A1 to B1"),
+            ("DATEDIF(A1,B1,\"Y\")", "whole years from A1 to B1"),
+            ("TEXTJOIN(\", \",TRUE,A2:A4)", "A2:A4 joined with “, ”"),
+            ("TEXT(B2,0)", "B2 written as “0”"),
+            ("MID(A1,2,4)", "4 characters of A1 from character 2"),
+            ("SUBSTITUTE(A1,\"-\",\"/\")", "A1 with “/” in place of “-”"),
+            ("REPT(\"*\",5)", "“*” repeated 5 times"),
+            ("LARGE(A1:A9,2)", "2nd largest of A1:A9"),
+            ("_xlfn.ANCHORARRAY(B2)", "spilled results of B2"),
+            ("_xlfn.SINGLE(A1:A4+0)", "A1:A4 + 0"),
+            ("SORT(A2:A5)", "sorted values of A2:A5"),
+            ("TRANSPOSE(A1:A4)", "rows and columns of A1:A4 swapped"),
+            (
+                "FILTER(A2:B9,B2:B9>0,\"none\")",
+                "A2:B9 where B2:B9 is more than 0, or “none” where none",
+            ),
+        ] {
+            assert_eq!(words(formula).as_deref(), Some(expected), "{formula}");
+        }
     }
 }

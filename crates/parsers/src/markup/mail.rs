@@ -266,6 +266,16 @@ impl Reader<'_, '_> {
                     .attribute("delsp")
                     .is_some_and(|d| d.eq_ignore_ascii_case("yes"));
                 text = Cow::Owned(unflow(raw, delete));
+            } else if is(part, "text", "calendar") {
+                text = Cow::Owned(calendar(raw));
+            } else if is(part, "text", "vcard") || is(part, "text", "x-vcard") {
+                text = Cow::Owned(vcard(raw));
+            } else if is(part, "text", "enriched") {
+                text = Cow::Owned(enriched(raw, false));
+            } else if is(part, "text", "richtext") {
+                text = Cow::Owned(enriched(raw, true));
+            } else if raw.contains('\r') {
+                text = Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"));
             }
             let text = text.trim();
             if !text.is_empty() {
@@ -277,15 +287,562 @@ impl Reader<'_, '_> {
     }
 }
 
-/// Delivery reports include structured text, then either the original
-/// message or its headers (RFC 3462, RFC 3464 and RFC 6533).
+/// Delivery and disposition reports include structured text (RFC 3462,
+/// RFC 3464, RFC 3798 and RFC 6533), iMIP invitations carry `text/calendar`
+/// events (RFC 5545 and RFC 6047), and plain-text formats such as CSV, TSV
+/// and Markdown read directly.
 fn readable(part: &MessagePart) -> bool {
     is(part, "text", "plain")
         || is(part, "text", "html")
+        || is(part, "text", "enriched")
+        || is(part, "text", "richtext")
+        || is(part, "text", "calendar")
+        || is(part, "text", "vcard")
+        || is(part, "text", "x-vcard")
+        || is(part, "text", "csv")
+        || is(part, "text", "tab-separated-values")
+        || is(part, "text", "markdown")
         || is(part, "text", "rfc822-headers")
         || is(part, "message", "delivery-status")
         || is(part, "message", "global-delivery-status")
+        || is(part, "message", "disposition-notification")
+        || is(part, "message", "global-disposition-notification")
         || is(part, "message", "global-headers")
+}
+
+/// Render RFC 1896 `text/enriched` (and RFC 1341 `text/richtext` when `richtext`
+/// is true) into plain text: unescape `<<` (or `<lt>`), strip formatting commands
+/// along with `<param>` and `<comment>` bodies, honor `<nofill>`/`<nl>`/`<np>`,
+/// and fold soft line breaks.
+fn enriched(raw: &str, richtext: bool) -> String {
+    let text = if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut param_depth = 0usize;
+    let mut comment_depth = 0usize;
+    let mut nofill_depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let visible = param_depth == 0 && comment_depth == 0;
+        if bytes[i] == b'<' {
+            if !richtext && bytes.get(i + 1) == Some(&b'<') {
+                if visible {
+                    out.push('<');
+                }
+                i += 2;
+                continue;
+            }
+            let end_limit = (i + 63).min(bytes.len());
+            if let Some(rel_end) = bytes[i + 1..end_limit].iter().position(|&b| b == b'>') {
+                let inner = &text[i + 1..i + 1 + rel_end];
+                let closing = inner.starts_with('/');
+                let name = inner.strip_prefix('/').unwrap_or(inner);
+                if !name.is_empty()
+                    && name.len() <= 60
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    if name.eq_ignore_ascii_case("param") {
+                        if closing {
+                            param_depth = param_depth.saturating_sub(1);
+                        } else {
+                            param_depth = param_depth.saturating_add(1);
+                        }
+                    } else if name.eq_ignore_ascii_case("comment") {
+                        if closing {
+                            comment_depth = comment_depth.saturating_sub(1);
+                        } else {
+                            comment_depth = comment_depth.saturating_add(1);
+                        }
+                    } else if name.eq_ignore_ascii_case("nofill")
+                        || (richtext && name.eq_ignore_ascii_case("verbatim"))
+                    {
+                        if closing {
+                            nofill_depth = nofill_depth.saturating_sub(1);
+                        } else {
+                            nofill_depth = nofill_depth.saturating_add(1);
+                        }
+                    } else if richtext && !closing && visible {
+                        if name.eq_ignore_ascii_case("lt") {
+                            out.push('<');
+                        } else if name.eq_ignore_ascii_case("nl") {
+                            out.push('\n');
+                        } else if name.eq_ignore_ascii_case("np") {
+                            out.push_str("\n\n");
+                        }
+                    }
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+            if visible {
+                out.push('<');
+            }
+            i += 1;
+        } else if bytes[i] == b'\n' {
+            let mut count = 0usize;
+            while i < bytes.len() && bytes[i] == b'\n' {
+                count += 1;
+                i += 1;
+            }
+            if visible {
+                if nofill_depth > 0 {
+                    for _ in 0..count {
+                        out.push('\n');
+                    }
+                } else if richtext || count == 1 {
+                    if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                        out.push(' ');
+                    }
+                } else {
+                    for _ in 0..(count - 1).min(2) {
+                        out.push('\n');
+                    }
+                }
+            }
+        } else {
+            let rest = &text[i..];
+            let next = rest.find(['<', '\n']).unwrap_or(rest.len());
+            if visible {
+                out.push_str(&rest[..next]);
+            }
+            i += next;
+        }
+    }
+    out
+}
+
+/// Unfold RFC 6350 `text/vcard` / `text/x-vcard` cards and extract human-readable
+/// contact fields while skipping binary payloads (`PHOTO`, `KEY`, `LOGO`, `SOUND`).
+fn vcard(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        if let Some(rest) = line.strip_prefix([' ', '\t'])
+            && let Some(prev) = lines.last_mut()
+        {
+            prev.push_str(rest);
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    let mut cards: Vec<String> = Vec::new();
+    let mut in_card = false;
+    let mut fields: Vec<String> = Vec::new();
+    let mut has_fn = false;
+    let mut fallback_name: Option<String> = None;
+    let flush = |cards: &mut Vec<String>,
+                 fields: &mut Vec<String>,
+                 has_fn: &mut bool,
+                 fallback_name: &mut Option<String>| {
+        if !*has_fn && let Some(name) = fallback_name.take() {
+            fields.insert(0, format!("Name: {name}"));
+        }
+        *has_fn = false;
+        *fallback_name = None;
+        if !fields.is_empty() {
+            cards.push(fields.join("\n"));
+            fields.clear();
+        }
+    };
+    let split_semicolons = |val: &str| {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut escaped = false;
+        for (i, b) in val.bytes().enumerate() {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b';' {
+                out.push(unescape_ics(val[start..i].trim()));
+                start = i + 1;
+            }
+        }
+        out.push(unescape_ics(val[start..].trim()));
+        out
+    };
+    let join_structured = |val: &str| {
+        split_semicolons(val)
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for line in &lines {
+        let Some((head, value)) = split_ics_property(line) else {
+            continue;
+        };
+        let mut parts = split_ics_params(head).into_iter();
+        let raw_name = parts.next().unwrap_or_default().trim();
+        let name = raw_name.rsplit('.').next().unwrap_or(raw_name);
+        let params: Vec<&str> = parts.collect();
+        if name.eq_ignore_ascii_case("BEGIN") && value.trim().eq_ignore_ascii_case("VCARD") {
+            flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+            in_card = true;
+            continue;
+        }
+        if name.eq_ignore_ascii_case("END") && value.trim().eq_ignore_ascii_case("VCARD") {
+            flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+            in_card = false;
+            continue;
+        }
+        if !in_card {
+            continue;
+        }
+        let binary = params.iter().any(|p| {
+            let p = p.trim();
+            p.eq_ignore_ascii_case("ENCODING=B")
+                || p.eq_ignore_ascii_case("ENCODING=BASE64")
+                || p.eq_ignore_ascii_case("BASE64")
+        });
+        if binary {
+            continue;
+        }
+        let val = value.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match name.to_ascii_uppercase().as_str() {
+            "FN" => {
+                has_fn = true;
+                fields.push(format!("Name: {}", unescape_ics(val)));
+            }
+            "N" if fallback_name.is_none() => {
+                let parts = split_semicolons(val);
+                let family = parts.first().map(String::as_str).unwrap_or("");
+                let given = parts.get(1).map(String::as_str).unwrap_or("");
+                let additional = parts.get(2).map(String::as_str).unwrap_or("");
+                let combined: Vec<&str> = [given, additional, family]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !combined.is_empty() {
+                    fallback_name = Some(combined.join(" "));
+                }
+            }
+            "ORG" => {
+                let org = join_structured(val);
+                if !org.is_empty() {
+                    fields.push(format!("Organization: {org}"));
+                }
+            }
+            "TITLE" => fields.push(format!("Title: {}", unescape_ics(val))),
+            "ROLE" => fields.push(format!("Role: {}", unescape_ics(val))),
+            "EMAIL" => fields.push(format!("Email: {}", unescape_ics(val))),
+            "TEL" => fields.push(format!("Phone: {}", unescape_ics(val))),
+            "ADR" => {
+                let addr = join_structured(val);
+                if !addr.is_empty() {
+                    fields.push(format!("Address: {addr}"));
+                }
+            }
+            "URL" => fields.push(format!("URL: {}", unescape_ics(val))),
+            "NOTE" => fields.push(format!("Note: {}", unescape_ics(val))),
+            "BDAY" => fields.push(format!("Birthday: {}", unescape_ics(val))),
+            _ => {}
+        }
+    }
+    flush(&mut cards, &mut fields, &mut has_fn, &mut fallback_name);
+    cards.join("\n\n")
+}
+
+/// Unfold RFC 5545 §3.1 lines and extract readable fields from VEVENT, VTODO,
+/// and VJOURNAL components without VTIMEZONE/VALARM boilerplate.
+fn calendar(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        if let Some(rest) = line.strip_prefix([' ', '\t'])
+            && let Some(prev) = lines.last_mut()
+        {
+            prev.push_str(rest);
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    let mut events: Vec<String> = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut fields: Vec<String> = Vec::new();
+    let mut attendees: Vec<String> = Vec::new();
+    let flush =
+        |events: &mut Vec<String>, fields: &mut Vec<String>, attendees: &mut Vec<String>| {
+            if !attendees.is_empty() {
+                fields.push(format!("Attendees: {}", attendees.join(", ")));
+                attendees.clear();
+            }
+            if !fields.is_empty() {
+                events.push(fields.join("\n"));
+                fields.clear();
+            }
+        };
+    for line in &lines {
+        let Some((head, value)) = split_ics_property(line) else {
+            continue;
+        };
+        let mut parts = split_ics_params(head).into_iter();
+        let name = parts.next().unwrap_or_default().trim();
+        let params: Vec<&str> = parts.collect();
+        if name.eq_ignore_ascii_case("BEGIN") {
+            let kind = value.trim().to_ascii_uppercase();
+            if matches!(kind.as_str(), "VEVENT" | "VTODO" | "VJOURNAL") {
+                flush(&mut events, &mut fields, &mut attendees);
+            }
+            stack.push(kind);
+            continue;
+        }
+        if name.eq_ignore_ascii_case("END") {
+            let kind = value.trim().to_ascii_uppercase();
+            if matches!(kind.as_str(), "VEVENT" | "VTODO" | "VJOURNAL") {
+                flush(&mut events, &mut fields, &mut attendees);
+            }
+            if stack.last().is_some_and(|top| top == &kind) {
+                stack.pop();
+            }
+            continue;
+        }
+        if !matches!(
+            stack.last().map(String::as_str),
+            Some("VEVENT" | "VTODO" | "VJOURNAL")
+        ) {
+            continue;
+        }
+        let val = value.trim();
+        if val.is_empty() {
+            continue;
+        }
+        let param = |key: &str| {
+            params.iter().find_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                k.trim()
+                    .eq_ignore_ascii_case(key)
+                    .then(|| v.trim().trim_matches('"'))
+                    .filter(|v| !v.is_empty())
+            })
+        };
+        match name.to_ascii_uppercase().as_str() {
+            "SUMMARY" => fields.push(format!("Summary: {}", unescape_ics(val))),
+            key @ ("DTSTART" | "DTEND" | "DUE") => {
+                let label = match key {
+                    "DTSTART" => "Start",
+                    "DTEND" => "End",
+                    _ => "Due",
+                };
+                let zone = param("TZID").map_or(String::new(), |tz| format!(" ({tz})"));
+                fields.push(format!("{label}: {}{zone}", ics_date(val)));
+            }
+            "DURATION" => fields.push(format!("Duration: {}", ics_duration(val))),
+            "RRULE" => fields.push(format!("Repeats: {}", ics_repeats(val))),
+            "LOCATION" => fields.push(format!("Location: {}", unescape_ics(val))),
+            "STATUS" => fields.push(format!("Status: {}", unescape_ics(val))),
+            "ORGANIZER" => fields.push(format!("Organizer: {}", ics_person(val, param("CN")))),
+            "ATTENDEE" => attendees.push(ics_person(val, param("CN"))),
+            "DESCRIPTION" => fields.push(format!("Description: {}", unescape_ics(val))),
+            _ => {}
+        }
+    }
+    flush(&mut events, &mut fields, &mut attendees);
+    if events.is_empty() {
+        lines.join("\n")
+    } else {
+        events.join("\n\n")
+    }
+}
+
+fn split_ics_property(line: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    for (i, b) in line.bytes().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b':' if !quoted => return Some((&line[..i], &line[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_ics_params(head: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, b) in head.bytes().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b';' if !quoted => {
+                parts.push(&head[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&head[start..]);
+    parts
+}
+
+fn ics_person(value: &str, cn: Option<&str>) -> String {
+    let addr = if value
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+    {
+        &value[7..]
+    } else {
+        value
+    }
+    .trim();
+    match cn {
+        Some(name) if !addr.is_empty() && !name.eq_ignore_ascii_case(addr) => {
+            format!("{name} <{addr}>")
+        }
+        Some(name) => name.to_owned(),
+        None => addr.to_owned(),
+    }
+}
+
+/// `20240307T090000Z` as `2024-03-07 09:00 UTC` (RFC 5545 §3.3.4 and §3.3.5). Any other text stays.
+fn ics_date(value: &str) -> String {
+    let (moment, zone) = match value.strip_suffix(['Z', 'z']) {
+        Some(moment) => (moment, " UTC"),
+        None => (value, ""),
+    };
+    let (date, time) = match moment.split_once(['T', 't']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (moment, None),
+    };
+    let digits = |text: &str, n| text.len() == n && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(date, 8) || !time.is_none_or(|time| digits(time, 6)) {
+        return value.to_owned();
+    }
+    let mut out = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+    if let Some(time) = time {
+        out += &format!(" {}:{}", &time[..2], &time[2..4]);
+        if &time[4..] != "00" {
+            out += &format!(":{}", &time[4..]);
+        }
+        out += zone;
+    }
+    out
+}
+
+/// `P1DT2H30M` as `1 d 2 h 30 min` (RFC 5545 §3.3.6). Any other text stays.
+fn ics_duration(value: &str) -> String {
+    let mut parts = vec![];
+    let mut number = String::new();
+    let mut time = false;
+    for c in value.trim_start_matches('+').chars() {
+        let unit = match c.to_ascii_uppercase() {
+            'P' if parts.is_empty() && number.is_empty() => continue,
+            'T' if number.is_empty() => {
+                time = true;
+                continue;
+            }
+            '0'..='9' => {
+                number.push(c);
+                continue;
+            }
+            'W' => "weeks",
+            'D' => "d",
+            'H' => "h",
+            'M' if time => "min",
+            'S' => "s",
+            _ => return value.to_owned(),
+        };
+        if number.is_empty() {
+            return value.to_owned();
+        }
+        if number.bytes().any(|b| b != b'0') {
+            parts.push(format!("{number} {unit}"));
+        }
+        number.clear();
+    }
+    match parts.is_empty() || !number.is_empty() {
+        true => value.to_owned(),
+        false => parts.join(" "),
+    }
+}
+
+/// `FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=5` as `every 2 weeks, on Monday, 5 times` (RFC 5545
+/// §3.3.10). Parts that a calendar seldom has stay as they are.
+fn ics_repeats(value: &str) -> String {
+    let parts = value.split(';').filter_map(|part| part.split_once('='));
+    let parts: Vec<_> = parts
+        .map(|(key, value)| (key.trim().to_ascii_uppercase(), value.trim()))
+        .collect();
+    let find = |name: &str| parts.iter().find(|(key, _)| key == name).map(|part| part.1);
+    let every = find("INTERVAL").filter(|n| *n != "1");
+    let often = |word: &str, unit: &str| match every {
+        Some(n) => format!("every {n} {unit}"),
+        None => word.to_owned(),
+    };
+    let mut out = vec![];
+    for (key, value) in &parts {
+        out.push(match (&**key, value.to_ascii_uppercase().as_str()) {
+            ("FREQ", "DAILY") => often("daily", "days"),
+            ("FREQ", "WEEKLY") => often("weekly", "weeks"),
+            ("FREQ", "MONTHLY") => often("monthly", "months"),
+            ("FREQ", "YEARLY") => often("yearly", "years"),
+            // Which day begins a week says nothing on its own.
+            ("INTERVAL" | "WKST", _) => continue,
+            ("BYDAY", days) => {
+                let days = days.split(',').map(|day| {
+                    let at = day.len().saturating_sub(2);
+                    let (place, day) = day.split_at_checked(at).unwrap_or(("", day));
+                    let names = [
+                        ("MO", "Monday"),
+                        ("TU", "Tuesday"),
+                        ("WE", "Wednesday"),
+                        ("TH", "Thursday"),
+                        ("FR", "Friday"),
+                        ("SA", "Saturday"),
+                        ("SU", "Sunday"),
+                    ];
+                    let name = names.iter().find(|(short, _)| *short == day);
+                    let name = name.map_or(day, |name| name.1);
+                    match place.trim_start_matches('+') {
+                        "" => name.to_owned(),
+                        "1" => format!("first {name}"),
+                        "2" => format!("second {name}"),
+                        "3" => format!("third {name}"),
+                        "4" => format!("fourth {name}"),
+                        "-1" => format!("last {name}"),
+                        place => format!("{name} number {place}"),
+                    }
+                });
+                format!("on {}", days.collect::<Vec<_>>().join(", "))
+            }
+            ("COUNT", n) => format!("{n} times"),
+            ("UNTIL", _) => format!("until {}", ics_date(value)),
+            _ => format!("{key}={value}"),
+        });
+    }
+    match out.is_empty() {
+        true => value.to_owned(),
+        false => out.join(", "),
+    }
+}
+
+/// RFC 5545 §3.3.11 text unescaping (`\n`/`\N`, `\,`, `\;`, `\\`).
+fn unescape_ics(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n' | 'N') => out.push('\n'),
+                Some(',') => out.push(','),
+                Some(';') => out.push(';'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether a part holds a picture: by its type, or by its first bytes when
@@ -313,14 +870,16 @@ fn exists(date: &DateTime) -> bool {
     date.is_valid() && date.day <= days
 }
 
-/// Whether a part has the given type, where no type means plain text.
+/// Whether a part has the given type, where no type or bare `text` without a
+/// subtype means plain text (RFC 2045 §5.2).
 fn is(part: &MessagePart, kind: &str, subtype: &str) -> bool {
     match part.content_type() {
         Some(found) => {
             found.ctype().eq_ignore_ascii_case(kind)
-                && found
-                    .subtype()
-                    .is_some_and(|found| found.eq_ignore_ascii_case(subtype))
+                && match found.subtype() {
+                    Some(sub) => sub.eq_ignore_ascii_case(subtype),
+                    None => kind == "text" && subtype == "plain",
+                }
         }
         None => kind == "text" && subtype == "plain",
     }
@@ -333,7 +892,12 @@ fn shown(part: &MessagePart) -> bool {
     let attached = disposition.is_some_and(|d| d.is_attachment());
     let inline = disposition.is_some_and(|d| d.is_inline());
     let named = part.attachment_name().is_some();
-    (is(part, "text", "plain") || is(part, "text", "html")) && !attached && (inline || !named)
+    (is(part, "text", "plain")
+        || is(part, "text", "html")
+        || is(part, "text", "enriched")
+        || is(part, "text", "richtext"))
+        && !attached
+        && (inline || !named)
 }
 
 /// How a reader knows a part that is not read: by its file name, else by its
@@ -521,9 +1085,10 @@ fn hidden_pictures(
         let PartType::Html(text) = &part.body else {
             continue;
         };
-        let (text, _) = shallow::prepare(text);
+        let (text, changes) = shallow::prepare(text);
         let tree = parser.html_to_tree(&text)?;
-        let mut unseen = unseen::Unseen::find(&tree.root());
+        let source = changes.styled.then_some(&*text);
+        let mut unseen = unseen::Unseen::find(&tree.root(), source);
         let _page = unseen.enter();
         let mut pending = vec![Node::Html(tree.root())];
         let mut refs = HashSet::new();
@@ -871,5 +1436,44 @@ mod tests {
         );
         assert_eq!(unflow("日本 \n語", true), "日本語");
         assert_eq!(unflow(" From here", false), "From here");
+    }
+
+    #[test]
+    fn calendars_write_dates_as_people_do() {
+        for (value, text) in [
+            ("20240307T090000Z", "2024-03-07 09:00 UTC"),
+            ("20240307T090015", "2024-03-07 09:00:15"),
+            ("20240307", "2024-03-07"),
+            ("7 March", "7 March"),
+            ("2024é307", "2024é307"),
+            ("20240307T09é0", "20240307T09é0"),
+        ] {
+            assert_eq!(ics_date(value), text);
+        }
+        for (value, text) in [
+            ("PT1H", "1 h"),
+            ("P1DT2H30M0S", "1 d 2 h 30 min"),
+            ("P2W", "2 weeks"),
+            ("P1M", "P1M"),
+            ("PT", "PT"),
+            ("-PT5M", "-PT5M"),
+        ] {
+            assert_eq!(ics_duration(value), text);
+        }
+        for (value, text) in [
+            ("FREQ=DAILY;WKST=SU;COUNT=3;INTERVAL=1", "daily, 3 times"),
+            (
+                "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20240401T220000Z",
+                "every 2 weeks, on Monday, Wednesday, until 2024-04-01 22:00 UTC",
+            ),
+            (
+                "FREQ=MONTHLY;BYDAY=-1FR,2TU,é",
+                "monthly, on last Friday, second Tuesday, é",
+            ),
+            ("FREQ=YEARLY;BYMONTH=5", "yearly, BYMONTH=5"),
+            ("often", "often"),
+        ] {
+            assert_eq!(ics_repeats(value), text);
+        }
     }
 }

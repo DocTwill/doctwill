@@ -24,7 +24,7 @@ python -m pip install doctwill
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -93,18 +93,22 @@ F7: =MAX(0,E7-D7) → 4
 
 Macro Purchasing.CreateOrder (lines 1–9) · sub
 Starts when you click the button “Create order” at H3 on sheet Stock
-• for each iteration, reads column F of sheet Stock, in a row found at run time (line 5)
-• if the condition holds during the loop, calls AddLine (line 5)
-…
-• writes to Order!B2 (line 7)
+• for each r from 4 to 7 (line 4):
+  • if To order (column F of sheet Stock, row r) is more than 0, calls AddLine with r (line 5)
+    Purchasing.AddLine (lines 11–16). This procedure writes Part (column A of sheet Stock, row r) to column A of sheet Order, row n.
+• writes today's date to Date (Order!B2) (line 7)
 • shows a message “The order is ready. Check it before you send it.” (line 8)
-Line 5 has unresolved actions or runtime values.
+The names of columns stand in row 3 of sheet Stock.
 ~~~
 
-A macro's description says what the macro reads, writes and starts, and which button starts it; it does not yet say
-under which conditions or with which values. A formula's result is the one that Excel stored. Hidden sheets, rows,
-columns and values stay out of the text; the document counts the hidden sheets, and the hidden rows and columns that
-hold something. [Workbooks](docs/industry.md#excel-and-erp)
+A macro's description says what the macro tests, repeats, reads, writes and starts, names columns by their headings
+where the sheet makes that certain, and says what starts it: a button on a sheet, a Ribbon control, or an event of the
+workbook, a sheet or a form, with the captions of the form's controls. `include_macro_source=True` adds the source code
+with its line numbers; it is off by default, because code can hold passwords and paths. The passages also hold
+conditional formatting, input rules, linked controls, named values and formulas, and Power Query queries and data
+connections, with passwords, paths and the data written into a query left out. A formula's result is the one that Excel
+stored. Hidden sheets, rows, columns and values stay out of the text; the document counts the hidden sheets, and the
+hidden rows and columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, on 120 questions of the blind set about the formulas and macros of workbooks, from 53 makers, Tika
 with its extraction of macros switched on answers more of them, within the measuring error, and `ingest()` is ahead of
@@ -146,7 +150,8 @@ scores the text of a PDF page, which is what `load()` gives, while `ingest()` gi
 bold marks the highest share or the lowest time, memory or count as shown here, and equal values are all bold; rows of
 right answers have no bold, because no second judge graded the answers and the rules allow no claim on them. We ran
 PyMuPDF4LLM on PDF, the format it is made for: its numbers are those of PDF files. DocTwill's numbers were measured with
-0.3.1, the version that `pip install` gives; see [Before you trust these numbers](#before-you-trust-these-numbers).
+0.3.1; `pip install doctwill` gives 0.3.2, which is being measured in the same way, and its numbers will replace these;
+see [Before you trust these numbers](#before-you-trust-these-numbers).
 
 The other readers: [Apache Tika](https://tika.apache.org/) 3.3.1, the Java toolkit that extracts text and metadata from
 many file types, here with its default settings and OCR off; [Xberg](https://github.com/xberg-io/xberg) 1.5.5, formerly
@@ -317,7 +322,7 @@ Typical examples. The [full list](docs/convert.md#what-goes-in) has every name, 
 | PDF | Text in reading order, headings, tables with and without lines, captions, page places; running heads, running feet and page numbers that the file proves leave the text and are listed in `metadata["page_furniture"]`; text inside a placed graphic is a block of its own; OCR on request |
 | DOCX, DOC, ODT, RTF | Headings, lists, tables with merged cells, text boxes, footnotes, comments |
 | PPTX, PPT, PPS, ODP | Slides in order, tables, grouped shapes; charts of PPTX as tables of the values that the file stores for them, while a chart in PPT and PPS stays an embedded object and one in ODP is left out ([Charts](docs/tables.md#charts)); hidden slides are counted, not read. `ingest()` and `convert(..., to="chunks")` give the speaker notes of each shown PPTX, PPT and PPS slide after its text, as passages labelled `Notes`; `load()` counts them, and the notes of ODP are only counted |
-| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas and macros of XLSX and XLSM |
+| XLSX, XLSM, XLS, ODS | Visible sheets, table regions, shown number formats, text boxes; charts of XLSX and XLSM as tables of the values that the file stores for them, of XLS only by their title, of ODS not at all ([Charts](docs/tables.md#charts)); formulas, conditional formatting, Power Query and macros of XLSX and XLSM, and VBA macros of XLS |
 | PBIX, PBIT, PBIP, PBIR, BIM, TMDL | Power BI: report pages with the title, kind and fields of each visual; tables, columns, measures with formulas, relationships, queries; the stored rows of the visible columns of a PBIX ([guide](docs/powerbi.md)) |
 | DWG, DXF | Sheets, views, texts, tables, blocks, attributes, dimensions, layers, objects |
 | CSV, TSV, JSON, JSONL | Records with their line or row |
@@ -341,7 +346,7 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.3.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) includes it for Linux (x86-64 and ARM64), macOS
+[0.3.2 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;

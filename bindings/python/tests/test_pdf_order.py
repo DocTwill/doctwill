@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 import doctwill
+import pytest
 from test_pdf_characters import stream, write
 
 H = 792
@@ -371,6 +372,20 @@ def test_two_narrow_columns_painted_across_the_page_are_read_one_after_the_other
     assert key(" ".join(left)) + key(" ".join(right)) in key(text), text
 
 
+@pytest.mark.parametrize("across", [True, False], ids=["across", "one after the other"])
+@pytest.mark.parametrize("columns", [1, 2])
+def test_a_line_that_ends_with_a_space_gets_no_second_one(tmp_path, columns, across):
+    texts = [[line + " " for line in column(17 * c)] for c in range(columns)]
+    lines = [
+        t(60 + 260 * c, 90 + 11 * n, line) for c, text in enumerate(texts) for n, line in enumerate(text)
+    ]
+    if across:
+        lines = [line for n in range(len(texts[0])) for line in lines[n :: len(texts[0])]]
+    text, _ = read(tmp_path / "a.pdf", b"".join(lines))
+    assert key(" ".join(line for text in texts for line in text)) in key(text), text
+    assert "  " not in text
+
+
 def codes(rows, cols, code, across=True):
     """A table without rules whose fields are painted one by one: row by row, or column by column."""
     cells = [(r, c) for r in range(rows) for c in range(cols)]
@@ -464,3 +479,151 @@ def test_numbers_of_a_table_that_stand_evenly_stay_in_their_columns(tmp_path):
     text = doctwill.load(page(tmp_path / "evenly.pdf", content)).content
     table = [line for line in text.splitlines() if line.startswith("|") and "---" not in line]
     assert [[c.strip() for c in line.strip("|").split("|")] for line in table] == [list(r) for r in rows]
+
+
+def test_two_column_paper_full_width_title_and_authors_stay_together(tmp_path):
+    """A full-width centered title, author line with superscript affiliation marks,
+    and email line drawn as multiple word spans above a two-column academic body
+    must stay intact in reading order above both columns, not be sliced across the
+    body gutter."""
+    content = b""
+    # Full-width centered title drawn as separate TJ/Tj word spans bridging x=306.
+    x = 80.0
+    for word in ("Trace-based", "Just-in-Time", "Type", "Specialization", "for", "Dynamic"):
+        content += t(x, 76, word, 16, b"F2")
+        x += width(word, 16) + 5.0
+    content += t(265, 98, "Languages", 16, b"F2")
+
+    # Author line with raised affiliation marks bridging x=306.
+    x = 82.0
+    authors = [
+        ("Alice North", "*"),
+        (", Bob South", "*"),
+        (", Carol East", "+"),
+        (", Dave West", "*"),
+        (", Eve Center", "+"),
+    ]
+    for name, mark in authors:
+        content += t(x, 134, name, 11)
+        x += width(name, 11)
+        content += t(x + 0.5, 130.5, mark, 7)
+        x += width(mark, 7) + 1.0
+
+    # Centered email line bridging x=306.
+    content += t(105, 158, "{alice,bob,carol,dave,eve}", 9)
+    content += t(105 + width("{alice,bob,carol,dave,eve}", 9) + 1.0, 158, "@example.org", 9)
+
+    # Dense two-column body below (left col x=54..262, right col x=320..528, gutter=291).
+    left_lines = [f"Left column line {n:02d} explains loop tracing." for n in range(1, 26)]
+    right_lines = [f"Right column line {n:02d} reports speedups well." for n in range(1, 26)]
+    for n, (l_txt, r_txt) in enumerate(zip(left_lines, right_lines, strict=True)):
+        y = 220 + n * 14
+        content += t(54, y, l_txt, 8.5)
+        content += t(320, y, r_txt, 8.5)
+
+    text, _ = read(tmp_path / "two_col_paper.pdf", content)
+    flat = key(text)
+    title_key = key("Trace-based Just-in-Time Type Specialization for Dynamic Languages")
+    authors_key = key("Alice North Bob South Carol East Dave West Eve Center")
+    email_key = key("alice bob carol dave eve example org")
+    left_key = key(" ".join(left_lines))
+    right_key = key(" ".join(right_lines))
+    assert title_key in flat, f"title split in:\n{text[:800]}"
+    assert authors_key in flat, f"authors split in:\n{text[:800]}"
+    assert email_key in flat, f"email split in:\n{text[:800]}"
+    assert (
+        flat.index(title_key)
+        < flat.index(authors_key)
+        < flat.index(email_key)
+        < flat.index(left_key)
+        < flat.index(right_key)
+    ), text[:1000]
+
+
+def told(name, seed, lines, room=230):
+    """Prose whose lines each hold a word of their own."""
+    out = []
+    for n, line in enumerate(column(seed, lines, room - width(name + "00 ")), 1):
+        first, _, rest = line.partition(" ")
+        out.append(f"{first} {name}{n:02d} {rest}".strip())
+    return out
+
+
+def test_a_quotation_in_large_letters_between_two_columns_cuts_neither(tmp_path):
+    """The columns go on beside it with shorter lines. Taken for a title over both of them it would
+    part the page in two, and each column would be read in two pieces."""
+    left = told("west", 0, 16) + told("mid", 5, 7, 150) + told("low", 9, 17)
+    right = told("east", 17, 16) + told("far", 23, 7, 150) + told("end", 31, 17)
+    content = b""
+    for n in range(40):
+        content += t(60, 80 + 11.5 * n, left[n])
+        content += t(400 if 16 <= n < 23 else 320, 80 + 11.5 * n, right[n])
+    for n, words in enumerate(("Nobody had seen", "the harbour that", "quiet before")):
+        content += t(222, 80 + 11.5 * (17.5 + 2 * n), words, 18, b"F2")
+    text, _ = read(tmp_path / "quotation.pdf", content)
+    names = re.compile(r"\b(?:west|mid|low|east|far|end)\d\d\b")
+    assert names.findall(text) == names.findall(" ".join(left + right)), text
+
+
+def test_tall_stretched_brace_and_display_numeral_do_not_pull_adjacent_prose_lines(tmp_path):
+    """A vertically stretched grouping brace or oversized display numeral standing
+    beside multiple lines of body prose must not pull those prose lines (or their
+    leading glyphs) onto its baseline as if they were raised superscripts, while
+    genuine superscripts on the same page still stay inline."""
+    content = b""
+    # Stretched left curly brace (14pt font * 9x vertical Tm = 126pt tall) at y_pdf=540 (top=252).
+    content += b"BT /F1 14.0 Tf 1.0 0 0 9.0 30.00 540.00 Tm ({) Tj ET\n"
+
+    # Four prose lines painted glyph-by-glyph beside the stretched brace (y_pdf=596..554).
+    brace_lines = [
+        "alpha chamber pressure sensor reading forty bar",
+        "beta manifold intake valve clearance seven mm",
+        "gamma coolant pump impeller speed twelve rpm",
+        "delta exhaust baffle bracket torque nine nm",
+    ]
+    for idx, line in enumerate(brace_lines):
+        y_top = 196 + idx * 14
+        x = 56.0
+        for ch in line:
+            content += t(x, y_top, ch, 9.0)
+            x += width(ch, 9.0)
+
+    # Oversized 36pt display numeral beside a 3-line 10pt callout ending in a short 1-word line,
+    # all slightly above the numeral's baseline (so none share its baseline by coincidence).
+    content += t(40.0, 344.0, "01", 36.0, b"F2")
+    callout_lines = [
+        "Inspect every gasket before reassembly.",
+        "Record serial numbers in the ledger.",
+        "Done.",
+    ]
+    for idx, line in enumerate(callout_lines):
+        content += t(86.0, 314.0 + idx * 12.0, line, 10.0)
+
+    # Real raised superscripts on the same page must remain attached to their bases.
+    content += t(40.0, 400.0, "Check the 3", 10.0)
+    sx = 40.0 + width("Check the 3", 10.0)
+    for ch in "rd":
+        content += t(sx, 396.0, ch, 6.5)
+        sx += width(ch, 6.5)
+    content += t(sx + 2.0, 400.0, "valve now.", 10.0)
+
+    doc = doctwill.load(page(tmp_path / "tall_brace.pdf", content))
+    flat = key(doc.content)
+    for line in brace_lines:
+        assert key(line) in flat, f"line shredded: {line!r}\n{doc.content}"
+    for line in callout_lines:
+        assert key(line) in flat, f"callout line broken: {line!r}\n{doc.content}"
+    assert key(" ".join(callout_lines)) in flat, f"callout split by numeral:\n{doc.content}"
+    assert key("Check the 3rd valve now.") in flat, doc.content
+
+
+def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
+    """Quartz writes Hebrew so: the spacing takes back more than a letter is wide.
+
+    The box of such a run has a negative width. The page was refused when the run also ended with a blank.
+    """
+    words = ["drawkcab", "sdrow owt", "enil a", "txet fo", "sdrow", "erom", "dna", "tsal"]
+    runs = [(x, 200 + 14 * row, word + " ") for row, word in enumerate(words) for x in (250, 520)]
+    painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
+    doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
+    assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())

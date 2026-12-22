@@ -14,6 +14,7 @@ All Python `Loader` arguments are keyword-only. Use the same keywords on `load` 
 | `table_style` | `"minimal_html"` | Choose `"minimal_html"`, `"styled_html"` or `"markdown_grid"` for rendered tables. |
 | `include_table_cells` | `False` | Keep sparse [table cell records](tables.md) and merge anchors. |
 | `include_formulas`, `include_workflows` | `False` | Request workbook formulas or static workflow information. No macro runs. |
+| `include_macro_source` | `False` | Add the source code of macros to the workflow information. It can hold [passwords, names and paths](industry.md#the-source-code-of-macros). |
 | `location_markers` | `False` | Add page, slide or sheet comments to Markdown. Block positions are UTF-8 byte offsets. |
 | `extract_images` | `False` | Export supported images as base64 PNG data. For standalone images or whole PDF pages, [`to_png()`](ocr.md#any-image-as-png) returns PNG bytes. |
 | `image_references` | `False` | Request PDF image locations without exporting their pixels. |
@@ -125,6 +126,9 @@ with closing(Loader().batch("inbox", workers=8, max_batch_bytes=256 << 20)) as b
 Use `Loader.batch_files(paths, ...)` for a list in its original order. `batch` walks a
 directory in sorted depth-first order, or an archive in member order. The CLI
 equivalent is `doctwill inbox -f batch --workers 8 --max-batch-bytes 268435456`.
+Both go by the [names of the files](convert.md#what-goes-in): in a directory `batch` passes over
+a file with an unknown extension, and in an archive such a member gives an error item.
+`ingest` and `convert_all` try every file and tell its format by the content.
 A folder or a list can hold any number of files: `max_entries` counts the
 members of an archive only, as its listing comes from the data itself. The walk
 does not follow links. A folder mounted inside itself gives one error item and

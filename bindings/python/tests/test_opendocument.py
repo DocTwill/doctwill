@@ -15,6 +15,7 @@ NAMES = {
 }
 SPACES = " ".join(f'xmlns:{k}="urn:oasis:names:tc:opendocument:xmlns:{v}:1.0"' for k, v in NAMES.items())
 SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
 def load(fmt, body, styles="", common=None, **options):
@@ -89,7 +90,7 @@ def test_cell_text_keeps_its_words_apart(fmt):
         "a b",
         "a link",
         "a" + " " * 256 + "b",
-        "list\none\ntwo",
+        "list\n- one\n- two",
     ]
 
 
@@ -106,9 +107,217 @@ def test_text_document_in_order():
     )
     doc = load("odt", body)
     assert doc.content == (
-        "## 1. Goods in\n\nBefore\tit\n\n| k | v |\n| --- | --- |\n| a | 1 |\n\nAfter\n\npoint"
+        "## 1. Goods in\n\nBefore\tit\n\n| k | v |\n| --- | --- |\n| a | 1 |\n\nAfter\n\n- point"
     )
     assert [b["source"]["element"] for b in doc.blocks] == [1, 2, 3, 3, 4, 5]
+
+
+def entries(*parts, style="", **attributes):
+    keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    name = f' text:style-name="{style}"' if style else ""
+    return f"<text:list{name}{keys}>{''.join(parts)}</text:list>"
+
+
+def entry(*parts, **attributes):
+    keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    parts = "".join(part if part.startswith("<") else p(part) for part in parts)
+    return f"<text:list-item{keys}>{parts}</text:list-item>"
+
+
+def numbered(level, kind, name="list-level-style-number", **attributes):
+    keys = "".join(f' style:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    keys = keys.replace("style:display-levels", "text:display-levels")
+    keys = keys.replace("style:start-value", "text:start-value")
+    return f'<text:{name} text:level="{level}" style:num-format="{kind}"{keys}/>'
+
+
+LISTS = "".join(
+    f'<text:list-style style:name="{name}">{levels}</text:list-style>'
+    for name, levels in {
+        "Steps": numbered(1, "1", num_suffix=".")
+        + numbered(2, "a", num_suffix=")")
+        + numbered(3, "i", num_prefix="(", num_suffix=")"),
+        "Clauses": numbered(1, "1") + numbered(2, "1", display_levels=2, num_suffix="."),
+        "Rules": numbered(1, "1", num_list_format="Rule %1%:") + numbered(2, "A", num_list_format="%1%-%2%"),
+        "Late": numbered(1, "1", num_suffix=".", start_value=3),
+        "Letters": numbered(1, "a", num_suffix="."),
+        "Doubled": numbered(1, "A", num_suffix=".", num_letter_sync="true"),
+        "Counted": numbered(1, "一, 二, 三, ...", num_suffix="、"),
+        "Dots": "".join(
+            f'<text:list-level-style-bullet text:level="{n}" text:bullet-char="{sign}"/>'
+            for n, sign in ((1, "•"), (2, "o"))
+        ),
+        "Dashes": numbered(1, "", num_suffix="–"),
+        "Plain": numbered(1, "") + numbered(2, ""),
+    }.items()
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        (
+            entries(
+                entry("open", entries(entry("seal"), entry("dial", entries(entry("deep"))))),
+                entry("start", "and wait"),
+                entry("stop"),
+                style="Steps",
+            ),
+            "1. open\n    a) seal\n    b) dial\n        (i) deep\n2. start\n\n    and wait\n\n3. stop",
+        ),
+        (
+            entries(entry("one", entries(entry("two"))), entry("three"), style="Dots"),
+            "- one\n    - two\n- three",
+        ),
+        (entries(entry("one", entries(entry("two")))), "- one\n    - two"),
+        (
+            entries(
+                entry("a", entries(entry("b"), entry("c"))), entry("d", entries(entry("e"))), style="Clauses"
+            ),
+            "1 a\n    1.1. b\n    1.2. c\n2 d\n    2.1. e",
+        ),
+        (
+            entries(entry("a", entries(entry("b"))), entry("c"), style="Rules"),
+            "Rule 1: a\n    1-A b\nRule 2: c",
+        ),
+        # Levels that hold only a deeper list show no label and count as begun.
+        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "1.1. deep\n2 top"),
+        # A list goes on where another one stopped, if it says so and looks the same.
+        (
+            entries(entry("a"), entry("b"), style="Steps")
+            + p("words")
+            + entries(entry("c"), style="Steps", continue_numbering="true")
+            + entries(entry("d"), style="Steps")
+            + entries(entry("e"), style="Dots", continue_numbering="true")
+            + entries(entry("f"), style="Steps", continue_numbering="true"),
+            "1. a\n2. b\n\nwords\n\n3. c\n1. d\n- e\n2. f",
+        ),
+        (
+            entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
+            + entries(entry("b"), style="Clauses")
+            + entries(entry("c"), style="Steps", continue_list="x"),
+            "1. a\n1 b\n2. c",
+        ),
+        (
+            entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
+            + entries(entry("d"), style="Late"),
+            "5. a\n6. b\n9. c\n3. d",
+        ),
+        # The second list of an entry counts from its start, and an empty entry counts too.
+        (
+            entries(
+                entry("a", entries(entry("b"), entry("<text:p/>"), entry("c")), entries(entry("d"))),
+                style="Steps",
+            ),
+            "1. a\n    a) b\n    c) c\n    a) d",
+        ),
+        (
+            entries(entry("y", start_value=26), entry("z"), entry("y"), style="Letters")
+            + entries(entry("y", start_value=26), entry("z"), entry("y"), style="Doubled"),
+            "z. y\naa. z\nab. y\nZ. y\nAA. z\nBB. y",
+        ),
+        (entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"), "十一、 甲方\n十二、 乙方"),
+        (entries(entry("a"), entry("b"), style="Dashes"), "- a\n- b"),
+        # An entry can have a look of its own. It counts with the others, and a list in it looks as before.
+        (
+            entries(
+                entry("a"),
+                entry("b", entries(entry("c")), style_override="Clauses"),
+                entry("d"),
+                style="Steps",
+            ),
+            "1. a\n2 b\n    a) c\n3. d",
+        ),
+        (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
+        (
+            entries("<text:list-header>" + p("Title") + "</text:list-header>", entry("a"), style="Steps"),
+            "Title\n\n1. a",
+        ),
+        # Impress writes a list for every change of style, with empty levels around its entry.
+        (
+            entries(entry("a"), style="Dots")
+            + entries(entry(entries(entry("b"))), style="Dots")
+            + entries(entry(entries(entry(entries(entry("c"))), entry("d"))), entry("e"), style="Dots"),
+            "- a\n    - b\n        - c\n    - d\n- e",
+        ),
+        # A label that the file writes itself is not doubled.
+        (entries(entry("<text:p><text:number>7.</text:number>a</text:p>"), style="Steps"), "7. a"),
+        # What stands between two entries ends the list, and code would begin four spaces in.
+        (
+            entries(entry("a", table(row("k")), entries(entry("b")), "c"), entry("d"), style="Steps"),
+            "1. a\n\n| k |\n| --- |\n\na) b\n\n    c\n\n2. d",
+        ),
+    ],
+)
+def test_lists_keep_their_labels_and_depth(body, content):
+    assert load("odt", body, LISTS).content == content
+    # The styles can also stand with the shared ones.
+    assert load("odt", body, common=f"<office:styles>{LISTS}</office:styles>").content == content
+
+
+def test_a_column_of_automatic_numbers_shows_them():
+    def number(text="<text:p/>", **attributes):
+        return tag("table-cell", entries(entry(text), style="Steps", **attributes))
+
+    grid = table(
+        row("No.", "Part"),
+        row(number(), "Valve"),
+        row(number(continue_numbering="true"), "Pump"),
+        row(number("Tank", continue_numbering="true"), ""),
+    )
+    lines = load("odt", grid, LISTS).content.splitlines()
+    assert lines[2:] == ["| 1. | Valve |", "| 2. | Pump |", "| 3. Tank |  |"]
+
+
+def test_headings_have_the_numbers_of_the_outline():
+    def heading(level, text, style="", **attributes):
+        keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+        return f'<text:h text:outline-level="{level}" text:style-name="{style}"{keys}>{text}</text:h>'
+
+    outline = "".join(numbered(n, "1", "outline-level-style", display_levels=n) for n in (1, 2))
+    common = f"<office:styles><text:outline-style>{outline}</text:outline-style></office:styles>"
+    off = '<style:style style:name="Off" style:family="paragraph" style:list-style-name=""/>'
+    off += '<style:style style:name="Quiet" style:family="paragraph" style:parent-style-name="Off"/>'
+    body = (
+        heading(1, "Scope")
+        + heading(2, "Parts")
+        + heading(2, "Terms")
+        + heading(3, "Short")
+        + heading(1, "Preface", is_list_header="true")
+        + heading(1, "Annex", "Quiet")
+        + heading(1, "Rules")
+        + heading(2, "First")
+        + heading(1, "Later", restart_numbering="true", start_value=7)
+        + entries(entry(heading(2, "Listed")), style="Steps")
+        + heading(1, "<text:number>9</text:number>Own")
+    )
+    assert load("odt", body, off + LISTS, common).content.split("\n\n") == [
+        "# 1 Scope",
+        "## 1.1 Parts",
+        "## 1.2 Terms",
+        "### Short",
+        "# Preface",
+        "# Annex",
+        "# 2 Rules",
+        "## 2.1 First",
+        "# 7 Later",
+        "## 1. Listed",
+        "# 9 Own",
+    ]
+    assert load("odt", heading(1, "Scope"), common=common.replace('"1"', '""')).content == "# Scope"
+
+
+def test_passages_keep_the_depth_of_a_list(tmp_path):
+    body = entries(entry("one", entries(entry("two", entries(entry("three"))))), entry("four"), style="Steps")
+    path = tmp_path / "list.odt"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "content.xml",
+            f"<office:document-content {SPACES}><office:automatic-styles>{LISTS}</office:automatic-styles>"
+            f"<office:body><office:text>{body}</office:text></office:body></office:document-content>",
+        )
+    (item,) = doctwill.ingest([path])
+    assert item.chunks[0]["text"] == "1. one\n    a) two\n        (i) three\n2. four"
 
 
 def test_what_stands_beside_a_paragraph_is_read_once():
@@ -132,7 +341,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         )
     )
     assert load("odt", body).content == (
-        "In 2019 costs rose\n\nSource: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
+        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
     )
 
 
@@ -337,6 +546,106 @@ def test_slide_tables_and_hidden_slides():
     assert [b["source"] for b in doc.blocks] == [{"type": "slide", "slide": n} for n in (1, 1, 1, 3)]
     assert len(doc.tables) == 1 and doc.metadata["slide_count"] == 3
     assert "<!-- slide 3 -->\n\nThree" in doc.content
+
+
+def test_the_title_of_a_slide_heads_it():
+    def frame(text, kind="", extra=""):
+        keys = f' presentation:class="{kind}"' if kind else ""
+        return f"<draw:frame{keys}{extra}><draw:text-box>{text}</draw:text-box></draw:frame>"
+
+    bullets = entries(entry("Two pumps", entries(entry("Pump A"))))
+    slides = [
+        frame(p("Pumps"), "title") + frame(bullets, "outline"),
+        # The title can stand last in the file, in lines, or in a list of its own.
+        frame(p("Shown below"), "outline") + frame(p("Late") + p("title"), "title"),
+        frame(entries(entry("Old<text:line-break/>way")), "title") + frame(p("Text")),
+        frame(p("Free text")),
+        # What the file hides or leaves empty is no title.
+        frame(p("secret"), "title", ' draw:layer="off"') + frame("<text:p/>", "title") + frame(p("Rest")),
+        frame(p("One"), "title") + frame(p("Two"), "title"),
+        frame(p(f'See <text:a {XLINK} xlink:href="https://example.org/">the plan</text:a>'), "title"),
+    ]
+    layers = (
+        '<office:master-styles><draw:layer-set><draw:layer draw:name="off" draw:display="none"/>'
+        "</draw:layer-set></office:master-styles>"
+    )
+    body = "".join(f"<draw:page>{slide}</draw:page>" for slide in slides)
+    doc = load("odp", body, common=layers)
+    assert doc.content.split("\n\n") == [
+        "## Pumps",
+        "- Two pumps\n    - Pump A",
+        "## Late title",
+        "Shown below",
+        "## Old way",
+        "Text",
+        "Free text",
+        "Rest",
+        "## One",
+        "Two",
+        "## See [the plan](https://example.org/)",
+    ]
+    headings = [b for b in doc.blocks if b["kind"] == "heading"]
+    assert [(doc.content[b["start"] : b["end"]], b["level"], b["source"]["slide"]) for b in headings] == [
+        ("## Pumps", 2, 1),
+        ("## Late title", 2, 2),
+        ("## Old way", 2, 3),
+        ("## One", 2, 6),
+        ("## See [the plan](https://example.org/)", 2, 7),
+    ]
+
+
+def test_notes_have_a_mark_where_the_text_names_them():
+    def note(text, mark="", kind="footnote"):
+        return (
+            f'<text:note text:note-class="{kind}"><text:note-citation>{mark}</text:note-citation>'
+            f"<text:note-body>{text}</text:note-body></text:note>"
+        )
+
+    comment = "<office:annotation>" + p("check") + "</office:annotation>"
+    off = (
+        '<style:style style:name="Off" style:family="paragraph"><style:text-properties text:display="none"/>'
+    )
+    hidden = '<text:p text:style-name="Off">secret</text:p>'
+    body = (
+        p(
+            "Steel"
+            + note(p("Grade A") + p("or better"), "1")
+            + ", <text:span>wood"
+            + note(p("Oak"), "*")
+            + "</text:span>"
+        )
+        + p("Empty" + note("<text:p/>", "2") + " note, hidden" + note(hidden, "3") + " note")
+        + f'<text:p text:style-name="Off">secret{note(p("secret"), "4")}</text:p>'
+        + p(
+            f'See <text:a {XLINK} xlink:href="https://example.org/">the {note(p("Draft"), "5")}plan</text:a>.'
+        )
+        # Lists stay whole. Their notes and comments follow them.
+        + entries(
+            entry("one" + note(entries(entry("First")), "*"), entries(entry("two" + comment))), style="Steps"
+        )
+        + "<text:soft-page-break/>"
+        + entries(entry("three" + note(p("Third"), "[ iv ]")), style="Dots")
+        + table(row("k", "v"), row("a", "1" + note(p("Rounded"), kind="endnote")))
+        + entries(entry("last" + note(p("End"), "*")))
+    )
+    doc = load("odt", body, LISTS + off + "</style:style>")
+    assert doc.content.split("\n\n") == [
+        "Steel[^1], wood[^*]",
+        "[^1]: Grade A",
+        "or better",
+        "[^*]: Oak",
+        "Empty note, hidden[^3] note",
+        "See [the plan](https://example.org/)[^5].",
+        "[^5]: Draft",
+        "1. one[^*-2]\n    a) two\n- three[^iv]",
+        "[^*-2]: - First",
+        "**Comment:** check",
+        "[^iv]: Third",
+        "| k | v |\n| --- | --- |\n| a | 1[^7] |",
+        "[^7]: Rounded",
+        "- last[^*-3]",
+        "[^*-3]: End",
+    ]
 
 
 # Worksheets
@@ -732,3 +1041,280 @@ def test_what_a_file_hides_is_counted_without_names_or_values():
     for fmt, body in (("ods", table(row("a"))), ("odt", p("a")), ("odp", slide.format("dp1", p("a")))):
         doc = load(fmt, body, styles)
         assert "hidden_content" not in doc.metadata and "secret" not in doc.content and not doc.warnings
+
+
+def test_odt_master_page_headers_and_footers():
+    common = (
+        '<office:automatic-styles><style:style style:name="MT1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style></office:automatic-styles>'
+        "<office:master-styles>"
+        '<style:master-page style:name="First_20_Page" style:next-style-name="Standard">'
+        '<style:header><text:h text:outline-level="1">Title Banner</text:h></style:header>'
+        "<style:footer><text:p>First Footer</text:p></style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Standard">'
+        "<style:header>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + '<text:p>Shown<text:span text:style-name="MT1"> HiddenHeader</text:span></text:p>'
+        + "</style:header>"
+        # Duplicate text in header-left is read once; display="false" is skipped
+        "<style:header-left>"
+        + table(row("HeaderLeft", "HeaderRight"))
+        + "<text:p>Shown</text:p>"
+        + "</style:header-left>"
+        '<style:header-first style:display="false"><text:p>DisabledFirstHeader</text:p></style:header-first>'
+        "<style:footer>"
+        "<text:p>Page <text:page-number>1</text:page-number> of <text:page-count>2</text:page-count></text:p>"
+        "<text:p>FooterNotice</text:p>"
+        "</style:footer>"
+        "</style:master-page>"
+        '<style:master-page style:name="Unused_20_Page">'
+        "<style:header><text:p>UnusedHeader</text:p></style:header>"
+        "<style:footer><text:p>UnusedFooter</text:p></style:footer>"
+        "</style:master-page>"
+        "</office:master-styles>"
+    )
+    styles = '<style:style style:name="P1" style:family="paragraph" style:master-page-name="First_20_Page"/>'
+    body = '<text:p text:style-name="P1">Body paragraph.</text:p>'
+    doc = load("odt", body, styles=styles, common=common)
+    # Active headers appear before body; active footers appear after body; headings in headers become plain text
+    assert "Title Banner" in doc.content and "# Title Banner" not in doc.content
+    assert "HeaderLeft" in doc.content and doc.content.count("HeaderLeft") == 1
+    assert "Shown" in doc.content and doc.content.count("Shown") == 1
+    assert "First Footer" in doc.content and "FooterNotice" in doc.content
+    assert doc.content.index("Title Banner") < doc.content.index("Body paragraph.")
+    assert doc.content.index("Body paragraph.") < doc.content.index("First Footer")
+    # Excluded: unused master page, display="false", hidden span, page-number-only line
+    for absent in ("UnusedHeader", "UnusedFooter", "DisabledFirstHeader", "HiddenHeader", "Page 1 of 2"):
+        assert absent not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+    assert any(b["source"]["type"] == "header" for b in doc.blocks)
+    assert any(b["source"]["type"] == "footer" for b in doc.blocks)
+
+
+def test_odf_prose_hyperlinks_render_external_targets():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    styles = (
+        '<style:style style:name="H1" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+    )
+    body = (
+        p(
+            f'Read <text:a {xlink} xlink:href="https://example.org/spec (v1)">the [spec]</text:a> '
+            f'or <text:a {xlink} xlink:href="mailto:help@example.org">Email support</text:a>.'
+        )
+        + p(
+            f'Raw <text:a {xlink} xlink:href="https://example.org/same/">https://example.org/same</text:a> '
+            f'and <text:a {xlink} xlink:href="mailto:a@b.org">a@b.org</text:a>.'
+        )
+        + p(
+            f'Skip <text:a {xlink} xlink:href="#sec1">Jump</text:a>, '
+            f'<text:a {xlink} xlink:href="javascript:alert(1)">Script</text:a>, '
+            f'<text:a {xlink} xlink:href="../local.odt">Relative</text:a>, '
+            f'<text:a {xlink} xlink:href="https://example.org/hid">'
+            '<text:span text:style-name="H1">Secret</text:span></text:a>.'
+        )
+    )
+    doc = load("odt", body, styles=styles)
+    assert "[the \\[spec\\]](https://example.org/spec%20%28v1%29)" in doc.content
+    assert "[Email support](mailto:help@example.org)" in doc.content
+    assert "Raw https://example.org/same and a@b.org." in doc.content
+    assert "Skip Jump, Script, Relative, ." in doc.content
+    assert (
+        "#sec1" not in doc.content and "javascript:" not in doc.content and "../local.odt" not in doc.content
+    )
+    assert "Secret" not in doc.content and "https://example.org/hid" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 1}
+
+    slide = (
+        '<draw:page draw:name="s1"><draw:frame><draw:text-box>'
+        + p(f'<text:a {xlink} xlink:href="https://example.org/deck">Deck link</text:a>')
+        + "</draw:text-box></draw:frame></draw:page>"
+    )
+    deck = load("odp", slide)
+    assert "[Deck link](https://example.org/deck)" in deck.content
+
+
+def test_ods_cell_annotations_are_counted_as_hidden_notes():
+    styles = (
+        '<style:style style:name="ta_hid" style:family="table">'
+        '<style:table-properties table:display="false"/></style:style>'
+    )
+
+    def note(body):
+        return f"<office:annotation><dc:creator>Kim</dc:creator>{p(body)}</office:annotation>"
+
+    empty_note = "<office:annotation><dc:creator>Kim</dc:creator><text:p/></office:annotation>"
+    shown = table(
+        tag("table-column"),
+        tag("table-column"),
+        tag("table-column", visibility="collapse"),
+        row("Name", "Value", "HiddenCol"),
+        row(
+            tag("table-cell", note("Visible note") + p("Pump")),
+            tag("table-cell", note("Blank cell note")),
+            tag("table-cell", note("Hidden col note") + p("SecretCol")),
+        ),
+        row(tag("table-cell", empty_note + p("Plain"))),
+        row(tag("table-cell", note("Hidden row note") + p("SecretRow")), visibility="collapse"),
+    )
+    hidden_sheet = table(
+        row(tag("table-cell", note("Hidden sheet note") + p("Away"))),
+        name="Secret",
+        style_name="ta_hid",
+    )
+    doc = load("ods", shown + hidden_sheet, styles=styles)
+    assert doc.metadata["hidden_content"]["notes"] == 4
+    assert doc.metadata["hidden_content"]["sheets"] == 1
+    assert "note" not in doc.content.lower() and "Pump" in doc.content and "Plain" in doc.content
+
+
+def test_odf_embedded_mathml_formulas_are_read_and_hidden_ones_stay_out():
+    xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+    math_emc = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow>"
+        '<annotation encoding="StarMath 5.0">E = m c^2</annotation></semantics></math>'
+    )
+    math_frac = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mfrac><mi>a</mi><mi>b</mi></mfrac>"
+        '<annotation encoding="StarMath 5.0">a over b</annotation></semantics></math>'
+    )
+    math_hid = (
+        '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<semantics><mi>SecretFormula</mi></semantics></math>"
+    )
+
+    def pack(fmt, body, extra):
+        root = "office:document-content"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(
+                "content.xml",
+                f"<{root} {SPACES} {xlink}><office:body>"
+                f"<office:{PARTS[fmt]}>{body}</office:{PARTS[fmt]}></office:body></{root}>",
+            )
+            for name, xml in extra.items():
+                z.writestr(name, xml)
+        return doctwill.load_bytes(f"math.{fmt}", buf.getvalue())
+
+    odt_body = p(
+        'Energy <draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>.'
+        '<draw:frame draw:display="none"><draw:object xlink:href="./Object 2"/></draw:frame>'
+    )
+    doc = pack("odt", odt_body, {"Object 1/content.xml": math_emc, "Object 2/content.xml": math_hid})
+    assert "Energy E=mc^{2}." in doc.content
+    assert "SecretFormula" not in doc.content and not doc.warnings
+
+    odp_body = (
+        '<draw:page draw:name="s1"><draw:frame>'
+        '<draw:object xlink:href="Formula-1/"/></draw:frame></draw:page>'
+    )
+    deck = pack("odp", odp_body, {"Formula-1/content.xml": math_frac})
+    assert "(a)/(b)" in deck.content and not deck.warnings
+    assert deck.blocks[0]["source"] == {"type": "slide", "slide": 1}
+
+
+def test_odp_slide_footer_declarations_and_static_master_frames():
+    common = (
+        "<office:master-styles>"
+        '<style:master-page style:name="Corp">'
+        '<draw:frame presentation:class="header"><draw:text-box>'
+        "<text:p>MasterHeader</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="date-time"><draw:text-box>'
+        "<text:p>FOSDEM 2026</text:p></draw:text-box></draw:frame>"
+        "<draw:frame><draw:text-box><text:p>StaticBrandBanner</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="title"><draw:text-box>'
+        "<text:p>Click to edit Master title style</text:p></draw:text-box></draw:frame>"
+        '<draw:frame presentation:class="footer" presentation:placeholder="true"><draw:text-box>'
+        "<text:p>PlaceholderFooter</text:p></draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    styles = (
+        '<style:style style:name="dp_show" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-header="true" '
+        'presentation:display-footer="true" presentation:display-date-time="true"/></style:style>'
+        '<style:style style:name="dp_noftr" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:display-footer="false" '
+        'presentation:display-date-time="false"/></style:style>'
+        '<style:style style:name="dp_nobg" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/></style:style>'
+    )
+    body = (
+        '<presentation:footer-decl presentation:name="ftr1">Confidential Deck</presentation:footer-decl>'
+        '<presentation:date-time-decl presentation:name="dtd1" presentation:source="fixed">'
+        "Q4 Review</presentation:date-time-decl>"
+        '<draw:page draw:name="s1" draw:style-name="dp_show" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideOne</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_noftr" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">'
+        "<draw:frame><draw:text-box><text:p>SlideTwo</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s3" draw:style-name="dp_nobg" draw:master-page-name="Corp" '
+        'presentation:use-footer-name="ftr1">'
+        "<draw:frame><draw:text-box><text:p>SlideThree</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, styles=styles, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2, 3)
+    }
+    assert "Confidential Deck" in by_slide[1] and "Q4 Review" in by_slide[1]
+    assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
+    assert "StaticBrandBanner" in by_slide[1]
+    assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
+    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    assert by_slide[3] == ["SlideThree"]
+    assert "Click to edit Master title style" not in doc.content
+    assert "PlaceholderFooter" not in doc.content
+
+
+def test_odp_master_page_respects_hidden_layers_styles_and_sections():
+    common = (
+        "<office:automatic-styles>"
+        '<style:style style:name="MP_Hid" style:family="paragraph">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="MT_Hid" style:family="text">'
+        '<style:text-properties text:display="none"/></style:style>'
+        '<style:style style:name="dp_nobg_shared" style:family="drawing-page">'
+        '<style:drawing-page-properties presentation:background-objects-visible="false"/>'
+        "</style:style>"
+        "</office:automatic-styles>"
+        "<office:master-styles>"
+        "<draw:layer-set>"
+        '<draw:layer draw:name="layout"/>'
+        '<draw:layer draw:name="SecretLayer" draw:display="none"/>'
+        "</draw:layer-set>"
+        '<style:master-page style:name="M1">'
+        '<draw:frame draw:layer="SecretLayer"><draw:text-box>'
+        "<text:p>LEAKmasterlayer</text:p></draw:text-box></draw:frame>"
+        '<draw:frame draw:layer="layout"><draw:text-box>'
+        '<text:p text:style-name="MP_Hid">LEAKmasterpara</text:p>'
+        '<text:p>SEENmaster <text:span text:style-name="MT_Hid">LEAKmasterspan</text:span></text:p>'
+        '<text:section text:display="none"><text:p>LEAKmastersec</text:p></text:section>'
+        "</draw:text-box></draw:frame>"
+        "</style:master-page></office:master-styles>"
+    )
+    body = (
+        '<draw:page draw:name="s1" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide1</text:p></draw:text-box></draw:frame></draw:page>"
+        '<draw:page draw:name="s2" draw:style-name="dp_nobg_shared" draw:master-page-name="M1">'
+        "<draw:frame><draw:text-box><text:p>SEENslide2</text:p></draw:text-box></draw:frame></draw:page>"
+    )
+    doc = load("odp", body, common=common)
+    by_slide = {
+        n: [
+            doc.content[b["start"] : b["end"]]
+            for b in doc.blocks
+            if b["source"] == {"type": "slide", "slide": n}
+        ]
+        for n in (1, 2)
+    }
+    assert "SEENslide1" in by_slide[1] and "SEENmaster" in by_slide[1]
+    assert by_slide[2] == ["SEENslide2"]
+    assert "LEAK" not in doc.content

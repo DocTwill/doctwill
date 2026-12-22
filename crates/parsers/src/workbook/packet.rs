@@ -2,8 +2,10 @@
 use super::{
     model::{Book, Cell, Kind},
     tally::Tally,
+    words::spoken,
 };
 use crate::spreadsheet::address;
+use doctwill_core::shorter_names;
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -214,10 +216,9 @@ impl Book {
 
     /// The reference of a cell that belongs to this sheet.
     pub(super) fn refer(&self, sheet: usize, cell: &Cell, name: Option<usize>) -> CellRef {
-        let cells = &self.sheets[sheet].cells;
         CellRef {
             sheet: sheet as u32,
-            cell: cells.partition_point(|c| (c.row, c.column) < (cell.row, cell.column)) as u32,
+            cell: self.sheets[sheet].position(cell) as u32,
             name: name.map_or(UNNAMED, |n| n as u32),
         }
     }
@@ -326,6 +327,16 @@ impl<'m> Maker<'m> {
 
     pub fn count(&self, text: &str) -> usize {
         self.tally.count(text)
+    }
+
+    /// The same for a text that others follow, so that the sum of all of them stands for the whole.
+    /// It is measured itself where its words do not prove that it takes no more, as with the
+    /// no-break spaces around the values of some sheets.
+    pub fn whole(&self, text: &str) -> usize {
+        match self.tally.total(text) {
+            (count, true) => count,
+            (count, false) => count.max((self.measure)(text)),
+        }
     }
 
     /// A JSON string may be larger than the cell it describes. In
@@ -543,6 +554,18 @@ impl<'m> Maker<'m> {
     /// Cuts a passage into units below the same head. Each line has its words for a search and its
     /// place in the passage.
     pub fn units(&self, text: &str, head: &str, lines: &[(String, Range<usize>)]) -> Vec<Unit> {
+        let words = |i: usize, _: &str| Cow::Borrowed(lines[i].0.as_str());
+        self.units_with(text, head, lines, words)
+    }
+
+    /// The same for lines whose words depend on what their unit says already.
+    pub fn units_with<'l>(
+        &self,
+        text: &str,
+        head: &str,
+        lines: &'l [(String, Range<usize>)],
+        words: impl Fn(usize, &str) -> Cow<'l, str>,
+    ) -> Vec<Unit> {
         let mut units = Vec::new();
         let mut open = self.open(head);
         // The first unit shows what stands above the lines as well, unless that is a line itself.
@@ -552,26 +575,38 @@ impl<'m> Maker<'m> {
                 open.show_top(cost);
                 None
             }
-            None => Some((top.to_owned(), 0..top.len())),
+            None => Some(0..top.len()),
         };
-        for (words, place) in top.iter().chain(lines) {
+        let lines = lines.iter().enumerate();
+        let lines = lines.map(|(i, (_, place))| (Some(i), place));
+        for (line, place) in top.iter().map(|place| (None, place)).chain(lines) {
             let own = &text[place.clone()];
-            let mut cost = [self.line(words); 2];
-            if words != own {
-                cost[1] = self.line(own);
-            }
-            if open.span.is_some() && !self.takes(&open, cost) {
+            let say = |open: &Open| match line {
+                Some(i) => words(i, &open.text),
+                None => Cow::Owned(own.to_owned()),
+            };
+            let cost = |words: &str| {
+                let used = self.line(words);
+                [used, if words == own { used } else { self.line(own) }]
+            };
+            let mut said = say(&open);
+            let mut used = cost(&said);
+            if open.span.is_some() && !self.takes(&open, used) {
                 units.extend(std::mem::replace(&mut open, self.open(head)).end());
+                if matches!(said, Cow::Owned(_)) {
+                    said = say(&open);
+                    used = cost(&said);
+                }
             }
-            if self.takes(&open, cost) {
-                open.add(words, cost, place.clone());
+            if self.takes(&open, used) {
+                open.add(&said, used, place.clone());
                 continue;
             }
             // A line that is longer than a unit is cut as it stands in the passage.
             let room = (self.unit - open.used[0]).min(self.stretch - open.used[1]);
             for piece in self.cut(own, room.max(1)) {
                 let at = place.start + offset(own, piece);
-                open.add(piece, cost, at..at + piece.len());
+                open.add(piece, used, at..at + piece.len());
                 units.extend(std::mem::replace(&mut open, self.open(head)).end());
             }
         }
@@ -596,21 +631,49 @@ impl<'m> Maker<'m> {
         open
     }
 
-    /// The names above a stretch as far as there is room, the nearest ones first.
+    /// A line of column names that takes at most this much, shortened where it takes more. None
+    /// without room for all of them.
+    pub fn shorter(&self, names: &str, room: usize) -> Option<String> {
+        let own: Vec<_> = names.split(" | ").collect();
+        let fits = |names: &[String]| self.count(&names.join(" | ")) <= room;
+        Some(shorter_names(&own, fits)?.join(" | "))
+    }
+
+    /// The names above a stretch as far as there is room, the nearest ones first. Those of the
+    /// columns leave the titles above them up to a third of it.
     fn names(&self, names: &str) -> String {
         if names.len() <= NAMES || self.count(names) <= NAMES {
             return names.to_owned();
         }
+        let (titles, columns) = names.rsplit_once('\n').unwrap_or(("", names));
+        let most = NAMES - 1 - self.line(titles).min(NAMES / 3);
+        let brief = columns.contains(" | ").then(|| {
+            let beside = self.shorter(columns, most);
+            beside.or_else(|| self.shorter(columns, NAMES - 1))
+        });
+        let brief = brief.flatten();
+        let columns = brief.as_deref().unwrap_or(columns);
         let mut room = NAMES;
-        let lines = names.rsplit('\n').filter(|line| {
+        let lines = [columns].into_iter().chain(titles.rsplit('\n'));
+        let lines = lines.filter(|line| {
             let cost = self.line(line);
-            let fits = cost <= room;
+            let fits = (1..=room).contains(&cost);
             room -= if fits { cost } else { 0 };
             fits
         });
         let mut lines: Vec<_> = lines.collect();
         lines.reverse();
         lines.join("\n")
+    }
+
+    /// Adds the names that a text writes as one word in the words that people use for them, where
+    /// there is room.
+    fn speak(&self, text: &mut String, limit: usize) {
+        let names = spoken(text);
+        let whole = format!("{text}\n{names}");
+        if !names.is_empty() && self.within(&whole, limit) {
+            *text = whole;
+        }
     }
 
     /// Whether a unit has room for more: for words, and for the stretch of the passage that says
@@ -641,11 +704,17 @@ impl<'m> Maker<'m> {
     pub fn finish(&mut self) {
         let mut packets = std::mem::take(&mut self.packets);
         for packet in &mut packets {
+            let formulas = packet.kind == "formula";
+            if formulas && let Some(index) = &mut packet.index {
+                self.speak(index, self.size);
+            }
             self.limit(packet);
             let index = packet.index.as_deref().unwrap_or(&packet.text);
-            let near = |text: &str| text.len() <= self.stretch || self.count(text) <= self.stretch;
+            let near =
+                |text: &str| text.len() <= self.stretch || self.tally.fits(text, self.stretch);
             // Few words can stand for many rows of amounts, which are too much for one hit.
-            if (index.len() <= self.unit || self.count(index) <= self.unit) && near(&packet.text) {
+            if (index.len() <= self.unit || self.tally.fits(index, self.unit)) && near(&packet.text)
+            {
                 packet.units.clear();
                 continue;
             }
@@ -712,6 +781,9 @@ impl<'m> Maker<'m> {
                         }
                         None => format!("{}\n{}", unit.text, &packet.text[unit.span.clone()]),
                     };
+                }
+                if formulas {
+                    self.speak(&mut unit.text, promised);
                 }
                 if !self.within(&unit.text, promised) {
                     unit.text.truncate(self.start(&unit.text, promised).len());

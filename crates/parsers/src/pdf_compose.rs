@@ -2,7 +2,7 @@
 use super::{arrange, clean_key, columns, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
-use doctwill_pdf::{geometry::Rect, layout::TextSpan};
+use doctwill_pdf::{geometry::Rect, layout::TextSpan, pipeline::HeadingMarks};
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -62,6 +62,8 @@ pub(super) struct Context<'a> {
     pub links: &'a Links,
     /// The first view of the page, if there is one. Its headings are reused.
     pub view: Option<&'a str>,
+    /// The headings that the tags of the page name.
+    pub marks: Option<&'a HeadingMarks>,
     /// The height of the page, which places its margins.
     pub height: f32,
     /// The glyphs without text of the page.
@@ -151,9 +153,20 @@ fn ends_sentence(text: &str) -> bool {
     t.ends_with(['.', '!', '?', ':', '。', '！', '？', '：', '；', ';'])
 }
 
+/// Whether a marker comes right after another one in small letters: "(b)" after "(a)", "iv." after "iii.".
+fn follows(a: &str, b: &str) -> bool {
+    const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+    let core = |t: &str| t.trim_matches(['(', ')', '.', '、']).to_owned();
+    let letter = |t: &String| (t.len() == 1).then(|| t.as_bytes()[0].wrapping_sub(b'a'));
+    let roman = |t: &String| ROMAN.iter().position(|r| r == t);
+    let (a, b) = (core(a), core(b));
+    (letter(&a).zip(letter(&b))).is_some_and(|(a, b)| a < 26 && b == a + 1)
+        || (roman(&a).zip(roman(&b))).is_some_and(|(a, b)| b == a + 1)
+}
+
 // A wrapped line ends because the next word does not fit. If it would have
-// fitted, the writer ended the line.
-fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
+// fitted, the writer ended the line. `item` is the first line of a list entry.
+fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) -> bool {
     let em = a.em.max(b.em);
     let drop = a.y - b.y;
     if drop < 0.45 * em || drop > 1.38 * pitch || drop > 2.2 * em || (a.em - b.em).abs() > 0.08 * em
@@ -168,7 +181,10 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
         .chars()
         .find(|c| c.is_alphanumeric())
         .is_some_and(char::is_lowercase);
-    if marker(first) && (ends_sentence(last) || item) && !lower {
+    let next = item.is_some_and(|item| {
+        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
+    });
+    if marker(first) && ((ends_sentence(last) || item.is_some()) && !lower || next) {
         return false;
     }
     let word = 0.5 * em * first.chars().count() as f32;
@@ -177,7 +193,7 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
         return false;
     }
     // A first-line indent after a full stop starts a paragraph.
-    !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && !item)
+    !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && item.is_none())
 }
 
 // Left and right end of some lines.
@@ -347,6 +363,13 @@ fn title(text: &str, large: bool) -> bool {
             .any(|w| w[0] == b'.' && w[1] == b' ' && w[2].is_ascii_alphabetic())
 }
 
+/// Whether a heading of the first view is one beside a ruled table. Tags often make a heading of the
+/// caption or the source of the table there, and the text after it would stand under that.
+fn heads(text: &str) -> bool {
+    let text = text.trim();
+    !ends_sentence(text) && !text.ends_with(['-', ',']) && crate::pdf_caption::label(text).is_none()
+}
+
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
     if !title(text, ratio >= 1.4) {
@@ -365,6 +388,7 @@ fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
 
 struct Composer<'c> {
     links: &'c Links,
+    marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
     body: f32,
     height: f32,
@@ -510,6 +534,7 @@ impl Composer<'_> {
                 .unwrap_or(1.3 * em)
                 .clamp(em, 2. * em);
             let item = lines[at].bullet() || marker(lines[at].first());
+            let item = item.then_some(&lines[at]);
             let mut end = at + 1;
             while end < lines.len() {
                 let (left, right) = margins(&lines, end, all);
@@ -549,7 +574,12 @@ impl Composer<'_> {
         };
         let known = self.headings.get(&clean_key(&plain)).copied();
         let body = match known.or_else(|| level(&lines[0], &plain, self.body)) {
-            Some(n) => Body::Heading(plain, n),
+            Some(n) => {
+                let runs = lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
+                // The size of a title shows that it is one, but not what it stands under.
+                let marked = (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)));
+                Body::Heading(plain, marked.unwrap_or(n))
+            }
             None => {
                 let text = paragraph(lines, Some(self.links));
                 match text.strip_prefix(|c| BULLETS.contains(c)) {
@@ -564,6 +594,8 @@ impl Composer<'_> {
     }
 
     fn table(&mut self, rows: &[Row]) -> bool {
+        let divided = columns::divided(rows);
+        let rows = divided.as_deref().unwrap_or(rows);
         // Fields are plain text, as in the tables of the first view.
         let Some(grid) = columns::grid(rows, paint::cell_text) else {
             return false;
@@ -740,12 +772,25 @@ fn prose<'a>(rows: &[Row<'a>]) -> Option<Vec<Vec<Row<'a>>>> {
     }
     let runs = |column: &Vec<Row>| {
         let lines: Vec<&Piece> = column.iter().flat_map(|r| &r.cells[0].lines).collect();
+        if lines.len() < 3 {
+            return false;
+        }
         let right = lines.iter().map(|p| p.x1).fold(f32::MIN, f32::max);
         let on = lines
             .windows(2)
             .filter(|w| runs_on(w[0], w[1], right))
             .count();
-        lines.len() >= 3 && 2 * on > lines.len() - 1
+        if 2 * on > lines.len() - 1 {
+            return true;
+        }
+        if lines[0].em > lines[1].em * 1.05 {
+            let body_on = lines[1..]
+                .windows(2)
+                .filter(|w| runs_on(w[0], w[1], right))
+                .count();
+            return 2 * body_on > lines.len() - 2;
+        }
+        false
     };
     out.iter().all(runs).then_some(out)
 }
@@ -775,12 +820,16 @@ fn compose<'a>(
     for line in ctx.view.unwrap_or("").lines() {
         let title = line.trim_start_matches('#');
         let depth = line.len() - title.len();
-        if (1..=6).contains(&depth) && title.starts_with(' ') {
+        if (1..=6).contains(&depth)
+            && title.starts_with(' ')
+            && (ctx.regions.is_empty() || heads(title))
+        {
             headings.insert(clean_key(title), depth as u8);
         }
     }
     let mut composer = Composer {
         links: ctx.links,
+        marks: ctx.marks,
         headings,
         body: body_size(&pieces),
         height: ctx.height,
@@ -860,7 +909,7 @@ fn compose<'a>(
             first += 1;
             continue;
         }
-        let groups = weave::rows(paint::groups(pieces));
+        let groups = columns::headed(weave::rows(paint::groups(pieces)));
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
         }
@@ -1074,18 +1123,95 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
     }
 }
 
+/// What is better than a view of a page.
+pub(super) enum Better {
+    /// The page as it was painted.
+    Page(Vec<Part>),
+    /// The view with each title before its text.
+    View(String),
+}
+
+/// Whether two texts begin alike. One of them can be a part of the other.
+fn alike(a: &str, b: &str) -> bool {
+    let length = |text: &str| text.chars().take(40).count();
+    let common = a
+        .chars()
+        .zip(b.chars())
+        .take(40)
+        .take_while(|(a, b)| a == b)
+        .count();
+    a == b || (common >= 12 && common == length(a).min(length(b)))
+}
+
+/// A view with each title before the text that stands below it on the page. A column cut gives each line to
+/// a column by its left edge. Where lines start at the margin and run across the page, a title in the middle
+/// is alone in the second column, and the text stands under the title of the page before.
+fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
+    let mut blocks: Vec<_> = view.split("\n\n").map(|b| (b, clean_key(b))).collect();
+    let only = |blocks: &[(&str, String)], fits: &dyn Fn(&str) -> bool| {
+        let mut at = (0..blocks.len()).filter(|&n| fits(&blocks[n].1));
+        at.next().filter(|_| at.next().is_none())
+    };
+    let mut moved = false;
+    for (i, title) in parts.iter().enumerate() {
+        let Body::Heading(text, _) = &title.body else {
+            continue;
+        };
+        let name = clean_key(text);
+        // A list of contents can have the words of the title too.
+        let from = only(&blocks, &|key| key == name);
+        let Some(from) = from.filter(|&n| blocks[n].0.trim_start().starts_with('#')) else {
+            continue;
+        };
+        let (left, right) = (title.rect.x, title.rect.x + title.rect.width);
+        // Lines in the middle below the title are in its column too.
+        let mut end = from + 1;
+        for part in &parts[i + 1..] {
+            let shared = right.min(part.rect.x + part.rect.width) - left.max(part.rect.x);
+            // The text in the column beside a heading does not stand below it.
+            if shared <= title.rect.height || part.rect.y >= title.rect.y {
+                continue;
+            }
+            let text = match &part.body {
+                Body::Text(t) | Body::Heading(t, _) => clean_key(t),
+                Body::Table(rows, _) => clean_key(&rows.concat().concat()),
+                Body::Region(_) => continue,
+            };
+            if blocks.get(end).is_some_and(|b| alike(&b.1, &text)) {
+                end += 1;
+                continue;
+            }
+            // A few characters do not tell which text it is.
+            if text.chars().take(12).count() < 12 {
+                continue;
+            }
+            if let Some(at) = only(&blocks, &|key| alike(key, &text)).filter(|&at| at < from) {
+                blocks[at..end].rotate_right(end - from);
+                moved = true;
+            }
+            break;
+        }
+    }
+    moved.then(|| {
+        let blocks: Vec<_> = blocks.into_iter().map(|b| b.0).collect();
+        blocks.join("\n\n")
+    })
+}
+
 /// Replace a view of the page which separates what was painted together.
 pub(super) fn recover(
     spans: &[TextSpan],
     view: &str,
+    marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
     (height, blanks): (f32, &[crate::pdf_sheet::Blank]),
-) -> Option<Vec<Part>> {
+) -> Option<Better> {
     let ctx = Context {
         regions: &[],
         links,
         view: Some(view),
+        marks: Some(marks),
         height,
         blanks,
     };
@@ -1099,15 +1225,18 @@ pub(super) fn recover(
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
-    if kept.broken() || !evidence.against(view) {
+    if kept.broken() {
         return None;
+    }
+    if !evidence.against(view) {
+        return titles_first(view, &parts).map(Better::View);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
     (super::pdf_evidence::keeps_words(&before, &after)
         && keeps_values(values, &before, &text, &after)
         && keeps_numbers(&before, &after))
-    .then_some(parts)
+    .then_some(Better::Page(parts))
 }
 
 /// A reading of a page with ruled tables, checked against the first view of
@@ -1138,6 +1267,7 @@ pub(super) fn keeps_lines(
         regions: &[],
         links: &links,
         view: Some(view),
+        marks: None,
         height,
         blanks,
     };
@@ -1392,6 +1522,7 @@ mod tests {
             regions: &[],
             links: &links,
             view: None,
+            marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
         };
@@ -1483,6 +1614,7 @@ mod tests {
             regions: &[],
             links: &links,
             view: None,
+            marks: None,
             height: 792.,
             blanks: &[],
         };
@@ -1681,6 +1813,71 @@ mod tests {
             let pieces = paint::pieces(spans).unwrap();
             assert_eq!(Line::new(pieces.iter().collect()).bullet(), bullet);
         }
+    }
+
+    #[test]
+    fn values_painted_in_one_run_stand_in_their_own_columns() {
+        // The words of a run stand under these columns, one em apart.
+        let columns = [200., 230., 260., 290.];
+        let spaced = |words: &[&str], first: usize, y: f32, sequence: usize| {
+            let mut span = run(&words.join(" "), columns[first], y, 5., sequence);
+            let starts = words.iter().zip(&columns[first..]);
+            let letters = |(word, x): (&&str, &f32)| {
+                let x = *x;
+                (0..=word.len()).map(move |i| x + 5. * i as f32)
+            };
+            span.char_x_offsets = starts.flat_map(letters).take(span.text.len()).collect();
+            span.bbox.width = 30. * (words.len() - 1) as f32 + 20.;
+            span
+        };
+        let rows = [
+            (4, ["Farms", "71.6", "91.3", "12.4", "17.4"]),
+            (1, ["Shops", "54.0", "69.0", "90.5", "12.7"]),
+            (0, ["Mills", "65.0", "82.1", "10.7", "14.7"]),
+            (4, ["Barns", "14.2", "30.7", "55.2", "80.6"]),
+            (4, ["Yards", "10.4", "11.5", "11.8", "12.9"]),
+            // Words over the columns are a title.
+            (0, ["Note", "from", "1990", "with", "loan"]),
+        ];
+        let mut spans = vec![];
+        for (i, (alone, [label, values @ ..])) in rows.iter().enumerate() {
+            let y = 700. - 16. * i as f32;
+            spans.push(run(label, 72., y, 5., spans.len()));
+            for (value, x) in values.iter().zip(columns).take(*alone) {
+                spans.push(run(value, x, y, 5., spans.len()));
+            }
+            if *alone < 4 {
+                spans.push(spaced(&values[*alone..], *alone, y, spans.len()));
+            }
+        }
+        let mut want: Vec<Vec<String>> = (rows.iter())
+            .map(|(_, row)| row.iter().map(|v| v.to_string()).collect())
+            .collect();
+        want[5] = ["Note", "from 1990 with loan", "", "", ""]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(bodies(&spans).0, [want]);
+    }
+
+    #[test]
+    fn the_next_letter_of_a_list_starts_an_entry_also_below_a_full_line() {
+        let text = |lines: &[&str]| {
+            let place = |(i, line): (usize, &&str)| run(line, 72., 700. - 13. * i as f32, 5., i);
+            bodies(&lines.iter().enumerate().map(place).collect::<Vec<_>>()).1
+        };
+        let list = [
+            "(a) the approved buyers of the crop and their licences for the north; and",
+            "(b) the marketing charges which the board sets for each of the buyers and",
+            "(c) the export monopoly of the board and the use that it makes of profits",
+        ];
+        assert_eq!(text(&list), list);
+        // Another letter is a reference in a sentence that wraps.
+        let cited = [
+            "(a) the approved buyers of the crop and their licences under the paragraph",
+            "(d) of the contract that the board made with them in the first year of it.",
+        ];
+        assert_eq!(text(&cited), [cited.join(" ")]);
+        assert!(follows("iii.", "iv.") && follows("h)", "i)") && !follows("iv.", "vi."));
     }
 
     #[test]

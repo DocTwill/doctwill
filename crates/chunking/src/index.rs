@@ -113,10 +113,19 @@ pub(super) fn plain_rows(text: &str) -> String {
 fn rows(text: &str, written: Written) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let last = lines.iter().rposition(|line| !line.trim().is_empty());
-    let role = |(i, line): (usize, &&str)| match Pipes::new(line, written) {
-        p if p.rule || line.chars().all(|c| c == '|' || c.is_whitespace()) => Role::Rule,
-        p if p.spaced && (p.count > 0 || Some(i) == last) => Role::Row,
-        _ => Role::Other,
+    let pipes: Vec<_> = lines.iter().map(|line| Pipes::new(line, written)).collect();
+    // The rows of a Markdown file can have bars without spaces: the names above its rule, and
+    // the rows below it until a line has no bar.
+    let mut tight = false;
+    let role = |(i, line): (usize, &&str)| {
+        let p = pipes[i];
+        tight = p.count > 0 && (tight || p.rule || pipes.get(i + 1).is_some_and(|p| p.rule));
+        match p.rule || line.chars().all(|c| c == '|' || c.is_whitespace()) {
+            true => Role::Rule,
+            false if p.count > 0 && (p.spaced || tight) => Role::Row,
+            false if p.spaced && Some(i) == last => Role::Row,
+            false => Role::Other,
+        }
     };
     let roles: Vec<Role> = lines.iter().enumerate().map(role).collect();
     match roles.contains(&Role::Row) {
@@ -533,6 +542,15 @@ fn tag(name: &str) -> bool {
 /// Copies one line or cell without paired strong marks. Text in backticks stays as it is, and
 /// so does everything after a backtick that never closes.
 fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
+    // Most cells have none of the signs that mean something, and stay as they are.
+    let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
+    match text.as_bytes().iter().any(sign) {
+        true => marked(out, text, escapes),
+        false => out.push_str(text),
+    }
+}
+
+fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     let bytes = text.as_bytes();
     let run = |at: usize| {
         let same = |b: &&u8| **b == bytes[at];
@@ -718,4 +736,28 @@ pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         cell(&mut out, 0, name, &[], Keep::All);
     }
     out.replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_without_marks_is_copied_as_the_long_way_would() {
+        let signs = ["a", "é", " ", "|", "*", "`", "\\", "<br>", "&amp;"];
+        let mut texts = vec![String::new()];
+        for from in 0..820 {
+            // All texts of up to four of these signs.
+            texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
+        }
+        let lists: [Escapes; 4] = [&[], CELL, HTML, Written::Plain.escapes()];
+        for text in texts {
+            for escapes in lists {
+                let (mut short, mut long) = (String::new(), String::new());
+                inline(&mut short, &text, escapes);
+                marked(&mut long, &text, escapes);
+                assert_eq!(short, long, "{text:?}");
+            }
+        }
+    }
 }

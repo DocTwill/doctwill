@@ -13,9 +13,14 @@ GAP = "  "
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
-# A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label.
-# A link without a label, such as an icon's, keeps its target: it is the only word there is.
-_TARGET = r"\(((?:https?://|mailto:)[^()\s]{1,2048})\)"
+# A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
+# its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
+# One to a place in the same file stays. A link without a label, such as an icon's, keeps its target: it is the
+# only word there is.
+_TARGET = (
+    r"\(((?:[A-Za-z][A-Za-z0-9+.-]+:|\.{0,2}/|\?)(?:[^()\s]|\([^()\s]*\)){0,2048})"
+    r"(?:\s+\"([^\"\n]*)\")?\)"
+)
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
 _AFTER = re.compile(r"(?<=\])" + _TARGET)
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -44,7 +49,7 @@ def project(packet: dict, text: str) -> str:
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return text
-    text = _labels(text)
+    text = unlinked(text)
     if kind not in _TABLE:
         return prose(text)
     # A Markdown row starts with a pipe. The other two table forms never do.
@@ -76,7 +81,7 @@ def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:
     return (body[0], body[1:]) if re.search(r"\w", header) else ("", body)
 
 
-def _labels(text):
+def unlinked(text):
     """Links without their targets, outside fenced code. A label of its own brackets loses them too."""
     if "](" not in text:
         return text
@@ -85,12 +90,30 @@ def _labels(text):
         if _FENCE.match(line):
             code = not code
         elif not code and "](" in line:
-            lines[i] = _AFTER.sub("", _LINK.sub(_label, line))
+            line = _LINK.sub(_label, line)
+            if "](" in line:
+                # A link can hold a picture.
+                line = _AFTER.sub(
+                    lambda target: _title("", target[2]) + _apart(target), _LINK.sub(_label, line)
+                )
+            lines[i] = line
     return "\n".join(lines)
 
 
 def _label(link):
-    return link[1] if link[1].strip() else link[2]
+    label = link[1] if link[1].strip() else link[2]
+    return label + _title(label, link[3]) + _apart(link)
+
+
+def _title(label, title):
+    """The title of a link behind its label, unless the label holds it."""
+    words = " ".join((title or "").split())
+    return f' "{words}"' if words and words.casefold() not in " ".join(label.split()).casefold() else ""
+
+
+def _apart(link):
+    """The entries of a menu can follow each other without a space, and only their brackets part their words."""
+    return " " if link.string.startswith(("[", "!["), link.end()) else ""
 
 
 def _placed(text):

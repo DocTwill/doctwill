@@ -7,13 +7,16 @@ use calamine::{CellErrorType, DataRef};
 use doctwill_core::quietly;
 use ooxml_numfmt::{
     DateSystem, FormatOptions, NumberFormat,
-    ast::{Condition, DatePart, DigitPlaceholder, FormatPart},
+    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, FormatPart},
+    date_serial::{serial_to_date, serial_to_time, serial_to_weekday},
 };
 use std::sync::LazyLock;
 
 /// Excel's last day, 9999-12-31, is 2,958,465.
 const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
 const LAST_DAY: f64 = 2_958_465.0;
+/// Below it a number holds every whole number.
+const TWO_53: f64 = 9_007_199_254_740_992.0;
 
 pub(super) enum Style {
     General,
@@ -42,7 +45,119 @@ pub(super) struct Section {
     /// The section shows a year, a month, a day or a weekday.
     calendar: bool,
     rule: Rule,
+    plain: Option<Plain>,
     format: NumberFormat,
+}
+
+/// The usual section of digits: `#` and `0` in one piece, between texts that are always the same.
+/// The renderer makes a text of each digit and joins them, which took most of the time of a sheet
+/// of amounts. This writes the digits that the renderer would, in one go.
+struct Plain {
+    before: String,
+    after: String,
+    /// Digits in front of the point at least, and decimals.
+    least: usize,
+    places: usize,
+    grouped: bool,
+    percent: usize,
+}
+
+impl Plain {
+    fn new(parts: &[FormatPart]) -> Option<Self> {
+        use FormatPart::{DecimalPoint, Digit, ThousandsSeparator};
+        let digit = |p: &FormatPart| matches!(p, Digit(_) | DecimalPoint | ThousandsSeparator);
+        let from = parts.iter().position(digit)?;
+        let to = parts.iter().rposition(digit)? + 1;
+        let mut halves = parts[from..to].split(|p| matches!(p, DecimalPoint));
+        let (whole, decimals) = (halves.next()?, halves.next());
+        // A comma groups between two digits. Elsewhere it divides.
+        if !matches!(whole, [Digit(_)] | [Digit(_), .., Digit(_)])
+            || halves.next().is_some()
+            || decimals.is_some_and(<[_]>::is_empty)
+        {
+            return None;
+        }
+        let (mut least, mut grouped) = (0, false);
+        for part in whole {
+            match part {
+                Digit(DigitPlaceholder::Zero) => least += 1,
+                Digit(DigitPlaceholder::Hash) if least == 0 => (),
+                ThousandsSeparator => grouped = true,
+                _ => return None,
+            }
+        }
+        let decimals = decimals.unwrap_or_default();
+        let zero = |p: &FormatPart| matches!(p, Digit(DigitPlaceholder::Zero));
+        if decimals.len() > 10 || !decimals.iter().all(zero) {
+            return None;
+        }
+        let text = |part: &FormatPart| match part {
+            FormatPart::Literal(s) | FormatPart::EscapedLiteral(s) => Some(s.clone()),
+            FormatPart::Locale(locale) => Some(locale.currency.clone().unwrap_or_default()),
+            FormatPart::Percent => Some("%".into()),
+            FormatPart::Skip(_) => Some(" ".into()),
+            FormatPart::Fill(_) => Some(String::new()),
+            _ => None,
+        };
+        let percent = |p: &&FormatPart| matches!(p, FormatPart::Percent);
+        Some(Self {
+            before: parts[..from].iter().map(text).collect::<Option<_>>()?,
+            after: parts[to..].iter().map(text).collect::<Option<_>>()?,
+            least,
+            places: decimals.len(),
+            grouped,
+            percent: parts.iter().filter(percent).count(),
+        })
+    }
+
+    /// The text of a number that is not negative, or nothing where only the renderer knows it.
+    fn write(&self, n: f64, options: &FormatOptions) -> Option<String> {
+        if options.fill_count > 0 {
+            return None;
+        }
+        // In the steps of the renderer, for others could round to another digit.
+        let unit = 10f64.powi(self.places as i32);
+        let (whole, mut decimals) = if self.places == 0 && n.fract() == 0.0 && n < TWO_53 {
+            let hundredfold = |n: u64, _| n.saturating_mul(100);
+            ((0..self.percent).fold(n as u64, hundredfold), 0)
+        } else {
+            let scaled = (0..self.percent).fold(n, |n, _| n * 100.0);
+            let rounded = (scaled * unit).round() / unit;
+            let decimals = (rounded.fract() * unit).round();
+            (rounded.trunc() as u64, decimals as u64)
+        };
+        if decimals >= unit as u64 && decimals > 0 {
+            return None;
+        }
+        // The digits from the last one on. A leading zero is no digit unless the format asks for it.
+        let (mut digits, mut count, mut rest) = ([b'0'; 20], 0, whole);
+        while rest > 0 {
+            digits[count] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            count += 1;
+        }
+        let length = count.max(self.least);
+        let room = length + length / 3 + self.places + 1;
+        let mut text = String::with_capacity(self.before.len() + room + self.after.len());
+        text.push_str(&self.before);
+        for place in (0..length).rev() {
+            text.push(char::from(*digits.get(place).unwrap_or(&b'0')));
+            if self.grouped && place > 0 && place % 3 == 0 {
+                text.push(options.locale.thousands_separator);
+            }
+        }
+        if self.places > 0 {
+            text.push(options.locale.decimal_separator);
+            let mut digits = [b'0'; 10];
+            for digit in digits[..self.places].iter_mut().rev() {
+                *digit += (decimals % 10) as u8;
+                decimals /= 10;
+            }
+            text.extend(digits[..self.places].iter().map(|&digit| char::from(digit)));
+        }
+        text.push_str(&self.after);
+        Some(text)
+    }
 }
 
 enum Rule {
@@ -195,6 +310,10 @@ impl Section {
             matches!(p, FormatPart::DatePart(d)
                 if !matches!(d, Hour | Hour2 | Minute | Minute2 | Second | Second2 | SubSecond(_)))
         });
+        let plain = match rule {
+            Rule::Fixed(..) if section.condition().is_none() => Plain::new(parts),
+            _ => None,
+        };
         Some(Self {
             condition: section.condition(),
             // Also in quotes: `"($"#,##0.00\)` writes the parenthesis itself.
@@ -205,6 +324,7 @@ impl Section {
             marks: marks(parts),
             calendar,
             rule,
+            plain,
             format,
         })
     }
@@ -288,10 +408,17 @@ impl Style {
             Some((code, _)) if code.is_empty() => Label::Instead(String::new()),
             Some((code, bare)) => {
                 let format = read(&code)?;
-                let (before, after) = around(format.sections()[0].parts(), |p| {
-                    matches!(p, FormatPart::TextPlaceholder)
-                });
-                if !bare.contains('@') {
+                let parts = format.sections()[0].parts();
+                // `General` shows a text as `@` does. Alone it comes without parts.
+                let own = |part: &FormatPart| {
+                    matches!(
+                        part,
+                        FormatPart::TextPlaceholder | FormatPart::GeneralNumber
+                    )
+                };
+                let alone = parts.is_empty() && bare.eq_ignore_ascii_case("general");
+                let (before, after) = around(parts, own);
+                if !alone && !parts.iter().any(own) {
                     Label::Instead(before)
                 } else if before.trim().is_empty() && after.trim().is_empty() {
                     Label::Plain
@@ -387,9 +514,86 @@ fn moment(format: &NumberFormat, serial: f64, options: &FormatOptions) -> String
             date_system: DateSystem::Date1904,
             ..options.clone()
         };
-        return format.format(serial - 1462.0, &options);
+        return written(format, serial - 1462.0, &options);
     }
-    format.format(serial, options)
+    written(format, serial, options)
+}
+
+fn written(format: &NumberFormat, serial: f64, options: &FormatOptions) -> String {
+    let parts = format.sections()[0].parts();
+    fields(parts, serial, options).unwrap_or_else(|| format.format(serial, options))
+}
+
+/// A day and a time in the usual fields, or nothing where a format has another one. The renderer
+/// makes a text of each field and joins them. This writes what it would, in one go.
+fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<String> {
+    use DatePart::{
+        Day, Day2, DayAbbr, DayFull, Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr,
+        MonthFull, Second, Second2, Year2, Year4,
+    };
+    if !(0.0..=LAST_DAY).contains(&serial) || options.fill_count > 0 {
+        return None;
+    }
+    // Below one there is a time but no day.
+    let (year, month, day) = match serial >= 1.0 {
+        true => serial_to_date(serial, options.date_system)?,
+        false => (1900, 1, 0),
+    };
+    let whole = serial.round();
+    let near = (serial - whole).abs() < 1e-10;
+    let (hour, minute, second) = serial_to_time(if near { whole } else { serial });
+    let halves = parts.iter().any(|p| matches!(p, FormatPart::AmPm(_)));
+    let shown = if halves { (hour + 11) % 12 + 1 } else { hour };
+    let weekday = || serial_to_weekday(serial, options.date_system) as usize - 1;
+    let (locale, month_name) = (&options.locale, month as usize - 1);
+    let mut text = String::with_capacity(24);
+    for part in parts {
+        let (n, width) = match part {
+            FormatPart::DatePart(Year4) => (year as u32, 4),
+            FormatPart::DatePart(Year2) => (year as u32 % 100, 2),
+            FormatPart::DatePart(Month) => (month, 1),
+            FormatPart::DatePart(Month2) => (month, 2),
+            FormatPart::DatePart(Day) => (day, 1),
+            FormatPart::DatePart(Day2) => (day, 2),
+            FormatPart::DatePart(Hour) => (shown, 1),
+            FormatPart::DatePart(Hour2) => (shown, 2),
+            FormatPart::DatePart(Minute) => (minute, 1),
+            FormatPart::DatePart(Minute2) => (minute, 2),
+            FormatPart::DatePart(Second) => (second, 1),
+            FormatPart::DatePart(Second2) => (second, 2),
+            // Between two fields they are signs like any other.
+            FormatPart::DecimalPoint => {
+                text.push(locale.decimal_separator);
+                continue;
+            }
+            FormatPart::ThousandsSeparator => {
+                text.push(locale.thousands_separator);
+                continue;
+            }
+            other => {
+                text.push_str(match other {
+                    FormatPart::Literal(s) | FormatPart::EscapedLiteral(s) => s,
+                    FormatPart::DatePart(MonthAbbr) => locale.month_names_short[month_name],
+                    FormatPart::DatePart(MonthFull) => locale.month_names_full[month_name],
+                    FormatPart::DatePart(DayAbbr) => locale.day_names_short[weekday()],
+                    FormatPart::DatePart(DayFull) => locale.day_names_full[weekday()],
+                    FormatPart::AmPm(AmPmStyle::Upper | AmPmStyle::Lower) => match hour {
+                        ..12 => locale.am_string,
+                        _ => locale.pm_string,
+                    },
+                    FormatPart::Skip(_) => " ",
+                    FormatPart::Fill(_) | FormatPart::Locale(_) => "",
+                    _ => return None,
+                });
+                continue;
+            }
+        };
+        let digits = n.checked_ilog10().unwrap_or(0) + 1;
+        for place in (0..digits.max(width)).rev() {
+            text.push(char::from(b'0' + (n / 10_u32.pow(place) % 10) as u8));
+        }
+    }
+    Some(text)
 }
 
 /// Half a second before midnight already shows as the next day's 00:00.
@@ -623,7 +827,10 @@ fn number(n: f64, sections: &[Section], options: &FormatOptions) -> String {
         }
         Rule::Fixed(places, power, _) => {
             let shown = half_up(size, places + power);
-            section.format.format(shown, options)
+            let plain = section.plain.as_ref();
+            plain
+                .and_then(|plain| plain.write(shown, options))
+                .unwrap_or_else(|| section.format.format(shown, options))
         }
         // The renderer rounds the binary value, and the one of 9.995 lies just below the tie. Less
         // than half a unit of the fifteenth digit moves it to the tie that a reader sees.
@@ -978,6 +1185,228 @@ mod tests {
     }
 
     #[test]
+    fn plain_digits_are_those_of_the_renderer() {
+        let plain = [
+            "0",
+            "#",
+            "00000",
+            "##00",
+            "#,##0",
+            "#,###",
+            "#,000",
+            "0,000",
+            "#,#",
+            "0.0",
+            "0.00",
+            "#.00",
+            "#,##0.00",
+            "#,##0.0000000000",
+            "0%",
+            "0.00%",
+            "#,##0.0%",
+            "%0",
+            "0%%",
+            "$#,##0.00",
+            "#,##0.00 €",
+            "[Red]0.00",
+            "[$€-407] #,##0.00",
+            "\"CHF \"#,##0.00",
+            "0\\-",
+            "#,##0_)",
+            "_(* #,##0.00_)",
+            "_-* #,##0\\ _€_-",
+            "\\(#,##0.00\\)",
+            "(0.0%)",
+            "0.000\"é\"",
+        ];
+        let other = [
+            "0.0#",
+            "#,##0.##",
+            "0.",
+            "?0",
+            "0#",
+            "0,",
+            "0.0,",
+            "#,##0,,\"M\"",
+            "00-00",
+            ".00",
+            "0 0",
+            "0.00 0",
+            "0.?",
+            "0,.0",
+            ",0",
+            "[<5]0.0",
+            "0.00000000000",
+        ];
+        // The renderer takes its time without optimization.
+        let rounds = if cfg!(debug_assertions) { 200 } else { 50_000 };
+        let options = FormatOptions::default();
+        let mut random = 1_u64;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random
+        };
+        let codes = plain.map(|code| (code, true)).into_iter();
+        for (code, is_plain) in codes.chain(other.map(|code| (code, false))) {
+            let (code, bare) = split(code).remove(0);
+            let section = Section::new(&code, &bare).unwrap();
+            assert_eq!(section.plain.is_some(), is_plain, "{code}");
+            let Rule::Fixed(places, power, _) = section.rule else {
+                panic!("{code}");
+            };
+            let Some(plain) = &section.plain else {
+                continue;
+            };
+            let same = |n: f64| {
+                if !n.is_finite() || n * 10f64.powi(places + power) >= 1e15 {
+                    return;
+                }
+                for n in [n, half_up(n, places + power)] {
+                    let expected = section.format.format(n, &options);
+                    assert_eq!(plain.write(n, &options), Some(expected), "{code} {n:?}");
+                }
+            };
+            for n in [
+                0.0,
+                0.05,
+                0.5,
+                0.95,
+                0.995,
+                0.999_999_999_99,
+                1.0,
+                9.5,
+                99.995,
+                999.5,
+            ] {
+                same(n);
+                same(n * 1e6);
+            }
+            for n in [
+                1e9,
+                1e12,
+                1e14,
+                1e15 - 1.0,
+                f64::MIN_POSITIVE,
+                f64::from_bits(1),
+            ] {
+                same(n);
+            }
+            for _ in 0..rounds {
+                let n = next();
+                // Whole numbers, amounts, ties, and any others of each size.
+                let unit = 10f64.powi((n % 13) as i32);
+                let digits = (next() >> (11 + n % 50)) as f64;
+                same(digits);
+                same(digits / unit);
+                same((digits + 0.5) / unit);
+                same(f64::from_bits(next() >> 1));
+                same((next() >> 11) as f64 / TWO_53 * unit);
+            }
+        }
+        // Whoever asks for a fill gets it from the renderer.
+        let filled = FormatOptions {
+            fill_count: 2,
+            ..Default::default()
+        };
+        let section = Section::new("*-0", "0").unwrap();
+        assert_eq!(section.plain.unwrap().write(5.0, &filled), None);
+    }
+
+    #[test]
+    fn usual_dates_are_those_of_the_renderer() {
+        let usual = [
+            "mm-dd-yy",
+            "d-mmm-yy",
+            "d-mmm",
+            "mmm-yy",
+            "h:mm AM/PM",
+            "h:mm:ss am/pm",
+            "h:mm",
+            "h:mm:ss",
+            "m/d/yy h:mm",
+            "mm:ss",
+            "yyyy\\-mm\\-dd",
+            "yyyy-mm-dd hh:mm:ss",
+            "dd.mm.yyyy",
+            "[$-409]dddd, mmmm d, yyyy",
+            "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy",
+            "ddd d/m",
+            "yyyy\"年\"m\"月\"d\"日\"",
+            "_(* d/m/yy_)",
+            "[Red]hh\"h\"",
+            "mmmm",
+            "s",
+            "hh AM/PM s",
+        ];
+        let other = [
+            "[h]:mm:ss",
+            "mm:ss.0",
+            "h:mm A/P",
+            "mmmmm-yy",
+            "yyy",
+            "bbbb",
+            "[mm]:ss",
+            "B2yyyy",
+            "d 0",
+        ];
+        let rounds = if cfg!(debug_assertions) { 300 } else { 100_000 };
+        let systems = [DateSystem::Date1900, DateSystem::Date1904].map(|date_system| {
+            let options = FormatOptions::default();
+            FormatOptions {
+                date_system,
+                ..options
+            }
+        });
+        let mut random = 5_u64;
+        let mut next = |below: u64| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 20) % below
+        };
+        let codes = usual.map(|code| (code, true)).into_iter();
+        for (code, is_usual) in codes.chain(other.map(|code| (code, false))) {
+            let format = read(code).unwrap();
+            let parts = format.sections()[0].parts();
+            assert!(format.sections()[0].has_date_parts(), "{code}");
+            let edges = [
+                0.0, 0.5, 0.999_994, 0.999_995, 1.0, 31.0, 32.0, 59.0, 60.0, 60.75, 61.0,
+            ];
+            let ends = [
+                366.0,
+                367.0,
+                1462.0,
+                LAST_DAY - 0.25,
+                LAST_DAY,
+                2.0 - 1e-11,
+                3.0 - 1e-9,
+            ];
+            let days = (0..rounds).map(|i| {
+                let seconds = next(86_400) as f64 / 86_400.0;
+                let day = next([400, 60_000, 2_958_465][i % 3]) as f64;
+                // Whole days, whole seconds, and any moment between them.
+                [
+                    day,
+                    day + seconds,
+                    day + seconds + next(1000) as f64 / 86_400_000.0,
+                ][i / 3 % 3]
+            });
+            for serial in edges.into_iter().chain(ends).chain(days) {
+                for options in &systems {
+                    let text = fields(parts, serial, options);
+                    let expected = is_usual.then(|| format.format(serial, options));
+                    assert_eq!(text, expected, "{code} {serial:?}");
+                }
+            }
+            for serial in [-1.0, LAST_DAY + 0.5, f64::NAN, f64::INFINITY] {
+                assert_eq!(fields(parts, serial, &systems[0]), None);
+            }
+        }
+    }
+
+    #[test]
     fn a_sign_the_section_writes_is_not_repeated() {
         for (code, n, expected) in [
             // The negative section marks the sign with text of its own.
@@ -1141,12 +1570,16 @@ mod tests {
             "0;-0;0",
             "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
             "m/d/yyyy;@",
+            "0;-0;0;General",
+            "0;-0;0;[Red]General",
         ] {
             assert_eq!(label(code), " Total ", "{code}");
         }
         assert_eq!(label(";;;"), "");
+        assert_eq!(label("General;-General;0;"), "");
         assert_eq!(label("0;-0;0;\"n/a\""), "n/a");
         assert_eq!(label("\"No. \"@"), "No.  Total");
+        assert_eq!(label("0;-0;0;\"No. \"General"), "No.  Total");
     }
 
     #[test]
@@ -1168,6 +1601,7 @@ mod tests {
             ("[>100]\"\";0", "pnz"),
             ("General;-General;;@", "z"),
             ("General;-General;General;", "t"),
+            ("General;-General;General;General", ""),
         ] {
             let kinds = "pnzt".chars().zip(Style::new(code, None).hides());
             let told: String = kinds.filter(|kind| kind.1).map(|kind| kind.0).collect();
@@ -1219,6 +1653,10 @@ mod tests {
         assert!(masked("0;0;0;\"text\"", DataRef::SharedString("secret")));
         assert!(masked("0;0;0;\"text\"", DataRef::Bool(true)));
         assert!(!masked("0;0;0;\"Dear \"@", DataRef::SharedString("reader")));
+        assert!(!masked(
+            "0;0;0;General",
+            DataRef::SharedString("shown as it is")
+        ));
         assert!(!masked("\"***\"", DataRef::SharedString("shown as it is")));
         assert!(!masks(&DataRef::Float(1.0), None));
     }

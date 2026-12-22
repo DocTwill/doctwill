@@ -50,6 +50,8 @@ from doctwill.workbook.sheetxml import SheetXml
 Source = Union[str, "os.PathLike[str]", IO[bytes], bytes]
 
 _FORMATS = {".xlsx": "xlsx", ".xlsm": "xlsm", ".xls": "xls", ".csv": "csv", ".tsv": "tsv"}
+# Templates and add-ins are workbooks with another ending.
+_FORMATS |= {".xltx": "xlsx", ".xltm": "xlsm", ".xlam": "xlsm", ".xlt": "xls", ".xla": "xls"}
 _ZIP, _OLE2 = b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ENCRYPTED = "EncryptedPackage".encode("utf-16-le")
 _MAX_SAMPLES = 1_000  # formulas without a stored value listed per sheet
@@ -69,8 +71,9 @@ def read_workbook(
 
     Args:
         source: a path, a binary file object (seekable or not) or the file's bytes. Formats: ``.xlsx``,
-            ``.xlsm``, ``.xls`` (BIFF8 or LibreOffice), ``.csv`` and ``.tsv``. The format comes from
-            the extension of the path, of ``filename`` or of the stream's ``name``, else from the content.
+            ``.xlsm``, ``.xls`` (BIFF8 or LibreOffice), their templates and add-ins (``.xltx``, ``.xltm``,
+            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The format comes from the extension of
+            the path, of ``filename`` or of the stream's ``name``, else from the content.
         limits: bounds on the work the file may cause (:class:`WorkbookLimits`; its defaults when None).
         include_formulas: expose worksheet formulas by cell address, including cached ones.
         filename: the file's name, when ``source`` is a stream or bytes.
@@ -197,7 +200,7 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
         fmt = _FORMATS.get(name.suffix.lower())
         if fmt is None:
             raise UnsupportedFormatError(
-                f"read_workbook() reads .xlsx, .xlsm, .xls, .csv and .tsv files, "
+                f"read_workbook() reads .xlsx, .xlsm and .xls files, their templates and add-ins, .csv and .tsv files, "
                 f"not {name.suffix or 'files without an extension'}"
             )
         stream = open(path, "rb")  # noqa: SIM115 - owned by the workbook until close()

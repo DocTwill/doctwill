@@ -424,15 +424,16 @@ impl Services {
         })
     }
 
-    /// Reads a PPT or PPS deck for an index: the document that `load` gives, and the speaker notes
-    /// of each shown slide by its one-based number. The notes never enter the document.
+    /// Reads a PPTX, PPT or PPS deck for an index: what `load_with_package` gives, and the speaker
+    /// notes of each shown slide by its one-based number. The notes never enter the document.
     #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
     pub fn deck(
         &self,
         path: &Path,
         bytes: Vec<u8>,
         options: Options,
-    ) -> Result<(Document, Vec<(usize, String)>)> {
+    ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
         use doctwill_core::Format;
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
@@ -444,13 +445,12 @@ impl Services {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
-        if !matches!(route.format, Format::Ppt | Format::Pps) {
+        if !matches!(route.format, Format::Pptx | Format::Ppt | Format::Pps) {
             let format = route.format;
             return Err(Error::Unsupported(format!("speaker notes of {format:?}")));
         }
         doctwill_core::reading(crate::route::label(route.format), || {
             self.load_as(path, bytes, options, route, package, true)
-                .map(|(doc, _, notes)| (doc, notes))
         })
     }
 
@@ -530,22 +530,26 @@ impl Services {
         size: usize,
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<crate::workbook::Workbook> {
-        self.workbook_with_package(path, bytes, options, size, measure)
-            .map(|(book, _)| book)
+        doctwill_core::reading("workbook", || {
+            self.read_workbook(path, bytes, options, size, true, &|text| {
+                callback(|| measure(text))
+            })
+        })
     }
 
-    /// Keep the same package for callers that also read the worksheet layout.
+    /// `workbook` for a caller that looks only at the passages, which show the formulas beside their
+    /// cells: the metadata has no list of them.
     #[doc(hidden)]
-    pub fn workbook_with_package(
+    pub fn passages(
         &self,
         path: &Path,
         bytes: Vec<u8>,
         options: Options,
         size: usize,
         measure: &dyn Fn(&str) -> usize,
-    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
+    ) -> Result<crate::workbook::Workbook> {
         doctwill_core::reading("workbook", || {
-            self.read_workbook(path, bytes, options, size, &|text| {
+            self.read_workbook(path, bytes, options, size, false, &|text| {
                 callback(|| measure(text))
             })
         })
@@ -557,10 +561,15 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
         size: usize,
+        listed: bool,
         measure: &dyn Fn(&str) -> usize,
-    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
+    ) -> Result<crate::workbook::Workbook> {
         use doctwill_core::Format;
-        let format = Format::detect(path)?;
+        // The name of a template, an add-in or a copy does not say what it is, but the content does.
+        let format = match Format::detect(path) {
+            Ok(format) => format,
+            Err(_) => crate::route::input(path, &bytes, options.limits)?.0.format,
+        };
         if !matches!(format, Format::Xlsx | Format::Xlsm) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
@@ -572,18 +581,14 @@ impl Services {
             bytes
         };
         let mut session = Session::new(self, options);
+        session.unlisted = !listed;
         let limit = options.limits.max_output_bytes;
         session.book = Some(crate::workbook::Book::new(limit));
         super::parse(&mut out, bytes, &mut session)?;
-        let package: Vec<u8> = session
-            .recovered
-            .take()
-            .expect("the workbook reader keeps the package")
-            .into();
+        let package = (session.recovered.take()).expect("the workbook reader keeps the package");
         session.report(&mut out);
         let book = session.book.take().expect("the reader keeps the book");
-        let book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
-        Ok((book, package))
+        crate::workbook::describe(out.doc, book, &package, size, measure)
     }
 }
 
@@ -617,8 +622,23 @@ struct Stats {
     bytes: usize,
 }
 
+/// Runs of text that metafile pictures left out, and the pictures that had such runs.
+#[derive(Default)]
+pub(crate) struct DrawnLeft {
+    /// Runs that do not say which characters they draw.
+    pub unread: usize,
+    pub unread_in: usize,
+    /// Runs that the picture does not surely show.
+    pub hidden: usize,
+    pub hidden_in: usize,
+    /// Pictures whose records broke off.
+    pub cut: usize,
+}
+
 pub(crate) struct Session<'a> {
     pub recovered: Option<bytes::Bytes>,
+    /// An Office package as it came, while its first pass may still ask for a second attempt.
+    pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
     pub options: Options,
     stats: Stats,
@@ -641,18 +661,19 @@ pub(crate) struct Session<'a> {
     pub charts: crate::charts::StandIns,
     /// Takes the cells of a workbook that is read for passages instead of Markdown.
     pub book: Option<crate::workbook::Book>,
-    /// Takes the speaker notes of each shown slide of a PPT deck that is read for passages.
+    /// Whether the metadata of a workbook goes without the list of its formulas.
+    pub(crate) unlisted: bool,
+    /// Takes the speaker notes of each shown slide of a deck that is read for passages.
     pub notes: Option<Vec<(usize, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
-    /// digest of its bytes.
-    pub(crate) drawn: HashMap<String, usize>,
-    /// Runs of text left out of those pictures, the pictures that had such runs, and the
-    /// pictures whose records broke off: told once for the document.
-    pub(crate) drawn_left: (usize, usize, usize),
-    /// The digests of the metafiles that the file crops or draws at no size. `None`
+    /// number of its bytes and their digest.
+    pub(crate) drawn: HashMap<usize, HashMap<String, usize>>,
+    /// What those pictures left out of their text: told once for the document.
+    pub(crate) drawn_left: DrawnLeft,
+    /// The metafiles that the file crops or draws at no size. `None`
     /// until a picture first has words; then `Some(None)` when the file cannot say, and no
     /// metafile gives its text.
-    pub(crate) cut: Option<Option<std::collections::HashSet<String>>>,
+    pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<bytes::Bytes>,
     /// The metafiles whose text is not read because parts of it may be hidden.
@@ -664,6 +685,7 @@ impl<'a> Session<'a> {
     pub(crate) fn new(services: &'a Services, options: Options) -> Self {
         Self {
             recovered: None,
+            file: None,
             services,
             options,
             stats: Stats::default(),
@@ -678,9 +700,10 @@ impl<'a> Session<'a> {
             incomplete: false,
             charts: Default::default(),
             book: None,
+            unlisted: false,
             notes: None,
             drawn: HashMap::new(),
-            drawn_left: (0, 0, 0),
+            drawn_left: DrawnLeft::default(),
             cut: None,
             package: None,
             drawn_hidden: Default::default(),

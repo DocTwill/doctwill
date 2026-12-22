@@ -5,7 +5,8 @@ DocTwill and five other readers read the same files: [Apache Tika](https://tika.
 [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, [Docling](https://github.com/docling-project/docling)
 2.159.0 and [PyMuPDF4LLM](https://pymupdf.readthedocs.io/en/latest/pymupdf4llm/) 2.2. † marks the two that read the page
 layout with a model; DocTwill, Tika, Xberg and MarkItDown read by rules. Every number of DocTwill on this page was
-measured with 0.3.1, the version that `pip install` gives. The rules were fixed before the first held-out score
+measured with 0.3.1; `pip install doctwill` gives 0.3.2, which is being measured in the same way, and its numbers will
+replace these. The rules were fixed before the first held-out score
 ([CONDITIONS.md](../benchmarks/claims/CONDITIONS.md)) and, for the fourth question set and its block on macros, before
 any score of that set ([CONDITIONS-030.md](../benchmarks/claims/CONDITIONS-030.md)); every later change is dated there
 (two rules were not kept, see [Answers to questions](#answers-to-questions)).

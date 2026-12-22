@@ -1,10 +1,13 @@
 """The document title leads the index text of a passage that does not show it."""
 
+import random
 import time
+import zipfile
 from types import SimpleNamespace
 
 import doctwill
-from doctwill._title import _plain, lead, title
+import pytest
+from doctwill._title import _plain, lead, shows, title
 from doctwill.layout import DocumentGraph
 
 
@@ -32,6 +35,23 @@ def test_a_stated_title_counts_only_when_the_opening_text_bears_it_out():
         "PowerPoint Presentation",
     ):
         assert title(_doc(stated), graph) == "Water Use Report 2024"
+
+
+def test_two_thirds_of_a_stated_title_may_stand_in_any_blocks(monkeypatch):
+    for texts, found in (
+        (["Water", "of the", "Report"], True),
+        (["Intro", "the REPORT", "on water"], True),
+        (["Water"], False),
+        (["Wat", "er use"], False),
+        ([], False),
+    ):
+        graph = _graph(*(("text", text) for text in texts))
+        assert (title(_doc("Water Use Report"), graph) == "Water Use Report") is found, texts
+    # The blocks after those that show the title are not read.
+    read = []
+    monkeypatch.setattr("doctwill._title._plain", lambda text: read.append(text) or text)
+    graph = _graph(("heading", "Water Use Report"), *(("text", f"Line {n}") for n in range(150)))
+    assert title(_doc("Water Use Report"), graph) == "Water Use Report" and len(read) == 2
 
 
 def test_without_a_stated_title_the_opening_heading_names_the_document():
@@ -120,6 +140,31 @@ def test_a_title_parted_over_a_heading_and_the_line_below_counts_as_shown():
         assert lead({"kind": "text", "text": apart, "evidence": []}, name, len, 4096) == name + "\n" + apart
 
 
+def test_a_text_shows_a_title_when_its_words_stand_there_in_order():
+    def plain(text, name):
+        def flat(part):
+            return " ".join(part.replace("\u203a", " ").split()).casefold()
+
+        return flat(name) in flat(text)
+
+    rng = random.Random(11)
+    # Some words change their length or their letters when case is ignored; some hold another word.
+    words = ["Pump", "PUMPS", "pum", "Stra\u00dfe", "STRASSE", "\u0130zmir", "i\u0307zmir", "\u017fea", "Sea"]
+    words += ["\u03a3\u03a3", "\u03c3\u03c2", "\ufb01t", "FIT", "\u6c34\u5229", "2024", "-", "."]
+    gaps = [" ", " ", "  ", "\n", "\t", "\u00a0", "\u3000", "\u203a", " \u203a ", "\x1c", ""]
+    seen = {True: 0, False: 0}
+    for _ in range(30_000):
+        name = "".join(rng.choice(words) + rng.choice(gaps) for _ in range(rng.randrange(4)))
+        parts = [rng.choice(words) + rng.choice(gaps) for _ in range(rng.randrange(7))]
+        if rng.random() < 0.4:
+            changed = rng.choice((str, str.upper, str.lower, str.casefold))(name)
+            parts.insert(rng.randrange(len(parts) + 1), changed.replace(" ", rng.choice(gaps[:-1])))
+        text = "".join(parts)
+        assert shows(text, name) == plain(text, name), (text, name)
+        seen[plain(text, name)] += 1
+    assert min(seen.values()) > 5000, seen
+
+
 def test_ingest_puts_the_title_on_passages_from_the_middle_of_a_document(tmp_path):
     f = tmp_path / "manual.md"
     body = "\n\n".join(
@@ -134,3 +179,96 @@ def test_ingest_puts_the_title_on_passages_from_the_middle_of_a_document(tmp_pat
     assert all(text.startswith("Plant water manual") for text in texts)
     assert all(p["document"]["title"] == "Plant water manual" for p in doc.chunks)
     assert not any(p["text"].startswith("Plant water manual\nPlant water manual") for p in doc.chunks)
+
+
+TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
+
+
+@pytest.mark.parametrize(
+    ("blocks", "name"),
+    [
+        (
+            ["**Export of Pumps**", "of Cultural Interest", "2010/11", "All pumps count"],
+            "Export of Pumps of Cultural Interest 2010/11",
+        ),
+        (["Care of Pumps\nMinutes of 3 May", "We met at noon."], "Care of Pumps Minutes of 3 May"),
+        (["幫浦維護作業要點", "本要點適用於全部幫浦。"], "幫浦維護作業要點"),
+        # Particulars, the first part, a table, an address and a sentence end it.
+        (["Pump Care Forum", "Location: Mill Road", "3 May 2023"], "Pump Care Forum"),
+        (["Care of Pumps", "Contents", "1 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", TABLE, "1 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "Mill Road 3\nLeeds\nLS1 4AP"], "Care of Pumps"),
+        (["Care of Pumps", "Oil the shaft."], "Care of Pumps"),
+        # The date tells one meeting from the next, and it ends the title.
+        (
+            ["Pump Care Forum", "Meeting date: 3 May 2023", "Mill Road"],
+            "Pump Care Forum Meeting date: 3 May 2023",
+        ),
+        (["幫浦維護會議", "日期： 2023 年 5 月 3 日", "地點"], "幫浦維護會議 日期： 2023 年 5 月 3 日"),
+        (["Date: 3 May 2023", "Pump Care Forum"], ""),
+        # A title in two parts has a colon too, but particulars at the top name nothing.
+        (
+            ["Pump Care: a guide for the mill", "3 May 2023", "Oil it."],
+            "Pump Care: a guide for the mill 3 May 2023",
+        ),
+        (["File reference: V1.0\t29 March 2022", "Pump Care"], ""),
+        (["To: all staff of the mill", "Pump Care"], ""),
+        # Nor is an entry of a list or the number of the first part, but a date can begin with a number.
+        (["- Oil the shaft", "- Look at the seals"], ""),
+        (["1. Care of Pumps", "Pump Care"], ""),
+        (["Care of Pumps", "a) Seals and shafts", "3 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "1. Introduction", "3 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "2 Scope and aim", "3 May 2023"], "Care of Pumps"),
+        (["Pflege der Pumpen", "3. Mai 2023", "Wir sind da."], "Pflege der Pumpen 3. Mai 2023"),
+        (["25 years of pumps", "Oil it."], "25 years of pumps"),
+        # The remark of a reader is none of the title.
+        (
+            ["Pump Care Forum", "**Comment (Ann Lee):** Still true in 2023", "3 May 2023"],
+            "Pump Care Forum 3 May 2023",
+        ),
+        (["**Comment:** New since 2022", "Pump Care Forum", "Oil it."], "Pump Care Forum"),
+        # A logo in an empty table
+        ([("table", "|  |  |\n| --- | --- |"), ".", "Care of Pumps"], "Care of Pumps"),
+        # Text, a word and a table name nothing.
+        (["We met on 3 May and looked at all the pumps of the mill.", "Care of Pumps"], ""),
+        (["All pumps of the mill and of the farm " * 5, "Care of Pumps"], ""),
+        (["Minutes", TABLE], ""),
+        ([TABLE, "Care of Pumps"], ""),
+        # A heading is the title as before.
+        (["Pump Care Forum", ("heading", "Minutes of 3 May")], "Minutes of 3 May"),
+    ],
+)
+def test_the_first_lines_of_a_letter_or_a_report_name_it(blocks, name):
+    blocks = [block if isinstance(block, tuple) else ("text", block) for block in blocks]
+    for form in ("odt", "rtf"):
+        assert title(SimpleNamespace(metadata={"format": form}), _graph(*blocks)) == name
+    if blocks[-1][0] != "heading":
+        assert title(SimpleNamespace(metadata={"format": "pdf"}), _graph(*blocks)) == ""
+
+
+def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
+    lines = [
+        "Care of Pumps",
+        "Minutes of 3 May 2023",
+        *["Oil the shaft of the pump every week, and look at the seals."] * 120,
+    ]
+    rtf, odt = tmp_path / "a.rtf", tmp_path / "a.odt"
+    rtf.write_text(
+        r"{\rtf1\ansi{\b " + r"\par ".join(lines[:2]) + r"}\par " + r"\par ".join(lines[2:]) + r"\par}"
+    )
+    names = "".join(f' xmlns:{n}="urn:oasis:names:tc:opendocument:xmlns:{n}:1.0"' for n in ("office", "text"))
+    body = "".join(f"<text:p>{line}</text:p>" for line in lines)
+    with zipfile.ZipFile(odt, "w") as package:
+        package.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        text = f"<office:body><office:text>{body}</office:text></office:body>"
+        package.writestr("content.xml", f"<office:document-content{names}>{text}</office:document-content>")
+    for path in (rtf, odt):
+        (item,) = doctwill.ingest([path], chunk_size=512)
+        records = [text for text, _ in item.records()]
+        assert len(item.chunks) > 2 and len(records) > 2
+        assert all(
+            chunk["document"]["title"] == "Care of Pumps Minutes of 3 May 2023" for chunk in item.chunks
+        )
+        assert all("Care of Pumps" in text and "3 May 2023" in text for text in records)
+        # The text of the passages stays as the file has it.
+        assert sum("Care of Pumps" in chunk["text"] for chunk in item.chunks) == 1
