@@ -81,21 +81,28 @@ fn tex(lower: &str) -> bool {
 /// up to 0.108 (Merriweather), and all but three that look bold 0.112 and more.
 const BOLD: f32 = 0.11;
 
+/// What a font program tells: the weight that it states, or else how thick it
+/// draws its letters, if that can be measured.
+pub(crate) type Told = Result<FontWeight, Option<f32>>;
+
+pub(super) fn told(program: &[u8]) -> Told {
+    by_program(program).ok_or_else(|| super::strokes::thickness(program))
+}
+
 /// The weight that the letters show, for a font of which nothing else speaks.
 /// The discs and arrows of a symbol font have no weight.
-pub(super) fn by_strokes(name: &str, program: &[u8]) -> Option<FontWeight> {
+pub(super) fn by_strokes(name: &str, thickness: f32) -> Option<FontWeight> {
     const SIGNS: [&str; 4] = ["symbol", "dings", "awesome", "icon"];
     let name = name.to_lowercase();
     if SIGNS.iter().any(|word| name.contains(word)) {
         return None;
     }
-    let bold = super::strokes::thickness(program)? > BOLD;
-    bold.then_some(FontWeight::Bold)
+    (thickness > BOLD).then_some(FontWeight::Bold)
 }
 
 /// The weight that the program itself states. The bold mark of 'head' is no
 /// proof: converters set it in regular fonts too.
-pub(super) fn by_program(program: &[u8]) -> Option<FontWeight> {
+fn by_program(program: &[u8]) -> Option<FontWeight> {
     // Type 1, as it is or in the segments of a PFB file.
     if matches!(program, [b'%', b'!', ..] | [0x80, 1, ..]) {
         let header = &program[..program.len().min(HEADER)];

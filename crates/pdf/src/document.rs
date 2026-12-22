@@ -584,6 +584,9 @@ pub struct PdfDocument {
     program_cmaps: Mutex<
         BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>>>,
     >,
+    /// And what it tells about the weight of the letters.
+    program_weights:
+        Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<crate::fonts::weight::Told>>>>,
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
@@ -1420,6 +1423,7 @@ impl PdfDocument {
             font_turns: Default::default(),
             font_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
+            program_weights: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
@@ -2019,6 +2023,7 @@ impl PdfDocument {
         if fonts {
             take(&self.font_cache, &before.font_cache);
             take(&self.program_cmaps, &before.program_cmaps);
+            take(&self.program_weights, &before.program_weights);
             take(&self.font_set_cache, &before.font_set_cache);
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
@@ -18105,13 +18110,27 @@ impl PdfDocument {
         &self,
         id: ObjectRef,
     ) -> Arc<std::sync::OnceLock<Option<crate::fonts::TrueTypeCMap>>> {
-        let mut cache = self.program_cmaps.lock_or_recover();
-        if let Some(existing) = cache.get(&id) {
+        Self::of_program(&self.program_cmaps, id)
+    }
+
+    pub(crate) fn program_weight(
+        &self,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<crate::fonts::weight::Told>> {
+        Self::of_program(&self.program_weights, id)
+    }
+
+    fn of_program<T>(
+        known: &Mutex<BoundedEntryCache<ObjectRef, Arc<std::sync::OnceLock<T>>>>,
+        id: ObjectRef,
+    ) -> Arc<std::sync::OnceLock<T>> {
+        let mut known = known.lock_or_recover();
+        if let Some(existing) = known.get(&id) {
             return Arc::clone(existing);
         }
-        let map = Arc::new(std::sync::OnceLock::new());
-        cache.insert(id, Arc::clone(&map));
-        map
+        let new = Arc::new(std::sync::OnceLock::new());
+        known.insert(id, Arc::clone(&new));
+        new
     }
 
     /// Look up a font from the per-document `font_cache`, parsing and inserting
@@ -21175,7 +21194,7 @@ pub(crate) mod tree_tests {
     }
 
     #[test]
-    fn only_the_same_font_program_shares_the_parsed_cmap() {
+    fn only_the_same_font_program_shares_what_was_read_of_it() {
         let doc = from_objects(&[
             "<</Type/Catalog/Pages 2 0 R>>".into(),
             "<</Type/Pages/Count 0/Kids[]>>".into(),
@@ -21187,17 +21206,23 @@ pub(crate) mod tree_tests {
             "<</Length 1>>\nstream\nx\nendstream".into(),
             "<</Length 1>>\nstream\ny\nendstream".into(),
             "<</Type/Font/Subtype/Type0/BaseFont/Other/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Other/FontDescriptor 6 0 R/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/Font/Subtype/Type1/BaseFont/XYZABC+Ink/FontDescriptor 13 0 R>>".into(),
+            "<</Type/FontDescriptor/FontName/Ink/Flags 4/FontFile3 8 0 R>>".into(),
         ]);
         let font = |id| {
             let object = doc.load_object(ObjectRef::new(id, 0)).unwrap();
-            crate::fonts::FontInfo::from_dict(&object, &doc)
-                .unwrap()
-                .truetype_cmap
+            crate::fonts::FontInfo::from_dict(&object, &doc).unwrap()
         };
-        let first = font(3);
-        assert!(Arc::ptr_eq(&first, &font(4)));
-        assert!(Arc::ptr_eq(&first, &font(10)));
-        assert!(!Arc::ptr_eq(&first, &font(5)));
+        let same = |a, b| {
+            let (a, b) = (font(a), font(b));
+            let cmap = Arc::ptr_eq(&a.truetype_cmap, &b.truetype_cmap);
+            (cmap, Arc::ptr_eq(&a.program_weight, &b.program_weight))
+        };
+        assert_eq!(same(3, 4), (true, true));
+        assert_eq!(same(3, 10), (true, true));
+        assert_eq!(same(3, 5), (false, false));
+        assert!(same(11, 12).1);
     }
 
     #[test]
