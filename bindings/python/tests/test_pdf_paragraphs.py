@@ -630,6 +630,25 @@ def test_words_of_korean_stand_apart(tmp_path):
     assert signs(tmp_path, lines) == [" ".join(lines[:4]), " ".join(lines[4:])]
 
 
+@pytest.mark.parametrize("comma, count", [("،", 1), ("", 6)], ids=["text", "verses"])
+def test_only_a_text_that_is_read_from_the_right_goes_on_in_full_lines(tmp_path, comma, count):
+    verses = [
+        "رود آمد به شهر",
+        "آسیا را شکست",
+        "کس ندید آب را",
+        "مرغ خواند سحر",
+        "نان ما ز سنگ بود",
+        "باد بر آب گذشت",
+    ]
+    verses[2] = verses[2].replace("را", "را" + comma)
+    # The writer of a poem draws the letters out until all verses are equally wide.
+    width = 2 + max(map(len, verses))
+    verses = [line[0] + line[1:].replace(" ", "ـ" * (width - len(line)) + " ", 1) for line in verses]
+    got = signs(tmp_path, verses)
+    assert len(got) == count
+    assert " ".join(got).split() == " ".join(verses).split()
+
+
 def test_an_entry_whose_number_stands_apart(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     canvas.setFont(FONT, SIZE)

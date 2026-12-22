@@ -82,8 +82,8 @@ struct Line {
     /// sign or the number of an item can be in other type than its text.
     bold: (bool, bool),
     lettered: bool,
-    /// Whether it begins and ends in a script that is written without blanks, and has a comma or a
-    /// full stop of it.
+    /// Whether it begins and ends in a script that is written without blanks, and whether it has a
+    /// comma or a full stop, in such a script one of its own.
     cjk: (bool, bool),
     stops: bool,
     /// Whether it begins with a letter of another script that has no small letters, and whether its
@@ -222,6 +222,18 @@ fn leaders(text: &str, before: bool) -> (bool, bool) {
     (row, row && !number.is_empty())
 }
 
+/// Whether a text has a comma or a stop behind a word. Those within a number are none.
+fn marks(text: &str) -> bool {
+    let mark = |c: char| ".,:;!?،؛؟۔".contains(c);
+    let mut rest = text.chars().skip_while(|c| !c.is_alphabetic()).peekable();
+    while let Some(c) = rest.next() {
+        if mark(c) && rest.peek().is_none_or(|next| !next.is_alphanumeric()) {
+            return true;
+        }
+    }
+    false
+}
+
 impl Line {
     fn of(first: usize, run: &Run) -> Self {
         let text = run.text;
@@ -256,7 +268,10 @@ impl Line {
             bold: (run.bold, run.bold),
             lettered: text.contains(char::is_alphabetic),
             cjk,
-            stops: (cjk.0 || cjk.1) && words.contains(['、', '。', '，', '．']),
+            stops: match cjk {
+                (false, false) => marks(text),
+                _ => words.contains(['、', '。', '，', '．']),
+            },
             bare: (
                 text.starts_with(|c| caseless(c) && !han(c)),
                 last.is_some_and(caseless),
@@ -387,7 +402,8 @@ impl<'a> Column<'a> {
     }
 
     /// Whether a line around another one has a comma or a full stop, as a text of Chinese or
-    /// Japanese has. The names of a list can fill their lines as well.
+    /// Japanese has. The names of a list can fill their lines as well, and so can the verses of a
+    /// poem that is read from the right: their letters are drawn out to one width.
     fn stops(&self, i: usize) -> bool {
         let em = self.lines[i - 1].em;
         let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
@@ -425,7 +441,7 @@ impl<'a> Column<'a> {
         let full = || width >= SHORT * a.em && self.room(i, self.edge(i)) < a.em;
         let on = b.small
             || a.cjk.1 && b.cjk.0 && self.stops(i)
-            || a.bare.1 && b.bare.0 && self.filled(i);
+            || a.bare.1 && b.bare.0 && self.filled(i) && (!a.rtl || self.stops(i));
         on && !a.ended
             && a.alike(b.em)
             && b.x0 - a.x0 < a.em
