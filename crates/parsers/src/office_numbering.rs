@@ -17,6 +17,7 @@ use std::{
     borrow::Cow,
     cmp::Ordering,
     collections::{HashMap, HashSet},
+    ops::Range,
 };
 
 pub(super) const OPEN: char = '\u{fdd0}';
@@ -470,11 +471,13 @@ pub(super) fn markers(
     let mut waiting: Option<(usize, Properties)> = None;
     let mut hidden = false;
     let mut run = Run::default();
+    let mut lines = Lines::default();
     while let Some(event) = next(&mut xml) {
         let (Event::Start(tag) | Event::Empty(tag)) = &event else {
             continue;
         };
         let filled = matches!(event, Event::Start(_));
+        edits.extend(lines.read(body, tag, filled, xml.buffer_position() as usize));
         let shown = match tag.local_name().as_ref() {
             "pPr" if filled => {
                 let paragraph = Properties::read(&mut xml, "pPr");
@@ -552,6 +555,7 @@ pub(super) fn markers(
             }
             continue;
         }
+        lines.item = true;
         run.add(item, at);
     }
     run.end();
@@ -568,6 +572,47 @@ pub(super) fn markers(
         }
     }
     Ok(Some(edits))
+}
+
+/// The text of one item goes on after the end of a page or column. The shared reader drops such
+/// a break and joins the words around it, so a line ends there instead.
+#[derive(Default)]
+struct Lines {
+    item: bool,
+    begun: bool,
+    broken: Option<(Range<usize>, String)>,
+}
+
+impl Lines {
+    /// The edit for the last break, once text follows it. `end` is where `tag` ends.
+    fn read(
+        &mut self,
+        body: &str,
+        tag: &BytesStart<'_>,
+        filled: bool,
+        end: usize,
+    ) -> Option<(Range<usize>, String)> {
+        match tag.local_name().as_ref() {
+            "p" => *self = Self::default(),
+            "t" if filled && self.item => {
+                self.begun = true;
+                return self.broken.take();
+            }
+            "br" if self.begun && ends_page(tag) => {
+                let start = body.get(..end)?.rfind('<')?;
+                let line = format!("<{}{}>", tag.name().0, if filled { "" } else { "/" });
+                self.broken = Some((start..end, line));
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn ends_page(tag: &BytesStart<'_>) -> bool {
+    tag.attributes().flatten().any(|a| {
+        a.key.local_name().as_ref() == "type" && matches!(a.value.as_ref(), "page" | "column")
+    })
 }
 
 /// The start of the tag that ends the properties of a paragraph at `at`, such

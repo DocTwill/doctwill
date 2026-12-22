@@ -222,6 +222,7 @@ pub(super) fn prepare(
     found.marks.referred = Some(referred);
     edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
+    edits.extend(table_titles(&xml));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
     let diagram_names: Vec<String> = package
@@ -371,6 +372,35 @@ fn nested_links(xml: &str) -> Edits {
             Ok(Event::Eof) | Err(_) => return edits,
             _ => {}
         }
+    }
+}
+
+/// The shared reader takes the paragraph above a table for a copy of the table's
+/// alternative title if both say the same, and drops the paragraph. Word shows the
+/// paragraph and never the title, so the title goes.
+fn table_titles(xml: &str) -> Edits {
+    const NAME: &str = "tblCaption";
+    let mut edits = Edits::new();
+    if !xml.contains(NAME) {
+        return edits;
+    }
+    let mut reader = Tags::new(xml, true);
+    loop {
+        let from = reader.buffer_position() as usize;
+        let event = reader.read_event();
+        let (tag, filled) = match &event {
+            Ok(Event::Start(tag)) => (tag, true),
+            Ok(Event::Empty(tag)) => (tag, false),
+            Ok(Event::Eof) | Err(_) => return edits,
+            _ => continue,
+        };
+        if tag.local_name().as_ref() != NAME {
+            continue;
+        }
+        if filled && reader.read_to_end(tag.name()).is_err() {
+            return edits;
+        }
+        edits.push((from..reader.buffer_position() as usize, String::new()));
     }
 }
 

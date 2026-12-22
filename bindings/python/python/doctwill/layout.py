@@ -555,6 +555,27 @@ class DocumentGraph:
         return chunks
 
 
+# A Markdown link. Its words can hold a picture, and its target one level of parentheses.
+_LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
+# The most characters of a link behind a cut: more than most programs allow a web address.
+_LONGEST_LINK = 4096
+
+
+def _boundary(text, end):
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
+    but before a link and not inside it. The cut stays in the second half, so a longer link is cut."""
+    half = end // 2
+    space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    end = space + 1 if space >= 0 else end
+    if text.find("](", half, end + _LONGEST_LINK) >= 0:
+        for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
+            if link.start() >= end:
+                break
+            if link.end() > end and link.start():
+                return link.start()
+    return end
+
+
 def _split(text, prefix, budget, measure):
     """Cut only between Unicode characters, preferring a word boundary.
 
@@ -580,9 +601,9 @@ def _split(text, prefix, budget, measure):
                     continue
                 raise ValueError("One character exceeds max_size")
             if low < len(text):
-                at = max(text.rfind(c, low // 2, low) for c in (" ", "\n", "。"))
-                if at >= 0 and measure(prefix + text[: at + 1]) <= budget:
-                    low = at + 1
+                at = _boundary(text, low)
+                if measure(prefix + text[:at]) <= budget:
+                    low = at
         yield prefix + text[:low]
         text = text[low:]
         done += low
@@ -600,8 +621,7 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
             return 0
         end = len(text) if at >= len(stops) - 1 else min(len(text), stops[at] - done)
         if end < len(text):
-            space = max(text.rfind(c, end // 2, end) for c in (" ", "\n", "。"))
-            end = space + 1 if space >= 0 else end
+            end = _boundary(text, end)
         over = measure(prefix + text[:end]) - budget
         if over <= 0:
             return end
@@ -691,6 +711,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from .structure import Lines, is_entry
+
     try:
         doc = native if native is not None else Loader(ocr=ocr).load(path)
     except NativeUnsupported as exc:
@@ -704,12 +726,13 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     table_ids = []
     blocks = doc._compat_blocks(plain=True)
     fields = _field_runs(blocks)
+    lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
     spoken = list(reversed(notes))
-    for index, kind, level, source, text in blocks:
+    for place, (index, kind, level, source, text) in enumerate(blocks):
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
@@ -725,6 +748,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             and index not in fields
             and len(text) <= 140
             and (marker := _SECTION.match(text.strip()))
+            and not lines.joined(place)
+            and not is_entry(text)
         ):
             kind = "heading"
             unit = marker.group().lower()

@@ -127,8 +127,12 @@ pub(crate) fn may_say(bytes: &[u8]) -> bool {
 
 /// The text that a picture holds itself, for a reader without OCR: only an EMF
 /// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
-/// metafile that only wraps a bitmap.
-pub(crate) fn said(bytes: &[u8], limits: &Limits) -> Result<Option<(Format, Said)>> {
+/// metafile that only wraps a bitmap. A crop leaves the words of the part that is left.
+pub(crate) fn said(
+    bytes: &[u8],
+    limits: &Limits,
+    crop: Option<crate::office_cut::Crop>,
+) -> Result<Option<(Format, Said)>> {
     use std::io::Read;
     if bytes.len() > limits.max_media_bytes {
         return Err(Error::Limit("max_media_bytes", limits.max_media_bytes));
@@ -150,7 +154,7 @@ pub(crate) fn said(bytes: &[u8], limits: &Limits) -> Result<Option<(Format, Said
         Some(kind @ (Format::Emf | Format::Wmf)) if bitmap_in_emf(data).is_none() => kind,
         _ => return Ok(None),
     };
-    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf))
+    let drawn = quietly(|| gdi::words(data, limits, kind == Format::Emf, crop))
         .unwrap_or_else(|_| Err(invalid("the metafile reader panicked")))?;
     Ok(Some((
         kind,
@@ -642,7 +646,7 @@ mod tests {
         }
         for file in [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff", b"<svg/>", b""] {
             assert!(!may_say(file));
-            assert!(said(file, &Limits::default()).unwrap().is_none());
+            assert!(said(file, &Limits::default(), None).unwrap().is_none());
         }
     }
 

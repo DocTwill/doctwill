@@ -15,7 +15,7 @@ use super::{
     rows::clip,
     structured::Tables,
 };
-use crate::spreadsheet::address;
+use crate::{spreadsheet::address, workflows::CALCULATES};
 use doctwill_core::Document;
 use serde_json::{Value, json};
 use std::{
@@ -545,7 +545,8 @@ pub(super) fn passage(
     let starts = |p: &&Value| {
         !bound.contains(&own(p))
             && when(p).iter().any(|when| {
-                when.starts_with("when ")
+                // A function of the cells that call it belongs to their formulas.
+                (when.starts_with("when ") && !when.starts_with(CALCULATES))
                     || when.starts_with("before ")
                     || when.starts_with("after ")
             })

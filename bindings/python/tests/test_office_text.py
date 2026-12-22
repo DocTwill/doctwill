@@ -687,6 +687,17 @@ def test_notes_show_the_marks_that_the_document_sets():
     assert lines[0] == "Text[^*] next[^1]"
     assert "[^1]: numbered note" in lines and any(line.startswith("[^*]:") for line in lines)
 
+    # The mark can be a sign of a symbol font. The text after it stays text, also when the sign
+    # is blank or missing.
+    sign = '<w:sym w:font="Symbol" w:char="F0A7"/>'
+    for mark in (sign, sign.replace("/>", "></w:sym>"), sign.replace("A7", "20"), ""):
+        own = f'<w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/>{mark}</w:r>'
+        body = paragraph(run("Text") + own + run(" goes on after it") + reference("footnote", 2))
+        lines = notes_of(body, footnotes=[(1, "own mark"), (2, "numbered note")])
+        if "A7" in mark:
+            assert lines == ["Text[^♣] goes on after it[^1]", "[^♣]: own mark", "[^1]: numbered note"]
+        assert lines[0].startswith("Text[^") and " goes on after it[^" in lines[0]
+
 
 def test_notes_that_restart_keep_marks_of_their_own():
     first = run("First") + reference("footnote", 1)
@@ -958,6 +969,16 @@ def test_headings_carry_no_weight_of_their_own():
     body = paragraph(run("Key", "<w:b/>") + "<w:r><w:br/></w:r>" + run("dates", "<w:b/>"), big)
     body += paragraph(run("Only ") + run("this", "<w:b/>"), big)
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
+
+
+def test_a_line_above_a_table_may_repeat_its_alternative_title():
+    grid = table([paragraph("Town"), paragraph("Rain")], [paragraph("Mill"), paragraph("7 mm")])
+    title = '<w:tblCaption w:val="Rain in May"/>'
+    for told in (title, title.replace("/>", "></w:tblCaption>"), title.replace("May", "June")):
+        named = grid.replace("<w:tbl>", f"<w:tbl><w:tblPr>{told}</w:tblPr>")
+        lines = read(word(paragraph("It rained.") + paragraph("Rain in May") + named)).content.split("\n\n")
+        # Word shows the line and never the title.
+        assert lines == ["It rained.", "Rain in May", "| Town | Rain |\n| --- | --- |\n| Mill | 7 mm |"]
 
 
 def test_the_caption_style_names_a_caption_in_any_language(tmp_path):

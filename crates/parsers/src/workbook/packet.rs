@@ -329,6 +329,16 @@ impl<'m> Maker<'m> {
         self.tally.count(text)
     }
 
+    /// The same for a text that others follow, so that the sum of all of them stands for the whole.
+    /// It is measured itself where its words do not prove that it takes no more, as with the
+    /// no-break spaces around the values of some sheets.
+    pub fn whole(&self, text: &str) -> usize {
+        match self.tally.total(text) {
+            (count, true) => count,
+            (count, false) => count.max((self.measure)(text)),
+        }
+    }
+
     /// A JSON string may be larger than the cell it describes. In
     /// particular each control code becomes a two- or six-byte escape.
     pub fn quoted(&self, text: &str) -> usize {
