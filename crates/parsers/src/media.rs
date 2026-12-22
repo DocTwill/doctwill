@@ -451,7 +451,7 @@ pub(crate) fn drawn(
     };
     let written = written.and_then(|()| {
         if out.doc.blocks.len() == start && !words.lines.is_empty() {
-            out.block(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
+            out.prose(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
             return Ok(true);
         }
         Ok(false)
@@ -576,7 +576,7 @@ fn pdf_text(
     }
     let doc = &inner.doc;
     let mut table = String::new();
-    for block in &doc.blocks {
+    for (i, block) in doc.blocks.iter().enumerate() {
         let text = doc
             .content
             .get(block.start..block.end)
@@ -600,6 +600,9 @@ fn pdf_text(
         }
         if !text.is_empty() {
             out.block(text, block.kind, source.clone(), block.level)?;
+            if doc.unescaped.contains_key(&i) {
+                out.escaped();
+            }
         }
     }
     if !table.is_empty() {

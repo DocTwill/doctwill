@@ -62,6 +62,7 @@ mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
 use crate::{charts::Exchange, services::Session};
+use doctwill_core::marks::{own, parts, trim};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
@@ -976,17 +977,18 @@ fn render(
     };
     let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
-    let (text, charts) = session.charts.cut(md.trim());
+    let (text, charts) = session.charts.cut(trim(&md));
     let (text, alt_chunks) = writer.chunks.cut(&text);
+    let text = trim(&text);
     if !text.is_empty() {
-        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let shown = || parts(text).0.trim_matches('*').to_owned();
+        let captions = captions.unwrap_or_else(|| text::is_caption(&shown()));
         let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind
         };
-        out.block(&text, kind, source.clone(), level)?;
-        out.escaped();
+        out.prose(text, kind, source.clone(), level)?;
     }
     for chunk in alt_chunks {
         writer.chunks.emit(chunk, out, session, &source, None)?;
@@ -1158,14 +1160,14 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), plain.into_owned());
+                    let plain = parts(&plain).0.into_owned();
+                    literals.insert((r + 1, column + 1), plain);
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert(
-                        (r + 1, column + 1),
-                        numbering::shown(&plain).trim().to_owned(),
-                    );
+                    let plain = numbering::shown(&plain);
+                    let plain = parts(plain.trim()).0.into_owned();
+                    literals.insert((r + 1, column + 1), plain);
                 }
             }
             values.push(numbering::shown(&text).trim().to_owned());
@@ -1224,8 +1226,8 @@ fn render_table(
 
 pub(super) fn sheet_title(out: &mut Builder, name: &str, labeled: bool) -> Result<()> {
     let label = if labeled { "Sheet: " } else { "" };
-    out.block(
-        &format!("# {label}{name}"),
+    out.prose(
+        &(own("# ") + label + name),
         Kind::Heading,
         Source::Sheet {
             sheet: name.into(),

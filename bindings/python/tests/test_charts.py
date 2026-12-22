@@ -509,7 +509,7 @@ def test_word_charts_leave_no_trace_in_the_text_around_them():
         chart("inserted chart"),
         "before a link",
         chart("linked chart"),
-        "**left** **right**",
+        "**left right**",
         chart("between bold words"),
     ]
     assert result.content == "\n\n".join(expected)

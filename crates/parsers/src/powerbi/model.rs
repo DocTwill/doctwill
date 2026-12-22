@@ -400,8 +400,9 @@ fn program(
     let ticks = body.split(|c| c != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat((ticks + 1).max(3));
     let index = out.doc.blocks.len();
-    out.block(
-        &format!("{shown}\n\n{fence}{lang}\n{body}\n{fence}"),
+    let code = marks::own(&format!("{fence}{lang}\n{body}\n{fence}"));
+    out.prose(
+        &format!("{shown}\n\n{code}"),
         Kind::Code,
         Source::Document,
         None,
@@ -429,7 +430,7 @@ fn description(out: &mut Builder, item: &Value) -> String {
 }
 
 fn text(out: &mut Builder, line: &str) -> Result<()> {
-    out.block(line, Kind::Text, Source::Document, None)
+    out.prose(line, Kind::Text, Source::Document, None)
 }
 
 fn location(out: &mut Builder, key: &str, raw: &str) -> Result<()> {
@@ -534,8 +535,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             continue;
         }
         let note = description(out, t);
-        out.block(
-            &format!("## {table}{note}"),
+        out.prose(
+            &(marks::own("## ") + table + &note),
             Kind::Heading,
             Source::Document,
             Some(2),

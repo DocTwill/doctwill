@@ -1,9 +1,8 @@
 //! Arrange the series of a chart in tables, and write them with a heading or caption.
 use super::{Cells, Plan, Series, sentence};
 use crate::folders;
-use doctwill_core::{Builder, Kind, ParentCell, Result, Source};
+use doctwill_core::{Builder, Kind, ParentCell, Result, Source, marks};
 use doctwill_renderers::Grid;
-use office_oxide::core::markdown::escape_text;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -254,7 +253,7 @@ fn heading(kinds: &[String], title: &str) -> String {
     }
     if !title.is_empty() {
         text.push_str(": ");
-        text.push_str(&escape_text(title));
+        text.push_str(title);
     }
     text
 }
@@ -269,12 +268,9 @@ fn ranges<'a>(series: &Series<'a>) -> [Cow<'a, str>; 3] {
     })
 }
 
-/// The ranges behind the chart, in Markdown, also for a linked workbook.
+/// The ranges behind the chart, also for a linked workbook.
 fn sources(series: &[Series]) -> String {
-    let ranges: Vec<_> = series
-        .iter()
-        .map(|s| ranges(s).map(|range| range.replace('\\', "\\\\")))
-        .collect();
+    let ranges: Vec<_> = series.iter().map(ranges).collect();
     let labels = || ranges.iter().map(|r| &r[0]).filter(|r| !r.is_empty());
     let first = labels().next();
     let shared = labels().all(|r| Some(r) == first);
@@ -290,7 +286,7 @@ fn sources(series: &[Series]) -> String {
     let values: Vec<_> = std::iter::zip(series, &ranges)
         .filter(|(_, ranges)| !ranges[1].is_empty())
         .map(|(s, [labels, values, sizes])| {
-            let mut text = format!("{} {values}", escape_text(&s.name));
+            let mut text = format!("{} {values}", s.name);
             if !shared && !labels.is_empty() {
                 text += &format!(" by {labels}");
             }
@@ -349,10 +345,10 @@ impl Chart {
             if title.is_empty() {
                 continue;
             }
-            details.push(escape_text(&match axes.len() {
+            details.push(match axes.len() {
                 1 => format!("Value axis: {title}."),
                 _ => format!("Value axis of {}: {title}.", names.join(", ")),
-            }));
+            });
         }
         let mut tables = by_category(&plan);
         tables.extend(by_position(&plan));
@@ -374,12 +370,12 @@ impl Chart {
             let title = plan.axis(s.along);
             if !title.is_empty() && (too_long(title) || !carried(title)) && told.insert(s.along) {
                 let axis = if s.xy { "X axis" } else { "Category axis" };
-                details.push(format!("{axis}: {}", sentence(escape_text(title))));
+                details.push(format!("{axis}: {}", sentence(title.to_owned())));
             }
         }
         if tables.is_empty() && !plan.series.is_empty() {
             if !named.is_empty() {
-                details.push(format!("Series: {}.", escape_text(&named)));
+                details.push(format!("Series: {named}."));
             }
             details.push("The file stores no values for this chart.".into());
         }
@@ -424,23 +420,20 @@ impl Chart {
         }
         let start = out.doc.blocks.len();
         if let Some(place) = place {
-            let heading = format!("## {}", self.heading);
-            out.block(&heading, Kind::Heading, source.clone(), Some(2))?;
-            out.escaped();
+            let heading = marks::own("## ") + &self.heading;
+            out.prose(&heading, Kind::Heading, source.clone(), Some(2))?;
             let note = [place, &self.details, &self.sources];
             let note = note
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>();
-            out.block(&note.join(" "), Kind::Text, source.clone(), None)?;
-            out.escaped();
+            out.prose(&note.join(" "), Kind::Text, source.clone(), None)?;
         } else {
             let caption = match self.details.as_str() {
                 "" => self.heading.clone(),
                 details => format!("{} {details}", sentence(self.heading.clone())),
             };
-            out.block(&caption, Kind::Caption, source.clone(), None)?;
-            out.escaped();
+            out.prose(&caption, Kind::Caption, source.clone(), None)?;
         }
         let first = out.doc.tables.len();
         for table in &self.tables {
@@ -456,8 +449,7 @@ impl Chart {
                 });
         }
         for note in &self.notes {
-            out.block(&escape_text(note), Kind::Text, source.clone(), None)?;
-            out.escaped();
+            out.prose(note, Kind::Text, source.clone(), None)?;
         }
         let mut record = json!({"kind": self.kinds, "title": self.title, "source": source, "tables": tables,
             "series": self.series.take()});

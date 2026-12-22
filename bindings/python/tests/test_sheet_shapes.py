@@ -239,7 +239,7 @@ def test_text_boxes_and_captions_are_text_of_their_sheet(fmt, tmp_path):
     assert told(doc) == [
         (None, None, "Оновіть курс перед друком"),
         (5, 3, "Bitte zuerst die Stammdaten prüfen"),
-        (5, 3, "Danach \\<b\\>freigeben\\</b\\>"),
+        (5, 3, "Danach \\<b>freigeben\\</b>"),
         (5, 7, "Neu rechnen"),
         (11, 2, "Avec les arrêts"),
         (21, 4, "請先更新匯率，再按重新計算"),

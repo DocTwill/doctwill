@@ -9,8 +9,7 @@ use super::{
     visibility::{Folds, Hidden, hider, left_out},
     workbook::Book,
 };
-use doctwill_core::{Builder, Kind, Result, Source, invalid};
-use office_oxide::core::markdown::escape_text;
+use doctwill_core::{Builder, Kind, Result, Source, invalid, marks};
 use quick_xml::{Reader, events::Event};
 use roxmltree::{Node, NodeId};
 use std::{
@@ -687,9 +686,8 @@ pub(super) fn emit(
             },
         };
         for line in &shape.lines {
-            let text = escape_text(line).replace('\n', "  \n");
-            out.block(&text, Kind::Text, source.clone(), None)?;
-            out.escaped();
+            let text = line.replace('\n', &marks::own("  \n"));
+            out.prose(&text, Kind::Text, source.clone(), None)?;
         }
     }
     Ok(())

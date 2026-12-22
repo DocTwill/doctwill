@@ -140,11 +140,12 @@ impl Report {
         };
         let source = Source::Page { page: number };
         let heading = if name.is_empty() {
-            format!("# Page {number}")
+            format!("Page {number}")
         } else {
-            format!("# {name}")
+            name.to_owned()
         };
-        out.block(&heading, Kind::Heading, source.clone(), Some(1))?;
+        let heading = marks::own("# ") + &heading;
+        out.prose(&heading, Kind::Heading, source.clone(), Some(1))?;
         out.block(VALUES, Kind::Text, source.clone(), None)?;
         let mut groups = HashMap::new();
         for item in &items {
@@ -226,7 +227,7 @@ impl Report {
                 decorations += 1;
                 continue;
             }
-            out.block(&line, Kind::Text, source.clone(), None)?;
+            out.prose(&line, Kind::Text, source.clone(), None)?;
         }
         if decorations > 0 {
             let suffix = if decorations == 1 { "" } else { "s" };
