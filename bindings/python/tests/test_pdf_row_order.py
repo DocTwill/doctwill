@@ -826,3 +826,43 @@ def test_short_lines_below_a_table_stay_lines(tmp_path):
     whole = [[f"{row[0]} Check clearance", row[1], f"{row[2]} ($2.15)", row[3]] for row in rows]
     assert tables(doc.content) == [whole]
     assert [line for line in doc.content.splitlines() if line in verse] == verse
+
+
+@pytest.mark.parametrize("step", [10, 14, 20])
+def test_labels_painted_after_all_values_stand_in_their_rows(tmp_path, step):
+    """The labels are painted in a pass of their own, and some rows lack a value. The text at the right of
+    the table is none of its labels."""
+    path = tmp_path / "statement.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    names = [
+        "Income from ships",
+        "Income from land",
+        "Wages",
+        "Repairs",
+        "Fuel and oil",
+        "Other costs",
+        "Taxes",
+        "Profit",
+    ]
+    rows = [
+        [name, str(1 + i) if i % 3 != 1 else "", f"{17 + i},{310 + 7 * i}", f"{21 + i},{118 + 9 * i}"]
+        for i, name in enumerate(names)
+    ]
+    for i, row in enumerate(rows):
+        for x, value in zip([200, 260, 330], row[1:], strict=True):
+            page.drawString(x, 700 - step * i, value)
+    for i, name in enumerate(names):
+        page.drawString(40, 700 - step * i, name)
+    text = [
+        "The ships of the company",
+        "were at sea for the whole",
+        "year but for a few weeks",
+        "in the spring.",
+    ]
+    for i, line in enumerate(text):
+        page.drawString(440, 697 - 11 * i, line)
+    page.save()
+    content = doctwill.load(path).content
+    assert tables(content) == [rows]
+    assert " ".join(text) in " ".join(content.split())
