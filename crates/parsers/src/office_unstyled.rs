@@ -13,7 +13,12 @@ use std::{borrow::Cow, iter::Peekable, mem::take, vec::IntoIter};
 type Found = Peekable<IntoIter<(usize, looks::Found)>>;
 
 pub(super) fn find(sections: &mut [Section]) {
-    let mut reader = Reader::default();
+    let count = sections.iter().map(|section| section.elements.len()).sum();
+    let mut reader = Reader {
+        lines: Vec::with_capacity(count),
+        places: Vec::with_capacity(count),
+        ..Default::default()
+    };
     for element in sections.iter().flat_map(|section| &section.elements) {
         reader.read(element, None);
     }
@@ -24,14 +29,24 @@ pub(super) fn find(sections: &mut [Section]) {
     let mut found = found.into_iter().peekable();
     let mut place = 0;
     for section in sections {
-        let end = place + section.elements.iter().map(places).sum::<usize>();
-        if found.peek().is_none_or(|(first, _)| *first >= end) {
+        // Most headings are paragraphs that only change their kind.
+        let mut done = 0;
+        for element in &mut section.elements {
+            let end = place + places(element);
+            if let Some((_, next)) = found.next_if(|(at, next)| {
+                *at < end && !next.goes_on && matches!(element, Element::Paragraph(_))
+            }) {
+                raise(element, next.level);
+            } else if found.peek().is_none_or(|(at, _)| *at < end) {
+                break;
+            }
             place = end;
-            continue;
+            done += 1;
         }
-        let elements = take(&mut section.elements);
-        section.elements.reserve(elements.len());
-        for mut element in elements {
+        if found.peek().is_none() {
+            break;
+        }
+        for mut element in section.elements.split_off(done) {
             let end = place + places(&element);
             let inside = found.peek().is_some_and(|(first, _)| *first < end);
             match &mut element {
@@ -42,6 +57,18 @@ pub(super) fn find(sections: &mut [Section]) {
             }
             place = end;
         }
+    }
+}
+
+/// Make a paragraph a heading.
+fn raise(element: &mut Element, level: u8) {
+    if let Element::Paragraph(p) = element {
+        *element = Element::Heading(Heading {
+            level,
+            content: take(&mut p.content),
+            page_break_before: p.page_break_before,
+            ..Default::default()
+        });
     }
 }
 
@@ -58,7 +85,21 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// `depth` is that of the list around the element.
     fn read(&mut self, element: &'a Element, depth: Option<usize>) {
-        let line = match element {
+        let mut line = Line::new(match element {
+            Element::Paragraph(_) => match depth {
+                Some(depth) => Kind::Entry(self.lists, depth),
+                None => Kind::Paragraph,
+            },
+            Element::Heading(h) => Kind::Heading(h.level),
+            Element::Table(_) => Kind::Table,
+            Element::Image(_) => Kind::Picture,
+            Element::List(list) => {
+                self.lists += usize::from(depth.is_none());
+                return self.list(list, depth.map_or(0, |depth| depth + 1));
+            }
+            _ => return,
+        });
+        match element {
             Element::Paragraph(p) => {
                 let style = p.style.as_deref().unwrap_or_default();
                 let is = |name: &str| style.eq_ignore_ascii_case(name);
@@ -66,25 +107,16 @@ impl<'a> Reader<'a> {
                     .get(..4)
                     .is_some_and(|s| s.eq_ignore_ascii_case("toc "));
                 // Word keeps this style for the title of a document.
-                let kind = match depth {
-                    _ if is("title") => Kind::Heading(1),
-                    Some(depth) => Kind::Entry(self.lists, depth),
-                    None => Kind::Paragraph,
-                };
-                let mut line = line(&p.content, kind);
+                if is("title") {
+                    line.kind = Kind::Heading(1);
+                }
                 line.centred = p.alignment == Some(ParagraphAlignment::Center);
                 line.other = entry || is("caption") || is("table of figures");
-                line
+                fill(&mut line, &p.content);
             }
-            Element::Heading(h) => line(&h.content, Kind::Heading(h.level)),
-            Element::Table(_) => Line::new(Kind::Table),
-            Element::Image(_) => Line::new(Kind::Picture),
-            Element::List(list) => {
-                self.lists += usize::from(depth.is_none());
-                return self.list(list, depth.map_or(0, |depth| depth + 1));
-            }
-            _ => return,
-        };
+            Element::Heading(h) => fill(&mut line, &h.content),
+            _ => {}
+        }
         if line.shows() {
             self.lines.push(line);
             self.places.push(self.place);
@@ -104,8 +136,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn line(content: &[InlineContent], kind: Kind) -> Line<'_> {
-    let mut line = Line::new(kind);
+fn fill<'a>(line: &mut Line<'a>, content: &'a [InlineContent]) {
     // The automatic number stands before the text. It can be cut into several spans.
     let (mut label, mut begins) = (None::<Cow<'_, str>>, true);
     for item in content {
@@ -118,9 +149,10 @@ fn line(content: &[InlineContent], kind: Kind) -> Line<'_> {
             _ => continue,
         };
         let mut text = span.text.as_str();
-        if begins && !text.trim().is_empty() {
+        let start = if begins { text.trim_start() } else { "" };
+        if !start.is_empty() {
             begins = false;
-            if let Some(rest) = text.trim_start().strip_prefix(OPEN) {
+            if let Some(rest) = start.strip_prefix(OPEN) {
                 (label, text) = (Some(Cow::Borrowed("")), rest);
             }
         }
@@ -139,7 +171,6 @@ fn line(content: &[InlineContent], kind: Kind) -> Line<'_> {
         }
         line.push(text, run(span));
     }
-    line
 }
 
 fn run(span: &TextSpan) -> Run {
@@ -178,22 +209,16 @@ fn head(mut element: Element, place: usize, found: &mut Found, out: &mut Vec<Ele
     if let Element::Paragraph(p) = &mut element
         && let Some((_, next)) = found.next_if(|(at, _)| *at == place)
     {
-        let content = take(&mut p.content);
         if next.goes_on && !p.page_break_before {
             let shown = out.iter().rposition(|element| !is_blank(element));
             if let Some(Element::Heading(above)) = shown.and_then(|at| out.get_mut(at)) {
                 above.content.push(InlineContent::LineBreak);
-                above.content.extend(content);
+                above.content.append(&mut p.content);
                 out.truncate(shown.map_or(0, |at| at + 1));
                 return;
             }
         }
-        element = Element::Heading(Heading {
-            level: next.level,
-            content,
-            page_break_before: p.page_break_before,
-            ..Default::default()
-        });
+        raise(&mut element, next.level);
     }
     out.push(element);
 }

@@ -55,6 +55,10 @@ const WAYS: usize = 2;
 /// Words of a line that a colon ends, from which on it is the beginning of a sentence.
 const COLON: usize = 5;
 
+/// An amount has so many digits, and no more letters than a currency: `Total: 1.179.000,00 EUR`.
+const DIGITS: usize = 3;
+const UNIT: usize = 3;
+
 /// The deepest level of a heading.
 const DEEPEST: usize = 6;
 
@@ -107,32 +111,77 @@ pub(crate) struct Line<'a> {
     large: usize,
     small: usize,
     raised: bool,
+    colon: bool,
     /// The words of the longest line and of all, where several lines are read as one.
     joined: Option<(usize, usize)>,
 }
 
 /// How many capital letters, small letters, and other letters and digits a text has, as
-/// `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it. Every letter of a document is counted
-/// and their tables are slow: common scripts are known by their range.
-fn signs(text: &str) -> [usize; 3] {
-    let mut counts = [0; 3];
-    // The counts of so few fit into a byte, and the compiler reads sixteen at once.
-    for part in text.as_bytes().chunks(255) {
-        let (mut large, mut small, mut digits) = (0u8, 0u8, 0u8);
-        for sign in part {
-            large += u8::from(sign.is_ascii_uppercase());
-            small += u8::from(sign.is_ascii_lowercase());
-            digits += u8::from(sign.is_ascii_digit());
+/// `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it, and whether it has a colon.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Signs {
+    large: usize,
+    small: usize,
+    others: usize,
+    colon: bool,
+}
+
+impl Signs {
+    /// What each ASCII sign counts as: a capital letter, a small one, a digit or a colon, in one
+    /// byte each.
+    const KINDS: [u32; 256] = {
+        let mut kinds = [0; 256];
+        let mut sign = 0;
+        while sign < 128 {
+            kinds[sign] = match sign as u8 {
+                b'A'..=b'Z' => 1,
+                b'a'..=b'z' => 1 << 8,
+                b'0'..=b'9' => 1 << 16,
+                b':' => 1 << 24,
+                _ => 0,
+            };
+            sign += 1;
         }
-        for (count, more) in counts.iter_mut().zip([large, small, digits]) {
-            *count += usize::from(more);
+        kinds
+    };
+
+    /// Every letter of a document is counted here: many at once where the script allows it, and by
+    /// the range of its script where the tables of the standard library are slow.
+    fn of(text: &str) -> Self {
+        let mut signs = Self::default();
+        let (blocks, rest) = text.as_bytes().as_chunks::<64>();
+        for block in blocks {
+            // The compiler makes one step of each sixteen signs.
+            let (mut large, mut small, mut digits, mut colons) = (0u8, 0u8, 0u8, 0u8);
+            for sign in block {
+                large += u8::from(sign.is_ascii_uppercase());
+                small += u8::from(sign.is_ascii_lowercase());
+                digits += u8::from(sign.is_ascii_digit());
+                colons += u8::from(*sign == b':');
+            }
+            signs.count([large, small, digits, colons]);
         }
+        let kinds = rest.iter().map(|sign| Self::KINDS[usize::from(*sign)]);
+        signs.count(kinds.sum::<u32>().to_le_bytes());
+        if !text.is_ascii() {
+            for c in text.chars().filter(|c| !c.is_ascii()) {
+                signs.add(c);
+            }
+        }
+        signs
     }
-    if text.is_ascii() {
-        return counts;
+
+    fn count(&mut self, [large, small, digits, colons]: [u8; 4]) {
+        self.large += usize::from(large);
+        self.small += usize::from(small);
+        self.others += usize::from(digits);
+        self.colon |= colons > 0;
     }
-    for c in text.chars().filter(|c| !c.is_ascii()) {
-        let kind = match c {
+
+    /// Count a character that is not ASCII.
+    fn add(&mut self, c: char) {
+        match c {
+            '：' => self.colon = true,
             // Signs, and the private codes of symbol fonts
             '\u{80}'..='\u{a9}'
             | '\u{ab}'..='\u{b1}'
@@ -140,9 +189,9 @@ fn signs(text: &str) -> [usize; 3] {
             | '\u{20a0}'..='\u{20cf}'
             | '\u{2190}'..='\u{245f}'
             | '\u{2500}'..='\u{2775}'
-            | '\u{e000}'..='\u{f8ff}' => continue,
-            'Ѐ'..='Я' => 0,
-            'ά'..='ώ' | 'а'..='џ' => 1,
+            | '\u{e000}'..='\u{f8ff}' => {}
+            'Ѐ'..='Я' => self.large += 1,
+            'ά'..='ώ' | 'а'..='џ' => self.small += 1,
             // Hebrew, Arabic, Devanagari, Thai, Japanese, Chinese, Korean
             '\u{5d0}'..='\u{5ea}'
             | '\u{620}'..='\u{657}'
@@ -153,15 +202,12 @@ fn signs(text: &str) -> [usize; 3] {
             | '\u{3041}'..='\u{3096}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{4e00}'..='\u{9fff}'
-            | '\u{ac00}'..='\u{d7a3}' => 2,
-            _ if c.is_uppercase() => 0,
-            _ if c.is_lowercase() => 1,
-            _ if c.is_alphanumeric() => 2,
-            _ => continue,
-        };
-        counts[kind] += 1;
+            | '\u{ac00}'..='\u{d7a3}' => self.others += 1,
+            _ if c.is_uppercase() => self.large += 1,
+            _ if c.is_lowercase() => self.small += 1,
+            _ => self.others += usize::from(c.is_alphanumeric()),
+        }
     }
-    counts
 }
 
 /// The value that most letters of a line have. Of a line with very many, only the first ones count.
@@ -205,8 +251,10 @@ impl<'a> Line<'a> {
 
     /// Add the next run of its text.
     pub fn push(&mut self, text: &'a str, run: Run) {
-        let [large, small, others] = signs(text);
-        let letters = large + small + others;
+        let signs = Signs::of(text);
+        let (large, small) = (signs.large, signs.small);
+        let letters = large + small + signs.others;
+        self.colon |= signs.colon;
         self.raised |= run.raised && !text.trim().is_empty();
         if self.text.is_empty() {
             self.text = Cow::Borrowed(text);
@@ -279,9 +327,9 @@ impl<'a> Line<'a> {
     /// Whether a line right below, with a small letter first, is the next one of the same title.
     fn goes_on(&self, next: &Line, body: &Body) -> bool {
         let free = |line: &Line| line.kind == Kind::Paragraph && !line.other && line.letters > 0;
-        free(self)
+        next.text().starts_with(char::is_lowercase)
+            && free(self)
             && free(next)
-            && next.text().starts_with(char::is_lowercase)
             && next.number.is_none()
             && typed(next.text()).is_none()
             && !self.runs()
@@ -310,6 +358,7 @@ impl<'a> Line<'a> {
         self.large += next.large;
         self.small += next.small;
         self.raised |= next.raised;
+        self.colon |= next.colon;
     }
 }
 
@@ -468,7 +517,7 @@ impl<'a> Seen<'a> {
         let known = Self {
             words,
             depth,
-            name: if numbered { None } else { name(words) },
+            name: (line.colon && !numbered).then(|| name(words)).flatten(),
             numbered,
             ..Self::default()
         };
@@ -504,9 +553,10 @@ impl<'a> Seen<'a> {
             && !bullet
             && count <= WORDS
             && all <= WHOLE
+            && begins(words)
+            && (section(words) || can_be_title(words, all, numbered, line.raised))
             && (line.joined.is_some() || !words.contains('\n') || words.chars().count() <= SIGNS)
-            && !caption(text)
-            && (section(words) || can_be_title(words, all, numbered, line.raised));
+            && !caption(text);
         Some(Self {
             strong,
             weak,
@@ -514,7 +564,7 @@ impl<'a> Seen<'a> {
                 .iter()
                 .filter(|way| **way)
                 .count(),
-            title: title && begins(words),
+            title,
             halts: stops && !numbered && count > HALT,
             counts: count <= 3 && text.contains(char::is_numeric) || numbered && count <= 1,
             look,
@@ -542,7 +592,7 @@ pub(crate) struct Found {
 struct Choice {
     chosen: Vec<bool>,
     /// The lines that name the document.
-    names: Vec<usize>,
+    names: Vec<bool>,
     /// These lines are headings as others, below lines that stand out and are none.
     beside: bool,
     /// The next lines of the headings above them.
@@ -694,9 +744,10 @@ impl<'a> Page<'a> {
         let mut chosen = vec![false; can.len()];
         let rows = self.rows();
         let mut groups = HashMap::<Look, Group>::new();
-        let named = |at: usize| can[at] && at < self.last;
-        let known = || (0..can.len()).filter_map(|at| Some((at, self.seen(at)?)));
-        for (at, seen) in known().filter(|(at, seen)| named(*at) && seen.stands_out()) {
+        let named = (0..self.last).filter(|at| can[*at]);
+        let known = named.filter_map(|at| Some((at, self.seen(at)?)));
+        let known: Vec<_> = known.filter(|(_, seen)| seen.stands_out()).collect();
+        for &(at, seen) in &known {
             let group = groups.entry(seen.look).or_default();
             let proven = self.proven(at);
             group.all += 1;
@@ -704,7 +755,7 @@ impl<'a> Page<'a> {
             group.later += usize::from(proven && at > self.first);
             group.plain += usize::from(self.plain(at + 1));
         }
-        for (at, seen) in known().filter(|(at, seen)| named(*at) && seen.stands_out()) {
+        for &(at, seen) in &known {
             let group = &groups[&seen.look];
             // At the head of a document, only a look that text follows further down is known.
             if at < self.first && group.later == 0 {
@@ -733,24 +784,37 @@ impl<'a> Page<'a> {
         }
         self.number(&can, &mut chosen);
         let title = self.title(&can, &chosen);
+        let mut titled = vec![false; can.len()];
+        for &at in &title {
+            titled[at] = true;
+        }
         // The first heading names the document if no other one looks as it does or is louder.
-        let known = |at: &usize| self.seen(*at).map(|seen| seen.look);
-        let own = title.first().and_then(known);
-        let rest = (0..can.len()).filter(|at| chosen[*at] && !title.contains(at));
+        let look = |at: usize| self.seen(at).map(|seen| seen.look);
+        let own = title.first().and_then(|first| look(*first));
         let more = |look: Look| own.is_some_and(|own| look == own || look.loud() > own.loud());
-        let single = !rest.filter_map(|at| known(&at)).any(more);
-        let names = title.iter().copied();
-        let names = names.filter(|at| single || !chosen[*at]).collect();
+        let mut rest = (0..can.len()).filter(|at| chosen[*at] && !titled[*at]);
+        let single = !rest.any(|at| look(at).is_some_and(more));
+        let names = (titled.iter().zip(&chosen))
+            .map(|(titled, chosen)| *titled && (single || !chosen))
+            .collect();
         // `ABSTRACT`, below the names of a journal and of the authors
         let above = |first: &usize| (0..*first).filter_map(|at| self.seen(at));
         let beside = title
             .first()
             .is_some_and(|first| chosen[*first] && above(first).any(Seen::stands_out));
-        for &at in &title {
+        for at in title {
             chosen[at] = true;
         }
         self.stack(&can, &rows, &mut chosen);
-        let joined = (0..chosen.len()).map(|at| self.joins(at, &chosen, &title));
+        self.release(&mut chosen);
+        // The words of the heading so far.
+        let mut all = 0;
+        let joined = (0..can.len()).map(|at| {
+            let own = self.seen(at).map_or(0, |seen| seen.count);
+            let joins = self.joins(at, &chosen, &titled) && all + own <= WHOLE;
+            all = own + if joins { all } else { 0 };
+            joins
+        });
         Choice {
             joined: joined.collect(),
             names,
@@ -759,9 +823,26 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Some lines that look like headings say nothing about the text below: an amount, and the title
+    /// of a page that stands on the next pages again.
+    fn release(&self, chosen: &mut [bool]) {
+        let mut above = None;
+        for (at, chosen) in chosen.iter_mut().enumerate() {
+            let line = &self.lines[at];
+            if *chosen && self.seen(at).is_some_and(|seen| amount(seen.words)) {
+                *chosen = false;
+            }
+            if *chosen || matches!(line.kind, Kind::Heading(_)) {
+                let own = Some((line.text(), line.number.as_deref()));
+                *chosen &= above != own;
+                above = own;
+            }
+        }
+    }
+
     /// Whether a heading is the next line of the one right above it. Two headings on the left that
     /// look the same are two.
-    fn joins(&self, at: usize, chosen: &[bool], title: &[usize]) -> bool {
+    fn joins(&self, at: usize, chosen: &[bool], titled: &[bool]) -> bool {
         let pair = at
             .checked_sub(1)
             .filter(|above| chosen[*above] && chosen[at]);
@@ -770,7 +851,7 @@ impl<'a> Page<'a> {
         };
         let free = [at - 1, at].map(|at| self.lines[at].kind) == [Kind::Paragraph; 2];
         let same = free && above.look == own.look && !own.numbered;
-        let named = title.contains(&at) && title.contains(&(at - 1));
+        let named = titled[at] && titled[at - 1];
         same && !own.counts && (own.look.centred || above.counts || named)
     }
 
@@ -794,12 +875,10 @@ impl<'a> Page<'a> {
     /// Numbers of several levels are given to headings: `3.5.2 Pumps`. So is the number above them,
     /// and with it those of the same look.
     fn number(&self, can: &[bool], chosen: &mut [bool]) {
-        let counts = |at: usize| {
-            let seen = self
-                .seen(at)
-                .filter(|seen| can[at] && at < self.last && !seen.stops)?;
-            (seen.count <= SHORT).then_some(seen)
-        };
+        let known = (0..self.last).filter(|at| can[*at]);
+        let known = known.filter_map(|at| Some((at, self.seen(at)?)));
+        let known = known.filter(|(_, seen)| seen.depth > 0 && !seen.stops && seen.count <= SHORT);
+        let (single, deep): (Vec<_>, Vec<_>) = known.partition(|(_, seen)| seen.depth == 1);
         // What follows a heading is no other number of its own or of a higher level.
         let holds = |at: usize, depth: usize| {
             let next = match (self.lines[at].kind, self.lines[at + 1].kind) {
@@ -815,10 +894,8 @@ impl<'a> Page<'a> {
                 !next && (free || below.depth == 0 || below.depth > depth)
             })
         };
-        for (at, chosen) in chosen.iter_mut().enumerate() {
-            if let Some(seen) = counts(at).filter(|seen| seen.depth > 1) {
-                *chosen |= holds(at, seen.depth);
-            }
+        for (at, seen) in deep {
+            chosen[at] |= holds(at, seen.depth);
         }
         // Of each look: all lines with one number, those that are sure, and those above text.
         let mut kin = HashMap::<Look, (usize, usize, usize)>::new();
@@ -826,22 +903,16 @@ impl<'a> Page<'a> {
             let deep = self.seen(at + 1).is_some_and(|below| below.depth > 1);
             chosen[at] || deep && chosen[at + 1]
         };
-        let single = |at: usize| counts(at).filter(|seen| seen.depth == 1);
-        for at in 0..can.len() {
-            if let Some(seen) = single(at) {
-                let kin = kin.entry(seen.look).or_default();
-                let sure = sure(at, chosen);
-                kin.0 += 1;
-                kin.1 += usize::from(sure);
-                kin.2 += usize::from(sure || self.proven(at));
-            }
+        for (at, seen) in &single {
+            let kin = kin.entry(seen.look).or_default();
+            let sure = sure(*at, chosen);
+            kin.0 += 1;
+            kin.1 += usize::from(sure);
+            kin.2 += usize::from(sure || self.proven(*at));
         }
-        let before = chosen.to_vec();
-        for (at, chosen) in chosen.iter_mut().enumerate() {
-            if let Some(seen) = single(at)
-                && let (all, 1.., good) = kin[&seen.look]
-            {
-                *chosen |= good * 2 >= all && (sure(at, &before) || self.proven(at));
+        for (at, seen) in single {
+            if let (all, 1.., good) = kin[&seen.look] {
+                chosen[at] |= good * 2 >= all && (sure(at, chosen) || self.proven(at));
             }
         }
     }
@@ -958,7 +1029,7 @@ impl<'a> Page<'a> {
             joined,
         } = choice;
         let kind = |seen: &Seen| (Reverse(seen.look.rank(&self.body)), seen.depth.max(1));
-        let counts = |at: &usize| chosen[*at] && !joined[*at] && !names.contains(at);
+        let counts = |at: &usize| chosen[*at] && !joined[*at] && !names[*at];
         let rows = || (0..chosen.len()).filter(counts);
         let mut kinds: Vec<_> = rows().filter_map(|at| self.seen(at)).map(kind).collect();
         kinds.sort_unstable();
@@ -969,6 +1040,7 @@ impl<'a> Page<'a> {
         // The levels of the looks of single numbers, and whether the file states one.
         let (mut numbers, mut told) = (HashMap::<Look, usize>::new(), false);
         let mut levels = Vec::new();
+        let named = names.contains(&true);
         for (at, line) in self.lines.iter().enumerate() {
             if let Kind::Heading(level) = line.kind {
                 let level = usize::from(level);
@@ -987,14 +1059,14 @@ impl<'a> Page<'a> {
                 levels.push((at, above));
                 continue;
             }
-            if names.contains(&at) {
+            if names[at] {
                 let level = stated.least.filter(|_| *beside).unwrap_or(1);
                 levels.push((at, level));
                 continue;
             }
             let base = match above {
                 Some(level) => level + 1,
-                None => stated.least.unwrap_or(1 + usize::from(!names.is_empty())),
+                None => stated.least.unwrap_or(1 + usize::from(named)),
             };
             let mut level = base + kinds.binary_search(&kind(seen)).unwrap_or(0);
             if seen.depth == 1 {
@@ -1118,11 +1190,11 @@ fn typed(text: &str) -> Option<(&str, &str)> {
     let start = text.trim_start_matches(|c: char| c == '§' || c.is_whitespace());
     let open = start.strip_prefix('(').unwrap_or(start);
     // Most lines begin with a word.
-    if let [first, second, ..] = open.as_bytes()
-        && first.is_ascii_alphabetic()
-        && second.is_ascii_alphabetic()
-        && !b"IVXivx".contains(first)
-    {
+    let mut signs = open.chars();
+    let (first, second) = (signs.next()?, signs.next());
+    let roman = matches!(first, 'I' | 'V' | 'X' | 'i' | 'v' | 'x');
+    let word = !roman && second.is_some_and(char::is_alphabetic);
+    if !first.is_ascii_digit() && (word || !first.is_alphabetic()) {
         return None;
     }
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
@@ -1154,9 +1226,12 @@ fn typed(text: &str) -> Option<(&str, &str)> {
         && (counts || signs.next().is_some_and(char::is_lowercase));
     let apart = behind.starts_with(char::is_whitespace);
     let whole = (signed || counts || long) && apart || signed && glued;
+    if !whole {
+        return None;
+    }
     let words = behind.trim_start_matches([' ', '.', ')', '\t', '\u{a0}', '-', '–', '—']);
     let number = &start[..start.len() - behind.len()];
-    (whole && !words.is_empty()).then_some((number, words))
+    (!words.is_empty()).then_some((number, words))
 }
 
 /// How many levels a number has: 1 for `3.`, `4.0` and `IV`, 3 for `3.5.2`. It is 0 for a number that
@@ -1279,6 +1354,18 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         && !dated(words)
 }
 
+/// Whether nothing but an amount stands behind a colon.
+fn amount(text: &str) -> bool {
+    text.rsplit_once([':', '：']).is_some_and(|(name, value)| {
+        let value = value.trim_start();
+        let begins = |c: char| c.is_numeric() || "$€£¥+-".contains(c);
+        value.starts_with(begins)
+            && !name.ends_with(char::is_numeric)
+            && value.chars().filter(|c| c.is_numeric()).count() >= DIGITS
+            && value.chars().filter(|c| c.is_alphabetic()).count() <= UNIT
+    })
+}
+
 /// Whether a text has an address of the web or of a mailbox: `x.org/y`.
 fn address(text: &str) -> bool {
     let host = |(at, _): (usize, &str)| {
@@ -1323,9 +1410,10 @@ fn dated(text: &str) -> bool {
 /// The words of a text. Scripts without spaces have about one in two letters.
 pub(crate) fn count(text: &str) -> usize {
     let unspaced = |c: char| {
-        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
-            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-            | '\u{20000}'..='\u{3ffff}')
+        c >= '\u{e00}'
+            && matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+                | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+                | '\u{20000}'..='\u{3ffff}')
     };
     // `at` is the place of a sign in its word.
     let (mut at, mut words, mut letters, mut single) = (0, 0, 0, true);
@@ -1346,8 +1434,10 @@ pub(crate) fn count(text: &str) -> usize {
 
 /// Whether a text ends as a sentence or a part of one does.
 pub(crate) fn stops(text: &str) -> bool {
-    text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'”’»".contains(c))
-        .ends_with(['.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।'])
+    text.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '”' | '’' | '»')
+    })
+    .ends_with(['.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।'])
 }
 
 /// Whether a sentence ends inside a text: a word of four letters or more, a stop, and a beginning.
@@ -1399,16 +1489,25 @@ mod tests {
 
     #[test]
     fn letters_are_what_the_standard_library_says() {
-        let mut signs_of = [0; 4];
         for c in '\0'..=char::MAX {
             let (large, small) = (c.is_uppercase(), c.is_lowercase());
-            let others = !large && !small && c.is_alphanumeric();
-            let own = [large, small, others].map(usize::from);
-            assert_eq!(signs(c.encode_utf8(&mut [0; 4])), own, "{c:?}");
-            signs_of[own.iter().position(|own| *own == 1).unwrap_or(3)] += 1;
+            let signs = Signs {
+                large: large.into(),
+                small: small.into(),
+                others: (!large && !small && c.is_alphanumeric()).into(),
+                colon: matches!(c, ':' | '：'),
+            };
+            assert_eq!(Signs::of(c.encode_utf8(&mut [0; 4])), signs, "{c:?}");
         }
-        assert!(signs_of.iter().all(|count| *count > 1000));
-        assert_eq!(signs(&"Ab1, Äß二 —".repeat(300)), [600, 600, 600]);
+        for count in 0..60 {
+            let signs = Signs {
+                large: 2 * count,
+                small: 2 * count,
+                others: 2 * count,
+                colon: count > 0,
+            };
+            assert_eq!(Signs::of(&"Ab1: Äß二 —".repeat(count)), signs);
+        }
     }
 
     #[test]
