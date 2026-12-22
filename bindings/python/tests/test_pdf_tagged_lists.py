@@ -48,6 +48,12 @@ def page(path: Path, items):
     return doctwill.load(write(path / "a.pdf", dict(sorted(objects.items())))).content
 
 
+def test_a_blank_paragraph_of_a_list_is_no_item(tmp_path: Path):
+    text = page(tmp_path, [*(("l", words) for words in GOODS), ("", " "), ("", " "), ("", " ")])
+    items = "\n".join(f"- {words}" for words in GOODS)
+    assert text.strip() == f"{BEFORE}\n\n{items}\n\n{AFTER}"
+
+
 @pytest.mark.parametrize(("label", "shown"), [("%", ""), ("\u00ac", "\u2460 ")], ids=["telephone", "number"])
 def test_any_picture_can_be_the_label_of_an_item(tmp_path: Path, label, shown):
     text = page(tmp_path, [(label, words) for words in GOODS])

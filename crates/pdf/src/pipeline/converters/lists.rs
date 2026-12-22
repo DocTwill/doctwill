@@ -77,6 +77,17 @@ impl Levels {
         std::iter::repeat_n(BLANK, columns).collect()
     }
 
+    /// Whether a span stands beside the sign of the item that was opened last.
+    pub fn beside(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
+        let span = &spans[at].span;
+        let em = span.font_size.max(1.);
+        let near = |level: &Level| {
+            let gap = (span.bbox.x - level.left).max(level.left - span.bbox.right());
+            (0. ..6. * em).contains(&gap)
+        };
+        self.open.last().is_some_and(near) && (span.bbox.y - self.y).abs() < 0.5 * em
+    }
+
     /// Closes the items whose text starts to the right of a place.
     fn leave(&mut self, x: f32, em: f32) {
         while self.open.last().is_some_and(|level| level.x > x + 0.5 * em) {
@@ -254,6 +265,11 @@ fn beside<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> 
     after
         .find(|s| !s.text.trim().is_empty())
         .filter(|s| baseline_distance(span, s) < 0.5 * span.font_size.max(1.))
+}
+
+/// Whether a line has words where a span stands or behind it.
+pub(super) fn has_words(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    !spans[at].span.text.trim().is_empty() || beside(spans, at).is_some()
 }
 
 /// Whether a span holds only the number of an item, and the text of the item starts beside it.

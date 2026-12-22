@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Place, Turn};
+use super::tagged::has_item_role;
 use super::{lists, marks, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
@@ -1897,6 +1898,9 @@ impl MarkdownOutputConverter {
                         .is_some())
                 || lists::number(&sorted, idx);
 
+            // Modified by DocTwill: a line of blanks is no item, also where a tag calls it one.
+            let unsigned = is_list_item_role && !span_is_ordered && lists::has_words(&sorted, idx);
+
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
             let is_bullet = mark.is_some();
@@ -1985,12 +1989,7 @@ impl MarkdownOutputConverter {
                 // split elements (e.g. multi-span footer lines) together.
                 let group_flush = group_changed && !same_line;
 
-                let prev_was_list_item = matches!(
-                    prev.struct_role,
-                    Some(StructRole::ListItemBody)
-                        | Some(StructRole::ListItem)
-                        | Some(StructRole::ListItemLabel)
-                );
+                let prev_was_list_item = has_item_role(prev);
                 let list_item_changed = is_list_item_role != prev_was_list_item;
 
                 // Tagged-PDF block boundary (issue #377 D5): adjacent
@@ -2161,9 +2160,18 @@ impl MarkdownOutputConverter {
                 let entry = turn == Turn::Entry && !same_line;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
+                // Modified by DocTwill: the sign of an item waits for the words beside it, also where
+                // a tag or a wide gap parts them.
+                let waits = lists::bare(&current_line).trim_end() == "-"
+                    && !is_bullet
+                    && !span_is_ordered
+                    && levels.beside(&sorted, idx);
                 let parts = soft_break || list_item_changed || section || entry;
                 // The lines of a title are one, also where a blank stands between them.
-                if column_gap || parts && !(within && current_heading_level == title) {
+                let ends = column_gap || parts && !(within && current_heading_level == title);
+                if waits {
+                    // The words follow the sign.
+                } else if ends {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
@@ -2188,7 +2196,7 @@ impl MarkdownOutputConverter {
                     if !span_starts_list {
                         levels.paragraph(&sorted, idx);
                     }
-                    if is_list_item_role && !span_is_ordered && !numbered {
+                    if unsigned && !numbered {
                         Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                     }
                 } else if !same_line {
@@ -2237,7 +2245,7 @@ impl MarkdownOutputConverter {
                             current_line.clear();
                         }
                         current_heading_level = span_heading_level;
-                        if starts_new_list_item && !span_is_ordered {
+                        if starts_new_list_item && unsigned {
                             Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                         }
                     } else {
@@ -2276,7 +2284,7 @@ impl MarkdownOutputConverter {
                 }
             } else {
                 current_heading_level = span_heading_level;
-                if is_list_item_role && !span_is_ordered {
+                if unsigned {
                     Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
             }
@@ -3549,15 +3557,6 @@ fn fence_monospace_blocks(s: &str) -> String {
     }
     flush_code(&mut code, &mut out);
     out.join("\n\n")
-}
-
-/// Modified by DocTwill: whether the tags of a document say that a run is in an item of a list.
-fn has_item_role(run: &OrderedTextSpan) -> bool {
-    use StructRole::{ListItem, ListItemBody, ListItemLabel};
-    matches!(
-        run.struct_role,
-        Some(ListItem | ListItemBody | ListItemLabel)
-    )
 }
 
 fn alphabetic(text: &str) -> usize {
