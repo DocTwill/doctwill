@@ -391,9 +391,13 @@ impl Pages {
         }
         let strings = table.attr("x:str").is_some();
         let (formats, looks) = (&self.formats, &mut self.looks);
-        let plan = Plan::lay(table, &mut self.left, self.limits, 0, &mut |cell, shown| {
-            said(cell, &scripts::plain(shown), formats, looks, strings)
-        })?;
+        let plan = Plan::lay(
+            table,
+            &mut self.left,
+            self.limits,
+            0,
+            &mut |cell, shown, _| said(cell, &scripts::plain(shown), formats, looks, strings),
+        )?;
         self.write(plan)
     }
 

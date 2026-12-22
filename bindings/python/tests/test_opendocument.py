@@ -486,7 +486,7 @@ def test_cells_under_a_merge_may_be_left_out():
         row(cell("a", number_columns_spanned=2, number_rows_spanned=2), "b"), row("c"), row("d", "e", "f")
     )
     doc = load("odt", short)
-    assert '<th rowspan="2" colspan="2">a</th><th>b</th>' in doc.content
+    assert '<td rowspan="2" colspan="2">a</td><td>b</td>' in doc.content
     assert doc.content == load("odt", complete).content
 
 

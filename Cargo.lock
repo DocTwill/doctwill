@@ -932,6 +932,7 @@ name = "doctwill-renderers"
 version = "0.3.2"
 dependencies = [
  "doctwill-core",
+ "foldhash",
  "serde_json",
 ]
 

@@ -193,7 +193,7 @@ fn inside(doc: &Document) -> HashMap<usize, String> {
             .map(|name| name.trim())
             .filter(|name| !name.is_empty())
             .collect();
-        let named = names.len() > 2;
+        let named = !table.header_rows.is_empty() && names.len() > 2;
         let mut rows = Rows::new(table);
         let mut found = Vec::new();
         let mut told = 0;
@@ -234,7 +234,10 @@ struct Labels {
 
 impl Labels {
     fn add(&mut self, cell: &Cell) {
-        if !cell.filled() || !short(&cell.text) || is_amount(&cell.text, false) {
+        // One cell can hold several amounts.
+        let amounts = |text: &str| text.split_whitespace().all(|part| is_amount(part, false));
+        let amount = is_amount(&cell.text, false) || amounts(&cell.text);
+        if !cell.filled() || !short(&cell.text) || amount {
             return;
         }
         // With the sign between two labels
