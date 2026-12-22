@@ -2259,7 +2259,15 @@ impl TjBuffer {
     /// into and may note a word space that no string has followed yet: under
     /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
     /// and the letter of another font behind it seemed to step back a line.
+    ///
+    /// The invisible text layer of a scan keeps the width as it was counted.
+    /// There each word has a matrix of its own, and the steps that put such a
+    /// page in order do not yet stand its true widths: a third column, a run
+    /// over the gutter and wide word gaps then mix the lines of its columns.
     fn text_width(&self) -> f32 {
+        if self.is_invisible {
+            return self.accumulated_width;
+        }
         self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
     }
 
@@ -7310,11 +7318,39 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Whether the character spacing sets every glyph into a column of its own.
     ///
-    /// Words of a heading stand with their letters up to three quarters of an em
-    /// apart. Beyond a whole em, the glyphs of one string are the cells of a row.
-    fn sets_columns(&self) -> bool {
+    /// Beyond an em, digits and signs of one string are the cells of a row.
+    /// Letters are so from two ems on: the words of a heading can stand with
+    /// their letters more than an em apart. A Chinese, Japanese or Korean label
+    /// is one word at any distance, spread over the width of its cell. Beyond
+    /// 40 ems, more than half of a page, there are ornaments at both ends of a
+    /// line. Taken for cells, they hide where the columns of the page end.
+    fn sets_columns<'a>(&self, strings: impl IntoIterator<Item = &'a Vec<u8>>) -> bool {
         let state = self.state_stack.current();
-        (1.0..1000.).contains(&(state.char_space / state.font_size))
+        let apart = state.char_space / state.font_size;
+        if !(1.0..40.0).contains(&apart) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let mut cells = false;
+        for string in strings {
+            let glyphs = TextCharIter::new(string, Some(font));
+            let text: String = glyphs
+                .filter_map(|(code, bytes)| font.text_for_width(code.into(), bytes))
+                .collect();
+            let mut shown = text.chars().filter(|c| !c.is_whitespace());
+            if text.contains(crate::pipeline::converters::is_cjk_char) && shown.clone().count() > 1
+            {
+                return false;
+            }
+            cells |= shown.any(|c| match c {
+                '\u{e000}'..='\u{f8ff}' | '\u{fffd}' => false,
+                c if c.is_alphabetic() => apart >= 2.0,
+                c => !c.is_control(),
+            });
+        }
+        cells
     }
 
     /// Show strings whose character spacing sets columns.
@@ -7495,6 +7531,10 @@ impl<'doc> TextExtractor<'doc> {
                                                 _ => buffer.origins.push((at, along)),
                                             }
                                         }
+                                        // Here `along` lies in the units of the matrix: the
+                                        // call sets `pen_offset` to what parts it from the
+                                        // pen in text space. The other two ways to go on
+                                        // return text space, and their offset is 0.
                                         Self::note_word_space(buffer, along);
                                         buffer.accumulated_width = along;
                                         buffer.array_shown = false;
@@ -7763,7 +7803,7 @@ impl<'doc> TextExtractor<'doc> {
                             buffer.accumulated_width += w;
                         }
                     }
-                } else if self.sets_columns() {
+                } else if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else {
                     // No ActualText - use standard text extraction
@@ -7881,7 +7921,10 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
-                } else if self.sets_columns() {
+                } else if self.sets_columns(array.iter().filter_map(|e| match e {
+                    TextElement::String(s) => Some(s),
+                    TextElement::Offset(_) => None,
+                })) {
                     self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
@@ -7919,7 +7962,7 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.sets_columns() {
+                if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
@@ -7953,7 +7996,7 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.sets_columns() {
+                if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
