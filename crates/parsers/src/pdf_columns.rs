@@ -621,13 +621,12 @@ fn pairs<'a, 'b>(rows: &'b [Row<'a>]) -> Option<Vec<&'b Row<'a>>> {
     (two * 10 >= multi.len() * 8).then_some(multi)
 }
 
-/// Whether rows are items with a sign or a number before each.
+/// Whether rows are items with a sign or a number before each. A year with an amount is none.
 pub(super) fn marked(rows: &[Row]) -> bool {
-    pairs(rows).is_some_and(|rows| {
-        let count = rows.iter();
-        let count = count.filter(|r| enumerator(&cell_text(&r.cells[0])));
-        count.count() * 10 >= rows.len() * 8
-    })
+    let text = |r: &Row, k: usize| cell_text(&r.cells[k]);
+    let year = |r: &Row| Shown::of(&text(r, 0)) == Shown::Year && amount(&text(r, 1));
+    let item = |r: &&&Row| enumerator(&text(r, 0)) && !year(r);
+    pairs(rows).is_some_and(|rows| rows.iter().filter(item).count() * 10 >= rows.len() * 8)
 }
 
 // Numbered or bulleted items, and labels beside paragraphs, are prose.
@@ -1178,6 +1177,19 @@ mod tests {
         };
         assert_eq!(page("$13.00")[1], "$13.00|$ 91|$ 85|$ 72");
         assert_eq!(page("$1.96 - $2.84")[1], "$1.96 - $2.84|$ 91|$ 85|$ 72");
+    }
+
+    #[test]
+    fn years_beside_amounts_are_a_table_and_signs_beside_them_a_list() {
+        let page = |first: [&'static str; 4]| {
+            let row = |k: usize, amount| [(first[k], 72.), (amount, 300.)];
+            let amounts = ["$44,236", "11,785", "3,550", "1,675"];
+            let rows: Vec<_> = (0..4).map(|k| row(k, amounts[k])).collect();
+            table(&rows.iter().map(|r| &r[..]).collect::<Vec<_>>())
+        };
+        assert_eq!(page(["2003", "2004", "2005", "2006"])[1], "2004|11,785");
+        assert_eq!(page(["•"; 4]), [""; 0]);
+        assert_eq!(page(["1.", "2.", "3.", "4."]), [""; 0]);
     }
 
     #[test]
