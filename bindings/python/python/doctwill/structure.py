@@ -28,6 +28,8 @@ _FIRST = re.compile(rf"[^\s{_WIDE}]{{1,20}}|\S")
 _STOPS = (".", "!", "?", ":", ";", "。", "！", "？", "：", "；")
 # Room between or before words sets a mark at the right side of the page, or parts the columns of a table.
 _GAP = re.compile(r"\S(?:\t| {3})|^(?:\t{3}| {24})")
+# Signs of a program or a mark, which a title in capitals has not: `MIDDLEWARE = [`, `> [!NOTE]`
+_SIGNS = re.compile(r"[_=\[\]{}<>$;\\`]")
 # Wrapped lines are rarely shorter. In a list, or below a title, all lines can be.
 _WRAPPED = 50
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
@@ -152,7 +154,8 @@ def _candidates(graph):
         if b.kind != "heading":
             part = lines.joined(i)
             # A line in capitals within other lines is one of a list or of a program.
-            if part or part is False and not level or is_entry(b.text):
+            other = part is False or b.source.get("type") == "lines" and _SIGNS.search(text)
+            if part or other and not level or is_entry(b.text):
                 continue
         if not level and (
             len(text) > 112 or text.endswith((".", ",", "。", "；", ";")) or len(text.split()) > 14

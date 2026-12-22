@@ -319,6 +319,20 @@ def test_a_part_of_a_wrapped_text_heads_no_passage(tmp_path, lines, found):
     assert headings(path) == found
 
 
+def test_a_mark_or_a_line_of_a_program_in_capitals_heads_no_passage(tmp_path):
+    path = tmp_path / "pumps.md"
+    oil = "Oil the shaft of the pump every week.\n\n" * 30
+    for mark in ("> [!WARNING]\n> Turn it off.", "MAX_PUMPS = [", "<!-- PUMPS END -->", "* `PUMP_ONE`"):
+        path.write_text(
+            f"# Pumps\n\n## Care\n\n{mark}\n\n{oil}\n\nREAD THIS (A-1), TOO\n\nx\n", encoding="utf-8"
+        )
+        assert headings(path) == ["Pumps", "Care", "READ THIS (A-1), TOO"]
+        (item,) = doctwill.ingest([path], chunk_size=128)
+        # The passages below keep the title of their section.
+        assert len(item.chunks) > 2
+        assert "Care" in " ".join([item.chunks[1]["text"], *map(str, item.chunks[1].get("context", ()))])
+
+
 def test_an_entry_of_a_contents_list_heads_no_passage(tmp_path):
     entries = [
         "Chapter 1: Scope\t3",
