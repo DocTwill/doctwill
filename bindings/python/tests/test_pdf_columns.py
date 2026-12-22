@@ -136,9 +136,9 @@ def order(*parts):
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["in-turn", "mixed"])
 @pytest.mark.parametrize("gutter", [10, 14, 18])
-@pytest.mark.parametrize("count", [2, 3, 4])
+@pytest.mark.parametrize("count", [2, 3, 4, 5])
 def test_columns_are_read_one_after_the_other(tmp_path, count, gutter, mixed):
-    size = 9 if count < 4 else 7
+    size = {4: 7, 5: 6.5}.get(count, 9)
     texts = prose(count, gutter, 40, size)
     content = t(60, 60, TITLE, 18) + beside(texts, gutter, size=size, mixed=mixed)
     text = doctwill.load(page(tmp_path / "a.pdf", content)).content
@@ -163,8 +163,37 @@ def test_the_article_above_comes_before_the_one_below(tmp_path):
     assert order([TITLE], *above, [second], *below) in key(text), text
 
 
-def test_a_block_apart_below_the_columns_follows_them(tmp_path):
-    texts = prose(3, 18, 30)
+def test_two_lines_that_share_no_column_are_no_table(tmp_path):
+    """The fields of a table stand below each other. Of these two lines only the first ones do."""
+    text = prose(1, 0, 30)[0]
+    signed = [(60, 500, "The clerk"), (400, 500, "The judge")]
+    signed += [(60, 511, "Copy sent on"), (190, 511, "5 May"), (290, 511, "2021")]
+    lines = [t(60, 90 + 11 * n, line) for n, line in enumerate(text)] + [t(*line) for line in signed]
+    found = doctwill.load(page(tmp_path / "a.pdf", b"".join(lines))).content
+    assert "|" not in found
+    assert order(text, [line for *_, line in signed]) in key(found), found
+
+
+@pytest.mark.parametrize("more", [1, 2, 12])
+def test_a_column_that_ends_below_the_other_one_is_read_whole(tmp_path, more):
+    left, right = prose(2, 18, 40)
+    content = t(60, 60, TITLE, 18) + beside([left, right[: 40 - more]], 18)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], left, right[: 40 - more]) in key(text), text
+
+
+def test_the_title_of_a_text_below_the_columns_stays_with_it(tmp_path):
+    left, right = prose(2, 18, 40)
+    right, text, title = right[:38], prose(1, 0, 6)[0], "What the town will do next"
+    below = t(60, 90 + 11 * 40 + 24, title, 12) + beside([text], 0, top=90 + 11 * 40 + 42)
+    content = t(60, 60, TITLE, 18) + beside([left, right], 18) + below
+    found = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], left, right, [title], text) in key(found), found
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_a_block_apart_below_the_columns_follows_them(tmp_path, count):
+    texts = prose(count, 18, 30)
     notes = ["Notes of the editor on the text", "are kept below the columns here"]
     below = b"".join(t(60, 90 + 11 * (34 + n), line) for n, line in enumerate(notes))
     content = t(60, 60, TITLE, 18) + beside(texts, 18) + below

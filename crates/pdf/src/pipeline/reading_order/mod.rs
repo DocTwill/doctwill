@@ -11,6 +11,7 @@
 //! - [`SimpleStrategy`]: Simple top-to-bottom, left-to-right ordering
 
 pub mod article_thread;
+mod cut;
 pub mod detectors;
 pub mod geometric;
 pub mod simple;

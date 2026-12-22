@@ -100,6 +100,75 @@ def test_a_passage_holds_whole_rows_of_a_wide_table(tmp_path):
     assert packet["text"].count(full(7)) == 1
 
 
+def words(text):
+    """What each part of a Markdown table says, cell by cell."""
+    return {cell.strip() for line in text.split("\n") for cell in line.strip("|").split("|")}
+
+
+@pytest.mark.parametrize("columns", [40, 90])
+@pytest.mark.parametrize("size", [1500, 4096])
+def test_a_passage_comes_with_the_cells_of_its_own_columns(tmp_path, columns, size):
+    item = ingested(tmp_path, columns, rows=3, chunk_size=size)
+    found = set()
+    for packet in item.chunks:
+        cells = [cell["text"] for cell in packet.get("data", {}).get("cells", ())]
+        assert {cell for cell in cells if cell.isdigit()} <= words(packet["text"])
+        found.update(cells)
+    if size == 4096:
+        assert found >= {value(r, c) for r in range(3) for c in range(columns)}
+
+
+def test_a_merged_cell_belongs_to_each_group_of_columns_that_it_reaches_into():
+    from doctwill.agent import _cells_in
+
+    def cell(row, column, width=1):
+        return {"row": row, "column": column, "rowspan": 1, "colspan": width, "text": f"{row}.{column}"}
+
+    cells = [
+        cell(1, 1),
+        cell(1, 2, 6),
+        cell(1, 8),
+        cell(2, 1, 9),
+        cell(3, 1),
+        cell(3, 2),
+        cell(3, 5),
+        cell(3, 9),
+    ]
+
+    def texts(rows, columns, most=99):
+        found = _cells_in(cells, rows, columns, most)
+        return found and " ".join(cell["text"] for cell in found)
+
+    assert texts((1, 3), [(1, 1), (4, 6)]) == "1.1 1.2 2.1 3.1 3.5"
+    assert texts((1, 3), [(8, 9)]) == "1.8 2.1 3.9"
+    assert texts((2, 3), None) == "2.1 3.1 3.2 3.5 3.9"
+    assert texts((3, 3), [(3, 4)]) == []
+    assert texts((1, 3), None, 7) is None and texts((1, 3), [(1, 9)], 7) is None
+    # Rows without any of these cells are not walked through one by one.
+    assert texts((1, 10**12), [(4, 5)]) is None
+
+
+@pytest.mark.parametrize("names", [True, False])
+def test_the_work_for_a_table_grows_with_its_columns_and_not_faster(tmp_path, names):
+    def work(columns):
+        """The letters of all packets that are written out to see whether they fit."""
+        rows = [[f"<td>{c}</td>" for c in range(columns)]]
+        if names:
+            rows.insert(0, [f"<th>c{c}</th>" for c in range(columns)])
+        path = tmp_path / f"{columns}.html"
+        path.write_text(f"<table>{''.join(f'<tr>{chr(10).join(row)}</tr>' for row in rows)}</table>")
+        written = [0]
+
+        def measure(text):
+            written[0] += len(text)
+            return len(text)
+
+        assert len(list(doctwill.read_agent(path).chunks(12000, measure=measure))) > 3
+        return written[0]
+
+    assert work(4000) < 3 * work(2000)
+
+
 def test_a_table_of_a_few_columns_with_long_names_stays_whole(tmp_path):
     names = [f"Question {c}: {'how many of the pumps were seen at work in the yard ' * 3}" for c in range(9)]
     rows = "".join(f"<tr>{''.join(f'<td>{value(r, c)}</td>' for c in range(9))}</tr>" for r in range(12))
