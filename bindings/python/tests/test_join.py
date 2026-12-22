@@ -63,6 +63,34 @@ def test_passages_of_two_sheets_or_two_drawing_layers_never_join():
     assert [c.text for c in chunks] == ["Notes", "Notes", "Walls", "Doors"]
 
 
+def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces():
+    title = "**Le valvole**"
+    first, second = " ".join(["La pompa lavora."] * 10), " ".join(["La valvola chiude."] * 10)
+
+    def texts(size, heads=(None, None), key="page"):
+        graph = DocumentGraph("relazione.pdf", "d")
+        one, two = (text and graph.add("heading", text, {key: 1}) for text in heads)
+        for text, number, head in ((first, 1, one), (title, 1, one), (second, 2, two)):
+            graph.add("normal", text, {key: number}, head)
+        chunks = graph.chunks(size, measure=count_tokens, pack_neighbors=True)
+        assert [key for c in chunks for key in c.block_ids] == [
+            b.id for b in graph.blocks if b.kind != "heading"
+        ]
+        return [c.text for c in chunks]
+
+    # The passage has room for the title, but not for the text below it.
+    room = count_tokens(f"{first}\n{title}\n{second}")
+    assert texts(room) == [f"{first}\n{title}\n{second}"]
+    assert texts(room - 1) == [first, f"{title}\n{second}"]
+    assert texts(room, ("Impianti", "Valvole")) == [
+        f"Impianti\n{first}",
+        f"Impianti\n{title}\nValvole\n{second}",
+    ]
+    # Where the next one has no room for the title either, it stays, and so does the last line of a slide.
+    assert texts(count_tokens(f"{title}\n{second}") - 1) == [f"{first}\n{title}", second]
+    assert texts(room - 1, key="slide") == [f"{first}\n{title}", second]
+
+
 def test_code_lines_join_and_a_rule_without_words_does_not_cut_them():
     graph = DocumentGraph("rfc.html", "d")
     for n in range(1, 4):
