@@ -36,6 +36,24 @@ pub fn escape(text: &str, own: &[Range<usize>], place: Place) -> Option<String> 
     (!edits.is_empty()).then(|| edited(text, edits.into_iter()))
 }
 
+/// The Markdown of such a text, and what a search gets of it. None where it needs no escape.
+pub fn written(text: &str, own: &[Range<usize>], place: Place) -> Option<(String, String)> {
+    let edits = edits(text, own, place);
+    if edits.is_empty() {
+        return None;
+    }
+    let markdown = edited(text, edits.iter().copied());
+    // A row can have a million signs, so one look at each is enough.
+    let mut row = (0..0, false);
+    let kept = edits.into_iter().filter(|&(at, cut)| {
+        if cut == 0 && !row.0.contains(&at) {
+            row = touching(text, own, at);
+        }
+        cut > 0 || row.1
+    });
+    Some((markdown, edited(text, kept)))
+}
+
 /// Where a backslash goes (0), and where as many bytes go.
 type Edit = (usize, usize);
 
@@ -1097,22 +1115,12 @@ impl Builder {
         if let Some(mark) = own.last_mut() {
             mark.end = mark.end.min(text.len());
         }
-        let edits = edits(text, &own, Place::Lines);
-        if edits.is_empty() {
+        let Some((markdown, plain)) = written(text, &own, Place::Lines) else {
             self.append(text)?;
             return self.finish_block(start, kind, source, level);
-        }
-        self.append(&edited(text, edits.iter().copied()))?;
+        };
+        self.append(&markdown)?;
         self.finish_block(start, kind, source, level)?;
-        // A row can have a million signs, so one look at each is enough.
-        let mut row = (0..0, false);
-        let kept = edits.into_iter().filter(|&(at, cut)| {
-            if cut == 0 && !row.0.contains(&at) {
-                row = touching(text, &own, at);
-            }
-            cut > 0 || row.1
-        });
-        let plain = edited(text, kept);
         self.doc.unescaped.insert(self.doc.blocks.len() - 1, plain);
         Ok(())
     }
