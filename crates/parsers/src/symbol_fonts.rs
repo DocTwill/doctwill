@@ -53,6 +53,27 @@ pub(crate) fn unlisted(code: u8, letters: bool) -> Option<char> {
     }
 }
 
+/// Whether a `<` or `>` that is underlined by itself is a limit, by the text on both sides of it, read
+/// away from the sign. It is none in an arrow such as `->` or in a pair around a word such as `<b>`.
+pub(crate) fn is_limit(
+    sign: char,
+    mut before: impl Iterator<Item = char>,
+    mut behind: impl Iterator<Item = char>,
+) -> bool {
+    let line = |c| matches!(c, '-' | '=' | '<' | '>' | '\u{2010}'..='\u{2015}' | '−');
+    let ends = |c: &char| matches!(c, '<' | '>') || c.is_whitespace() || c.is_control();
+    let (last, first) = (before.next(), behind.next());
+    if last.is_some_and(line) || matches!(first, Some('=' | '<' | '>')) {
+        return false;
+    }
+    let mut word = first.into_iter().chain(behind);
+    match sign {
+        '<' if first.is_some_and(line) => word.nth(1).is_some_and(|c| c.is_numeric()),
+        '<' => word.find(ends) != Some('>'),
+        _ => last.into_iter().chain(before).find(ends) != Some('<'),
+    }
+}
+
 /// A notice on the signs of these fonts, which are left out: nobody has listed what they show.
 pub(crate) fn left_out(fonts: &BTreeSet<String>) -> Option<String> {
     const FONTS: usize = 8;
