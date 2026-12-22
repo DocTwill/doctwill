@@ -1,5 +1,7 @@
 """PDF content recovery is bounded by the bytes encountered, including at EOF."""
 
+import subprocess
+import sys
 import time
 
 import doctwill
@@ -172,3 +174,18 @@ def test_the_time_for_a_line_grows_with_its_letters(tmp_path, line, words):
     content = doctwill.load(path).content
     assert time.process_time() - start < 2
     assert content.split() == words
+
+
+def test_a_page_that_saves_its_state_again_and_again_takes_little_memory(tmp_path):
+    body = text(40, 700, b"Before") + b"q " * 5_000_000 + text(40, 600, b"Behind")
+    path = page(tmp_path / "saved.pdf", body)
+    # A process of its own, or the peak of an earlier test would count.
+    program = (
+        "import resource, sys, doctwill\n"
+        "print(*doctwill.load(sys.argv[1]).content.split())\n"
+        "print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)"
+    )
+    call = [sys.executable, "-c", program, path]
+    shown, peak = subprocess.run(call, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert shown == "Before Behind"
+    assert int(peak) * (1 if sys.platform == "darwin" else 1024) < 3 << 29

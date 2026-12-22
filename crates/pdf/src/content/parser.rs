@@ -861,17 +861,17 @@ fn prescan_numbers(data: &[u8]) -> ([f32; 6], usize) {
 /// One [`PrescanState`] per entry in `text_positions` (same order).
 /// Returns `None` if the scan encounters unrecoverable problems.
 fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<PrescanState>> {
-    use crate::content::graphics_state::Matrix;
+    use crate::content::graphics_state::{Matrix, Saved};
 
     if text_positions.is_empty() {
         return Some(Vec::new());
     }
 
     // Font tracking: store (name, size) pairs in a table, reference by index
-    // in ctm_stack to avoid String cloning on every q/Q.
+    // in `saved` to avoid String cloning on every q/Q.
     let mut font_table: Vec<(String, f32)> = Vec::new();
     let mut current_font_idx: Option<usize> = None;
-    let mut ctm_stack: Vec<(Matrix, Option<usize>, TextState)> = Vec::with_capacity(32);
+    let mut saved = Saved::default();
     let mut ctm = Matrix::identity();
     let mut text = TextState::default();
 
@@ -962,11 +962,11 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     continue;
                 }
                 b"q" => {
-                    ctm_stack.push((ctm, current_font_idx, text));
+                    saved.save(&(ctm, current_font_idx, text));
                 }
                 b"Q" => {
-                    if let Some(saved) = ctm_stack.pop() {
-                        (ctm, current_font_idx, text) = saved;
+                    if let Some(state) = saved.restore() {
+                        (ctm, current_font_idx, text) = state;
                     }
                 }
                 b"cm" => {
