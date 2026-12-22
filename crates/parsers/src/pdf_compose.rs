@@ -492,7 +492,8 @@ fn title(text: &str, large: bool) -> bool {
         && letters >= 2
         && letters * 10 >= n * 3
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
-        && !text.ends_with(['-', ','])
+        && !text.ends_with(['-', ',', ';'])
+        && !goes_on(text)
         && !text.contains("....")
         && !has_box(text)
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
@@ -500,6 +501,14 @@ fn title(text: &str, large: bool) -> bool {
             .as_bytes()
             .windows(3)
             .any(|w| w[0] == b'.' && w[1] == b' ' && w[2].is_ascii_alphabetic())
+}
+
+/// Whether a line closes a bracket that it has not opened, in the middle of its sentence: "eds. 2002),
+/// see". The sign of an entry, "a)", and that of a note, "Fees1)", close none.
+fn goes_on(text: &str) -> bool {
+    text.split_once(')').is_some_and(|(before, after)| {
+        before.contains(' ') && !before.contains('(') && after.starts_with([',', ';', ':', '.'])
+    })
 }
 
 /// Whether a heading of the first view is one beside a ruled table. Tags often make a heading of the
@@ -1545,15 +1554,17 @@ pub(super) enum Better {
 }
 
 impl Better {
-    /// The paragraphs and headings of a page that is better as it was painted.
-    pub fn paragraphs(self) -> Option<String> {
+    /// The paragraphs, the headings and the rows of the tables of a page that is better as it was painted.
+    pub fn lines(self) -> Option<String> {
         let Self::Page(parts) = self else {
             return None;
         };
+        let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
         let text = |part: Part| match part.body {
             Body::Text(text) | Body::Heading(text, 0) => Some(text),
             Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
-            Body::Table(..) | Body::Region(_) => None,
+            Body::Table(rows, _) => Some(rows.iter().map(row).collect::<Vec<_>>().join("\n")),
+            Body::Region(_) => None,
         };
         let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
         Some(texts.join("\n\n"))
@@ -2951,6 +2962,10 @@ pub(super) mod tests {
         assert!(!title(long, false));
         assert!(!title(&format!("{long}."), true));
         assert!(!title("12 cases were found in the second quarter", false));
+        assert!(!title("eds. 2002), http://example.org/survey", false));
+        assert!(!title("The bidder is not on the list;", false));
+        assert!(title("Costs of item 110 a) of the account", false));
+        assert!(title("Prices for measuring1)", false));
     }
 
     #[test]

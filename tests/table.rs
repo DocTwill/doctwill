@@ -593,6 +593,7 @@ fn a_caller_can_give_the_caption_and_the_names() {
         unit: 0,
         lines: true,
         caption: &[below],
+        inside: None,
         names: Some(&doc.tables[0].headers),
     };
     let pieces = table_pieces(&doc, 1, &room, style).unwrap();

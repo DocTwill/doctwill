@@ -907,7 +907,7 @@ impl Finish {
             let marks = pdf.heading_marks(i);
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
-        let whole = || better(md)?.paragraphs();
+        let whole = || better(md)?.lines();
         let ordered = row_order::recover(spans, md, values, whole);
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
