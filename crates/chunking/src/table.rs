@@ -1356,13 +1356,14 @@ fn shorten(text: &str, most: usize) -> String {
     if short_of(&text, most) {
         return text;
     }
-    // No tag is cut in two.
+    // No tag is cut in two, and no exponent.
     let text = scripts::untagged(&text);
     let Some((end, _)) = text.char_indices().nth(most) else {
         return scripts::tagged(&text).into_owned();
     };
     let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
-    scripts::tagged(&format!("{}…", text[..word.unwrap_or(end)].trim_end())).into_owned()
+    let start = scripts::uncut(&text[..word.unwrap_or(end)]);
+    scripts::tagged(&format!("{}…", start.trim_end())).into_owned()
 }
 
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole

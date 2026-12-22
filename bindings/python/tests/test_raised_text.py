@@ -189,6 +189,26 @@ def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, 
         assert text.count(title.split()[0]) == 1
 
 
+@pytest.mark.parametrize("columns", [8, 20, 30])
+def test_a_long_name_of_a_column_is_not_cut_in_an_exponent(columns, tmp_path):
+    name = "CO<sub>2</sub> emission of plant {} in all of its years in 10<sup>12</sup> tons".format
+    head = "".join(f"<th>{name(n)}</th>" for n in range(columns))
+    rows = (f"<td>row {n}</td>" + f"<td>text {n}</td>" * (columns - 1) for n in range(40))
+    path = tmp_path / "wide.html"
+    path.write_text(f"<table><tr>{head}</tr>{''.join(f'<tr>{row}</tr>' for row in rows)}</table>")
+    [result] = doctwill.ingest(path)
+    texts, shortened = [], 0
+    for packet in result.chunks:
+        texts += [(packet["text"], True), (packet["index_text"], False)]
+        for unit in packet.units:
+            texts += [(unit["text"], False), (unit.get("excerpt") or "", True)]
+    for text, tags in texts:
+        shortened += "…" in text
+        rest = re.sub("CO<sub>2</sub>|10<sup>12</sup>" if tags else r"CO2|10\^12", "", text)
+        assert not re.search(r"[<>^_]|10(?! )", re.sub(r"(row|text|plant) \d+", "", rest)), text
+    assert shortened
+
+
 @pytest.mark.parametrize("make", [docx, xml_2003, html, rtf])
 def test_raised_text_in_running_text(make):
     line = "Dose of 10^3^ kg per m^2^ and H~2~O, 1,234^2^ on the 7^th^ day"
