@@ -6,6 +6,9 @@ use doctwill_renderers::Grid;
 use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
 
+mod lists;
+use lists::{Lists, Place};
+
 pub(super) type Element<'a> = Node<'a, 'a>;
 
 /// Documents nest far less than this. The readers below call themselves for each level.
@@ -154,6 +157,7 @@ struct Line {
     text: String,
     /// Whether a blank in the XML stands for a space here.
     open: bool,
+    /// Whether the paragraph does not show
     hidden: bool,
     /// Whether the last text in it is hidden.
     concealing: bool,
@@ -269,6 +273,9 @@ pub(super) struct Styles<'a> {
     pub metafiles: bool,
     /// Rendered text of embedded MathML formula subdocuments (`Object N/content.xml`).
     pub formulas: Option<&'a HashMap<String, String>>,
+    lists: Lists<'a>,
+    /// Paragraph styles that belong to no list. A heading of one has no number.
+    unlisted: HashSet<&'a str>,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
@@ -517,6 +524,7 @@ impl<'a> Styles<'a> {
             secret: Option<bool>,
             cropped: Option<bool>,
             data: Option<&'a str>,
+            list: Option<&'a str>,
         }
         let mut all: HashMap<_, Style<'a>> = HashMap::new();
         let mut styles = Self::default();
@@ -541,6 +549,9 @@ impl<'a> Styles<'a> {
                     }
                     continue;
                 }
+                if styles.lists.keep(style) {
+                    continue;
+                }
                 let Some(name) = attr(style, "name") else {
                     continue;
                 };
@@ -553,6 +564,7 @@ impl<'a> Styles<'a> {
                 let mut own = Style {
                     parent: attr(style, "parent-style-name"),
                     data: attr(style, "data-style-name"),
+                    list: attr(style, "list-style-name"),
                     ..Default::default()
                 };
                 for set in style.children() {
@@ -602,7 +614,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
-            let (mut secret, mut cropped, mut data) = (None, None, None);
+            let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -613,6 +625,7 @@ impl<'a> Styles<'a> {
                 secret = secret.or(style.secret);
                 cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
+                list = list.or(style.list);
                 next = style.parent;
             }
             if family == "table-cell" {
@@ -630,6 +643,9 @@ impl<'a> Styles<'a> {
             }
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
+            }
+            if family == "paragraph" && list == Some("") {
+                styles.unlisted.insert(name);
             }
             if bold == Some(true) {
                 styles.bold.insert((family, name));
@@ -820,6 +836,7 @@ impl<'a> Styles<'a> {
         if self.hides("paragraph", node) {
             self.conceal();
             self.unseen(node);
+            line.hidden = true;
             return Ok(line);
         }
         let (known, before) = (aside.len(), self.concealed.get());
@@ -831,10 +848,31 @@ impl<'a> Styles<'a> {
             self.unseen.set(pictures);
             self.unseen(node);
             aside.truncate(known);
-            return Ok(Line::default());
+            return Ok(Line {
+                hidden: true,
+                ..Line::default()
+            });
         }
         line.text.truncate(line.text.trim_end().len());
         Ok(line)
+    }
+
+    /// The number of a paragraph that shows, or `-` for a bullet. Every paragraph is asked once, in
+    /// the order of the document, since each of them counts.
+    fn label(&self, node: Element<'a>, place: Option<Place<'a>>) -> Option<String> {
+        let label = match place {
+            Some(place) => self.lists.label(place),
+            None if tag(node) == "h" => {
+                let level = attr(node, "outline-level").and_then(|n| n.parse::<usize>().ok());
+                let listed = attr(node, "style-name").is_none_or(|n| !self.unlisted.contains(n));
+                listed
+                    .then(|| self.lists.heading(node, level.unwrap_or(1).max(1) - 1))
+                    .flatten()
+            }
+            None => None,
+        };
+        // Some writers put the number itself into the paragraph.
+        label.filter(|_| !node.children().any(|n| tag(n) == "number"))
     }
 
     /// The paragraphs of a cell or a text box. Tables, notes and comments go to `aside`.
@@ -845,13 +883,46 @@ impl<'a> Styles<'a> {
         aside: &mut Vec<Element<'a>>,
         depth: usize,
     ) -> Result<()> {
+        self.placed_lines(node, None, lines, aside, depth)
+    }
+
+    fn placed_lines(
+        &self,
+        node: Element<'a>,
+        place: Option<Place<'a>>,
+        lines: &mut Vec<String>,
+        aside: &mut Vec<Element<'a>>,
+        depth: usize,
+    ) -> Result<()> {
         nested(depth)?;
         match tag(node) {
             "p" | "h" => {
                 let mut inside = Vec::new();
-                lines.push(self.paragraph(node, &mut inside, depth + 1, false)?.text);
+                let line = self.paragraph(node, &mut inside, depth + 1, false)?;
+                let label = (!line.hidden).then(|| self.label(node, place)).flatten();
+                lines.push(match label {
+                    // A number can be all that a cell shows.
+                    Some(label) if line.text.trim().is_empty() => {
+                        if label == "-" {
+                            String::new()
+                        } else {
+                            label
+                        }
+                    }
+                    Some(label) => format!("{label} {}", line.text),
+                    None => line.text,
+                });
                 for node in inside {
                     self.lines(node, lines, aside, depth + 1)?;
+                }
+            }
+            "list" | "list-item" | "list-header" if !self.gone(node) => {
+                let place = match tag(node) {
+                    "list" => Some(self.lists.enter(node, place)),
+                    _ => place,
+                };
+                for (child, place) in lists::within(node, place) {
+                    self.placed_lines(child, place, lines, aside, depth + 1)?;
                 }
             }
             "table" | "note" | "annotation" => aside.push(node),
@@ -1050,9 +1121,9 @@ fn is_page_number_line(node: Element<'_>) -> bool {
 }
 
 /// Normalized visible text signature of an ODT header or footer part, for deduplication.
-fn margin_signature(part: Element<'_>, styles: &Styles<'_>) -> String {
+fn margin_signature<'a>(part: Element<'a>, styles: &Styles<'a>) -> String {
     let mut words = String::new();
-    let mut stack: Vec<Element<'_>> = part.children().rev().filter(|n| n.is_element()).collect();
+    let mut stack: Vec<Element<'a>> = part.children().rev().filter(|n| n.is_element()).collect();
     while let Some(node) = stack.pop() {
         if styles.gone(node) {
             continue;
@@ -1127,6 +1198,7 @@ pub(super) fn parse(
         || (format == Format::Odt && has_margins(common))
         || (want_metafiles && !common.is_empty())
         || can_hide(common)
+        || format == Format::Odt && lists::numbered(content, common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
@@ -1156,6 +1228,9 @@ pub(super) fn parse(
     styles.pictures = pictures.as_ref().is_some_and(|p| p.session.ocr());
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
+    if shared_tree.is_none() {
+        styles.lists.common = common;
+    }
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
         let mut scan = |root: Element<'_>, st: &Styles<'_>| {
@@ -1197,6 +1272,7 @@ pub(super) fn parse(
         element: 0,
         margin: None,
         cut_hrefs,
+        above: None,
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1378,6 +1454,19 @@ struct Reader<'a, 's, 'v, 'p> {
     element: usize,
     margin: Option<Source>,
     cut_hrefs: HashSet<String>,
+    /// The last entry of a list
+    above: Option<Above>,
+}
+
+/// An entry that was written, while nothing else follows it.
+#[derive(Clone, Copy)]
+struct Above {
+    list: usize,
+    depth: usize,
+    /// Whether the entry has a further paragraph
+    loose: bool,
+    /// How many blocks there were behind it
+    blocks: usize,
 }
 
 impl<'a> Reader<'a, '_, '_, '_> {
@@ -1443,8 +1532,12 @@ impl<'a> Reader<'a, '_, '_, '_> {
         // child has its own visibility and can be visited iteratively,
         // without resetting the depth of recursive tables or text boxes.
         if matches!(tag(node), "section" | "list" | "list-item" | "list-header") {
-            let mut stack = vec![(node, depth)];
-            while let Some((part, level)) = stack.pop() {
+            let mut stack = vec![(node, depth, None)];
+            while let Some((part, level, place)) = stack.pop() {
+                if matches!(tag(part), "p" | "h") {
+                    self.paragraph(out, part, depth, place)?;
+                    continue;
+                }
                 if !matches!(tag(part), "section" | "list" | "list-item" | "list-header") {
                     self.block(out, part, depth)?;
                     continue;
@@ -1460,18 +1553,20 @@ impl<'a> Reader<'a, '_, '_, '_> {
                         out.warn(FLAT.into());
                     }
                 }
-                stack.extend(
-                    part.children()
-                        .rev()
-                        .filter(|n| n.is_element())
-                        .map(|n| (n, level + 1)),
-                );
+                let place = match tag(part) {
+                    "list" => Some(self.styles.lists.enter(part, place)),
+                    _ => place,
+                };
+                let next = stack.len();
+                let parts = lists::within(part, place);
+                stack.extend(parts.map(|(part, place)| (part, level + 1, place)));
+                stack[next..].reverse();
             }
             return Ok(());
         }
         nested(depth)?;
         match tag(node) {
-            "p" | "h" => return self.paragraph(out, node, depth),
+            "p" | "h" => return self.paragraph(out, node, depth, None),
             "table" => return self.table(out, node, None, depth),
             "annotation" => return self.comment(out, node, depth),
             // The number of a note is in its paragraph, and deleted text is not in the document.
@@ -1588,28 +1683,44 @@ impl<'a> Reader<'a, '_, '_, '_> {
         Ok(())
     }
 
-    fn paragraph(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+    fn paragraph(
+        &mut self,
+        out: &mut Builder,
+        node: Element<'a>,
+        depth: usize,
+        place: Option<Place<'a>>,
+    ) -> Result<()> {
         if self.margin.is_some() && is_page_number_line(node) {
             return Ok(());
         }
         let mut aside = Vec::new();
         let line = self.styles.paragraph(node, &mut aside, depth, true)?;
+        let label = (!line.hidden)
+            .then(|| self.styles.label(node, place))
+            .flatten();
         let text = line.text.trim();
-        if !text.is_empty() {
-            let source = self.source(out);
-            if tag(node) == "h" && self.margin.is_none() {
+        let heading = tag(node) == "h" && self.margin.is_none();
+        match place {
+            _ if text.is_empty() => (),
+            Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
+            _ if heading => {
+                let source = self.source(out);
                 let level = attr(node, "outline-level")
                     .and_then(|s| s.parse::<u8>().ok())
                     .unwrap_or(1)
                     .clamp(1, 6);
                 let text = text.replace('\n', " ");
+                let label = label.filter(|label| label != "-");
+                let label = label.map_or(String::new(), |label| format!("{label} "));
                 out.block(
-                    &format!("{} {text}", "#".repeat(level as usize)),
+                    &format!("{} {label}{text}", "#".repeat(level as usize)),
                     Kind::Heading,
                     source,
                     Some(level),
                 )?;
-            } else {
+            }
+            _ => {
+                let source = self.source(out);
                 let kind = if self.margin.is_none() && line.is_caption() {
                     Kind::Caption
                 } else {
@@ -1621,6 +1732,48 @@ impl<'a> Reader<'a, '_, '_, '_> {
         for node in aside {
             self.block(out, node, depth + 1)?;
         }
+        Ok(())
+    }
+
+    /// A paragraph of a list: an entry with its label, or a further paragraph below one.
+    fn entry(
+        &mut self,
+        out: &mut Builder,
+        place: Place<'a>,
+        label: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
+        let source = self.source(out);
+        let above = self.above.filter(|a| a.blocks == out.doc.blocks.len());
+        let (depth, lead) = match (label, above) {
+            // An entry deeper than one level below the one above would read as code.
+            (Some(label), _) => {
+                let next = above.map_or(0, |above| above.depth + 1);
+                (place.level.min(next), format!("{label} "))
+            }
+            (None, Some(above)) if above.list == place.list => (above.depth, "    ".into()),
+            // The list shows no labels, or a table or a picture stands above.
+            (None, _) => {
+                return out.block(&text.replace('\n', "  \n"), Kind::Text, source, None);
+            }
+        };
+        if !out.doc.content.is_empty() {
+            // Slides write each change of style as a list of its own, so entries stay together.
+            let tight = above.is_some_and(|above| !above.loose) && label.is_some();
+            out.append(if tight { "\n" } else { "\n\n" })?;
+        }
+        let start = out.start_block()?;
+        let indent = "    ".repeat(depth);
+        out.append(&indent)?;
+        out.append(&lead)?;
+        out.append(&text.replace('\n', &format!("  \n{indent}    ")))?;
+        out.finish_block(start, Kind::Text, source, None)?;
+        self.above = Some(Above {
+            list: place.list,
+            depth,
+            loose: label.is_none(),
+            blocks: out.doc.blocks.len(),
+        });
         Ok(())
     }
 

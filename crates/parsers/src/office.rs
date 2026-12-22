@@ -29,7 +29,7 @@ mod nesting;
 #[path = "office_notes.rs"]
 mod notes;
 #[path = "office_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 #[path = "office_opc.rs"]
 mod opc;
 #[path = "office_origins.rs"]

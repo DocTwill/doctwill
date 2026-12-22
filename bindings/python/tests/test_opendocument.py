@@ -89,7 +89,7 @@ def test_cell_text_keeps_its_words_apart(fmt):
         "a b",
         "a link",
         "a" + " " * 256 + "b",
-        "list\none\ntwo",
+        "list\n- one\n- two",
     ]
 
 
@@ -106,9 +106,217 @@ def test_text_document_in_order():
     )
     doc = load("odt", body)
     assert doc.content == (
-        "## 1. Goods in\n\nBefore\tit\n\n| k | v |\n| --- | --- |\n| a | 1 |\n\nAfter\n\npoint"
+        "## 1. Goods in\n\nBefore\tit\n\n| k | v |\n| --- | --- |\n| a | 1 |\n\nAfter\n\n- point"
     )
     assert [b["source"]["element"] for b in doc.blocks] == [1, 2, 3, 3, 4, 5]
+
+
+def entries(*parts, style="", **attributes):
+    keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    name = f' text:style-name="{style}"' if style else ""
+    return f"<text:list{name}{keys}>{''.join(parts)}</text:list>"
+
+
+def entry(*parts, **attributes):
+    keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    parts = "".join(part if part.startswith("<") else p(part) for part in parts)
+    return f"<text:list-item{keys}>{parts}</text:list-item>"
+
+
+def numbered(level, kind, name="list-level-style-number", **attributes):
+    keys = "".join(f' style:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+    keys = keys.replace("style:display-levels", "text:display-levels")
+    keys = keys.replace("style:start-value", "text:start-value")
+    return f'<text:{name} text:level="{level}" style:num-format="{kind}"{keys}/>'
+
+
+LISTS = "".join(
+    f'<text:list-style style:name="{name}">{levels}</text:list-style>'
+    for name, levels in {
+        "Steps": numbered(1, "1", num_suffix=".")
+        + numbered(2, "a", num_suffix=")")
+        + numbered(3, "i", num_prefix="(", num_suffix=")"),
+        "Clauses": numbered(1, "1") + numbered(2, "1", display_levels=2, num_suffix="."),
+        "Rules": numbered(1, "1", num_list_format="Rule %1%:") + numbered(2, "A", num_list_format="%1%-%2%"),
+        "Late": numbered(1, "1", num_suffix=".", start_value=3),
+        "Letters": numbered(1, "a", num_suffix="."),
+        "Doubled": numbered(1, "A", num_suffix=".", num_letter_sync="true"),
+        "Counted": numbered(1, "一, 二, 三, ...", num_suffix="、"),
+        "Dots": "".join(
+            f'<text:list-level-style-bullet text:level="{n}" text:bullet-char="{sign}"/>'
+            for n, sign in ((1, "•"), (2, "o"))
+        ),
+        "Dashes": numbered(1, "", num_suffix="–"),
+        "Plain": numbered(1, "") + numbered(2, ""),
+    }.items()
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        (
+            entries(
+                entry("open", entries(entry("seal"), entry("dial", entries(entry("deep"))))),
+                entry("start", "and wait"),
+                entry("stop"),
+                style="Steps",
+            ),
+            "1. open\n    a) seal\n    b) dial\n        (i) deep\n2. start\n\n    and wait\n\n3. stop",
+        ),
+        (
+            entries(entry("one", entries(entry("two"))), entry("three"), style="Dots"),
+            "- one\n    - two\n- three",
+        ),
+        (entries(entry("one", entries(entry("two")))), "- one\n    - two"),
+        (
+            entries(
+                entry("a", entries(entry("b"), entry("c"))), entry("d", entries(entry("e"))), style="Clauses"
+            ),
+            "1 a\n    1.1. b\n    1.2. c\n2 d\n    2.1. e",
+        ),
+        (
+            entries(entry("a", entries(entry("b"))), entry("c"), style="Rules"),
+            "Rule 1: a\n    1-A b\nRule 2: c",
+        ),
+        # Levels that hold only a deeper list show no label and count as begun.
+        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "1.1. deep\n2 top"),
+        # A list goes on where another one stopped, if it says so and looks the same.
+        (
+            entries(entry("a"), entry("b"), style="Steps")
+            + p("words")
+            + entries(entry("c"), style="Steps", continue_numbering="true")
+            + entries(entry("d"), style="Steps")
+            + entries(entry("e"), style="Dots", continue_numbering="true")
+            + entries(entry("f"), style="Steps", continue_numbering="true"),
+            "1. a\n2. b\n\nwords\n\n3. c\n1. d\n- e\n2. f",
+        ),
+        (
+            entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
+            + entries(entry("b"), style="Clauses")
+            + entries(entry("c"), style="Steps", continue_list="x"),
+            "1. a\n1 b\n2. c",
+        ),
+        (
+            entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
+            + entries(entry("d"), style="Late"),
+            "5. a\n6. b\n9. c\n3. d",
+        ),
+        # The second list of an entry counts from its start, and an empty entry counts too.
+        (
+            entries(
+                entry("a", entries(entry("b"), entry("<text:p/>"), entry("c")), entries(entry("d"))),
+                style="Steps",
+            ),
+            "1. a\n    a) b\n    c) c\n    a) d",
+        ),
+        (
+            entries(entry("y", start_value=26), entry("z"), entry("y"), style="Letters")
+            + entries(entry("y", start_value=26), entry("z"), entry("y"), style="Doubled"),
+            "z. y\naa. z\nab. y\nZ. y\nAA. z\nBB. y",
+        ),
+        (entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"), "十一、 甲方\n十二、 乙方"),
+        (entries(entry("a"), entry("b"), style="Dashes"), "- a\n- b"),
+        # An entry can have a look of its own. It counts with the others, and a list in it looks as before.
+        (
+            entries(
+                entry("a"),
+                entry("b", entries(entry("c")), style_override="Clauses"),
+                entry("d"),
+                style="Steps",
+            ),
+            "1. a\n2 b\n    a) c\n3. d",
+        ),
+        (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
+        (
+            entries("<text:list-header>" + p("Title") + "</text:list-header>", entry("a"), style="Steps"),
+            "Title\n\n1. a",
+        ),
+        # Impress writes a list for every change of style, with empty levels around its entry.
+        (
+            entries(entry("a"), style="Dots")
+            + entries(entry(entries(entry("b"))), style="Dots")
+            + entries(entry(entries(entry(entries(entry("c"))), entry("d"))), entry("e"), style="Dots"),
+            "- a\n    - b\n        - c\n    - d\n- e",
+        ),
+        # A label that the file writes itself is not doubled.
+        (entries(entry("<text:p><text:number>7.</text:number>a</text:p>"), style="Steps"), "7. a"),
+        # What stands between two entries ends the list, and code would begin four spaces in.
+        (
+            entries(entry("a", table(row("k")), entries(entry("b")), "c"), entry("d"), style="Steps"),
+            "1. a\n\n| k |\n| --- |\n\na) b\n\n    c\n\n2. d",
+        ),
+    ],
+)
+def test_lists_keep_their_labels_and_depth(body, content):
+    assert load("odt", body, LISTS).content == content
+    # The styles can also stand with the shared ones.
+    assert load("odt", body, common=f"<office:styles>{LISTS}</office:styles>").content == content
+
+
+def test_a_column_of_automatic_numbers_shows_them():
+    def number(text="<text:p/>", **attributes):
+        return tag("table-cell", entries(entry(text), style="Steps", **attributes))
+
+    grid = table(
+        row("No.", "Part"),
+        row(number(), "Valve"),
+        row(number(continue_numbering="true"), "Pump"),
+        row(number("Tank", continue_numbering="true"), ""),
+    )
+    lines = load("odt", grid, LISTS).content.splitlines()
+    assert lines[2:] == ["| 1. | Valve |", "| 2. | Pump |", "| 3. Tank |  |"]
+
+
+def test_headings_have_the_numbers_of_the_outline():
+    def heading(level, text, style="", **attributes):
+        keys = "".join(f' text:{k.replace("_", "-")}="{v}"' for k, v in attributes.items())
+        return f'<text:h text:outline-level="{level}" text:style-name="{style}"{keys}>{text}</text:h>'
+
+    outline = "".join(numbered(n, "1", "outline-level-style", display_levels=n) for n in (1, 2))
+    common = f"<office:styles><text:outline-style>{outline}</text:outline-style></office:styles>"
+    off = '<style:style style:name="Off" style:family="paragraph" style:list-style-name=""/>'
+    off += '<style:style style:name="Quiet" style:family="paragraph" style:parent-style-name="Off"/>'
+    body = (
+        heading(1, "Scope")
+        + heading(2, "Parts")
+        + heading(2, "Terms")
+        + heading(3, "Short")
+        + heading(1, "Preface", is_list_header="true")
+        + heading(1, "Annex", "Quiet")
+        + heading(1, "Rules")
+        + heading(2, "First")
+        + heading(1, "Later", restart_numbering="true", start_value=7)
+        + entries(entry(heading(2, "Listed")), style="Steps")
+        + heading(1, "<text:number>9</text:number>Own")
+    )
+    assert load("odt", body, off + LISTS, common).content.split("\n\n") == [
+        "# 1 Scope",
+        "## 1.1 Parts",
+        "## 1.2 Terms",
+        "### Short",
+        "# Preface",
+        "# Annex",
+        "# 2 Rules",
+        "## 2.1 First",
+        "# 7 Later",
+        "## 1. Listed",
+        "# 9 Own",
+    ]
+    assert load("odt", heading(1, "Scope"), common=common.replace('"1"', '""')).content == "# Scope"
+
+
+def test_passages_keep_the_depth_of_a_list(tmp_path):
+    body = entries(entry("one", entries(entry("two", entries(entry("three"))))), entry("four"), style="Steps")
+    path = tmp_path / "list.odt"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "content.xml",
+            f"<office:document-content {SPACES}><office:automatic-styles>{LISTS}</office:automatic-styles>"
+            f"<office:body><office:text>{body}</office:text></office:body></office:document-content>",
+        )
+    (item,) = doctwill.ingest([path])
+    assert item.chunks[0]["text"] == "1. one\n    a) two\n        (i) three\n2. four"
 
 
 def test_what_stands_beside_a_paragraph_is_read_once():
