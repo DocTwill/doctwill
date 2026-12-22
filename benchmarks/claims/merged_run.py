@@ -33,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merged_cells import COPIES, file_pairs, grids, judged, places, shares, ties
+from merged_cells import file_pairs, grids, places, ties
 from merged_truth import Pair, holding, tables
 
 READ = ("ok", "partial")  # states of a reading that gave a text
@@ -83,11 +83,11 @@ def pairs_of(options):
     def job(path, fmt):
         def fill(row):
             tally = Counter()
-            good, bad, found, texts = file_pairs(path, fmt, tally)
+            good, bad, found, seen = file_pairs(path, fmt, tally)
             row |= {"tables": len(found), "merges": sum(x.h * x.w > 1 for t in found for x in t.cells)}
             row |= {"pairs": [p.row() for p in good], "false": [p.row() for p in bad], "tally": dict(tally)}
             if good:
-                row["copies"] = {n: shares(good, bad, *judged(texts[n], good, bad)) for n in COPIES}
+                row["copies"] = seen
 
         return fill
 

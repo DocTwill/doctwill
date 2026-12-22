@@ -630,9 +630,20 @@ def judged(body, good, bad, form="markdown", find=None, lenient=False):
     return ties(places(grids(body, form), good, bad, find), good, bad, lenient)
 
 
-def countable(good, bad, texts, find=None):
-    """(pairs, false pairs) that a test can tell: no wrong copy keeps the pair, no right copy shows the false one."""
-    find = find or finder(good, bad)
+def countable(good, bad, texts):
+    """(pairs, false pairs, what the four copies make of them) that a test can tell: no wrong copy keeps the pair, no right
+    copy shows the false one. What falls out changes what is looked for, so the rest is checked again until all of it
+    stays."""
+    while good:
+        fewer, less, seen = checked(good, bad, texts)
+        if (len(fewer), len(less)) == (len(good), len(bad)):
+            return good, bad, seen
+        good, bad = fewer, less
+    return [], [], {}
+
+
+def checked(good, bad, texts):
+    find = finder(good, bad)
     seen = {name: judged(texts[name], good, bad, find=find) for name in COPIES}
     keep = [p for i, p in enumerate(good) if not seen["blank"][0][i] and not seen["short"][0][i]]
     lost = {p.sign for i, p in enumerate(good) if seen["blank"][0][i] or seen["short"][0][i]}
@@ -642,21 +653,18 @@ def countable(good, bad, texts, find=None):
     other = {"across": "down", "down": "across"}
     wrong |= {p.sign for p in bad if any(times(p.t, p.v, other[p.way], True))}
     # A pair that stands several times falls out as a whole.
-    return [p for p in keep if p.sign not in lost], [p for p in bad if p.sign not in wrong]
+    return [p for p in keep if p.sign not in lost], [p for p in bad if p.sign not in wrong], seen
 
 
 def file_pairs(path, fmt, tally=None):
-    """(pairs, false pairs, tables of the file, the four copies) of one file."""
+    """(pairs, false pairs, tables of the file, what its four copies make of them) of one file."""
     found = tables(path, fmt)
     good, bad = pairs(found, tally)
     if not good:
         return [], [], found, {}
     find = finder(good, bad)
-    texts = copied_files(found, find)
-    good, bad = countable(good, bad, texts, find)
-    if not good:
-        bad = []
-    return good, bad, found, texts
+    good, bad, seen = countable(good, bad, copied_files(found, find))
+    return good, bad, found, {name: shares(good, bad, *marks) for name, marks in seen.items()}
 
 
 def shares(good, bad, kept, false):
@@ -673,10 +681,10 @@ def shares(good, bad, kept, false):
 
 def main():
     path, form = Path(sys.argv[1]), sys.argv[3] if len(sys.argv) > 3 else "markdown"
-    good, bad, _, texts = file_pairs(path, path.suffix[1:].lower())
+    good, bad, _, seen = file_pairs(path, path.suffix[1:].lower())
     print(len(good), "pairs", len(bad), "false pairs")
-    for name in COPIES if good else ():
-        print(name, shares(good, bad, *judged(texts[name], good, bad)))
+    for name, counts in seen.items():
+        print(name, counts)
     if len(sys.argv) > 2:
         hits = places(grids(Path(sys.argv[2]).read_text(encoding="utf-8"), form), good, bad)
         kept, false = ties(hits, good, bad)

@@ -21,7 +21,7 @@ import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Context, Decimal
 from itertools import accumulate
 from pathlib import Path
 from posixpath import join, normpath
@@ -59,6 +59,9 @@ def canon(value):
     """A number without sign, trailing zeros and exponent, as a text."""
     text = format(abs(value).normalize(), "f")
     return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+LONG_NUMBERS = Context(prec=500)
 
 
 def number(text):
@@ -191,13 +194,11 @@ def number_keys(raw, code):
         places = decimals + (2 if percent else 0)
         if abs(value) > Decimal(10) ** 25 or places > 25:
             return None, raw, "size"
-        rounded = abs(value).quantize(Decimal(1).scaleb(-places), rounding="ROUND_HALF_UP")
+        step = Decimal(1).scaleb(-places)
+        rounded = abs(value).quantize(step, "ROUND_HALF_UP", LONG_NUMBERS)
         if rounded == 0:
             return None, raw, "zero"
-        found |= {
-            canon(rounded),
-            canon(abs(value).quantize(Decimal(1).scaleb(-places), rounding="ROUND_HALF_EVEN")),
-        }
+        found |= {canon(rounded), canon(abs(value).quantize(step, "ROUND_HALF_EVEN", LONG_NUMBERS))}
         shown = f"{rounded.scaleb(2) if percent else rounded:,.{decimals}f}" + ("%" if percent else "")
     keys = {f"n::{n}" for n in found}
     if letters:

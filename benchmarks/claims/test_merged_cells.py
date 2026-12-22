@@ -4,6 +4,7 @@ and one that must fail; and small files whose merged cells are known."""
 import gzip
 import importlib
 import json
+import random
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -632,16 +633,19 @@ def test_a_pair_that_another_table_of_the_file_shows_is_left_out():
         [["Name", "Town"]],
         [["Name", "Street"]],
     )
-    for word, left in (("Town", (0, 1)), ("Street", (1, 0))):
+    for word, left in (("Town", (0, 0)), ("Street", (1, 0))):  # without a pair there is nothing to count
         other = table(2, 1, (0, 0, 1, 1, "Name"), (1, 0, 1, 1, word))
         kept = cells.countable(good, bad, cells.copied_files([found, other]))
-        assert tuple(map(len, kept)) == left
+        assert tuple(map(len, kept[:2])) == left
 
 
 def test_the_copies_of_a_table():
     texts = cells.copied_files([TABLE])
-    good, bad = cells.countable(GOOD, BAD, texts)
+    good, bad, seen = cells.countable(GOOD, BAD, texts)
     assert (len(good), len(bad)) == (len(GOOD), len(BAD))
+    assert {name: sum(kept) for name, (kept, _) in seen.items()} == dict(
+        zip(cells.COPIES, (6, 6, 0, 0), strict=True)
+    )
     for name, share in (("spans", 6), ("repeated", 6), ("blank", 0), ("short", 0)):
         kept, false = cells.judged(texts[name], good, bad)
         assert sum(kept) == share, name
@@ -885,13 +889,44 @@ def test_the_programs_read_what_the_generator_wrote(tmp_path, fmt, kind):
         (found,) = truth.tables(path, fmt)
         want = {(r, c, h, w, t) for r, c, h, w, t in data[2] if t}
         assert {(x.r, x.c, x.h, x.w, x.shown) for x in found.cells} == want
-        good, bad, _, texts = cells.file_pairs(path, fmt)
+        good, bad, _, seen = cells.file_pairs(path, fmt)
         assert len(good) > 10 and len(bad) > 10
-        for name in ("spans", "repeated"):
+        for name, share in (("spans", 1), ("repeated", 1), ("blank", 0), ("short", 0)):
+            assert sum(seen[name].get(f"{s} kept", 0) for s in ("across", "down", "block")) == share * len(
+                good
+            )
+            assert name == "short" or seen[name]["false"] == 0
+
+
+def test_what_is_left_passes_in_right_copies_and_in_no_wrong_one():
+    """Small random tables whose texts share their words, so that names seem joined and stand there twice."""
+    words, counted, again = ["Costs", "Sales", "North", "South", "2023", "Unit"], 0, 0
+    for seed in range(400):
+        rng, taken, rows = random.Random(seed), set(), []
+        for r in range(7):
+            for c in range(5):
+                h, w = rng.choice([(1, 1), (1, 1), (1, 1), (1, 2), (1, 3), (2, 1), (3, 1), (2, 2)])
+                tile = {(i, j) for i in range(r, r + h) for j in range(c, c + w)}
+                if tile & taken or r + h > 7 or c + w > 5:
+                    tile, h, w = {(r, c)}, 1, 1
+                if tile & taken:
+                    continue
+                taken |= tile
+                name = " ".join(rng.sample(words, rng.choice([1, 1, 2, 2, 3])))
+                rows.append((r, c, h, w, name if rng.random() < 0.7 else f"{rng.randrange(100, 999)}"))
+        found = [table(7, 5, *rows)]
+        good, bad = truth.pairs(found)
+        texts = cells.copied_files(found)
+        first = cells.checked(good, bad, texts)
+        good, bad, seen = cells.countable(good, bad, texts)
+        counted += len(good)
+        again += (len(first[0]), len(first[1])) != (len(good), len(bad))
+        for name in cells.COPIES if good else ():
             kept, false = cells.judged(texts[name], good, bad)
-            assert all(kept) and not any(false)
-        assert not any(cells.judged(texts["blank"], good, bad)[0])
-        assert not any(cells.judged(texts["short"], good, bad)[0])
+            assert (kept, false) == seen[name]
+            assert all(kept) if name in ("spans", "repeated") else not any(kept), (seed, name)
+            assert name == "short" or not any(false), (seed, name)
+    assert counted > 500 and again  # some needed the second look
 
 
 def test_a_made_up_table_is_right_only_with_every_text_in_its_place(tmp_path):
@@ -968,6 +1003,11 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
         ("partial", "1", "0"),
         ("error", "0", "0"),
     ]
+
+
+def test_a_number_with_more_digits_than_decimal_keeps():
+    keys, shown, why = truth.number_keys("1234567890123456", "0." + "0" * 14)
+    assert "n::1234567890123456" in keys and shown == "1,234,567,890,123,456." + "0" * 14 and not why
 
 
 def test_a_broken_file_is_an_error():
