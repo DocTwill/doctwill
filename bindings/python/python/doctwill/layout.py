@@ -31,6 +31,12 @@ class Block:
     parent: str | None = None
     attributes: dict = field(default_factory=dict)
 
+    @property
+    def line(self) -> str:
+        """The text as a passage shows it: a heading has the signs of its level, as in the text of `load()`."""
+        level = self.attributes.get("level")
+        return f"{'#' * level} {self.text}" if level and self.text else self.text
+
 
 @dataclass
 class LayoutChunk:
@@ -98,10 +104,12 @@ class DocumentGraph:
     _shown = {}  # noqa: RUF012
     # By the ID of a table, the short line between its title and itself.
     _lines = {}  # noqa: RUF012
+    # The heading lines in its passages that have the signs of their level.
+    _headings = frozenset()
 
     def __getstate__(self):
         """The native document stays in its process. Without it, tables are cut like their text."""
-        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables", "_shown")}
+        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables", "_shown", "_headings")}
 
     def _table(self, block):
         """The size and the rows of names of a table that the native code cuts, else None."""
@@ -272,6 +280,7 @@ class DocumentGraph:
             if b.kind == "cad" and b.parent and lookup[b.parent].kind == "heading"
         }
         chunks = []
+        self._headings = self._headings or set()
         lines, members = [], []
         budget = LineBudget(measure, max_size)
         # The rows of a Markdown table that lines hold, counted from one: its header is row 1.
@@ -330,11 +339,17 @@ class DocumentGraph:
                 visited.add(parent)
                 node = lookup[parent]
                 if node.text:
-                    path.append(node.text)
+                    path.append(node)
                 parent = node.parent
-            heading = " › ".join(reversed(path))
-            if heading and measure(heading + "\n") > max_size // 2:
-                heading = next((v for v in path if v and measure(v + "\n") <= max_size // 2), "")
+            if not path:
+                return ""
+            # The line has the signs of the nearest heading.
+            signs = path[0].line.removesuffix(path[0].text)
+            heading = signs + " › ".join(node.text for node in reversed(path))
+            if measure(heading + "\n") > max_size // 2:
+                heading = next((v.line for v in path if measure(v.line + "\n") <= max_size // 2), "")
+            if signs:
+                self._headings.add(heading.split("\n", 1)[0])
             return heading
 
         # JSON records gather here. With pack_neighbors, neighbours of one array or stream share a passage
@@ -397,7 +412,7 @@ class DocumentGraph:
             if (
                 b.kind in {"heading", "sheet", "grid"}
                 and b.id in parents
-                and measure(b.text + "\n ") <= max_size // 2
+                and measure(b.line + "\n ") <= max_size // 2
             ):
                 continue
             # The drawing reader puts objects under the heading of their sheet or record group;
@@ -442,6 +457,10 @@ class DocumentGraph:
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
+                if heading.split("\n", 1)[0] in self._headings:
+                    # A caption can stand behind the heading, on its line.
+                    first = (part.text.split("\n", 1)[0] for part in parts)
+                    self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
                 parts[:0] = [
@@ -475,7 +494,9 @@ class DocumentGraph:
                 heading = "\n".join(filter(None, (heading, caption)))
                 if measure(heading + "\n" + b.text[:1]) > max_size:
                     heading = caption
-            text = b.text
+            text = b.line
+            if text != b.text:
+                self._headings.add(text.split("\n", 1)[0])
             # Keep merged ranges whole even where they span many visual rows.
             rows = text.splitlines() if b.kind == "table" else ()
             if b.kind == "table":
@@ -859,6 +880,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
                 else 2
             )
         if kind == "heading":
+            if text.startswith("#"):
+                attrs["level"] = level
             text = text.lstrip("#").strip()
             while stack and stack[-1][0] >= level:
                 stack.pop()
@@ -1036,8 +1059,10 @@ def _pages(graph, path, ocr, native=None):
             pdf and kind == "table" and table is None and graph._numbers is not None and "reading" not in loc
         )
         if shown and all(line.startswith("|") for line in text.split("\n")):
-            (table,) = _page_table(text)._table_layout()
+            table = next(iter(_page_table(text)._table_layout()), None)
         attrs = {"unnamed": True} if table and _unnamed(table) else {}
+        if kind == "heading":
+            attrs["level"] = level
         block = graph.add(kind, text, loc, above[0].id if above else None, **attrs)
         if table and "table_index" not in loc:
             graph._shown[block] = table
@@ -1172,6 +1197,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                 graph.warnings.append(f"Unrotated bounds: slide {number}, shape {shape.shape_id}")
             if shape.is_group:
                 group = graph.add("group", "", loc, parent)
+                outer[group] = outer[parent] if parent else graph.blocks[-1]
                 ids[shape.shape_id] = group
                 child = transform
                 if (frame := shape.child_frame) is not None:
@@ -1215,6 +1241,9 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                     and pictures.get(labels[block.shape], 0) < 2
                 ):
                     parent = group
+                    # The title of the slide heads its drawings too.
+                    if outer[group].parent is None:
+                        outer[group].parent = heading
             if block.kind == "heading":
                 parent = None
             attrs = block.attributes
@@ -1241,6 +1270,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
         positions = {}
         group_text = {}
         pictures = {}
+        outer = {}
         visit(slide.shapes, None)
         write(blocks, positions)
         for a, b in pending:

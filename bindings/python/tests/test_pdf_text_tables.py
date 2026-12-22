@@ -95,3 +95,19 @@ def test_cells_keep_their_signs(tmp_path):
     row = ["R&D <br> *a*", "a|b", "&amp; 5", "#1 _x_", "~5"]
     (table,) = packets(tmp_path, [*NAMES, *stock(101, 2), row])
     assert r"| R&D <br> *a* | a\|b | &amp; 5 | #1 _x_ | ~5 |" in table["text"]
+
+
+def test_a_row_of_hyphens_is_a_row_of_the_table(tmp_path):
+    """Only the second line of a table in Markdown is a rule. A cell can say `---` where nothing was measured."""
+    blank = ["---"] * 5
+    (table,) = packets(tmp_path, [*NAMES, blank, *stock(101, 2), blank])
+    rows = table["text"].split("\n")
+    assert rows[1:3] == ["| --- | --- | --- | --- | --- |"] * 2 and rows[-1] == rows[1] and len(rows) == 6
+    assert table["data"]["rows"] == [1, 5]
+
+
+def test_a_table_of_hyphens_alone_hides_no_other_text(tmp_path):
+    path = tagged(tmp_path / "a.pdf", [cells(NAMES + stock(101)), cells([["---"] * 5] * 4)])
+    (item,) = doctwill.ingest(path)
+    assert item.status == "ok" and not item.warnings
+    assert "Site 101 " in item.chunks[0]["text"] and item.chunks[0]["evidence"][0]["page"] == 1

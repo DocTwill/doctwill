@@ -50,7 +50,7 @@ def test_direct_biff_replay_and_visibility(monkeypatch):
         list(table.iter_rows())
 
 
-def test_biff_engine_selection_and_fallback(monkeypatch):
+def test_only_a_named_engine_converts(monkeypatch):
     from doctwill.workbook import reader
 
     called = []
@@ -61,12 +61,19 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
 
     monkeypatch.setattr(reader, "_from_xls", convert)
     blob = small_xls(formula=True)
-    with pytest.raises(doctwill.UnsupportedFormatError):
-        doctwill.read_workbook(blob, xls_engine="native")
+    for options in ({}, {"xls_engine": "auto"}, {"xls_engine": "native"}):
+        with doctwill.read_workbook(blob, include_formulas=True, **options) as book:
+            (sheet,) = book.sheets
+            assert sheet.formulas == {"C4": "=C3+1"} and sheet.merges == ("A1:C1",)
+            first, second = sheet.tables[0].iter_rows()
+            assert first.values == ("007", dt.date(2020, 1, 2), 99.75)
+            # The writer of this file leaves out what the formula gives.
+            assert second.values == ("002", None, None) and second.hidden
+            assert second.uncached_formulas == {"Price": "=C3+1"}
     assert not called
-    for data, engine in [(blob, "auto"), (small_xls(), "libreoffice")]:
+    for data in (blob, small_xls()):
         with pytest.raises(RuntimeError, match="compatibility"):
-            doctwill.read_workbook(data, xls_engine=engine)
+            doctwill.read_workbook(data, xls_engine="libreoffice")
     assert len(called) == 2
     with pytest.raises(ValueError, match="xls_engine"):
         doctwill.read_workbook(blob, xls_engine="unknown")
@@ -77,11 +84,12 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
     [("max_rows", 1), ("max_cells", 3), ("max_columns", 2), ("max_value_bytes", 2), ("max_total_bytes", 30)],
 )
 def test_direct_biff_budgets(key, limit):
-    with pytest.raises(doctwill.WorkbookLimitError) as exc:
-        doctwill.read_workbook(
-            small_xls(), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
-        )
-    assert exc.value.limit == key
+    for formula in (False, True):
+        with pytest.raises(doctwill.WorkbookLimitError) as exc:
+            doctwill.read_workbook(
+                small_xls(formula), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
+            )
+        assert exc.value.limit == key
 
 
 @pytest.mark.parametrize("sep,quote", [(",", True), ("|", True), ("\t", False), ("；", True)])
@@ -160,6 +168,33 @@ def test_directory_batch_skips_invalid_members_and_filters(tmp_path):
     assert [d.content for d in loader.load_directory(tmp_path, pattern="*.txt", recursive=False)] == [
         "single"
     ]
+
+
+def test_centered_labels_head_their_columns_on_each_level():
+    xlwt = pytest.importorskip("xlwt")
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Stores")
+    centered = xlwt.XFStyle()
+    centered.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
+    sheet.write(0, 0, "Stock of the year")
+    for first, name in ((1, "Bolts"), (3, "Nuts"), (5, "Rods")):
+        sheet.write(1, first, name, centered)
+        sheet.write(1, first + 1, "", centered)
+        for c, half in enumerate(("in spring", "in fall"), first):
+            sheet.write(2, c, half)
+    sheet.write(2, 0, "Town")
+    for r, town in enumerate(("Tainan", "Hualien"), 3):
+        sheet.write(r, 0, town)
+        for c in range(1, 7):
+            sheet.write(r, c, r * c)
+    result = io.BytesIO()
+    book.save(result)
+    with doctwill.read_workbook(result.getvalue()) as opened:
+        (table,) = opened.sheets[0].tables
+        halves = [f"{name}/{half}" for name in ("Bolts", "Nuts", "Rods") for half in ("in spring", "in fall")]
+        assert [column.name for column in table.columns] == ["Town", *halves]
+        assert [title.text for title in table.title_rows] == ["Stock of the year"]
+        assert opened.sheets[0].merges == ()
 
 
 def test_center_across_selection_labels_do_not_fill_body_cells():

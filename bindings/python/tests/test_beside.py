@@ -285,7 +285,7 @@ def test_a_shared_passage_keeps_the_kind_and_the_cells_of_its_table_and_names_ea
     doc, packet = _page(tmp_path, "Źródło: liczniki.")
     text = packet["text"]
     assert packet["category"] == "data" and packet["context"] == ["Zużycie"]
-    assert text.startswith("Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\nŹródło: liczniki.")
+    assert text.startswith("# Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\nŹródło: liczniki.")
     assert [c["text"] for c in packet["data"]["cells"]] == [
         "Zakład",
         "Energia",
@@ -413,10 +413,11 @@ def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
     (packet,) = item.chunks
     spans = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
     ids = {e["kind"]: e["id"] for e in packet["evidence"]}
-    title = "Stock of the depot › Table 1: Stock at the end of May"
+    title = "# Stock of the depot › Table 1: Stock at the end of May"
     assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
     (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
     assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
+    assert title.removeprefix("# ") in unit["text"].split("\n") and "#" not in unit["text"]
 
 
 def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
@@ -448,9 +449,9 @@ def test_a_table_keeps_the_headings_above_it_beside_text_of_another_section(tmp_
     (doc,) = doctwill.ingest(path)
     (packet,) = doc.chunks
     assert packet["text"].split("\n")[:3] == [
-        "Rapport annuel › But de la mesure",
+        "## Rapport annuel › But de la mesure",
         "Mesurer la production.",
-        "Rapport annuel › Énergie produite",
+        "## Rapport annuel › Énergie produite",
     ]
     assert packet["context"] == ["Rapport annuel", "Énergie produite"]
     headings = [n["title"] for n in packet["context_nodes"] if n["kind"] == "heading"]
