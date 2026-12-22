@@ -3,7 +3,7 @@
 //! Excel shows a note only to somebody who points at its cell. So the text of a workbook leaves the
 //! notes out and counts them, as it does for later workbooks, and an index gets each one behind the
 //! name of its cell.
-use super::{Looks, Sheets, merges};
+use super::{Looks, Sheets, marked, merges};
 use crate::{
     bands::Hiding,
     services::Beside,
@@ -14,14 +14,17 @@ use crate::{
     xls_records::{Note, Shown},
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Document, Source, Table};
+use doctwill_core::{Builder, Document, Source, Table, scripts};
 use office_oxide::xls::{CellValue, Sheet};
+use std::{borrow::Cow, collections::HashMap};
 
 /// Where a table stands on its sheet, and its first row below the names of its columns.
 struct Place<'a> {
     area: Dimensions,
     body: u32,
     table: &'a Table,
+    /// The names of the columns with notes, by the columns of the sheet
+    names: HashMap<u32, Option<String>>,
 }
 
 impl<'a> Place<'a> {
@@ -42,7 +45,12 @@ impl<'a> Place<'a> {
             // No row names the columns.
             (None, None) => u32::MAX,
         };
-        Some(Self { area, body, table })
+        Some(Self {
+            area,
+            body,
+            table,
+            names: HashMap::new(),
+        })
     }
 
     fn holds(&self, row: u32, column: u32) -> bool {
@@ -50,17 +58,33 @@ impl<'a> Place<'a> {
             && (self.area.start.1..=self.area.end.1).contains(&column)
     }
 
-    /// The name of a column of the sheet. The table has none for those that are hidden.
-    fn name(&self, shown: &Shown, row: u32, column: u32) -> Option<String> {
-        let columns = (self.area.start.1..column).filter(|&c| !shown.column(c));
-        let name = self.table.headers.get(columns.count())?;
-        label(name).filter(|_| row >= self.body)
+    /// The name of a column of the sheet for a cell below it. The table has none for those that are
+    /// hidden.
+    fn name(&mut self, words: &Words<'_>, row: u32, column: u32) -> Option<String> {
+        if row < self.body {
+            return None;
+        }
+        let (area, headers) = (self.area, &self.table.headers);
+        let name = self.names.entry(column).or_insert_with(|| {
+            let columns = (area.start.1..column).filter(|&c| !words.shown.column(c));
+            let mut name = Cow::Borrowed(headers.get(columns.count())?.as_str());
+            // The table has the plain form of raised and lowered letters.
+            for text in (area.start.0..self.body).filter_map(|above| words.raised(above, column)) {
+                let plain = scripts::plain(text);
+                if name.contains(&*plain) {
+                    name = name.replace(&*plain, &scripts::tagged(text)).into();
+                }
+            }
+            label(&name)
+        });
+        name.clone()
     }
 }
 
 /// The words that a sheet shows. Rows have to come in ascending order.
 struct Words<'a> {
     looks: &'a Looks,
+    /// With marks around raised and lowered letters
     sheet: &'a Sheet,
     shown: &'a Shown,
     unseen: Unseen,
@@ -84,7 +108,15 @@ impl Words<'_> {
         }
         let looks = self.looks;
         let (text, _) = looks.text(&mut self.unseen, self.sheet, at, value, false)?;
-        label(&text)
+        label(&scripts::tagged(&text))
+    }
+
+    /// The text of a cell that holds raised or lowered letters.
+    fn raised(&self, row: u32, column: u32) -> Option<&str> {
+        match self.sheet.rows.get(row as usize)?.get(column as usize)? {
+            CellValue::String(text) => Some(text.as_str()).filter(|text| scripts::marked(text)),
+            _ => None,
+        }
     }
 
     /// Those that name a row of a table for a cell further right.
@@ -106,7 +138,9 @@ impl Words<'_> {
 /// does not begin with that. Excel begins a new note with the name of its author, but not every
 /// program does.
 fn written(note: &Note, about: Option<String>, cell: &str) -> String {
-    let lines = note.text.split(['\n', '\r']).map(str::trim);
+    let text = note.text.replace('\r', "\n");
+    let text = scripts::tagged(&text);
+    let lines = text.split('\n').map(str::trim);
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
     let text = lines.join("\n");
     let author = note.author.as_deref().and_then(label);
@@ -147,6 +181,8 @@ impl Sheets<'_> {
         });
         left_out(out, "notes", all - notes.len());
         notes.sort_by_key(|note| note.cell);
+        let raised = marked(&self.records, index, sheet);
+        let sheet = raised.as_ref().unwrap_or(sheet);
         let mut words = Words {
             looks: &self.looks,
             sheet,
@@ -167,10 +203,10 @@ impl Sheets<'_> {
                 open.push(place);
             }
             let about = words.of(row, column).or_else(|| {
-                let place = open.iter().find(|place| place.holds(row, column))?;
+                let place = open.iter_mut().find(|place| place.holds(row, column))?;
                 let name = Name {
                     row: words.before(place, row, column),
-                    column: place.name(shown, row, column),
+                    column: place.name(&words, row, column),
                 };
                 name.say()
             });

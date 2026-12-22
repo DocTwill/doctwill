@@ -75,10 +75,13 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
         .filter(|shape| shape.action.is_none() && shape.link.is_none() && shape.range.is_none())
     {
         let lines = shape.lines.iter().flat_map(|line| line.split('\n'));
-        let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+        let mut lines: Vec<_> = lines
+            .map(|line| scripts::tagged(line).into_owned())
+            .collect();
         if lines.is_empty() {
             continue;
         }
+        lines.iter().for_each(|line| maker.saw(line));
         if shape.is_picture() {
             lines[0].insert_str(0, "Picture: ");
         }

@@ -38,7 +38,8 @@ fn is_control(c: char) -> bool {
 
 /// Take the control characters out of the text of a Word element. DOCX files can hold the end of a
 /// line as it was typed, and DOC files the end of a column, the place of a page number and damaged
-/// text. Word draws no sign for them, and many databases refuse a text with a NUL.
+/// text. Word draws no sign for them, and many databases refuse a text with a NUL. The marks around
+/// raised and lowered text of a diagram become the look of its letters.
 pub(super) fn drop_controls(element: &mut Element) {
     let content = match element {
         Element::Paragraph(p) => &mut p.content,
@@ -57,10 +58,16 @@ pub(super) fn drop_controls(element: &mut Element) {
     };
     // Nearly every text has none. Looking at each byte lets the compiler take many at a time.
     let control = |b: u8| b.is_ascii_control() & (b != b'\n') & (b != b'\t');
-    for item in content {
+    let mut raised = false;
+    for item in content.iter_mut() {
+        // A mark begins with 0xEF.
         if let InlineContent::Text(span) = item
-            && span.text.bytes().fold(false, |found, b| found | control(b))
+            && (span.text.bytes()).fold(false, |found, b| found | control(b) | (b == 0xef))
         {
+            raised |= scripts::marked(&span.text);
+            if !span.text.bytes().any(control) {
+                continue;
+            }
             let text = span.text.replace("\r\n", "\n");
             let lines = text.split(['\r', '\u{b}', '\u{c}', '\u{e}']);
             let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
@@ -76,6 +83,13 @@ pub(super) fn drop_controls(element: &mut Element) {
             span.text = drawn;
         }
     }
+    if raised {
+        let items = std::mem::take(content).into_iter();
+        content.extend(items.flat_map(|item| match item {
+            InlineContent::Text(span) => scripted(span),
+            item => vec![item],
+        }));
+    }
 }
 
 fn drop_controls_of_list(list: &mut List) {
@@ -85,6 +99,20 @@ fn drop_controls_of_list(list: &mut List) {
             drop_controls_of_list(nested);
         }
     }
+}
+
+/// The text of a span with marks around raised and lowered letters, each piece as a span of its own.
+pub(crate) fn scripted(mut span: TextSpan) -> Vec<InlineContent> {
+    let text = std::mem::take(&mut span.text);
+    let spans = scripts::parts(&text).map(|(script, text)| TextSpan {
+        text: text.into(),
+        vertical_align: script.map(|script| match script {
+            Script::Raised => VerticalAlign::Superscript,
+            Script::Lowered => VerticalAlign::Subscript,
+        }),
+        ..span.clone()
+    });
+    spans.map(InlineContent::Text).collect()
 }
 
 /// A longer row of letters is not a word that emphasis could cut in two.
