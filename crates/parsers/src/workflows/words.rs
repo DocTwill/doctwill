@@ -7,11 +7,14 @@
 use super::{
     analysis::Symbols,
     lex::{Syntax, Token, Words, identifier, numeral},
-    paths::{self, Facts, Masks},
+    paths::{self, Masks},
     places::{Context, Held, Place, Places},
     values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula},
 };
-use crate::folders::{self, Last};
+use crate::folders::{
+    self, Last,
+    known::{self, Facts},
+};
 use regex::Regex;
 use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
@@ -995,7 +998,7 @@ impl<'a> Teller<'a> {
     /// none.
     fn visible<'v>(&self, raw: &str, value: &'v str) -> Option<Cow<'v, str>> {
         match self.masked(raw) {
-            Some(mask) => paths::names(mask).then(|| mask.to_owned().into()),
+            Some(mask) => known::names(mask).then(|| mask.to_owned().into()),
             None => Some(folders::text(value)),
         }
     }

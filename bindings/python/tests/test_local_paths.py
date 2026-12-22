@@ -205,6 +205,18 @@ PARAMETER = 'meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=
             'Odbc.Query("dsn=a", "SELECT * FROM `[folder]\\a.accdb`.T WHERE b = 1")',
         ),
         ([f'#"{HOME}\\a.csv" = 1'], "Power Query “[folder]\\a.csv”"),
+        # A parameter for the person who reads the file, as many guides advise.
+        (
+            [
+                f'User = "maria.zebra" {PARAMETER}',
+                'Orders = File.Contents("C:\\Users\\" & User & "\\Desktop\\a.csv")',
+            ],
+            f'"[folder]" {PARAMETER}',
+        ),
+        (
+            ['Path = "C:\\Users\\O\'Neill Zebra\\報表" meta [Type="Text"]'],
+            '"[folder]" meta [Type="Text"]',
+        ),
     ],
 )
 def test_a_query_names_a_file_without_its_folders(tmp_path, queries, shown):
@@ -249,6 +261,10 @@ def connection(tmp_path, source, command, more="", url=""):
         (
             f"SELECT * FROM [Excel 12.0;Database={HOME}\\b.xlsx].[Plan$]",
             "SELECT * FROM [Excel 12.0;Database=[folder]\\b.xlsx].[Plan$]",
+        ),
+        (
+            "SELECT * FROM [Database=https://a-my.sharepoint.com/personal/zebra/b.xlsx].[Plan$]",
+            "SELECT * FROM [Database=[folder]/b.xlsx].[Plan$]",
         ),
         (
             "SELECT * FROM Orders WHERE pw='zebra123' AND State='open'",
@@ -403,9 +419,10 @@ def test_a_path_that_a_macro_puts_together_loses_its_folders(tmp_path, code, sho
 
 def test_a_path_goes_through_procedures_and_modules(tmp_path):
     files = (
-        'Public Root As String\nConst Who = "maria.zebra"\n'
+        'Public Root As String, Base As String\nConst Who = "maria.zebra"\n'
         "Sub Run()\n"
         '  Root = Environ("USERPROFILE")\n'
+        '  Base = "%USERPROFILE%"\n'
         '  Take Root, "Maria Zebra"\n'
         '  Workbooks.Open "C:\\Users\\" & Who & "\\" & Range("B2")\n'
         '  Workbooks.Open Desk() & "\\Maria Zebra\\c.xlsx"\n'
@@ -417,13 +434,20 @@ def test_a_path_goes_through_procedures_and_modules(tmp_path):
         '  Desk = Environ("USERPROFILE") & "\\Desktop"\n'
         "End Function"
     )
-    more = 'Sub More()\n  Workbooks.Open Root & "\\Maria Zebra\\b.xlsx"\nEnd Sub'
+    more = (
+        "Sub More()\n"
+        '  Workbooks.Open Root & "\\Maria Zebra\\b.xlsx"\n'
+        '  Shell "explorer " & Base & "\\Maria Zebra"\n'
+        '  Workbooks.Open Base & "\\Maria Zebra\\d.xlsx"\n'
+        "End Sub"
+    )
     text = told(with_macros(tmp_path, ("Files", files), ("Other", more)))
     assert "calls Take with Root and “[folder]”" in text
     assert "opens the file folder & “\\[folder]\\” & person & “\\a.xlsx”" in text
     assert "opens the file “[folder]\\” & Who & “\\” & " in text
     assert "opens the file the result of Desk & “\\[folder]\\c.xlsx”" in text or "Desk()" in text
     assert "opens the file Root & “\\[folder]\\b.xlsx”" in text
+    assert "opens the file Base & “\\[folder]\\d.xlsx”" in text
 
 
 def test_a_macro_keeps_folders_that_are_not_local(tmp_path):
@@ -529,6 +553,7 @@ def test_a_power_bi_model_names_files_without_their_folders(tmp_path):
             {"query": f"SELECT * FROM `{HOME}\\plan.xlsx`.`Plan$` WHERE pw='letmein77' AND Part=5"},
             "query",
         ),
+        table("Stock", {"query": f"SELECT * FROM `{HOME}\\stock`.Parts", "dataSource": "a"}, "query"),
         table(
             "Links",
             {"expression": f'ROW("Link", "{HOME}\\list.pdf") -- from {HOME}\\list.pdf'},
@@ -552,6 +577,7 @@ def test_a_power_bi_model_names_files_without_their_folders(tmp_path):
         'Folder.Files("[folder]")',
         '"[folder]" meta [IsParameterQuery=true',
         "SELECT * FROM `[folder]\\plan.xlsx`.`Plan$` WHERE pw='[withheld]' AND Part=5",
+        "SELECT * FROM `[folder]\\stock`.Parts",
         'ROW("Link", "[folder]\\list.pdf") -- from [folder]\\list.pdf',
         '"[folder]\\" & MAX(Links[Part]) & ".pdf"',
         "Read from [folder]\\links.xlsx every week",

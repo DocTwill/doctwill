@@ -6,13 +6,16 @@ mod things;
 
 use super::{
     lex::{self, Syntax, Words, identifier},
-    paths::{self, Facts, Routes, Who},
+    paths,
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
     values::{self, Kept, public},
     words::{self, Built, Teller},
 };
-use crate::folders::{self, Last};
+use crate::folders::{
+    self, Last,
+    known::{self, Facts, Routes, Who},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -451,7 +454,7 @@ struct Shared<'a> {
     /// Procedures that get something.
     gets: HashSet<String>,
 }
-impl paths::Scopes for Shared<'_> {
+impl known::Scopes for Shared<'_> {
     fn shared(&self, at: usize, name: &str) -> bool {
         // What a function gives has its name.
         let known = [
@@ -486,7 +489,7 @@ fn routes(entries: &mut [Procedure], symbols: &mut Symbols) -> Routes {
         symbols,
         gets: gets.map(|p| p.name.to_lowercase()).collect(),
     };
-    let all = paths::solve(&mut routes, &shared);
+    let all = known::solve(&mut routes, &shared);
     for (i, (p, routes)) in entries.iter_mut().zip(routes).enumerate() {
         for (at, name) in symbols.params.get(i).into_iter().flatten().enumerate() {
             let facts = routes.of(&name.to_lowercase());

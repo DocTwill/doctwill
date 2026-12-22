@@ -2,9 +2,12 @@
 //! checking it. In particular a missing operand never exposes a quoted fragment.
 use super::{
     lex::{Syntax, Words},
-    paths::{self, Facts, Routes, Who},
+    paths,
 };
-use crate::folders::{self, Last};
+use crate::folders::{
+    self, Last,
+    known::{Facts, Routes, Who},
+};
 use regex::Regex;
 use std::{
     cell::RefCell,

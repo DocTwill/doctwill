@@ -7,8 +7,9 @@
 //! variable of the system for a folder of the person, or the address of a personal store of OneDrive
 //! or SharePoint. Folders that the code names below the one of the workbook stay.
 mod code;
+pub(crate) mod known;
 
-pub(crate) use code::{dax, formula, homes, query, statement};
+pub(crate) use code::{Queries, dax, formula, queries, query, statement};
 use std::{borrow::Cow, ops::Range};
 
 /// Stands for all folders of a path.
@@ -684,8 +685,9 @@ fn variable(rest: &str) -> Option<Start> {
             n = rest.len() - name.len() + len + brace;
         }
     }
-    let sure = n > 0 && rest.get(n..).is_some_and(|more| slashes(more) > 0);
-    sure.then(|| Start::behind(rest, n))
+    // A name can give the separator.
+    let more = rest.get(n..)?.trim_start_matches(GAP);
+    (n > 0 && slashes(more) > 0).then(|| Start::behind(rest, n))
 }
 
 /// `~/Documents`, `~\Documents` and `~maria/Documents`.
@@ -893,7 +895,7 @@ fn several(name: &str) -> bool {
 fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, bool) {
     let parts = |c: char| start.kind.parts(c);
     let web = start.kind == Kind::Web;
-    let whole = start.from == 0 && last != Last::Unknown && !web;
+    let whole = start.from == 0 && last != Last::Unknown;
     let far = reach(s, start, last);
     let query = s[start.body..far].find(['?', '#']).filter(|_| web);
     let end = query.map_or(far, |at| start.body + at);
@@ -904,6 +906,8 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, b
     let depth = above.split(parts).filter(|name| !name.is_empty()).count();
     let above = above.rsplit(parts).next().unwrap_or_default();
     let person = HOMES.iter().any(|home| home.eq_ignore_ascii_case(above));
+    // Below `personal/` stand the names of people, and in other stores their numbers.
+    let store = web && (depth < 2 || above.eq_ignore_ascii_case("personal"));
     // `[prices.xlsx]Plan` is a sheet, also where only running the code tells the workbook.
     let sheet = || {
         name.strip_prefix('[')?
@@ -923,7 +927,7 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, b
         let known = known.filter(|_| !name.contains(' ') && document(name));
         let rest = open && whole && last == Last::File;
         (rest || known.is_some()).then_some((at, end))
-    } else if whole {
+    } else if whole && !(web && (last == Last::Folder || store || query.is_some())) {
         let keeps = match last {
             Last::File => open || known.is_some() || depth > 1 || !start.host,
             _ => several(name),
@@ -942,9 +946,12 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, b
         })
     };
     // An address can name the person again behind its question mark.
-    let tail = |name: usize| match web {
-        true => name + s[name..far].find(char::is_whitespace).unwrap_or(far - name),
-        false => name,
+    let tail = |name: usize| match query {
+        Some(_) => {
+            let done = |c: char| c.is_whitespace() || c == ']';
+            name + s[name..far].find(done).unwrap_or(far - name)
+        }
+        None => name,
     };
     let Some((name, end)) = found else {
         let loose = |c: char| c.is_whitespace() || ".,;!?".contains(c);
@@ -1009,11 +1016,17 @@ pub(crate) fn local(s: &str) -> bool {
     may(s) && begins(s, 0, 0, false, Last::Unknown).is_some_and(|start| start.from == 0)
 }
 
-/// Whether what follows a text belongs to a local path that begins it: `C:\`, `C:`, `~/`.
+/// Whether what follows a text belongs to a local path that begins it: `C:\`, `C:`, `~/`,
+/// `%USERPROFILE%`.
 pub(crate) fn opens(s: &str) -> bool {
     let drive = |s: &str| matches!(s.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
-    let slash = s.ends_with(['\\', '/']) && s.len() < 32;
-    local(s) || drive(s) || slash && local(&format!("{s}xy"))
+    let short = s.len() < 32;
+    let slash = short && s.ends_with(['\\', '/']);
+    let variable = short && s.starts_with(['%', '$']);
+    local(s)
+        || drive(s)
+        || slash && local(&format!("{s}xy"))
+        || variable && local(&format!("{s}\\xy"))
 }
 
 /// A text without the folders of the local paths in it.
@@ -1392,8 +1405,58 @@ mod tests {
             ("//server/zebra/prices", Last::File, "[folder]/prices"),
             ("/data/zebra/prices", Last::File, "[folder]/prices"),
             (r"Data\prices", Last::File, r"Data\prices"),
+            (
+                "https://a-my.sharepoint.com/personal/zebra/Documents/prices.",
+                Last::File,
+                "[folder]/prices.",
+            ),
+            (
+                "https://a-my.sharepoint.com/personal/zebra/Documents",
+                Last::Folder,
+                "[folder]",
+            ),
+            (
+                "https://a-my.sharepoint.com/personal/maria_zebra",
+                Last::File,
+                "[folder]",
+            ),
+            (
+                "https://a-my.sharepoint.com/my?id=%2Fpersonal%2Fmaria",
+                Last::File,
+                "[folder]",
+            ),
+            (
+                "https://d.docs.live.net/7f3a/prices",
+                Last::File,
+                "[folder]/prices",
+            ),
+            ("https://d.docs.live.net/7f3a", Last::File, "[folder]"),
         ] {
             assert_eq!(path(from, last), to, "{from}");
+        }
+    }
+
+    #[test]
+    fn some_texts_can_only_begin_a_path() {
+        for s in [
+            "C:",
+            r"C:\",
+            "~/",
+            "/Users/",
+            r"\\",
+            r"\\server\",
+            "file:///",
+            "%USERPROFILE%",
+            "%HomeDrive%%HomePath%",
+            "$HOME",
+            "$env:TEMP",
+        ] {
+            assert!(opens(s), "{s}");
+        }
+        for s in [
+            "", "C", "~", "%", "100%", "%x%", "$", "$A$1", "/", r"\", r"Data\",
+        ] {
+            assert!(!opens(s), "{s}");
         }
     }
 
@@ -1408,6 +1471,10 @@ mod tests {
         });
         const NAMED: Piece = Known(Value {
             named: true,
+            ..Value::GAP
+        });
+        const CLOSED: Piece = Known(Value {
+            closed: true,
             ..Value::GAP
         });
         let show = |pieces: &[Piece], last| {
@@ -1568,6 +1635,11 @@ mod tests {
                 &[Text("%TEMP%"), Text(r"\zebra\a.txt")],
                 Last::File,
                 r"[folder] & \[folder]\a.txt",
+            ),
+            (
+                &[Text("%TEMP%"), CLOSED, Text("Zebra")],
+                Last::Folder,
+                "[folder] & Among & [folder]",
             ),
         ] {
             assert_eq!(show(pieces, last), to, "{pieces:?}");

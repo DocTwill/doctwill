@@ -187,7 +187,7 @@ pub(super) fn passages(
     let mut emitted = 0usize;
     let all = mashups.iter().flat_map(|(_, queries)| queries);
     let all: Vec<_> = all.map(|q| (q.name.as_str(), q.body.as_str())).collect();
-    let homes = folders::homes(&all);
+    let names = folders::queries(&all);
 
     for (part, queries) in &mashups {
         for query in queries {
@@ -222,7 +222,7 @@ pub(super) fn passages(
             let Some(clean_body) = sanitize_m(&query.name, &query.body, lost, &mut warned) else {
                 continue;
             };
-            let clean_body = clip_body(&folders::query(&clean_body, &homes));
+            let clean_body = clip_body(&folders::query(&query.name, &clean_body, &names));
             let name = folders::text(&query.name);
 
             let desc = query
