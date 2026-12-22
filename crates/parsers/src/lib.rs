@@ -30,9 +30,9 @@ pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use media_files::client as video_client;
+pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
 pub use pdf::page_table;
-pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 pub use services::Scope;
 pub use unseen::unseen;
 
