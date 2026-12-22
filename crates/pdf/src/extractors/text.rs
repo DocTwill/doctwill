@@ -2259,7 +2259,15 @@ impl TjBuffer {
     /// into and may note a word space that no string has followed yet: under
     /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
     /// and the letter of another font behind it seemed to step back a line.
+    ///
+    /// The invisible text layer of a scan keeps the width as it was counted.
+    /// There each word has a matrix of its own, and the steps that put such a
+    /// page in order do not yet stand its true widths: a third column, a run
+    /// over the gutter and wide word gaps then mix the lines of its columns.
     fn text_width(&self) -> f32 {
+        if self.is_invisible {
+            return self.accumulated_width;
+        }
         self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
     }
 
@@ -7518,6 +7526,10 @@ impl<'doc> TextExtractor<'doc> {
                                                 _ => buffer.origins.push((at, along)),
                                             }
                                         }
+                                        // Here `along` lies in the units of the matrix: the
+                                        // call sets `pen_offset` to what parts it from the
+                                        // pen in text space. The other two ways to go on
+                                        // return text space, and their offset is 0.
                                         Self::note_word_space(buffer, along);
                                         buffer.accumulated_width = along;
                                         buffer.array_shown = false;
