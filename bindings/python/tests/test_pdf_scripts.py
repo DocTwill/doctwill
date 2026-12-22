@@ -521,3 +521,26 @@ def test_a_word_set_higher_or_lower_beside_a_word_keeps_a_blank(tmp_path, size, 
     # An index, a sign and an ending belong to the letters before them.
     for base, script in ((b"Vm", b"max"), (b"Smith", b"TM"), (b"Smith", b"12,13"), (b"XVI", b"eme")):
         assert (base + script).decode() in read(tmp_path, beside(base, script))
+
+
+def test_the_slant_of_a_letter_is_no_blank_where_the_font_changes(tmp_path):
+    """TeX adds the slant of f behind it, and half a point behind an index. Beside a word it is a blank."""
+    pieces = [  # the gap before a run, its font and size, how high it stands, its text
+        (0, b"F1", 10, 0, b"The map "),
+        (0, b"F2", 10, 0, b"f"),
+        (1.1, b"F1", 10, 0, b"["),
+        (0, b"F2", 10, 0, b"x"),
+        (0, b"F2", 7, -1.5, b"i"),
+        (0.9, b"F1", 10, 0, b", 0] is k"),
+        (0.3, b"F2", 7, -1.5, b"j"),
+        (-w(b"j", 7), b"F1", 7, 3.6, b"n"),
+        (0.9, b"F1", 10, 0, b"; the sin"),
+        (1.2, b"F2", 10, 0, b"mu"),
+        (2.5, b"F1", 10, 0, b"is odd"),
+    ]
+    content, x = b"BT /F1 10 Tf 300 640 Td (|) Tj ET", 72.0  # which calls for the plain text of the page
+    for gap, font, size, rise, text in pieces:
+        x += gap
+        content += b"\nBT /%s %g Tf %.2f %.2f Td (%s) Tj ET" % (font, size, x, 700 + rise, text)
+        x += w(text, size)
+    assert "The map f[xi, 0] is kjn; the sin mu is odd" in read(tmp_path, content)

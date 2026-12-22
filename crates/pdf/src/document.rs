@@ -6466,6 +6466,7 @@ impl PdfDocument {
                                 text.push('\n');
                             }
                         } else if prev.font_name != span.font_name
+                            && !Self::one_formula(prev, span, gap)
                             && span_end_x > prev_end_x + 0.5
                             && !text.ends_with(' ')
                             && !text.ends_with('\n')
@@ -6538,6 +6539,11 @@ impl PdfDocument {
                         if !text.ends_with('\n') {
                             text.push('\n');
                         }
+                    } else if gap > 0.0
+                        && prev.font_name != span.font_name
+                        && Self::one_formula(prev, span, gap)
+                    {
+                        // Modified by DocTwill: less than a blank.
                     } else if prev.font_name != span.font_name
                         && gap > 0.5
                         && gap < prev.font_size.max(span.font_size).max(6.0) * 3.0
@@ -7378,6 +7384,22 @@ impl PdfDocument {
                 }
                 n >= 3
             }
+    }
+
+    /// Modified by DocTwill: whether two runs in different fonts stand together
+    /// without a blank, as in a formula. TeX adds the slant of a letter behind it
+    /// and half a point behind an index. That is less than a blank, and a bracket,
+    /// a comma or an exponent goes on with the letter. An exponent begins where
+    /// the index of its letter does, and an accent where its letter does.
+    fn one_formula(prev: &TextSpan, span: &TextSpan, gap: f32) -> bool {
+        if gap < 0.0 {
+            return span.bbox.x - prev.bbox.x <= 0.35 * span.font_size;
+        }
+        let em = prev.font_size.max(span.font_size);
+        gap <= 0.15 * em
+            && (span.font_size < 0.85 * em
+                || span.text.starts_with(|c| "()[]{}⟨⟩,.;:!?′″".contains(c))
+                || prev.text.ends_with(['(', '[', '{', '⟨']))
     }
 
     /// # Returns
