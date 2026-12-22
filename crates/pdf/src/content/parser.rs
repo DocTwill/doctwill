@@ -628,6 +628,54 @@ struct PrescanState {
     ctm: (f32, f32, f32, f32, f32, f32),
     /// Current font name and size from the most recent `Tf` operator, if any.
     font: Option<(String, f32)>,
+    text: TextState,
+}
+
+/// Modified by DocTwill: the text state that a stream has set so far, without the font. It holds from one text
+/// object to the next (ISO 32000-1 §9.3.1): without the leading, all lines after a `T*` stand on one height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct TextState {
+    char_space: Option<f32>,
+    word_space: Option<f32>,
+    scale: Option<f32>,
+    leading: Option<f32>,
+    rise: Option<f32>,
+    render: Option<f32>,
+}
+
+impl TextState {
+    /// Take over what an operator sets with the numbers before it.
+    fn set(&mut self, op: &[u8], numbers: &[f32]) {
+        match (op, numbers) {
+            (b"Tc", &[.., n]) => self.char_space = Some(n),
+            (b"Tw", &[.., n]) => self.word_space = Some(n),
+            (b"Tz", &[.., n]) => self.scale = Some(n),
+            (b"TL", &[.., n]) => self.leading = Some(n),
+            (b"Ts", &[.., n]) => self.rise = Some(n),
+            (b"Tr", &[.., n]) => self.render = Some(n),
+            (b"TD", &[.., _, y]) => self.leading = Some(-y),
+            (b"\"", &[.., word, char]) => {
+                (self.word_space, self.char_space) = (Some(word), Some(char));
+            }
+            _ => {}
+        }
+    }
+
+    /// The operators that bring a text object into this state.
+    fn operators(self) -> impl Iterator<Item = Operator> {
+        [
+            self.char_space
+                .map(|char_space| Operator::Tc { char_space }),
+            self.word_space
+                .map(|word_space| Operator::Tw { word_space }),
+            self.scale.map(|scale| Operator::Tz { scale }),
+            self.leading.map(|leading| Operator::TL { leading }),
+            self.rise.map(|rise| Operator::Ts { rise }),
+            self.render.map(|n| Operator::Tr { render: n as u8 }),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Last valid numbers before a matrix or font operator. Keep the same
@@ -680,11 +728,11 @@ fn prescan_numbers(data: &[u8]) -> ([f32; 6], usize) {
 
 /// Lightweight forward scan that tracks graphics state across the full content stream.
 ///
-/// Scans the stream recognizing only `q`, `Q`, `cm`, and `Tf` operators, skipping
-/// all path, color, and text operators. Records the accumulated CTM and font state
+/// Scans the stream recognizing only `q`, `Q`, `cm`, `Tf`, `TD` and the text state operators, skipping
+/// all path, color, and other text operators. Records the accumulated CTM, font and text state
 /// at each position in `text_positions`.
 ///
-/// This is much cheaper than full parsing. Only `cm` and `Tf`
+/// This is much cheaper than full parsing. Only these operators
 /// consume numeric operands here, so leave curve coordinates unparsed.
 ///
 /// # Arguments
@@ -707,10 +755,13 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
     // in ctm_stack to avoid String cloning on every q/Q.
     let mut font_table: Vec<(String, f32)> = Vec::new();
     let mut current_font_idx: Option<usize> = None;
-    let mut ctm_stack: Vec<(Matrix, Option<usize>)> = Vec::with_capacity(32);
+    let mut ctm_stack: Vec<(Matrix, Option<usize>, TextState)> = Vec::with_capacity(32);
     let mut ctm = Matrix::identity();
+    let mut text = TextState::default();
 
     let mut operand_start = 0;
+    // The numbers of a `"` stand before its string.
+    let mut before_string = 0..0;
 
     // Track last name operand for Tf (font name like /F1)
     let mut last_name: Option<String> = None;
@@ -726,6 +777,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
         .map(|_| PrescanState {
             ctm: (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             font: None,
+            text,
         })
         .collect();
 
@@ -739,6 +791,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
             results[orig_idx] = PrescanState {
                 ctm: (ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f),
                 font: current_font_idx.map(|idx| font_table[idx].clone()),
+                text,
             };
             next_tp_idx += 1;
         }
@@ -805,12 +858,11 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     continue;
                 }
                 b"q" => {
-                    ctm_stack.push((ctm, current_font_idx));
+                    ctm_stack.push((ctm, current_font_idx, text));
                 }
                 b"Q" => {
-                    if let Some((saved_ctm, saved_font_idx)) = ctm_stack.pop() {
-                        ctm = saved_ctm;
-                        current_font_idx = saved_font_idx;
+                    if let Some(saved) = ctm_stack.pop() {
+                        (ctm, current_font_idx, text) = saved;
                     }
                 }
                 b"cm" => {
@@ -832,13 +884,25 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     }
                     last_name = None;
                 }
+                b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"TD" => {
+                    let (numbers, count) = prescan_numbers(operands);
+                    text.set(op, &numbers[..count]);
+                }
                 _ => {}
             }
+            continue;
+        }
+        if b == b'"' {
+            let (numbers, count) = prescan_numbers(&data[before_string.clone()]);
+            text.set(b"\"", &numbers[..count]);
+            i += 1;
+            operand_start = i;
             continue;
         }
 
         // Skip string literals to avoid false matches
         if b == b'(' {
+            before_string = operand_start..i;
             i += 1;
             let mut depth = 1u32;
             while i < len && depth > 0 {
@@ -871,6 +935,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                 }
             } else {
                 // Hex string <...>
+                before_string = operand_start..i;
                 i += 1;
                 while i < len && data[i] != b'>' {
                     i += 1;
@@ -919,6 +984,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
         results[orig_idx] = PrescanState {
             ctm: (ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f),
             font: current_font_idx.map(|idx| font_table[idx].clone()),
+            text,
         };
         next_tp_idx += 1;
     }
@@ -1466,6 +1532,9 @@ where
                                 font: font_name.clone(),
                                 size: font_size,
                             })?;
+                        }
+                        for op in state.text.operators() {
+                            handler(op)?;
                         }
                         incomplete |=
                             parse_region_text_only(&data[*start..*end], &mut handler, true)?;
@@ -4449,6 +4518,36 @@ mod literal_tests {
             let state = forward_scan_ctm(bytes.as_bytes(), &[bytes.len() - 2]).unwrap();
             assert_eq!(state[0].ctm, (1., 0., 0., 1., 0., 0.), "{delimiter}");
         }
+    }
+
+    #[test]
+    fn forward_scan_keeps_the_text_state_of_earlier_text_objects() {
+        let bytes = b"BT 1 Tc 2 Tw 90 Tz 3 Ts 3 Tr ET BT q 0 -12 TD Q ET BT 0 -14 TD 0 Tr ET \
+            BT 5 6 (words) \" ET BT 7 8 <4142> \" 16 TL ET BT ET";
+        let pos: Vec<_> = memchr::memmem::find_iter(bytes, b"BT").collect();
+        let states = forward_scan_ctm(bytes, &pos).unwrap();
+        let told: Vec<_> = states
+            .iter()
+            .map(|s| {
+                [
+                    s.text.char_space,
+                    s.text.word_space,
+                    s.text.leading,
+                    s.text.render,
+                ]
+            })
+            .collect();
+        let first = [Some(1.), Some(2.), None, Some(3.)];
+        assert_eq!(told[..3], [[None; 4], first, first]);
+        assert_eq!(told[3], [Some(1.), Some(2.), Some(14.), Some(0.)]);
+        assert_eq!(told[4], [Some(6.), Some(5.), Some(14.), Some(0.)]);
+        assert_eq!(told[5], [Some(8.), Some(7.), Some(16.), Some(0.)]);
+        assert_eq!(
+            (states[5].text.scale, states[5].text.rise),
+            (Some(90.), Some(3.))
+        );
+        assert_eq!(states[5].text.operators().count(), 6);
+        assert_eq!(states[0].text.operators().count(), 0);
     }
 
     #[test]
