@@ -11,7 +11,7 @@ LibreOffice wrote no file has no reference (the status MissingSheet).
 
 A file's reference is a set of kinds. A main kind counts for every text measure. A kind of its own gets rows of its
 own and is never charged. A neutral kind, text shown only on request or whose visibility the file does not settle, is
-neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rule 17 of
+neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rules 17 and 18 of
 CONDITIONS-033.md); `score --as-032` counts them as main words, as 0.3.2 was counted. Text that nobody sees is in no
 kind, so a reader that writes it is charged.
 
@@ -57,8 +57,9 @@ kind, so a reader that writes it is charged.
 - PDF (the rule of a study of lost PDF text, seen_pdf.py): main `text`, the old reference as it stands (pdftotext -layout of
   the benchmark's refs), less `unseen`, the tokens of the words that nobody sees (clipped, invisible, transparent,
   covered, white, outside the crop box, with no glyph, or a second paint of a word over itself). Page numbers,
-  running heads and watermarks are seen. The tokens leave the reference as a multiset, so the seen words have no
-  places and no reading order; a reader that prints words nobody sees is charged for them in words not invented.
+  running heads and watermarks are seen; exempt `copies`, the seen words of the later copies of running heads and feet
+  (seen_pdf.later_copies()). The tokens leave the reference as a multiset, so the seen words have no places and no
+  reading order; a reader that prints words nobody sees is charged for them in words not invented.
 
 Writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
 OUT/references.csv (file, format, status, the words of each kind, and what was left out by reason; for PDF the
@@ -109,7 +110,7 @@ FORMATS = ("docx", "pptx", "xlsx", "xlsm", "html", "pdf")
 DEV = frozenset("0123")
 MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
-EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rule 17 of CONDITIONS-033.md)
+EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-033.md)
 _SHEET = {
     "cells": MAIN,
     "shapes": OWN,
@@ -150,7 +151,7 @@ KINDS = {  # format -> kind -> its role
     "xlsx": _SHEET,
     "xlsm": _SHEET,
     "html": {"body": MAIN, "title": NEUTRAL, "options": NEUTRAL, "alt": NEUTRAL},
-    "pdf": {"text": MAIN, "unseen": UNSEEN},
+    "pdf": {"text": MAIN, "unseen": UNSEEN, "copies": EXEMPT},  # the later copies of running heads and feet
 }
 LINE_ORDER = frozenset(
     {"charts"}
@@ -1973,25 +1974,39 @@ def pdf_places(path, scratch):
 
 
 def pdf(path, reference, scratch):
-    """The kinds of a PDF: the old reference as it stands, and the tokens nobody sees, one word a line; with the
-    unseen tokens by reason."""
-    kinds, left = {"text": [reference], "unseen": []}, Counter()
+    """The kinds of a PDF: the old reference as it stands, the tokens nobody sees and those of the later copies of
+    running heads and feet, one word a line; with the unseen tokens by reason."""
+    kinds, left = {"text": [reference], "unseen": [], "copies": []}, Counter()
     for page_places in pdf_places(path, scratch):
         for place in page_places:
             if place["unseen"]:
                 kinds["unseen"].append(" ".join(place["unseen"]))
                 left[place["reason"] or "second paint"] += len(place["unseen"])
+            if place["copies"]:
+                kinds["copies"].append(" ".join(place["copies"]))
     return kinds, left
 
 
-def exempt(path, fmt):
-    """The kind that rule 17 of CONDITIONS-033.md adds to a reference made before it, {kind: text}: nothing else of the
-    reference changes."""
-    if fmt != "pptx":
-        return {}
-    with zipfile.ZipFile(path) as z:
-        text = "\n".join(pptx(z)["covered"])
-    return {"covered": text} if text.strip() else {}
+def exempt(path, fmt, kinds, scratch):
+    """The kind that rule 17 or 18 of CONDITIONS-033.md adds to a reference made before them, {kind: text}: nothing else
+    of the reference changes. Of a PDF, Poppler's words alone say it, unless a word of a later copy is also among the
+    unseen ones: then the whole rule of the seen words is run again to tell which copy nobody sees."""
+    if fmt == "pptx":
+        with zipfile.ZipFile(path) as z:
+            lines = pptx(z)["covered"]
+    elif fmt == "pdf":
+        rule = seen_pdf()
+        pages = rule.printed(path)
+        later = rule.later_copies(pages, words)
+        lines = [
+            " ".join(words(found[j][4])) for (_, found, _), again in zip(pages, later) for j in sorted(again)
+        ]
+        if set(words(kinds.get("unseen", ""))) & set(words("\n".join(lines))):
+            lines = [" ".join(w["copies"]) for page in pdf_places(path, scratch) for w in page if w["copies"]]
+    else:
+        lines = []
+    text = "\n".join(lines)
+    return {{"pptx": "covered", "pdf": "copies"}[fmt]: text} if text.strip() else {}
 
 
 def build(job):
@@ -2364,7 +2379,7 @@ def main():
     scoring.add_argument(
         "--as-032",
         action="store_true",
-        help="count by the rules of 0.3.2, without rules 16 and 17 of CONDITIONS-033.md",
+        help="count by the rules of 0.3.2, without rules 16 to 18 of CONDITIONS-033.md",
     )
     a = p.parse_args()
     if a.command == "refs" and {"xlsx", "xlsm"} & set(a.formats):

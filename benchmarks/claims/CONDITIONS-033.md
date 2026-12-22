@@ -29,8 +29,8 @@ and what was known then. Nothing here changes a number of 0.3.2.
       place the file does not say, or that stands in a turned group. This leaves out 51 tables in 20 of the 9,452 PPTX
       files. Only two of them, in one file, have pairs: 34 of the 5,807 of the format. 505 files have pairs, as
       before.
-16. **Marks of HTML are no words.** *Written on 23 December 2026, 05:20, together with rule 17.* Neither of the
-    two is blind: the results of 0.3.2 were final, and three unreleased states of the next version had been counted
+16. **Marks of HTML are no words.** *Written on 23 December 2026, 05:20, together with rules 17 and 18.* None of the
+    three is blind: the results of 0.3.2 were final, and three unreleased states of the next version had been counted
     by the rules of 0.3.2, as a rehearsal, on 19,442 of the 104,049 public files. Before the words of a text are
     counted, and before it is cut into windows for the search, the marks of HTML leave it, for every reader. The list
     of these marks had `<sup>` but not `<sub>`, so that `CO<sub>2</sub>` gave the words co, sub, 2, sub; and a comment
@@ -57,8 +57,31 @@ and what was known then. Nothing here changes a number of 0.3.2.
     - **It helps DocTwill,** which will leave such text out and say how much it left out. In the rehearsal 117 of 2,366
       PPTX files had such text, 23,957 words. The rule raises the words found of DocTwill's next version by 0.7 points.
       Those of the other readers move by 0.02 points at most, their words really there by 0.12.
+18. **Later copies of running heads and feet in PDF files.** *Written on 23 December 2026, 05:20.* The head of a page
+    can be written once, or again for every page. The reference wanted it on every page. Now the first copy counts as
+    before, and all later ones are neutral, for every reader: neither found, nor missing, nor too much. **We wrote this
+    rule after we had seen that DocTwill's own share would fall without it:** the next version writes running heads and
+    feet once and leaves page numbers out, and by the rules of 0.3.2 its words found in PDF files were 0.6 points below
+    those of 0.3.2. In Word files the reference has done the same from the beginning: a head counts once, and page
+    numbers are neutral.
+    - **What a running head is, the page says, and no reader.** The words and their places are Poppler's (`pdftotext
+      -bbox`). A running head or foot is a line in the top or the bottom eighth of the page whose words, numbers aside,
+      stand at the same height on three pages or more (3 points apart at most, measured from that edge). A gap wider
+      than one and a half times the height of the words parts a line, so that its left, its middle and its right are
+      each judged alone. A line of numbers alone, three at most, is one where every number stays the same or grows with
+      the pages: a page number.
+    - **What else falls under it.** The rule does not know what a line means. The column heads that a long table
+      repeats at the top of every page fall under it too, for every reader.
+    - **A copy that nobody sees,** clipped, covered or invisible, is no copy: it stays among the words that nobody sees.
+    - **Why an eighth.** In 900 of the public PDF files 56 % of the words between 2.5 and 5 % of the page's height come
+      back at the same height on other pages; at 12.5 % it is 7 %, hardly more than further down the page. With a tenth
+      or a fifth of the page in its place, DocTwill's words found would move by 0.14 points at most. With a fifth, those
+      of Docling, MarkItDown and PyMuPDF4LLM would be 0.6 to 0.7 points higher.
+    - **It helps DocTwill and most of the others.** In the rehearsal the words found rise by 1.5 points for the next
+      version of DocTwill and by 1.0 for 0.3.2, by 1.7 for Docling, 0.9 for Xberg, 0.5 for MarkItDown and PyMuPDF4LLM,
+      and by less than 0.1 for Tika. The words really there fall for everybody, by 0.3 points at most.
 
-**Both values.** `seen.py score --as-032` counts without rules 16 and 17; on the 8,904 PDF and PPTX files of the
+**Both values.** `seen.py score --as-032` counts without rules 16 to 18; on the 8,904 PDF and PPTX files of the
 rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
 really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
 cut by rule 16. The search without the model is run both ways, and the page says in how many questions its result

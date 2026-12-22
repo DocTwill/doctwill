@@ -651,11 +651,10 @@ def test_the_kinds_have_the_roles_of_the_conditions():
     for fmt in seen.FORMATS:
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
     assert seen.KINDS["xlsm"] == seen.KINDS["xlsx"]
-    assert seen.KINDS["pdf"] == {"text": seen.MAIN, "unseen": seen.UNSEEN}  # unseen words leave the text
+    # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-033.md)
+    assert seen.KINDS["pdf"] == {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT}
     exempt = {(fmt, k) for fmt in seen.FORMATS for k, role in seen.KINDS[fmt].items() if role == seen.EXEMPT}
-    assert exempt == {
-        ("pptx", "covered")
-    }  # covered words of a slide are neutral (rule 17 of CONDITIONS-033.md)
+    assert exempt == {("pdf", "copies"), ("pptx", "covered")}
 
 
 # Faults of the rule found after the first scores (16 December 2026), each tested here before its repair
@@ -1371,7 +1370,7 @@ def test_text_wholly_under_a_later_shape_of_the_slide_is_neutral(tmp_path):
     ]
     # the main kinds are as before
     assert "under block" in kinds["slides"] and "Hidden title" in kinds["charts"]
-    assert seen.exempt(path, "pptx") == {"covered": kinds["covered"]}
+    assert seen.exempt(path, "pptx", {}, tmp_path) == {"covered": kinds["covered"]}
     # a reader that writes these words and one that leaves them out are counted alike
     tokens = {k: seen.words(t) for k, t in kinds.items()}
     whole = [t for k in ("slides", "charts") for t in tokens[k]]
@@ -1572,6 +1571,108 @@ def test_a_pdf_reader_is_scored_against_the_seen_words_and_charged_for_words_nob
     old = seen.measure(tokens, "pdf", printed, old=True)
     assert (old["expected"], old["matched"], old["precision"], old["unseen_printed"]) == (5, 5, 1.0, "")
     assert old["order_expected"] == 3
+
+
+def write_pdf(out, pages, entries=""):
+    """A PDF of one content stream a page."""
+    objs = {1: b"<</Type/Catalog/Pages 2 0 R>>", 3: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"}
+    kids = []
+    for i, content in enumerate(pages):
+        n = 10 + 2 * i
+        objs[n] = pdf_stream(content)
+        objs[n + 1] = (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 {PDF_HEIGHT}]{entries}/Contents {n} 0 R"
+            "/Resources<</Font<</F1 3 0 R>>>>>>"
+        ).encode()
+        kids.append(f"{n + 1} 0 R")
+    objs[2] = f"<</Type/Pages/Kids[{' '.join(kids)}]/Count {len(kids)}>>".encode()
+    body, offsets = b"%PDF-1.7\n", {}
+    for k in sorted(objs):
+        offsets[k] = len(body)
+        body += b"%d 0 obj\n" % k + objs[k] + b"\nendobj\n"
+    xref, size = len(body), max(objs) + 1
+    body += b"xref\n0 %d\n0000000000 65535 f \n" % size
+    for k in range(1, size):
+        body += (b"%010d 00000 n \n" % offsets[k]) if k in offsets else b"0000000000 65535 f \n"
+    out.write_bytes(body + b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (size, xref))
+    return out
+
+
+def test_later_copies_of_running_heads_and_feet_are_neutral(tmp_path):
+    """Rule 18 of CONDITIONS-033.md, on six pages of 792 points: an eighth of them is 99."""
+    subjects = ("Alpha", "Alpha", "Alpha", "Bravo", "Bravo", "Charlie")
+    pages = [
+        pdf_text(72, 40, "Yearly report 2023")  # the left of the head, the same on every page
+        + pdf_text(
+            400, 40 + (n == 5) * 2, f"Chapter {subject}"
+        )  # its right: on three, on two pages and on one
+        + pdf_text(72, 60 + 8 * n, "Drifting line")  # never at one height on three pages
+        + pdf_text(72, 200, "Standing label")  # at one height, but in the middle of the page
+        + pdf_text(72, 230, f"Text of page number {n + 1} here")
+        + (pdf_text(300, 80, "Twice only") if n < 2 else "")
+        + pdf_text(72, 740, f"Page {n + 1} of 6")
+        + pdf_text(300, 760, str(n + 7))  # the number of the page alone
+        + pdf_text(500, 700, str(n * n + 50))  # numbers that do not grow with the pages
+        for n, subject in enumerate(subjects)
+    ]
+    path = write_pdf(tmp_path / "heads.pdf", pages)
+    reference = seen.pdf_places(path, tmp_path)
+    found = [" ".join(w["word"] for w in page if w["copies"]) for page in reference]
+    head, foot = "Yearly report 2023", "Page {} of 6 {}"
+    assert found == [
+        "",
+        f"{head} Chapter Alpha {foot.format(2, 8)}",
+        f"{head} Chapter Alpha {foot.format(3, 9)}",
+        f"{head} {foot.format(4, 10)}",
+        f"{head} {foot.format(5, 11)}",
+        f"{head} {foot.format(6, 12)}",
+    ]
+    text = subprocess.run(
+        ["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, check=True
+    ).stdout
+    kinds, left = seen.pdf(path, text, tmp_path)
+    assert (kinds["unseen"], dict(left)) == ([], {})
+    kinds = {k: "\n".join(v) for k, v in kinds.items()}
+    # the same from Poppler's words alone, as an addition to a reference made before the rule
+    assert seen.words(seen.exempt(path, "pdf", {"text": text}, tmp_path)["copies"]) == seen.words(
+        kinds["copies"]
+    )
+    # a reader that gives each head once, one that repeats them and one that drops all but the first count alike
+    tokens = {k: seen.words(t) for k, t in kinds.items()}
+    once = list((Counter(tokens["text"]) - Counter(tokens["copies"])).elements())
+    for printed in (once, tokens["text"], [*once, *seen.words(head)]):
+        row = seen.measure(tokens, "pdf", printed)
+        assert (row["recall"], row["precision"], row["number_matched"]) == (1.0, 1.0, row["number_expected"])
+    none = [t for t in once if t not in ("yearly", "report")]
+    assert seen.measure(tokens, "pdf", none)["matched"] == len(once) - 2  # the first copy counts as before
+    assert (
+        seen.measure(tokens, "pdf", [*tokens["text"], "yearly"])["precision"] < 1
+    )  # a copy that no page has
+    old = seen.measure(tokens, "pdf", once, as_032=True)
+    assert (old["expected"], old["matched"], old["unseen_printed"]) == (len(tokens["text"]), len(once), 0)
+    # two pages with the same head are too few
+    assert not any(
+        w["copies"]
+        for page in seen.pdf_places(write_pdf(tmp_path / "two.pdf", pages[:2]), tmp_path)
+        for w in page
+    )
+
+
+def test_a_later_copy_that_nobody_sees_is_unseen_and_not_neutral(tmp_path):
+    pages = [
+        pdf_text(72, 40, "Yearly report", mode=3 if n == 2 else 0)
+        + pdf_text(72, 300, f"Body of page {n + 1}")
+        for n in range(4)
+    ]
+    path = write_pdf(tmp_path / "hidden.pdf", pages)
+    text = subprocess.run(
+        ["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, check=True
+    ).stdout
+    kinds, left = seen.pdf(path, text, tmp_path)
+    assert (" ".join(kinds["unseen"]), dict(left)) == ("yearly report", {"invisible": 2})
+    assert " ".join(kinds["copies"]) == "yearly report yearly report"  # pages 2 and 4
+    stored = {"text": text, "unseen": "\n".join(kinds["unseen"])}
+    assert seen.exempt(path, "pdf", stored, tmp_path) == {"copies": "\n".join(kinds["copies"])}
 
 
 def test_the_marks_that_0_3_2_did_not_know_are_no_words(tmp_path):
