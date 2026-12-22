@@ -552,7 +552,8 @@ def test_every_unit_of_a_table_has_its_caption(tmp_path):
 def test_a_title_in_the_first_rows_of_a_table_does_not_take_the_place_of_the_names(tmp_path):
     """Yearbooks print the country and the unit of the values right above the years."""
     names = [("TH", c, name, "") for c, name in enumerate(["", "1994", "1995", "1996", "1997"]) if name]
-    towns = "Aldby Barrow Corley Denham Elsdon Formby Garton Hexham Ilkley Jarrow Kendal Ludlow".split()
+    towns = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby"]
+    towns += ["Garton", "Hexham", "Ilkley", "Jarrow", "Kendal", "Ludlow"]
     yards = ("upper", "middle", "lower")
     rows = values([f"{town} {yard} yard of the northern coast" for yard in yards for town in towns])
     title = [[("TD", 0, "ALBANIA", "")], [("TD", 0, "in tonnes of coal", "")]]
