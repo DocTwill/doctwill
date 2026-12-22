@@ -1972,6 +1972,7 @@ impl MarkdownOutputConverter {
             // joins a re-ordered scan offers, whose baseline "drop" is band
             // jitter rather than a line advance.
             let mut wrap_closed = false;
+            let mut word_goes_on = false;
             if let Some(prev) = prev_span {
                 let em = prev.span.font_size.max(span.span.font_size).max(6.0);
                 let drop = prev.span.bbox.y - span.span.bbox.y;
@@ -1987,14 +1988,23 @@ impl MarkdownOutputConverter {
                         && first.is_alphabetic()
                         && (last.is_uppercase() || !first.is_uppercase())
                 };
-                if seam.is_some_and(one_word)
-                    && drop >= em * 0.6
+                let wraps = drop >= em * 0.6
                     && (drop <= em * 1.6 || drop <= em * 2.6 && !line_between(&sorted, idx, prev))
-                    && seam_gap < -em
-                {
+                    && seam_gap < -em;
+                if wraps && seam.is_some_and(one_word) {
                     current_line.pop();
                     same_line = true;
                     wrap_closed = true;
+                }
+                // Modified by DocTwill: no paragraph ends inside a word that a plain hyphen
+                // divides. Whether the hyphen belongs to the word is decided for the whole file.
+                // A word has letters of one size. Below the last line of a page stand its notes.
+                let sizes = (prev.span.font_size - span.span.font_size).abs();
+                word_goes_on =
+                    wraps && sizes <= 0.05 * em && divides(&current_line, &span.span.text);
+                // A bold word at its start makes no title of a line that goes on in the next one.
+                if word_goes_on && span_heading_level.is_none() {
+                    current_heading_level = None;
                 }
             }
 
@@ -2047,6 +2057,7 @@ impl MarkdownOutputConverter {
                 // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
                     && !wrap_closed
+                    && !word_goes_on
                     && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
                     && is_column_gap(prev, span);
@@ -2183,7 +2194,7 @@ impl MarkdownOutputConverter {
                 let section = numbered && !same_line || own_lines.contains(&idx);
                 let entry = turn == Turn::Entry && !same_line;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
-                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
+                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
                 // a tag or a wide gap parts them.
                 let waits = lists::bare(&current_line).trim_end() == "-"
@@ -3820,6 +3831,18 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
         && a.mcid_scope == b.mcid_scope
         && cell(a)
         && cell(b)
+}
+
+/// A line that ends with a hyphen behind a small letter, and one that begins with
+/// a small letter: the end of the line divides a word.
+///
+/// Modified by DocTwill: this function is new.
+fn divides(line: &str, next: &str) -> bool {
+    let line = line.trim_end_matches(['*', '_']);
+    let small = |c: Option<char>| c.is_some_and(char::is_lowercase);
+    line.strip_suffix(['-', '\u{2010}'])
+        .is_some_and(|word| small(word.chars().next_back()))
+        && small(next.trim_start().chars().next())
 }
 
 pub(super) fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {

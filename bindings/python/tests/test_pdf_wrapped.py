@@ -32,6 +32,83 @@ def test_a_word_divided_at_the_end_of_a_line(tmp_path):
     assert "decompo-" not in doc.content
 
 
+def spaced(path, lines):
+    """Lines with their distance from the top of the page and the size of their letters."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for down, size, line in lines:
+        canvas.setFont("Times-Roman", size)
+        canvas.drawString(72, 792 - down, line)
+    canvas.save()
+    return " ".join(doctwill.load(path).content.split())
+
+
+def test_no_paragraph_ends_inside_a_divided_word(tmp_path):
+    """The lines around a picture or at the edge of a scan stand further apart."""
+    lines = [
+        "In the first hour the solid falls apart, and the decompo-",
+        "sition gases leave the vessel by the upper of the two pipes.",
+    ]
+    ahead = [
+        "The vessel is filled at noon and closed by hand. A lamp shows",
+        "that the lid is shut. The pump then starts to run by itself.",
+    ]
+    text = [(90 + 13 * n, 11, line) for n, line in enumerate([*ahead, lines[0]])]
+    for gap in (16, 20, 25):
+        out = spaced(tmp_path / f"gap-{gap}.pdf", [*text, (116 + gap, 11, lines[1])])
+        assert "the decomposition gases leave" in out, (gap, out)
+    # A word has letters of one size: here a note stands below the last line of the page.
+    out = spaced(tmp_path / "note.pdf", [*text, (116 + 20, 9, lines[1])])
+    assert "decomposition" not in out, out
+
+
+def styled(path, lines):
+    """Lines of words in several faces: how far down they stand, and the words with their face."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for down, words in lines:
+        text = canvas.beginText(72, 792 - down)
+        for face, size, part in words:
+            text.setFont(face, size)
+            text.textOut(part)
+        canvas.drawText(text)
+    canvas.save()
+    return doctwill.load(path).content
+
+
+def test_a_bold_word_makes_no_title_of_a_line_that_goes_on(tmp_path):
+    """The programme of a trip: a new line for each place, whose name is bold."""
+    body, bold = "Times-Roman", "Times-Bold"
+    lines = [
+        (90, [(body, 14, "After lunch in the old town the trip goes on to")]),
+        (114, [(bold, 14, "Emden"), (body, 14, " in the north, with its old har-")]),
+        (131, [(body, 14, "bour, the house of the parents of the")]),
+        (148, [(body, 14, "first doctor of the town")]),
+        (171, [(body, 14, "At the end there is tea for all guests in the hall.")]),
+        (194, [(body, 14, "The bus is back in the town at half past six.")]),
+    ]
+    out = styled(tmp_path / "bold.pdf", lines)
+    assert "**Emden** in the north, with its old harbour, the house of the parents of the first" in (
+        " ".join(out.split())
+    ), out
+    assert "#" not in out, out
+
+
+def test_a_title_stays_one_where_its_own_word_is_divided(tmp_path):
+    body, bold = "Times-Roman", "Times-Bold"
+    lines = [
+        (90, [(body, 11, "The board of the club was elected in the spring of the year.")]),
+        (130, [(bold, 16, "The change of the govern-")]),
+        (149, [(bold, 16, "ment of the town")]),
+        (176, [(body, 11, "In the summer the town voted, and the old mayor went home.")]),
+        (189, [(body, 11, "The new one is a teacher and comes from the north.")]),
+    ]
+    out = styled(tmp_path / "title.pdf", lines)
+    assert "# The change of the government of the town\n" in out, out
+
+
 def test_a_compound_divided_at_the_end_of_a_line(tmp_path):
     doc = page(
         tmp_path / "compound.pdf",
