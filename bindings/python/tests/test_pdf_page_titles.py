@@ -5,6 +5,7 @@ import itertools
 import doctwill
 import pytest
 from doctwill.layout import read_layout
+from test_pdf_characters import stream, write
 from test_pdf_paint import canvas, width
 
 WORDS = (
@@ -49,6 +50,62 @@ def figures(page, y, first):
             page.drawString(x, y, str(value))
         y -= 12
     return y - 12
+
+
+def tagged(path, pages):
+    """Pages whose tags name the role of each text. A page is its lines and its elements in reading order. An
+    element is a tag with other elements or with runs of text: x, y, size, bold, words."""
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R/MarkInfo<</Marked true>>>>",
+        3: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        4: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>",
+        5: b"<</Type/StructTreeRoot/K 6 0 R>>",
+    }
+    numbers, sheets, body = itertools.count(10), [], []
+    for drawn, elements in pages:
+        sheet, marks, content = next(numbers), itertools.count(), [drawn]
+
+        def add(tag, inner, parent, sheet=sheet, marks=marks, content=content):
+            number = next(numbers)
+            if isinstance(inner[0][0], str):
+                kids = f"[{' '.join(f'{add(*part, number)} 0 R' for part in inner)}]"
+            else:
+                kids = next(marks)
+                shown = (f"BT /{'FB'[bold]} {size} Tf {x} {y} Td ({words}) Tj ET" for x, y, size, bold, words in inner)
+                content.append(f"/{tag}<</MCID {kids}>>BDC {' '.join(shown)} EMC")
+            objects[number] = f"<</Type/StructElem/S/{tag}/P {parent} 0 R/Pg {sheet} 0 R/K {kids}>>".encode()
+            return number
+
+        body += [f"{add(*element, 6)} 0 R" for element in elements]
+        objects[inside := next(numbers)] = stream("\n".join(content).encode())
+        fonts = "/Resources<</Font<</F 3 0 R/B 4 0 R>>>>/MediaBox[0 0 612 792]"
+        objects[sheet] = f"<</Type/Page/Parent 2 0 R/Contents {inside} 0 R{fonts}>>".encode()
+        sheets.append(f"{sheet} 0 R")
+    objects[2] = f"<</Type/Pages/Count {len(sheets)}/Kids[{' '.join(sheets)}]>>".encode()
+    objects[6] = f"<</Type/StructElem/S/Document/P 5 0 R/K[{' '.join(body)}]>>".encode()
+    return write(path, dict(sorted(objects.items())))
+
+
+def paragraph(y, count, room=510, start=0, last=None, lead=""):
+    """A tagged paragraph. Its last line can be short and its first words bold."""
+    found = [[45, y - 11 * n, 10, False, line] for n, line in enumerate(lines(count, room, start))]
+    if last:
+        found[-1][4] = next(lines(1, last, start + 3))
+    if lead:
+        found[0][4] = next(lines(1, room - width(lead) - 12 if count > 1 or not last else last, start))
+        found[0][0] += round(width(lead)) + 8
+        found.insert(0, [45, y, 10, True, lead])
+    return "P", found
+
+
+def table(y, columns, rows, right=False):
+    """A tagged table. Its values can end below each other."""
+    found = []
+    for r, row in enumerate(rows):
+        places = (x - (round(width(str(v))) if right and c else 0) for c, (x, v) in enumerate(zip(columns, row, strict=True)))
+        cells = [("TD" if r else "TH", [(x, y - 11 * r, 10, not r, v)]) for x, v in zip(places, row, strict=True)]
+        found.append(("TR", cells))
+    return "Table", found
 
 
 def headings(path, words):
@@ -108,3 +165,53 @@ def test_a_heading_of_the_right_column_does_not_head_the_text_below_both_columns
     assert headings(tmp_path / "columns.pdf", "Below") == [["Review of the year"]]
     assert headings(tmp_path / "columns.pdf", "Later") == [["Review of the year", "Exports"]]
     assert headings(tmp_path / "columns.pdf", "summer")[-2][-1] == "Exports"
+
+
+def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
+    def said(y, lead, words):
+        return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
+
+    duties = [
+        ["Duty: Item", "Number", "Usual trade relations"],
+        [" ", " ", "31 December 2026"],
+        ["Plates and sheets", "8575.87.8823", "Free."],
+    ]
+    page = [
+        ("P", [(45, 40, 9, False, "Written by the office for metals, room 12, second floor")]),
+        ("H1", [(275, 747, 12, True, "TIN PLATE")]),
+        ("P", [(197, 725, 10, False, "Figures in tons of metal unless stated otherwise")]),
+        paragraph(472, 4, last=200, lead="Output and use:"),
+        said(406, "Recycling:", "Old metal came from both parts of the country."),
+        said(384, "Sources of the imports:", "Ports of the south."),
+        table(351, (54, 300, 440), duties),
+        said(296, "Relief:", "14% for mines in the country."),
+        said(274, "Stocks of the state:", "None."),
+        paragraph(252, 1, lead="Events of the year:"),
+        said(230, "Mines of the world:", "See the table."),
+        paragraph(219, 1, start=7),
+        said(197, "Other metals:", "Lead can stand for tin in some uses."),
+    ]
+    path = tagged(tmp_path / "late.pdf", [("", [("H1", [(270, 747, 12, True, "COPPER")]), paragraph(720, 3)]), ("", page)])
+    # Each line starts at the margin, and the title alone in the middle.
+    assert headings(path, "Old metal") == headings(path, "8575.87.8823") == [["TIN PLATE"]]
+    (passage,) = (c["text"] for c in doctwill.convert(path, to="chunks") if "8575.87.8823" in c["text"])
+    assert "TIN PLATE" in passage and "COPPER" not in passage
+
+
+def test_a_list_of_contents_does_not_draw_a_title_to_itself(tmp_path):
+    page = canvas(tmp_path / "contents.pdf")
+    names = ["Changes of the year", "Teams and drivers", "Calendar of all races"]
+    y = title(page, 50, 740, "Contents")
+    page.setFont("Helvetica-Bold", 10)
+    for name in names:
+        page.drawString(60, y, name)
+        y -= 26
+    # The last section stands on another page.
+    for n, name in enumerate(names[:2]):
+        y = text(page, 50, title(page, 50, y - 14, name), 4, 480, 11 * n)
+    page.save()
+    blocks = doctwill.load(tmp_path / "contents.pdf")._compat_blocks(plain=True)
+    shown = [(kind, words.strip("#* ")) for _, kind, _, _, words in blocks]
+    for n, name in enumerate(names[:2]):
+        kind, words = shown[shown.index(("heading", name)) + 1]
+        assert kind == "text" and words.startswith(next(lines(1, 480, 11 * n))[:30])

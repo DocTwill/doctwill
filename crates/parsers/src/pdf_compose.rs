@@ -1104,6 +1104,81 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
     }
 }
 
+/// What is better than a view of a page.
+pub(super) enum Better {
+    /// The page as it was painted.
+    Page(Vec<Part>),
+    /// The view with each title before its text.
+    View(String),
+}
+
+/// Whether two texts begin alike. One of them can be a part of the other.
+fn alike(a: &str, b: &str) -> bool {
+    let length = |text: &str| text.chars().take(40).count();
+    let common = a
+        .chars()
+        .zip(b.chars())
+        .take(40)
+        .take_while(|(a, b)| a == b)
+        .count();
+    a == b || (common >= 12 && common == length(a).min(length(b)))
+}
+
+/// A view with each title before the text that stands below it on the page. A column cut gives each line to
+/// a column by its left edge. Where lines start at the margin and run across the page, a title in the middle
+/// is alone in the second column, and the text stands under the title of the page before.
+fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
+    let mut blocks: Vec<_> = view.split("\n\n").map(|b| (b, clean_key(b))).collect();
+    let only = |blocks: &[(&str, String)], fits: &dyn Fn(&str) -> bool| {
+        let mut at = (0..blocks.len()).filter(|&n| fits(&blocks[n].1));
+        at.next().filter(|_| at.next().is_none())
+    };
+    let mut moved = false;
+    for (i, title) in parts.iter().enumerate() {
+        let Body::Heading(text, _) = &title.body else {
+            continue;
+        };
+        let name = clean_key(text);
+        // A list of contents can have the words of the title too.
+        let from = only(&blocks, &|key| key == name);
+        let Some(from) = from.filter(|&n| blocks[n].0.trim_start().starts_with('#')) else {
+            continue;
+        };
+        let (left, right) = (title.rect.x, title.rect.x + title.rect.width);
+        // Lines in the middle below the title are in its column too.
+        let mut end = from + 1;
+        for part in &parts[i + 1..] {
+            let shared = right.min(part.rect.x + part.rect.width) - left.max(part.rect.x);
+            // The text in the column beside a heading does not stand below it.
+            if shared <= title.rect.height || part.rect.y >= title.rect.y {
+                continue;
+            }
+            let text = match &part.body {
+                Body::Text(t) | Body::Heading(t, _) => clean_key(t),
+                Body::Table(rows, _) => clean_key(&rows.concat().concat()),
+                Body::Region(_) => continue,
+            };
+            if blocks.get(end).is_some_and(|b| alike(&b.1, &text)) {
+                end += 1;
+                continue;
+            }
+            // A few characters do not tell which text it is.
+            if text.chars().take(12).count() < 12 {
+                continue;
+            }
+            if let Some(at) = only(&blocks, &|key| alike(key, &text)).filter(|&at| at < from) {
+                blocks[at..end].rotate_right(end - from);
+                moved = true;
+            }
+            break;
+        }
+    }
+    moved.then(|| {
+        let blocks: Vec<_> = blocks.into_iter().map(|b| b.0).collect();
+        blocks.join("\n\n")
+    })
+}
+
 /// Replace a view of the page which separates what was painted together.
 pub(super) fn recover(
     spans: &[TextSpan],
@@ -1111,7 +1186,7 @@ pub(super) fn recover(
     links: &Links,
     values: &super::pdf_numbers::Values,
     (height, blanks): (f32, &[crate::pdf_sheet::Blank]),
-) -> Option<Vec<Part>> {
+) -> Option<Better> {
     let ctx = Context {
         regions: &[],
         links,
@@ -1129,15 +1204,18 @@ pub(super) fn recover(
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
-    if kept.broken() || !evidence.against(view) {
+    if kept.broken() {
         return None;
+    }
+    if !evidence.against(view) {
+        return titles_first(view, &parts).map(Better::View);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
     (super::pdf_evidence::keeps_words(&before, &after)
         && keeps_values(values, &before, &text, &after)
         && keeps_numbers(&before, &after))
-    .then_some(parts)
+    .then_some(Better::Page(parts))
 }
 
 /// A reading of a page with ruled tables, checked against the first view of

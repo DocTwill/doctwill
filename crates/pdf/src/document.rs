@@ -618,6 +618,8 @@ pub struct PdfDocument {
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
+    /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
+    tag_ordered: Mutex<HashSet<usize>>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -1367,6 +1369,7 @@ impl PdfDocument {
             substitute_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
+            tag_ordered: Mutex::default(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -19173,6 +19176,13 @@ impl PdfDocument {
             .unwrap_or_default()
     }
 
+    /// Modified by DocTwill: whether the last Markdown of a page follows the order of the tags. The order
+    /// of a page is given up where the tags jump between its columns, and only the reading that wrote the
+    /// text knows: the answer can change with the order in which the runs are handed over.
+    pub fn follows_tags(&self, page_index: usize) -> bool {
+        self.tag_ordered.lock_or_recover().contains(&page_index)
+    }
+
     /// Convert a page to Markdown format.
     ///
     /// Extracts text from the specified page and converts it to Markdown with
@@ -19487,6 +19497,15 @@ impl PdfDocument {
             None => spans,
         };
         let mut ordered_spans = pipeline.process(spans, context)?;
+        // Modified by DocTwill: see `follows_tags`.
+        let by_tags = |s: &crate::pipeline::OrderedTextSpan| {
+            s.order_info.source == crate::pipeline::ReadingOrderSource::StructureTree
+        };
+        if ordered_spans.iter().any(by_tags) {
+            self.tag_ordered.lock_or_recover().insert(page_index);
+        } else {
+            self.tag_ordered.lock_or_recover().remove(&page_index);
+        }
 
         // Annotate ordered spans with the per-MCID structural role
         // paragraph block-id so the markdown converter can emit headings
