@@ -26,6 +26,7 @@ pub(crate) mod known_texts;
 pub mod predefined_cidfont;
 mod program_names;
 pub mod provenance;
+mod strokes;
 mod tex;
 /// TrueType font CMap parsing for glyph-to-character mapping.
 pub mod truetype_cmap;
