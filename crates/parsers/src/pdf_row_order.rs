@@ -10,7 +10,7 @@ use doctwill_pdf::{
     pipeline::converters::{entry, listed},
 };
 use std::collections::{HashMap, HashSet};
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, cmp::Reverse, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -459,9 +459,9 @@ fn paragraphs(view: &str) -> Vec<(String, &str)> {
     known
 }
 
-/// The titles of several lines whose lines do not stand one below the other among these: each is
-/// written whole at its first line, and its other lines are left out. `free` tells which lines are
-/// none of a table.
+/// The titles of several lines that one of the views has whole: each is written at its first line,
+/// and its other lines are left out. They need not stand one below the other among these, and the
+/// other view can have each of them as a title. `free` tells which lines are none of a table.
 fn titles<'a>(
     lines: &[(String, String)],
     free: &[bool],
@@ -470,25 +470,39 @@ fn titles<'a>(
     let mut found: HashMap<usize, &str> = HashMap::new();
     let headings = views.into_iter().flat_map(str::lines);
     let headings = headings.map(str::trim).filter(|line| line.starts_with('#'));
-    for title in headings.take(TITLES) {
-        let key = bare(unmarked(title));
+    let keyed = headings.map(|title| (bare(unmarked(title)), title));
+    let headings: Vec<_> = keyed.take(TITLES).collect();
+    // Whether another title begins within these lines and goes on behind them.
+    let cut = |parts: &[usize]| {
+        let next = parts.last().and_then(|&i| lines.get(i + 1));
+        let next = next.map_or("", |line| &line.0);
+        !next.is_empty()
+            && (1..parts.len()).any(|k| {
+                let within = parts[k..].iter().map(|&i| lines[i].0.as_str());
+                let within: String = within.chain([next]).collect();
+                headings.iter().any(|(key, _)| key.starts_with(&within))
+            })
+    };
+    for (key, title) in &headings {
         let mut rest = key.as_str();
         let mut parts = Vec::new();
         while !rest.is_empty() && parts.len() < TITLE_LINES {
             let begins = |&i: &usize| !lines[i].0.is_empty() && rest.starts_with(&lines[i].0);
             let new = |i: &usize| free[*i] && !found.contains_key(i) && !parts.contains(i);
             let next = (0..lines.len()).filter(begins).filter(new);
-            let Some(next) = next.max_by_key(|&i| lines[i].0.len()) else {
+            // The longest one, of these the next one, and else the first one.
+            let below = parts.last().map(|&i: &usize| i + 1);
+            let rank = |&i: &usize| (lines[i].0.len(), Some(i) == below, Reverse(i));
+            let Some(next) = next.max_by_key(rank) else {
                 break;
             };
             rest = &rest[lines[next].0.len()..];
             parts.push(next);
         }
-        let apart = parts.windows(2).any(|pair| pair[1] != pair[0] + 1);
-        if rest.is_empty() && apart {
+        if rest.is_empty() && parts.len() > 1 && !cut(&parts) {
             let first = parts.iter().min().copied();
             found.extend(parts.into_iter().map(|i| (i, "")));
-            found.extend(first.map(|i| (i, title)));
+            found.extend(first.map(|i| (i, *title)));
         }
     }
     found
@@ -509,8 +523,8 @@ fn paragraph<'a>(
     }
     let from = known.partition_point(|(key, _)| key.as_str() < start);
     let alike = known[from..].iter().take(ALIKE);
-    let alike = alike.take_while(|(key, _)| key.starts_with(start));
-    let fitting = alike.filter_map(|(key, text)| {
+    let mut alike = alike.take_while(|(key, _)| key.starts_with(start));
+    alike.find_map(|(key, text)| {
         let (mut rest, mut line, mut count) = (key.as_str(), first.as_str(), 1);
         loop {
             let (start, hyphen) = line.split_at(stem(line));
@@ -525,9 +539,7 @@ fn paragraph<'a>(
                 return None;
             }
         }
-    });
-    // The longest one that fits.
-    fitting.reduce(|a, b| if b.1 > a.1 { b } else { a })
+    })
 }
 
 fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
@@ -760,12 +772,7 @@ pub(super) fn recover(
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
     let painted = painted();
-    let mut known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
-    // A title that only the first view has whole is not written in pieces.
-    let whole = known[1].iter().filter(|(_, line)| line.starts_with('#'));
-    let whole: Vec<_> = whole.cloned().collect();
-    known[0].extend(whole);
-    known[0].sort();
+    let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
     // The lines above the first row with columns are none of the table.
@@ -952,18 +959,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_longest_paragraph_that_fits_is_taken() {
+    fn a_title_that_one_view_has_whole_is_found_by_its_lines() {
         let line = |text: &str| (bare(text), text.to_owned());
-        let lines = ["Debts of the Towns", "Northern Districts", "1,137 1,168"].map(line);
-        let known = paragraphs(
-            "# Debts of the Towns\n# Debts of the Towns Northern Districts\n\
-             # Debts of the Towns Northern Districts of 1997",
-        );
+        let found = |lines: &[&str], views: [&str; 2]| {
+            let lines: Vec<_> = lines.iter().copied().map(line).collect();
+            let found = titles(&lines, &vec![true; lines.len()], views);
+            let mut found: Vec<_> = found.into_iter().map(|(i, t)| (i, t.to_owned())).collect();
+            found.sort();
+            found
+        };
+        let whole = |i: usize, title: &str| (i, title.to_owned());
         let title = "# Debts of the Towns Northern Districts";
-        assert_eq!(paragraph(&lines, &known), Some((title, 2)));
-        // The other lines are not there.
-        let title = "# Debts of the Towns";
-        assert_eq!(paragraph(&lines[..1], &known), Some((title, 1)));
+        let parts = ["Debts of the Towns", "Northern Districts", "in crowns"];
+        let pieces = "# Debts of the Towns\n# Northern Districts";
+        assert_eq!(
+            found(&parts, [title, pieces]),
+            [whole(0, title), whole(1, "")]
+        );
+        assert_eq!(
+            found(&parts, [pieces, title]),
+            [whole(0, title), whole(1, "")]
+        );
+        // A line stands between them.
+        let parts = ["Debts of the Towns", "in crowns", "Northern Districts"];
+        assert_eq!(
+            found(&parts, [title, pieces]),
+            [whole(0, title), whole(2, "")]
+        );
+        // The first line of two titles is the same one.
+        let parts = [
+            "Debts of the Towns",
+            "Northern Districts",
+            "Debts of the Towns",
+            "at Sea",
+        ];
+        let views = [
+            "# Debts of the Towns Northern Districts\n# Debts of the Towns at Sea",
+            "",
+        ];
+        let other = "# Debts of the Towns at Sea";
+        let both = [whole(0, title), whole(1, ""), whole(2, other), whole(3, "")];
+        assert_eq!(found(&parts, views), both);
+        // The first view ends the title within a sentence that is one of its own.
+        let parts = ["Motto:", "Who has no peace", "is not at home"];
+        let views = [
+            "# Motto: Who has no peace",
+            "# Motto:\n# Who has no peace is not at home",
+        ];
+        assert_eq!(
+            found(&parts, views),
+            [whole(1, "# Who has no peace is not at home"), whole(2, "")]
+        );
+    }
+
+    #[test]
+    fn the_marks_of_an_axis_are_no_other_number() {
+        let line = |text: &str| (bare(text), text.to_owned());
+        let lines = ["10", "0"].map(line);
+        let known = paragraphs("100\n\n50\n\n10\n\n0");
+        assert_eq!(paragraph(&lines, &known), Some(("10", 1)));
+        assert_eq!(paragraph(&lines[1..], &known), Some(("0", 1)));
     }
 
     #[test]
