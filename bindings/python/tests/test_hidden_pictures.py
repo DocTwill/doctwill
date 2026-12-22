@@ -637,8 +637,9 @@ def test_a_word_file_reads_a_picture_where_it_shows_and_not_where_it_is_hidden()
     assert doc.content.index("Shown place") < doc.content.index("SHOWN PICTURE 1")
 
 
-def noted(notes):
-    """A document whose notes and comments hold pictures, in parts of their own."""
+def noted(notes, properties=""):
+    """A document whose notes and comments hold pictures, in parts of their own. `properties` are
+    those of the runs of its text."""
     kinds = {"footnotes": "footnotes", "endnotes": "endnotes", "comments": "comments"}
     links = [("rId99", "styles", "styles.xml")] + [(f"rId9{i}", k, f"{k}.xml") for i, k in enumerate(kinds)]
     pictures = {n: shown(n) for n in (1, 2, 3)} | {n: hidden(n) for n in (11, 12, 13)}
@@ -651,12 +652,14 @@ def noted(notes):
         "_rels/.rels": relationships([("rId1", "officeDocument", "word/document.xml")]),
         "word/document.xml": (
             f"<w:document {W}><w:body>"
+            + para(run("<w:t>Body</w:t>"))
             + para(
-                run("<w:t>Body</w:t>"),
-                run('<w:footnoteReference w:id="1"/>'),
-                run('<w:endnoteReference w:id="1"/>'),
-                f'<w:commentRangeStart w:id="0"/>{run("<w:t>remark</w:t>")}<w:commentRangeEnd w:id="0"/>',
-                run('<w:commentReference w:id="0"/>'),
+                run('<w:footnoteReference w:id="1"/>', properties),
+                run('<w:endnoteReference w:id="1"/>', properties),
+                '<w:commentRangeStart w:id="0"/>',
+                run("<w:t>remark</w:t>", properties),
+                '<w:commentRangeEnd w:id="0"/>',
+                run('<w:commentReference w:id="0"/>', properties),
             )
             + "</w:body></w:document>"
         ),
@@ -691,6 +694,17 @@ def test_a_word_file_describes_no_picture_that_its_notes_hide():
     assert counted(doc).get("pictures") == 3
     plain = doctwill.load_bytes("notes.docx", data)
     assert "Secret" not in plain.content and counted(plain).get("pictures") == 3
+
+
+def test_a_word_file_reads_no_picture_of_a_note_that_only_hidden_text_refers_to():
+    def notes(_, n):
+        return para(run(drawing(n, f"Secret in note {n}")), run("<w:t>Secret words</w:t>"))
+
+    data = noted(notes, "<w:vanish/>")
+    doc, reader = read("notes.docx", data)
+    images, plain = extracted("notes.docx", data)
+    assert doc.content == plain.content == "Body" and reader.seen == images == []
+    assert counted(doc) == {"text": 1, "notes": 2, "comments": 1}
 
 
 # PPTX

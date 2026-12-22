@@ -7,8 +7,8 @@ use super::{
     lex::{self, Syntax, Words, identifier},
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
-    values::{self, public},
-    words::Teller,
+    values::{self, Kept, public},
+    words::{self, Teller},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -94,9 +94,16 @@ pub(super) struct Procedure {
     moves: usize,
     #[serde(skip)]
     still: bool,
-    /// Variables that hold a password.
+    /// Variables that hold a password, texts that are one, variables that get what people type, and
+    /// whether a text of the procedure speaks of a password.
     #[serde(skip)]
     secrets: HashSet<String>,
+    #[serde(skip)]
+    kept: Vec<String>,
+    #[serde(skip)]
+    typed: HashSet<String>,
+    #[serde(skip)]
+    login: bool,
 }
 
 #[derive(Serialize)]
@@ -180,8 +187,19 @@ pub(super) struct Symbols {
     public: Outer,
     /// Public variables of every module, as `module.variable`.
     qualified: Rc<HashSet<String>>,
+    /// The constants that modules declare outside of their procedures.
+    fixed: HashSet<String>,
+    /// Procedures and those of their parameters that they use as a password.
+    asked: HashSet<(usize, usize)>,
+    /// What all procedures use as passwords.
+    kept: Rc<Kept>,
 }
 impl Symbols {
+    /// Whether a procedure gets a password there, by its name or by what it is used for.
+    pub fn asks(&self, called: usize, at: usize) -> bool {
+        let name = self.params.get(called).and_then(|all| all.get(at));
+        name.is_some_and(|name| values::private(name)) || self.asked.contains(&(called, at))
+    }
     fn insert(&mut self, name: String, index: usize) {
         self.functions
             .entry(name)
@@ -368,6 +386,42 @@ fn passed_on(entries: &[Procedure]) -> Vec<Vec<bool>> {
     changes
 }
 
+/// What a procedure uses as a password is one for its callers too, and what one procedure uses so
+/// that way is one for all that see it.
+fn passwords(entries: &mut [Procedure], symbols: &mut Symbols) {
+    // Each round goes one call further up.
+    for _ in 0..8 {
+        let before = symbols.asked.len();
+        for (i, p) in entries.iter_mut().enumerate() {
+            let given = |counted: &Counted| {
+                let mut all = counted.passed.iter();
+                all.any(|&(called, at)| at.is_some_and(|at| symbols.asks(called, at)))
+            };
+            let own = p.own.iter().map(|(name, counted)| (name, counted));
+            let outside = p.outside.iter().map(|(name, counted, _)| (name, counted));
+            let names = own.chain(outside).filter(|(_, counted)| given(counted));
+            let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
+            let got = p.got.iter().enumerate();
+            let got: Vec<_> = got.filter(|(_, c)| given(c)).map(|(at, _)| at).collect();
+            p.secrets.extend(names);
+            for (at, (name, _)) in p.gets.iter().enumerate() {
+                if got.contains(&at) || p.secrets.contains(&name.to_lowercase()) {
+                    symbols.asked.insert((i, at));
+                }
+            }
+        }
+        if symbols.asked.len() == before {
+            break;
+        }
+    }
+    let known = |name: &&String| symbols.variables.contains(*name) || symbols.fixed.contains(*name);
+    let names = entries.iter().flat_map(|p| p.secrets.iter());
+    symbols.kept = Rc::new(Kept {
+        names: names.filter(known).cloned().collect(),
+        texts: entries.iter_mut().flat_map(|p| p.kept.drain(..)).collect(),
+    });
+}
+
 pub(super) fn procedures(
     modules: &[Module],
     context: &Context,
@@ -450,6 +504,7 @@ pub(super) fn procedures(
         }
     }
     trace(modules, context, &mut entries, &mut symbols, room, true);
+    passwords(&mut entries, &mut symbols);
     symbols.moves = changed_by(&entries);
     symbols.changes = passed_on(&entries);
     for p in &mut entries {
@@ -520,6 +575,7 @@ fn trace(
         state.places.work.set(work);
         if !collect {
             state.places.values.constants = symbols.constants.clone();
+            state.places.values.kept = symbols.kept.clone();
         }
         let mut current: Option<&mut Procedure> = None;
         let mut conditional = 0usize;
@@ -577,6 +633,7 @@ fn trace(
                     }
                     let constants = std::mem::take(&mut state.places.values.constants);
                     let unknown = std::mem::take(&mut state.places.values.unknown);
+                    let kept = std::mem::take(&mut state.places.values.kept);
                     let left = state.places.work.get();
                     effects_size = effects_size.max(state.mutations_size);
                     state = State {
@@ -587,6 +644,7 @@ fn trace(
                     state.places.work.set(left);
                     state.places.values.constants = constants;
                     state.places.values.unknown = unknown;
+                    state.places.values.kept = kept;
                     state.places.owner = context.owners.get(&module.name.to_lowercase()).cloned();
                     state.places.form = module.form;
                     if !shared.is_empty() {
@@ -614,7 +672,9 @@ fn trace(
                             }
                         }
                     }
-                    state.places.secrets = std::mem::take(&mut proc.secrets);
+                    state.places.values.secrets = std::mem::take(&mut proc.secrets);
+                    state.places.login = proc.login;
+                    state.places.typed = std::mem::take(&mut proc.typed);
                     current = Some(proc);
                     state.compiled = conditional > 0;
                     (0..conditional).for_each(|_| state.enter());
@@ -626,6 +686,9 @@ fn trace(
                     }
                     if words.key(0) == "const" && conditional == 0 {
                         state.constant(words, true);
+                        if collect && symbols.fixed.len() < PROCEDURES {
+                            symbols.fixed.insert(words.key(1).into());
+                        }
                         if collect
                             && module.standard
                             && t.key(0) == "public"
@@ -1258,7 +1321,7 @@ impl State {
             *changes &= self.changes.contains(&name.to_lowercase());
         }
         if self.collect {
-            proc.secrets = std::mem::take(&mut self.places.secrets);
+            proc.secrets = std::mem::take(&mut self.places.values.secrets);
             let safe = |key: &String| !self.places.outer.contains_key(key);
             let free = |key: &String| {
                 let shared = self.shared.as_ref().is_none_or(|all| all.contains(key));
@@ -1524,7 +1587,7 @@ impl Line<'_> {
     }
     /// A variable, a list or a constant gets a value. Steps that nothing else names are left out.
     fn sets(&mut self, key: &str, text: String, uses: Vec<String>) {
-        let hidden = values::private(key) || self.state.places.secrets.contains(key);
+        let hidden = values::private(key) || self.state.places.values.secret(key);
         let (text, uses) = match hidden {
             true => {
                 self.proc.untold.insert(self.number);
@@ -1655,36 +1718,94 @@ impl Line<'_> {
         }
     }
 
-    /// Remember the variables that go where Excel asks for a password.
+    /// Remember the variables and the texts that go where something asks for a password, and what
+    /// people answer when the macro asks them for one.
     fn hides(&mut self, t: &Words) {
-        for (i, token) in t.iter().enumerate() {
-            let rest = match token.key.as_ref() {
-                "password" | "writerespassword" | "userid" | "pwd"
-                    if matches!(t.key(i + 1), ":=" | "=") =>
+        for (i, word) in t.iter().enumerate() {
+            if word.key == "string literal" {
+                self.proc.login = self.proc.login || values::asks(word.raw);
+            }
+            if !identifier(word.raw) {
+                continue;
+            }
+            let (key, rest) = (word.key.as_ref(), &t[i + 1..]);
+            if matches!(rest.key(0), ":=" | "=") {
+                let value = rest[1..].first_arg();
+                // `password = k` and `If password = k Then`, but not what is counted or cut there.
+                let end = value.position("then").unwrap_or(value.len());
+                let alone = |t: &Words| t.iter().all(|t| t.key == "." || identifier(t.raw));
+                if (rest.key(0) == ":=" || alone(&value[..end]))
+                    && (matches!(key, "userid" | "pwd") || !values::safe(key))
                 {
-                    t[i + 2..].first_arg()
+                    self.keeps(&value[..end]);
                 }
-                "protect" | "unprotect" if i > 0 && t.key(i - 1) == "." => {
-                    arguments(&t[i + 1..]).first_arg()
-                }
+                continue;
+            }
+            // A call has its arguments in brackets, or it is a statement of its own.
+            let first = i == 0 || matches!(t.key(i - 1), "." | "then" | "else" | "call");
+            let args = match rest.key(0) {
+                "(" => rest.arguments().0,
+                "string literal" | "," if first => rest,
+                _ if first && identifier(rest.raw(0)) => rest,
                 _ => continue,
             };
-            for (at, name) in rest.iter().enumerate() {
-                if !identifier(name.raw) {
-                    continue;
+            let args = &args[..args.position("else").unwrap_or(args.len())];
+            let from = values::asked(key, args);
+            if from < args.len() {
+                for arg in words::list(args).into_iter().skip(from) {
+                    self.keeps(if arg.key(1) == ":=" { &arg[2..] } else { arg });
                 }
-                let secrets = &mut self.state.places.secrets;
-                secrets.insert(name.key.to_string());
-                // A variable of another module has both names.
-                if at > 1 && rest.key(at - 1) == "." {
-                    secrets.insert(format!("{}.{}", rest.key(at - 2), name.key));
+            }
+            let question =
+                |word: &lex::Token| word.key == "string literal" && values::asks(word.raw);
+            if key == "inputbox" && t.key(1) == "=" && args.iter().any(question) {
+                self.state.places.values.secrets.insert(t.key(0).to_owned());
+            }
+        }
+        // `name = Trim(TextBox1.Text)`
+        let typed = |at: usize| {
+            identifier(t.raw(at))
+                && t.key(at + 1) == "."
+                && matches!(t.key(at + 2), "value" | "text")
+        };
+        if t.key(1) == "=" && identifier(t.raw(0)) && (2..t.len()).any(typed) {
+            self.proc.typed.insert(t.key(0).to_owned());
+        }
+    }
+    /// The variables and texts of something that is a password.
+    fn keeps(&mut self, t: &Words) {
+        for (at, word) in t.iter().enumerate() {
+            if word.key == "string literal" {
+                let text = word.raw[1..word.raw.len() - 1].replace("\"\"", "\"");
+                // A shorter one stands everywhere and says nothing.
+                if text.chars().count() > 2 {
+                    self.proc.kept.push(text);
                 }
+                continue;
+            }
+            // A variable, one of another module, or a field in which people type.
+            let value = |at: usize| t.key(at) == "." && matches!(t.key(at + 1), "value" | "text");
+            let whole = !matches!(t.key(at + 1), "." | "(") || value(at + 1);
+            let part = at > 0 && value(at - 1);
+            if !identifier(word.raw)
+                || !whole
+                || part
+                || matches!(word.key.as_ref(), "true" | "false")
+            {
+                continue;
+            }
+            let secrets = &mut self.state.places.values.secrets;
+            secrets.insert(word.key.to_string());
+            if at > 1 && t.key(at - 1) == "." {
+                secrets.insert(format!("{}.{}", t.key(at - 2), word.key));
             }
         }
     }
 
     fn statement(&mut self, t: &Words, colon: bool) -> Option<()> {
-        self.hides(t);
+        if self.state.collect {
+            self.hides(t);
+        }
         match (t.key(0), t.key(1)) {
             ("attribute", _) => {
                 if t.key(1) == self.proc.name.to_lowercase()
@@ -2146,14 +2267,14 @@ impl Line<'_> {
                         let tally = self.state.tally.entry(key.to_owned()).or_default();
                         tally.changes -= 1;
                     }
-                    let what = match rhs.key(0) {
-                        "nothing" => "nothing",
-                        _ => {
+                    let (what, uses) = match rhs.key(0) {
+                        "nothing" => ("nothing".to_owned(), vec![]),
+                        _ => self.say(rhs).unwrap_or_else(|| {
                             self.dynamic();
-                            "something that has no words here"
-                        }
+                            ("something that has no words here".to_owned(), vec![])
+                        }),
                     };
-                    self.sets(key, format!("sets {} to {what}", t.raw(0)), vec![]);
+                    self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
                 }
             } else {
                 let result =
@@ -2194,8 +2315,7 @@ impl Line<'_> {
             if self.state.places.qualified.contains(&qualified) {
                 let display = format!("{}.{}", t.raw(0), t.raw(2));
                 let rhs = &t[4..];
-                let hidden =
-                    values::private(t.key(2)) || self.state.places.secrets.contains(t.key(2));
+                let hidden = values::private(t.key(2)) || self.state.places.values.secret(t.key(2));
                 let (text, uses, known) = if hidden {
                     self.proc.untold.insert(self.number);
                     (

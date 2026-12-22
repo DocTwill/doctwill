@@ -24,6 +24,8 @@ pub(super) struct Found {
     pub hidden: usize,
     /// Pictures that the document does not show.
     pub pictures: usize,
+    /// Text-bearing shapes or diagrams that the document does not show.
+    pub shapes: usize,
     /// Even pages have headers and footers of their own.
     pub even: bool,
     /// Parts with text that the package names and does not have, or that hold no text at all.
@@ -47,10 +49,9 @@ pub(super) fn prepare(
     limits: &doctwill_core::Limits,
 ) -> Result<HashMap<String, String>> {
     const PART: &str = "word/document.xml";
-    let skipped = &mut found.skipped;
     let xml = match package::text(package, PART) {
         Err(error @ Error::Limit(..)) => {
-            skipped.push(format!(
+            found.skipped.push(format!(
                 "Automatic numbers and tables of {PART} skipped: {error}"
             ));
             return Ok(HashMap::new());
@@ -84,6 +85,24 @@ pub(super) fn prepare(
     let chunked = found.chunks.rewrite(package, PART, &xml, limits)?;
     rewritten |= chunked.is_some();
     let xml = chunked.unwrap_or(xml);
+    // Remove hidden pictures and text-bearing shapes before lifting boxes,
+    // joining vanished paragraphs, numbering lists or rewriting links so
+    // nothing inside a hidden shape alters numbering or overlaps later edits.
+    let hidden_cuts =
+        crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+    let xml = if hidden_cuts.is_empty() {
+        xml
+    } else {
+        rewritten = true;
+        package::splice(&xml, hidden_cuts)
+    };
+    let ff_cuts = form_fields(&xml);
+    let xml = if ff_cuts.is_empty() {
+        xml
+    } else {
+        rewritten = true;
+        package::splice(&xml, ff_cuts)
+    };
     // The text boxes of list items follow their paragraph, as those of others.
     let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
@@ -96,7 +115,16 @@ pub(super) fn prepare(
     let joined = super::marks::join(&xml, &mut found.hidden);
     rewritten |= joined.is_some();
     let xml = joined.unwrap_or(xml);
-    let notes = crate::word_pictures::notes(package, &mut found.pictures, &mut found.lost);
+    let notes = crate::word_pictures::notes(
+        package,
+        &mut found.pictures,
+        &mut found.shapes,
+        &mut found.lost,
+    );
+    let mut referred = notes::Ids::default();
+    if !notes.is_empty() {
+        notes::refer(&xml, &mut referred);
+    }
     let mut parts = HashMap::new();
     for (name, xml, cut) in notes {
         let edited = !cut.is_empty();
@@ -114,6 +142,13 @@ pub(super) fn prepare(
         let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
+        let ff_cuts = form_fields(&xml);
+        let xml = if ff_cuts.is_empty() {
+            xml
+        } else {
+            changed = true;
+            package::splice(&xml, ff_cuts)
+        };
         // Notes and comments hold links as the body does, nested ones too.
         let links = nested_links(&xml);
         changed |= !links.is_empty();
@@ -123,19 +158,13 @@ pub(super) fn prepare(
             package::splice(&xml, links)
         };
         super::marks::join(&xml, &mut found.hidden);
+        notes::refer(&xml, &mut referred);
         if changed {
             parts.insert(name, xml);
         }
     }
-    let (even, margins) = super::margins::prepare(
-        package,
-        &xml,
-        &mut found.hidden,
-        &mut found.pictures,
-        media,
-        limits,
-        &mut content,
-    )?;
+    let (even, margins) =
+        super::margins::prepare(package, &xml, found, media, limits, &mut content)?;
     found.even = even;
     for (name, xml) in margins {
         match xml {
@@ -154,20 +183,30 @@ pub(super) fn prepare(
                 (edits, used) = align_rows(&doc, available, max_cells)?.ok_or_else(exceeded)?;
             }
             Err(error @ Error::Limit(..)) => {
-                skipped.push(format!("Omitted table columns of {PART} skipped: {error}"));
+                found
+                    .skipped
+                    .push(format!("Omitted table columns of {PART} skipped: {error}"));
             }
             Err(_) => {}
         }
     }
-    let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
+    let numbers = numbering::markers(
+        package,
+        &xml,
+        available - used,
+        &mut found.skipped,
+        &mut parts,
+    )?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
-    if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
+    if notes::any(&xml) || content.deleted_notes.iter().any(|s| !s.is_empty()) {
         const SETTINGS: &str = "word/settings.xml";
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
             Err(error @ Error::Limit(..)) => {
-                skipped.push(format!("Note settings of {SETTINGS} skipped: {error}"));
+                found
+                    .skipped
+                    .push(format!("Note settings of {SETTINGS} skipped: {error}"));
                 None
             }
             Err(_) => None,
@@ -180,13 +219,9 @@ pub(super) fn prepare(
         found.marks = shown;
         edits.extend(custom);
     }
+    found.marks.referred = Some(referred);
+    edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
-    // No one reads, extracts or describes a picture that the document hides.
-    edits.extend(crate::word_pictures::hidden(
-        package,
-        &xml,
-        &mut found.pictures,
-    ));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
     let diagram_names: Vec<String> = package
@@ -334,6 +369,175 @@ fn nested_links(xml: &str) -> Edits {
             _ => {}
         }
     }
+}
+
+/// Remove shadowed `<w:default>` elements inside legacy `<w:ffData>` form
+/// fields before `office_oxide` reads them:
+/// - For `<w:textInput>`, `office_oxide` emits `<w:default>` on the `begin`
+///   run even when the field carries a visible cached result between
+///   `separate` and `end`, doubling or prepending the old default to the value.
+/// - For `<w:ddList>`, ECMA-376 places `<w:result>` before `<w:default>`, so
+///   `office_oxide` lets `<w:default>` overwrite `<w:result>` unless removed.
+pub(super) fn form_fields(xml: &str) -> Edits {
+    if memchr::memmem::find(xml.as_bytes(), b"ffData").is_none() {
+        return Edits::new();
+    }
+    #[derive(Default)]
+    struct FieldFrame {
+        in_result: bool,
+        has_result_text: bool,
+        text_default: Option<Range<usize>>,
+    }
+    let mut edits = Edits::new();
+    let mut reader = Tags::new(xml, true);
+    let mut fields: Vec<FieldFrame> = Vec::new();
+    let mut ff_depth = 0usize;
+    let mut in_text_input = false;
+    let mut in_dd_list = false;
+    let mut dd_has_result = false;
+    let mut dd_default: Option<Range<usize>> = None;
+    let mut default_start: Option<usize> = None;
+    let mut deleted_depth = 0usize;
+    let mut in_rpr = false;
+    let mut run_vanished = false;
+    let mut in_t = false;
+
+    let attr_val = |tag: &quick_xml::events::BytesStart<'_>, key: &str| -> Option<String> {
+        let mut attrs = tag.attributes();
+        attrs.with_checks(false);
+        let found = attrs
+            .flatten()
+            .find(|a| a.key.local_name().as_ref() == key)?;
+        Some(quick_xml::escape::unescape(&found.value).ok()?.into_owned())
+    };
+
+    loop {
+        let from = reader.buffer_position() as usize;
+        let event = match reader.read_event() {
+            Ok(ev) => ev,
+            Err(_) => return Edits::new(),
+        };
+        let to = reader.buffer_position() as usize;
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                let empty = matches!(event, Event::Empty(_));
+                let name = tag.local_name();
+                match name.as_ref() {
+                    "r" => {
+                        run_vanished = false;
+                        in_rpr = false;
+                    }
+                    "rPr" if !empty => in_rpr = true,
+                    "vanish" if in_rpr => {
+                        run_vanished = numbering::is_on(attr_val(tag, "val").as_deref());
+                    }
+                    "del" | "moveFrom" if !empty => deleted_depth += 1,
+                    "t" if !empty => in_t = true,
+                    "fldChar" => match attr_val(tag, "fldCharType").as_deref() {
+                        Some("begin") => fields.push(FieldFrame::default()),
+                        Some("separate") => {
+                            if let Some(top) = fields.last_mut() {
+                                top.in_result = true;
+                            }
+                        }
+                        Some("end") => {
+                            if let Some(done) = fields.pop()
+                                && done.has_result_text
+                                && let Some(range) = done.text_default
+                            {
+                                edits.push((range, String::new()));
+                            }
+                        }
+                        _ => {}
+                    },
+                    "ffData" if !empty => ff_depth += 1,
+                    "textInput" if ff_depth > 0 && !empty => in_text_input = true,
+                    "ddList" if ff_depth > 0 && !empty => {
+                        in_dd_list = true;
+                        dd_has_result = false;
+                        dd_default = None;
+                    }
+                    "result" if in_dd_list => {
+                        if attr_val(tag, "val")
+                            .as_deref()
+                            .is_some_and(|v| v.trim().parse::<usize>().is_ok())
+                        {
+                            dd_has_result = true;
+                        }
+                    }
+                    "default" if in_text_input || in_dd_list => {
+                        if empty {
+                            if in_text_input && let Some(top) = fields.last_mut() {
+                                top.text_default = Some(from..to);
+                            } else if in_dd_list {
+                                dd_default = Some(from..to);
+                            }
+                        } else {
+                            default_start = Some(from);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(ref text) if in_t && deleted_depth == 0 && !run_vanished => {
+                if !text.xml10_content().trim().is_empty() {
+                    for frame in fields.iter_mut().rev() {
+                        if frame.in_result {
+                            frame.has_result_text = true;
+                        }
+                    }
+                }
+            }
+            Event::CData(ref text) if in_t && deleted_depth == 0 && !run_vanished => {
+                if !text.xml10_content().trim().is_empty() {
+                    for frame in fields.iter_mut().rev() {
+                        if frame.in_result {
+                            frame.has_result_text = true;
+                        }
+                    }
+                }
+            }
+            Event::GeneralRef(_) if in_t && deleted_depth == 0 && !run_vanished => {
+                for frame in fields.iter_mut().rev() {
+                    if frame.in_result {
+                        frame.has_result_text = true;
+                    }
+                }
+            }
+            Event::End(ref tag) => match tag.local_name().as_ref() {
+                "rPr" => in_rpr = false,
+                "del" | "moveFrom" => deleted_depth = deleted_depth.saturating_sub(1),
+                "t" => in_t = false,
+                "ffData" => {
+                    ff_depth = ff_depth.saturating_sub(1);
+                    if ff_depth == 0 {
+                        in_text_input = false;
+                        in_dd_list = false;
+                    }
+                }
+                "textInput" => in_text_input = false,
+                "ddList" => {
+                    if dd_has_result && let Some(range) = dd_default.take() {
+                        edits.push((range, String::new()));
+                    }
+                    in_dd_list = false;
+                }
+                "default" => {
+                    if let Some(start) = default_start.take() {
+                        if in_text_input && let Some(top) = fields.last_mut() {
+                            top.text_default = Some(start..to);
+                        } else if in_dd_list {
+                            dd_default = Some(start..to);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    edits
 }
 
 /// The Office IR stores rows as a list of cells. Word also permits omitted

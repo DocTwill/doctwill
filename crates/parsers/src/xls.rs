@@ -6,7 +6,7 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Bands, Hiding, Writer},
+    bands::{self, Bands, Hiding, Names, Writer},
     display::{self, Style},
     unseen::Unseen,
     visibility::left_out,
@@ -191,6 +191,7 @@ fn table(
     let mut unseen = Unseen::new(spans, Vec::new());
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
+    let mut names = Names::default();
     for band in bands {
         budget.remaining = budget
             .remaining
@@ -217,7 +218,7 @@ fn table(
             }
             writer.row(out, &mut values)?;
         }
-        writer.finish(out)?;
+        writer.finish(out, &mut names)?;
     }
     left_out(out, "rows", rows);
     left_out(out, "columns", columns);

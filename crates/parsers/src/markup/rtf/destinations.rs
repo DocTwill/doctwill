@@ -2,10 +2,16 @@
 //! The grammar also marks style definitions (cs, ds, ts), mmods and
 //! pnseclvl with a star. tcn is the unnumbered form of tc. pgdsctbl
 //! is the page style table extension, with no text in the document.
+//! The text system of macOS adds expandedcolortbl and levelmarker, and
+//! AbiWord the abi names, listtag and rdf. None of them holds prose.
 //! The reader dispatches supported stories before consulting this list.
 //! A recognized, nonprinting destination does not imply missing prose.
 pub(super) fn known(word: &str) -> bool {
     const NAMES: &[&str] = &[
+        "abicellprops",
+        "abiendcell",
+        "abiendtable",
+        "abitableprops",
         "aftncn",
         "aftnsep",
         "aftnsepc",
@@ -43,6 +49,7 @@ pub(super) fn known(word: &str) -> bool {
         "ds",
         "ebcend",
         "ebcstart",
+        "expandedcolortbl",
         "factoidname",
         "falt",
         "fchars",
@@ -91,6 +98,7 @@ pub(super) fn known(word: &str) -> bool {
         "keywords",
         "latentstyles",
         "lchars",
+        "levelmarker",
         "levelnumbers",
         "leveltext",
         "lfolevel",
@@ -103,6 +111,7 @@ pub(super) fn known(word: &str) -> bool {
         "listpicture",
         "liststylename",
         "listtable",
+        "listtag",
         "listtext",
         "lsdlockedexcept",
         "macc",
@@ -265,6 +274,7 @@ pub(super) fn known(word: &str) -> bool {
         "protstart",
         "protusertbl",
         "pxe",
+        "rdf",
         "result",
         "revtbl",
         "revtim",

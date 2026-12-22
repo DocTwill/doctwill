@@ -3,6 +3,7 @@ mod charset;
 mod citations;
 mod elements;
 mod html;
+mod lists;
 mod mail;
 mod rtf;
 mod shallow;
@@ -184,6 +185,8 @@ struct Words<'a> {
     tables: Vec<Node<'a>>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
+    /// Where the mark of the last entry of a list begins and ends
+    mark: (usize, usize),
 }
 
 impl Words<'_> {
@@ -224,9 +227,28 @@ impl Words<'_> {
     }
 
     fn line(&mut self) {
-        if !self.text.is_empty() && !self.text.ends_with('\n') {
+        if !self.text.is_empty() && !self.text.ends_with('\n') && !self.marked() {
             self.text.push('\n');
         }
+    }
+
+    /// Whether nothing follows the mark of an entry yet.
+    fn marked(&self) -> bool {
+        let (start, end) = self.mark;
+        let after = self.text.get(end..).unwrap_or_default();
+        start < end && end <= self.text.len() && after.chars().all(char::is_whitespace)
+    }
+
+    /// Begin an entry of a list with its mark. An entry that holds only a list has none.
+    fn begin(&mut self, mark: &str) -> bool {
+        if self.marked() {
+            return false;
+        }
+        self.line();
+        let start = self.text.len();
+        self.text.push_str(mark);
+        self.mark = (start, self.text.len());
+        true
     }
 
     fn finish(self) -> String {
@@ -417,6 +439,12 @@ impl<'a> Node<'a> {
         if tag == "annotation" || tag == "annotation-xml" {
             return Ok(());
         }
+        if let Self::Html(node) = self
+            && let Some(label) = lists::label(node)
+        {
+            words.text.push_str(&format!("{label} "));
+            return Ok(());
+        }
         if let Self::Html(_) = self
             && let Some(text) = elements::shown(self)?
         {
@@ -455,8 +483,21 @@ impl<'a> Node<'a> {
         };
         words.text.push_str(start);
         let mut index = 0;
+        // A list in the cell of a table has a mark for each line.
+        let mut marks = lists::Marks::of(self).filter(|_| !words.links);
         for child in self.children() {
             if operation(tag) && child.blank() {
+                continue;
+            }
+            if let Some(marks) = &mut marks
+                && child.tag() == "li"
+                && !child.hidden()
+            {
+                let begun = words.begin(&marks.mark(&child));
+                child.text(words, depth + 1)?;
+                if begun && words.marked() {
+                    words.text.truncate(words.mark.0);
+                }
                 continue;
             }
             // An accent is an operator and stays next to its letter.
@@ -481,7 +522,7 @@ impl<'a> Node<'a> {
         {
             xml::annotate(*n, words, begin);
         }
-        if line && !matches!(tag, "br" | "break") {
+        if line && !matches!(tag, "br" | "break") && !words.marked() {
             words.text.push('\n');
         }
         Ok(())
