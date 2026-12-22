@@ -24,7 +24,7 @@ const LAID: f64 = 0.25;
 const ALONE: usize = 12;
 const USUAL: u32 = 180;
 
-/// A paragraph with words, as one sees it.
+/// A line with words, as one sees it: a paragraph, or what stands in one behind a break.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Line {
     pub text: String,
@@ -77,6 +77,30 @@ impl Text {
             && !head.iter().any(|line| address(&line.text));
         (short && says && !list).then_some(head)
     }
+}
+
+/// Add a line to those of its text. One behind a `soft` break belongs to the line above unless that stands
+/// out from it. A small letter goes on with a sentence.
+pub(crate) fn add(lines: &mut Vec<Line>, line: Line, soft: bool) {
+    let goes_on = |text: &str| {
+        let small = text.trim_start().starts_with(char::is_lowercase);
+        small && !address(text)
+    };
+    if let Some(last) = lines.last_mut().filter(|_| soft) {
+        let bolder = last.bold && !line.bold && last.size >= line.size;
+        if goes_on(&line.text) || !(larger(last.size, line.size, ABOVE) || bolder) {
+            if line.text.len() > last.text.len() {
+                last.bold = line.bold;
+            }
+            last.text.push(' ');
+            last.text.push_str(&line.text);
+            last.size = last.size.max(line.size);
+            last.rows += line.rows;
+            last.formula &= line.formula;
+            return;
+        }
+    }
+    lines.push(line);
 }
 
 /// How many of these lines stand out from all below them: they are larger, or bold where the others are
@@ -287,6 +311,30 @@ mod tests {
         let body = || text(BODY, &[line("Sales grew", 180, false)]);
         list.listed = true;
         assert_eq!(title(&[list, body()], HEIGHT), None);
+    }
+
+    #[test]
+    fn a_line_behind_a_break_is_one_of_its_own_if_the_one_above_stands_out() {
+        let of = |parts: &[(&str, u32, bool)]| {
+            let mut lines = Vec::new();
+            for (at, (text, size, bold)) in parts.iter().enumerate() {
+                add(&mut lines, line(text, *size, *bold), at > 0);
+            }
+            let lines = lines.into_iter();
+            lines.map(|line| (line.text, line.size)).collect::<Vec<_>>()
+        };
+        let two = |a: &str, b: &str| vec![(a.to_owned(), 400), (b.to_owned(), 200)];
+        let one = |text: &str, size| vec![(text.to_owned(), size)];
+        assert_eq!(of(&[("A", 400, false), ("B", 200, false)]), two("A", "B"));
+        assert_eq!(of(&[("A", 400, false), ("B", 380, false)]), one("A B", 400));
+        assert_eq!(of(&[("A", 200, false), ("B", 400, false)]), one("A B", 400));
+        assert_eq!(of(&[("A", 200, false), ("B", 200, true)]), one("A B", 200));
+        assert_eq!(of(&[("A", 200, true), ("B", 200, false)]).len(), 2);
+        assert_eq!(of(&[("A", 400, false), ("b", 200, false)]), one("A b", 400));
+        assert_eq!(
+            of(&[("A", 400, false), ("www.b.org", 200, false)]),
+            two("A", "www.b.org")
+        );
     }
 
     #[test]

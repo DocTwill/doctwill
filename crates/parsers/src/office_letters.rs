@@ -3,7 +3,10 @@
 //! The frame of a text on a slide says little about its place: a title of one line can stand in a frame
 //! as high as half the slide.
 use super::xml::Tags;
-use crate::{slide_titles::Line, visibility::truth};
+use crate::{
+    slide_titles::{self, Line},
+    visibility::truth,
+};
 use quick_xml::events::{BytesStart, Event};
 
 /// English Metric Units in a hundredth of a point.
@@ -160,19 +163,23 @@ impl Lines {
         self.style.levels[level].size.unwrap_or(1800)
     }
 
+    /// How many rows a line of this width takes.
+    fn rows(&self, wide: f64) -> f64 {
+        match self.style.open == Some(true) {
+            true => 1.0,
+            false => (wide / self.room - 0.02).ceil().max(1.0),
+        }
+    }
+
     /// Add a paragraph with these lines, each as wide as so many letters of the height 1. `filled` says
-    /// whether one sees something of it. It gives the number of rows with letters.
-    fn add(&mut self, widths: &[f64], size: i32, filled: bool, lean: Option<Side>) -> f64 {
+    /// whether one sees something of it.
+    fn add(&mut self, widths: &[f64], size: i32, filled: bool, lean: Option<Side>) {
         let open = self.style.open == Some(true);
         let size = f64::from(size) * self.fit * UNIT;
-        let (mut rows, mut empty, mut across) = (0.0, 0.0, 0.0_f64);
+        let (mut rows, mut across) = (0.0, 0.0_f64);
         for wide in widths {
             let wide = wide * size;
-            empty += f64::from(u8::from(wide == 0.0));
-            rows += match open {
-                true => 1.0,
-                false => (wide / self.room - 0.02).ceil().max(1.0),
-            };
+            rows += self.rows(wide);
             across = across.max(if open { wide } else { wide.min(self.room) });
         }
         let high = rows * size * LINE;
@@ -185,11 +192,51 @@ impl Lines {
         } else {
             self.before += high;
         }
-        rows - empty
     }
 }
 
-/// The paragraphs of a text that show something.
+/// A line in hand, up to a break or the end of its paragraph.
+#[derive(Default)]
+struct Hand {
+    line: Line,
+    /// The size of its largest letters, and how many of them are not bold and are.
+    size: Option<i32>,
+    heavy: [usize; 2],
+    /// Whether another one stands above it in its paragraph.
+    soft: bool,
+}
+
+impl Hand {
+    fn new(at: usize, soft: bool) -> Self {
+        let line = Line {
+            at,
+            formula: true,
+            ..Line::default()
+        };
+        Self {
+            line,
+            soft,
+            ..Self::default()
+        }
+    }
+
+    /// Add it to those of its text if one sees something of it. It is as wide as so many letters of the
+    /// height 1.
+    fn end(self, wide: f64, lines: &Lines, said: &mut Vec<Line>) {
+        let Some(size) = self.size.map(|size| f64::from(size) * lines.fit) else {
+            return;
+        };
+        let line = Line {
+            size: (size / 10.0).round() as u32,
+            bold: self.heavy[1] > self.heavy[0],
+            rows: lines.rows(wide * size * UNIT),
+            ..self.line
+        };
+        slide_titles::add(said, line, self.soft);
+    }
+}
+
+/// The lines of a text that show something.
 #[derive(Default)]
 pub(super) struct Said {
     pub lines: Vec<Line>,
@@ -205,7 +252,7 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
     read(shape, usual, frame, None)
 }
 
-/// The same, and what the text says in each paragraph.
+/// The same, and what the text says in each line.
 pub(super) fn read(
     shape: &str,
     usual: &Style,
@@ -229,9 +276,8 @@ pub(super) fn read(
     // The size of the run in hand, the largest one of the paragraph and that of its blanks, and the widths
     // of its lines.
     let (mut own, mut size, mut blank, mut widths) = (None, None, None, Vec::new());
-    // The paragraph for `said`, the weight of the run in hand, how many letters are bold and how many are
-    // not, and how many formulas are open.
-    let (mut line, mut weight, mut heavy, mut formula) = (Line::default(), None, [0; 2], 0usize);
+    // The line for `said`, the weight of the run in hand, and how many formulas are open.
+    let (mut hand, mut weight, mut formula) = (Hand::default(), None, 0usize);
     let mut from = 0;
     while let Ok(event) = tags.read_event() {
         let alone = matches!(event, Event::Empty(_));
@@ -260,12 +306,7 @@ pub(super) fn read(
                     (level, lean, size, blank) = (0, None, None, None);
                     widths.clear();
                     widths.push(0.0);
-                    heavy = [0; 2];
-                    line = Line {
-                        at: start,
-                        formula: true,
-                        ..Line::default()
-                    };
+                    hand = Hand::new(start, false);
                     if alone {
                         lines.add(&widths, lines.usual(level), false, None);
                     }
@@ -289,12 +330,16 @@ pub(super) fn read(
                 }
                 "endParaRPr" => blank = number(&tag, "sz").filter(|size| *size > 0).or(blank),
                 "br" => {
+                    if let Some(said) = &mut said {
+                        let next = Hand::new(start, hand.soft || hand.size.is_some());
+                        let wide = widths.last().copied().unwrap_or_default();
+                        std::mem::replace(&mut hand, next).end(wide, &lines, &mut said.lines);
+                    }
                     widths.push(0.0);
-                    line.text.push(' ');
                 }
                 "t" => text = true,
                 "oMath" if !alone => formula += 1,
-                "buChar" | "buAutoNum" | "buBlip" => line.listed = true,
+                "buChar" | "buAutoNum" | "buBlip" => hand.line.listed = true,
                 "normAutofit" => {
                     let scale = number(&tag, "fontScale").filter(|scale| *scale > 0);
                     lines.fit = f64::from(scale.unwrap_or(100_000)) / 100_000.0;
@@ -309,13 +354,15 @@ pub(super) fn read(
                 if words.trim().is_empty() {
                     blank = own.or(blank);
                 } else {
-                    size = size.max(Some(own.unwrap_or(lines.usual(level))));
-                    line.formula &= formula > 0;
+                    let own = Some(own.unwrap_or(lines.usual(level)));
+                    size = size.max(own);
+                    hand.size = hand.size.max(own);
+                    hand.line.formula &= formula > 0;
                 }
                 if said.is_some() {
-                    line.text.push_str(&words);
+                    hand.line.text.push_str(&words);
                     let bold = weight.or(lines.style.levels[level].bold) == Some(true);
-                    heavy[usize::from(bold)] += words.len();
+                    hand.heavy[usize::from(bold)] += words.len();
                 }
             }
             // A sign that the markup names, such as `&amp;`.
@@ -323,7 +370,7 @@ pub(super) fn read(
                 if let Some(width) = widths.last_mut() {
                     *width += wide('&');
                 }
-                line.text.push('&');
+                hand.line.text.push('&');
             }
             Event::End(tag) => match tag.local_name().as_ref() {
                 "t" => text = false,
@@ -331,14 +378,10 @@ pub(super) fn read(
                 "p" => {
                     let lean = lean.or(lines.style.levels[level].lean);
                     let high = size.or(blank).unwrap_or(lines.usual(level));
-                    let rows = lines.add(&widths, high, size.is_some(), lean);
-                    if let (Some(said), Some(_)) = (&mut said, size) {
-                        said.lines.push(Line {
-                            size: (f64::from(high) * lines.fit / 10.0).round() as u32,
-                            bold: heavy[1] > heavy[0],
-                            rows,
-                            ..std::mem::take(&mut line)
-                        });
+                    lines.add(&widths, high, size.is_some(), lean);
+                    if let Some(said) = &mut said {
+                        let wide = widths.last().copied().unwrap_or_default();
+                        std::mem::take(&mut hand).end(wide, &lines, &mut said.lines);
                     }
                 }
                 _ => {}
