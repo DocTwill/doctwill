@@ -445,10 +445,11 @@ def naming_tables(graph, lookup):
         head = heads.get(at)
         heads.update(dict.fromkeys(chain, head))
         first = table_of(head) if head else None
+        if not first or first["columns"] != table["columns"]:
+            continue
         # The same names printed again are the header of this part.
-        if first and first["columns"] == table["columns"]:
-            if not table["header_rows"] or table["headers"] != first["headers"]:
-                found[key] = lookup[head].source["table_index"]
+        if not table["header_rows"] or table["headers"] != first["headers"]:
+            found[key] = lookup[head].source["table_index"]
     return found
 
 
