@@ -105,6 +105,8 @@ struct Cell {
     top: usize,
     bottom: usize,
     kind: Shown,
+    /// Whether it is a letter such as `X` or `[c]`, which can stand in the place of a number.
+    letter: bool,
 }
 
 impl Cell {
@@ -220,13 +222,14 @@ impl<'a> Lines<'a> {
                 let (right, bottom) = anchor(top, column).map_or((column, top), |m| {
                     (column + m.colspan.max(1) - 1, top + m.rowspan.max(1) - 1)
                 });
-                let kind = Shown::of(text);
+                let mut word = text.trim().trim_matches(['[', ']', '(', ')']).chars();
                 line.push(Cell {
                     column,
                     right,
                     top,
                     bottom,
-                    kind,
+                    kind: Shown::of(text),
+                    letter: word.next().is_some_and(char::is_alphabetic) && word.next().is_none(),
                 });
             }
             line.extend(tall);
@@ -495,22 +498,23 @@ impl<'a> Lines<'a> {
 fn values(cells: &[Vec<Cell>]) -> Vec<Vec<Option<Shown>>> {
     let ends = cells.iter().filter_map(|line| line.last());
     let columns = ends.map(|cell| cell.right + 1).max().unwrap_or(0);
-    let mut seen = vec![(0, 0, None); columns];
+    let mut seen = vec![(0, 0, 0, None); columns];
     let mut values = vec![vec![None; columns]];
     for (row, line) in cells.iter().enumerate().rev() {
         for cell in line.iter().filter(|cell| cell.top == row) {
             let text = cell.kind == Shown::Text;
             let right = if text { cell.column } else { cell.right };
-            for (all, found, kind) in &mut seen[cell.column..=right] {
-                *all += usize::from(cell.kind != Shown::Nothing);
+            for (all, letters, found, kind) in &mut seen[cell.column..=right] {
+                *letters += usize::from(cell.letter);
+                *all += usize::from(cell.kind != Shown::Nothing && !cell.letter);
                 if matches!(cell.kind, Shown::Number | Shown::Year | Shown::Date) {
                     *found += 1;
                     *kind = kind.filter(|&k| k == Shown::Number).or(Some(cell.kind));
                 }
             }
         }
-        let most = |&(all, found, kind): &(usize, usize, Option<Shown>)| {
-            kind.filter(|_| found * 3 >= all * 2)
+        let most = |&(all, letters, found, kind): &(usize, usize, usize, Option<Shown>)| {
+            kind.filter(|_| found * 3 >= all * 2 && found * 4 >= all + letters)
         };
         values.push(seen.iter().map(most).collect());
     }

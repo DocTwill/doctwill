@@ -72,6 +72,13 @@ def read(tmp_path, rows):
             ["Fund", "Value", "Change"],
             [1],
         ),
+        # Letters in the place of numbers that do not apply or are secret.
+        (
+            ["Site|2023||2024", "|Full|Part|Full|Part", "Ulm|5|6|7|8", "Jena|X|7|[c]|X", "Hof|8|X|7|X"]
+            + ["Celle|X|[c]|X|6"],
+            ["Site", "2023 / Full", "2023 / Part", "2024 / Full", "2024 / Part"],
+            [1, 2],
+        ),
     ],
 )
 def test_the_rows_that_name_the_columns(tmp_path, rows, names, header):
