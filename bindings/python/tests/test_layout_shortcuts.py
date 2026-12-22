@@ -4,7 +4,7 @@ import random
 import re
 from statistics import median
 
-from doctwill import structure
+from doctwill import _index, structure
 from doctwill.layout import _NUMERIC_FIELD, DocumentGraph, _field_runs
 
 
@@ -197,3 +197,26 @@ def test_the_lines_of_a_document_are_listed_when_somebody_asks():
     assert asked == [True]
     whole = structure.Lines(list(blocks()))
     assert told == [whole.joined(at) for at in (1, 0, 2, 3)] and True in told
+
+
+def test_links_are_looked_for_only_where_one_can_be_left():
+    def plain(text):
+        lines, code = text.split("\n"), False
+        for i, line in enumerate(lines):
+            if _index._FENCE.match(line):
+                code = not code
+            elif not code:
+                line = _index._LINK.sub(_index._label, _index._LINK.sub(_index._label, line))
+                lines[i] = _index._AFTER.sub(
+                    lambda target: _index._title("", target[2]) + _index._apart(target), line
+                )
+        return "\n".join(lines)
+
+    parts = ["[", "]", "(", ")", "](", "![", "a b", "https://a.b/c", "/x", ' "T"', " ", "\n", "\n```\n", "|"]
+    parts += ["[a](/b)", '[![p](/q "P")](https://r.s)', "[[1]](/c)", "[](mailto:a@b.c)", "[x](y)"]
+    draw = random.Random(11)
+    texts = ["".join(draw.choices(parts, k=draw.randint(1, 12))) for _ in range(6000)]
+    left = [_index.unlinked(text) for text in texts]
+    assert left == [plain(text) for text in texts]
+    assert _index.unlinked('[![p](/q "Q")](https://r.s) [[1]](/c)') == 'p "Q" [[1]]'
+    assert sum(a != b for a, b in zip(texts, left, strict=True)) > 1000
