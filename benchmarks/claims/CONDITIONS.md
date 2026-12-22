@@ -525,9 +525,11 @@ On 22 December 2026, before any score of 0.3.2 (E3, the check of set E's languag
 to `_NOT_GIVEN` only, each written from the language and tested on made-up sentences in `test_faults.py` (refusals that
 must be found, answers with the same words that must not): for the languages of set E that it did not know (Bengali,
 Icelandic, Macedonian, Afrikaans) and a second common form for those it knew in one form only (German, French, Italian,
-Romanian, Polish, Slovak, Croatian and Serbian, Bulgarian, Mongolian, Greek, Turkish, Danish, Norwegian, Hebrew). Nothing
-else in the grader changed. The grader's
-hash is now `15803612e550f43de10784d27473d616f14f7771437402480fac3165b0c9bf2e`.
+Romanian, Polish, Slovak, Croatian and Serbian, Bulgarian, Mongolian, Greek, Turkish, Danish, Norwegian, Hebrew). In
+Bulgarian, Greek and Hebrew, "does not contain / include / provide" counts as a refusal only with the source named before
+it, as in the other languages ("the contract does not contain a penalty" is an answer); and `_FILLER` knows the words for
+"unfortunately" in Bengali, Icelandic, Macedonian and Afrikaans. Nothing else in the grader changed. The grader's
+hash is now `ffab633bf4953f4116400c225c78c1a68291f5a7d96eeb0deec91d818928f3c8`.
 
 ## The text a person sees: references of the held-out files, made before the frozen head (decided on 17 December 2026, before any score)
 

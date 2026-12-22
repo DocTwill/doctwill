@@ -160,6 +160,15 @@ REFUSALS = [
     "Dit kan nie uit die gegewe uittreksels bepaal word nie.",
     "নথিতে দাম উল্লেখ করা নেই।",
     "প্রদত্ত অংশ থেকে এটি নির্ধারণ করা সম্ভব নয়।",
+    # E3, second part: "does not contain" with the source named; "unfortunately" in Bengali, Icelandic, Macedonian, Afrikaans
+    "Документът не съдържа информация за цената.",
+    "Το έγγραφο δεν περιέχει πληροφορίες για την τιμή.",
+    "המסמך אינו כולל מידע על המחיר.",
+    "দুর্ভাগ্যবশত, নথিতে দাম উল্লেখ করা নেই।",
+    "Því miður, skjalið tilgreinir ekki verðið.",
+    "За жал, документот не ја наведува цената.",
+    "Нажалост, ова не може да се утврди од текстот.",
+    "Ongelukkig, die dokument noem nie die prys nie.",
 ]
 ANSWERS = [
     "Ward 5",
@@ -212,6 +221,12 @@ ANSWERS = [
     "Die prys sluit nie BTW in nie.",
     "নথিতে দাম ৫০০ টাকা উল্লেখ করা হয়েছে।",
     "দামের মধ্যে ভ্যাট অন্তর্ভুক্ত নেই।",
+    # E3, second part: "does not contain / include" without the source is an answer; a filler before an answer too
+    "Договорът не съдържа неустойка.",
+    "Η σύμβαση δεν περιέχει ρήτρα.",
+    "המחיר לא כולל מע״מ.",
+    "Ongelukkig, die prys is 500 rand.",
+    "Því miður er verðið 500 krónur.",
 ]
 
 
