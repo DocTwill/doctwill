@@ -710,7 +710,7 @@ def test_a_small_file_does_not_fill_the_memory(make, size, told):
     more.append((0x00EB, atom(0xF, 0xF000, atom(0xF, 0xF001, blip))))
     data = book(*make(), more=places(0), tail=more)
     most = 1 << 26
-    package, _, warnings = doctwill._native.xls_package(data, [256, 10_000_000, 100_000, 100_000, most], True)
+    package, warnings = doctwill._native.xls_package(data, [256, 10_000_000, 100_000, 100_000, most], True)
     # The texts that cells share take 60,000 letters of it.
     assert len(package) < size + 70_000
     said = "Some formulas or values of charts are left out: the file repeats more than "

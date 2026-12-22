@@ -355,7 +355,6 @@ impl Sheets {
         frame.write(&mut self.parts)?;
         Ok(Book {
             package: self.parts.finish()?,
-            centered: Vec::new(),
             warnings: Vec::new(),
         })
     }

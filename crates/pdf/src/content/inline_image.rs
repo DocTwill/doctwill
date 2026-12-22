@@ -14,6 +14,7 @@ use crate::lexer::skip_ws;
 use crate::object::Object;
 use crate::parser::parse_object;
 use memchr::memmem;
+use std::cell::Cell;
 use std::ops::Range;
 
 /// Bytes behind `EI` that must be plain text. A byte of a packed picture is
@@ -38,16 +39,44 @@ pub struct InlineData {
 /// The data of the picture whose entries stand between `BI` and `ID`. `entries`
 /// ends where that `ID` begins. `None` if no `EI` follows.
 pub fn inline_data(stream: &[u8], entries: Range<usize>) -> Option<InlineData> {
-    let id = (entries.end + 2).min(stream.len());
-    let entries = &stream[entries.start.min(entries.end)..entries.end];
-    if let Some(found) = of_stated_length(stream, id, entries) {
-        return Some(found);
+    InlinePictures::default().data(stream, entries)
+}
+
+/// The pictures of one stream, asked for one behind the other. Each part of the
+/// stream that is asked with has the same end. So once an `EI` is looked for in
+/// vain, there is none behind any later picture, and nothing is read again.
+#[derive(Default)]
+pub struct InlinePictures {
+    /// Whether no `EI` is left, for any picture and for one packed as text.
+    none_left: [Cell<bool>; 2],
+}
+
+impl InlinePictures {
+    /// See [`inline_data`].
+    pub fn data(&self, stream: &[u8], entries: Range<usize>) -> Option<InlineData> {
+        let id = (entries.end + 2).min(stream.len());
+        let entries = &stream[entries.start.min(entries.end)..entries.end];
+        if let Some(found) = of_stated_length(stream, id, entries) {
+            return Some(found);
+        }
+        let packed_as_text = [&b"/A85"[..], b"/ASCII85Decode"]
+            .iter()
+            .any(|name| memmem::find(entries, name).is_some());
+        let none_left = &self.none_left[usize::from(packed_as_text)];
+        if none_left.get() {
+            return None;
+        }
+        let found = up_to_an_end(stream, id, packed_as_text);
+        none_left.set(found.is_none());
+        found
     }
+}
+
+/// The data of a picture up to the first `EI` that can be its end. `id` is the
+/// place behind the operator `ID`.
+fn up_to_an_end(stream: &[u8], id: usize, packed_as_text: bool) -> Option<InlineData> {
     let white = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let start = id + stream[id..].iter().take_while(|b| white(b)).count();
-    let packed_as_text = [&b"/A85"[..], b"/ASCII85Decode"]
-        .iter()
-        .any(|name| memmem::find(entries, name).is_some());
     let mut ends = memmem::find_iter(&stream[id..], b"EI")
         .map(|at| id + at)
         .filter(|&at| ends_data(stream, start, at, packed_as_text));

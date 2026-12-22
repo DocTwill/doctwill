@@ -26,6 +26,8 @@ const SIGNS: [[char; 3]; 5] = [
     ['(', '⁽', '₍'],
     [')', '⁾', '₎'],
 ];
+/// The length of a tag that opens.
+const TAG: usize = Script::Raised.tags()[0].len();
 /// Units that people write with a digit behind them, as in `km2` and `s-1`. Any single letter is
 /// taken for one, as in `m2`, `x2` and `R2`.
 const UNITS: [&str; 34] = [
@@ -48,6 +50,15 @@ impl Script {
         match self {
             Self::Raised => ["\u{fdd2}", "\u{fdd3}"],
             Self::Lowered => ["\u{fdd4}", "\u{fdd5}"],
+        }
+    }
+
+    /// What the `vertAlign` of a run says in the parts of an Office package.
+    pub fn named(value: &str) -> Option<Self> {
+        match value {
+            "superscript" => Some(Self::Raised),
+            "subscript" => Some(Self::Lowered),
+            _ => None,
         }
     }
 
@@ -215,6 +226,52 @@ pub fn uncut(start: &str) -> Cow<'_, str> {
     }
 }
 
+/// Where a text with tags can end early: at `end`, or in front of the raised or lowered text that
+/// `end` is in, for `10<sup>1` is not `10<sup>12</sup>`. Zero where the text begins with it.
+pub fn border(text: &str, end: usize) -> usize {
+    let head = &text[..end];
+    let inside = [Script::Raised, Script::Lowered].into_iter();
+    let inside = inside.filter_map(|script| {
+        let [open, close] = script.tags();
+        let at = head.rfind(open)?;
+        (!head[at..].contains(close)).then_some(at)
+    });
+    // A tag can be cut in two as well.
+    let torn = head.rfind('<').filter(|at| {
+        let tag = &text.as_bytes()[*at..];
+        let tag = &tag[..tag.len().min(TAG)];
+        at + TAG > end
+            && [b"<sup>", b"<sub>"]
+                .iter()
+                .any(|open| open.starts_with(tag))
+    });
+    inside.chain(torn).min().unwrap_or(end)
+}
+
+/// The start of a text with tags, up to `end` or the [border] before it. Where the text begins with
+/// raised or lowered text that goes on behind `end`, the words of that stay, without their tag.
+pub fn start(text: &str, end: usize) -> &str {
+    let at = border(text, end);
+    if at > 0 || end <= TAG {
+        return &text[..at];
+    }
+    let own = &text[TAG..end];
+    let torn = own
+        .rfind('<')
+        .filter(|&at| "</su".starts_with(&own[at..]) || own[at..].starts_with("</su"));
+    &own[..torn.unwrap_or(own.len())]
+}
+
+/// Whether each tag in a part of a text has its partner there.
+pub fn whole(text: &str) -> bool {
+    [Script::Raised, Script::Lowered].iter().all(|script| {
+        let [open, close] = script.tags();
+        let mut parts = text.rsplit(close);
+        let last = parts.next().unwrap_or_default();
+        !last.contains(open) && parts.all(|part| part.contains(open))
+    })
+}
+
 /// The pieces of a text with marks. A mark without its partner is left out: a file that holds one
 /// itself then opens no tag that nothing closes.
 pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
@@ -314,6 +371,10 @@ fn level(text: &str) -> Cow<'_, str> {
     out.into()
 }
 
+/// A power, the index of a formula and the mark of a note have no more letters than this. A longer
+/// text is small print: nobody takes it for a part of the number before it.
+const LONG: usize = 128;
+
 /// The same text with marks only where they say something. Files split one raised text into several
 /// runs and raise the blanks beside it, and some text is raised by [custom](customary) or as
 /// [small print](small_print).
@@ -352,7 +413,8 @@ pub fn settled(text: &str) -> Cow<'_, str> {
             out.push_str(&part[..start]);
             let below = line.get(i + 1).map_or("", |(_, text)| text);
             let after = part[end..].chars().chain(below.chars()).next();
-            match customary(script, &out, inner, after) {
+            let long = inner.chars().nth(LONG).is_some();
+            match long || customary(script, &out, inner, after) {
                 true => out.push_str(inner),
                 false => out.push_str(&script.mark(inner)),
             }
@@ -685,6 +747,10 @@ mod tests {
         ] {
             assert_eq!(settled(&m(text)), m(settled_text), "{text}");
         }
+        // Small print behind a word
+        let text = |letters: usize| m(&format!("a^{}^", "é ".repeat(letters / 2)));
+        assert_eq!(settled(&text(128)).matches(MARKS).count(), 2);
+        assert_eq!(settled(&text(132)).matches(MARKS).count(), 0);
     }
 
     #[test]
@@ -754,6 +820,44 @@ mod tests {
         let text = m("a^b c^  d~e~ ^f\ng^");
         let words: Vec<_> = words(&text).map(str::to_owned).collect();
         assert_eq!(words, ["a^b c^", "d~e~", "^f\ng^"].map(m));
+    }
+
+    #[test]
+    fn a_text_with_tags_ends_early_only_outside_of_them() {
+        let text = "Output of 10<sup>12</sup> t<sub>1</sub>";
+        for end in 0..=text.len() {
+            let expected = match end {
+                13..25 => "Output of 10",
+                28..39 => "Output of 10<sup>12</sup> t",
+                _ => &text[..end],
+            };
+            assert_eq!(start(text, end), expected, "{end}");
+        }
+        // The words of a raised text that begins the whole stay, without a part of its tags.
+        let text = "<sup>As of May</sup> 1,234";
+        for (end, expected) in [
+            (3, ""),
+            (5, ""),
+            (10, "As of"),
+            (15, "As of May"),
+            (18, "As of May"),
+            (20, "<sup>As of May</sup>"),
+        ] {
+            assert_eq!(start(text, end).trim_end(), expected, "{end}");
+        }
+        for (text, expected) in [
+            ("m<sup>2</sup> and CO<sub>2</sub>", true),
+            ("no tag, 2 < 3", true),
+            ("m<sup>2</sup", false),
+            ("m<sup>2", false),
+            ("p>2</sup> and", false),
+            ("2</sup> and m<sup>3", false),
+        ] {
+            assert_eq!(whole(text), expected, "{text}");
+        }
+        // The rest of a text that was read only so far
+        assert_eq!(start("10<su", 5), "10");
+        assert_eq!(start("a < b", 3), "a <");
     }
 
     #[test]
