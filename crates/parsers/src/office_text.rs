@@ -287,19 +287,7 @@ impl Writer {
             return String::new();
         }
         let Some(kind) = note.marker.as_deref() else {
-            let mark = self.mark(endnote, note.id);
-            let body = body.join("\n\n");
-            let mut text = format!("{mark}: ");
-            for (at, line) in body.trim_start().split('\n').enumerate() {
-                // Deeper lines belong to the note in Markdown, also those of a table or a list.
-                text.push_str(match at {
-                    0 => "",
-                    _ if line.trim().is_empty() => "\n",
-                    _ => "\n    ",
-                });
-                text.push_str(line);
-            }
-            return text;
+            return self::note(&self.mark(endnote, note.id), &body.join("\n\n"));
         };
         let body = body.join("\n\n");
         // A comment says who made it. Other notes of this form carry only the
@@ -586,6 +574,20 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
         out.push(InlineContent::Text(span));
     }
     *content = out;
+}
+
+/// A note in Markdown. Deeper lines belong to it, also those of a table or a list.
+pub(crate) fn note(mark: &str, body: &str) -> String {
+    let mut text = format!("{mark}: ");
+    for (at, line) in body.trim_start().split('\n').enumerate() {
+        text.push_str(match at {
+            0 => "",
+            _ if line.trim().is_empty() => "\n",
+            _ => "\n    ",
+        });
+        text.push_str(line);
+    }
+    text
 }
 
 /// RTF and Word render a comment with the same label and escapes.

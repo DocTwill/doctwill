@@ -52,7 +52,7 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
-pub(crate) use text::comment_marker;
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
