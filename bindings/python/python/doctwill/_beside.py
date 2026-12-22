@@ -239,7 +239,7 @@ def headless(text, head):
 
 def _places(lookup, keys, body):
     """Where each block stands in a text: on its own lines, on the line above the rows of a table that joins it with
-    others, such as a caption behind the heading, or in all of it where the text words it otherwise."""
+    others, such as the two lines of a caption, or in all of it where the text words it otherwise."""
     out, at = [], 0
     for key in keys:
         text = lookup[key].line

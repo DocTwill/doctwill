@@ -54,8 +54,8 @@ def test_each_passage_names_its_sheet_title_and_columns_and_cites_its_rows(book)
     row = 3
     for chunk in chunks:
         assert count_tokens(chunk["text"]) <= 150
-        lead, names, rule, *rows = chunk["text"].split("\n")
-        assert lead == "# Depot › Stock of pumps"
+        lead, title, names, rule, *rows = chunk["text"].split("\n")
+        assert (lead, title) == ("# Depot", "Stock of pumps")
         assert names == "| Part | Place | Units |" and rule == "| --- | --- | --- |"
         source, (first, last) = chunk["evidence"][0], chunk["data"]["rows"]
         # The names stand in row 3 of the sheet, and only the first passage cites them.
@@ -140,3 +140,36 @@ def test_any_measure_bounds_the_passages(book):
     copy = pickle.loads(pickle.dumps(graph))
     assert copy.to_dict() == graph.to_dict()
     assert all("| Part | Place | Units |" in c.text for c in copy.chunks(400) if "P-3" in c.text)
+
+
+def _yard(path, rows, line=None, size=600):
+    """A page with a heading, a line if there is one, and a table, whose first row names its columns."""
+    if path.suffix == ".html":
+        cells = ["".join(f"<{'td' if n else 'th'}>{cell}</{'td' if n else 'th'}>" for cell in row) for n, row in enumerate(rows)]
+        table = "".join(f"<tr>{row}</tr>" for row in cells)
+        path.write_text(f"<h1>Stock of the harbour</h1>{f'<p>{line}</p>' if line else ''}<table>{table}</table>")
+    elif path.suffix == ".md":
+        first, *others = (f"| {' | '.join(row)} |" for row in rows)
+        table = "\n".join([first, "| --- " * len(rows[0]) + "|", *others])
+        path.write_text(f"# Stock of the harbour\n\n{f'{line}{chr(10) * 2}' if line else ''}{table}\n")
+    else:
+        file = pytest.importorskip("docx").Document()
+        file.add_heading("Stock of the harbour", 1)
+        if line:
+            file.add_paragraph(line)
+        table = file.add_table(len(rows), len(rows[0]))
+        for n, row in enumerate(rows):
+            for cell, text in zip(table.rows[n].cells, row, strict=True):
+                cell.text = text
+        file.save(path)
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    return [packet["text"] for packet in item.chunks]
+
+
+@pytest.mark.parametrize("ending", [".html", ".md", ".docx"])
+def test_each_part_of_a_large_table_has_the_heading_and_the_line_above_it(tmp_path, ending):
+    rows = [("Goods", "Yard"), *((f"Load {n}", f"Yard {n * 7}") for n in range(200))]
+    texts = _yard(tmp_path / f"a{ending}", rows, "Counted in spring")
+    assert len(texts) > 2
+    for text in texts:
+        assert text.startswith("# Stock of the harbour\nCounted in spring\n| Goods | Yard |\n"), text[:90]

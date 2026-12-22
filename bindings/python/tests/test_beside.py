@@ -403,7 +403,7 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
 
 
 def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
-    """The heading and the caption can stand on one line."""
+    """The caption stands on a line of its own below the heading, and the search finds it with the rows."""
     html = (
         f"<h1>Stock of the depot</h1><p>{long('Coal', 90)}</p>"
         "<table><caption>Table 1: Stock at the end of May</caption><tr><th>Item</th><th>Pieces</th></tr>"
@@ -414,11 +414,29 @@ def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
     (packet,) = item.chunks
     spans = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
     ids = {e["kind"]: e["id"] for e in packet["evidence"]}
-    title = "# Stock of the depot › Table 1: Stock at the end of May"
+    title = "Table 1: Stock at the end of May"
     assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
     (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
     assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
-    assert title.removeprefix("# ") in unit["text"].split("\n") and "#" not in unit["text"]
+    assert unit["text"].startswith(f"Stock of the depot\n{title}\n") and "#" not in unit["text"]
+
+
+def test_both_lines_of_a_caption_are_cited_with_the_line_that_joins_them(tmp_path):
+    file = pytest.importorskip("docx").Document()
+    file.add_heading("Stock of the depot", 1)
+    file.add_paragraph(long("Coal", 90))
+    file.add_paragraph("Table 1: Stock at the end of May", style="Caption")
+    file.add_paragraph("In pieces")
+    table = file.add_table(3, 2)
+    for row, texts in zip(table.rows, (("Item", "Pieces"), ("Bolt M8", "4120"), ("Nut M8", "3975")), strict=True):
+        for cell, text in zip(row.cells, texts, strict=True):
+            cell.text = text
+    file.save(tmp_path / "stock.docx")
+    (item,) = doctwill.ingest(tmp_path / "stock.docx")
+    (packet,) = item.chunks
+    title = "**Table 1: Stock at the end of May** In pieces"
+    shown = [packet["text"][slice(*e["span"])] for e in packet["evidence"]]
+    assert shown[2:] == [title, title] and shown[1].startswith(f"{title}\n| Item | Pieces |")
 
 
 def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
@@ -590,8 +608,9 @@ def test_a_small_chart_shares_its_passage_with_the_text_of_its_slide(tmp_path, w
     assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in packet.units)
 
 
+@pytest.mark.parametrize("top", [1.2, 6.9])
 @pytest.mark.parametrize("words", ["", "The yards after the storm.", LONG.strip()])
-def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words):
+def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words, top):
     charts, enums, util = (
         pytest.importorskip(f"pptx.{name}") for name in ("chart.data", "enum.chart", "util")
     )
@@ -600,7 +619,7 @@ def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words):
     slide.shapes.title.text = "Yards"
     towns = ("Aldby", "Borve", "Corrie")
     if words:
-        slide.shapes.add_textbox(*(util.Inches(x) for x in (1, 1.2, 8, 0.6))).text_frame.text = words
+        slide.shapes.add_textbox(*(util.Inches(x) for x in (1, top, 8, 0.6))).text_frame.text = words
     for n, town in enumerate(towns):
         data = charts.CategoryChartData()
         data.categories = [f"{town} east", f"{town} west"]
