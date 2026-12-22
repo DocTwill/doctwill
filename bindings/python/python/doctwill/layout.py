@@ -888,19 +888,31 @@ def _word_pages(graph, path):
                 b.source["pagination"] = "libreoffice"
 
 
-def _slides(graph, path, ocr, include_notes, native=None):
+def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     from ._deck import Presentation
     from ._native import Loader
     from ._slide_blocks import by_slide, group_labels, label
     from .workbook.package import flagged, truth
 
-    if native is None:
+    def held():
+        if not isinstance(path, Path):
+            return path.getvalue()
+        # One byte more than the reader takes shows that a file is too large.
+        with path.open("rb") as stream:
+            return stream.read((64 << 20) + 1)
+
+    if native is not None:
+        # The passages of a deck name the values of a table as those of the other formats do. A graph that
+        # was read by itself keeps the plain rows of its blocks.
+        graph._native, graph._ids = native, {}
+    else:
         loader = Loader(include_table_cells=True)
-        native = (
-            loader.load(path)
-            if isinstance(path, Path)
-            else loader.load_bytes(graph.filename, path.getvalue())
-        )
+        if include_notes:
+            native, notes = loader._deck(graph.filename, held())
+        elif isinstance(path, Path):
+            native = loader.load(path)
+        else:
+            native = loader.load_bytes(graph.filename, held())
     if native.metadata.get("package_recovered"):
         from ._native import _DeckArchive, _recover_package
 
@@ -908,11 +920,7 @@ def _slides(graph, path, ocr, include_notes, native=None):
         if not isinstance(path, _DeckArchive):
             import io
 
-            if isinstance(path, Path):
-                with path.open("rb") as stream:
-                    data = stream.read((64 << 20) + 1)
-            else:
-                data = path.getvalue()
+            data = held()
             if hashlib.sha256(data).hexdigest() == graph.digest:
                 result = _recover_package(data, "slides.pptx", 256 << 20)
                 if result is None:
@@ -921,6 +929,7 @@ def _slides(graph, path, ocr, include_notes, native=None):
             elif isinstance(path, Path):
                 raise ValueError("Presentation changed during extraction")
     readings = by_slide(native)
+    spoken = dict(notes) if include_notes else {}
     deck = Presentation(str(path) if isinstance(path, Path) else path)
     pending = []
 
@@ -987,7 +996,11 @@ def _slides(graph, path, ocr, include_notes, native=None):
                     parent = group
             if block.kind == "heading":
                 parent = None
+            if graph._native is not None and block.table is not None:
+                source = {**source, "table_index": block.table}
             bid = graph.add(block.kind, block.text, source, parent, **block.attributes)
+            if graph._native is not None:
+                graph._ids[block.index] = bid
             if "shape" in source:
                 ids[source["shape"]] = bid
             if block.kind == "heading":
@@ -1010,15 +1023,8 @@ def _slides(graph, path, ocr, include_notes, native=None):
         for a, b in pending:
             if a in ids and b in ids:
                 graph.link(ids[a], "connected_to", ids[b])
-        if include_notes:
-            note = (
-                slide.notes_slide.notes_text_frame.text
-                if slide.has_notes_slide and slide.notes_slide.notes_text_frame
-                else None
-            )
-            if note and note.strip():
-                # A line break within a paragraph of the notes is a line of the passage.
-                graph.add("notes", note.replace("\v", "\n"), {"type": "notes", "slide": number})
+        if note := spoken.get(number):
+            graph.add("notes", note, {"type": "notes", "slide": number})
     # Fixed text from a layout or master belongs to the document. A slide
     # without a readable shape tree still has its native slide citation.
     for blocks in readings.values():

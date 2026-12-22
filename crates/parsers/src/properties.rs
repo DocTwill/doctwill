@@ -15,7 +15,10 @@ const ATTACHMENTS: usize = 100;
 
 /// Publish the values that are set. The order of the first argument decides
 /// when a file states a property twice.
-fn publish<'a>(out: &mut Builder, stated: impl IntoIterator<Item = (&'static str, &'a str)>) {
+pub(crate) fn publish<'a>(
+    out: &mut Builder,
+    stated: impl IntoIterator<Item = (&'static str, &'a str)>,
+) {
     let mut fields = Map::new();
     for (key, value) in stated {
         let clean = value.replace(|c: char| c.is_control(), " ");
@@ -31,6 +34,51 @@ fn publish<'a>(out: &mut Builder, stated: impl IntoIterator<Item = (&'static str
     if !fields.is_empty() {
         out.field("properties", fields);
     }
+}
+
+/// What a Markdown file says about itself at its beginning, in values of one line.
+pub(crate) fn front_matter(out: &mut Builder, text: &str) {
+    let Some((sign, lines)) = doctwill_layout::front_matter(text) else {
+        return;
+    };
+    let stated = lines.filter_map(|line| {
+        let (key, value) = line.split_once(sign)?;
+        let key = match key.trim_end().to_ascii_lowercase().as_str() {
+            "title" => "title",
+            "author" | "authors" => "author",
+            "description" => "description",
+            "date" => "created",
+            "lastmod" | "updated" => "modified",
+            "keywords" => "keywords",
+            "category" => "category",
+            _ => return None,
+        };
+        Some((key, scalar(value.trim())?))
+    });
+    let stated: Vec<_> = stated.collect();
+    let stated = stated.iter().map(|(key, value)| (*key, value.as_str()));
+    publish(out, stated);
+}
+
+/// A text of YAML or TOML in one line. None for lists and for texts that go on below.
+fn scalar(value: &str) -> Option<String> {
+    if let Some(text) = value.strip_prefix('\'') {
+        let text = text.replace("''", "\u{0}");
+        let (text, _) = text.split_once('\'')?;
+        return Some(text.replace('\u{0}', "'"));
+    }
+    if let Some(text) = value.strip_prefix('"') {
+        let (mut out, mut signs) = (String::new(), text.chars());
+        loop {
+            match signs.next()? {
+                '"' => return Some(out),
+                '\\' => out.push(signs.next().map(|c| if c == 'n' { ' ' } else { c })?),
+                c => out.push(c),
+            }
+        }
+    }
+    let text = value.split(" #").next().unwrap_or_default().trim_end();
+    (!text.starts_with(['|', '>', '[', '{', '&', '*', '!', '#'])).then(|| text.to_owned())
 }
 
 /// An Office Open XML or OpenDocument package.

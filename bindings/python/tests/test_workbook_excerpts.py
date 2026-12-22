@@ -121,15 +121,18 @@ def test_a_second_table_of_a_passage_says_its_sheet(tmp_path):
 
 def test_names_that_take_too_much_leave_the_nearest(tmp_path):
     title = "Bestand der Lager im Norden und im Süden"
-    long = [f"Spalte {i} " + "mit einem sehr langen Namen " * 3 for i in range(14)]
+    # So many names that they have no room even where each one is short
+    long = [f"{i}. Spalte mit einem sehr langen Namen" for i in range(70)]
 
     def build(book, bold):
         sheet = book.add_worksheet("Blatt")
         sheet.write("A1", title, bold)
         sheet.write_row("A3", long, bold)
         for row in range(80):
-            sheet.write_row(row + 3, 0, [f"Zeile {row} {i}" for i in range(14)])
+            sheet.write_row(row + 3, 0, [f"Zeile {row} {i}" for i in range(70)])
 
     found = [given(p, u)[0] for p in packets(tmp_path, build) for u in p.units]
     later = [names for names in found if names]
-    assert later and all(names == [f"Blatt › {title}"] for names in later)
+    # The rest of a row that takes more than one unit also has the start of the row
+    assert later and all(names[0] == f"Blatt › {title}" for names in later)
+    assert not any("Spalte" in name for names in later for name in names)

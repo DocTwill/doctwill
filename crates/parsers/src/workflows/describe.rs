@@ -319,6 +319,8 @@ fn summary(p: &Procedure) -> String {
                 | "if"
                 | "loop"
                 | "format"
+                | "member"
+                | "wait"
         ) && told.insert(s.action)
         {
             parts.push(when(i));
@@ -326,6 +328,11 @@ fn summary(p: &Procedure) -> String {
                 break;
             }
         }
+    }
+    // Things without words of their own say it where there is nothing else.
+    if parts.is_empty() {
+        let things = (0..p.steps.len()).filter(|&i| p.steps[i].action == "member");
+        parts.extend(things.take(3).map(when));
     }
     if parts.is_empty()
         && let Some(i) = p.steps.iter().position(|s| !s.opens() && !s.covered)

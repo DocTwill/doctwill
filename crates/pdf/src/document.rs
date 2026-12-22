@@ -657,7 +657,7 @@ pub struct PdfDocument {
     pub(crate) xobject_spans_cache:
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
     /// LRU cache of decompressed page content streams, keyed by page index.
-    page_content_cache: Mutex<BoundedEntryCache<usize, std::sync::Arc<Vec<u8>>>>,
+    page_content_cache: Mutex<crate::cache::PageContents>,
     /// LRU cache of postprocessed [`TextSpan`]s per page. `to_markdown`/`to_html`
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
@@ -1381,7 +1381,7 @@ impl PdfDocument {
             xobject_spans_cache: Mutex::new(BoundedEntryCache::new(
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
-            page_content_cache: Mutex::new(BoundedEntryCache::new(64)),
+            page_content_cache: Mutex::new(crate::cache::PageContents::new()),
             page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
             page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
             reuse_header_spans: false,
@@ -8318,7 +8318,7 @@ impl PdfDocument {
     ///
     /// DA strings follow the format: `"/FontName size Tf ..."` (e.g., `"/Helv 12 Tf 0 g"`).
     /// Returns the font size preceding the `Tf` operator, or a default of 10.0 if not found.
-    fn parse_font_size_from_da(da: &str) -> f32 {
+    pub(crate) fn parse_font_size_from_da(da: &str) -> f32 {
         let tokens: Vec<&str> = da.split_whitespace().collect();
         for i in 0..tokens.len() {
             if tokens[i] == "Tf" && i > 0 {
@@ -8407,7 +8407,10 @@ impl PdfDocument {
     /// `/F` flags (ISO 32000-1 §12.5.3: Invisible 0x1, Hidden 0x2, NoView 0x20,
     /// direct or indirect) or its `/OC` optional-content entry (§12.5.2).
     /// Fails closed if an indirect `/F` reference cannot be resolved.
-    fn annotation_is_hidden(&self, dict: &std::collections::HashMap<String, Object>) -> bool {
+    pub(crate) fn annotation_is_hidden(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+    ) -> bool {
         if let Some(f_obj) = dict.get("F") {
             match self.deref_object(f_obj) {
                 Some(Object::Integer(f)) if f & (0x1 | 0x2 | 0x20) != 0 => return true,
@@ -8965,7 +8968,7 @@ impl PdfDocument {
     }
 
     /// Walk /Parent chain (and AcroForm) to find inherited /DA (Default Appearance) string.
-    fn resolve_inherited_da(
+    pub(crate) fn resolve_inherited_da(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
@@ -9340,7 +9343,7 @@ impl PdfDocument {
     /// Resolve an inheritable field entry (such as `/Opt`, `/V`, `/I`) on the
     /// widget dictionary or its `/Parent` chain (ISO 32000-1 §12.7.3.1),
     /// dereferencing one indirect reference if present.
-    fn resolve_inherited_field_object(
+    pub(crate) fn resolve_inherited_field_object(
         &self,
         dict: &std::collections::HashMap<String, Object>,
         key: &str,
@@ -16769,8 +16772,8 @@ impl PdfDocument {
     pub fn cached_page_content(&self, page_index: usize) -> Result<std::sync::Arc<Vec<u8>>> {
         {
             let mut cache = self.page_content_cache.lock_or_recover();
-            if let Some(data) = cache.get(&page_index) {
-                return Ok(std::sync::Arc::clone(data));
+            if let Some(data) = cache.get(page_index) {
+                return Ok(data);
             }
         }
 

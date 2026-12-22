@@ -671,6 +671,7 @@ struct Prepared {
     corners: Vec<(f32, f32)>,
     steady: bool,
     unverified: usize,
+    unseen: super::pdf_unseen::Unseen,
 }
 
 /// Rendering and OCR must see the same fonts, text layer and page turns.
@@ -688,6 +689,7 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     } else {
         pdf
     };
+    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, steady);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
@@ -697,6 +699,7 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
         corners,
         steady,
         unverified,
+        unseen,
     }
 }
 
@@ -784,7 +787,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     }
     let super::pdf_budget::CheckedPages {
         pdf,
-        skipped,
+        mut skipped,
         actual,
         partial,
         plain,
@@ -798,7 +801,9 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         corners,
         steady,
         unverified,
+        unseen,
     } = prepare(pdf, pages, actual, &out.limits);
+    unseen.tell(out, session, &mut skipped);
     if unverified > 0 {
         out.warn(format!(
             "Could not verify the character maps of {unverified} font(s). Check the text against the original."

@@ -162,6 +162,148 @@ def test_tables_of_a_sheet_stay_apart(tmp_path):
     assert [e["range"] for e in packet["evidence"]] == ["A3:C8", "F3:H8"]
 
 
+NOTE = "Source: meter readings, as of 2024-06-30"
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        [["Costs by site"], [NOTE], ["Unit: MWh"]],
+        [["Costs by site"], ["Unit: MWh"], []],
+        [["Table 7", "Costs by site"]],
+        [["Costs by site"], ["Table 7", "Rent and energy"]],
+    ],
+)
+@pytest.mark.parametrize("loud", [True, False])
+def test_notes_in_plain_type_do_not_part_a_title_from_its_table(tmp_path, above, loud):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Data"), book.add_format({"bold": True})
+        for r, cells in enumerate(above):
+            sheet.write_row(r, 0, cells, bold if loud and r == 0 else None)
+        sheet.write_row(len(above), 0, ["Site", "Water", "Fuel", "Travel"], bold)
+        for i in range(600):
+            sheet.write_row(len(above) + 1 + i, 0, [f"Site {i}", i + 0.5, 2 * i, 3 * i])
+    (doc,) = doctwill.ingest(f)
+    assert len(rows(doc)) > 1
+    # Whoever finds a unit reads what the table is about, and so does the index
+    for unit in (unit for packet in rows(doc) for unit in packet.units):
+        for text in (unit["text"], unit["excerpt"]):
+            top = text[: text.index("Site | Water | Fuel | Travel")]
+            assert all(cell in top for cells in above for cell in cells), text[:300]
+
+
+def test_long_notes_above_a_table_come_once_and_whole(tmp_path):
+    f, words = tmp_path / "t.xlsx", [f"word{n}" for n in range(150)]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Data"), book.add_format({"bold": True})
+        sheet.write(0, 0, "Costs by site", bold)
+        sheet.write(1, 0, " ".join(words))
+        sheet.write_row(2, 0, ["Site", "Water", "Fuel", "Travel"], bold)
+        for i in range(200):
+            sheet.write_row(3 + i, 0, [f"Site {i}", i + 0.5, 2 * i, 3 * i])
+    (doc,) = doctwill.ingest(f)
+    found = " ".join(packet["text"] for packet in doc.chunks).split()
+    # The heading of the table has only the first few of them
+    assert [found.count(word) for word in words[50:]] == [1] * 100 and set(words) <= set(found)
+
+
+def test_long_column_names_stand_in_every_unit_in_a_shorter_form(tmp_path):
+    f, kinds = tmp_path / "t.xlsx", ("Plan in Millionen Euro", "Ist in Millionen Euro")
+    names = ["Gemeinde", *(f"Haushaltsjahr {year} / {kind}" for year in range(2014, 2024) for kind in kinds)]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Haushalt"), book.add_format({"bold": True})
+        sheet.write(0, 0, "Ausgaben der Gemeinden", bold)
+        sheet.write_row(1, 0, names, bold)
+        for i in range(200):
+            sheet.write_row(2 + i, 0, [f"Gemeinde {i}", *(i * k + 0.5 for k in range(20))])
+    (doc,) = doctwill.ingest(f)
+    found = [unit for packet in rows(doc) for unit in packet.units if "\nGemeinde 1" in unit["text"]]
+    assert len(found) > 3
+    short = "Gemeinde | Haushaltsjahr 2014 / Plan in Millionen Euro | … Ist in Millionen Euro | … 2015 / Plan"
+    for unit in found:
+        assert short in unit["text"] and count_tokens(unit["text"]) <= 384
+        # A reader of the excerpt sees the title and the name of every column, in full or in short
+        lines = unit["excerpt"].split("\n")
+        (line,) = [line for line in lines if line.startswith("Gemeinde | Haushaltsjahr 2014 / Plan")]
+        assert line.count(" | ") == 20 and "Ausgaben der Gemeinden" in unit["excerpt"]
+    # The names in full are found as well, once
+    whole = " | ".join(names)
+    assert sum(whole in unit["text"] for packet in rows(doc) for unit in packet.units) == 1
+
+
+@pytest.mark.parametrize("above", [[], [["Costs by site"]], [["Client:", "Acme"], ["Order:", 4711]]])
+@pytest.mark.parametrize("names", ["years", "months", "words"])
+def test_names_in_plain_type_stand_in_every_unit(tmp_path, names, above):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, month = book.add_worksheet("Data"), book.add_format({"num_format": "mmm yyyy"})
+        for r, cells in enumerate(above):
+            sheet.write_row(r, 0, cells)
+        top = len(above)
+        sheet.write(top, 0, "Site")
+        for c in range(3):
+            value = {"years": 2021 + c, "months": 45292 + 31 * c, "words": ("Rent", "Wages", "Water")[c]}
+            sheet.write(top, c + 1, value[names], month if names == "months" else None)
+        for i in range(200):
+            sheet.write_row(top + 1 + i, 0, [f"Site {i}", i + 0.5, 20 * i, 30 * i])
+    line = {
+        "years": "Site | 2021 | 2022 | 2023",
+        "months": "Site | Jan 2024 | Feb 2024 | Mar 2024",
+        "words": "Site | Rent | Wages | Water",
+    }[names]
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units if "Site 1" in unit["text"]]
+    assert len(units) > 2
+    for unit in units:
+        assert line in unit["text"] and line in unit["excerpt"], unit["text"][:200]
+    if above and len(above[0]) == 1:
+        assert all("Costs by site" in unit["text"] for unit in units)
+
+
+@pytest.mark.parametrize("values", ["texts", "words"])
+def test_names_above_texts_stand_in_every_unit(tmp_path, values):
+    # Numbers and dates that a program has stored as texts, and words below an empty corner
+    f, plain = tmp_path / "t.xlsx", values == "words"
+    with writer.Workbook(f, {"strings_to_numbers": False}) as book:
+        sheet = book.add_worksheet("Data")
+        sheet.write_row(0, 0, [None if plain else "Person", "Card", "Issued", "Order"])
+        for i in range(400):
+            row = ["yes", "no", "absent"] if plain else [f"{1000 + i}", f"{i % 28 + 1:02}-08-2013", f"{i}.5"]
+            sheet.write_row(1 + i, 0, [f"Person {i}", *row])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "| Card | Issued | Order" in unit["text"], unit["text"][:300]
+
+
+@pytest.mark.parametrize("names", ["years", "days", "texts"])
+def test_years_and_days_above_words_stand_in_every_unit(tmp_path, names):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, day = book.add_worksheet("Data"), book.add_format({"num_format": "d mmm"})
+        sheet.write("A1", "Rota")
+        sheet.write("A3", "Name")
+        for c in range(4):
+            value = {"years": 2021 + c, "days": 45691 + c, "texts": f"0{c + 1}/02/2025"}[names]
+            sheet.write(2, c + 1, value, day if names == "days" else None)
+        for i in range(300):
+            sheet.write_row(
+                3 + i, 0, [f"Person {i}", *(["Early", "Late", "Off"][(i + c) % 3] for c in range(4))]
+            )
+    line = {
+        "years": "Name | 2021 | 2022 | 2023 | 2024",
+        "days": "Name | 3 Feb | 4 Feb | 5 Feb | 6 Feb",
+        "texts": "Name | 01/02/2025 | 02/02/2025 | 03/02/2025 | 04/02/2025",
+    }[names]
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units if "Person" in unit["text"]]
+    assert len(units) > 2
+    for unit in units:
+        assert line in unit["text"] and "Rota" in unit["text"], unit["text"][:300]
+
+
 def test_stacked_header_and_merged_labels(tmp_path):
     f = tmp_path / "merged.xlsx"
     with writer.Workbook(f) as book:
@@ -183,6 +325,49 @@ def test_stacked_header_and_merged_labels(tmp_path):
     assert packet["data"]["merged"] == ["C1:D1", "A3:A6"]
 
 
+def test_names_beside_a_taller_one_are_no_new_table(tmp_path):
+    # Three lines of names. The first names reach down beside the others, and only the last line is all bold.
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Cases"), book.add_format({"bold": True})
+        sheet.merge_range("A1:A3", "Offence")
+        sheet.merge_range("B1:C1", "Cases")
+        sheet.merge_range("D1:F1", "Persons")
+        sheet.merge_range("B2:B3", "2023")
+        sheet.merge_range("C2:C3", "2024", bold)
+        sheet.merge_range("D2:D3", "2023")
+        sheet.merge_range("E2:F2", "2024", bold)
+        sheet.write_row("E3", ["Men", "Women"], bold)
+        for i in range(200):
+            sheet.write_row(3 + i, 0, [f"Theft {i}", 7 * i, 8 * i, 9 * i, 5 * i, 4 * i])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    names = "Offence | Cases 2023 | Cases 2024 | Persons 2023 | Persons 2024 Men | Persons 2024 Women"
+    assert len(units) > 2 and all(names in unit["text"] and names in unit["excerpt"] for unit in units)
+
+
+@pytest.mark.parametrize("bold", [True, False])
+def test_an_empty_row_beside_a_taller_name_parts_no_names(tmp_path, bold):
+    # Below the lines of names one row is empty beside names that reach down into it. Then the columns are counted.
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Cases")
+        look = book.add_format({"bold": bold})
+        sheet.write(0, 0, "Persons by site", look)
+        sheet.merge_range("A2:A5", "Site", look)
+        sheet.merge_range("B2:B5", "Line", look)
+        sheet.merge_range("C2:D2", "Persons", look)
+        sheet.write_row("C3", ["Met", "Counted"], look)
+        sheet.write_row("A6", ["A", "B", 1, 2])
+        for i in range(400):
+            sheet.write_row(6 + i, 0, [f"Site {i}", i + 1, 7 * i, 8 * i])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "Site | Line | Persons Met | Persons Counted" in unit["text"], unit["text"][:300]
+
+
 def test_hidden_content_stays_out(tmp_path):
     f = tmp_path / "hidden.xlsx"
     with writer.Workbook(f) as book:
@@ -200,6 +385,23 @@ def test_hidden_content_stays_out(tmp_path):
     assert "P-5" in said
     for word in ("margin", "P-4", "never-shown", "Closed"):
         assert word not in said
+
+
+def test_values_in_the_look_of_the_names_are_no_second_line_of_names(tmp_path):
+    # The substances stand in bold type in every row, and the first one has no value
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Air"), book.add_format({"bold": True})
+        sheet.write_row(0, 0, ["Score", "Key", "Substance", "Number"], bold)
+        for i in range(200):
+            if i:
+                sheet.write_row(1 + i, 0, [i / 8, "I"])
+            sheet.write_row(1 + i, 2, [f"Acid {i}", f"{i}-19-1"], bold)
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "Score | Key | Substance | Number" in unit["text"] and "Substance Acid" not in unit["text"]
 
 
 def test_status_says_what_is_missing(tmp_path):

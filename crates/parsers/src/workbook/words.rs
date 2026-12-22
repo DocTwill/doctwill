@@ -7,6 +7,7 @@ use super::{
     expression::{Node, Op, parse},
     formula::Corner,
 };
+use std::collections::HashSet;
 
 /// Bytes of one sentence. A longer one explains nothing.
 const LONG: usize = 700;
@@ -46,6 +47,60 @@ pub(super) fn brief(sentence: &str) -> String {
         }
     }
     text
+}
+
+/// The names in a text that are written as one word, each once and in the words that people use for
+/// them: `Safety_Stock`, `dueDate`. A search by words does not see those inside of the name. What
+/// stands between quotes is a text of its own.
+pub(super) fn spoken(text: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for part in text.split('“') {
+        let part = part.rsplit_once('”').map_or(part, |(_, after)| after);
+        for word in part.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if word.starts_with(char::is_alphabetic) && seen.insert(word) {
+                names.extend(words_of(word).filter(|words| !names.contains(words)));
+            }
+        }
+    }
+    names.join(", ")
+}
+
+/// The words of a name that writes several of them as one.
+fn words_of(name: &str) -> Option<String> {
+    let mixed = name.chars().any(char::is_lowercase);
+    let (mut words, mut before) = (vec![String::new()], '_');
+    // `Q1FY25` is a code, and the capital in `kWh` or `GmbH` begins no word.
+    let mut joined = name.trim_matches('_').contains('_');
+    let mut letters = name.chars().enumerate().peekable();
+    while let Some((i, c)) = letters.next() {
+        let last = std::mem::replace(&mut before, c);
+        if c == '_' {
+            words.push(String::new());
+            continue;
+        }
+        let next = letters.peek().map_or('_', |&(_, next)| next);
+        let after = last.is_lowercase() || mixed && last.is_numeric();
+        joined |= c.is_uppercase() && after && i > 1 && next.is_alphanumeric();
+        // The last capital of `myPDFReport` belongs to the next word.
+        let capital = c.is_uppercase()
+            && last.is_alphabetic()
+            && (!last.is_uppercase() || next.is_lowercase());
+        if capital || last != '_' && c.is_numeric() != last.is_numeric() {
+            words.push(String::new());
+        }
+        words.last_mut()?.push(c);
+    }
+    words.retain(|word| !word.is_empty());
+    if !joined || words.len() < 2 {
+        return None;
+    }
+    // `myPDFReport` keeps its `PDF`, but `SAFETY_STOCK` is written in small letters like all others.
+    let word = |word: String| match mixed && word.len() > 1 && !word.contains(char::is_lowercase) {
+        true => word,
+        false => word.to_lowercase(),
+    };
+    Some(words.into_iter().map(word).collect::<Vec<_>>().join(" "))
 }
 
 /// What the workbook calls the things that a formula names.
@@ -1307,6 +1362,17 @@ impl<'n> Teller<'n> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_are_written_as_one_word_are_told_in_words() {
+        let text =
+            "tbl_Sales: dueDate − myPDFReport × SAFETY_STOCK + “not_this” ÷ dueDate + Größe_in_cm";
+        let names = "tbl sales, due date, my PDF report, safety stock, größe in cm";
+        assert_eq!(spoken(text), names);
+        // Words, codes and units are none.
+        let none = "Total of KPIs in B7:C9 − Q1FY25 × 12 kWh ÷ Qty2024 & GmbH · _x · TODAY(iPhone) + 2010_11";
+        assert_eq!(spoken(none), "");
+    }
 
     /// Names each area by its address.
     struct Plain;

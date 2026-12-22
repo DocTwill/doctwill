@@ -7,18 +7,31 @@
 //! custom mark follows shows the text that follows it in its run instead, and
 //! takes no number. Pages are those that the file marks: breaks of pages and
 //! sections, and the breaks that Word recorded when it last laid out the text.
+//!
+//! A note or a comment shows only where text that shows refers to it. Files keep
+//! some that nothing refers to any more, and some on deleted or hidden text.
 use super::numbering::{is_on, number, setting};
 use super::package::Edits;
 use super::xml::Tags;
+use office_oxide::{
+    DocumentIR,
+    docx::{
+        BlockElement, DocxDocument, HeaderFooterType, ParagraphContent, RunContent, StyleSheet,
+    },
+    ir::{Element, inline_to_text},
+};
 use quick_xml::{
     escape::unescape,
     events::{BytesStart, Event},
 };
 use std::collections::{HashMap, HashSet};
 
-/// Footnotes come first, endnotes second.
-const KINDS: [&str; 2] = ["footnote", "endnote"];
+/// Footnotes come first, endnotes second, comments last.
+const KINDS: [&str; 3] = ["footnote", "endnote", "comment"];
 const FORMATS: [&str; 2] = ["decimal", "lowerRoman"];
+
+/// The ids of notes and comments, by kind.
+pub(super) type Ids = [HashSet<u32>; 3];
 
 /// The marks that the document shows, by kind of note and id, plus ids whose
 /// only references were tracked-deleted (`<w:del>`, `<w:moveFrom>`, or a
@@ -26,7 +39,9 @@ const FORMATS: [&str; 2] = ["decimal", "lowerRoman"];
 #[derive(Default)]
 pub(super) struct Marks {
     pub(super) shown: [HashMap<u32, String>; 2],
-    pub(super) deleted_only: [HashSet<u32>; 2],
+    deleted_only: Ids,
+    /// What the parts refer to, wherever the reference stands, where they were read.
+    pub(super) referred: Option<Ids>,
 }
 
 /// What a section or the document says about the notes of one kind.
@@ -129,7 +144,7 @@ fn stated(settings: &str) -> [Settings; 2] {
     loop {
         match xml.read_event() {
             Ok(Event::Start(tag)) => {
-                let kind = KINDS
+                let kind = KINDS[..2]
                     .iter()
                     .position(|kind| tag.local_name().as_ref() == format!("{kind}Pr"));
                 match kind {
@@ -154,35 +169,27 @@ fn stated(settings: &str) -> [Settings; 2] {
 /// reference stands. `extra_deleted` carries note ids that appeared only in
 /// tracked-deleted table rows already stripped from `xml`. Nothing for markup
 /// that cannot be read.
-pub(super) fn marks(
-    xml: &str,
-    settings: &str,
-    extra_deleted: &[HashSet<u32>; 2],
-) -> (Marks, Edits) {
+pub(super) fn marks(xml: &str, settings: &str, extra_deleted: &Ids) -> (Marks, Edits) {
     found(xml, settings, extra_deleted).unwrap_or_default()
 }
 
-fn found(xml: &str, settings: &str, extra_deleted: &[HashSet<u32>; 2]) -> Option<(Marks, Edits)> {
-    let has_extra = extra_deleted.iter().any(|set| !set.is_empty());
-    if !xml.contains("noteReference") {
-        if !has_extra {
-            return None;
-        }
-        return Some((
-            Marks {
-                shown: Default::default(),
-                deleted_only: extra_deleted.clone(),
-            },
-            Edits::new(),
-        ));
-    }
+/// Whether `marks` has something to find in a document part.
+pub(super) fn any(xml: &str) -> bool {
+    xml.contains("noteReference")
+        || xml.contains("commentReference")
+            && [":del ", ":del>", "moveFrom"]
+                .iter()
+                .any(|tag| xml.contains(tag))
+}
+
+fn found(xml: &str, settings: &str, extra_deleted: &Ids) -> Option<(Marks, Edits)> {
     let stated = stated(settings);
     let mut reader = Tags::new(xml, false);
     let (mut references, mut sections, mut edits) = (Vec::new(), Vec::new(), Edits::new());
     let (mut section, mut breaks, mut deleted, mut paragraphs) = (0, 0, 0usize, 0usize);
     let mut ends_section = false;
-    let mut live_ids: [HashSet<u32>; 2] = Default::default();
-    let mut deleted_ids: [HashSet<u32>; 2] = extra_deleted.clone();
+    let mut live_ids = Ids::default();
+    let mut deleted_ids = extra_deleted.clone();
     // The reference whose custom mark is being read, and whether a run with
     // its text has ended.
     let mut custom: Option<usize> = None;
@@ -216,15 +223,17 @@ fn found(xml: &str, settings: &str, extra_deleted: &[HashSet<u32>; 2]) -> Option
                     "lastRenderedPageBreak" => breaks += 1,
                     "br" if attribute(tag, "type").as_deref() == Some("page") => breaks += 1,
                     "pageBreakBefore" if is_on(setting(tag).as_deref()) => breaks += 1,
-                    "footnoteReference" | "endnoteReference" => {
-                        let kind = usize::from(name.as_ref() == "endnoteReference");
-                        let id = attribute(tag, "id").and_then(|id| id.trim().parse::<i64>().ok());
-                        let id = id.map_or(0, |id| id.clamp(0, i64::from(u32::MAX)) as u32);
+                    name @ ("footnoteReference" | "endnoteReference" | "commentReference") => {
+                        let kind = KINDS.iter().position(|kind| name.starts_with(*kind))?;
+                        let id = identity(tag);
                         if deleted > 0 {
                             deleted_ids[kind].insert(id);
                             continue;
                         }
                         live_ids[kind].insert(id);
+                        if kind == 2 {
+                            continue;
+                        }
                         let follows = attribute(tag, "customMarkFollows");
                         let follows = follows.is_some_and(|v| is_on(Some(v.as_str())));
                         if follows {
@@ -312,12 +321,224 @@ fn found(xml: &str, settings: &str, extra_deleted: &[HashSet<u32>; 2]) -> Option
             shown.insert(reference.id, number(n, format));
             next = Some((n.saturating_add(1), began));
         }
-        marks.deleted_only[kind] = deleted_ids[kind]
-            .difference(&live_ids[kind])
-            .copied()
-            .collect();
+    }
+    for (kind, only) in marks.deleted_only.iter_mut().enumerate() {
+        only.extend(deleted_ids[kind].difference(&live_ids[kind]));
     }
     Some((marks, edits))
+}
+
+/// The id of a note, or of a reference to it, as the shared reader takes it.
+fn identity(tag: &BytesStart<'_>) -> u32 {
+    let id = attribute(tag, "id").and_then(|id| id.trim().parse::<i64>().ok());
+    id.map_or(0, |id| id.clamp(0, i64::from(u32::MAX)) as u32)
+}
+
+/// Add the notes and comments that a part refers to.
+pub(super) fn refer(xml: &str, ids: &mut Ids) {
+    for (kind, ids) in KINDS.iter().zip(ids) {
+        let tag = format!("<w:{kind}Reference");
+        for at in memchr::memmem::find_iter(xml.as_bytes(), tag.as_bytes()) {
+            if let Ok(Event::Start(tag) | Event::Empty(tag)) =
+                Tags::new(&xml[at..], false).read_event()
+            {
+                ids.insert(identity(&tag));
+            }
+        }
+    }
+}
+
+/// Word 97 wrote the mark of a comment as hidden text, which hides the mark and not
+/// the comment. The edits that let such marks show, so that the shared reader keeps
+/// their place. A run that also holds text stays as it is.
+pub(super) fn comment_marks(xml: &str) -> Edits {
+    const HIDE: &str = "<w:vanish";
+    let mut edits = Edits::new();
+    if !xml.contains(HIDE) {
+        return edits;
+    }
+    for (at, _) in xml.match_indices("<w:commentReference") {
+        // The properties of a run are short.
+        let from = (at.saturating_sub(4096)..at).find(|&i| xml.is_char_boundary(i));
+        let head = &xml[from.unwrap_or(at)..at];
+        let run = head.rfind("<w:r>").max(head.rfind("<w:r "));
+        let (Some(run), Some(end)) = (run, xml[at..].find("</w:r>")) else {
+            continue;
+        };
+        let head = &head[run..];
+        if head.contains("</w:r>")
+            || [head, &xml[at..at + end]]
+                .iter()
+                .any(|s| s.contains("<w:t"))
+        {
+            continue;
+        }
+        for (i, _) in head.match_indices(HIDE) {
+            if let Some(len) = head[i..].find('>')
+                && head[..i + len].ends_with('/')
+            {
+                let start = at - head.len() + i;
+                edits.push((start..start + len + 1, String::new()));
+            }
+        }
+    }
+    edits
+}
+
+/// Which notes and comments the text that Word shows refers to.
+struct References<'a> {
+    styles: Option<&'a StyleSheet>,
+    shown: Ids,
+    /// Those that hidden text refers to.
+    hidden: Ids,
+    /// How many pieces of text showed and did not show so far, and how many had when the words
+    /// that a comment is about began.
+    pieces: [usize; 2],
+    begun: HashMap<u32, [usize; 2]>,
+}
+
+impl References<'_> {
+    fn read(&mut self, blocks: &[BlockElement], unseen: bool) {
+        for block in blocks {
+            let paragraph = match block {
+                BlockElement::Paragraph(paragraph) => paragraph,
+                BlockElement::Table(table) => {
+                    for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                        self.read(&cell.content, unseen);
+                    }
+                    continue;
+                }
+            };
+            let style = paragraph.properties.as_ref();
+            let style = style.and_then(|p| p.style_id.as_deref());
+            for part in &paragraph.content {
+                let runs = match part {
+                    ParagraphContent::Run(run) => std::slice::from_ref(run),
+                    ParagraphContent::Hyperlink(link) => link.runs.as_slice(),
+                };
+                for run in runs {
+                    let own = run.properties.as_ref();
+                    let hides = |own| match self.styles {
+                        Some(styles) => styles.effective_hidden(style, own),
+                        None => own.and_then(|p| p.hidden) == Some(true),
+                    };
+                    let hidden = unseen || hides(own);
+                    // The look of the mark of a comment says nothing about the comment.
+                    let paragraph = unseen || hides(None);
+                    for piece in &run.content {
+                        match piece {
+                            RunContent::Text(text) if text.trim().is_empty() => {}
+                            RunContent::Text(_) | RunContent::Drawing(_) => {
+                                self.pieces[usize::from(hidden)] += 1;
+                            }
+                            RunContent::TextBox(blocks) => self.read(blocks, hidden),
+                            RunContent::FootnoteRef(id, _) => self.refer(0, *id, hidden),
+                            RunContent::EndnoteRef(id, _) => self.refer(1, *id, hidden),
+                            RunContent::CommentRangeStart(id) => {
+                                self.begun.insert(*id, self.pieces);
+                            }
+                            RunContent::CommentRef(id) => {
+                                // A comment on words of which none shows is hidden with them.
+                                let words = self.begun.remove(id).is_some_and(|before| {
+                                    self.pieces[0] == before[0] && self.pieces[1] > before[1]
+                                });
+                                self.refer(2, *id, paragraph || words);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn refer(&mut self, kind: usize, id: u32, hidden: bool) {
+        let ids = if hidden {
+            &mut self.hidden
+        } else {
+            &mut self.shown
+        };
+        ids[kind].insert(id);
+    }
+}
+
+/// Take the footnotes, endnotes and comments that Word does not show out of the end of
+/// `ir`. Gives how many notes and how many comments nothing refers to, or nothing that
+/// shows. Those on deleted text go with it, uncounted as it is.
+pub(super) fn withhold(
+    doc: &DocxDocument,
+    even: bool,
+    marks: &Marks,
+    ir: &mut DocumentIR,
+) -> [usize; 2] {
+    let notes = [&doc.footnotes, &doc.endnotes, &doc.comments];
+    let mut counts = [0; 2];
+    if notes.iter().all(|notes| notes.is_empty()) {
+        return counts;
+    }
+    let mut found = References {
+        styles: doc.styles.as_ref(),
+        shown: Ids::default(),
+        hidden: Ids::default(),
+        pieces: [0; 2],
+        begun: HashMap::new(),
+    };
+    found.read(&doc.body.elements, false);
+    for part in &doc.headers_footers {
+        let shows = part.active && (even || part.hf_type != HeaderFooterType::Even);
+        found.read(&part.content, !shows);
+    }
+    // Notes can refer to others: those that show first, then the rest.
+    let mut left: Vec<_> = (notes.iter().enumerate())
+        .flat_map(|(kind, notes)| notes.iter().map(move |note| (kind, note)))
+        .collect();
+    loop {
+        let (reached, rest): (Vec<_>, Vec<_>) =
+            (left.into_iter()).partition(|(kind, note)| found.shown[*kind].contains(&note.id));
+        left = rest;
+        if reached.is_empty() {
+            break;
+        }
+        for (_, note) in reached {
+            found.read(&note.content, false);
+        }
+    }
+    for (_, note) in &left {
+        found.read(&note.content, true);
+    }
+    // A reference to a note that is not there means that the ids do not fit together. Then a
+    // note that nothing refers to can be the one that is meant.
+    let whole: [bool; 3] = std::array::from_fn(|kind| {
+        let known: HashSet<u32> = notes[kind].iter().map(|note| note.id).collect();
+        let referred = marks.referred.as_ref();
+        referred.is_some_and(|ids| ids[kind].is_subset(&known))
+    });
+    let Some(last) = ir.sections.last_mut() else {
+        return counts;
+    };
+    last.elements.retain(|element| {
+        let (kind, note) = match element {
+            Element::Footnote(note) => (0, note),
+            Element::Endnote(note) => (1 + usize::from(super::text::is_comment(note)), note),
+            _ => return true,
+        };
+        if found.shown[kind].contains(&note.id) {
+            return true;
+        }
+        if marks.deleted_only[kind].contains(&note.id) {
+            return false;
+        }
+        if !whole[kind] && !found.hidden[kind].contains(&note.id) {
+            return true;
+        }
+        let filled = note.content.iter().any(|part| match part {
+            Element::Paragraph(p) => !inline_to_text(&p.content).trim().is_empty(),
+            _ => true,
+        });
+        counts[kind / 2] += usize::from(filled);
+        false
+    });
+    counts
 }
 
 /// An attribute by its local name.

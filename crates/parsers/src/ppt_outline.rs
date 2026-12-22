@@ -180,7 +180,9 @@ fn read<F: Read + Seek>(file: &mut cfb::CompoundFile<F>, path: &str) -> Option<V
     Some(data)
 }
 
-fn write(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, path: &str, data: &[u8]) -> Option<()> {
+type Held = cfb::CompoundFile<Cursor<Vec<u8>>>;
+
+fn write(file: &mut Held, path: &str, data: &[u8]) -> Option<()> {
     let mut stream = file.open_stream(path).ok()?;
     stream.set_len(data.len() as u64).ok()?;
     stream.seek(SeekFrom::Start(0)).ok()?;
@@ -188,19 +190,34 @@ fn write(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, path: &str, data: &[u8])
     stream.flush().ok()
 }
 
-/// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
-/// already does or the file cannot be rewritten safely (encrypted, damaged): the shared reader then
-/// reads the original as before.
-pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).ok()?;
-    let (main, user) = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
-        (
+/// A copy of the deck, and the paths of its main stream and of its `Current User`.
+fn open(bytes: &[u8]) -> Option<(Held, [&'static str; 2])> {
+    let file = Held::open(Cursor::new(bytes.to_vec())).ok()?;
+    let paths = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
+        [
             "/PP97_DUALSTORAGE/PowerPoint Document",
             "/PP97_DUALSTORAGE/Current User",
-        )
+        ]
     } else {
-        ("/PowerPoint Document", "/Current User")
+        ["/PowerPoint Document", "/Current User"]
     };
+    Some((file, paths))
+}
+
+/// A copy of the deck with another main stream, or `None` when the file cannot be rewritten safely.
+pub(crate) fn replaced(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
+    let (mut file, [main, _]) = open(bytes)?;
+    write(&mut file, main, stream)?;
+    file.flush().ok()?;
+    Some(file.into_inner().into_inner())
+}
+
+/// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
+/// already does or the file cannot be rewritten safely (encrypted, damaged): the shared reader then
+/// reads the original as before. `stream` is the main stream of the deck.
+pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
+    let (stream, slots) = padded(stream)?;
+    let (mut file, [main, user]) = open(bytes)?;
     // The offset of the current edit is moved only in the CurrentUserAtom of a clear file; without
     // one the shared reader looks for the last edit itself, which the new atoms do not hide.
     let current = read(&mut file, user)
@@ -210,9 +227,6 @@ pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let current = current.filter(|_| token == Some(CLEAR));
-    let (stream, slots) = padded(&read(&mut file, main)?)?;
-    drop(file);
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).ok()?;
     write(&mut file, main, &stream)?;
     if let Some(mut data) = current {
         let offset = moved(&slots, long(&data, 16)?)?;
@@ -331,6 +345,7 @@ mod tests {
         let at = directory as usize + 8;
         put(&mut stream, at, 1 | 9 << 20);
         assert!(padded(&stream).is_none());
-        assert!(pad(b"not a compound file").is_none());
+        let (stream, _) = deck(&[header(0), header(1), chars("Body")]);
+        assert!(pad(b"not a compound file", &stream).is_none());
     }
 }

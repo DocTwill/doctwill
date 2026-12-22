@@ -13,11 +13,17 @@ Covers:
      /Pg references outside /Pages, and corrupt Adler-32 deflate recovery with
      hidden OCG content.
   d. Render mode 3 (3 Tr) OCR text painted over an image stays SEEN.
+  e. Text that the page paints but does not show: in the colour of what lies
+     under it, under a shape painted later, clipped away, outside the crop box
+     or as small as dots. The same for the text of fields, notes and stamps,
+     and for text under shapes that annotations draw.
 """
 
+import re
 import zlib
 
 import doctwill
+import pytest
 
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
 
@@ -330,3 +336,414 @@ def test_render_mode_3_ocr_layer_over_image_is_seen(tmp_path):
         },
     )
     _assert_no_leak(p, ["SEEN_OCR", "LAYER_TEXT"])
+
+
+def _page(path, content, resources="", page="", more=None, catalog="", media="0 0 612 792", fonts=""):
+    """A document of one page with its content in object 4 and its font in object 5."""
+    objects = {
+        1: f"<</Type/Catalog/Pages 2 0 R{catalog}>>",
+        2: "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: f"<</Type/Page/Parent 2 0 R/MediaBox[{media}]/Contents 4 0 R{page}"
+        f"/Resources<</Font<</F1 5 0 R{fonts}>>{resources}>>>>",
+        4: _stream(content.encode()),
+        5: FONT,
+        **(more or {}),
+    }
+    return _write_pdf(path, {n: o.encode() if isinstance(o, str) else o for n, o in objects.items()})
+
+
+def _t(x, y, text, size=12):
+    return f"BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n"
+
+
+def _form(content, box="0 0 612 792", more=""):
+    head = f"/Type/XObject/Subtype/Form/BBox[{box}]/Resources<</Font<</F1 5 0 R>>{more}>>"
+    return _stream(content.encode(), head.encode())
+
+
+def _picture(shade):
+    head = b"/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceGray"
+    return _stream(bytes([shade] * 64), head)
+
+
+def _hex(text):
+    return "<" + "".join(f"{ord(c):04X}" for c in text) + ">"
+
+
+# A font with two bytes for each letter, in objects 6 to 9.
+WIDE_FONT = {
+    6: "<</Type/Font/Subtype/Type0/BaseFont/Arial/Encoding/Identity-H/DescendantFonts[7 0 R]/ToUnicode 9 0 R>>",
+    7: "<</Type/Font/Subtype/CIDFontType2/BaseFont/Arial/DW 600/FontDescriptor 8 0 R"
+    "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>",
+    8: "<</Type/FontDescriptor/FontName/Arial/Flags 4/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 900"
+    "/Descent -200/CapHeight 700/StemV 80>>",
+    9: _stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def "
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0020> <007E> <0020> endbfrange "
+        b"endcmap end end"
+    ),
+}
+# The words of the second and third mark, in the tree of the document.
+TREE = {
+    6: "<</Type/StructTreeRoot/K[7 0 R]/ParentTree<</Nums[0[8 0 R 9 0 R 10 0 R]]>>>>",
+    7: "<</Type/StructElem/S/Document/P 6 0 R/K[8 0 R 9 0 R 10 0 R]>>",
+    8: "<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
+    9: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 1/ActualText(LEAK_tree)>>",
+    10: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 2/ActualText(SEEN_tree)>>",
+}
+BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
+FORM = "/XObject<</X1 6 0 R>>"
+STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
+LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
+CROP = "/CropBox[100 100 500 700]"
+
+# Every hidden word holds LEAK, and every word that shows holds SEEN.
+UNSEEN = {
+    # In the colour of what lies under it.
+    "white": (BODY + "1 g\n" + _t(72, 600, "LEAK_white"),),
+    "white in rgb": (BODY + "1 1 1 rg\n" + _t(72, 600, "LEAK_white"),),
+    "white in cmyk": (BODY + "0 0 0 0 k\n" + _t(72, 600, "LEAK_white"),),
+    "nearly white": (BODY + "0.99 g\n" + _t(72, 600, "LEAK_white"),),
+    "light grey": (BODY + "0.85 g\n" + _t(72, 600, "SEEN_grey"),),
+    "white on a bar": (BODY + "0.1 0.2 0.5 rg 60 590 300 24 re f 1 g\n" + _t(72, 598, "SEEN_white"),),
+    "blue on a blue bar": (BODY + "0.1 0.2 0.5 rg 60 590 300 24 re f\n" + _t(72, 598, "LEAK_blue"),),
+    "white over the end of a bar": (
+        BODY + "0 0.3 0 rg 60 590 80 24 re f 1 g\n" + _t(72, 598, "SEEN_in") + _t(200, 598, "LEAK_beside"),
+    ),
+    "white under a later bar": (BODY + "1 g\n" + _t(72, 598, "LEAK_a") + "0 g 60 590 300 24 re f\n",),
+    "white on a thick line": (BODY + "0.4 G 24 w 60 602 m 400 602 l S 1 g\n" + _t(72, 598, "SEEN_white"),),
+    "white in and beside a triangle": (
+        BODY
+        + "0.5 0 0.5 rg 60 560 m 300 560 l 300 640 l h f 1 g\n"
+        + _t(230, 566, "SEEN_in", 9)
+        + _t(64, 625, "LEAK_beside", 9),
+    ),
+    "a dark page": ("0.1 g 0 0 612 792 re f 1 g\n" + BODY + "0.1 g\n" + _t(72, 600, "LEAK_dark"),),
+    "white on a dark picture": ("q 500 0 0 200 50 560 cm /X1 Do Q 1 g\n" + BODY, FORM, "", {6: _picture(20)}),
+    "white on a shading of strips": (
+        BODY
+        + "".join(f"0 0 {0.3 + i / 200} rg {strip}" for i, strip in enumerate(STRIPS))
+        + "1 g\n"
+        # Old printer drivers draw a shading in this way.
+        + _t(72, 600, "SEEN_white"),
+    ),
+    "white on white strips": (BODY + "1 g\n" + "".join(STRIPS) + _t(72, 600, "LEAK_white"),),
+    "no ink of a spot colour": (
+        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
+        "/ColorSpace<</C[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]>>",
+    ),
+    "white on a sign of a symbol font": (
+        BODY
+        + "BT /F2 40 Tf 62 586 Td (n) Tj ET 1 g\n"
+        + _t(66, 598, "SEEN_on", 4)
+        + _t(200, 598, "LEAK_beside", 4),
+        "",
+        "",
+        {6: "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>"},
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "white in a font of two bytes": (
+        "% SEEN_wide LEAK SEEN_end\n"
+        + BODY
+        + f"BT /F2 12 Tf 72 600 Td {_hex('SEEN_wide')} Tj 1 g {_hex(' LEAK_wide')} Tj 0 g {_hex(' SEEN_end')} Tj ET\n",
+        "",
+        "",
+        WIDE_FONT,
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "white with a black outline": (BODY + "1 g 0 G 2 Tr\n" + _t(72, 600, "SEEN_outline", 20),),
+    "without opacity": (
+        BODY + "/G0 gs\n" + _t(72, 600, "LEAK_clear") + "/G1 gs\n" + _t(72, 580, "SEEN_half"),
+        "/ExtGState<</G0<</ca 0>>/G1<</ca 0.5>>>>",
+    ),
+    "white by the page in a form": (
+        BODY + "1 g /X1 Do\n",
+        FORM,
+        "",
+        {6: _form(_t(72, 600, "LEAK_white") + "0 g\n" + _t(72, 580, "SEEN_black"))},
+    ),
+    "a white word in a line": (
+        BODY
+        + "BT /F1 12 Tf 72 600 Td [(SEEN_a)-300(SEEN_b)] TJ 1 g [( LE)20(AK_c)-300(LEAK_d)] TJ 0 g ( SEEN_e) Tj ET\n",
+    ),
+    "white by other operators": (
+        BODY
+        + "BT /F1 12 Tf 14 TL 72 620 Td 1 g (LEAK_a) ' 0 g (SEEN_b) ' 1 g 0 0 (LEAK_c) \" 0 g (SEEN_d) ' ET\n",
+    ),
+    "a replacement of white text": (
+        BODY
+        + "/Span<</ActualText(LEAK_white)>>BDC 1 g\n"
+        + _t(72, 600, "abc")
+        + "EMC 0 g /Span<</ActualText(SEEN_black)>>BDC\n"
+        + _t(72, 580, "xyz")
+        + "EMC\n",
+    ),
+    "a replacement in the structure tree": (
+        "/P<</MCID 0>>BDC " + BODY + "EMC /Span<</MCID 1>>BDC 1 g " + _t(72, 600, "abc") + "EMC 0 g "
+        "/Span<</MCID 2>>BDC " + _t(72, 580, "xyz") + "EMC\n",
+        "",
+        "/StructParents 0",
+        TREE,
+        "/MarkInfo<</Marked true>>/StructTreeRoot 6 0 R",
+    ),
+    "white in a large stream": (LINES + BODY + "1 g\n" + _t(72, 600, "LEAK_white"),),
+    # Under a shape that is painted later.
+    "blacked out": (BODY + _t(72, 600, "SEEN_name LEAK_name") + "149 595 120 18 re f\n",),
+    "written over": (
+        BODY + _t(72, 600, "LEAK_old") + "1 g 70 595 90 18 re f 0 g\n" + _t(72, 600, "SEEN_new"),
+    ),
+    "a highlighter": (
+        BODY + _t(72, 600, "SEEN_marked") + "/G1 gs 1 1 0 rg 70 595 100 18 re f\n",
+        "/ExtGState<</G1<</BM/Multiply>>>>",
+    ),
+    "a scan over its words": (
+        _t(72, 720, "SEEN_words of a scan") + "q 612 0 0 792 0 0 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    # Clipped away.
+    "clipped": (BODY + "q 0 0 9 9 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n" + _t(72, 580, "SEEN_after"),),
+    "a clip without an inside": (BODY + "q 0 0 0 0 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n",),
+    "inside a clip": (BODY + "q 60 590 400 30 re W n\n" + _t(72, 600, "SEEN_in") + "Q\n",),
+    "a clip in a clip": (
+        BODY
+        + "q 60 590 400 30 re W n 300 0 99 792 re W n\n"
+        + _t(72, 600, "LEAK_left")
+        + _t(320, 600, "SEEN_right")
+        + "Q\n",
+    ),
+    "a clip of two boxes": (
+        BODY
+        + "q 60 590 100 30 re 300 590 100 30 re W n\n"
+        + _t(72, 600, "SEEN_one")
+        + _t(200, 600, "LEAK_two")
+        + _t(310, 600, "SEEN_three")
+        + "Q\n",
+    ),
+    # The edge cuts the last letter of the second word.
+    "a cell cuts its text": (BODY + "q 60 590 97 30 re W n\n" + _t(72, 600, "SEEN_a SEEN_b LEAK_c") + "Q\n",),
+    "a cell cuts a word to its first letters": (
+        BODY + "q 60 590 105 30 re W n\n" + _t(72, 600, "SEEN_a LEAK_abcdefghijkl") + "Q\n",
+    ),
+    "outside the box of a form": (
+        BODY + "/X1 Do\n",
+        FORM,
+        "",
+        {6: _form(_t(72, 600, "SEEN_in") + _t(72, 300, "LEAK_out"), "60 590 300 620")},
+    ),
+    "a form that shows at one of two places": (
+        BODY
+        + "/X1 Do % LEAK counts what the second place cuts off\nq 1 0 0 1 0 -400 cm 0 0 9 9 re W n /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _form("0 g\n" + _t(72, 600, "SEEN_form"))},
+    ),
+    # Outside the crop box.
+    "cropped": (
+        _t(120, 600, "SEEN_in")
+        + _t(10, 750, "LEAK_above")
+        + _t(510, 600, "LEAK_right")
+        + _t(120, 50, "LEAK_below"),
+        "",
+        CROP,
+    ),
+    "cropped and turned": (_t(120, 600, "SEEN_in") + _t(10, 750, "LEAK_above"), "", CROP + "/Rotate 90"),
+    "a line across the edge": (_t(120, 600, "SEEN_in") + _t(30, 550, "LEAK_left SEEN_edge"), "", CROP),
+    # As small as dots.
+    "a tenth of a point": (BODY + _t(72, 600, "LEAK_tiny", 0.1),),
+    "half a point": (BODY + _t(72, 600, "LEAK_tiny", 0.5),),
+    "no size": (BODY + _t(72, 600, "LEAK_none", 0),),
+    "small by its matrix": (BODY + "BT /F1 12 Tf 0.02 0 0 0.02 72 600 Tm (LEAK_tiny) Tj ET\n",),
+    "small by the page": (BODY + "0.03 0 0 0.03 0 0 cm\n" + _t(2400, 20000, "LEAK_tiny"),),
+    "flat": (BODY + "BT /F1 12 Tf 1 0 0 0 72 600 Tm (LEAK_flat) Tj ET\n",),
+    "without a width": (BODY + "BT /F1 12 Tf 0 Tz 72 600 Td (LEAK_flat) Tj ET\n",),
+    "small print": (BODY + _t(72, 600, "SEEN_three points", 3),),
+    "a size of one that is scaled up": (BODY + "BT /F1 1 Tf 12 0 0 12 72 600 Tm (SEEN_one) Tj ET\n",),
+    "a large unit": (
+        _t(10, 60, "SEEN_big", 0.4) + _t(10, 40, "LEAK_dots", 0.01),
+        "",
+        "/UserUnit 10",
+        None,
+        "",
+        "0 0 61 79",
+    ),
+    # Not painted at all, and no picture that shows it.
+    "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
+    # All that is left of a scan without its pictures.
+    "not painted on an empty page": (
+        "1 g 0 0 612 792 re f BT 3 Tr /F1 12 Tf 72 600 Td (SEEN_layer) Tj ET\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", UNSEEN)
+def test_only_text_that_the_page_shows_is_read(tmp_path, name):
+    content, *others = UNSEEN[name]
+    path = _page(tmp_path / "page.pdf", content, *others)
+    words = [word.decode() for word in re.findall(rb"SEEN_\w+|LEAK", path.read_bytes())]
+    _assert_no_leak(path, [word for word in words if word != "LEAK"])
+    counted = doctwill.load(path).metadata.get("hidden_content", {})
+    assert ("text" in counted) == ("LEAK" in words), counted
+
+
+RECT = "/Rect[72 600 300 620]"
+FIELD = "/Subtype/Widget/FT/Tx/T(a)/V(%s)" + RECT
+FREE = "/Subtype/FreeText/Contents(%s)" + RECT
+STAMP = "/Subtype/Stamp" + RECT
+BLUE = "0 0 0.5 rg 0 0 228 20 re f "
+BLACK = "0 g 0 0 228 20 re f"
+UNDER = _t(74, 605, "LEAK") + _t(320, 605, "SEEN_beside")
+LABEL = _t(74, 605, "SEEN_label")
+
+
+def _look(text, y=5, size=10):
+    return _t(2, y, text, size)
+
+
+# What the page draws, and its annotations: the entries of each, and its appearance if it has one.
+NOTES = {
+    "a white value": ("", (FIELD % "LEAK", "1 g " + _look("LEAK"))),
+    "a white value on blue": ("", (FIELD % "SEEN_value", BLUE + "1 g " + _look("SEEN_value"))),
+    "a blue value on blue": ("", (FIELD % "LEAK", BLUE + _look("LEAK"))),
+    "a value in dots": ("", (FIELD % "LEAK", _look("LEAK", size=0.3))),
+    "two lines in a field for one": (
+        "",
+        (FIELD % "SEEN_one\\nLEAK", "q 1 1 226 18 re W n " + _look("SEEN_one") + _look("LEAK", -9) + "Q "),
+    ),
+    "a value under a box": ("", (FIELD % "LEAK", _look("LEAK")), ("/Subtype/Square" + RECT, BLACK)),
+    "a field outside the crop box": (CROP, (FIELD % "LEAK", _look("LEAK"))),
+    "a white choice": (
+        "",
+        ("/Subtype/Widget/FT/Ch/T(a)/V(a)/Opt[[(a)(LEAK)][(b)(LEAK)]]" + RECT, "1 g " + _look("LEAK")),
+    ),
+    "a list with one line cut off": (
+        "",
+        (
+            "/Subtype/Widget/FT/Ch/T(a)/V(a)/Opt[[(a)(SEEN_one)][(b)(b)][(c)(c)]]" + RECT,
+            _look("SEEN_one") + _look("other", -9),
+        ),
+    ),
+    "a white button": (
+        "",
+        ("/Subtype/Widget/FT/Btn/Ff 65536/T(a)/MK<</CA(LEAK)>>" + RECT, "1 g " + _look("LEAK")),
+    ),
+    "values without an appearance": (
+        "",
+        (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)",),
+        (FIELD.replace("600 300 620", "560 300 580") % "SEEN_a" + "/DA(/F1 10 Tf 1 g)/MK<</BG[0 0 0.5]>>",),
+        (FIELD.replace("600 300 620", "520 300 540") % "SEEN_b" + "/DA(/F1 0 Tf 0 g)",),
+        (FIELD.replace("600 300 620", "480 300 500") % "LEAK" + "/DA(/F1 0.2 Tf 0 g)",),
+    ),
+    "a white value that the appearance lacks": ("", (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)", "")),
+    "a note in white and a note in red": (
+        "",
+        (FREE % "LEAK", "1 g " + _look("LEAK")),
+        (FREE.replace("600 300 620", "560 300 580") % "SEEN_red", "1 0 0 rg " + _look("SEEN_red")),
+    ),
+    "a note cut off": ("", (FREE % "SEEN_one LEAK", _look("SEEN_one") + _t(300, 5, "LEAK"))),
+    "a white stamp and a red one": (
+        "",
+        (STAMP, "1 g " + _look("LEAK")),
+        (STAMP.replace("600 300 620", "560 300 580"), "1 0 0 rg " + _look("SEEN_red")),
+    ),
+    "a word under a box": (UNDER, ("/Subtype/Square" + RECT, BLACK)),
+    "a word under a box without an appearance": (UNDER, ("/Subtype/Square/IC[0 0 0]" + RECT,)),
+    "a word under a circle": (UNDER, ("/Subtype/Circle/IC[0 0 0]/Rect[40 560 200 650]",)),
+    "a word under a polygon": (
+        UNDER,
+        ("/Subtype/Polygon/IC[0 0 0]/Vertices[60 590 60 620 200 625 200 590]" + RECT,),
+    ),
+    "a word under a pen": (UNDER, ("/Subtype/Ink" + RECT, "16 w 0 10 m 228 10 l S")),
+    "a label under a value": (
+        UNDER,
+        (FIELD % "SEEN_value", "1 g 0 0 228 20 re f 0 g " + _look("SEEN_value")),
+    ),
+    # These hide nothing.
+    "a mark drawn as a dot": (
+        LABEL,
+        ("/Subtype/Widget/FT/Btn/T(a)/V/Yes/Rect[320 640 340 660]", "0 g 0 0 228 20 re f"),
+    ),
+    "a value drawn as lines": (
+        "",
+        (FIELD % "SEEN_lines" + "/DA(/F1 10 Tf 0 g)", "0 g 20 4 m 26 4 l 23 14 l h f 112 4 4 12 re f"),
+    ),
+    "a frame": (LABEL, ("/Subtype/Square/C[1 0 0]" + RECT,)),
+    "a glass": (LABEL, ("/Subtype/Square/IC[0 0 0]/CA 0.3" + RECT,)),
+    "a mark": (LABEL, ("/Subtype/Highlight" + RECT, "1 1 0 rg 0 0 228 20 re f")),
+    "an empty field": (LABEL, ("/Subtype/Widget/FT/Tx/T(a)" + RECT, "/Tx BMC EMC")),
+}
+
+
+@pytest.mark.parametrize("name", NOTES)
+def test_what_lies_over_the_page_counts_as_drawn(tmp_path, name):
+    content, *notes = NOTES[name]
+    page, content = (content, "") if content == CROP else ("", content)
+    page = page.replace("[100 100", "[320 100")
+    refs, more = [], {}
+    for number, (entries, *look) in zip(range(20, 40, 2), notes):
+        refs.append(f"{number} 0 R")
+        if look:
+            entries += f"/AP<</N {number + 1} 0 R>>"
+            more[number + 1] = _form(look[0], "0 0 228 20")
+        more[number] = f"<</Type/Annot/F 4{entries}>>"
+    page += f"/Annots[{' '.join(refs)}]"
+    path = _page(tmp_path / "notes.pdf", _t(330, 690, "SEEN_first") + content, page=page, more=more)
+    words = [word.decode() for word in re.findall(rb"SEEN_[a-z]+|LEAK", path.read_bytes())]
+    _assert_no_leak(path, [word for word in words if word != "LEAK"])
+    counted = doctwill.load(path).metadata.get("hidden_content", {})
+    assert ("text" in counted) == ("LEAK" in words), counted
+
+
+PAGE = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 5 0 R>>>>>>"
+WHITE = "1 g " + _t(72, 600, "LEAK_white") + "0 g " + _t(72, 580, "SEEN_last")
+# Only the attachments are encrypted, and the password is not known.
+ATTACHMENTS_ONLY = (
+    "/Encrypt<</Filter/Standard/V 4/R 4/Length 128/P -4/O<"
+    + "5a" * 32
+    + ">/U<"
+    + "a5" * 32
+    + ">/StmF/Identity"
+    "/StrF/Identity/EFF/StdCF/CF<</StdCF<</CFM/AESV2/Length 16/AuthEvent/EFOpen>>>>>>/ID[<00><00>]"
+)
+
+
+@pytest.mark.parametrize(
+    "tree, trailer",
+    [
+        ("/Count 3/Kids[3 0 R 3 0 R 6 0 R]", ""),  # a page that stands there twice
+        ("/Count 9/Kids[3 0 R 6 0 R]", ""),  # more pages than there are
+        ("/Count 2/Kids[3 0 R 6 0 R]", ATTACHMENTS_ONLY),
+    ],
+)
+def test_pages_of_unusual_files_hide_their_text_too(tmp_path, tree, trailer):
+    objects = {
+        1: "<</Type/Catalog/Pages 2 0 R>>",
+        2: f"<</Type/Pages{tree}>>",
+        3: PAGE % 4,
+        4: _stream(BODY.encode()),
+        5: FONT,
+        6: PAGE % 7,
+        7: _stream(WHITE.encode()),
+    }
+    path = tmp_path / "unusual.pdf"
+    _write_pdf(path, {n: o.encode() if isinstance(o, str) else o for n, o in objects.items()})
+    path.write_bytes(path.read_bytes().replace(b"trailer\n<<", b"trailer\n<<" + trailer.encode()))
+    _assert_no_leak(path, ["SEEN_first", "SEEN_last"])
+
+
+def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):
+    """Triangles over half of the words, again and again, and one over the rest at the end."""
+    words = "".join(_t(10 + i % 58 * 10, 10 + i // 58 * 5, "LEAK", 4) for i in range(8700))
+    half = "3 3 m 600 3 l 600 780 l h f\n" * 1000
+    rest = (
+        "3 3 m 3 780 l 600 780 l h f 0.5 g " + _t(100, 300, "LEAK_grey") + "1 g " + _t(100, 200, "LEAK_white")
+    )
+    path = _page(tmp_path / "large.pdf", _t(72, 785, "SEEN_above", 6) + words + "0.5 g " + half + rest)
+    _assert_no_leak(path, ["SEEN_above"])
+    doc = doctwill.load(path)
+    assert doc.metadata["incomplete"] and any("too large to tell" in w for w in doc.warnings), doc.warnings

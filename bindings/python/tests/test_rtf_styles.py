@@ -54,3 +54,12 @@ def test_hidden_stylesheet_styles_and_inheritance_hide_text_unless_overridden():
     for seen in ("SEENlead", "SEENcharover", "SEENparaover", "SEENoverride", "SEENtail"):
         assert seen in doc.content
     assert "LEAK" not in doc.content
+
+
+def test_the_tables_that_macos_adds_hold_no_words():
+    doc = read(
+        r"{\colortbl;\red0\green0\blue0;}{\*\expandedcolortbl;;}"
+        r"{\*\listtable{\list{\listlevel\levelnfc23{\*\levelmarker \{disc\}}{\leveltext\'01\uc0\u8226 ;}{\levelnumbers;}}}}"
+        r"\pard Text\par"
+    )
+    assert (doc.content, doc.warnings) == ("Text", [])

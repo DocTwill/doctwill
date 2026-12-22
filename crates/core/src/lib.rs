@@ -5,11 +5,14 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
 mod shown;
 pub use agent::AgentView;
+#[doc(hidden)]
+pub use names::shorter_names;
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -537,6 +540,10 @@ pub struct Table {
     /// Empty where no row names the columns.
     #[serde(default)]
     pub header_rows: Vec<usize>,
+    /// The table that holds the header instead, as its position in Document.tables. Blank rows of
+    /// a sheet part its rows from these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_table: Option<usize>,
     pub merges: Vec<Merge>,
     pub range: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

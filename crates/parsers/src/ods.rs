@@ -1,7 +1,7 @@
 //! Worksheets of an OpenDocument spreadsheet. One element can stand for a million rows, so rows
 //! stay as they are in the file until they are written.
 use super::{
-    bands::{self, Bands, Hiding, MAX_COLUMNS, MAX_ROWS, Writer},
+    bands::{self, Bands, Hiding, MAX_COLUMNS, MAX_ROWS, Names, Writer},
     display,
     media::Pictures,
     odf::{Element, Runs, Styles, attr, axis, count, tag},
@@ -50,7 +50,7 @@ impl Cell<'_> {
             Some("float" | "currency" | "percentage") => {
                 number(self.node).map_or(bands::Value::Other, bands::Value::Number)
             }
-            Some("date" | "time") => bands::Value::Date,
+            Some("date" | "time") => bands::Value::Date(bands::mark(&self.text)),
             Some("boolean") => bands::Value::Other,
             _ => bands::Value::Text(&self.text),
         }
@@ -535,6 +535,7 @@ fn sheet<'a, 's: 'f, 'f>(
     let mut unseen = Unseen::new(spans, Vec::new());
     let mut shown = Vec::new();
     let mut rows = rows.into_iter().peekable();
+    let mut names = Names::default();
     for band in &bands {
         *remaining = remaining
             .checked_sub(band.area())
@@ -575,7 +576,7 @@ fn sheet<'a, 's: 'f, 'f>(
             }
             writer.row(out, &mut values)?;
         }
-        writer.finish(out)?;
+        writer.finish(out, &mut names)?;
     }
     if abbreviated {
         out.warn(format!("Sheet {name} has repetitions beyond the supported grid or block budget. Oversized runs are shown once and cells outside the grid are listed by position."));
