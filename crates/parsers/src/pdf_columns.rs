@@ -5,7 +5,7 @@
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
 use super::paint::{Cell, Group, Piece, Row, cell_text};
-use doctwill_core::{Merge, Shown};
+use doctwill_core::{Merge, Shown, is_currency};
 use std::ops::Range;
 
 // How far the last row may stand from the place where a field which covers
@@ -565,9 +565,48 @@ pub(super) fn covers<'a: 'b, 'b>(
     pitch > 0. && last - foot < 1.4 * pitch
 }
 
+/// Puts each sign of a currency into the field of its amount. A sheet of accounts sets the signs to
+/// the left edge of a column and the numbers to the right edge, and no reader sees two columns.
+fn priced(row: &mut Row) {
+    let sign = |c: &Cell| match &c.lines[..] {
+        [line] => matches!(&line.bits[..], [bit] if bit.text.len() < 8 && is_currency(bit.text)),
+        _ => false,
+    };
+    let amount = |c: Option<&Cell>| c.is_some_and(|c| Shown::of(&cell_text(c)) != Shown::Text);
+    let signs = || (0..row.cells.len()).filter(|&i| sign(&row.cells[i]));
+    if signs().next().is_none() {
+        return;
+    }
+    // All signs of a row stand on the same side of their amounts.
+    let before = signs().all(|i| amount(row.cells.get(i + 1)));
+    let behind = |i: usize| i.checked_sub(1).and_then(|i| row.cells.get(i));
+    if !before && !signs().all(|i| amount(behind(i))) {
+        return;
+    }
+    let mut cells = Vec::with_capacity(row.cells.len());
+    let mut rest = std::mem::take(&mut row.cells).into_iter().peekable();
+    while let Some(c) = rest.next() {
+        let first = &c.lines[0];
+        let joins = |next: &Cell| {
+            let level = (first.y - next.lines[0].y).abs() < 0.25 * first.em.max(next.em());
+            level && c.lines.len() == 1 && sign(if before { &c } else { next })
+        };
+        let Some(next) = rest.next_if(joins) else {
+            cells.push(c);
+            continue;
+        };
+        let bits = first.bits.iter().chain(&next.lines[0].bits).cloned();
+        let mut lines = vec![first.with(bits.collect())];
+        lines.extend(next.lines.into_iter().skip(1));
+        cells.push(Cell::of(lines));
+    }
+    row.cells = cells;
+}
+
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
-pub(super) fn settle<'a>(rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
+pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
+    rows.iter_mut().for_each(priced);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter();
     while let Some(mut r) = rows.next() {

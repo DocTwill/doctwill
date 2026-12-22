@@ -1794,6 +1794,58 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_of_a_currency_stands_in_the_field_of_its_amount() {
+        // The signs at the left edge of each column, and the amounts at the right edge.
+        let sheet = |before: bool| {
+            let mut spans = Vec::new();
+            let mut put = |text: &'static str, x: f32, y: f32| {
+                let n = spans.len();
+                spans.push(run(text, x, y, 5., n));
+            };
+            let rows = [
+                ("Loans", ["30,336", "6,792"], true),
+                ("Fees", ["(440)", "22"], false),
+                ("Sales", ["1,045", "-"], false),
+                ("Sum", ["30,941", "6,814"], true),
+            ];
+            for (i, (label, amounts, signs)) in rows.into_iter().enumerate() {
+                let y = 700. - 14. * i as f32;
+                put(label, 72., y);
+                for (amount, right) in amounts.into_iter().zip([320., 420.]) {
+                    if signs && before {
+                        put("$", right - 60., y);
+                    }
+                    put(amount, right - 5. * amount.len() as f32, y);
+                    if signs && !before {
+                        put("€", right + 12., y);
+                    }
+                }
+            }
+            bodies(&spans).0
+        };
+        let table =
+            |rows: [[&str; 3]; 4]| vec![rows.map(|row| row.map(String::from).to_vec()).to_vec()];
+        assert_eq!(
+            sheet(true),
+            table([
+                ["Loans", "$ 30,336", "$ 6,792"],
+                ["Fees", "(440)", "22"],
+                ["Sales", "1,045", "-"],
+                ["Sum", "$ 30,941", "$ 6,814"],
+            ])
+        );
+        assert_eq!(
+            sheet(false),
+            table([
+                ["Loans", "30,336 €", "6,792 €"],
+                ["Fees", "(440)", "22"],
+                ["Sales", "1,045", "-"],
+                ["Sum", "30,941 €", "6,814 €"],
+            ])
+        );
+    }
+
+    #[test]
     fn a_bullet_stands_apart_from_its_word() {
         let item = [
             run("•", 72., 700., 5., 0),
