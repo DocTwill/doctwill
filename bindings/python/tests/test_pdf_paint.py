@@ -48,7 +48,9 @@ def rows(text):
         if line.startswith("|") and not set(line) <= set("|-: "):
             found.append([f.strip() for f in line.strip("|").split("|")])
         elif line.startswith("<tr>"):
-            found.append([re.sub(r"</?[a-z][^>]*>", "", f) for f in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", line)])
+            found.append(
+                [re.sub(r"</?[a-z][^>]*>", "", f) for f in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", line)]
+            )
     return found
 
 
