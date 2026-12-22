@@ -1,8 +1,9 @@
-"""Subscripts set by position stay in their line, as drawn.
+"""Scripts set by position stay in their line, as drawn.
 
 Producers lower a script by moving the pen (Td, Tm) instead of with the text
 rise of ISO 32000-1, 9.3.7, some with a smaller font (LaTeX, LibreOffice,
-Chromium), some with the body's own size (groff, Ghostscript). Labels, marks
+Chromium), some with the body's own size (groff, Ghostscript). WeasyPrint sets both kinds
+half an em of their own size off the line, hardly smaller than the text. Labels, marks
 and icons set lower beside a word, the numbers of a scale set below each
 other, a digit set lower after a number and a piece of a longer word are no
 scripts.
@@ -193,3 +194,56 @@ def test_a_long_run_half_an_em_off_is_no_script(tmp_path):
     )
     text = read(tmp_path, content)
     assert "Headingand" not in text, text
+
+
+def half_line(before, script, after, size, shift, body=11, gap=0.0):
+    """A line with a run set off by `shift` points, as WeasyPrint writes <sup> and <sub>."""
+    x = w(before, body) + gap
+    return (
+        b"BT /F1 %g Tf 72 700 Td (%s) Tj " % (body, before)
+        + b"/F1 %.4f Tf %.4f %.4f Td (%s) Tj " % (size, x, shift, script)
+        + b"/F1 %g Tf %.4f %.4f Td (%s) Tj " % (body, w(script, size), -shift, after)
+        + b"%.4f -14 Td (The next line of the page is as long as the first one.) Tj ET"
+        % -(x + w(script, size))
+    )
+
+
+@pytest.mark.parametrize("size", [10.6667, 9.9, 11], ids=["smaller", "nine-tenths", "same"])
+@pytest.mark.parametrize(
+    ("before", "script", "after", "line"),
+    [
+        (b"On the 4", b"th", b" of July we met.", "On the 4th of July we met."),
+        (b"An area of 40 m", b"2", b" is enough here.", "An area of 40 m2 is enough here."),
+        (b"The brand", b"\xae", b" is an old one now.", "The brand\u00ae is an old one now."),
+        (b"It fell by 10", b"-3", b" units in May.", "It fell by 10-3 units in May."),
+    ],
+    ids=["ordinal", "square", "sign", "power"],
+)
+def test_scripts_raised_by_half_their_size_stay_in_their_line(tmp_path, size, before, script, after, line):
+    text = read(tmp_path, half_line(before, script, after, size, size / 2))
+    assert line in text, text
+
+
+@pytest.mark.parametrize("size", [10.6667, 9.9, 11], ids=["smaller", "nine-tenths", "same"])
+def test_scripts_lowered_by_half_their_size_stay_in_their_line(tmp_path, size):
+    text = read(tmp_path, half_line(b"The water is H", b"2", b"O and nothing else.", size, -size / 2))
+    assert "The water is H2O and nothing else." in text, text
+
+
+@pytest.mark.parametrize(
+    ("content", "glued"),
+    [
+        # words, not a mark
+        (half_line(b"Heading", b"and a tail of words", b"", 11, 5.5), "Headingand"),
+        # apart from the word before it
+        (half_line(b"Heading of it", b"ID", b"", 11, 5.5, gap=3), "itID"),
+        # set off by another amount, as a line of a table may be
+        (half_line(b"Heading of it", b"ID", b"", 11, 4.4), "itID"),
+        # as long as the line that it would belong to
+        (half_line(b"ab", b"cd", b"", 11, 5.5), "abcd"),
+    ],
+    ids=["long", "apart", "other-shift", "as-long"],
+)
+def test_runs_raised_beside_a_word_are_no_scripts(tmp_path, content, glued):
+    text = read(tmp_path, content)
+    assert glued not in text, text

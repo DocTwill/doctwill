@@ -12,6 +12,7 @@ use crate::fonts::cmap::LazyCMap;
 use crate::fonts::TrueTypeCMap;
 use crate::layout::text_block::FontWeight;
 use crate::object::{Object, ObjectRef};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -2488,7 +2489,7 @@ impl FontInfo {
         } else {
             std::borrow::Cow::Borrowed(cidfont_dict)
         };
-        let cid_widths = Self::parse_cid_widths(&resolved_cidfont_dict, base_font);
+        let cid_widths = Self::parse_cid_widths(doc, &resolved_cidfont_dict, base_font);
 
         if cid_widths.is_some() {
             log::debug!(
@@ -2525,7 +2526,8 @@ impl FontInfo {
         } else {
             resolved_cidfont_dict.clone()
         };
-        let cid_vertical_metrics = Self::parse_cid_vertical_metrics(&resolved_for_w2, base_font);
+        let cid_vertical_metrics =
+            Self::parse_cid_vertical_metrics(doc, &resolved_for_w2, base_font);
         let cid_default_vertical_metrics = Self::parse_dw2(&resolved_for_w2);
         if cid_vertical_metrics.is_some() {
             log::debug!(
@@ -2873,6 +2875,21 @@ fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Widths that are read for one font, four for each of the CIDs that there are.
+/// A list can be named any number of times.
+const METRICS: usize = 4 << 16;
+
+/// A list in /W or /W2, which may be an object of its own.
+fn listed<'a>(doc: &PdfDocument, given: &'a Object, left: &mut usize) -> Cow<'a, Object> {
+    let id = given.as_reference().filter(|_| *left > 0);
+    let Some(Ok(list)) = id.map(|id| doc.load_object(id)) else {
+        return Cow::Borrowed(given);
+    };
+    let count = list.as_array().map_or(1, Vec::len);
+    *left = left.saturating_sub(count.max(1));
+    Cow::Owned(list)
+}
+
 impl FontInfo {
     /// Parse CIDFont /W array for glyph widths.
     ///
@@ -2986,6 +3003,7 @@ impl FontInfo {
     /// Returns `None` when `/W2` is absent or empty, allowing callers to skip
     /// the HashMap allocation entirely on horizontal fonts.
     fn parse_cid_vertical_metrics(
+        doc: &PdfDocument,
         cidfont_dict: &HashMap<String, Object>,
         base_font: &str,
     ) -> Option<HashMap<u16, VerticalMetrics>> {
@@ -2997,6 +3015,7 @@ impl FontInfo {
         }
 
         let mut metrics: HashMap<u16, VerticalMetrics> = HashMap::new();
+        let mut left = METRICS;
         let mut i = 0;
 
         while i < w2_array.len() {
@@ -3018,7 +3037,7 @@ impl FontInfo {
                 break;
             }
 
-            match &w2_array[i] {
+            match listed(doc, &w2_array[i], &mut left).as_ref() {
                 Object::Array(triples) => {
                     // Form A: c [ w1y v_x v_y w1y v_x v_y … ]
                     // Walk the inner array in groups of three. A triple is
@@ -3141,6 +3160,7 @@ impl FontInfo {
     }
 
     fn parse_cid_widths(
+        doc: &PdfDocument,
         cidfont_dict: &HashMap<String, Object>,
         base_font: &str,
     ) -> Option<NumberMap<u16, f32>> {
@@ -3152,6 +3172,7 @@ impl FontInfo {
         }
 
         let mut widths: NumberMap<u16, f32> = NumberMap::default();
+        let mut left = METRICS;
         let mut i = 0;
 
         while i < w_array.len() {
@@ -3177,7 +3198,7 @@ impl FontInfo {
             // Second element is either:
             // - An array of widths (format: c [w1 w2 ...])
             // - An integer CID end (format: cfirst clast w)
-            match &w_array[i] {
+            match listed(doc, &w_array[i], &mut left).as_ref() {
                 Object::Array(width_array) => {
                     // Format: c [w1 w2 ... wn]
                     for (j, width_obj) in width_array.iter().enumerate() {
@@ -5037,7 +5058,66 @@ impl FontInfo {
         None
     }
 
-    fn composite_text(&self, code: u32, width: usize) -> Option<String> {
+    /// The widths by code of the standard font that a viewer takes for a simple
+    /// font without widths and without glyphs of its own.
+    pub(crate) fn substitute_widths(&self) -> Option<[f32; 256]> {
+        let own = self.widths.is_some() || self.embedded_font_data.is_some();
+        if own || matches!(self.subtype.as_str(), "Type0" | "Type3") {
+            return None;
+        }
+        if self.classify_std14().is_some() || symbol_face(&self.base_font).is_some() {
+            return None;
+        }
+        let name = self.base_font.to_ascii_lowercase();
+        // Table 121: fixed pitch, serif and symbolic.
+        let flag = |bit: i32| self.flags.is_some_and(|flags| flags & bit != 0);
+        if flag(4) && !flag(32) {
+            return None;
+        }
+        let is_courier = flag(1) || name.contains("courier");
+        let is_times = !is_courier && (flag(2) || name.contains("times"));
+        let is_bold = name.contains("bold");
+        let is_italic = name.contains("italic") || name.contains("oblique");
+        let std14 = Std14Flags {
+            is_times,
+            is_courier,
+            is_bold,
+            is_bold_italic: is_bold && is_italic,
+            is_helvetica: !is_times && !is_courier,
+            is_italic,
+        };
+        let width = |code: usize| match is_courier {
+            true => Some(600.0),
+            false => self.std14_width(std14, is_times, is_bold, code as u8),
+        };
+        Some(std::array::from_fn(|code| {
+            width(code).unwrap_or(self.default_width)
+        }))
+    }
+
+    /// The widths by character, for a predefined CMap that only its name tells.
+    /// The widths are given for CIDs, and what the two have in common is the
+    /// character that a code and a CID stand for (9.7.5.2).
+    pub(crate) fn widths_by_text(&self) -> Option<HashMap<String, f32>> {
+        let named = matches!(&self.encoding, Encoding::Standard(name)
+            if !matches!(name.as_str(), "Identity-H" | "Identity-V"));
+        if !named || self.subtype != "Type0" || self.code_to_cid.is_some() {
+            return None;
+        }
+        let ordering = &self.cid_system_info.as_ref()?.ordering;
+        let mut cids: Vec<_> = self.cid_widths.as_ref()?.iter().collect();
+        // The letters of common width come before those of half a width.
+        cids.sort_unstable_by_key(|(cid, _)| **cid);
+        let mut found = HashMap::new();
+        for (&cid, &width) in cids {
+            if let Some(text) = super::cid_mappings::lookup(ordering, cid) {
+                found.entry(text).or_insert(width);
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    }
+
+    pub(crate) fn composite_text(&self, code: u32, width: usize) -> Option<String> {
         if let Some(encoding) = &self.code_to_cid {
             return self.cid_text(encoding.cid_for_width(u16::try_from(code).ok()?, width)?);
         }

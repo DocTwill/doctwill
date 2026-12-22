@@ -73,11 +73,6 @@ impl<'a> Untagged<'a> {
         }
     }
 
-    /// Whether the document has tags at all.
-    pub fn has_tags(&self) -> bool {
-        self.root.is_some()
-    }
-
     fn document(&self, id: ObjectRef) -> Option<&PdfDocument> {
         let copy = || {
             let mut root = self.pdf.load_object(id).ok()?.as_dict()?.clone();
