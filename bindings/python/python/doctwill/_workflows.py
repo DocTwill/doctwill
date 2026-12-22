@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from functools import lru_cache
 
 # The button's anchor and source lines belong to the citation. Repeating
 # them in a short index text can make a button match every cell lookup.
@@ -23,9 +24,9 @@ _OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
 _BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
 _QUOTED = re.compile(r"(“[^”]*”)")
 _COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
-# A name that code writes as one word, and a constant of Excel or Office, which is no name of the author's.
-_CODE = re.compile(r"(?<!\w)(?:[A-Za-z]\w*[a-z0-9][A-Z]\w*|[A-Za-z]+\d*_\w+)(?!\w)")
-_CONSTANT = re.compile(r"(?:xl|mso|wd|ol|vb|pp|ad)[A-Z]")
+_WORD = re.compile(r"\w+")
+# A name that code writes as one word. A constant of Excel or Office is no name of the author's.
+_CODE = re.compile(r"(?!(?:xl|mso|wd|ol|vb|pp|ad)[A-Z])(?:[A-Za-z]\w*[a-z0-9][A-Z]\w*|[A-Za-z]+\d*_\w+)")
 # Conditions without words of their own: the step stands behind an early exit, or nothing tells what is tested.
 _NO_WORDS = {"if this branch is taken", "if the condition holds"}
 # A step in the description of a macro, with the line of the code at its end.
@@ -34,6 +35,7 @@ _STEP = re.compile(r" *• (.+?)(?: \(lines? \d+(?:–\d+)?\))?:?$")
 _CALLED = re.compile(r" *\S+ \(lines \d+–\d+\)\. (.+)$")
 
 
+@lru_cache(maxsize=4096)
 def _spoken(name):
     """The words of a name that code writes as one: `ImportBankStatement`, `import_bank_statement`. People ask
     with these words, and a search by words cannot see them inside of the name. Empty for a single word."""
@@ -53,12 +55,16 @@ def _spoken(name):
     return " ".join(words) if len(words) > 1 else ""
 
 
+@lru_cache(maxsize=4096)
+def _told_name(word):
+    return _spoken(word) if _CODE.fullmatch(word) else ""
+
+
 def _told_names(lines):
     """The names in these lines in words, each once: `last row, unit price` for `lastRow` and `unit_price`. Texts in
     quotes are words already. The lines keep the names as the code writes them, for a search with the exact name."""
-    plain = " ".join(part for line in lines for part in _QUOTED.split(line)[::2])
-    said = [_spoken(name) for name in dict.fromkeys(_CODE.findall(plain)) if not _CONSTANT.match(name)]
-    return ", ".join(dict.fromkeys(filter(None, said)))
+    words = (word for line in lines for part in _QUOTED.split(line)[::2] for word in _WORD.findall(part))
+    return ", ".join(dict.fromkeys(filter(None, map(_told_name, words))))
 
 
 def _brief(text, seen_sheets=None):

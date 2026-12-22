@@ -300,7 +300,11 @@ def _linked(doc, name, size, count):
     budget = max(4096, size * 8)
     for packet in packets:
         linked = packet.get("context_nodes", [])
-        if linked and count_tokens(json.dumps(packet, ensure_ascii=False)) > budget:
+        if not linked:
+            continue
+        # A text has at most as many tokens as bytes. Only a large packet needs the exact count.
+        text = json.dumps(packet, ensure_ascii=False)
+        if len(text.encode()) > budget and count_tokens(text) > budget:
             packet["limitations"].append("Some linked context is omitted to fit the packet.")
             packet["context_omitted"] = packet.get("context_omitted", 0) + len(linked)
             packet["context_nodes"] = []
