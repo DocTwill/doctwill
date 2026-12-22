@@ -43,7 +43,7 @@ print(inventory["controls"], inventory["procedures"])
 print(doc.warnings)
 ~~~
 
-The CLI equivalent is `doctwill plant.xlsm --format json --include-formulas --include-workflows`. The native reader records visible sheet code names, named A1 ranges and their scope, DrawingML/VML/Ribbon macro bindings, UserForm control captions, procedure names, line ranges, candidate calls and literal Range/Cells references (for both XLSM and legacy BIFF8 XLS workbooks). Workbook passages (`ingest()` and `convert(..., to="chunks")`) also include visible conditional formatting rules, linked form/ActiveX controls, defined-name values and formulas, and sanitized Power Query (`DataMashup`) and data-connection definitions. It does not execute VBA, recalculate formulas, run legacy macro sheets, refresh external data, verify signatures, evaluate Power Query or reconstruct Power Pivot models. The static view is intentionally partial. It cannot establish the branch actually taken at runtime. A parsed project can still contain dynamic, indirect or ambiguous references. Some source projects are unreadable. A missing relationship for a hidden sheet may be excluded from a private in-memory copy with an incomplete warning. A missing visible sheet remains an error.
+The CLI equivalent is `doctwill plant.xlsm --format json --include-formulas --include-workflows`. The native reader records visible sheet code names, named A1 ranges and their scope, DrawingML/VML/Ribbon macro bindings, UserForm control captions, procedure names, line ranges, candidate calls and literal Range/Cells references, in XLSM workbooks and in old XLS workbooks alike. Workbook passages (`ingest()` and `convert(..., to="chunks")`) also hold visible conditional formatting rules, linked form and ActiveX controls, named values and formulas, and Power Query (`DataMashup`) and data connection definitions, with credentials, paths, data written into a query and hidden sources left out. The reader does not execute VBA, recalculate formulas, run legacy macro sheets, refresh external data, verify signatures, evaluate Power Query or reconstruct Power Pivot models. The static view is intentionally partial. It cannot establish the branch actually taken at runtime. A parsed project can still contain dynamic, indirect or ambiguous references. Some source projects are unreadable. A missing relationship for a hidden sheet may be excluded from a private in-memory copy with an incomplete warning. A missing visible sheet remains an error.
 
 #### What a macro does, in words
 
@@ -65,7 +65,7 @@ The passage of a macro tells its steps in the order of the code: what each condi
 - Nothing is guessed and no macro runs. When a part of an expression is not understood, the whole expression stays out: `if the condition holds`, `to a value that has no words here`. The passage lists the lines where that happens.
 - A step that only sets a variable is told when another step uses the variable, or when another procedure sees it.
 - What Excel does by itself when a macro has written something is not told, for example that the text `1/7` in a cell becomes a date.
-- Text in quotes is screened as before: paths, addresses and words that look like credentials stay out, also when the code puts them together from pieces. So do values of variables and parameters with names such as `password`, `pw` or `strPin`, and of variables that the macro uses to unlock a sheet.
+- Text in quotes is screened: paths, addresses and words that look like credentials stay out, also when the code puts them together from pieces. So do values of variables and parameters with names such as `password`, `pw` or `strPin`, and of variables that the macro uses to unlock a sheet.
 
 #### The source code of macros
 
@@ -78,7 +78,7 @@ for chunk in doctwill.convert("plant.xlsm", to="chunks", include_macro_source=Tr
     print(chunk["text"])
 ~~~
 
-Behind its description, each procedure then has a passage with its lines and their numbers, so that a person or a program can check every step. Take both when a macro is to be rewritten in another language: the source says exactly what is done, and the description says in which column, under which heading and from which button. What a module declares outside of its procedures has a passage too. In the metadata of `load()` the text stands in `procedures[…]["source"]` and `declarations`.
+Behind the descriptions, the source of each procedure follows with its lines and their numbers, so that a person or a program can check every step; small procedures share a passage. Take both when a macro is to be rewritten in another language: the source says exactly what is done, and the description says in which column, under which heading and from which button. What a module declares outside of its procedures has a passage too. In the metadata of `load()` the text stands in `procedures[…]["source"]` and `declarations`.
 
 > **Source code can hold secrets.** Passwords, server names, user names and paths are often written into macros, and comments can name people. DocTwill does not look for them in the source. Decide who may search and read an index before you put source code into it.
 
