@@ -294,6 +294,24 @@ const EQUATIONS: &[&str] = &[
     "формула",
 ];
 
+/// What can stand between the word and its number: "Table No. 1", "Obrázek č. 3", "جدول رقم 2".
+const SIGNS: &[&str] = &[
+    "no",
+    "nr",
+    "nro",
+    "núm",
+    "num",
+    "č",
+    "čís",
+    "br",
+    "št",
+    "бр",
+    "αρ",
+    "số",
+    "رقم",
+    "شماره",
+];
+
 /// What can stand before the word: "Supplementary Table S4", "Extended Data Fig. 1".
 const BEFORE: &[&str] = &[
     "supplementary",
@@ -368,6 +386,7 @@ fn captioned(text: &str) -> Option<&str> {
         }
         let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
         if names(word).is_some() {
+            let behind = signed(behind);
             // "3", "S4", "ES-1" and "IV", but no word
             let (number, words) = behind
                 .split_once(char::is_whitespace)
@@ -491,10 +510,44 @@ fn word(text: &str) -> (&str, &str) {
     text.split_at(end.unwrap_or(text.len()))
 }
 
-/// What stands behind a number: "3", "2-1", "S4", "ES-1", "A.2", "1a", "IV", "一", or a letter that a sign
-/// follows as in "Table A:". None without one.
+/// What begins at the number, behind a sign such as "No.", "N°", "n.º" or "№". Without a sign, or
+/// where no number follows it, the text as it is.
+fn signed(text: &str) -> &str {
+    let (sign, rest) = word(text);
+    let short = sign.trim_end_matches('º');
+    // "Table N 1" and "Table N1" have a number that begins with a letter.
+    let marked = short.len() < sign.len() || rest.starts_with(['.', '°', 'º']);
+    let rest = match text.strip_prefix('№') {
+        Some(rest) => rest,
+        None if short.eq_ignore_ascii_case("n") && marked => rest,
+        None if SIGNS.contains(&short.to_lowercase().as_str()) => rest,
+        None => return text,
+    };
+    let rest = rest.trim_start_matches(|c: char| ".:°º".contains(c) || c.is_whitespace());
+    match rest.trim_start_matches(OPEN).starts_with(char::is_numeric) {
+        true => rest,
+        false => text,
+    }
+}
+
+const OPEN: [char; 2] = ['(', '（'];
+const CLOSE: [char; 2] = [')', '）'];
+
+/// What stands behind the number of a table: "3", "No. 3", "(3)". None without one.
 fn number(text: &str) -> Option<&str> {
     let text = text.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let text = signed(text);
+    let Some((inside, rest)) = text.strip_prefix(OPEN).and_then(|t| t.split_once(CLOSE)) else {
+        return plain_number(text);
+    };
+    // "Table (2019)" says from which year it is.
+    let year = inside.len() == 4 && inside.bytes().all(|b| b.is_ascii_digit());
+    (!year && plain_number(inside)?.is_empty()).then_some(rest)
+}
+
+/// What stands behind a number: "3", "2-1", "S4", "ES-1", "A.2", "1a", "IV", "一", or a letter that a sign
+/// follows as in "Table A:". None without one.
+fn plain_number(text: &str) -> Option<&str> {
     let digits = |text: &str| -> usize {
         let digits = text.chars().take_while(|c| c.is_numeric());
         digits.map(char::len_utf8).sum()
@@ -722,6 +775,48 @@ mod tests {
         ] {
             assert_eq!(title(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_sign_or_brackets_can_stand_at_the_number() {
+        for text in [
+            "Table No. 1: Boats",
+            "Table no 1",
+            "TABLA N° 1. Barcos",
+            "Tabela nº 2 – Barcos",
+            "Tabela n.º 2 – Barcos",
+            "Tabella n. 3: Barche",
+            "Таблица № 1. Лодки",
+            "**Tabulka č. 4:** Lodě",
+            "Tabela br. 5. Brodovi",
+            "Tableau N° 3 : Bateaux",
+            "Table N1: Boats",
+            "جدول رقم (1) القوارب",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+            assert!(caption(text), "{text}");
+        }
+        for text in [
+            "Table (2): Boats",
+            "Table (2-1) Boats",
+            "Table (IV)",
+            "表（3）船",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+        }
+        assert_eq!(title("Table No. 7 Boats").map(|t| t.1), Some("Boats"));
+        for text in [
+            "Figure no longer shows 3 boats",
+            "Table No. seven",
+            "Table (2019)",
+            "Table (see 3)",
+            "Table (1) shows boats.",
+            "Table (1",
+            "Map (of 3 boats)",
+        ] {
+            assert_eq!(title(text), None, "{text}");
+        }
+        assert_eq!(title(&format!("Table {}", "(".repeat(200_000))), None);
     }
 
     #[test]
