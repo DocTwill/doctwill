@@ -534,5 +534,25 @@ def test_status_says_what_is_missing(tmp_path):
     assert doc.status == "partial"
     assert "1 formula has no stored result, the first in Totals!B7." in doc.warnings[0]
     # A sheet without a value is still a sheet of this workbook.
-    (empty,) = [p for p in doc.chunks if p["kind"] == "sheet"]
-    assert empty["text"] == "Later" and empty["evidence"][0]["sheet"] == "Later"
+    assert doc.chunks[0]["text"].split("\n")[-1] == "Later"
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_an_empty_sheet_has_a_passage_only_where_no_overview_names_it(tmp_path, told):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.active.title = "Yards"
+    # Names of columns are something that an overview can say. A lone value is not.
+    rows = [["Yard", "Peat", "Coal"], ["Borve", 95, 3], ["Ness", 40, 4], ["Uig", 12, 5]]
+    for row in rows if told else [[95]]:
+        book.active.append(row)
+    for name in ("Later", "Notes"):
+        book.create_sheet(name)
+    book.save(tmp_path / "a.xlsx")
+    (doc,) = doctwill.ingest(tmp_path / "a.xlsx")
+    kinds = [(p["kind"], [e["sheet"] for e in p["evidence"]]) for p in doc.chunks]
+    if told:
+        assert kinds == [("workbook", ["Yards", "Later", "Notes"]), ("row", ["Yards"])]
+        assert doc.chunks[0]["text"].split("\n\n")[-2:] == ["Later", "Notes"]
+    else:
+        assert kinds == [("row", ["Yards"]), ("sheet", ["Later"]), ("sheet", ["Notes"])]

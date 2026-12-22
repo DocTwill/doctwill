@@ -181,7 +181,7 @@ Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
 - Worksheet units can cover up to 752 tokens of displayed rows. Wide rows can split between columns. A long value can split into several pieces. Retain the row identity and column names with each hit.
 - Very long column names can form their own units in the first passage. Later units repeat them in a shorter form. Where a table has too many columns for that, each value has its own column name beside it instead. Otherwise identical units can include cell ranges to distinguish them.
 - Worksheet [text boxes and captions](tables.md#text-boxes-and-controls-of-a-worksheet) can share a passage. These passages can include picture descriptions. An object that starts a macro can be grouped with that macro. A source without a known cell can cite the sheet.
-- A sheet without a value or a text box gives a passage with its name.
+- The overview of the workbook names a sheet without a value or a text box. Without an overview such a sheet gives a passage with its name.
 
 For XLSX and XLSM, review `partial` results for missing cached values, unavailable workflow information or unreadable parts. A workbook can still have warnings when its status is `ok`.
 
