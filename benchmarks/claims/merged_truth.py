@@ -21,7 +21,7 @@ import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from posixpath import join, normpath
 from zipfile import ZipFile
@@ -30,17 +30,22 @@ from lxml import etree
 
 LONG = 200  # characters: longer texts are no headings, and readers cut and wrap them in their own ways
 REACH = 100  # rows (columns) that the search for a value goes down (to the right)
+NEAR = 10  # rows (columns) around a merged cell whose texts can be a part of a joined name
+TALL = 5000  # rows (columns) of a merged cell that are looked at
 
 # ---------------------------------------------------------------------------------------------------- texts and numbers
 
 TOKENS = re.compile(r"[0-9]+|[^\W\d_]+", re.UNICODE)
 GROUPED = re.compile(r"(?<=\d)[,'\u2019\u00a0\u202f ](?=\d{3}(?!\d))")
+ESCAPED = re.compile(r"_x[0-9a-f]{4}_")  # how Excel stores a character such as a line break in a string
 NUMBER = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+")
 
 
 def key(text):
     """Letters and digits alone. Two numbers side by side keep a gap, so that 1.23 and 12.3 differ."""
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", unicodedata.normalize("NFKC", text).casefold())
+    if "_x" in text:
+        text = ESCAPED.sub(" ", text)
     out = []
     for token in TOKENS.findall(text):
         if out and token[0].isdigit() and out[-1][-1].isdigit():
@@ -57,6 +62,7 @@ def canon(value):
 
 def number(text):
     """(canonical number, letters beside it) of a text that holds one number, else None."""
+    text = text.strip()
     if not any(c.isdigit() for c in text) or len(text) > 60:
         return None
     text = GROUPED.sub("", unicodedata.normalize("NFKC", text))
@@ -68,10 +74,12 @@ def number(text):
         return None
     try:
         value = Decimal(found[0])
+        if not -60 < value.adjusted() < 60:
+            return None
         if "%" in rest:
             value = value.scaleb(-2)
         return canon(value), "".join(c for c in rest.casefold() if c.isalpha())
-    except (InvalidOperation, OverflowError):
+    except ArithmeticError:  # a code such as 12E4567890
         return None
 
 
@@ -161,9 +169,9 @@ def number_keys(raw, code):
     """The keys of a stored number under a number format and the form that this shows; or why it is not used."""
     try:
         value = Decimal(raw)
-    except InvalidOperation:
+    except ArithmeticError:
         return None, "", "no number"
-    if not value.is_finite():
+    if not value.is_finite() or not -60 < value.adjusted() < 60:
         return None, "", "no number"
     if value == 0:
         return None, "0", "zero"
@@ -172,8 +180,9 @@ def number_keys(raw, code):
     if section[0] != "plain":
         return None, raw, section[0]
     _, decimals, percent, letters = section
-    # As stored, and as programs round long numbers: to 6 decimals or to so many digits.
-    found = {canon(value)} | {canon(Decimal(f"{value:.{n - 1}e}")) for n in (7, *range(9, 16))}
+    # As stored, as Python prints it, and as programs round long numbers: to 6 decimals or to so many digits.
+    found = {canon(value), canon(Decimal(repr(float(value))))}
+    found |= {canon(Decimal(f"{value:.{n - 1}e}")) for n in (7, *range(9, 18))}
     if Decimal("1e-4") < abs(value) < Decimal(10) ** 15:
         found.add(canon(value.quantize(Decimal("1e-6"))))
     shown = canon(+Decimal(f"{value:.9e}"))
@@ -220,10 +229,12 @@ class Cell:
 
 class Table:
     """The filled cells of one table; rows and cols are its size. `unseen` holds the texts that lie in the file but not
-    in what it shows (hidden rows and columns, cells under a merged cell): a reader may write them all the same."""
+    in what it shows (hidden rows and columns, cells under a merged cell): a reader may write them all the same. Of a
+    table that is not `counted` (a hidden sheet or slide, a text box) no pair is taken, but its texts are known."""
 
-    def __init__(self, name, rows, cols, cells, unseen=()):
-        self.name, self.rows, self.cols, self.cells, self.unseen = name, rows, cols, cells, unseen
+    def __init__(self, name, rows, cols, cells, unseen=(), counted=True):
+        self.name, self.rows, self.cols, self.cells = name, rows, cols, cells
+        self.unseen, self.counted = unseen, counted
 
     def turned(self):
         """Rows for columns: a label merged down rows is then a heading merged across columns."""
@@ -366,7 +377,8 @@ def word_text(cell):
 def word(z):
     root = parse(z.read(main_part(z, "word/document.xml")))
     for number_, table in enumerate(n for n in root.iter() if local(n) == "tbl"):
-        if any(local(a) in ("txbxContent", "del", "moveFrom", "Fallback") for a in table.iterancestors()):
+        around = {local(a) for a in table.iterancestors()}
+        if not around.isdisjoint(("del", "moveFrom", "Fallback")):
             continue
         cells, active, r, width = [], {}, 0, 0
         for row in through(table, "tr"):
@@ -406,12 +418,8 @@ def word(z):
                 c += w
             width, active = max(width, c), fresh
             r += 1
-        yield Table(
-            f"table {number_ + 1}",
-            r,
-            width,
-            [x for x in cells if x.text or x.why not in ("", "no letter or digit")],
-        )
+        filled = [x for x in cells if x.text or x.why not in ("", "no letter or digit")]
+        yield Table(f"table {number_ + 1}", r, width, filled, counted="txbxContent" not in around)
 
 
 # PowerPoint -----------------------------------------------------------------------------------------------------------
@@ -445,8 +453,7 @@ def slides(z):
         if part is None:
             continue
         root = parse(z.read(part))
-        if off(root.get("show")):
-            continue
+        shown = not off(root.get("show"))
         for j, table in enumerate(n for n in root.iter() if local(n) == "tbl"):
             frame = next((a for a in table.iterancestors() if local(a) == "graphicFrame"), None)
             named = (
@@ -454,8 +461,7 @@ def slides(z):
             )
             if any(local(a) == "Fallback" for a in table.iterancestors()):
                 continue
-            if named is not None and named.get("hidden") in ("1", "true"):
-                continue
+            seen = shown and not (named is not None and named.get("hidden") in ("1", "true"))
             cells, rows, width = [], 0, 0
             for r, row in enumerate(n for n in table if local(n) == "tr"):
                 rows = r + 1
@@ -467,7 +473,7 @@ def slides(z):
                     if text or why:
                         h, w = int(cell.get("rowSpan", 1)), int(cell.get("gridSpan", 1))
                         cells.append(Cell(r, c, max(1, h), max(1, w), text, why))
-            yield Table(f"slide {i + 1} table {j + 1}", rows, width, cells)
+            yield Table(f"slide {i + 1} table {j + 1}", rows, width, cells, counted=seen)
 
 
 # Excel ----------------------------------------------------------------------------------------------------------------
@@ -515,11 +521,9 @@ def shown_places(hidden, used):
 
 
 def worksheet(name, raw, strings, formats):
-    if b"mergeCell" not in raw:
-        return None
     root = parse(raw)
     rows_hidden, cols_hidden, values, merges = set(), [], {}, []
-    default_hidden, listed = False, set()
+    default_hidden, listed, c_tag = False, set(), None
     last_row = 0
     for part in root:
         tag = local(part)
@@ -538,13 +542,20 @@ def worksheet(name, raw, strings, formats):
                 listed.add(r)
                 if row.get("hidden") in ("1", "true") or (row.get("ht") and float(row.get("ht")) == 0):
                     rows_hidden.add(r)
-                last = 0
+                last, before = 0, None  # the column of the cell before, or its address
                 for cell in row:
-                    if local(cell) != "c":
-                        continue
+                    if cell.tag != c_tag:
+                        if local(cell) != "c":
+                            continue
+                        c_tag = cell.tag
                     ref = cell.get("r")
-                    c = place(ref)[1] if ref else last + 1
-                    last = c
+                    if not ref:
+                        last, before = (place(before)[1] if before else last) + 1, None
+                    if not len(cell):  # formatted, but empty
+                        before = ref
+                        continue
+                    c = place(ref)[1] if ref else last
+                    last, before = c, None
                     v, kind = child(cell, "v"), cell.get("t", "n")
                     if kind == "inlineStr":
                         inline = child(cell, "is")
@@ -588,8 +599,6 @@ def worksheet(name, raw, strings, formats):
                     (r0, c0), (r1, c1) = place(ends[0]), place(ends[1])
                     if (r0, c0) != (r1, c1):
                         merges.append((min(r0, r1), min(c0, c1), max(r0, r1), max(c0, c1)))
-    if not merges:
-        return None
     last_row = max([last_row, *(m[2] for m in merges)])
     if default_hidden:
         rows_hidden |= {r for r in range(1, last_row + 1) if r not in listed}
@@ -601,24 +610,31 @@ def worksheet(name, raw, strings, formats):
         before = bisect_left(hidden, first)
         return first - 1 - before, last - first + 1 - (bisect_right(hidden, last) - before)
 
+    by_row = defaultdict(
+        list
+    )  # the filled places, to find those below a merged cell without going through its range
+    for r, c in sorted(values):
+        by_row[r].append(c)
+    filled = sorted(by_row)
+
     cells, covered, unseen = [], set(), []
     for r0, c0, r1, c1 in merges:
         (r, h), (c, w) = seen(r0, r1, hidden_rows), seen(c0, c1, hidden_cols)
-        anchor, copies = values.get((r0, c0)), True
-        if (r1 - r0 + 1) * (c1 - c0 + 1) <= 1 << 16:
-            inside = [(i, j) for i in range(r0, r1 + 1) for j in range(c0, c1 + 1) if (i, j) != (r0, c0)]
-        else:
-            inside = [p for p in values if r0 <= p[0] <= r1 and c0 <= p[1] <= c1 and p != (r0, c0)]
-            copies = False
+        anchor = values.get((r0, c0))
+        inside = [
+            (i, j)
+            for i in filled[bisect_left(filled, r0) : bisect_right(filled, r1)]
+            for j in by_row[i][bisect_left(by_row[i], c0) : bisect_right(by_row[i], c1)]
+            if (i, j) != (r0, c0)
+        ]
         covered.update(inside)
         covered.add((r0, c0))
-        unseen += [
-            values[p][0] for p in inside if p in values and (anchor is None or values[p][0] != anchor[0])
-        ]
+        same = [values[p][0] for p in inside if anchor is not None and values[p][0] == anchor[0]]
+        unseen += [values[p][0] for p in inside if anchor is None or values[p][0] != anchor[0]]
         if anchor is None or not h or not w:
             continue
         cell = Cell(r, c, h, w, anchor[0], anchor[1], anchor[2], anchor[3])
-        cell.copied = copies and all((values.get(p) or ("",))[0] == anchor[0] for p in inside)
+        cell.copied = len(same) == (r1 - r0 + 1) * (c1 - c0 + 1) - 1
         cells.append(cell)
     for (r0, c0), (text, why, keys, shown) in values.items():
         if (r0, c0) in covered:
@@ -634,28 +650,22 @@ def worksheet(name, raw, strings, formats):
 
 
 def workbook(z):
+    """The sheets of a workbook in which a cell is merged; of any other workbook, none."""
     main = main_part(z, "xl/workbook.xml")
-    targets = relations(z, main)
-    strings = formats = None
+    targets, sheets = relations(z, main), []
     for sheet in (n for n in parse(z.read(main)).iter() if local(n) == "sheet"):
-        if sheet.get("state", "visible") != "visible":
-            continue
         rid = next((v for k, v in sheet.attrib.items() if k.endswith("}id")), None)
         target, kind = targets.get(rid, ("", ""))
-        if not kind.endswith("/worksheet") or target not in z.namelist():
-            continue
-        raw = z.read(target)
-        if b"mergeCell" not in raw:
-            continue
-        if strings is None:
-            by_kind = {k.rsplit("/", 1)[-1]: t for t, k in targets.values()}
-            strings, formats = (
-                shared_strings(z, by_kind.get("sharedStrings")),
-                cell_formats(z, by_kind.get("styles")),
-            )
-        table = worksheet(sheet.get("name"), raw, strings, formats)
-        if table is not None:
-            yield table
+        if kind.endswith("/worksheet") and target in z.namelist():
+            sheets.append((sheet.get("name"), target, sheet.get("state", "visible") == "visible"))
+    if not any(shown and b"mergeCell" in z.read(target) for _, target, shown in sheets):
+        return
+    by_kind = {k.rsplit("/", 1)[-1]: t for t, k in targets.values()}
+    strings, formats = shared_strings(z, by_kind.get("sharedStrings")), cell_formats(z, by_kind.get("styles"))
+    for name, target, shown in sheets:
+        table = worksheet(name, z.read(target), strings, formats)
+        table.counted = shown
+        yield table
 
 
 # SciTSR ---------------------------------------------------------------------------------------------------------------
@@ -675,10 +685,20 @@ def scitsr(path):
     )
 
 
+def package(path):
+    """The ZIP file. Some programs write the names in it with backslashes."""
+    z = ZipFile(path)
+    for info in z.filelist:
+        if "\\" in info.filename:
+            info.filename = info.filename.replace("\\", "/")
+            z.NameToInfo.setdefault(info.filename, info)
+    return z
+
+
 def tables(path, fmt):
     if fmt == "scitsr":
         return list(scitsr(path))
-    with ZipFile(path) as z:
+    with package(path) as z:
         return list({"docx": word, "pptx": slides, "xlsx": workbook, "xlsm": workbook}[fmt](z))
 
 
@@ -688,34 +708,28 @@ def tables(path, fmt):
 class Pair:
     """T and V, with W, the value of the first column (row), or None; for a false pair V is the value outside. Each is the
     set of its keys; `texts` shows them. way: "across" (V below T) or "down" (V beside T); shape: across, down or block, the
-    merged cell's own; merge: its number in the file; copied: the cells under it hold its text as well."""
+    merged cell's own; merge: its number in the file; copied: the cells under it hold its text as well; heads: the keys of
+    the cells above V (beside it), which a reader can join to one name."""
 
-    __slots__ = ("copied", "merge", "shape", "t", "texts", "v", "w", "way")
+    __slots__ = ("copied", "heads", "merge", "shape", "t", "texts", "v", "w", "way")
 
-    def __init__(self, way, shape, t, v, w, merge, copied, texts):
+    def __init__(self, way, shape, t, v, w, merge, copied, texts, heads=()):
         self.way, self.shape, self.t, self.v, self.w = way, shape, t, v, w
-        self.merge, self.copied, self.texts = merge, copied, texts
+        self.merge, self.copied, self.texts, self.heads = merge, copied, texts, frozenset(heads)
 
     @property
     def sign(self):
         return self.way, self.t, self.v, self.w
 
     def row(self):
-        return [
-            self.way,
-            self.shape,
-            sorted(self.t),
-            sorted(self.v),
-            self.w and sorted(self.w),
-            self.merge,
-            self.copied,
-            self.texts,
-        ]
+        keys = [sorted(self.t), sorted(self.v), self.w and sorted(self.w)]
+        return [self.way, self.shape, *keys, self.merge, self.copied, self.texts, sorted(self.heads)]
 
     @classmethod
     def of(cls, row):
-        way, shape, t, v, w, merge, copied, texts = row
-        return cls(way, shape, frozenset(t), frozenset(v), frozenset(w) if w else None, merge, copied, texts)
+        way, shape, t, v, w, merge, copied, texts, heads = row
+        w = frozenset(w) if w else None
+        return cls(way, shape, frozenset(t), frozenset(v), w, merge, copied, texts, heads)
 
     def __str__(self):
         t, v, w = (x if x is None else x[:60] for x in self.texts)
@@ -723,21 +737,35 @@ class Pair:
 
 
 def below(table, way, single, tally):
-    """The pairs and the false pairs of the cells of a table that are merged across columns: (is it a pair, T, V, W)."""
+    """The pairs and the false pairs of the cells of a table that are merged across columns: (is it a pair, T, V, W,
+    keys of the cells above V)."""
     rows = defaultdict(list)
     for x in table.cells:
-        for r in range(x.r, x.r + (x.h if x.w * x.h > 1 else 1)):
+        for r in range(x.r, x.r + min(x.h, TALL)):
             rows[r].append(x)
     for row in rows.values():
         row.sort(key=lambda x: x.c)
+
+    def heads(t, v):
+        """The cells in the columns of T and V, from some rows above T to some rows below it: a header of three rows is
+        joined to names in which something stands before T and after V."""
+        out = set()
+        for r in range(max(0, t.r - NEAR), t.r + t.h + NEAR):
+            for x in rows.get(r, ()):
+                if x.c < max(v.c + v.w, t.c + t.w) and x.c + x.w > min(v.c, t.c):
+                    out |= x.keys
+        return out
+
     for t in table.cells:
-        if t.w < 2:
+        if t.w < 2 or t.w > TALL:
             continue
         if not t.keys:
             tally["merge without a usable text"] += 1
             continue
         first, last = t.c, t.c + t.w - 1
-        found, before, after = {}, None, None
+        found, start, before, after = {}, [], None, None
+        later = {}  # value -> the row of the last cell above it that is merged over all these columns, or more
+        over = -1
         for r in range(t.r + t.h, min(t.r + t.h + REACH, table.rows)):
             row = [x for x in rows.get(r, ()) if x.c <= last + 1 and x.c + x.w > first - 1]
             if not any(x.c <= last and x.c + x.w > first for x in row):
@@ -747,28 +775,37 @@ def below(table, way, single, tally):
                     continue
                 if first <= x.c and x.c + x.w - 1 <= last:
                     if x.c == first:
-                        found.setdefault(0, x)
+                        start.append(x)
                     else:
+                        later[id(x)] = over
                         for c in range(x.c, x.c + x.w):
-                            found.setdefault(c - first, x)
+                            found.setdefault(c, x)
                 elif x.c + x.w - 1 == first - 1:
                     before = before or x
                 elif x.c == last + 1:
                     after = after or x
-            if len(found) == t.w and before and after:
+            if any(x.r == r and x.c <= first and x.c + x.w > last for x in row):
+                over = r
+            if len(found) == t.w - 1 and start and before and after:
                 break
         outside = [x for x in (before, after) if x is not None]
         # A value that spans several of the covered columns counts once.
-        inside = list({id(found[i]): found[i] for i in range(1, t.w) if i in found}.values())
+        inside = list({id(found[c]): found[c] for c in sorted(found)}.values())
         if not outside:
             tally["merge with nothing beside it"] += bool(inside)
             continue
         if not inside:
             tally["merge without a value"] += 1
         for v in inside:
-            yield True, t, v, found.get(0)
+            w = max((x for x in start if x.r <= v.r), key=lambda x: x.r, default=None)
+            # Below a later heading a value belongs to that one, unless the value of the first column stands there too: then
+            # it is the title of a part of the table.
+            if later[id(v)] >= (w.r if w is not None else 0) and later[id(v)] >= 0:
+                tally["value below a later heading"] += 1
+            else:
+                yield True, t, v, w, heads(t, v)
         for v in outside:
-            yield False, t, v, None
+            yield False, t, v, None, heads(t, v)
 
 
 def pairs(found, tally=None):
@@ -776,7 +813,7 @@ def pairs(found, tally=None):
     tally = Counter() if tally is None else tally
     good, bad, merges = [], [], 0
     for table in found:
-        if not any(x.h * x.w > 1 for x in table.cells):
+        if not table.counted or not any(x.h * x.w > 1 for x in table.cells):
             continue
         count = Counter()
         for x in table.cells:
@@ -792,16 +829,18 @@ def pairs(found, tally=None):
         numbers = {id(x): merges + i for i, x in enumerate(table.cells)}
         numbers |= {id(x): merges + i for i, x in enumerate(turned.cells)}
         merges += len(table.cells)
-        seen = set()
         for way, view in (("across", table), ("down", turned)):
-            for right, t, v, w in below(view, way, single, tally):
+            # A heading that stands several times above the same value makes one pair, with the nearest one.
+            rows, nearest = list(below(view, way, single, tally)), {}
+            for i, (right, t, v, *_) in enumerate(rows):
+                k = right, t.keys, v.keys
+                if k not in nearest or rows[nearest[k]][1].r < t.r:
+                    nearest[k] = i
+            for right, t, v, w, heads in (rows[i] for i in sorted(nearest.values())):
                 shape = "block" if t.h > 1 and t.w > 1 else way
                 texts = [t.shown, v.shown, w and w.shown]
-                pair = Pair(way, shape, t.keys, v.keys, w and w.keys, numbers[id(t)], t.copied, texts)
-                # A heading that stands twice above the same value makes one pair.
-                if (right, pair.sign) not in seen:
-                    seen.add((right, pair.sign))
-                    (good if right else bad).append(pair)
+                pair = Pair(way, shape, t.keys, v.keys, w and w.keys, numbers[id(t)], t.copied, texts, heads)
+                (good if right else bad).append(pair)
     return good, bad
 
 

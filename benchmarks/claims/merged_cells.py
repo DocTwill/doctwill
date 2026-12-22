@@ -17,6 +17,7 @@ import html
 import json
 import re
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -38,6 +39,7 @@ ESCAPE = re.compile(r"\\([^\w\s])")
 PART = re.compile(
     r"\n|\s[/\-\u2013\u2014\u00b7\u203a>|]\s|:\s|\.\s|(?<=[^\d\s])\.(?=\S)|(?<=\S)\.(?=[^\d\s])"
 )
+GROUP = re.compile(r"\d{3}(?!\d)")
 NOTHING = re.compile(r"\s*(?:nan|unnamed: \d+(?:_level_\d+)?)?\s*", re.IGNORECASE)
 
 
@@ -58,32 +60,64 @@ def empty(raw):
 
 
 class Finder:
-    """Which of the wanted keys stand in a text, and in which of its parts."""
+    """Which of the wanted keys stand in a text, and where in it. A key is found as the whole text, as a run of parts that
+    a sign sets apart (`2023 / Revenue`), or in a name joined with spaces (`2023 Revenue`): there, every word before it
+    must belong to texts of `heads`, the cells of the file above the value, and after it come such texts or a number."""
 
-    def __init__(self, wanted):
-        self.wanted, self.known = wanted, {}
+    def __init__(self, wanted, heads=frozenset()):
+        self.wanted, self.heads, self.known = wanted, heads | wanted, {}
 
     def __call__(self, raw):
-        """[(key, first part, last part)]; the whole text is one run of all its parts."""
+        """[(key, first word, last word, whether the text is a joined name)]"""
         if (hit := self.known.get(raw)) is not None:
             return hit
-        text = plain(raw)
-        out = {}
-        parts = [p for p in PART.split(text) if key(p)] if len(text) < 4000 else [text]
-        n = len(parts)
-        for k in forms(text) & self.wanted:
-            out[k] = (0, max(0, n - 1))
-        if n > 1:
+        text = plain(raw).strip()  # some readers fill the cells of a column up to one width
+        parts = [p.split() for p in PART.split(text) if key(p)] if len(text) < 4000 else [text.split()]
+        starts = [0]
+        for part in parts:
+            starts.append(starts[-1] + len(part))
+        words = [w for part in parts for w in part]
+        out = {(k, 0, max(0, len(words) - 1)) for k in forms(text) & self.wanted}
+        if len(parts) > 1:
             # Every run of neighbouring parts; of a long list only the short runs.
-            for size in range(1, n) if n <= 12 else (1, 2, 3):
-                for i in range(n - size + 1):
-                    run = "\n".join(parts[i : i + size])
+            for size in range(1, len(parts)) if len(parts) <= 12 else (1, 2, 3):
+                for i in range(len(parts) - size + 1):
+                    run = " ".join(words[starts[i] : starts[i + size]])
                     found = forms(run) if size == 1 else {"t:" + key(run)}
-                    for k in found & self.wanted:
-                        out.setdefault(k, (i, i + size - 1))
-        hit = [(k, a, b) for k, (a, b) in out.items()]
-        self.known[raw] = hit
+                    out |= {(k, starts[i], starts[i + size] - 1) for k in found & self.wanted}
+        if 1 < len(words) <= 120:
+            out |= set(self.joined(words, starts))
+        # A text that a cell of the file holds as a whole is no joined name, whatever stands in it.
+        single = not forms(text).isdisjoint(self.heads)
+        self.known[raw] = hit = [(k, a, b, not single) for k, a, b in sorted(out)]
         return hit
+
+    def joined(self, words, starts):
+        """The wanted keys in a name that a reader joined with spaces from the texts of several cells."""
+        n, runs = len(words), defaultdict(list)
+        reached = set(starts)
+        for i in range(n):
+            if i in reached:
+                for j in range(i + 1, n + 1):
+                    if j < n and words[j - 1][-1].isdigit() and GROUP.match(words[j]):
+                        continue  # 8 000 is one number
+                    run = " ".join(words[i:j])
+                    keys = (forms(run) if j - i <= 3 else {"t:" + key(run)}) & self.heads
+                    if keys and j - i < n:
+                        reached.add(j)
+                        runs[i].append((j, keys))
+        # What follows has to be such texts again up to the end, or, after words, to hold a number (a date, a year).
+        closed = set(starts)
+        loose = closed | {j for j in reached if any(c.isdigit() for w in words[j:] for c in w)}
+        for good in (closed, loose):
+            for i in sorted(runs, reverse=True):
+                if any(j in good for j, _ in runs[i]):
+                    good.add(i)
+        for i, found in runs.items():
+            for j, keys in found:
+                if j in (loose if any(c.isalpha() for w in words[i:j] for c in w) else closed):
+                    for k in keys & self.wanted:
+                        yield k, i, j - 1
 
 
 # -------------------------------------------------------------------------------------------- the tables of an output
@@ -194,7 +228,7 @@ def put(t, attributes, raw):
 
 
 BAR = re.compile(r"(?<!\\)\|")
-RULE = re.compile(r"\s*:?-+:?\s*")
+RULE = re.compile(r"\s*:?-{3,}:?\s*")  # a row of single dashes is a row of the table
 
 
 def bars(line):
@@ -236,13 +270,16 @@ def pipe_tables(text):
         rules = [k for k, row in enumerate(block) if row and all(RULE.fullmatch(c) for c in row)]
         if not rules:
             continue
-        # The line above a rule opens a table: two tables can follow each other without an empty line.
+        # The line above a rule opens a table: two tables can follow each other without an empty line. Lines before the
+        # first one belong to it: ingest() can set the rule below the second row.
         starts = [k - 1 for k in rules if k]
+        for start in starts:
+            block[start] = named_once(block[start])
+        if starts:
+            starts[0] = 0
         for k, start in enumerate(starts):
             end = starts[k + 1] if k + 1 < len(starts) else len(block)
-            rows = [row for j, row in enumerate(block[start:end], start) if j not in rules]
-            rows[0] = named_once(rows[0])
-            yield rows_grid(rows)
+            yield rows_grid([row for j, row in enumerate(block[start:end], start) if j not in rules])
 
 
 def markdown_grids(text):
@@ -254,8 +291,9 @@ PLACE = re.compile(r"(?:^|(?<=\| ))(?:(?P<names>[^|]*?) )?R(\d+)C(\d+)(?::R(\d+)
 SHEET = re.compile(r"(?:.*!)?\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?(?: \u203a .*)?")
 
 
-def passage_grids(text):
-    """The tables of one passage of ingest()."""
+def passage_grids(text, kind=None):
+    """The tables of one passage of ingest(). Passages that tell in words what a workbook holds (its formulas, its
+    controls) are of other kinds than `row` and `table`; their lines are no rows."""
     found, rest = html_tables(text) if "<table" in text else ([], text)
     if any(PLACE.search(line) for line in rest.split("\n")):
         cells, above = [], None
@@ -275,15 +313,72 @@ def passage_grids(text):
     pipes = list(pipe_tables(rest))
     if pipes:
         return found + pipes
+    if kind not in (None, "row"):
+        return found
     # Rows of a worksheet: each table below a line with its place, then lines with bars.
     for block in re.split(r"\n\s*\n", rest):
         lines = block.split("\n")
         if lines and SHEET.fullmatch(lines[0].strip()):
             lines = lines[1:]
-        rows = [bars(line) for line in lines]
-        if any(len(row) > 1 for row in rows):
-            found.append(rows_grid(rows))
+        found += sheet_rows(
+            [BAR.split(line) for line in lines]
+        )  # no bar at the ends: an empty first cell stays
     return found
+
+
+NAMED = re.compile(r": ")
+
+
+def sheet_rows(rows):
+    """The table of these rows, and each row apart whose cells are written `Name: value` with names that no row gives.
+    Such a row leaves empty cells out, so the names say in which column a value stands."""
+    out, cells, columns, width = [], [], {}, 0
+    for r, row in enumerate(rows):
+        named, last = [], -1
+        for raw in row:
+            if raw.strip():
+                named.append(split_name(raw, columns, last))
+                if named[-1] and named[-1][0] is not None:
+                    last = named[-1][0]
+        if named and all(named):
+            placed = all(x[0] is not None for x in named)
+            line = [
+                (r, x[0] if placed else i, r, x[0] if placed else i, x[2], x[1], None)
+                for i, x in enumerate(named)
+            ]
+            if placed:
+                cells += line
+            else:
+                out.append(Grid(line, True, len(line), 1))
+            continue
+        if len(row) == 1:
+            continue  # a line of its own, in no column
+        for c, raw in enumerate(row):
+            cells.append((r, c, r, c, raw, None, None))
+            if (k := key(plain(raw))) and not k.isdigit():
+                columns.setdefault(k, [])
+                if c not in columns[k]:
+                    columns[k].append(c)
+        width = max(width, len(row))
+    return [Grid(cells, False, width, len(rows)), *out] if cells else out
+
+
+def split_name(raw, columns, last):
+    """(column or None, name, value) of `Name: value`; a long name can be cut short with an ellipsis. Of several columns
+    with this name it is the first one after the column of the cell before."""
+    first = None
+    for m in NAMED.finditer(raw):
+        name, value = raw[: m.start()].strip(), raw[m.end() :].strip()
+        k = key(plain(name))
+        if not k or not value:
+            continue
+        places = columns.get(k, ())
+        if not places and name.endswith("\u2026"):
+            places = sorted(c for known, x in columns.items() if known.startswith(k) for c in x)
+        if places:
+            return next((c for c in places if c > last), places[0]), name, value
+        first = first or (None, name, value)
+    return first
 
 
 def structured_grids(body):
@@ -300,7 +395,9 @@ def structured_grids(body):
 def grids(body, form):
     """The tables of an output, in groups that a tie has to stay in: a whole text, or one passage."""
     if form == "passages":
-        return [passage_grids(p) for p in json.loads(body)]
+        return [
+            passage_grids(p) if isinstance(p, str) else passage_grids(p[1], p[0]) for p in json.loads(body)
+        ]
     if form == "structured":
         return structured_grids(body)
     return markdown_grids(body)
@@ -312,32 +409,32 @@ def grids(body, form):
 class Hits:
     """Where the wanted texts stand in one table."""
 
-    def __init__(self, grid, find, lenient):
-        self.grid, self.lenient = grid, lenient and not grid.spans
-        self.at = defaultdict(list)  # key -> [(cell number, first part, last part)]
-        self.names = defaultdict(
-            list
-        )  # key -> [(cell number, first part, last part)] in the names before a value
+    def __init__(self, grid, find):
+        self.grid, self.filled, self.roofs = grid, None, {}
+        # key -> [(cell number, first word, last word)]: in the cells, and in the names before a value
+        self.at, self.names = defaultdict(list), defaultdict(list)
         self.above = defaultdict(set)  # key -> cell numbers under a line that holds it
+        self.several = set()  # rows with a joined name: each stands for several rows of the file
         for i, cell in enumerate(grid.cells):
-            for k, a, b in find(cell[4]):
+            for k, a, b, joined in find(cell[4]):
                 self.at[k].append((i, a, b))
+                if joined:
+                    self.several.add(cell[0])
             if cell[5]:
-                for k, a, b in find(cell[5]):
+                for k, a, b, _ in find(cell[5]):
                     self.names[k].append((i, a, b))
             if cell[6]:
-                for k, _, _ in find(cell[6]):
+                for k, *_ in find(cell[6]):
                     self.above[k].add(i)
-        self.filled, self.roofs = None, {}
 
     def of(self, keys, where):
         return {hit for k in keys for hit in where.get(k, ())}
 
-    def reach(self, i, way):
+    def reach(self, i, way, lenient):
         """The columns (rows) that cell i covers; in the lenient reading also the empty cells after it."""
         r0, c0, r1, c1 = self.grid.cells[i][:4]
         first, last = (c0, c1) if way == "across" else (r0, r1)
-        if not self.lenient:
+        if not lenient or self.grid.spans:
             return first, last
         if self.filled is None:
             self.filled = {(x[0], x[1]) for x in self.grid.cells if not empty(x[4])}
@@ -349,47 +446,48 @@ class Hits:
                 last += 1
         return first, last
 
-    def roof(self, keys, way):
+    def roof(self, keys, way, lenient):
         """column -> the last row of the highest T above it (row -> the last column of the first T beside it)."""
-        if (known := self.roofs.get((keys, way))) is not None:
+        if (known := self.roofs.get((keys, way, lenient))) is not None:
             return known
         out = {}
         for i, _, _ in self.of(keys, self.at):
-            first, last = self.reach(i, way)
+            first, last = self.reach(i, way, lenient)
             end = self.grid.cells[i][2 if way == "across" else 3]
             for p in range(first, last + 1):
                 if out.get(p, FAR) > end:
                     out[p] = end
-        self.roofs[keys, way] = out
+        self.roofs[keys, way, lenient] = out
         return out
 
-    def tied(self, t, v, way, whole=True):
-        """How many times V stands below (beside) T. whole: V must lie inside T; else it is enough that they overlap."""
-        out = set()
-        roof = self.roof(t, way)
+    def tied(self, t, v, way, whole=True, lenient=False):
+        """How many times (a name ties V to T, V stands below or beside T). whole: V must lie inside T; else (for a false
+        pair) it is enough that they overlap; but in a row that joins several rows of the file, a value of the row above
+        the label is no fault."""
+        named, placed = set(), set()
+        roof = self.roof(t, way, lenient)
         inside_t = defaultdict(list)
-        for i, a, b in self.of(t, self.at):
-            inside_t[i].append((a, b))
-        named_t = {i for i, _, _ in self.of(t, self.names)} if way == "across" else self.of_above(t)
+        for i, _, b in self.of(t, self.at):
+            inside_t[i].append(b)
+        above = {i for i, _, _ in self.of(t, self.names)} if way == "across" else self.of_above(t)
+        test = all if whole else any
         for i, a, _ in self.of(v, self.at):
             r0, c0, r1, c1 = self.grid.cells[i][:4]
-            places, start = (range(c0, c1 + 1), r0) if way == "across" else (range(r0, r1 + 1), c0)
-            test = all if whole else any
-            if (
-                roof
-                and test(roof.get(p, FAR) < start for p in places)
-                or any(last < a for _, last in inside_t.get(i, ()))
-                or i in named_t
-            ):
-                out.add(i)
+            span, start = (range(c0, c1 + 1), r0) if way == "across" else (range(r0, r1 + 1), c0)
+            if i in above or any(b < a for b in inside_t.get(i, ())):
+                named.add(i)
+            elif way == "down" and not whole and r0 in self.several:
+                continue
+            elif roof and test(roof.get(p, FAR) < start for p in span):
+                placed.add(i)
         # Both in the names before one value: `Spring / Sales R3C3=101` ties Sales to Spring.
         before = defaultdict(list)
         for i, _, b in self.of(t, self.names):
             before[i].append(b)
         for i, a, _ in self.of(v, self.names):
             if any(b < a for b in before.get(i, ())):
-                out.add(("names", self.grid.cells[i][5]))
-        return len(out)
+                named.add(self.grid.cells[i][5])
+        return len(named), len(placed)
 
     def of_above(self, keys):
         return {i for k in keys for i in self.above.get(k, ())}
@@ -402,26 +500,35 @@ def wanted_keys(good, bad):
     return out
 
 
-def ties(groups, good, bad, lenient=False, find=None):
+def finder(good, bad):
+    return Finder(wanted_keys(good, bad), set().union(*(p.heads for p in (*good, *bad))))
+
+
+def places(groups, good, bad, find=None):
+    """Where the texts of the pairs stand in the tables of an output."""
+    find = find or finder(good, bad)
+    return [Hits(g, find) for group in groups for g in group if g.cells]
+
+
+def ties(hits, good, bad, lenient=False):
     """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
-    find = find or Finder(wanted_keys(good, bad))
-    hits = [Hits(g, find, lenient) for group in groups for g in group if g.cells]
     known = {}
 
     def times(t, v, way, whole):
         k = t, v, way, whole
         if k not in known:
-            known[k] = sum(h.tied(t, v, way, whole) for h in hits)
+            found = [h.tied(t, v, way, whole, lenient) for h in hits]
+            known[k] = sum(x[0] for x in found), sum(x[1] for x in found)
         return known[k]
 
     def mark(rows, right):
         left, out = {}, []
         for p in rows:
             if p.sign not in left:
-                n = times(p.t, p.v, p.way, right)
-                if right and p.w is not None:
-                    n = min(n, times(p.t, p.w, p.way, True))
-                left[p.sign] = n
+                named, placed = times(p.t, p.v, p.way, right)
+                if right and p.w is not None:  # by its place V counts only with the value of the first column
+                    placed = min(placed, sum(times(p.t, p.w, p.way, True)))
+                left[p.sign] = named + placed
             out.append(left[p.sign] > 0)
             left[p.sign] -= 1
         return out
@@ -432,48 +539,52 @@ def ties(groups, good, bad, lenient=False, find=None):
 # ---------------------------------------------------------------------------------------------- the copies of the file
 
 
-def copies(table):
+def safe(text):
+    return html.escape(text).replace("\n", "<br>").replace("|", "\\|").replace("\r", " ")
+
+
+def copies(table, find=None):
     """The table in four ways of writing it: right with spans (HTML), right with repeated text, wrong with empty cells
-    after the text, wrong without the covered cells. The first shows numbers as the sheet does, the others as stored."""
-    rows = defaultdict(list)
+    after the text, wrong without the covered cells. The first shows numbers as the sheet does, the others as stored.
+    With `find`, only the rows in which it finds something; of a very wide table, only the columns that hold a cell."""
+    rows = set()
     for x in table.cells:
-        rows[x.r].append(x)
-    covered = {}
+        if x.r not in rows and (find is None or not find.wanted.isdisjoint(x.keys) or find(safe(x.shown))):
+            rows.add(x.r)
+    rows = sorted(rows)
+    if len(rows) * table.cols <= WIDE:
+        cols = range(table.cols)
+    else:
+        cols = sorted({x.c for x in table.cells})
+    # (row, column) among these -> (cell, whether it starts here)
+    at = {}
     for x in table.cells:
-        if x.h * x.w > 1:
-            for r in range(x.r, x.r + x.h):
-                for c in range(x.c, x.c + x.w):
-                    covered[r, c] = x
-    single = {(x.r, x.c): x for x in table.cells if x.h * x.w == 1}
+        i0, i1 = bisect_left(rows, x.r), bisect_left(rows, x.r + x.h)
+        if i0 < i1:
+            j0, j1 = bisect_left(cols, x.c), bisect_left(cols, x.c + x.w)
+            for i in range(i0, i1):
+                for j in range(j0, j1):
+                    at[i, j] = x, (i, j) == (i0, j0), i1 - i0, j1 - j0
     spans, repeated, blank, short = ["<table>"], [], [], []
 
-    def safe(text):
-        return html.escape(text).replace("\n", "<br>").replace("|", "\\|").replace("\r", " ")
-
-    for r in range(table.rows):
+    for i in range(len(rows)):
         cells, again, once, left = [], [], [], []
-        for c in range(table.cols):
-            x = covered.get((r, c))
-            if x is None:
-                y = single.get((r, c))
-                cells.append(f"<td>{html.escape(y.shown) if y else ''}</td>")
-                for row in (again, once, left):
-                    row.append(safe(y.text) if y else "")
-                continue
-            again.append(safe(x.text))
-            start = (x.r, x.c) == (r, c)
-            once.append(safe(x.text) if start else "")
+        for j in range(len(cols)):
+            x, start, h, w = at.get((i, j), (None, True, 1, 1))
+            text = safe(x.text) if x else ""
+            again.append(text)
+            once.append(text if start else "")
             if start:
-                span = (f' rowspan="{x.h}"' if x.h > 1 else "") + (f' colspan="{x.w}"' if x.w > 1 else "")
-                cells.append(f"<td{span}>{html.escape(x.shown)}</td>")
-                left.append(safe(x.text))
+                span = (f' rowspan="{h}"' if h > 1 else "") + (f' colspan="{w}"' if w > 1 else "")
+                cells.append(f"<td{span}>{html.escape(x.shown) if x else ''}</td>")
+                left.append(text)
         spans.append("<tr>" + "".join(cells) + "</tr>")
         repeated.append("| " + " | ".join(again) + " |")
         blank.append("| " + " | ".join(once) + " |")
         short.append("| " + " | ".join(left) + " |")
     spans.append("</table>")
-    rule = "| " + " | ".join(["---"] * max(1, table.cols)) + " |"
-    head = "| " + " | ".join([""] * max(1, table.cols)) + " |"
+    rule = "| " + " | ".join(["---"] * max(1, len(cols))) + " |"
+    head = "| " + " | ".join([""] * max(1, len(cols))) + " |"
 
     def pipes(lines):
         return "\n".join([head, rule, *lines])
@@ -482,21 +593,31 @@ def copies(table):
 
 
 COPIES = ("spans", "repeated", "blank", "short")
+WIDE = 2_000_000  # cells of a table; above it the columns without a cell are left out of its copies
 
 
-def copied_files(found):
+def copied_files(found, find=None):
     """name -> the whole file in that way."""
-    parts = [copies(t) for t in found]
+    parts = [copies(t, find) for t in found]
     return {name: "\n\n".join(p[i] for p in parts) for i, name in enumerate(COPIES)}
 
 
-def countable(good, bad, texts):
+def judged(body, good, bad, form="markdown", find=None, lenient=False):
+    """(kept, false) of an output."""
+    return ties(places(grids(body, form), good, bad, find), good, bad, lenient)
+
+
+def countable(good, bad, texts, find=None):
     """(pairs, false pairs) that a test can tell: no wrong copy keeps the pair, no right copy shows the false one."""
-    find = Finder(wanted_keys(good, bad))
-    seen = {name: ties(markdown_grids(texts[name]), good, bad, find=find) for name in COPIES}
+    find = find or finder(good, bad)
+    seen = {name: judged(texts[name], good, bad, find=find) for name in COPIES}
     keep = [p for i, p in enumerate(good) if not seen["blank"][0][i] and not seen["short"][0][i]]
     lost = {p.sign for i, p in enumerate(good) if seen["blank"][0][i] or seen["short"][0][i]}
     wrong = {p.sign for i, p in enumerate(bad) if seen["spans"][1][i] or seen["repeated"][1][i]}
+    # Nor one whose text stands a second time in the file, where it does cover the value, only in the other way.
+    hits = places(grids(texts["repeated"], "markdown"), good, bad, find)
+    other = {"across": "down", "down": "across"}
+    wrong |= {p.sign for p in bad if any(sum(h.tied(p.t, p.v, other[p.way])) for h in hits)}
     # A pair that stands several times falls out as a whole.
     return [p for p in keep if p.sign not in lost], [p for p in bad if p.sign not in wrong]
 
@@ -507,8 +628,9 @@ def file_pairs(path, fmt, tally=None):
     good, bad = pairs(found, tally)
     if not good:
         return [], [], found, {}
-    texts = copied_files([t for t in found if any(x.h * x.w > 1 for x in t.cells)])
-    good, bad = countable(good, bad, texts)
+    find = finder(good, bad)
+    texts = copied_files(found, find)
+    good, bad = countable(good, bad, texts, find)
     if not good:
         bad = []
     return good, bad, found, texts
@@ -531,16 +653,12 @@ def main():
     good, bad, _, texts = file_pairs(path, path.suffix[1:].lower())
     print(len(good), "pairs", len(bad), "false pairs")
     for name in COPIES if good else ():
-        print(name, shares(good, bad, *ties(markdown_grids(texts[name]), good, bad)))
+        print(name, shares(good, bad, *judged(texts[name], good, bad)))
     if len(sys.argv) > 2:
-        groups = grids(Path(sys.argv[2]).read_text(encoding="utf-8"), form)
-        kept, false = ties(groups, good, bad)
-        print(
-            "output",
-            shares(good, bad, kept, false),
-            "lenient",
-            shares(good, bad, *ties(groups, good, bad, lenient=True)),
-        )
+        hits = places(grids(Path(sys.argv[2]).read_text(encoding="utf-8"), form), good, bad)
+        kept, false = ties(hits, good, bad)
+        lenient = shares(good, bad, *ties(hits, good, bad, lenient=True))
+        print("output", shares(good, bad, kept, false), "lenient", lenient)
         for p, ok in zip((*good, *bad), (*kept, *false), strict=True):
             print(int(ok), p)
 

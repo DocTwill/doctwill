@@ -8,7 +8,8 @@
         LEDGER: JSON rows with sha256, status and text_sha; TEXTS/XX/TEXT_SHA.gz the outputs; FORM: markdown, passages or
         structured. OUT gets one JSON row a file: which pairs are kept, which false pairs appear, strict and lenient
 
-A row that is there already is not made again.
+A row that is there already is not made again. A file on which the program itself fails, or needs longer than --seconds,
+gets a row with "error": it is no zero for a reader.
 """
 
 from __future__ import annotations
@@ -16,14 +17,17 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import signal
 import sys
 import time
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merged_cells import COPIES, file_pairs, grids, markdown_grids, shares, ties
+from merged_cells import COPIES, file_pairs, grids, judged, places, shares, ties
 from merged_truth import Pair
+
+READ = ("ok", "partial")  # states of a reading that gave a text
 
 
 def mine(name, shard):
@@ -41,29 +45,45 @@ def done(path):
     return out
 
 
-def pairs_of(options):
+def late(*_):
+    raise TimeoutError("over the time limit")
+
+
+def rows_of(options, jobs):
+    """Write one row for each (sha256, format, function that fills it) that has none yet."""
     out = Path(f"{options.out}.{options.shard.replace('/', '-')}")
     known = done(out)
+    signal.signal(signal.SIGALRM, late)
     with out.open("a", encoding="utf-8") as f:
-        for line in Path(options.list).read_text(encoding="utf-8").splitlines():
-            sha, fmt, path = line.split("\t")
+        for sha, fmt, fill in jobs:
             if sha in known or not mine(sha, options.shard):
                 continue
-            start, tally = time.time(), Counter()
-            row = {"sha256": sha, "format": fmt}
+            start, row = time.time(), {"sha256": sha, "format": fmt}
+            signal.alarm(options.seconds)
             try:
-                good, bad, found, texts = file_pairs(path, fmt, tally)
-                row |= {"tables": len(found), "merges": sum(x.h * x.w > 1 for t in found for x in t.cells)}
-                row |= {"pairs": [p.row() for p in good], "false": [p.row() for p in bad]}
-                if good:
-                    row["copies"] = {
-                        n: shares(good, bad, *ties(markdown_grids(texts[n]), good, bad)) for n in COPIES
-                    }
-            except (MemoryError, RecursionError, Exception) as e:  # noqa: BLE001 - a broken file is a row of its own
-                row["error"] = f"{type(e).__name__}: {e}"[:300]
-            row |= {"tally": dict(tally), "seconds": round(time.time() - start, 3)}
+                fill(row)
+            except Exception as e:  # noqa: BLE001 - a file on which the program fails is a row of its own
+                row = {"sha256": sha, "format": fmt, "error": f"{type(e).__name__}: {e}"[:300]}
+            signal.alarm(0)
+            row["seconds"] = round(time.time() - start, 3)
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
+
+
+def pairs_of(options):
+    def job(path, fmt):
+        def fill(row):
+            tally = Counter()
+            good, bad, found, texts = file_pairs(path, fmt, tally)
+            row |= {"tables": len(found), "merges": sum(x.h * x.w > 1 for t in found for x in t.cells)}
+            row |= {"pairs": [p.row() for p in good], "false": [p.row() for p in bad], "tally": dict(tally)}
+            if good:
+                row["copies"] = {n: shares(good, bad, *judged(texts[n], good, bad)) for n in COPIES}
+
+        return fill
+
+    lines = (line.split("\t") for line in Path(options.list).read_text(encoding="utf-8").splitlines())
+    rows_of(options, ((sha, fmt, job(path, fmt)) for sha, fmt, path in lines))
 
 
 def score(options):
@@ -72,29 +92,26 @@ def score(options):
         for line in f:
             row = json.loads(line)
             ledger[row["sha256"]] = row["status"], row.get("text_sha")
-    out = Path(f"{options.out}.{options.shard.replace('/', '-')}")
-    known = done(out)
-    with Path(options.pairs).open(encoding="utf-8") as f, out.open("a", encoding="utf-8") as to:
-        for line in f:
-            row = json.loads(line)
-            sha = row["sha256"]
-            if not row.get("pairs") or sha in known or not mine(sha, options.shard):
-                continue
-            start = time.time()
-            good, bad = [Pair.of(p) for p in row["pairs"]], [Pair.of(p) for p in row["false"]]
-            status, text = ledger.get(sha, ("missing", None))
-            made = {"sha256": sha, "format": row["format"], "reader": options.reader, "status": status}
-            groups = []
-            if status == "ok" and text:
+
+    def job(known):
+        def fill(row):
+            good, bad = [Pair.of(p) for p in known["pairs"]], [Pair.of(p) for p in known["false"]]
+            status, text = ledger.get(known["sha256"], ("missing", None))
+            row |= {"reader": options.reader, "status": status}
+            hits = []
+            if status in READ and text:
                 body = gzip.decompress((Path(options.texts) / text[:2] / f"{text}.gz").read_bytes())
-                groups = grids(body.decode("utf-8", "replace"), options.form)
+                hits = places(grids(body.decode("utf-8", "replace"), options.form), good, bad)
             for name, lenient in (("", False), ("lenient ", True)):
-                kept, false = ties(groups, good, bad, lenient=lenient)
-                made[name + "kept"] = "".join("01"[x] for x in kept)
-                made[name + "false"] = "".join("01"[x] for x in false)
-            made["seconds"] = round(time.time() - start, 3)
-            to.write(json.dumps(made) + "\n")
-            to.flush()
+                kept, false = ties(hits, good, bad, lenient=lenient)
+                row[name + "kept"] = "".join("01"[x] for x in kept)
+                row[name + "false"] = "".join("01"[x] for x in false)
+
+        return fill
+
+    with Path(options.pairs).open(encoding="utf-8") as f:
+        found = (json.loads(line) for line in f)
+        rows_of(options, ((x["sha256"], x["format"], job(x)) for x in found if x.get("pairs")))
 
 
 def main():
@@ -112,6 +129,7 @@ def main():
     s.set_defaults(run=score)
     for x in (p, s):
         x.add_argument("--shard", default="0/1")
+        x.add_argument("--seconds", type=int, default=600)
     options = parser.parse_args()
     options.run(options)
 
