@@ -13,10 +13,9 @@ use std::{borrow::Cow, ops::Range};
 
 /// Stands for all folders of a path.
 pub(crate) const FOLDER: &str = "[folder]";
-/// In joined texts these stand for something that the code does not tell, for the folder of the
-/// workbook, and for a folder of the person who runs the code.
+/// In joined texts these stand for something that the code does not tell, and for a folder of the
+/// person who runs the code.
 const GAP: char = '\u{E000}';
-const OWN: char = '\u{E001}';
 const HOME: char = '\u{E002}';
 /// Hardly a path is longer.
 const PATH: usize = 260;
@@ -35,10 +34,8 @@ pub(crate) enum Last {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Piece<'a> {
     Text(&'a str),
-    /// Something that only running the code would tell.
+    /// Something that only running the code would tell, or the folder of the workbook.
     Gap,
-    /// The folder of the workbook.
-    Own,
     /// A folder of the person who runs the code, or any other local folder.
     Home,
 }
@@ -167,7 +164,7 @@ fn letter(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 fn mark(c: char) -> bool {
-    matches!(c, GAP | OWN | HOME)
+    matches!(c, GAP | HOME)
 }
 /// What ends every path.
 fn ends(c: char) -> bool {
@@ -634,6 +631,13 @@ pub(crate) fn text(s: &str) -> Cow<'_, str> {
     path(s, Last::Unknown)
 }
 
+/// The same in place.
+pub(crate) fn clear(s: &mut String) {
+    if let Cow::Owned(short) = text(s) {
+        *s = short;
+    }
+}
+
 /// The same for a text that is one path as a whole.
 pub(crate) fn path(s: &str, last: Last) -> Cow<'_, str> {
     if !may(s) {
@@ -653,8 +657,14 @@ pub(crate) fn path(s: &str, last: Last) -> Cow<'_, str> {
     out.into()
 }
 
-/// The same for the pieces of a text that code joins: what becomes of each one that changes.
-/// Without a local path there is nothing.
+/// Whether a variable of the system names a folder of the person.
+pub(crate) fn of_person(name: &str) -> bool {
+    let known = |known: &&str| known.eq_ignore_ascii_case(name) && **known != *"username";
+    VARIABLES.iter().any(known)
+}
+
+/// The same for the pieces of a text that code joins: what becomes of each one that changes. A gap
+/// that stands among the folders is `[folder]`. Without a local path there is nothing.
 pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, String)> {
     let mut whole = String::new();
     let mut places = Vec::with_capacity(pieces.len());
@@ -663,7 +673,6 @@ pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, String)> {
         match piece {
             Piece::Text(text) => whole.push_str(text),
             Piece::Gap => whole.push(GAP),
-            Piece::Own => whole.push(OWN),
             Piece::Home => whole.push(HOME),
         }
         places.push(from..whole.len());
@@ -681,7 +690,13 @@ pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, String)> {
         {
             first += 1;
         }
-        let Piece::Text(text) = piece else { continue };
+        let Piece::Text(text) = piece else {
+            let among = |(cut, by): &Cut| cut.start <= place.start && !by.is_empty();
+            if matches!(piece, Piece::Gap) && found.get(first).is_some_and(among) {
+                changed.push((i, FOLDER.to_owned()));
+            }
+            continue;
+        };
         let (mut out, mut done) = (String::new(), 0);
         let here = found[first..].iter();
         for (cut, by) in here.take_while(|(cut, _)| cut.start < place.end) {
@@ -996,7 +1011,7 @@ mod tests {
             (
                 &[Text(r"C:\Users\"), Gap, Text(r"\Zebra\sales.csv")],
                 Last::Unknown,
-                r"[folder]\ & Gap & \[folder]\sales.csv",
+                r"[folder]\ & [folder] & \[folder]\sales.csv",
             ),
             (
                 &[Text(r"C:\zebra\"), Gap],
@@ -1025,11 +1040,6 @@ mod tests {
                 r"Home & \ & [folder] & \ & Gap",
             ),
             (
-                &[Own, Text(r"\Slips\2026\"), Gap],
-                Last::File,
-                r"Own & \Slips\2026\ & Gap",
-            ),
-            (
                 &[Gap, Text(r"\Slips\2026\"), Gap],
                 Last::File,
                 r"Gap & \Slips\2026\ & Gap",
@@ -1042,7 +1052,7 @@ mod tests {
             (
                 &[Text(r"\\"), Gap, Text(r"\zebra\sales.csv")],
                 Last::File,
-                r"\\ & Gap & \[folder]\sales.csv",
+                r"\\ & [folder] & \[folder]\sales.csv",
             ),
             (
                 &[Text(r"Saved in C:\zebra"), Text("\r\n"), Text("Press OK")],

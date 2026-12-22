@@ -7,11 +7,13 @@
 use super::{
     analysis::Symbols,
     lex::{Syntax, Token, Words, identifier, numeral},
+    paths::{self, Masks},
     places::{Context, Held, Place, Places},
     values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula},
 };
+use crate::folders::{self, Last};
 use regex::Regex;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 /// Bytes of one expression. A longer one explains nothing. Formulas of cells have the same bound.
 const LONG: usize = 700;
@@ -245,6 +247,10 @@ pub(super) struct Teller<'a> {
     /// All texts in quotes, one behind the other. The code may have cut a word into pieces. Where
     /// something else stands between them, there is a gap.
     quotes: String,
+    /// The same as the words show them, for a path.
+    told: String,
+    /// What they show in place of the texts of a path, besides what holds for the whole line.
+    pub masks: Masks,
     texts: usize,
     /// What the texts are parts of.
     pub built: Built,
@@ -272,6 +278,8 @@ impl<'a> Teller<'a> {
             names: HashSet::new(),
             lost: false,
             quotes: String::new(),
+            told: String::new(),
+            masks: Masks::new(),
             texts: 0,
             built: Built::Words,
             typed: 0,
@@ -286,7 +294,7 @@ impl<'a> Teller<'a> {
             name != super::analysis::ACTIVE && (values.private(name) || values.secret(name))
         };
         let kept = |name: &String| values.private(name) || values.secret(&name.to_lowercase());
-        self.built.shows(&self.quotes, self.texts < 2)
+        self.built.shows(&self.quotes, &self.told, self.texts < 2)
             && (self.bare || !self.used.iter().any(hidden) && !self.names.iter().any(kept))
     }
 
@@ -404,9 +412,17 @@ impl<'a> Teller<'a> {
     }
 
     fn gap(&mut self) {
-        if !self.quotes.ends_with(GAP) {
-            self.quotes.push(GAP);
+        for texts in [&mut self.quotes, &mut self.told] {
+            if !texts.ends_with(GAP) {
+                texts.push(GAP);
+            }
         }
+    }
+    /// What the words show in place of a text or of the value of a constant.
+    fn masked(&self, raw: &str) -> Option<&str> {
+        let at = paths::at(raw);
+        let mask = self.masks.get(&at).or_else(|| self.places.masks.get(&at));
+        mask.map(String::as_str)
     }
 
     fn expression(&mut self, t: &Words, least: u8, depth: usize) -> Option<(Said, usize)> {
@@ -453,6 +469,18 @@ impl<'a> Teller<'a> {
             }
             self.quotes.push_str(&text);
             self.texts += 1;
+            let text = match self.masked(t.raw(0)) {
+                _ if self.built == Built::Within => paths::hidden(&text),
+                // Without the marks of a page a text is not the one that the mask is for.
+                Some(_) if text.len() + 2 != t.raw(0).len() && self.built == Built::Words => {
+                    folders::text(&text).into_owned()
+                }
+                Some(mask) => mask.to_owned(),
+                None => text,
+            };
+            if self.built.last().is_some() {
+                self.told.push_str(&text);
+            }
             return Some((atom(shown(&text))?, 1));
         }
         self.gap();
@@ -941,10 +969,11 @@ impl<'a> Teller<'a> {
             && public(value)
             && !private(t.raw(0))
             && !self.places.values.secret(key)
+            && let Some(value) = self.visible(t.raw(0), value)
         {
             let number = value.bytes().all(|c| c.is_ascii_digit() || c == b'.');
             let value = match number {
-                true => value.clone(),
+                true => value.into_owned(),
                 false => format!("“{value}”"),
             };
             return Some((atom(format!("{} ({value})", t.raw(0)))?, 1));
@@ -955,6 +984,16 @@ impl<'a> Teller<'a> {
             said(format!("the result of {}", t.raw(0)), Level::Where)?,
             1,
         ))
+    }
+
+    /// The value of a constant as the words show it. One that stands among the folders of a path has
+    /// none.
+    fn visible<'v>(&self, raw: &str, value: &'v str) -> Option<Cow<'v, str>> {
+        match self.masked(raw) {
+            _ if self.built == Built::Within => None,
+            Some(mask) => paths::names(mask).then(|| mask.to_owned().into()),
+            None => Some(folders::text(value)),
+        }
     }
 
     /// Something that a variable gives which holds a cell, a sheet or a list.
@@ -1378,24 +1417,40 @@ const MORE: &str = " & …";
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Built {
     Words,
-    /// The name of a file with its folders, as the steps about files tell it.
+    /// The name of a file, as the steps about files tell it.
     File,
+    /// The name of a folder.
+    Folder,
+    /// One of both.
+    Either,
+    /// Some of the folders of a path, or a part of their names.
+    Within,
     /// A formula of the worksheet.
     Formula,
     /// What a search looks for, with the signs of a regular expression.
     Pattern,
 }
 impl Built {
+    /// For a path, what its last name is.
+    pub fn last(self) -> Option<Last> {
+        match self {
+            Self::File => Some(Last::File),
+            Self::Folder => Some(Last::Folder),
+            Self::Either => Some(Last::Unknown),
+            _ => None,
+        }
+    }
     /// Whether all texts of an expression may be shown, one behind the other. `quoted` has looked
     /// for secrets in each of them, which is enough for a single one.
-    fn shows(self, quotes: &str, single: bool) -> bool {
+    fn shows(self, quotes: &str, told: &str, single: bool) -> bool {
         let clean = |quotes: &str| single || clean(quotes);
         match self {
             _ if quotes.chars().all(|c| matches!(c, GAP | OWN)) => true,
-            Self::Words => plain(quotes) && clean(quotes),
-            Self::File => {
+            Self::Words | Self::Within => plain(quotes) && clean(quotes),
+            Self::File | Self::Folder | Self::Either => {
                 let setting = [';', '=', '\n', '\r'];
-                let away = quotes.contains("\\\\") || quotes.contains("//");
+                // An address, or a server that the words would name.
+                let away = told.contains("\\\\") || told.contains("//");
                 clean(quotes) && !quotes.contains(setting) && !away
             }
             Self::Pattern => clean(quotes),

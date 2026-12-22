@@ -97,6 +97,9 @@ impl Line<'_> {
     pub(super) fn built(&self, what: Built, t: &Words) -> Option<(String, Vec<String>)> {
         self.words(|teller| {
             teller.built = what;
+            if let Some(last) = what.last() {
+                teller.masks = paths::path(&teller.places.values, t, last);
+            }
             teller.part(t)
         })
     }
@@ -175,6 +178,9 @@ impl Line<'_> {
                 false if hidden || secret => ("a value that is not shown".to_owned(), vec![]),
                 false => match sheet() {
                     Some(sheet) => sheet,
+                    None if self.symbols.within(called, all.len()) => {
+                        self.built(Built::Within, value)?
+                    }
                     None => self.words(|teller| teller.part(value))?,
                 },
             };
@@ -359,9 +365,13 @@ impl Line<'_> {
             uses.extend(place.somewhere().then(|| ACTIVE.to_owned()));
             return Some((format!("sets {name} to {}", place.columns()), uses));
         }
-        let (text, uses) = match own.last().is_some_and(|word| word.key == "pattern") {
-            true => self.built(Built::Pattern, rhs)?,
-            false => self.say(rhs)?,
+        let (text, uses) = match own.last().map(|word| &*word.key) {
+            Some("pattern") => self.built(Built::Pattern, rhs)?,
+            Some(key) if own.len() == 1 && places.values.among(key) => self.words(|teller| {
+                teller.built = Built::Within;
+                teller.say(rhs)
+            })?,
+            _ => self.say(rhs)?,
         };
         Some((format!("sets {name} to {text}"), uses))
     }

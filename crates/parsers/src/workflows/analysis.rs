@@ -6,11 +6,13 @@ mod things;
 
 use super::{
     lex::{self, Syntax, Words, identifier},
+    paths::{self, Link, Routes},
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
     values::{self, Kept, public},
     words::{self, Built, Teller},
 };
+use crate::folders::{self, Last};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -105,6 +107,9 @@ pub(super) struct Procedure {
     typed: HashSet<String>,
     #[serde(skip)]
     login: bool,
+    /// What its variables have to do with local paths.
+    #[serde(skip)]
+    routes: Routes,
 }
 
 #[derive(Serialize)]
@@ -192,10 +197,16 @@ pub(super) struct Symbols {
     fixed: HashSet<String>,
     /// Procedures and those of their parameters that they use as a password.
     asked: HashSet<(usize, usize)>,
-    /// What all procedures use as passwords.
+    /// Those parameters that stand among the folders of a path.
+    within: HashSet<(usize, usize)>,
+    /// What all procedures use as passwords and in their paths.
     kept: Rc<Kept>,
 }
 impl Symbols {
+    /// Whether a procedure puts what it gets there among the folders of a path.
+    pub fn within(&self, called: usize, at: usize) -> bool {
+        self.within.contains(&(called, at))
+    }
     /// Whether a procedure gets a password there, by its name or by what it is used for.
     pub fn asks(&self, called: usize, at: usize) -> bool {
         let name = self.params.get(called).and_then(|all| all.get(at));
@@ -426,7 +437,83 @@ fn passwords(entries: &mut [Procedure], symbols: &mut Symbols) {
     let names = entries.iter().flat_map(|p| p.secrets.iter());
     let names = names.filter(known).cloned().collect();
     let texts = entries.iter_mut().flat_map(|p| p.kept.drain(..));
-    symbols.kept = Rc::new(Kept::new(names, texts.collect()));
+    let texts = texts.collect();
+    let routes = routes(entries, symbols);
+    symbols.kept = Rc::new(Kept::new(names, texts, routes));
+}
+
+/// A path goes on to the procedures that get it, and what stands among its folders is known to
+/// those that give it. What all procedures see is the same for all of them.
+fn routes(entries: &mut [Procedure], symbols: &mut Symbols) -> Routes {
+    let mut all = Routes::default();
+    // What a function gives has its name.
+    let shared = |p: &Procedure, name: &String, symbols: &Symbols| {
+        let known = [&symbols.variables, &symbols.fixed];
+        known.iter().any(|all| all.contains(name)) || p.name.to_lowercase() == *name
+    };
+    for _ in 0..8 {
+        let mut hands = vec![];
+        let mut more = false;
+        for p in entries.iter_mut() {
+            let links = std::mem::take(&mut p.routes.links);
+            let known = |name: &String| {
+                name.is_empty() || p.routes.homes.contains(name) || all.homes.contains(name)
+            };
+            let (sure, open): (Vec<_>, Vec<_>) = links.into_iter().partition(|(on, _)| known(on));
+            p.routes.links = open;
+            more |= !sure.is_empty();
+            for (_, link) in sure {
+                match link {
+                    Link::Hand(called, at) => hands.push((called, at)),
+                    link => p.routes.follow(Some(String::new()), link),
+                }
+            }
+            let homes = p
+                .routes
+                .homes
+                .iter()
+                .filter(|name| shared(p, name, symbols));
+            all.homes.extend(homes.cloned());
+        }
+        for (called, at) in hands {
+            let name = symbols.params.get(called).and_then(|all| all.get(at));
+            if let (Some(name), Some(other)) = (name, entries.get_mut(called)) {
+                other.routes.homes.insert(name.to_lowercase());
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    for _ in 0..8 {
+        let before = symbols.within.len();
+        for (i, p) in entries.iter_mut().enumerate() {
+            let given = |counted: &Counted| {
+                let mut all = counted.passed.iter();
+                all.any(|&(called, at)| at.is_some_and(|at| symbols.within(called, at)))
+            };
+            let own = p.own.iter().map(|(name, counted)| (name, counted));
+            let outside = p.outside.iter().map(|(name, counted, _)| (name, counted));
+            let names = own.chain(outside).filter(|(_, counted)| given(counted));
+            let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
+            p.routes.folders.extend(names);
+            for (at, (name, _)) in p.gets.iter().enumerate() {
+                if p.routes.folders.contains(&name.to_lowercase()) {
+                    symbols.within.insert((i, at));
+                }
+            }
+        }
+        if symbols.within.len() == before {
+            break;
+        }
+    }
+    for p in entries.iter_mut() {
+        p.routes.links.clear();
+        let called = |name: &&String| symbols.names.contains(*name) || shared(p, name, symbols);
+        all.folders
+            .extend(p.routes.folders.iter().filter(called).cloned());
+    }
+    all
 }
 
 pub(super) fn procedures(
@@ -598,6 +685,7 @@ fn trace(
             state.inline = false;
             state.nested = false;
             state.lead.clear();
+            state.places.masks.clear();
             if tokens.is_empty() {
                 if let Some(p) = current.as_deref_mut() {
                     p.stopped_at.get_or_insert(start);
@@ -681,6 +769,8 @@ fn trace(
                         }
                     }
                     state.places.values.secrets = std::mem::take(&mut proc.secrets);
+                    state.places.values.routes = std::mem::take(&mut proc.routes);
+                    state.places.values.routes.learns = collect;
                     state.places.login = proc.login;
                     state.places.typed = std::mem::take(&mut proc.typed);
                     current = Some(proc);
@@ -1330,6 +1420,7 @@ impl State {
         }
         if self.collect {
             proc.secrets = std::mem::take(&mut self.places.values.secrets);
+            proc.routes = std::mem::take(&mut self.places.values.routes);
             let safe = |key: &String| !self.places.outer.contains_key(key);
             let free = |key: &String| {
                 let shared = self.shared.as_ref().is_none_or(|all| all.contains(key));
@@ -1402,6 +1493,13 @@ impl State {
             };
             place += 1;
             // What the first pass has shown to stay the same there.
+            if self.collect
+                && let Some(at) = at
+            {
+                let when = paths::leads(&self.places.values, value).when();
+                let routes = &mut self.places.values.routes;
+                routes.follow(when, Link::Hand(index, at));
+            }
             let changes = |at: usize| symbols.changes.get(index)?.get(at).copied();
             let kept = at.and_then(changes) == Some(false);
             let whole = value.len() == 1 || value.after(1) == value.len();
@@ -1850,6 +1948,15 @@ impl Line<'_> {
     fn statement(&mut self, t: &Words, colon: bool) -> Option<()> {
         if self.state.collect {
             self.hides(t);
+        }
+        let mut among = vec![];
+        let places = &mut self.state.places;
+        let masks = paths::masks(&places.values, t, &mut |lead, name| {
+            among.push((lead.when(), name.to_owned()));
+        });
+        places.masks.extend(masks);
+        for (when, name) in among {
+            places.values.routes.follow(when, Link::Among(name));
         }
         match (t.key(0), t.key(1)) {
             ("attribute", _) => {
@@ -2905,7 +3012,10 @@ impl Line<'_> {
                     _ => "",
                 };
                 let (detail, uses) = match self.state.places.path_text(dest) {
-                    Some(s) => (format!(" to {s}{fmt}"), vec![]),
+                    Some(s) => {
+                        let file = folders::path(&s, Last::File);
+                        (format!(" to {file}{fmt}"), vec![])
+                    }
                     None => {
                         let told = self.built(Built::File, dest);
                         self.covers(told.is_some(), dest);
@@ -3078,6 +3188,7 @@ impl Line<'_> {
                 .any(|s| s.trim().to_ascii_lowercase().starts_with("driver="))
             && let Some(file) = values::database_file(&text)
         {
+            let file = folders::path(file, Last::File);
             self.add("database", format!("opens database file {file}"));
             return true;
         }
@@ -3088,6 +3199,7 @@ impl Line<'_> {
                     let text = values.expression(expr, true);
                     let file = text.as_deref().and_then(values::database_file);
                     if let Some(file) = file {
+                        let file = folders::path(file, Last::File);
                         self.add("database", format!("opens database file {file}"))
                     } else {
                         self.dynamic();
@@ -3255,7 +3367,8 @@ impl Line<'_> {
     /// A step about a file, whose name nothing here may give as a whole.
     fn file(&mut self, action: &'static str, verb: &str, path: Option<String>, name: &Words) {
         if let Some(path) = path {
-            return self.add(action, format!("{verb} file {path}"));
+            let file = folders::path(&path, Last::File);
+            return self.add(action, format!("{verb} file {file}"));
         }
         let told = self.built(Built::File, name);
         self.covers(told.is_some(), name);

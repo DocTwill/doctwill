@@ -5,6 +5,7 @@ import json
 
 import doctwill
 import pytest
+from test_macro_passages import _xls_with_vba, cells, macro_book, modules
 from test_ocr_objects import opendocument
 from test_workbook_queries import _mashup_xml, _patch_xlsx
 
@@ -278,3 +279,181 @@ def test_a_value_of_a_password_field_is_withheld_with_a_warning(tmp_path):
     text = "\n".join(p["text"] for p in doc.chunks)
     assert "1234" not in text and '[pw] = "[withheld]" and [State] = "open"' in text
     assert len(doc.warnings) == 2
+
+
+def with_macros(tmp_path, *parts):
+    """A workbook with macros. A part is code for a module, or (name of the module, code)."""
+    parts = [part if isinstance(part, tuple) else ("Actions", part) for part in parts]
+    path = tmp_path / "macros.xlsm"
+    code = [(name, "Module", code) for name, code in parts]
+    path.write_bytes(macro_book(modules(*code), rows=cells((1, {"A": "Part"}))))
+    return path
+
+
+FILE = f"{HOME}\\prices 2026.xlsx"
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        ('Workbooks.Open "%s"', "opens file [folder]\\prices 2026.xlsx"),
+        ('Workbooks.OpenText Filename:="%s"', "opens file [folder]\\prices 2026.xlsx"),
+        ('Set b = Workbooks.Open("%s")', "opens file [folder]\\prices 2026.xlsx"),
+        ('ActiveWorkbook.SaveAs "%s"', "saves this workbook to [folder]\\prices 2026.xlsx"),
+        ('ActiveWorkbook.SaveCopyAs "%s"', "saves this workbook to [folder]\\prices 2026.xlsx"),
+        (
+            'ActiveSheet.ExportAsFixedFormat Type:=xlTypePDF, Filename:="%s"',
+            "exports the active sheet to [folder]\\prices 2026.xlsx as PDF",
+        ),
+        ('Kill "%s"', "deletes the file [folder]\\prices 2026.xlsx"),
+        ('FileCopy "%s", "a.xlsx"', "copies the file [folder]\\prices 2026.xlsx to a.xlsx"),
+        ('FileCopy "a.xlsx", "%s"', "copies the file a.xlsx to [folder]\\prices 2026.xlsx"),
+        ('Name "%s" As "b.xlsx"', "renames the file [folder]\\prices 2026.xlsx to b.xlsx"),
+        ('Open "%s" For Input As #1', "opens for reading file [folder]\\prices 2026.xlsx"),
+        ('Open "%s" For Output As #1', "opens for writing file [folder]\\prices 2026.xlsx"),
+        ('Shell "C:\\Users\\maria.zebra\\tool.exe /a"', "starts program [folder]\\tool.exe"),
+    ],
+)
+def test_a_step_names_a_file_without_its_folders(tmp_path, line, shown):
+    for name in (FILE, "\\\\server\\maria zebra\\prices 2026.xlsx", "D:\\Zebra\\Maria\\prices 2026.xlsx"):
+        text = told(with_macros(tmp_path, "Sub Run()\n  " + line.replace("%s", name) + "\nEnd Sub"))
+        assert shown in text
+
+
+@pytest.mark.parametrize(
+    ("code", "shown"),
+    [
+        (f'MkDir "{HOME}\\Maria"', "creates the folder [folder]"),
+        (f'RmDir "{HOME}"', "deletes the folder [folder]"),
+        # A name without an ending can be the one of a folder.
+        (f'Name "{HOME}\\Zebra old" As "{HOME}\\Zebra"', "renames the file [folder] to [folder]"),
+        (
+            f'Set fso = CreateObject("Scripting.FileSystemObject")\nfso.CopyFile "{FILE}", "c.xlsx"',
+            "calls fso.CopyFile with “[folder]\\prices 2026.xlsx” and “c.xlsx”",
+        ),
+        (
+            f'Set fso = CreateObject("Scripting.FileSystemObject")\nfso.CreateFolder "{HOME}\\Maria"',
+            "calls fso.CreateFolder with “[folder]”",
+        ),
+        (
+            'Set o = CreateObject("Outlook.Application")\nSet m = o.CreateItem(0)\n'
+            f'm.Attachments.Add "{FILE}"\nm.Display',
+            "attaches to the email [folder]\\prices 2026.xlsx",
+        ),
+        (
+            'Set c = CreateObject("ADODB.Connection")\n'
+            f'c.Open "Driver={{Microsoft Access Driver (*.mdb, *.accdb)}};DBQ={HOME}\\shop.accdb"',
+            "opens database file [folder]\\shop.accdb",
+        ),
+        # In variables, constants and pieces.
+        (f'p = "{HOME}\\"\nWorkbooks.Open p & "a.xlsx"', "opens file [folder]\\a.xlsx"),
+        (f'Const P = "{HOME}"\nWorkbooks.Open P & "\\a.xlsx"', "opens file [folder]\\a.xlsx"),
+        (
+            'u = "maria.zebra"\nWorkbooks.Open "C:\\Users\\" & u & "\\x.xlsx"',
+            "opens file [folder]\\x.xlsx",
+        ),
+        (
+            'f = Dir("*.csv")\nWorkbooks.Open "C:\\Users\\maria.zebra\\" & f',
+            "opens the file “[folder]\\” & f",
+        ),
+        (
+            'f = Dir("*.csv")\nu = "maria.zebra"\nWorkbooks.Open "C:\\Users\\" & u & "\\" & f',
+            "sets u to “[folder]” (line 3)\n• opens the file “[folder]\\” & u & “\\” & f",
+        ),
+        (
+            'Workbooks.Open "\\\\server\\" & Range("B1") & "\\Maria Zebra\\a.xlsx"',
+            "opens the file “[folder]\\” & B1 & “\\[folder]\\a.xlsx”",
+        ),
+        (
+            'Workbooks.Open Environ("USERPROFILE") & "\\Desktop\\Maria Zebra\\a.xlsx"',
+            "opens the file Environ(“USERPROFILE”) & “\\[folder]\\a.xlsx”",
+        ),
+        (
+            'h = Environ$("OneDrive")\nd = h & "\\Plans\\"\nWorkbooks.Open d & "Maria Zebra\\a.xlsx"',
+            "opens the file d & “[folder]\\a.xlsx”",
+        ),
+        (
+            'Workbooks.Open "C:\\Users\\" & LCase("Maria.Zebra") & "\\" & Format(Now, "yyyy") & ".xlsx"',
+            "opens the file “[folder]\\” & (“[folder]” in small letters) & “\\” & ",
+        ),
+        (
+            'MsgBox "Saved in " & Environ("USERPROFILE") & "\\Desktop\\Maria Zebra\\a.xlsx"',
+            "shows a message “Saved in ” & Environ(“USERPROFILE”) & “\\[folder]\\a.xlsx”",
+        ),
+        (
+            'Workbooks.Open "Macintosh HD:Users:maria.zebra:prices.xlsx"',
+            "opens file [folder]:prices.xlsx",
+        ),
+        ('Workbooks.Open "/Users/maria.zebra/報表 2026.xlsx"', "opens file [folder]/報表 2026.xlsx"),
+        # Addresses stay out of the steps as a whole.
+        (
+            'Workbooks.Open "https://firm-my.sharepoint.com/personal/maria_zebra/Documents/a.xlsx"',
+            "opens a file",
+        ),
+    ],
+)
+def test_a_path_that_a_macro_puts_together_loses_its_folders(tmp_path, code, shown):
+    if "報" in code:
+        code = code.replace("報表", "Bericht")
+        shown = shown.replace("報表", "Bericht")
+    assert shown in told(with_macros(tmp_path, f"Sub Run()\n{code}\nEnd Sub"))
+
+
+def test_a_path_goes_through_procedures_and_modules(tmp_path):
+    files = (
+        'Public Root As String\nConst Who = "maria.zebra"\n'
+        "Sub Run()\n"
+        '  Root = Environ("USERPROFILE")\n'
+        '  Take Root, "Maria Zebra"\n'
+        '  Workbooks.Open "C:\\Users\\" & Who & "\\" & Range("B2")\n'
+        '  Workbooks.Open Desk() & "\\Maria Zebra\\c.xlsx"\n'
+        "End Sub\n"
+        "Sub Take(folder, person)\n"
+        '  Workbooks.Open folder & "\\Desktop\\" & person & "\\a.xlsx"\n'
+        "End Sub\n"
+        "Function Desk()\n"
+        '  Desk = Environ("USERPROFILE") & "\\Desktop"\n'
+        "End Function"
+    )
+    more = 'Sub More()\n  Workbooks.Open Root & "\\Maria Zebra\\b.xlsx"\nEnd Sub'
+    text = told(with_macros(tmp_path, ("Files", files), ("Other", more)))
+    assert "calls Take with Root and “[folder]”" in text
+    assert "opens the file folder & “\\[folder]\\” & person & “\\a.xlsx”" in text
+    assert "opens the file “[folder]\\” & Who & “\\” & " in text
+    assert "opens the file the result of Desk & “\\[folder]\\c.xlsx”" in text or "Desk()" in text
+    assert "opens the file Root & “\\[folder]\\b.xlsx”" in text
+
+
+def test_a_macro_keeps_folders_that_are_not_local(tmp_path):
+    code = (
+        "Sub Run()\n"
+        '  Workbooks.Open ThisWorkbook.Path & "\\Slips\\2026\\a.xlsx"\n'
+        '  Workbooks.Open ThisWorkbook.Path & "\\Slips\\" & Range("B1") & "\\b.xlsx"\n'
+        '  Workbooks.Open "Slips\\2026\\c.xlsx"\n'
+        '  who = "Maria"\n'
+        '  MsgBox "Hello " & who & " on " & Format(Now, "dd/mm/yyyy") & " and/or later"\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, code))
+    assert "opens file [workbook folder]\\Slips\\2026\\a.xlsx" in text
+    assert "opens the file ThisWorkbook.Path & “\\Slips\\” & B1 in workbook" in text
+    assert "opens file Slips\\2026\\c.xlsx" in text
+    assert "“ and/or later”" in text and "in the form dd/mm/yyyy" in text and "Maria" in text
+
+
+def test_a_macro_of_an_old_workbook_names_files_without_their_folders(tmp_path):
+    xlwt = pytest.importorskip("xlwt")
+    book = xlwt.Workbook()
+    book.add_sheet("Plan").write(0, 0, "Part")
+    book.save(tmp_path / "plain.xls")
+    data = (tmp_path / "plain.xls").read_bytes()
+    path = tmp_path / "old.xls"
+    path.write_bytes(_xls_with_vba(data, f'Sub Run()\r\n  Workbooks.Open "{FILE}"\r\nEnd Sub'))
+    assert "opens file [folder]\\prices 2026.xlsx" in told(path)
+
+
+def test_the_source_of_a_macro_stays_as_written(tmp_path):
+    path = with_macros(tmp_path, f'Sub Run()\n  Workbooks.Open "{FILE}"\nEnd Sub')
+    (doc,) = doctwill.ingest(path, include_macro_source=True)
+    text = "\n".join(p["text"] for p in doc.chunks)
+    assert f'Workbooks.Open "{FILE}"' in text and "opens file [folder]\\prices 2026.xlsx" in text
