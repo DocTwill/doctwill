@@ -232,8 +232,6 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     // Titles wait for the table below them. Without one they are text of their own.
     let mut waiting: Vec<Table<'a>> = Vec::new();
     for block in &sheet.blocks {
-        let mut merges = block.merges.clone();
-        merges.sort_unstable_by_key(|m| m.start);
         let top = block.rows.first().copied().unwrap_or(0);
         let last = |table: &Table<'_>| table.lines[table.lines.len() - 1].row;
         while waiting.first().is_some_and(|t| top - last(t) > TITLE_GAP) {
@@ -244,7 +242,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         let mut tables = Vec::new();
         let read = parts
             .into_iter()
-            .flat_map(|part| reader.read(part, &merges));
+            .flat_map(|part| reader.read(part, &block.merges));
         for table in read {
             if alone && reader.is_title(&table) {
                 waiting.push(table);
@@ -502,7 +500,16 @@ impl<'a> Reader<'a, '_> {
         }
         let first = top;
         let mut end = first;
-        if let Some(last) = marked.filter(|&last| last >= first) {
+        if let Some(mut last) = marked.filter(|&last| last >= first) {
+            // A line of names over several names of the next line is not the last one.
+            if self.tied(table, last, last, last + 1) {
+                let most = (lines.len() - 1).min(first + NAMES);
+                let more = (last + 1..most).take_while(|&at| self.continues(table, first, at));
+                let end = last + 1 + more.count();
+                if end > last + 1 && self.names_columns(table, first, end) {
+                    last = end - 1;
+                }
+            }
             // Beside a name that reaches down over more rows stand further lines of names.
             let rows = lines[first].row..=lines[last].row;
             let tall =

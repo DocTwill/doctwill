@@ -61,6 +61,8 @@ mod pictures;
 mod side_by_side;
 #[path = "pdf_titled.rs"]
 mod titled;
+#[path = "pdf_values.rs"]
+mod values;
 #[path = "pdf_weave.rs"]
 mod weave;
 
@@ -235,52 +237,38 @@ impl<'a> Positions<'a> {
         best
     }
 
-    /// The running head of a page can say the words of its title in small
+    /// The running line of a page can say the words of its title in small
     /// letters. Of the rows with all the letters of a paragraph the one counts
     /// that has them in its case and, for a heading, in the largest size.
     fn own(&self, first: std::ops::Range<usize>, key: &str, text: &str) -> std::ops::Range<usize> {
-        type Row = std::ops::Range<usize>;
         fn letters(text: &str) -> impl Iterator<Item = char> {
             text.chars().filter(|c| c.is_alphanumeric())
         }
         let heading = text.starts_with('#');
-        let alike = |row: &Row| {
-            let shown = row.clone().flat_map(|i| letters(&self.spans[i].text));
-            shown.eq(letters(text))
+        let rank = |row: &std::ops::Range<usize>| {
+            let spans = || row.clone().map(|i| self.spans[i]);
+            let alike = spans().flat_map(|s| letters(&s.text)).eq(letters(text));
+            let size = spans().map(|s| s.font_size).fold(0., f32::max);
+            (alike, if heading { size } else { 0. })
         };
-        let size = |row: &Row| {
-            let sizes = row.clone().map(|i| self.spans[i].font_size);
-            if heading {
-                sizes.fold(0., f32::max)
-            } else {
-                0.
-            }
-        };
-        let rank = |row: &Row| (alike(row), size(row));
         let mut best = (rank(&first), first);
         let initial = key.chars().next().and_then(|c| self.lengths.get(&c));
-        if best.0.0 && !heading {
-            return best.1;
-        }
-        let sizes = initial
-            .into_iter()
-            .flatten()
-            .take_while(|&&n| n <= key.len());
+        let sizes = initial.into_iter().flatten();
+        let sizes = sizes.take_while(|&&n| n <= key.len());
         for places in sizes.filter_map(|&n| self.prefixes.get(key.get(..n)?)) {
             for &i in places.iter().take(MAX_PLACES) {
                 let (row, end) = self.row(i, key);
-                if end == key.len() && row.start != best.1.start {
-                    let rank = rank(&row);
-                    if rank > best.0 {
-                        best = (rank, row);
-                    }
+                if end == key.len() && rank(&row) > best.0 {
+                    best = (rank(&row), row);
                 }
             }
         }
         best.1
     }
 
-    fn locate(&mut self, text: &str) -> Option<Rect> {
+    /// Where a paragraph stands. `runs` tells whether a running line has the
+    /// letters of a paragraph too.
+    fn locate(&mut self, text: &str, runs: impl Fn(&str) -> bool) -> Option<Rect> {
         self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
@@ -289,7 +277,7 @@ impl<'a> Positions<'a> {
             if row.is_empty() {
                 break;
             }
-            if end == key.len() {
+            if end == key.len() && runs(&key) {
                 row = self.own(row, &key, text);
             }
             self.next = row.end;
@@ -437,7 +425,7 @@ fn page_text(
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
     for paragraph in md.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-        let mut location = positions.locate(paragraph);
+        let mut location = positions.locate(paragraph, |key| desk.says(key));
         // Correct a match against the small copy before filtering text.
         if paragraph.starts_with('#') {
             location = desk.title_box(paragraph, location).or(location);
@@ -457,9 +445,9 @@ fn page_text(
         let depth = paragraph.len() - title.len();
         let signed = (1..=6).contains(&depth) && title.starts_with(' ');
         // An entry of a table of contents is no heading, whatever its type or its tag says.
-        let entry = || doctwill_pdf::pipeline::converters::entry(title.trim_end_matches('*'));
+        let led = || doctwill_pdf::pipeline::converters::led(title);
         let (paragraph, level) = match signed {
-            true if entry() => (title.trim(), None),
+            true if led() => (title.trim(), None),
             true => (paragraph, Some(depth as u8)),
             false => (paragraph, None),
         };
@@ -1964,7 +1952,9 @@ fn write<'p>(
         out.field("unread_pages", unread);
     }
     super::pdf_ligatures::finish(&mut out.doc);
-    raised.mark(&mut out.doc, out.limits.max_output_bytes);
+    if raised.mark(&mut out.doc, out.limits.max_output_bytes) {
+        values::settle(&mut out.doc);
+    }
     plain_bars(&mut out.doc, &converted);
     Ok(())
 }

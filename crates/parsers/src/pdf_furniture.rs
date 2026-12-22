@@ -1740,9 +1740,10 @@ impl Furniture {
             }
         }
         // The words of one line of furniture, or of two of one edge, where they
-        // stand: a title can say them too.
+        // stand: a title can say them too. A box can have no width.
         if rect.is_none_or(|r| self.in_margin(&r)) {
-            let there = |line: &Line| rect.is_none_or(|r| r.intersects(&line.rect));
+            let at = |r: Rect, line: &Rect| r.intersects(line) || holds(line, &r);
+            let there = |line: &Line| rect.is_none_or(|r| at(r, &line.rect));
             for i in 0..self.lines.len() {
                 let line = &self.lines[i];
                 if line.used || !free(line) {
@@ -1913,6 +1914,12 @@ impl Desk {
 
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
         self.page.take(text, rect)
+    }
+
+    /// Whether a line that leaves the page has these words, given as their key.
+    pub fn says(&self, key: &str) -> bool {
+        let mut lines = self.page.lines.iter();
+        lines.any(|line| line.key.contains(key)) && letters(key) >= MIN_LETTERS
     }
 
     /// Whether a box of the page is the first copy of a running line, which stays in the text.
