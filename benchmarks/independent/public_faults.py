@@ -38,7 +38,7 @@ KINDS = (
     "small fault",
     "right",
 )
-HEADING = re.compile(r"^#{1,6}\s+(.*)$", re.M)
+HEADING = re.compile(r"^#{1,6}\s+(.*)$", re.MULTILINE)
 
 
 class Rows(HTMLParser):
@@ -74,8 +74,8 @@ def nameless(text):
 
 
 def words(text, inside):
-    tables = re.findall(r"<table.*?</table>", text, re.S)
-    part = " ".join(tables) if inside else re.sub(r"<table.*?</table>", " ", text, flags=re.S)
+    tables = re.findall(r"<table.*?</table>", text, re.DOTALL)
+    part = " ".join(tables) if inside else re.sub(r"<table.*?</table>", " ", text, flags=re.DOTALL)
     return Counter(re.findall(r"\w+", re.sub(r"<[^>]+>", " ", part).lower()))
 
 

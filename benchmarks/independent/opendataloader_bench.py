@@ -23,9 +23,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from public_readers import ENGINES, Readers  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_readers import ENGINES, Readers
 
 COMMIT = "7af1d8f4d0c09f51ea1a5c6ba5f66e993286d109"
 MEANS = ("overall_mean", "nid_mean", "teds_mean", "mhs_mean")
