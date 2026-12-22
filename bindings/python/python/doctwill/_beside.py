@@ -274,6 +274,7 @@ def _shared(lookup, chunk, _, head, above, below):
         chunk.parent,
         chunk.index,
         rows=chunk.rows,
+        columns=chunk.columns,
         places=places,
     )
 
@@ -307,4 +308,5 @@ def apart(chunk, table):
             chunk.parent,
             chunk.index,
             rows=chunk.rows if side == 1 else None,
+            columns=chunk.columns if side == 1 else None,
         )

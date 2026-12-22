@@ -4,6 +4,53 @@
 //! nothing outside the font, or as the letter with that code: `DM/M` where the slide shows `ΔM/M`.
 pub(crate) use doctwill_pdf::fonts::symbol_fonts::{Font, is_code};
 use office_oxide::ir::{Element, InlineContent, List};
+use std::collections::BTreeSet;
+
+/// Whether the shared reader of Word files knows the signs of a font by this name.
+pub(crate) fn known_to_word(name: &str) -> bool {
+    const NAMES: [&str; 5] = [
+        "symbol",
+        "wingdings",
+        "wingdings2",
+        "wingdings3",
+        "webdings",
+    ];
+    let letters = || name.chars().filter(|c| !c.is_whitespace());
+    let same = |known: &str| letters().map(|c| c.to_ascii_lowercase()).eq(known.chars());
+    NAMES.into_iter().any(same)
+}
+
+/// What a code shows in a font that is not listed here. A font of letters has a letter there, but the
+/// bullets and the arrowhead of lists keep the look of Symbol and Wingdings when somebody changes the font.
+/// Of the signs of another symbol font only the blank is known.
+pub(crate) fn unlisted(code: u8, letters: bool) -> Option<char> {
+    match code {
+        0x20 => Some(' '),
+        _ if !letters => None,
+        0xa7 | 0xb7 => Some('•'),
+        0xd8 => Some('►'),
+        _ => Some(char::from(code)).filter(|c| !c.is_control()),
+    }
+}
+
+/// A notice on the signs of these fonts, which are left out: nobody has listed what they show.
+pub(crate) fn left_out(fonts: &BTreeSet<String>) -> Option<String> {
+    const FONTS: usize = 8;
+    const NAME: usize = 40;
+    let short = |name: &String| {
+        let letters = name.chars().filter(|c| !c.is_control());
+        letters.take(NAME).collect::<String>()
+    };
+    let names: Vec<_> = fonts.iter().take(FONTS).map(short).collect();
+    let more = match fonts.len().saturating_sub(FONTS) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let names = names.join(", ");
+    (!fonts.is_empty()).then(|| {
+        format!("Left out the signs of symbol fonts whose characters are not known: {names}{more}.")
+    })
+}
 
 /// The text as the slide shows it: codes in the font for signs and letters in the font for letters,
 /// if these are symbol fonts. A code or letter without a sign stays as it is.

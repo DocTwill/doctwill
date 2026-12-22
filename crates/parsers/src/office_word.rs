@@ -34,6 +34,8 @@ pub(super) struct Found {
     pub chunks: super::altchunk::Chunks,
     /// Which styles hide their text.
     pub styles: crate::word_pictures::Styles,
+    /// Signs of symbol fonts for which no character is known.
+    pub symbols: super::symbols::Symbols,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -149,7 +151,8 @@ pub(super) fn prepare(
         let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
-        let ff_cuts = form_fields(&xml);
+        let mut ff_cuts = form_fields(&xml);
+        ff_cuts.extend(found.symbols.edits(package, &xml));
         let xml = if ff_cuts.is_empty() {
             xml
         } else {
@@ -233,6 +236,8 @@ pub(super) fn prepare(
     edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
     edits.extend(table_titles(&xml));
+    // The mark of a note can be such a sign, so this comes after the notes.
+    edits.extend(found.symbols.edits(package, &xml));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
     let diagram_names: Vec<String> = package

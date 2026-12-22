@@ -285,7 +285,10 @@ const OFF_LINE: f32 = 0.1;
 /// beside the word that it is set at, and no index or ending of it: both have
 /// letters enough. Small letters behind capitals are an ending or an index,
 /// as in XVIème.
-fn own_word<'a>(before: &str, runs: impl Iterator<Item = &'a str>) -> bool {
+pub(in crate::extractors) fn own_word<'a>(
+    before: &str,
+    runs: impl Iterator<Item = &'a str>,
+) -> bool {
     let ends = |letters: &mut dyn Iterator<Item = char>| {
         let letters: Vec<char> = letters.take(WORD).collect();
         let all =

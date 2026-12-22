@@ -58,6 +58,8 @@ mod silent;
 mod slides;
 #[path = "office_strings.rs"]
 mod strings;
+#[path = "office_symbols.rs"]
+mod symbols;
 #[path = "office_text.rs"]
 mod text;
 #[path = "office_unstyled.rs"]
@@ -195,7 +197,7 @@ fn read(
         if package.len() > limit {
             return Err(Error::Limit("max_entries", limit));
         }
-        let mut remaining = out.limits.max_archive_bytes as u64;
+        let mut unpacked = 0u64;
         let office = matches!(
             format,
             Format::Xlsx | Format::Xlsm | Format::Docx | Format::Pptx
@@ -230,11 +232,19 @@ fn read(
             if original && office && !check {
                 check = opc::unusual(name);
             }
-            remaining = remaining.checked_sub(part.size()).ok_or(Error::Limit(
-                "max_archive_bytes",
-                out.limits.max_archive_bytes,
-            ))?;
+            unpacked = unpacked.saturating_add(part.size());
         }
+        let Some(remaining) = (out.limits.max_archive_bytes as u64).checked_sub(unpacked) else {
+            if matches!(format, Format::Xlsx | Format::Xlsm)
+                && let Ok(Some(copy)) = crate::long_sheets::shorten(&mut package.zip, &out.limits)
+            {
+                drop(package);
+                drop(bytes);
+                return read(out, copy.into(), session, original);
+            }
+            let limit = out.limits.max_archive_bytes;
+            return Err(Error::Limit("max_archive_bytes", limit));
+        };
         let before = out.doc.warnings.len();
         // A damaged, unused local header can also look like a timestamp
         // mismatch. If the copy cannot be verified, keep the original
@@ -377,6 +387,7 @@ fn read(
             )?;
             exchange!(parts);
             skipped.append(&mut found.skipped);
+            skipped.extend(crate::symbol_fonts::left_out(&found.symbols.unknown));
             for name in found.lost {
                 skipped.push(format!("Left out {name}: it is missing or cannot be read."));
                 out.field("incomplete", true);
@@ -870,10 +881,20 @@ fn read(
                 .title
                 .clone()
                 .unwrap_or_else(|| format!("Sheet {}", index + 1));
-            if session.options.location_markers {
+            let markers = session.options.location_markers;
+            let begin = out.place();
+            if markers {
                 out.mark("sheet", index + 1);
             }
-            sheet_title(out, &sheet, session.options.location_markers)?;
+            let title = |out: &mut _| sheet_title(out, &sheet, markers);
+            let there = match &mut sheets {
+                Some(sheets) => sheets.title(out, index, title)?,
+                None => title(out).map(|()| true)?,
+            };
+            if !there {
+                out.back(begin);
+                break;
+            }
             Some(Source::Sheet { sheet, row: None })
         } else {
             None
@@ -931,7 +952,11 @@ fn read(
                     feet.again(index + 1, "picture", &words.unwrap_or_default(), blocks);
                 }
             } else {
-                render(out, session, &mut writer, item, source)?;
+                let write = |out: &mut _| render(out, session, &mut writer, item, source);
+                match &mut sheets {
+                    Some(sheets) => sheets.beside(out, index, write)?,
+                    None => write(out)?,
+                }
             }
             feet.element(index + 1, at, start..out.doc.blocks.len());
             if let Some(id) = id
@@ -973,8 +998,11 @@ fn read(
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
     }
-    if let (Some(sheets), Some(xls_bytes)) = (&sheets, &xls_bytes) {
-        sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+    if let Some(sheets) = &mut sheets {
+        sheets.report(out);
+        if let Some(xls_bytes) = &xls_bytes {
+            sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+        }
     }
     crate::media::drawn_report(out, session);
     if let Some(deck) = &deck {

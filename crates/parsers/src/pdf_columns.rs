@@ -451,6 +451,7 @@ fn assign(
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
+    let mut filled = vec![0; cols.len()];
     let (mut clashes, mut spans) = (0, 0);
     for (n, r) in rows.iter().enumerate() {
         let mut line = vec![String::new(); cols.len()];
@@ -479,10 +480,17 @@ fn assign(
             }
         }
         clashes += usize::from(clash);
+        for (column, rows) in filled.iter_mut().enumerate() {
+            *rows += usize::from(places.iter().any(|c| c.first == column));
+        }
         fields.push(line);
         texts.push(places);
     }
     if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
+        return None;
+    }
+    // The fields of a table stand below each other. Lines of text with wide spaces share no column, or by chance one.
+    if filled.iter().filter(|rows| **rows >= 2).count() < 2 {
         return None;
     }
     // A field at the middle of several rows covers them, if its column is

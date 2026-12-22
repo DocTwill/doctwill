@@ -59,12 +59,26 @@ def test_passages_are_the_same_without_the_list_of_formulas(tmp_path, name, buil
     assert doc.content == whole.content and doc.blocks == whole.blocks
 
 
-def test_formulas_count_against_the_limit_without_a_list(tmp_path):
+def test_only_a_list_of_formulas_counts_against_the_limit(tmp_path):
     path = tmp_path / "a.xlsx"
     protected(path)
-    parsed(path, Loader(max_blocks=6))
-    with pytest.raises(doctwill.LimitError, match="max_blocks"):
-        parsed(path, Loader(max_blocks=5))
+    texts = [
+        [packet["text"] for packet, _ in parsed(path, Loader(max_blocks=most))[4][0]] for most in (1000, 3)
+    ]
+    assert texts[0] == texts[1] and "Sum of 5" in str(texts)
+
+
+def test_a_list_of_formulas_ends_at_the_limit(tmp_path):
+    path = tmp_path / "a.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet("Rates")
+        for c in range(6):
+            sheet.write_formula(0, c, f"={c}+1", None, c + 1)
+    doc = doctwill.load(path, include_formulas=True, max_blocks=4)
+    assert [f["cell"] for f in doc.metadata["formulas"]] == ["A1", "B1", "C1", "D1"]
+    assert doc.warnings == ["The list of formulas ends after 4 of them: max_blocks (4) is reached."]
+    assert doc.metadata["incomplete"] and "| 6 |" in doc.content
+    assert not doctwill.load(path, include_formulas=True, max_blocks=6).warnings
 
 
 def test_a_result_that_shows_its_metadata_has_the_list(tmp_path):
