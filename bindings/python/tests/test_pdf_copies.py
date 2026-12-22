@@ -5,8 +5,13 @@ same places, and others paint a text two or four times to make it bold. The page
 near misses are other letters on the same places.
 """
 
+import subprocess
+import sys
+
+import doctwill
 import pytest
-from test_pdf_order import read, t, width
+from test_pdf_characters import stream, write
+from test_pdf_order import FONTS, read, t, width
 
 LINE = "HARBOUR  NORTH 26 near the old ferry"
 
@@ -114,3 +119,37 @@ def test_the_end_of_a_line_that_is_drawn_again_from_the_middle_of_a_word_is_read
         t(72, 200, "What is their mission today") + t(at, 200, "sion today"),
     )
     assert text.split() == ["What", "is", "their", "mission", "today"]
+
+
+def backwards(way, word, x):
+    """A word whose letters are painted from right to left, each one before the one painted last."""
+    if way == "matrices":
+        return b"".join(t(x - width(word[:i]), 200, c) for i, c in enumerate(word))
+    if way == "scale":
+        return b"BT /F1 9 Tf -100 Tz 1 0 0 1 %.2f 592 Tm (%s) Tj 100 Tz ET\n" % (x, word.encode())
+    if way == "widths":
+        return t(x, 200, word, font=b"F3")
+    moves = b" 1000 ".join(b"(%c)" % c for c in word.encode())
+    return b"BT /F1 9 Tf 1 0 0 1 %.2f 592 Tm [%s] TJ ET\n" % (x, moves)
+
+
+@pytest.mark.parametrize("way", ["moves", "scale", "widths", "matrices"])
+@pytest.mark.parametrize("word", ["GF", "GFE", "GFEDC"])
+def test_letters_that_are_painted_again_from_right_to_left_are_read_once(tmp_path, way, word):
+    """A reading that does not end is stopped by the time limit."""
+    line = "The river ABCDEFGH was seen here"
+    path = write(
+        tmp_path / "back.pdf",
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R/F3 7 0 R>>>>>>",
+            4: stream(t(72, 200, line) + backwards(way, word, 72 + width(line[: line.index(word[0])]))),
+            **FONTS,
+            7: FONTS[5].replace(b" 500", b" -500").replace(b"[500", b"[-500"),
+        },
+    )
+    code = "import doctwill, sys; doctwill.load(sys.argv[1])"
+    subprocess.run([sys.executable, "-c", code, str(path)], timeout=20, check=True)
+    assert doctwill.load(path).content.split() == line.split()

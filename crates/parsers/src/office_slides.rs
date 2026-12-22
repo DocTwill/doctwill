@@ -8,9 +8,10 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Look, Order, Scene, Shared, UPRIGHT, from_right};
+use super::scene::{Cover, Family, Look, Scene, Shared, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
+use crate::slide_order::Order;
 use crate::symbol_fonts::{self, Font};
 use crate::threads;
 use crate::visibility::truth;
@@ -505,7 +506,8 @@ fn run_text(
 
 /// Prepare a SmartArt data part (`word/diagrams/data*.xml` or `ppt/diagrams/data*.xml`):
 /// reorder `<dgm:pt>` points into `<dgm:cxnLst>` `parOf` reading order, separate runs
-/// across `<a:br/>` line breaks, apply slide XML enrichment (math, tabs, fields), and
+/// across `<a:br/>` line breaks, put marks around raised and lowered text, for which the
+/// shared reader has no place, apply slide XML enrichment (math, tabs, fields), and
 /// for Word SmartArt flatten each `<a:p>` into its own `<dgm:t>` because
 /// `office_oxide::docx::diagram_text_lines` matches `<dgm:t>` with `trim_text(true)`
 /// and would otherwise glue runs and paragraphs together.
@@ -516,6 +518,10 @@ pub(super) fn prepare_diagram(
 ) -> Result<Option<String>> {
     let mut text = None;
     if let Some(updated) = resolve_alternate_content(xml, limits)? {
+        text = Some(updated);
+    }
+    let current = text.as_deref().unwrap_or(xml);
+    if let Some(updated) = diagram_scripts(current) {
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
@@ -742,6 +748,31 @@ fn diagram_order(xml: &str, levels: bool) -> Option<String> {
     }
     out.push_str(&xml[span_end..]);
     Some(out)
+}
+
+/// Put marks around the raised and lowered text of a diagram, see [`doctwill_core::scripts`].
+fn diagram_scripts(xml: &str) -> Option<String> {
+    memmem::find(xml.as_bytes(), b"baseline=")?;
+    let doc = crate::tree::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "dataModel" {
+        return None;
+    }
+    let mut edits = Edits::new();
+    for run in root.descendants() {
+        let look = run.children().find(|n| n.tag_name().name() == "rPr");
+        let Some(script) = look.and_then(crate::charts::raised) else {
+            continue;
+        };
+        for text in run.children().filter(|n| n.tag_name().name() == "t") {
+            let words = text.children().filter(Node::is_text);
+            edits.extend(words.map(|words| {
+                let at = words.range();
+                (at.clone(), script.mark(&xml[at]))
+            }));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
 
 /// The first piece with words of each line of a point.

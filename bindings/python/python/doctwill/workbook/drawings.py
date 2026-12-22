@@ -13,7 +13,7 @@ from doctwill._native import written_description
 from doctwill.utils.image_utils import FORMAT_TO_MIME, detect_image_format
 from doctwill.workbook.cells import to_number
 from doctwill.workbook.model import ChartSeries, SheetChart, SheetImage, WorkbookError, WorkbookLimitError
-from doctwill.workbook.package import MAX_COLUMN, MAX_ROW, Package, flagged
+from doctwill.workbook.package import MAX_COLUMN, MAX_ROW, Package, Runs, flagged
 
 _ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
 _HEAD = 512  # bytes of a picture that tell its format
@@ -283,13 +283,14 @@ def _chart(package: Package, part: str, sheet: str, corners: dict[str, dict[str,
     """The chart of a chart part (``c:chartSpace``; ``cx:chartSpace`` charts give their type and title)."""
     path: list[str] = []
     types: list[str] = []
-    title: list[str] = []
+    title = Runs()
     series: list[dict] = []
     current = None
 
     def start(tag, attributes):
         nonlocal current
         path.append(tag)
+        title.start(tag, attributes)
         if tag == "ser":
             current = None
             if len(path) < 2 or not path[-2].endswith("Chart") or len(series) >= _MAX_SERIES:
@@ -323,9 +324,10 @@ def _chart(package: Package, part: str, sheet: str, corners: dict[str, dict[str,
             current = None
         elif "title" in path and "plotArea" not in path and "legend" not in path:
             if tag in ("t", "v"):
-                title.append(text)
+                title.add(text)
             elif tag == "p":
-                title.append(" ")
+                title.start("r", {})
+                title.add("\n")
         elif current is not None and "ser" in path:
             _series_value(current, path[path.index("ser") + 1 :], tag, text)
 
@@ -333,7 +335,7 @@ def _chart(package: Package, part: str, sheet: str, corners: dict[str, dict[str,
     return SheetChart(
         sheet,
         "+".join(types) or "unknown",
-        " ".join("".join(title).split()) or None,
+        " ".join(title.text().split()) or None,
         _corner(corners, "from"),
         _corner(corners, "to"),
         tuple(_series(item) for item in series),

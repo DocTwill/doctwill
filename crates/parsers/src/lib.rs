@@ -107,6 +107,7 @@ mod ppt_hidden;
 mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
+mod ppt_scene;
 mod ppt_tables;
 mod printed;
 mod properties;
