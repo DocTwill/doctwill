@@ -1,0 +1,1066 @@
+//! Which runs of a page stand raised or lowered beside a word.
+//!
+//! "10" and a small 3 above the line is a thousand, not 103. The extractor puts
+//! such a run on the line of its word, so that the word stays whole, and the
+//! height is lost with it. This is the list of them, taken before: what each
+//! run shows, and the letters of its line around it, by which its place can be
+//! found again in any text made of the page.
+//!
+//! A run counts only where the page leaves no doubt. It is smaller than the
+//! word it touches, or the file itself raises it (`Ts`), or it stands half an em
+//! off to the point. It is off the base line of that word by a share of its em,
+//! and no other text of its size goes on beside it. The mark of a note can stand
+//! a word space behind its word. Numbers of fractions, small capitals,
+//! initials, labels, phrases and the text of scans are no such runs.
+use crate::geometry::Rect;
+use crate::layout::TextSpan;
+use crate::text::rtl_detector::is_rtl_text;
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// A raised run stands at least and at most this share of the em of its word
+/// above the base line. A line of text above another is farther off.
+const RAISED: [f32; 2] = [0.1, 0.62];
+/// The same for a lowered run, below the line.
+const LOWERED: [f32; 2] = [0.06, 0.5];
+/// Its size as a share of that of its word: larger than the words beside an
+/// initial or a brace, and smaller than small capitals.
+const SIZE: [f32; 2] = [0.4, 0.87];
+/// Half an em off the line is meant to the point, but for rounding.
+const HALF: f32 = 0.05;
+/// A run up to nearly the size of its word counts if it stands this far off: no
+/// letter of the line has its foot there.
+const NEARLY: (f32, f32) = (0.95, 0.25);
+/// Where it begins behind its word, in em of the word. A word space is wider.
+const BEHIND: [f32; 2] = [-0.3, 0.16];
+/// The same for one as large as its word, half an em off its line: WeasyPrint
+/// and groff write such ones.
+const TOUCH: [f32; 2] = [-0.06, 0.06];
+/// The mark of a note, a word space behind its word.
+const APART: f32 = 0.45;
+/// Where its word begins behind it: "¹ Department" has a space.
+const BEFORE: [f32; 2] = [-0.1, 0.4];
+/// The most signs of such a run.
+const SIGNS: usize = 16;
+/// Runs of one line stand on one height, up to this share of their em.
+const LEVEL: f32 = 0.02;
+/// Space between the glyphs of one run, in em of its own.
+const WITHIN: [f32; 2] = [-0.3, 0.35];
+/// Two sizes that differ by less are the same: a minus comes from another font
+/// than its number. Of glyphs that touch, more is allowed.
+const ALIKE: f32 = 0.08;
+const BESIDE: f32 = 0.3;
+/// Space that divides a line into parts: columns, and cells of a table.
+const PART: f32 = 1.0;
+/// The most lines that are tried for one run. A line of print has one or two
+/// neighbours within reach; a page that puts more there is no text.
+const TRIES: usize = 48;
+/// Larger pages are drawings.
+const MAX_RUNS: usize = 60_000;
+
+/// A raised or lowered run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Script {
+    pub raised: bool,
+    /// What it shows, without spaces.
+    pub shown: String,
+    /// Its letters and digits in [`Scripts::text`]. Empty if it has none.
+    pub at: Range<usize>,
+    /// The signs between the letter before it and the run, without spaces.
+    pub after: String,
+    /// The line that it stands in, in the same text, and the part of that line:
+    /// a column, or a cell of a table.
+    pub line: Range<usize>,
+    pub part: Range<usize>,
+    /// The word it belongs to follows it, as at the beginning of a note.
+    pub before: bool,
+    /// Its place as drawn, and the size of its word.
+    pub bbox: Rect,
+    pub em: f32,
+}
+
+/// The raised and lowered runs of a page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scripts {
+    /// The letters and digits of the page as [`letters`] gives them, line by
+    /// line.
+    pub text: String,
+    /// Where the parts of the lines begin in the text.
+    pub parts: Vec<usize>,
+    /// In the order of the text.
+    pub runs: Vec<Script>,
+}
+
+impl Scripts {
+    pub(crate) fn bytes(&self) -> usize {
+        let shown = |run: &Script| run.shown.len() + run.after.len();
+        self.text.len()
+            + self.runs.iter().map(shown).sum::<usize>()
+            + std::mem::size_of_val(&self.runs[..])
+            + std::mem::size_of_val(&self.parts[..])
+    }
+
+    /// Whether this range of the text is a whole part of a line.
+    pub fn whole(&self, range: Range<usize>) -> bool {
+        let part = self.parts.partition_point(|start| *start <= range.start);
+        let next = self.parts.get(part).copied().unwrap_or(self.text.len());
+        part.checked_sub(1).map(|part| self.parts[part]) == Some(range.start)
+            && self.text[..next].trim_end_matches('\n').len() == range.end
+    }
+}
+
+/// A digit that has its height in its own form, as the plain digit.
+pub fn plain(c: char) -> char {
+    match c {
+        '²' => '2',
+        '³' => '3',
+        '¹' => '1',
+        '⁰' | '⁴'..='⁹' => char::from(b'0' + (c as u32 - '⁰' as u32) as u8),
+        '₀'..='₉' => char::from(b'0' + (c as u32 - '₀' as u32) as u8),
+        'ⁿ' => 'n',
+        'ⁱ' => 'i',
+        _ => c,
+    }
+}
+
+/// A letter without its accents: old fonts draw those as glyphs of their own.
+fn bare(c: char) -> char {
+    match c {
+        '\u{b5}' => 'μ',
+        'ı' => 'i',
+        'ȷ' => 'j',
+        '\u{c0}'..='\u{52f}' | '\u{1e00}'..='\u{1fff}' => {
+            let mut base = None;
+            unicode_normalization::char::decompose_canonical(c, |part| {
+                base.get_or_insert(part);
+            });
+            base.unwrap_or(c)
+        }
+        _ => c,
+    }
+}
+
+/// The letters and digits of a text, each in the form that is compared.
+pub fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(|c| {
+        let spelled = match c {
+            'ﬀ' => "ff",
+            'ﬁ' => "fi",
+            'ﬂ' => "fl",
+            'ﬃ' => "ffi",
+            'ﬄ' => "ffl",
+            'ﬅ' | 'ﬆ' => "st",
+            _ => "",
+        };
+        // These two are accents by themselves.
+        let letter = c.is_alphanumeric() && !matches!(c, 'ˆ' | 'ˇ');
+        let own = (spelled.is_empty() && letter).then(|| bare(plain(c)));
+        spelled.chars().chain(own)
+    })
+}
+
+/// Signs that stand raised beside a word: marks of notes and of trade, charges.
+fn sign(c: char) -> bool {
+    matches!(
+        c,
+        '*' | '∗'
+            | '†'
+            | '‡'
+            | '§'
+            | '¶'
+            | '#'
+            | '®'
+            | '™'
+            | '℠'
+            | '©'
+            | '+'
+            | '−'
+            | '-'
+            | '\u{2010}'..='\u{2013}' | '±' | '°' | '∘' | '′' | '″'
+    )
+}
+
+/// Ideographs and kana: a small one beside a large one is its reading.
+fn wide(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Characters without ink: spaces, soft hyphens and marks of direction.
+pub fn unseen(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
+        )
+}
+
+/// Whether a run is the head of a note: fonts of sheet music have it at the
+/// place of the letter œ, and no word is only that.
+fn music(text: &str) -> bool {
+    let head = |c: char| matches!(c, 'œ' | 'Œ');
+    text.contains(head) && !text.contains(|c: char| c.is_alphanumeric() && !head(c))
+}
+
+/// The bracket that closes the one at the end of a text.
+fn closing(text: &str) -> Option<char> {
+    match text.chars().next_back()? {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '（' => Some('）'),
+        '［' => Some('］'),
+        _ => None,
+    }
+}
+
+fn slash(c: char) -> bool {
+    matches!(c, '/' | '\u{2044}' | '\u{2215}')
+}
+
+/// A run of glyphs between two spaces, as the file draws it.
+struct Run<'a> {
+    text: &'a str,
+    left: f32,
+    right: f32,
+    /// The height of its base line, the rise included.
+    y: f32,
+    size: f32,
+    /// The file raises or lowers it itself.
+    set: bool,
+    row: usize,
+    /// The run it belongs to, and on which side of it that one stands.
+    base: Option<(usize, bool)>,
+}
+
+/// The runs that can be compared: upright, visible, with ink. Spaces at their
+/// ends are cut off.
+fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> {
+    let mut found = Vec::with_capacity(spans.len());
+    for span in spans {
+        let (size, b) = (span.font_size, &span.bbox);
+        let known = [size, b.x, b.y, b.width, span.text_rise];
+        if span.rotation_degrees != 0.0
+            || span.wmode != 0
+            || span.is_invisible
+            || span.mirrored
+            || size <= 0.0
+            || known.iter().any(|v| !v.is_finite())
+        {
+            continue;
+        }
+        let text = span.text.trim_end();
+        let tail = span.text[text.len()..].chars().count();
+        let shown = text.trim_start();
+        // A soft hyphen can lie on the word that it could divide.
+        if shown.chars().all(unseen) {
+            continue;
+        }
+        let head = text[..text.len() - shown.len()].chars().count();
+        let widths = &span.char_widths;
+        let measured = (head + tail > 0) && widths.len() == span.text.chars().count();
+        let blank = |of: &[f32], count: usize| match measured {
+            true => of.iter().sum(),
+            false => count as f32 * size * 0.25,
+        };
+        let lead = blank(&widths[..head.min(widths.len())], head);
+        let rest = blank(&widths[widths.len().saturating_sub(tail)..], tail);
+        let spacing = after.get(&span.sequence).copied().unwrap_or(0.0);
+        let rise = span.text_rise * size;
+        found.push(Run {
+            text: shown,
+            left: b.x + lead,
+            right: b.x + b.width - rest - spacing,
+            y: b.y + rise,
+            size,
+            set: span.text_rise.abs() >= RAISED[0],
+            row: 0,
+            base: None,
+        });
+    }
+    found
+}
+
+/// A group of runs that are one: the same height and size, side by side.
+struct Group {
+    runs: Range<usize>,
+    left: f32,
+    right: f32,
+    /// The largest size in it.
+    size: f32,
+}
+
+struct Rows {
+    /// The height of each row, and its runs.
+    rows: Vec<(f32, Range<usize>)>,
+}
+
+impl Rows {
+    /// Sort the runs from the top of the page down and from left to right.
+    fn of(runs: &mut [Run]) -> Self {
+        runs.sort_by(|a, b| b.y.total_cmp(&a.y));
+        let mut rows: Vec<(f32, Range<usize>)> = Vec::new();
+        for (i, run) in runs.iter_mut().enumerate() {
+            match rows.last_mut() {
+                Some((y, row)) if *y - run.y <= run.size * LEVEL => row.end = i + 1,
+                _ => rows.push((run.y, i..i + 1)),
+            }
+            run.row = rows.len() - 1;
+        }
+        for (_, row) in &rows {
+            runs[row.clone()].sort_by(|a, b| a.left.total_cmp(&b.left));
+        }
+        Self { rows }
+    }
+
+    /// The rows beside this one, up to `above` and down to `below`, the nearest
+    /// of each side first.
+    fn near(&self, row: usize, above: f32, below: f32) -> impl Iterator<Item = &Range<usize>> {
+        let y = self.rows[row].0;
+        let up = self.rows[..row].iter().rev().take(TRIES);
+        let down = self.rows[row + 1..].iter().take(TRIES);
+        up.take_while(move |(line, _)| line - y <= above)
+            .chain(down.take_while(move |(line, _)| y - line <= below))
+            .map(|(_, runs)| runs)
+    }
+
+    /// Whether a run off the height of this row stands in a gap of it: the 2
+    /// between the letters of H₂O.
+    fn parted(&self, runs: &[Run], row: usize, (from, to): (f32, f32), em: f32) -> bool {
+        self.near(row, em * SIZE[0].recip(), em * SIZE[0].recip())
+            .any(|line| {
+                let line = &runs[line.clone()];
+                let middle = |run: &Run| (run.left + run.right) * 0.5;
+                let at = line.partition_point(|run| run.left < from - em * 0.2);
+                line.get(at)
+                    .is_some_and(|run| between(middle(run), [from, to]))
+            })
+    }
+}
+
+/// Where two glyphs of one line meet.
+fn between(value: f32, [least, most]: [f32; 2]) -> bool {
+    (least..=most).contains(&value)
+}
+
+/// Where a group of this size and height can begin behind a word, if it can
+/// belong to one like this.
+fn fits(group: &Group, first: &Run, word: &Run) -> Option<[f32; 2]> {
+    let (off, share) = ((first.y - word.y) / word.size, group.size / word.size);
+    let height = between(off, RAISED) || between(-off, LOWERED);
+    if !height || share < SIZE[0] {
+        return None;
+    }
+    let half = |size: f32| (off.abs() - size / word.size * 0.5).abs() <= HALF;
+    match share {
+        _ if share <= SIZE[1] => Some(BEHIND),
+        _ if share <= NEARLY.0 && off.abs() >= NEARLY.1 => Some(TOUCH),
+        ..=1.02 if first.set && !word.set => Some(BEHIND),
+        ..=1.02 if half(group.size) || half(word.size) => Some(TOUCH),
+        _ => None,
+    }
+}
+
+/// Letters in the order of the alphabet, as they mark the means that do not
+/// differ in a table: 28.81 ab.
+fn ordered(mut signs: impl Iterator<Item = char> + Clone) -> bool {
+    signs.clone().take(5).count() < 5
+        && signs.clone().all(|c| c.is_ascii_lowercase())
+        && signs
+            .next()
+            .is_some_and(|mut last| signs.all(|c| std::mem::replace(&mut last, c) < c))
+}
+
+/// Whether a run can be the mark of the word behind it: numbers, signs, single
+/// letters and Roman numerals. Two letters are a word or a label themselves.
+fn leads(signs: impl Iterator<Item = char> + Clone) -> bool {
+    let roman = |c: char| matches!(c, 'i' | 'v' | 'x' | 'l');
+    let letters = || signs.clone().filter(|c| c.is_alphabetic());
+    let pair = signs.clone().zip(signs.clone().skip(1));
+    letters().all(roman)
+        || !pair
+            .into_iter()
+            .any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
+}
+
+/// Whether a run is a phrase: two words, or more, of two letters or more.
+fn phrase(runs: &[Run]) -> bool {
+    let word = |text: &&str| {
+        let mut pairs = text.chars().zip(text.chars().skip(1));
+        pairs.any(|(a, b)| a.is_alphabetic() && b.is_alphabetic())
+    };
+    let words = runs.iter().flat_map(|run| run.text.split_whitespace());
+    let apart = |pair: &[Run]| pair[1].left - pair[0].right > pair[0].size * BEHIND[1];
+    let parts = runs.windows(2).filter(|pair| apart(pair)).count() + 1;
+    let spaces = runs
+        .iter()
+        .any(|run| run.text.contains(char::is_whitespace));
+    (parts > 1 || spaces) && words.filter(word).count() > 1
+}
+
+/// The word that a group belongs to: the one that it touches behind, or else
+/// the one that it stands before.
+fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
+    let first = &runs[group.runs.start];
+    let em = group.size / SIZE[0];
+    let near = || rows.near(first.row, em * LOWERED[1], em * RAISED[1]);
+    // An index and an exponent can follow each other: the second one touches
+    // the first, and that one the word.
+    let link = near().find_map(|row| {
+        let line = &runs[row.clone()];
+        let last = line.partition_point(|run| run.left < group.left);
+        let last = last.checked_sub(1).map(|i| &line[i])?;
+        let alike = (last.size - group.size).abs() <= group.size * ALIKE;
+        (alike && between((group.left - last.right) / group.size, BEHIND)).then_some(last.left)
+    });
+    let mut best: Option<(bool, f32, usize)> = None;
+    for row in near() {
+        let line = &runs[row.clone()];
+        let at = line.partition_point(|run| run.left < group.left);
+        // The last run that begins before the group, and the first after it.
+        let sides = [
+            at.checked_sub(1).map(|i| (i, false)),
+            Some((at, true)).filter(|_| at < line.len()),
+        ];
+        // The space up to what follows on this line.
+        let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
+        // A stop has no mark before it.
+        let rival = line
+            .get(at)
+            .filter(|next| next.text.starts_with(char::is_alphanumeric));
+        for (i, before) in sides.into_iter().flatten() {
+            let word = &line[i];
+            let Some(behind) = fits(group, first, word) else {
+                continue;
+            };
+            let (gap, reach) = match before {
+                false => ((group.left - word.right) / word.size, behind),
+                true => ((word.left - group.right) / word.size, BEFORE),
+            };
+            let gap = match link {
+                Some(left) if !before && gap > reach[1] => (left - word.right) / word.size,
+                _ => gap,
+            };
+            let number = word.text.ends_with(char::is_numeric);
+            let mark = || {
+                let signs = signs(runs, group);
+                leads(signs.clone()) || !before && number && ordered(signs)
+            };
+            // Apart from its word it is the mark of a note, if no word is nearer.
+            let apart = !before
+                && gap > reach[1]
+                && gap <= APART
+                && first.y > word.y
+                && (rival.is_none() || next(word.size).is_none_or(|next| gap <= next + LEVEL))
+                && !word.text.ends_with([',', ';'])
+                && mark();
+            // Between brackets of its own: (¹).
+            let closed = |c: char| {
+                let shut = next(word.size).is_some_and(|gap| between(gap, BEHIND));
+                shut && line[at].text.starts_with(c)
+            };
+            let bears = match before {
+                // An opening bracket or a sum bears nothing at its right. A slash
+                // bears the lower number of a fraction, which is no script.
+                false => {
+                    let ends = |c: char| {
+                        let sign = sign(c) || ".,;:!?)]}\"'”’»%‰€$£…|∂∇∞‖）］".contains(c);
+                        c.is_alphanumeric() || sign
+                    };
+                    let lower = word.text.ends_with(slash) && first.y < word.y;
+                    word.text.ends_with(ends)
+                        || closing(word.text).is_some_and(closed)
+                        || lower && signs(runs, group).all(char::is_numeric)
+                }
+                true => word.text.starts_with(char::is_alphanumeric) && mark(),
+            };
+            let bears = bears && !music(word.text);
+            let nearer = best.is_none_or(|b| (before, gap.abs()) < (b.0, b.1));
+            if (between(gap, reach) || apart) && bears && nearer {
+                best = Some((before, gap.abs(), row.start + i));
+            }
+        }
+    }
+    best.map(|(before, _, word)| (word, before))
+}
+
+/// Whether text of the same size goes on beside a group on its own height. The
+/// runs of two words may stand close, but then one of the words is between.
+fn goes_on(runs: &[Run], rows: &Rows, group: &Group, word: usize) -> bool {
+    let own = &runs[group.runs.start];
+    let row = &rows.rows[own.row].1;
+    let same = |run: &&Run| (run.size - group.size).abs() <= group.size * ALIKE;
+    let line = &runs[rows.rows[runs[word].row].1.clone()];
+    let parted = |from: f32, to: f32| {
+        let at = line.partition_point(|run| run.left < from - own.size * 0.2);
+        line.get(at).is_some_and(|run| run.left < to)
+    };
+    let mut left = runs[row.start..group.runs.start].iter().rev().take(TRIES);
+    let mut right = runs[group.runs.end..row.end].iter().take(TRIES);
+    let left = left.find(same).map(|run| (run.right, group.left));
+    let right = right.find(same).map(|run| (group.right, run.left));
+    let near = |(from, to): (f32, f32)| to - from < own.size && !parted(from, to);
+    left.is_some_and(near) || right.is_some_and(near)
+}
+
+/// The raised and lowered runs among the runs of a page. None if it has none.
+pub(crate) fn find(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Scripts> {
+    if spans.len() > MAX_RUNS {
+        return None;
+    }
+    let mut all = runs(spans, after);
+    let rows = Rows::of(&mut all);
+    let mut groups: Vec<Group> = Vec::new();
+    for (_, row) in &rows.rows {
+        let mut last: Option<Group> = None;
+        for i in row.clone() {
+            let run = &all[i];
+            if let Some(group) = &mut last {
+                let own = &all[group.runs.start];
+                let gap = (run.left - group.right) / own.size;
+                let other = (run.size - own.size).abs() / own.size;
+                let touch = between(gap, TOUCH) && other <= BESIDE;
+                let parted = || rows.parted(&all, run.row, (group.right, run.left), own.size);
+                if touch || other <= ALIKE && between(gap, WITHIN) && !parted() {
+                    group.runs.end = i + 1;
+                    group.right = group.right.max(run.right);
+                    group.size = group.size.max(run.size);
+                    continue;
+                }
+            }
+            groups.extend(last.replace(Group {
+                runs: i..i + 1,
+                left: run.left,
+                right: run.right,
+                size: run.size,
+            }));
+        }
+        groups.extend(last);
+    }
+    let mut found = false;
+    for group in &groups {
+        let own = &all[group.runs.clone()];
+        let signs = || own.iter().flat_map(|run| run.text.chars());
+        let ink = signs().filter(|c| !unseen(*c));
+        let foreign = |c: char| wide(c) || is_rtl_text(c as u32) || c.is_control();
+        if ink.take(SIGNS + 1).count() > SIGNS
+            || !signs().any(|c| c.is_alphanumeric() || sign(c))
+            || signs().any(foreign)
+            || own.iter().any(|run| music(run.text))
+            || phrase(own)
+        {
+            continue;
+        }
+        let Some((base, before)) = word(&all, &rows, group) else {
+            continue;
+        };
+        if goes_on(&all, &rows, group, base) {
+            continue;
+        }
+        for i in group.runs.clone() {
+            all[i].base = Some((base, before));
+        }
+        found = true;
+    }
+    let scripts = found.then(|| lines(&all, &groups))?;
+    (!scripts.runs.is_empty()).then_some(scripts)
+}
+
+/// The line that a run is read in: that of its word, or of the word of that.
+fn home(runs: &[Run], mut i: usize) -> usize {
+    for _ in 0..4 {
+        match runs[i].base {
+            Some((base, _)) => i = base,
+            None => break,
+        }
+    }
+    runs[i].row
+}
+
+/// The text of the page line by line, each raised or lowered run in the line of
+/// its word.
+fn lines(runs: &[Run], groups: &[Group]) -> Scripts {
+    // The groups in the order in which they are read: of two that begin at one
+    // place, the lower one first.
+    let place = |group: &Group| {
+        let first = &runs[group.runs.start];
+        let raised = first.base.is_some_and(|(base, _)| first.y > runs[base].y);
+        (home(runs, group.runs.start), group.left, raised)
+    };
+    let mut order: Vec<_> = groups.iter().map(|group| (place(group), group)).collect();
+    order.sort_by(|((a, x, up), _), ((b, z, down), _)| {
+        a.cmp(b).then(x.total_cmp(z)).then(up.cmp(down))
+    });
+    let mut out = Scripts::default();
+    for line in order.chunk_by(|a, b| a.0 .0 == b.0 .0) {
+        let items: Vec<&Group> = line.iter().map(|item| item.1).collect();
+        out.line(runs, &items);
+    }
+    out
+}
+
+fn signs<'a>(runs: &'a [Run], group: &Group) -> impl Iterator<Item = char> + Clone + 'a {
+    let runs = &runs[group.runs.clone()];
+    let signs = runs.iter().flat_map(|run| run.text.chars());
+    signs.filter(|c| !unseen(*c))
+}
+
+/// Runs of one line that are the numbers of a fraction: a raised one, a slash
+/// and a small one, or one above the other behind a number or apart from the
+/// word.
+fn fraction(runs: &[Run], items: &[&Group], at: usize) -> bool {
+    let own = items[at];
+    let first = &runs[own.runs.start];
+    let Some((base, before)) = first.base else {
+        return false;
+    };
+    let word = &runs[base];
+    if !before && word.text.ends_with(slash) {
+        return true;
+    }
+    let digits = |c: char| c.is_numeric() || slash(c);
+    let number = |group: &Group| signs(runs, group).all(digits);
+    let small = |group: &Group| group.size <= word.size * SIZE[1] && number(group);
+    let high = |group: &Group| runs[group.runs.start].y - word.y > word.size * RAISED[0];
+    let close = |left: &Group, right: &Group| right.left - left.right < first.size * 0.5;
+    let starts = |group: &Group| signs(runs, group).next().is_some_and(slash);
+    let ends = |group: &Group| signs(runs, group).last().is_some_and(slash);
+    let beside = |i: Option<usize>| i.and_then(|i| items.get(i)).copied();
+    let (last, next) = (beside(at.checked_sub(1)), beside(Some(at + 1)));
+    // The slash can be a run of its own, or a sign of one of the numbers.
+    let upper = |left: &Group, right: Option<&Group>, far: Option<&Group>| {
+        let right = right.filter(|right| close(left, right));
+        let own = right.filter(|right| small(right) && (ends(left) || starts(right)));
+        let bare = |bar: &Group| signs(runs, bar).all(slash);
+        let far = far.filter(|far| right.is_some_and(|bar| bare(bar) && close(bar, far)));
+        high(left) && (own.is_some() || far.is_some_and(small))
+    };
+    let pair = || {
+        let two = at.checked_sub(2).map(|i| items[i]);
+        upper(own, next, beside(Some(at + 2)))
+            || last.is_some_and(|last| small(last) && upper(last, Some(own), None))
+            || two.is_some_and(|two| small(two) && upper(two, last, Some(own)))
+    };
+    if number(own) && pair() {
+        return true;
+    }
+    let raised = |run: &Run| run.base.map(|(base, _)| run.y > runs[base].y);
+    let near = at.saturating_sub(2)..items.len().min(at + 3);
+    items[near].iter().any(|other| {
+        let from = other.left.max(own.left);
+        let apart = (from.min(own.left).min(other.left) - word.right) / word.size;
+        let up = raised(&runs[other.runs.start]);
+        from < other.right.min(own.right)
+            && up.is_some()
+            && up != raised(first)
+            && (before
+                || apart > 0.08
+                || number(own) && number(other) && word.text.ends_with(char::is_numeric))
+    })
+}
+
+impl Scripts {
+    /// End a part of a line that begins here in the text, with its first run.
+    fn close(&mut self, (part, first): (usize, usize)) -> (usize, usize) {
+        let end = self.text.len();
+        self.runs[first..]
+            .iter_mut()
+            .for_each(|run| run.part = part..end);
+        if end > part {
+            self.parts.push(part);
+        }
+        (end, self.runs.len())
+    }
+
+    /// Append one line, and its raised and lowered runs to the list.
+    fn line(&mut self, runs: &[Run], items: &[&Group]) {
+        let line = (self.text.len(), self.runs.len());
+        let mut part = line;
+        let mut end = items[0].right;
+        // The signs since the last letter.
+        let mut after = String::new();
+        // Letters that are read from right to left stand in another order.
+        let bears = items
+            .iter()
+            .any(|group| runs[group.runs.start].base.is_some());
+        let rtl = |group: &&Group| signs(runs, group).any(|c| is_rtl_text(c as u32));
+        let skip = !bears || items.iter().any(rtl);
+        for (at, group) in items.iter().enumerate() {
+            let own = &runs[group.runs.start];
+            if group.left - end > own.size * PART {
+                part = self.close(part);
+            }
+            end = end.max(group.right);
+            let start = self.text.len();
+            let lead = after.clone();
+            for run in &runs[group.runs.clone()] {
+                self.text.extend(letters(run.text));
+            }
+            for c in signs(runs, group) {
+                match c.is_alphanumeric() {
+                    true => after.clear(),
+                    false if after.len() < SIGNS * 4 => after.push(c),
+                    false => (),
+                }
+            }
+            let Some((base, before)) = own.base.filter(|_| !skip) else {
+                continue;
+            };
+            if fraction(runs, items, at) {
+                continue;
+            }
+            let word = &runs[base];
+            if word.base.is_some() {
+                // A sign on a sign is part of it.
+                let last = self.runs[part.1..].last_mut();
+                if let Some(last) = last.filter(|last| last.at.end == start) {
+                    last.shown.extend(signs(runs, group));
+                    last.at.end = self.text.len();
+                }
+                continue;
+            }
+            self.runs.push(Script {
+                raised: own.y > word.y,
+                shown: signs(runs, group).collect(),
+                at: start..self.text.len(),
+                after: lead,
+                line: 0..0,
+                part: 0..0,
+                before,
+                bbox: Rect::new(group.left, own.y, group.right - group.left, own.size),
+                em: word.size,
+            });
+        }
+        self.close(part);
+        let end = self.text.len();
+        self.runs[line.1..]
+            .iter_mut()
+            .for_each(|run| run.line = line.0..end);
+        if end > line.0 {
+            self.text.push('\n');
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs side by side: text, size, height above the line at 700, space before.
+    fn page(parts: &[(&str, f32, f32, f32)]) -> Vec<TextSpan> {
+        let mut x = 72.0;
+        let spans = parts.iter().enumerate().map(|(sequence, part)| {
+            let (text, size, rise, gap) = *part;
+            x += gap;
+            let width = text.chars().count() as f32 * size * 0.5;
+            let span = TextSpan {
+                text: text.to_owned(),
+                bbox: Rect::new(x, 700.0 + rise, width, size),
+                font_size: size,
+                sequence,
+                ..Default::default()
+            };
+            x += width;
+            span
+        });
+        spans.collect()
+    }
+
+    fn shown(spans: &[TextSpan]) -> Vec<(bool, String, String)> {
+        let found = find(spans, &HashMap::new()).unwrap_or_default();
+        let around = |run: &Script| {
+            let text = &found.text[run.part.clone()];
+            let at = run.at.start - run.part.start..run.at.end - run.part.start;
+            format!(
+                "{}[{}]{}",
+                &text[..at.start],
+                &text[at.clone()],
+                &text[at.end..]
+            )
+        };
+        let runs = found.runs.iter();
+        runs.map(|run| (run.raised, run.shown.clone(), around(run)))
+            .collect()
+    }
+
+    #[test]
+    fn a_small_run_off_the_line_belongs_to_the_word_it_touches() {
+        let up = page(&[
+            ("about 10", 10., 0., 0.),
+            ("3", 7., 3.6, 0.),
+            (" cells", 10., 0., 0.),
+        ]);
+        assert_eq!(shown(&up), [(true, "3".into(), "about10[3]cells".into())]);
+        let down = page(&[("H", 10., 0., 0.), ("2", 7., -1.5, 0.), ("O", 10., 0., 0.)]);
+        assert_eq!(shown(&down), [(false, "2".into(), "H[2]O".into())]);
+        let before = page(&[("1", 7., 3.6, 0.), ("Department", 10., 0., 1.)]);
+        assert_eq!(shown(&before), [(true, "1".into(), "[1]Department".into())]);
+    }
+
+    #[test]
+    fn letters_count_without_their_accents() {
+        let text = |text: &str| letters(text).collect::<String>();
+        assert_eq!(text("g´en´erale ˇc ﬁ 10²"), text("générale č fi 102"));
+        assert_eq!(text("µg ı´ Ωά ї 한글 漢"), "μgiΩαі한글漢");
+    }
+
+    #[test]
+    fn the_glyphs_of_one_run_are_one() {
+        let set = page(&[
+            ("cm", 10., 0., 0.),
+            ("−", 7., 3.6, 0.),
+            ("1", 7., 3.6, 0.),
+            (" and x", 10., 0., 0.),
+            ("i", 7., -1.5, 0.),
+            ("2", 7., 3.6, -3.5),
+        ]);
+        let wanted = [
+            (true, "−1".to_owned(), "cm[1]andxi2".to_owned()),
+            (false, "i".into(), "cm1andx[i]2".into()),
+            (true, "2".into(), "cm1andxi[2]".into()),
+        ];
+        assert_eq!(shown(&set), wanted);
+    }
+
+    #[test]
+    fn a_sign_on_a_sign_is_part_of_it() {
+        let deep = page(&[("n", 10., 0., 0.), ("i", 7., -1.5, 0.), ("1", 5., -2.5, 0.)]);
+        assert_eq!(shown(&deep), [(false, "i1".into(), "n[i1]".into())]);
+    }
+
+    #[test]
+    fn an_index_and_an_exponent_follow_each_other() {
+        let mut ion = page(&[
+            ("SO", 10., 0., 0.),
+            ("4", 7., -1.5, 0.),
+            ("2−", 7., 3.6, 0.),
+            (" too", 10., 0., 0.),
+        ]);
+        let wanted = [
+            (false, "4".to_owned(), "SO[4]2too".to_owned()),
+            (true, "2−".into(), "SO4[2]too".into()),
+        ];
+        assert_eq!(shown(&ion), wanted);
+        // The same with the rise of the file.
+        for (at, rise) in [(1, -1.5), (2, 3.6)] {
+            ion[at].bbox.y = 700.0;
+            ion[at].text_rise = rise / 7.0;
+        }
+        assert_eq!(shown(&ion), wanted);
+    }
+
+    #[test]
+    fn half_an_em_counts_at_nearly_the_size_of_the_word() {
+        let line = |size, rise| {
+            shown(&page(&[
+                ("ten", 12., 0., 0.),
+                ("3", size, rise, 0.),
+                (" of", 12., 0., 0.),
+            ]))
+        };
+        let wanted = [(true, "3".to_owned(), "ten[3]of".to_owned())];
+        assert_eq!(line(12.0, 6.0), wanted);
+        assert_eq!(line(12.0, 5.0), []);
+        // A little smaller than the word: a quarter of an em is enough.
+        assert_eq!(line(10.8, 5.0), wanted);
+        assert_eq!(line(10.8, 3.2), wanted);
+        assert_eq!(line(10.8, 2.0), []);
+    }
+
+    #[test]
+    fn the_signs_before_a_run_and_the_parts_of_its_line() {
+        let cells = page(&[
+            ("North", 10., 0., 0.),
+            ("12.3%)", 10., 0., 30.),
+            ("a", 7., 3.6, 0.),
+            ("7", 10., 0., 30.),
+        ]);
+        let found = find(&cells, &HashMap::new()).unwrap();
+        let run = &found.runs[0];
+        assert_eq!(found.text, "North123a7\n");
+        assert_eq!(
+            (run.after.as_str(), run.line.clone(), run.part.clone()),
+            ("%)", 0..10, 5..9)
+        );
+        assert!(found.whole(5..9) && found.whole(0..5) && found.whole(9..10));
+        assert!(!found.whole(5..10) && !found.whole(6..9));
+    }
+
+    #[test]
+    fn the_mark_of_a_note_can_stand_a_space_behind_its_word() {
+        let line = |mark, gap, next| {
+            let mark: (&str, f32, f32, f32) = (mark, 7., 3.6, gap);
+            shown(&page(&[
+                ("the text", 10., 0., 0.),
+                mark,
+                ("goes on", 10., 0., next),
+            ]))
+        };
+        assert_eq!(
+            line("16", 2.5, 2.5),
+            [(true, "16".into(), "thetext[16]goeson".into())]
+        );
+        // Nearer to the next word, it is the mark of that one: ¹³C.
+        assert_eq!(
+            line("13", 2.5, 0.),
+            [(true, "13".into(), "thetext[13]goeson".into())]
+        );
+        assert!(
+            find(
+                &page(&[("a", 10., 0., 0.), ("13", 7., 3.6, 2.5), ("C", 10., 0., 0.)]),
+                &HashMap::new()
+            )
+            .unwrap()
+            .runs[0]
+                .before
+        );
+        assert_eq!(line("net", 2.5, 2.5), []);
+        // The stop that follows is no word.
+        let stop = page(&[
+            ("the text", 10., 0., 0.),
+            ("16", 7., 3.6, 2.5),
+            (".", 10., 0., 0.5),
+        ]);
+        assert_eq!(shown(&stop), [(true, "16".into(), "thetext[16]".into())]);
+        // Letters behind a number.
+        let mean = |mark| shown(&page(&[("28.81", 10., 0., 0.), (mark, 7., 3.6, 2.5)]));
+        assert_eq!(mean("ab"), [(true, "ab".into(), "2881[ab]".into())]);
+        assert_eq!(mean("net"), []);
+        assert_eq!(line("16", 5., 5.), []);
+    }
+
+    #[test]
+    fn a_number_in_brackets_of_its_own() {
+        let note = page(&[
+            ("the Commission (", 10., 0., 0.),
+            ("2", 5.4, 3.4, 0.),
+            (") and", 10., 0., 0.),
+        ]);
+        assert_eq!(
+            shown(&note),
+            [(true, "2".into(), "theCommission[2]and".into())]
+        );
+        let open = page(&[("the Commission (", 10., 0., 0.), ("2", 5.4, 3.4, 0.)]);
+        assert_eq!(shown(&open), []);
+    }
+
+    #[test]
+    fn a_number_beside_a_slash_is_not_always_part_of_a_fraction() {
+        let speed = page(&[
+            ("5 m", 10., 0., 0.),
+            ("2", 7., 3.6, 0.),
+            ("/s", 10., 0., 0.),
+        ]);
+        assert_eq!(shown(&speed), [(true, "2".into(), "5m[2]s".into())]);
+        let share = page(&[
+            ("T", 10., 0., 0.),
+            ("12", 7., -1.5, 0.),
+            ("/T", 10., 0., 0.),
+            ("0", 7., -1.5, 0.),
+        ]);
+        let wanted = [
+            (false, "12".into(), "T[12]T0".into()),
+            (false, "0".into(), "T12T[0]".into()),
+        ];
+        assert_eq!(shown(&share), wanted);
+        let half = page(&[
+            ("add 2", 10., 0., 0.),
+            ("1/", 6., 3.5, 0.),
+            ("2", 6., -1.5, 0.),
+        ]);
+        assert_eq!(shown(&half), []);
+    }
+
+    #[test]
+    fn glyphs_of_two_fonts_and_without_ink() {
+        let set = page(&[
+            ("cm", 10., 0., 0.),
+            ("\u{ad}", 10., 0., -3.),
+            ("−", 7.9, 3.6, -2.),
+            ("1", 7.3, 3.6, 0.),
+        ]);
+        assert_eq!(shown(&set), [(true, "−1".into(), "cm[1]".into())]);
+        let cells = page(&[
+            ("CD20", 10., 0., 0.),
+            ("-", 7., 4.4, 0.),
+            ("CD14", 10., 0., 0.),
+        ]);
+        assert_eq!(shown(&cells), [(true, "-".into(), "CD20[]CD14".into())]);
+    }
+
+    #[test]
+    fn a_rise_of_the_file_counts_at_any_size() {
+        let mut set = page(&[("about 10", 10., 0., 0.), ("3", 10., 0., 0.)]);
+        assert_eq!(shown(&set), []);
+        set[1].text_rise = 0.33;
+        assert_eq!(shown(&set), [(true, "3".into(), "about10[3]".into())]);
+    }
+
+    #[test]
+    fn what_is_no_script() {
+        let none: [&[(&str, f32, f32, f32)]; 15] = [
+            // sheet music
+            &[("œ", 20., 0., 0.), ("j", 16., 6., 0.)],
+            &[("J", 20., 0., 0.), ("œ", 16., 6., 0.)],
+            // words below a heading, and a phrase
+            &[("Heading", 12., 0., 0.), ("and a tail", 12., -6., 0.)],
+            &[("Total", 10., 0., 0.), ("in all of", 7., 4., 0.)],
+            // small capitals, and a run hardly off the line
+            &[("J", 10., 0., 0.), ("OHN", 8., 0., 0.)],
+            &[("J", 10., 0., 0.), ("OHN", 8., 0.5, 0.)],
+            // the first line beside an initial
+            &[("T", 30., 0., 0.), ("he first of", 10., 12., 0.)],
+            // a label beside a word, and the line above
+            &[("Total", 10., 0., 0.), ("net", 7., 4., 5.)],
+            &[("Total", 10., 0., 0.), ("net", 7., 8., 0.)],
+            &[
+                ("Total", 10., 0., 0.),
+                ("net", 7., 4., 5.),
+                ("of", 10., 0., 3.),
+            ],
+            // small print that goes on
+            &[
+                ("Total", 10., 0., 0.),
+                ("in dollars", 7., 4., 0.),
+                ("and cents", 7., 4., 3.),
+            ],
+            // fractions
+            &[
+                ("2", 10., 0., 0.),
+                ("1", 6., 3.5, 0.),
+                ("/", 10., 0., 0.),
+                ("2", 6., -1.5, 0.),
+            ],
+            &[
+                ("2", 10., 0., 0.),
+                ("1", 6., 3.5, 0.),
+                ("/", 10., 0., -1.),
+                ("16", 6., -1.5, -1.),
+            ],
+            &[("2", 10., 0., 0.), ("1", 6., 3.5, 0.), ("2", 6., -3.5, -3.)],
+            &[
+                ("x", 10., 0., 0.),
+                ("a", 7., 4., 1.2),
+                ("b", 7., -3.5, -3.5),
+            ],
+        ];
+        for parts in none {
+            assert_eq!(shown(&page(parts)), [], "{parts:?}");
+        }
+        let mut scan = page(&[("about 10", 10., 0., 0.), ("3", 7., 3.6, 0.)]);
+        scan.iter_mut().for_each(|span| span.is_invisible = true);
+        assert_eq!(shown(&scan), []);
+    }
+
+    #[test]
+    fn many_runs_at_one_place_cost_no_more_than_a_few() {
+        let many = |i: usize| {
+            let mut span = page(&[("a", 10., 0., 0.)]).remove(0);
+            span.bbox.y += (i % 5_000) as f32 * 0.001;
+            span.font_size = if i % 2 == 0 { 10.0 } else { 7.0 };
+            span
+        };
+        let spans: Vec<TextSpan> = (0..MAX_RUNS).map(many).collect();
+        let start = std::time::Instant::now();
+        find(&spans, &HashMap::new());
+        assert!(start.elapsed().as_secs() < 5);
+    }
+}

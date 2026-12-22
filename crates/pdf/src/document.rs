@@ -3,6 +3,7 @@
 
 use crate::encryption::EncryptionHandler;
 use crate::error::{Error, Result};
+use crate::extractors::raised::Scripts;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
 use crate::object::{Object, ObjectRef};
 use crate::parser::parse_object;
@@ -334,6 +335,14 @@ struct RawPage {
     spans: Vec<TextSpan>,
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<Vec<TextChar>>,
+    raised: Option<Scripts>,
+}
+
+/// What a page gives before any reader looks at it.
+struct PageSpans {
+    spans: Arc<Vec<TextSpan>>,
+    drawings: Arc<Vec<Vec<TextSpan>>>,
+    raised: Option<Arc<Scripts>>,
 }
 
 /// A pending page is handed to the caller only once. After merging
@@ -341,6 +350,7 @@ struct RawPage {
 struct PendingPage {
     spans: Box<[TextSpan]>,
     glyphs: Option<PendingGlyphs>,
+    raised: Option<Scripts>,
 }
 
 impl PendingPage {
@@ -349,6 +359,7 @@ impl PendingPage {
             spans: self.spans.into_vec(),
             drawings: Vec::new(),
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
+            raised: self.raised,
         }
     }
 }
@@ -488,14 +499,21 @@ impl PendingSpans {
         }
     }
 
-    fn keep(&mut self, page: usize, spans: Vec<TextSpan>, glyphs: Option<Vec<TextChar>>) {
+    fn keep(
+        &mut self,
+        page: usize,
+        spans: Vec<TextSpan>,
+        glyphs: Option<Vec<TextChar>>,
+        raised: Option<Scripts>,
+    ) {
         if spans.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
         // Allow for the hash bucket, slack in the index and allocator headers.
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
-            + spans.len() * std::mem::size_of::<TextSpan>();
+            + spans.len() * std::mem::size_of::<TextSpan>()
+            + raised.as_ref().map_or(0, Scripts::bytes);
         for span in &spans {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
@@ -523,6 +541,7 @@ impl PendingSpans {
             PendingPage {
                 spans: spans.into_boxed_slice(),
                 glyphs,
+                raised,
             },
         );
     }
@@ -701,8 +720,7 @@ pub struct PdfDocument {
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
     /// the second from cache.
-    page_spans_cache:
-        Mutex<BoundedEntryCache<usize, (Arc<Vec<TextSpan>>, Arc<Vec<Vec<TextSpan>>>)>>,
+    page_spans_cache: Mutex<BoundedEntryCache<usize, PageSpans>>,
     /// Per-page character cache for the unfiltered (`extract_chars`) result.
     /// `postprocess_spans` needs the same char sequence the public API returns,
     /// so without this every span extraction re-parses the content stream a
@@ -11388,7 +11406,7 @@ impl PdfDocument {
         // Serve repeat per-page extractions from cache (the converters reach
         // here twice per page; see `page_spans_cache`).
         if let Some(cached) = self.page_spans_cache.lock_or_recover().get(&page_index) {
-            return Ok(((*cached.0).clone(), Arc::clone(&cached.1)));
+            return Ok(((*cached.spans).clone(), Arc::clone(&cached.drawings)));
         }
         let pending = self
             .pending_spans
@@ -11404,10 +11422,22 @@ impl PdfDocument {
         }
         let spans = self.postprocess_spans(page_index, page.spans)?;
         let drawings = Arc::new(page.drawings);
-        self.page_spans_cache
-            .lock_or_recover()
-            .insert(page_index, (Arc::new(spans.clone()), Arc::clone(&drawings)));
+        self.page_spans_cache.lock_or_recover().insert(
+            page_index,
+            PageSpans {
+                spans: Arc::new(spans.clone()),
+                drawings: Arc::clone(&drawings),
+                raised: page.raised.map(Arc::new),
+            },
+        );
         Ok((spans, drawings))
+    }
+
+    /// The raised and lowered runs of a page, which its spans no longer tell:
+    /// they stand on the line of their word. Ask after [`Self::page_layout`].
+    pub fn raised_runs(&self, page_index: usize) -> Option<Arc<Scripts>> {
+        let mut cache = self.page_spans_cache.lock_or_recover();
+        cache.get(&page_index)?.raised.clone()
     }
 
     /// Return the runs that can share page axes and those read separately.
@@ -16137,10 +16167,16 @@ impl PdfDocument {
             } else {
                 pending.glyph_room()
             };
-            let (RawPage { spans, glyphs, .. }, reusable) = match self.extract_spans_raw(pi, room) {
+            let (raw, reusable) = match self.extract_spans_raw(pi, room) {
                 Ok(s) => s,
                 Err(_) => continue,
             };
+            let RawPage {
+                spans,
+                glyphs,
+                raised,
+                ..
+            } = raw;
             let (page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, _, w, h)) if h > 0.0 => (w, h),
                 _ => continue,
@@ -16214,7 +16250,7 @@ impl PdfDocument {
                     .insert(literal.clone());
             }
             if self.reuse_header_spans && reusable && pi != current_page {
-                pending.keep(pi, spans, glyphs);
+                pending.keep(pi, spans, glyphs, raised);
             }
             if !has_body_content {
                 continue;
@@ -16520,6 +16556,7 @@ impl PdfDocument {
                 spans,
                 glyphs,
                 drawings,
+                raised: extractor.take_raised(),
             },
             reusable,
         ))
@@ -22065,7 +22102,7 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None);
+        pending.keep(0, spans, None, None);
         assert_eq!(
             pending
                 .pages
@@ -22085,7 +22122,7 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None);
+        pending.keep(0, Vec::new(), None, None);
         pending.keep(
             1,
             vec![TextSpan {
@@ -22093,13 +22130,14 @@ mod header_pass_tests {
                 ..Default::default()
             }],
             None,
+            None,
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None);
+            pending.keep(page, vec![TextSpan::default()], None, None);
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));
