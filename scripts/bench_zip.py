@@ -2,15 +2,18 @@
 
 The recipe that began with doctwill-0.1.1-benchmarks.zip and made the archives of 0.2.0 and 0.2.1 (the 0.2.1 one is rebuilt
 byte for byte): benchmarks/ and docs/ of the release commit with LICENSE-MIT, LICENSE-APACHE and
-THIRD-PARTY-NOTICES.txt, under doctwill-VERSION-benchmarks/, minus the files that hold questions or answers. Rule for this
-archive (rule of 18 December 2026): no corpus file, no held-out question, no answer. The held-out questions and the corpus live
-outside the repository ($QA, $DOCTWILL_DATA); the files below are the repository's own question and answer examples, public
-since 0.1.0. A gate then refuses the archive when any data file left in it has text in a question, query, prompt, answer or
-gold column, a text cell that ends in a question mark, or a document file outside the generated fixture archive of
-benchmarks/rules (matched.zip, generated from field groups per benchmarks/rules/README.md). Dated at the commit time, sorted."""
+THIRD-PARTY-NOTICES.txt, under doctwill-VERSION-benchmarks/. Rule for this archive: no document (18 December 2026), and no
+question or answer but the published ones, the lists of benchmarks/questions/ (rule 12 of benchmarks/claims/CONDITIONS-032.md).
+Unpublished questions and the corpus live outside the repository ($QA, $DOCTWILL_DATA); the files left out below are the
+repository's own question and answer examples, public since 0.1.0. A gate refuses the archive when any other data file has
+text in a question, query, prompt, answer or gold column or a text cell that ends in a question mark, or when a document
+file lies outside the generated fixture archive of benchmarks/rules (matched.zip, generated from field groups per
+benchmarks/rules/README.md). Only the lists that benchmarks/questions/SHA256SUMS names pass, with the hashes it gives.
+Dated at the commit time, sorted."""
 
 import csv
 import gzip
+import hashlib
 import io
 import json
 import re
@@ -72,6 +75,7 @@ DOCUMENTS = {
     "mp3",
 }
 FIXTURES = {"benchmarks/rules/matched.zip"}
+PUBLISHED = "benchmarks/questions/"  # its SHA256SUMS names the question lists that are public
 ASK = re.compile(r"question|query|queries|prompt|answer|gold", re.IGNORECASE)
 NUMBERS = re.compile(
     r"^([-+0-9.,%:;/ eE]*|[0-9a-f]{16,})$"
@@ -90,7 +94,12 @@ missing = sorted(set(EXCLUDE) - set(paths))
 assert not missing, f"exclusions not found at {sha}: {missing}"
 kept = [p for p in paths if p not in EXCLUDE]
 
-problems = []
+public = {}
+if f"{PUBLISHED}SHA256SUMS" in kept:
+    for line in git("show", f"{sha}:{PUBLISHED}SHA256SUMS", text=True).splitlines():
+        digest, name = line.split(maxsplit=1)
+        public[PUBLISHED + name] = digest
+problems = [f"{PUBLISHED}SHA256SUMS names {p}, which is not there" for p in sorted(set(public) - set(kept))]
 
 
 def rows_of(name, blob):
@@ -124,6 +133,10 @@ for path in kept:
             docs = [n for n in z.namelist() if n.rsplit(".", 1)[-1].lower() in DOCUMENTS]
         if docs:
             problems.append(f"documents inside {path}: {docs[:3]}")
+    if path in public:
+        if hashlib.sha256(blob).hexdigest() != public[path]:
+            problems.append(f"{path} has another hash than {PUBLISHED}SHA256SUMS gives")
+        continue
     rows = rows_of(path, blob)
     for row in rows or []:
         for col, value in row.items():
@@ -142,7 +155,7 @@ for path in kept:
 if problems:
     print("\n".join(problems))
     raise SystemExit(
-        f"refused: {len(problems)} files would bring questions, answers or documents into the archive"
+        f"refused: {len(problems)} files would bring documents, or questions that are not published, into the archive"
     )
 
 folder = f"doctwill-{version}-benchmarks"
@@ -163,5 +176,6 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
         z.writestr(info, blobs[path])
 size = sum(len(b) for b in blobs.values())
 print(f"{out}: {len(kept)} files ({size:,} bytes before compression) from {sha[:12]}, version {version}")
+print(f"  with {len(public)} lists of the published questions")
 for path, why in sorted(EXCLUDE.items()):
     print(f"  left out {path}: {why}")
