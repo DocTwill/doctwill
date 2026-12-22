@@ -151,7 +151,9 @@ def test_a_search_names_the_rows_once_and_says_joined_names_in_words(tmp_path):
             "ReorderPoint = Monthly_Usage ÷ 30 × LeadTimeDays + Safety_Stock",
             "Limit_0 = ReorderPoint × 2",
         ]
-        assert lines[-1].startswith("safety stock, monthly usage, reorder point, lead time days, limit 0, limit 1")
+        assert lines[-1].startswith(
+            "safety stock, monthly usage, reorder point, lead time days, limit 0, limit 1"
+        )
     # Every unit stands alone, and a reader sees the rows of each formula.
     units = [unit["text"] for unit in packet.units]
     assert len(units) > 1 and all(text.count(parts) == 1 for text in units)
