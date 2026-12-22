@@ -1553,26 +1553,30 @@ fn write<'p>(
                     row_pages.push(page);
                 }
                 let view = text.as_deref().unwrap_or(&md);
-                if painted.is_some() && reflowed.last() != Some(&page) {
-                    reflowed.push(page);
-                }
                 let (painted, led) = match painted {
                     Some(compose::Better::Page(parts)) => (Some(parts), None),
                     Some(compose::Better::View(led)) => (None, Some(led)),
                     None => (None, None),
                 };
-                // The first view of the page stays. Its columns are read again
-                // only now, so that they change no choice between readings.
-                let first = painted.is_none()
+                // The first view of the page stays, or only the page as it was
+                // painted is better. The columns are read again only now, so
+                // that they change no choice between the other readings.
+                let plain = painted.as_deref().map(side_by_side::plain);
+                let first = plain != Some(None)
                     && led.is_none()
                     && accented.is_none()
                     && !ordered
                     && !pdf.follows_tags(i)
                     && reflowed.last() != Some(&page)
                     && recovered.last() != Some(&page);
+                let plain = plain.flatten();
                 let columns = first
-                    .then(|| side_by_side::recover(pdf, i, &spans, view))
+                    .then(|| side_by_side::recover(pdf, i, &spans, view, plain.as_deref()))
                     .flatten();
+                let painted = painted.filter(|_| columns.is_none());
+                if (painted.is_some() || led.is_some()) && reflowed.last() != Some(&page) {
+                    reflowed.push(page);
+                }
                 let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
                 if let Some(parts) = painted {
                     painted_page(
