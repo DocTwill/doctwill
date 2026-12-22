@@ -253,7 +253,7 @@ fn skip(xml: &mut Tags<'_>, tag: &BytesStart<'_>, empty: bool) -> Option<()> {
 }
 
 /// An attribute by its local name, with its value as a tree reads it.
-fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
+pub(super) fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     let mut attributes = tag.attributes().flatten();
     let found = attributes.find(|a| a.key.local_name().as_ref() == name)?;
     let value = found

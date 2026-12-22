@@ -8,7 +8,7 @@ mod reading;
 pub use reading::{Clip, Statement, VideoAnswer, VideoReader};
 pub(crate) use reading::{Playback, is_media};
 mod drawing;
-pub(crate) use drawing::{MEDIA, names};
+pub(crate) use drawing::{MEDIA, names, plays};
 mod odp;
 
 use crate::{

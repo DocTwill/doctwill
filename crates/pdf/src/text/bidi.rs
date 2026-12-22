@@ -167,8 +167,8 @@ pub(crate) fn presentation(ch: char) -> bool {
 ///
 /// Kerning puts a letter back under its neighbour: a reh beside an alef starts
 /// at the same place or a little before it. One such pair does not hide the
-/// way of a whole line, so fewer than half of the steps may stand still or go
-/// back, none of them by more than half of the mean step.
+/// way of a whole line, so up to half of the steps may stand still or go back,
+/// none of them by more than half of the mean step.
 /// A kashida (U+0640) only lengthens the joint between two letters: layout
 /// programs overlap its glyphs until the line is full, so its origin says
 /// nothing about the order of the letters.
@@ -190,7 +190,19 @@ pub(crate) fn visual_order(chars_with_x: &[(char, f32)]) -> bool {
         back += usize::from(step <= 0.);
         step >= mean * -0.5
     });
-    mean.is_finite() && mean > 0. && steady && back * 2 < steps
+    mean.is_finite() && mean > 0. && steady && back * 2 <= steps
+}
+
+/// Whether the spelling says that Arabic text stands in the order in which it is
+/// read: teh marbuta and alef maksura only end a word, and never begin one.
+pub(crate) fn spelled_in_order(text: &str) -> bool {
+    let last = |c: Option<char>| matches!(c, Some('\u{629}' | '\u{649}'));
+    let words = || {
+        let words = text.split(|c: char| !rtl_letter(c) && !mark(c));
+        words.filter(|w| w.chars().nth(1).is_some())
+    };
+    words().filter(|w| last(w.chars().next_back())).count()
+        > words().filter(|w| last(w.chars().next())).count()
 }
 
 /// Whether the letters of a run stand on one another, by less than a tenth of
@@ -412,9 +424,11 @@ mod tests {
             let run = [('ر', 2.), ('ا', 8.), ('ر', reh), ('ق', 14.)];
             assert!(visual_order(&run));
         }
+        // Kerning may close up to half of the joints, not most of them.
+        assert!(visual_order(&[('ר', 2.), ('א', 2.), ('ס', 4.)]));
+        assert!(!visual_order(&[('ר', 2.), ('א', 2.), ('ס', 2.), ('ב', 4.)]));
         for run in [
             [('א', 4.), ('ב', 3.), ('ג', 2.)],
-            [('א', 2.), ('ב', 2.), ('ג', 4.)],
             [('א', 2.), ('ב', 4.), ('ג', 3.)],
             [('א', 2.), ('ב', 4.), ('ג', 3.2)],
             [('א', 2.), ('ב', 8.), ('ג', 4.)],

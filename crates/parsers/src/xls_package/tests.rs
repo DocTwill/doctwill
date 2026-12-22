@@ -150,8 +150,7 @@ fn verification_precedes_package_allocation_and_requires_a_workbook() {
         },
         ..Options::default()
     };
-    assert!(matches!(
-        Services::default().load(path, bytes, options),
-        Err(Error::Limit("max_cells", 0))
-    ));
+    let doc = Services::default().load(path, bytes, options).unwrap();
+    let left = |warning: &String| warning.contains("max_cells (0) is reached");
+    assert!(doc.warnings.iter().any(left), "{:?}", doc.warnings);
 }

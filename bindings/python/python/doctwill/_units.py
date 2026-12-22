@@ -330,8 +330,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         cells = ["" if cell in ("←", "↑") else cell for cell in _between(row, pipes)]
         cells_to, count = _counts(row, pipes, tokens), len(pipes) - 1
         # The cells that say which row it is, of the passage and of the index: up to the first one with a word, or the
-        # first alone, such as a year. A long one ends early.
+        # first alone, such as a year. A long one ends early. Several stand side by side, as a region and its goods, where
+        # a cell without words follows them.
         few = next((k for k, p in enumerate(pipes[1:4], 1) if _LETTER.search(row, pipes[k - 1], p)), 1)
+        few = next((k for k, cell in enumerate(cells[:4]) if k >= few and not _LETTER.search(cell)), few)
         labels = [
             [
                 _shorter(line[: pipes[k]] + "|", size // 8, tokens) if any(cells[:k]) else ""
@@ -381,6 +383,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
     result = []
     taken = {" ".join(primary.split())}
     current, above, heading, room = [], "", "", size
+    # The heading above each line. A unit that takes a title along from the one before it starts at that title, and the
+    # heading below the title is not above it.
+    stood = {}
     # A line costs its own tokens and one separator. Charge the separator
     # after the last line too, as required by the fit tests below.
     used = 0
@@ -462,7 +467,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         else:
             # The names of columns are no heading.
             own = context[i] and i not in marks and not (i == top and owner[i])
-            heading = "" if own or tokens(above) > size // 4 else above
+            higher = above and stood.get(i, above)
+            heading = "" if own or tokens(higher) > size // 4 else higher
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
         room -= tokens(names) + 1 if names else 0
@@ -508,6 +514,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        stood[i] = above
         if (
             current
             and owner[i] is not None
@@ -587,6 +594,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
+    if "<su" in text and packet.get("kind") not in LITERAL:
+        # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags.
+        result = [(_typed_scripts(index), *rest) for index, *rest in result]
     return result
 
 

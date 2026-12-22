@@ -890,6 +890,13 @@ impl<'a> Filler<'a> {
             let line = self.line(row.text, index);
             return self.put(row.block, &line, names, names);
         }
+        if row.filled().next().is_none() {
+            // An empty row says nothing above the names either.
+            if let Some(open) = &mut self.groups[0].open {
+                open.blocks.push(row.block);
+            }
+            return;
+        }
         let inside = |cell: &Cell| {
             let text = index::plain(&cell.text);
             let mut names = self.names[cell.column..=cell.right].iter();

@@ -89,6 +89,9 @@ pub(crate) struct Hidden {
     pub has_notes: bool,
     /// Whether inline rich text (`<is><r><t>`) has boundary whitespace without `xml:space`.
     pub rich_spaces: bool,
+    /// The first of the rows that this copy of the sheet lacks, because the whole one is too long.
+    /// Nothing tells whether they show.
+    pub end: Option<u32>,
 }
 impl Hidden {
     /// Hidden rows and hidden columns, each in ascending order.
@@ -106,38 +109,20 @@ impl Hidden {
         (from <= row).then_some(end)
     }
     pub fn contains(&self, row: u32, col: u32) -> bool {
-        self.unclear || self.rows.contains(&row) || self.columns.contains(&col)
+        self.away(row) || self.columns.contains(&col)
     }
-    /// The merged areas of the sheet, and the number of those whose place cannot be read. Excel
-    /// opens a sheet without such an area. Nothing when the part after the cells was too long to
-    /// keep.
+
+    /// Whether a row is hidden, or nothing tells that it is not.
+    fn away(&self, row: u32) -> bool {
+        self.unclear || self.rows.contains(&row) || self.end.is_some_and(|end| row >= end)
+    }
+    /// The merged areas of the sheet, and the number of those whose place cannot be read. Nothing
+    /// when the part after the cells was too long to keep.
     pub fn merges(&self) -> Result<Option<(Vec<Dimensions>, usize)>> {
-        let (mut merges, mut lost) = (Vec::new(), 0);
-        if self.cut {
-            return Ok(None);
+        match self.cut {
+            true => Ok(None),
+            false => merged(&self.rest).map(Some),
         }
-        if self.rest.contains("mergeCell") {
-            let mut xml = Reader::from_str(&self.rest);
-            // The text begins behind the end of the cells and goes on to the end of the part.
-            xml.config_mut().allow_unmatched_ends = true;
-            loop {
-                match xml.read_event().map_err(invalid)? {
-                    Event::Start(tag) | Event::Empty(tag)
-                        if tag.local_name().as_ref() == "mergeCell" =>
-                    {
-                        let place = tag.try_get_attribute("ref").map_err(invalid)?;
-                        match place.and_then(|place| area(&place.value)) {
-                            Some(area) => merges.push(area),
-                            None => lost += 1,
-                        }
-                    }
-                    Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
-                    Event::Eof => break,
-                    _ => (),
-                }
-            }
-        }
-        Ok(Some((merges, lost)))
     }
     /// Whether the sheet is protected, so that its cells can keep their formulas to themselves.
     pub fn protected(&self) -> bool {
@@ -167,6 +152,10 @@ impl Hidden {
             }
             stretches
         });
+        let mut lines = lines;
+        if let Some(end) = self.end {
+            lines[0].push([end, u32::MAX]);
+        }
         Folds {
             all,
             lines,
@@ -202,13 +191,13 @@ impl Folds {
 }
 impl super::bands::Hiding for Hidden {
     fn row(&self, row: u32) -> bool {
-        self.unclear || self.rows.contains(&row) || self.absent(row).is_some()
+        self.away(row) || self.absent(row).is_some()
     }
     fn column(&self, column: u32) -> bool {
         self.unclear || self.columns.contains(&column)
     }
     fn behind(&self, row: u32) -> u32 {
-        match self.unclear {
+        match self.unclear || self.end.is_some_and(|end| row >= end) {
             true => u32::MAX,
             false => self.absent(row).unwrap_or(row + 1),
         }
@@ -312,14 +301,20 @@ pub(crate) fn attribute<'a>(xml: &'a str, tag: &str, key: &str) -> Option<&'a st
 }
 
 /// A name without its prefix. Names are too short for a search that has to be set up.
-fn local(name: &str) -> &str {
+pub(crate) fn local(name: &str) -> &str {
     let prefix = name.bytes().position(|b| b == b':');
     prefix.map_or(name, |prefix| &name[prefix + 1..])
 }
 
 /// The attributes of a tag as they stand in the file, up to one that is malformed. Those of the XML
 /// reader compare each one with all before it, which takes longer than the rest of a scan.
-struct Raw<'a>(&'a str);
+pub(crate) struct Raw<'a>(&'a str);
+
+impl<'a> Raw<'a> {
+    pub fn of(tag: &'a BytesStart<'_>) -> Self {
+        Self(tag.attributes_raw())
+    }
+}
 
 impl<'a> Iterator for Raw<'a> {
     type Item = (&'a str, &'a str);
@@ -365,9 +360,16 @@ pub(crate) struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
+    /// The number of a row. Without one, it is the next row.
+    pub fn number(&self) -> Option<u32> {
+        // Where a number is none, the copy without damage loses the whole tag of the row.
+        let text = self.first.filter(|text| digits(text));
+        text.and_then(|text| text.parse().ok())
+    }
+
     pub fn of(tag: &'a BytesStart<'_>) -> Result<Self> {
         let mut line = Self::default();
-        let mut raw = Raw(tag.attributes_raw());
+        let mut raw = Raw::of(tag);
         for (key, value) in &mut raw {
             match key {
                 "r" | "min" => line.first = Some(value),
@@ -411,7 +413,7 @@ struct Marks<'a> {
 impl<'a> Marks<'a> {
     fn of(tag: &'a BytesStart<'_>, malformed: &mut bool) -> Self {
         let mut marks = Self::default();
-        let mut attrs = Raw(tag.attributes_raw());
+        let mut attrs = Raw::of(tag);
         for (key, value) in &mut attrs {
             match key {
                 "r" => marks.place = Some(value),
@@ -751,6 +753,10 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 continue;
             }
             Event::Eof => break,
+            Event::PI(ref mark) if let Some(next) = crate::long_sheets::end(mark) => {
+                hidden.end = Some(next.parse().map_or(row, |next: u32| next.max(1) - 1));
+                continue;
+            }
             event => {
                 if rich.in_text {
                     rich.content(&event);
@@ -938,6 +944,33 @@ fn worksheet_end(rest: &str) -> bool {
             _ => (),
         }
     }
+}
+
+/// The merged areas in the text behind the cells of a sheet, and the number of those whose place
+/// cannot be read. Excel opens a sheet without such an area.
+pub(super) fn merged(rest: &str) -> Result<(Vec<Dimensions>, usize)> {
+    let (mut merges, mut lost) = (Vec::new(), 0);
+    if !rest.contains("mergeCell") {
+        return Ok((merges, lost));
+    }
+    let mut xml = Reader::from_str(rest);
+    // The text begins behind the end of the cells and goes on to the end of the part.
+    xml.config_mut().allow_unmatched_ends = true;
+    loop {
+        match xml.read_event().map_err(invalid)? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "mergeCell" => {
+                let place = tag.try_get_attribute("ref").map_err(invalid)?;
+                match place.and_then(|place| area(&place.value)) {
+                    Some(area) => merges.push(area),
+                    None => lost += 1,
+                }
+            }
+            Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
+            Event::Eof => break,
+            _ => (),
+        }
+    }
+    Ok((merges, lost))
 }
 
 /// Whether the reader of the cells knows this area. It takes no `$` and no spaces.

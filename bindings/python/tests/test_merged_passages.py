@@ -192,6 +192,23 @@ def test_each_passage_of_a_word_table_has_all_levels_of_its_names_and_the_labels
     ]
 
 
+def test_empty_rows_above_the_names_of_a_table_leave_no_line(tmp_path):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    rows = [[""] * 4, ["Yard", "North", "", ""], [""] * 4, ["Item", "Width", "Height", "Weight"]]
+    rows += [[f"Slab {n}", f"0.{n}", f"1.{n}", f"2.{n}"] for n in range(1, 6)]
+    table = document.add_table(len(rows), 4)
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = text
+    for r, first in ((0, 0), (1, 1), (2, 0)):
+        table.cell(r, first).merge(table.cell(r, 3))
+    document.save(tmp_path / "a.docx")
+    for size in (4096, 40):
+        for packet in passages(tmp_path / "a.docx", size):
+            assert all(re.search(r"\w|---", line) for line in packet["text"].split("\n")), packet["text"]
+
+
 def test_amounts_in_millions_are_values_and_no_names(tmp_path):
     lines = [["Yearly report", "", "", ""], ["Yard", "First half", "Second half", "Orders"]]
     lines += [

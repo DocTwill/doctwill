@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("doctwill._native", reason="requires the installed native module")
 from doctwill import agent
 from doctwill._native import _json, _json_within, _TokenCounter, count_tokens
+from doctwill.layers import ChunkPacket
 
 
 def _python(value):
@@ -101,6 +102,9 @@ def test_a_packet_fits_at_exactly_the_tokens_of_its_json():
         packet = {"text": value(0), "data": value(0)}
         tokens = count_tokens(_python(packet))
         assert counter.fits_json(packet, tokens) and not counter.fits_json(packet, tokens - 1)
+        # A finished passage is a dictionary of a class of its own, and is measured without the Python encoder too.
+        passage = ChunkPacket(packet, headings=set())
+        assert counter.fits_json(passage, tokens) is True and counter.fits_json(passage, tokens - 1) is False
 
 
 def test_the_length_of_a_value_is_decided_only_where_it_is_certain():
