@@ -491,6 +491,25 @@ def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     assert f"## {' '.join(lines[0])}" in slide(tmp_path, lines).split("\n\n")
 
 
+def test_the_end_of_the_one_paragraph_of_a_page_is_no_heading(tmp_path):
+    """A note in small letters behind it parts the last line from the paragraph."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 760, "Songs of the Evening")
+    text, last, note = f"“{WORDS} {MORE}", "days.”", "(Harbour Book)"
+    lines = [*wrap(canvas, text, font="Helvetica", size=19), last]
+    canvas.setFont("Helvetica", 19)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, 710 - 23 * i, line)
+    behind = canvas.stringWidth(f"{last} ", "Helvetica", 19)
+    canvas.setFont("Helvetica", 11)
+    canvas.drawString(LEFT + behind, 733 - 23 * len(lines), note)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title == "# Songs of the Evening"
+    assert " ".join(rest) == f"{text} {last} {note}"
+
+
 def test_the_lines_below_a_larger_title_are_titles_all_or_none(tmp_path):
     """The longer one was a title and the other one text, as it had most of these letters itself."""
     lines = [["Mills and Boats of the Lower Harbour"], ["Council of the County"]]

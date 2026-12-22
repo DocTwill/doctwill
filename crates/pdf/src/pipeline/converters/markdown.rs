@@ -3886,15 +3886,17 @@ impl<'a> Sizes<'a> {
     }
 
     /// Whether a line has the letters of the text of its page: most of the page is as large and as
-    /// bold, and no paragraph has nearly all of that. So the lines of one look are titles all or
-    /// none. The text of a slide or of a page of a newspaper can be larger than that of the other
+    /// bold, and no short paragraph has nearly all of that. So the lines of one look are titles all
+    /// or none. The text of a slide or of a page of a newspaper can be larger than that of the other
     /// pages, and bold. `run` is one of the line. A font that few letters have sets it apart, unless
     /// it is an italic one, as that of a caption, and so do capitals where the text has small letters.
     fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
         let [all, least] = [f32::INFINITY, LIKE * run.font_size].map(|size| self.up_to(size));
         let alike = self.alike(run.font_size, heavy(run));
-        // The longest of two has less than four fifths of the letters.
-        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares;
+        // The longest of two has less than four fifths of the letters. One that has nearly all of
+        // them is a title only if it is as short as one.
+        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares
+            || alike.squares > (paragraphs::TITLE * alike.all) as u64;
         // Where nothing is larger, the page is a cover if it has few letters or only capitals.
         let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
         let more = all > least || !cover;
