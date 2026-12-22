@@ -685,11 +685,9 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
     // to the others as they stand to each other.
     let caption = |j: usize| {
         let text = cell_text(&rows[j].cells[0]);
-        let rest = |m: regex::Match| text[m.end()..].trim_start().starts_with(char::is_lowercase);
+        let goes_on = |end: usize| text[end..].trim_start().starts_with(char::is_lowercase);
         gap(j) > 1.5 * narrow
-            && super::continuation::LABEL
-                .find(&text)
-                .is_some_and(|m| !rest(m))
+            && super::continuation::label(&text).is_some_and(|label| !goes_on(label[0].len()))
     };
     let mut from = 0;
     while let Some(n) = rows[from..].iter().position(solid) {
