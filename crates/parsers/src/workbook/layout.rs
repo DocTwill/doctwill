@@ -495,7 +495,16 @@ impl<'a> Reader<'a, '_> {
         }
         let first = top;
         let mut end = first;
-        if let Some(last) = marked.filter(|&last| last >= first) {
+        if let Some(mut last) = marked.filter(|&last| last >= first) {
+            // A line of names over several names of the next line is not the last one.
+            if self.tied(table, last, last, last + 1) {
+                let most = (lines.len() - 1).min(first + NAMES);
+                let more = (last + 1..most).take_while(|&at| self.continues(table, first, at));
+                let end = last + 1 + more.count();
+                if end > last + 1 && self.names_columns(table, first, end) {
+                    last = end - 1;
+                }
+            }
             // Beside a name that reaches down over more rows stand further lines of names.
             let rows = lines[first].row..=lines[last].row;
             let tall =

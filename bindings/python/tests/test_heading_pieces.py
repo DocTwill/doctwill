@@ -119,3 +119,25 @@ def test_the_lines_of_a_form_are_no_names_of_the_table_below(hidden, tmp_path):
     assert not any(
         line in names for line in ["Ward plan", "Second draft", "House of the north", "Printed in May"]
     )
+
+
+def test_a_frozen_line_of_outer_names_is_not_the_whole_header(tmp_path):
+    def fill(sheet, look):
+        sheet.write_row(0, 0, ["In hours"])
+        sheet.merge_range(0, 1, 0, 2, "Treatment", look)
+        sheet.merge_range(0, 3, 0, 4, "Findings", look)
+        for column in (0, 2, 4):
+            sheet.merge_range(1, column, 2, column, ["Ward", "", "Rooms", "", "Nurses"][column], look)
+        for column in (1, 3):
+            sheet.write_column(1, column, ["May 2021", "Mai 2021"], look)
+        for row, values in visits(3):
+            sheet.write_row(row, 0, [values[0], *values[3:7]])
+        sheet.freeze_panes(1, 0)
+
+    [text] = passages(workbook(tmp_path, fill))
+    header, first = text.splitlines()[1:3]
+    assert (
+        "Treatment May 2021 Mai 2021 | Treatment Rooms | Findings May 2021 Mai 2021 | Findings Nurses"
+        in header
+    )
+    assert first.startswith(next(visits(3))[1][0])
