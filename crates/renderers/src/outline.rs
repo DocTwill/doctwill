@@ -744,9 +744,10 @@ impl<'a> Walker<'a> {
                         }
                     }
                     Written::Pipes(mut fields) => {
-                        // The Markdown header can have padding to protect
-                        // wider CSV rows. XML and HTML use actual cells.
+                        // The Markdown header of a CSV file can have padding to
+                        // protect wider rows. XML and HTML use actual cells.
                         if r == 1
+                            && matches!(table.source, Source::Document)
                             && let Some(n) = doc
                                 .metadata
                                 .fields

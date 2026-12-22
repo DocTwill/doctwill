@@ -589,7 +589,7 @@ pub(super) type Reduced<'a> = (
 /// Rebuild the page tree only for a file whose page references cannot be
 /// matched. The library can find pages by scanning even in a damaged tree.
 /// Preserve inherited resources and dimensions from that same reading.
-fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef>> {
+pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef>> {
     let pdf = update.pdf;
     let parent = super::pdf_upright::page_tree(pdf)?;
     let mut ids = Vec::with_capacity(pages);

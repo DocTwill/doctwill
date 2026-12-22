@@ -57,6 +57,24 @@ def test_scaled_group_child_paragraphs_and_numbered_list(tmp_path):
         assert ref["bbox_pt"] == [10, 50, 30, 80]
 
 
+def test_a_group_is_one_shape_on_a_slide_that_lists_its_texts_from_the_bottom(tmp_path):
+    words = ["Total", "Pumps", "Valves", "Seals", "Tanks"]
+    column = [box(10 + i, text, 0, 300 * i) for i, text in enumerate(words)]
+    # The places in the group are of its own scale. By them "12 %" would stand below the valves.
+    pair = group(box(20, "12 %", 0, 700), box(21, "net", 0, 100)).replace(
+        "<p:grpSpPr/>",
+        '<p:grpSpPr><a:xfrm><a:off x="0" y="450000"/><a:ext cx="127000" cy="127000"/>'
+        '<a:chOff x="0" y="100000"/><a:chExt cx="127000" cy="727000"/></a:xfrm></p:grpSpPr>',
+    )
+    path = tmp_path / "group.pptx"
+    path.write_bytes(deck("".join([*reversed(column[2:]), pair, *reversed(column[:2])])))
+    shown = ["Total", "Pumps", "net", "12 %", "Valves", "Seals", "Tanks"]
+    assert doctwill.load(path).content.split("\n\n") == shown
+    assert [(text, ref["shape"]) for text, ref in spans(path)] == list(
+        zip(shown, [10, 11, 21, 20, 12, 13, 14], strict=True)
+    )
+
+
 def test_the_place_a_body_takes_from_its_layout(tmp_path):
     body = shape("Start\nFinish", kind="body")
     layout = box(8, "Prompt", 127, 381, kind="body")

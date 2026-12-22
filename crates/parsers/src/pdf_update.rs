@@ -22,8 +22,8 @@ struct Cipher {
 }
 
 impl Cipher {
-    fn open(pdf: &PdfDocument) -> Option<Self> {
-        let reader = pdf.update_cipher()?;
+    /// None when the file encrypts nothing but its attachments.
+    fn of(reader: EncryptionHandler) -> Option<Self> {
         let key = reader.encryption_key()?.to_vec();
         let writer = EncryptionWriteHandler::from_key(key, reader.algorithm(), true);
         Some(Self { reader, writer })
@@ -45,7 +45,7 @@ impl<'a> Update<'a> {
     /// None when the key of an encrypted file is not known.
     pub fn new(pdf: &'a PdfDocument) -> Option<Self> {
         let cipher = match pdf.is_encrypted() {
-            true => Some(Cipher::open(pdf)?),
+            true => Cipher::of(pdf.update_cipher()?),
             false => None,
         };
         let trailer = pdf.trailer().as_dict();

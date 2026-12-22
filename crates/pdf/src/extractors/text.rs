@@ -2848,7 +2848,7 @@ pub enum PaginationSubtype {
 
 /// Scripts that part their words with spaces: not Thai, Lao, Myanmar, Khmer,
 /// Han, Kana or the full-width forms.
-fn spaced_script(c: char) -> bool {
+pub(crate) fn spaced_script(c: char) -> bool {
     !matches!(
         c,
         '\u{e00}'..='\u{eff}'
@@ -7204,6 +7204,65 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
+    /// Whether the character spacing sets every glyph into a column of its own.
+    ///
+    /// Words of a heading stand with their letters up to three quarters of an em
+    /// apart. Beyond a whole em, the glyphs of one string are the cells of a row.
+    fn sets_columns(&self) -> bool {
+        let state = self.state_stack.current();
+        (1.0..1000.).contains(&(state.char_space / state.font_size))
+    }
+
+    /// Show strings whose character spacing sets columns.
+    ///
+    /// Some producers write a row of a table like this: a spacing of several
+    /// ems parts the values of one digit, and moves in the array take it back
+    /// between the letters of a word. The spacing moves the pen after each
+    /// glyph like a number of -1000 Tc / Tfs in an array (ISO 32000-1, 9.4.4).
+    /// Written as such, it parts cells like any other move. The word spacing
+    /// goes with it: it can take the character spacing back after a blank.
+    fn show_columns(&mut self, array: &[TextElement]) -> Result<()> {
+        self.flush_tj_span_buffer()?;
+        let state = self.state_stack.current();
+        let (chars, words) = (state.char_space, state.word_space);
+        let size = state.font_size;
+        let font = state.font.clone();
+        let (mut moves, mut rest) = (Vec::new(), 0.);
+        for element in array {
+            let s = match element {
+                TextElement::String(s) => s,
+                TextElement::Offset(offset) => {
+                    rest += offset;
+                    continue;
+                }
+            };
+            let mut from = 0;
+            for (code, bytes) in TextCharIter::new(s, font.as_deref()) {
+                let to = s.len().min(from + bytes);
+                let blank = bytes == 1 && code == 32;
+                let step = -1000. * (chars + if blank { words } else { 0. }) / size;
+                moves.push(TextElement::Offset(std::mem::replace(&mut rest, step)));
+                moves.push(TextElement::String(s[from..to].to_vec()));
+                from = to;
+            }
+        }
+        let state = self.state_stack.current_mut();
+        (state.char_space, state.word_space) = (0., 0.);
+        let shown = if self.extract_spans {
+            self.capture_glyphs(|this| {
+                this.show_array(&moves)?;
+                this.advance_position_for_offset(rest)
+            });
+            self.process_tj_array(&moves)
+        } else {
+            self.show_array(&moves)
+        };
+        let state = self.state_stack.current_mut();
+        (state.char_space, state.word_space) = (chars, words);
+        shown?;
+        self.advance_position_for_offset(rest)
+    }
+
     fn discard_glyphs(&mut self) {
         if self.glyph_limit != 0 {
             self.glyph_limit = 0;
@@ -7597,6 +7656,8 @@ impl<'doc> TextExtractor<'doc> {
                             buffer.accumulated_width += w;
                         }
                     }
+                } else if self.sets_columns() {
+                    self.show_columns(&[TextElement::String(text)])?;
                 } else {
                     // No ActualText - use standard text extraction
                     if self.extract_spans {
@@ -7713,6 +7774,8 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
+                } else if self.sets_columns() {
+                    self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
                     if self.extract_spans {
@@ -7749,7 +7812,9 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.extract_spans {
+                if self.sets_columns() {
+                    self.show_columns(&[TextElement::String(text)])?;
+                } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
                         self.tj_span_buffer =
                             Some(TjBuffer::new(self.state_stack.current(), self.current_mcid));
@@ -7781,7 +7846,9 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.extract_spans {
+                if self.sets_columns() {
+                    self.show_columns(&[TextElement::String(text)])?;
+                } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
                         self.tj_span_buffer =
                             Some(TjBuffer::new(self.state_stack.current(), self.current_mcid));

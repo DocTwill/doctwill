@@ -13,6 +13,8 @@ const TABLES: usize = 25;
 pub(super) struct Changes {
     pub flat: bool,
     pub missing: Vec<&'static str>,
+    /// Whether the page has a style sheet
+    pub styled: bool,
 }
 
 struct Open<'a> {
@@ -88,7 +90,7 @@ fn next_tag(text: &str) -> usize {
 /// Most pages are already shallow. Prove this without allocating a
 /// folded name or a stack of positions for every tag. Leave any mismatch
 /// or markup inside a text-only element to the full scan below.
-fn balanced(text: &str) -> bool {
+fn balanced(text: &str, styled: &mut bool) -> bool {
     let bytes = text.as_bytes();
     let mut names = [&b""[..]; DEPTH];
     let (mut depth, mut tables) = (0, 0);
@@ -175,8 +177,10 @@ fn balanced(text: &str) -> bool {
             ) {
                 continue;
             }
-            raw = name.eq_ignore_ascii_case(b"title")
-                || name.eq_ignore_ascii_case(b"style")
+            let style = name.eq_ignore_ascii_case(b"style");
+            *styled |= style;
+            raw = style
+                || name.eq_ignore_ascii_case(b"title")
                 || name.eq_ignore_ascii_case(b"textarea")
                 || name.eq_ignore_ascii_case(b"script");
             tables += usize::from(name.eq_ignore_ascii_case(b"table"));
@@ -195,7 +199,7 @@ fn balanced(text: &str) -> bool {
 /// invisible text by taking out its parent.
 pub(super) fn prepare(text: &str) -> (Cow<'_, str>, Changes) {
     let mut changes = Changes::default();
-    if balanced(text) {
+    if balanced(text, &mut changes.styled) {
         return (Cow::Borrowed(text), changes);
     }
     let mut out = String::new();
@@ -267,6 +271,7 @@ pub(super) fn prepare(text: &str) -> (Cow<'_, str>, Changes) {
             hidden = open.last().is_some_and(|o| o.hidden);
         }
         if !closing {
+            changes.styled |= tag == "style";
             let raw = matches!(
                 tag,
                 "title"

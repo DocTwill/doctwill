@@ -33,6 +33,8 @@ The equivalent CLI command is `doctwill report.xlsx --include-table-cells -f jso
 - An XLS worksheet follows the same rules, with the number formats, fonts and hidden rows and columns of its records. Numbers and dates in files from before Excel 5 show without their format. A short cell record produces a warning naming its sheet. The other values remain available.
 - A cut XLSX or XLSM worksheet can retain complete cells, even in its last readable row. [Package recovery](ingestion.md#route-by-outcome) gives `ingest()` a `partial` status and a warning naming the damaged directory or part. With `read_workbook()`, check `Workbook.incomplete` and `Workbook.warnings`.
 - An ODS sheet follows the same rules. A cell divided into a table of its own stays one cell, with a line for each of its rows.
+- A CSV or TSV file is one table. After an empty line another one begins only if the rows below repeat the names of the columns above, or if they start with other names above numbers. A title above such names stays with them. The first line of the file always belongs to its first table. `metadata["row_count"]` counts the rows of all tables.
+- A Markdown file keeps its tables as the author wrote them, with or without bars at the ends of a row.
 - ODT and ODP tables have spans, repeated rows and columns, and the header rows that the file declares. Hidden rows, columns, sections and slides do not show.
 - A nested Word or ODT table has `parent_cell` with a zero-based `table_index` in the same document and one-based parent coordinates. The child table is emitted after its parent. Preserve the link when exporting to another format.
 - `text` is the displayed string. A worksheet cell also has a `value` where the sheet stores a number, a date or a time that the text writes another way: `0.125` for `12.5%`, `1234.5678` for `1,234.57`, `2022-11-03` for `03/11/2022`. It is a string of plain digits or in ISO 8601 order, with up to fifteen digits as in Excel's formula bar. A value that its format hides or replaces by words has none. Neither the reading text nor the index text contains it. Use `read_workbook` for the full stored precision, formula annotations and typed rows. Untrusted workbook formulas are never evaluated.
@@ -82,7 +84,9 @@ For a table in the native reader, a packet of `ingest()` can begin with a sheet 
 
 ## Chunking choices
 
-Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. A long value repeats its range on each fragment. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
+Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. A long value repeats its range on each fragment. A cell as wide as the table is the title of the rows below it, and each fragment and search unit of these rows repeats it. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
+
+A numbered caption of a PDF table, such as `Table 3. Stocks in tonnes`, stands above each passage of the table and in each of its search units. The reader takes it from directly above the table, or from directly below in a document that prints most of its captions there.
 
 PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX and XLSM, the default layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
 
@@ -90,9 +94,21 @@ The Markdown splitter accepts the native flat HTML table syntax and pipe grids. 
 
 ## Tables on one PDF page
 
-When several names and their amounts line up inside one ruled row, `load()` can give each record its own row.
+When several names and their amounts line up inside one ruled row, `load()` can give each record its own row. Where a table has upright lines, a frame and a line below its header, but none between its rows, the order in which the page paints the texts tells the rows, and a text that wraps stays in its cell. Painted one column at a time, at least six names below each other in the first column do.
 It can join adjacent parts of a table when the lower part starts with data in the same columns.
 For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
+
+In a table without lines, a row that lacks a value has an empty cell in that column, and the header belongs to its rows also where it has no name for the first column. Characters that the file sets more than the size of their font apart are cells of their own: `00040091` over eight columns is eight values.
+
+In a tagged PDF the tags give the rows and cells of a table:
+
+- A cell with `/RowSpan` or `/ColSpan` takes these rows and columns, and the table is HTML like every other table with merged cells. Spans that do not agree with the rows are ignored. Where a writer leaves empty cells out of the tags, the place of the others on the page tells their columns.
+- Columns without any text are left out when the whole table stands on one page.
+- A table of one column is a frame around text. Its text reads as paragraphs, and a table inside the frame is a table of its own.
+
+A title that a page prints in the first rows of a table, right above the names of its columns, stands above the table as its caption. The table then begins with the names. In a table with merged cells, titles over the whole width stay in the table, and the names below them are `<th>` cells too. Each passage and search unit of such a table has both, the title and the names.
+
+A page that is stored turned, with `/Rotate` for the viewer, is read like any other. Words that run up or down the page do not form rows and columns with the others, unless lines around them draw the cells.
 
 ## Tables over several PDF pages
 
@@ -119,6 +135,7 @@ for part in doc.metadata.get("table_parts", []):
 - "Table" and "continued" are known in English, German, French, Spanish, Portuguese, Chinese and Japanese. In other languages the rows themselves have to show that a table goes on, and an unknown notice above a repeated header counts as a new title.
 - `header` gives the names of the columns and `header_page` the page that prints them. `inherited` is true when that is an earlier page than the part itself. All three are empty when nothing sets the first row of the table apart from the others, such as bold type, a line below it, words above numbers, or the same row again on the next page. A later part that prints other names in bold above rows that are not keeps them as its own `header`, as where a new table with the same columns begins on the next page without a title.
 - A part marked `inherited` prints no bold names of its own, so its first row counts as data, which the Markdown of `load()` shows in the place of a header. The passages of `ingest()`, `convert(to="chunks")`, `read_layout()` and `read_agent()` name the columns of such a part with the header of the part that heads the table, the nearest part before it with a header of its own, also the cells of a merged table, and count all its rows as data, when both parts have as many columns. These passages do not quote the part's block as it stands, so their `evidence` carries no spans. A new table that the reader links by mistake (see above) and whose names are not bold takes the earlier names in the same way, and its own names stand as its first row of data.
+- The tags of a table hold its header once. When a later page prints it again, the part on that page begins with it, so it names its columns itself.
 - `previous_box` and `box` give the place of both parts in points from the top left corner of their pages. `last_rows` and `first_rows` quote the rows next to the break, with `|` between cells and `/` between lines.
 - The `continues` relation repeats `signal`, `evidence`, `caption`, `header`, `header_page` and, where true, `inherited`.
 - Ruled grids with equal borders are also listed in `table_continuations`. The later grid takes over the header there, and its relation has the signal `ruled_columns`.

@@ -714,7 +714,7 @@ impl PyLoader {
             .map(PyDocument)
             .map_err(exception)
     }
-    /// The document of a PPT or PPS deck, and the speaker notes of each shown slide by its
+    /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
     /// one-based number, which the document leaves out.
     fn _deck(
         &self,
@@ -729,7 +729,7 @@ impl PyLoader {
             )));
         }
         py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, notes)| (PyDocument(doc), notes))
+            .map(|(doc, _, notes)| (PyDocument(doc), notes))
             .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
