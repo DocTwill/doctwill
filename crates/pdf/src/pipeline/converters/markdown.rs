@@ -2110,20 +2110,20 @@ impl MarkdownOutputConverter {
             }
 
             // Normalize known mis-extracted bullet glyphs (DEL from Zapf
-            // Dingbats mappings, ❍ from ligature remaps) to U+2022 so the
-            // bullet-span logic above can recognize them uniformly.
+            // Dingbats mappings) to U+2022.
             //
             // POSITION-AWARE (issue #13 / user-content-preservation
             // principle): only replace the FIRST occurrence when it
             // sits at the very start of the span (a bullet position).
-            // Mid-prose `❍` / DEL must survive verbatim — if the
+            // Mid-prose DEL must survive verbatim — if the
             // source PDF actually contains those codepoints in body
             // text, rewriting them is content corruption. Bullet
             // detection at line start is intact; arbitrary text-stream
-            // codepoints are no longer mutated.
+            // codepoints are no longer mutated. Modified by DocTwill: the
+            // shadowed circle between words is one.
             let trim_start = text_str.trim_start();
             if let Some(first) = trim_start.chars().next() {
-                if first == '\x7f' || first == '❍' {
+                if first == '\x7f' {
                     let leading_ws_len = text_str.len() - trim_start.len();
                     // Replace just this leading char, leave any later
                     // occurrences inside the same span verbatim.

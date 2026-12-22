@@ -6028,22 +6028,25 @@ pub(super) fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
         0x6A => Some('❊'), // eight teardrop-spoked propeller asterisk
         0x6B => Some('❋'), // heavy eight teardrop-spoked propeller asterisk
 
-        // Arrows
-        0x6C => Some('●'), // black circle
-        0x6D => Some('○'), // white circle
-        0x6E => Some('❍'), // shadowed white circle
-        0x6F => Some('■'), // black square
-        0x70 => Some('□'), // white square
-        0x71 => Some('▢'), // white square with rounded corners
-        0x72 => Some('▣'), // white square containing black small square
-        0x73 => Some('▤'), // square with horizontal fill
-        0x74 => Some('▥'), // square with vertical fill
-        0x75 => Some('▦'), // square with orthogonal crosshatch fill
-        0x76 => Some('▧'), // square with upper left to lower right fill
-        0x77 => Some('▨'), // square with upper right to lower left fill
-        0x78 => Some('▩'), // square with diagonal crosshatch fill
-        0x79 => Some('▪'), // black small square
-        0x7A => Some('▫'), // white small square
+        // Shapes, with the names that Adobe gives to their glyphs.
+        0x6C => Some('●'),                                            // a71
+        0x6D => Some('❍'),                                            // a72
+        0x6E => Some('■'),                                            // a73
+        0x6F..=0x72 => char::from_u32(0x274F + (code as u32 - 0x6F)), // ❏ ❒  a74 a203 a75 a204
+        0x73 => Some('▲'),                                            // a76
+        0x74 => Some('▼'),                                            // a77
+        0x75 => Some('◆'),                                            // a78
+        0x76 => Some('❖'),                                            // a79
+        0x77 => Some('◗'),                                            // a81
+        0x78..=0x7E => char::from_u32(0x2758 + (code as u32 - 0x78)), // ❘ ❞  a82 … a100
+
+        // Brackets, then ornaments and the suits of cards.
+        0x80..=0x8D => char::from_u32(0x2768 + (code as u32 - 0x80)), // ❨ ❵  a89 … a96
+        0xA1..=0xA7 => char::from_u32(0x2761 + (code as u32 - 0xA1)), // ❡ ❧  a101 … a108
+        0xA8 => Some('♣'),                                            // a112
+        0xA9 => Some('♦'),                                            // a111
+        0xAA => Some('♥'),                                            // a110
+        0xAB => Some('♠'),                                            // a109
 
         // Circled digits (Annex D.6, octal 254–323), previously dropped. Codes
         // are the spec's octal CODE in hex; each range is contiguous in Unicode.

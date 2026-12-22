@@ -84,3 +84,32 @@ def test_the_signs_of_a_symbol_font_mark_a_list(tmp_path: Path, font, code, two)
 def test_a_sign_between_words_is_the_one_that_the_page_shows(tmp_path: Path, font, code, sign):
     text = document(tmp_path, [[BEFORE], ["the first shelf ", 0, " the second shelf"], [BEFORE]], font, code)
     assert f"the first shelf {sign} the second shelf" in text
+
+
+@pytest.mark.parametrize(
+    ("code", "sign"),
+    [
+        (b"m", "❍"),
+        (b"n", "■"),
+        (b"o", "❏"),
+        (b"r", "❒"),
+        (b"s", "▲"),
+        (b"v", "❖"),
+        (b"~", "❞"),
+        (b"\\252", "♥"),
+    ],
+)
+def test_the_codes_of_zapf_dingbats_have_the_signs_that_adobe_gave_them(tmp_path: Path, code, sign):
+    """An empty box came out as a filled one, and the suits of cards were missing."""
+    line = b"BT 72 700 Td /F 11 Tf (the first shelf ) Tj /Z 11 Tf (%s) Tj /F 11 Tf ( the second shelf) Tj ET"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>>>",
+        4: stream(line % code),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>",
+    }
+    text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
+    assert f"the first shelf {sign} the second shelf" in text
