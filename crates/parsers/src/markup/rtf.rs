@@ -592,6 +592,20 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
     Ok(())
 }
 
+/// Whether a word says what nothing here reads: the borders, widths and margins of cells, the fonts of
+/// other scripts, languages, editing sessions. In files from Word these are two of three words, so
+/// their first letters tell them before they are compared with all others.
+fn idle(word: &str) -> bool {
+    match word.as_bytes() {
+        [b'b', b'r', b'd', b'r', ..] | [b'l', b'a', b'n', b'g', ..] => true,
+        [b'c', b'l', b'b' | b'f' | b'p' | b't' | b'w', ..] | [b'c', b'l', b'v', b'e', ..] => true,
+        _ => matches!(
+            word,
+            "fcs" | "af" | "afs" | "ltrch" | "rtlch" | "insrsid" | "charrsid"
+        ),
+    }
+}
+
 impl Reader<'_> {
     /// Read all groups. False if the file ends before the last one does.
     fn read(&mut self) -> Result<bool> {
@@ -1267,7 +1281,7 @@ impl Reader<'_> {
             }
             self.enter(Part::RecoveredTable);
         }
-        if self.destination(word) {
+        if !starred && idle(word) || self.destination(word) {
             return Ok(());
         }
         if self.state.place == Place::Styles && word == "cs" {
