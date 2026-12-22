@@ -4,6 +4,7 @@ pub mod biff;
 mod cad;
 mod charts;
 mod data;
+mod data_tables;
 mod display;
 mod dxf;
 #[cfg(test)]
