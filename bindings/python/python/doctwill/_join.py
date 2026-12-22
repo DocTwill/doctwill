@@ -8,6 +8,9 @@ draws rules with white space, punctuation and the ASCII signs = ~ + | ^ and the 
 is text, such as Braille, mathematics, emoji, ratings, ballot boxes, currency and music, and stays. No document
 loses all its parts so, and no heading: a rule under a heading goes only where another part of its section shows
 it.
+
+A title that the document does not mark as a heading, such as a bold line, starts the next passage where the text
+that it announces does not fit into this one.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from ._beside import beside, headless
+from ._beside import beside, cut, headless, paragraphs, titles
 from ._index import _ADDRESS
 from ._line_budget import LineBudget
 from ._merged import title_lines
+from ._native import count_tokens
+from ._units import _announces
 
 # One passage of these kinds is one addressable unit with its own citation: a worksheet row, grid or
 # sheet, a formula, a JSON record, a procedure, a form control or a drawing element.
@@ -72,12 +77,20 @@ def join(graph, chunks, max_size, measure):
             first = out[-1]
             out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
 
-    for chunk, area, head in beside(parts, lookup, max_size, measure):
+    parts = _titled(beside(parts, lookup, max_size, measure), lookup)
+    for n, (chunk, area, head, announced) in enumerate(parts):
         if area is not None and area == area_of_last:
             if named is None:
                 named = _last_names(lines[0]) if area[0] == "part" else ""
             extra = _rest(chunk.text, area, lines[0], previous, head, told, named)
-            if budget.fits(lines, extra):
+            # Titles leave the passage where the text below them fits below them, but not here.
+            text = _rest(parts[n + 1][0].text, area, "", head, parts[n + 1][2], told) if announced else ""
+            leaves = (
+                announced
+                and measure(f"{chunk.text}\n{text}") <= max_size
+                and measure("\n".join([*lines, extra, text])) > max_size
+            )
+            if not leaves and budget.fits(lines, extra):
                 if len(lines) == 1:
                     first = out[-1]
                     ids, sources = list(first.block_ids), list(first.sources)
@@ -111,6 +124,29 @@ def join(graph, chunks, max_size, measure):
     finish()
     for i, chunk in enumerate(out):
         chunk.index = i
+    return out
+
+
+def _titled(parts, lookup):
+    """The parts as (chunk, area, heading line, whether it is a title of the part below it): a title at the end of a
+    part is one of its own where more of the same area follows, on the same slide."""
+    out = []
+    for n, (chunk, area, head) in enumerate(parts):
+        texts, below = (), parts[n + 1] if n + 1 < len(parts) else None
+        if (
+            area is not None
+            and area[0] == "prose"
+            and below is not None
+            and below[1] == area
+            and below[0].sources[0].get("slide") == chunk.sources[-1].get("slide")
+            and _announces(chunk.text[chunk.text.rfind("\n") + 1 :], count_tokens)
+        ):
+            texts = paragraphs(lookup, chunk, area, head)
+        if count := titles(texts):
+            if count < len(texts):
+                out.append((cut(chunk, head, texts[:-count]), area, head, False))
+            chunk = cut(chunk, head, texts[-count:])
+        out.append((chunk, area, head, count > 0))
     return out
 
 
