@@ -1,0 +1,496 @@
+//! Which table or picture a title belongs to.
+//!
+//! Between two tables only the habit of the author says which of them a title names. So all titles
+//! of tables in a document go the same way: to the table below or to the one above, whichever fits
+//! more of those that have a table on one side only. Titles of pictures go their own way.
+use crate::same_area;
+use doctwill_core::{
+    Document, Kind, Source, Table,
+    titles::{Named, caption, is_line, title},
+};
+use std::collections::{HashMap, HashSet};
+
+/// The titles of a document. Each belongs to one table or picture, and none of these has two.
+#[derive(Debug, Default)]
+pub struct Titles {
+    tables: Vec<Vec<usize>>,
+    /// In the order of the document.
+    pub pairs: Vec<Pair>,
+}
+
+/// A title and what it names, as blocks of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pair {
+    /// The first block of a table, or a picture.
+    pub shown: usize,
+    pub title: usize,
+    /// A short line between the title and its table: the words of a title that says "Table 3" alone,
+    /// or the unit of the values.
+    pub line: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Table(usize),
+    /// A table that holds pictures, or only their letters: "(a)", "(b)".
+    Frame(usize),
+    /// A table with a title of its own in its first row.
+    Titled,
+    /// A picture, or a chart that is told by its first table.
+    Picture(Option<usize>),
+    /// The line of a chart without values, in a paragraph of its own.
+    Chart,
+    /// What a title says that it numbers. The style of a caption alone says nothing of it.
+    Title(Named),
+    /// A short text. Below a title it can be the second line of it, or the unit of the values.
+    Line,
+    Other,
+}
+
+struct Place<'a> {
+    part: Part,
+    /// Its first block, if it says anything: not that of a picture without words or of a rule.
+    block: Option<usize>,
+    /// The number of its element, where the format has these.
+    element: Option<usize>,
+    source: &'a Source,
+}
+
+impl Place<'_> {
+    fn holds(&self, named: Named) -> bool {
+        match self.part {
+            Part::Table(_) => named != Named::Picture,
+            Part::Picture(_) | Part::Chart => named != Named::Table,
+            Part::Frame(_) => true,
+            _ => false,
+        }
+    }
+}
+
+/// How far from a title a table of its own can stand, in paragraphs.
+const FAR: usize = 3;
+/// The most bytes of a table that holds nothing but letters.
+const FRAME: usize = 2000;
+
+impl Titles {
+    pub fn read(doc: &Document) -> Self {
+        let mut titles = Self {
+            tables: vec![Vec::new(); doc.tables.len()],
+            pairs: Vec::new(),
+        };
+        if !doc.blocks.iter().any(|block| block.kind == Kind::Caption) {
+            return titles;
+        }
+        let charts = Charts::read(doc);
+        let row = Row {
+            places: places(doc, &charts),
+            sure: doc.pictures.is_some(),
+        };
+        let mut taken = HashSet::new();
+        let kinds = [Named::Table, Named::Picture, Named::Either, Named::Text];
+        let sides = kinds.map(|named| Some((named, true))).into_iter();
+        let rest = kinds.map(|named| Some((named, false)));
+        for round in std::iter::once(None).chain(sides).chain(rest) {
+            let pairs = match round {
+                None => row.certain(),
+                Some((named, true)) => row.pairs(named, &taken),
+                Some((named, false)) => row.left(named, &taken),
+            };
+            for (title, at) in pairs {
+                if !taken.contains(&title) && taken.insert(at) {
+                    taken.insert(title);
+                    titles.give(doc, &charts, &row.places, title, at);
+                }
+            }
+        }
+        // A chart says itself what it shows.
+        for (&table, &line) in &charts.lines {
+            if titles.tables[table].is_empty() {
+                titles.add(doc, table, line, None);
+            }
+        }
+        titles.pairs.sort_unstable();
+        titles
+    }
+
+    fn give(&mut self, doc: &Document, charts: &Charts, places: &[Place], from: usize, at: usize) {
+        let place = &places[at];
+        let Some(title) = places[from].block else {
+            return;
+        };
+        // The next text of a slide can be any other text box.
+        let slide = matches!(place.source, Source::Slide { .. });
+        let between = places.get(from + 1).filter(|_| from + 2 == at && !slide);
+        let line = between.filter(|between| between.part == Part::Line);
+        let line = line.and_then(|line| line.block);
+        match place.part {
+            Part::Table(table) | Part::Frame(table) => self.add(doc, table, title, line),
+            Part::Picture(Some(first)) => {
+                for &table in &charts.tables[&first] {
+                    self.add(doc, table, title, line);
+                }
+            }
+            _ => self.pairs.extend(place.block.map(|shown| Pair {
+                shown,
+                title,
+                line: None,
+            })),
+        }
+    }
+
+    fn add(&mut self, doc: &Document, table: usize, title: usize, line: Option<usize>) {
+        self.tables[table] = [title].into_iter().chain(line).collect();
+        self.pairs.push(Pair {
+            shown: doc.tables[table].start_block,
+            title,
+            line,
+        });
+    }
+
+    /// The blocks of the title of `doc.tables[at]`. None for a table without a title.
+    pub fn of(&self, at: usize) -> &[usize] {
+        self.tables.get(at).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The tables, pictures and titles of a document in their order.
+struct Row<'a> {
+    places: Vec<Place<'a>>,
+    /// Whether the reader says where pictures without words stand.
+    sure: bool,
+}
+
+impl Row<'_> {
+    /// The place below or above another one.
+    fn next(&self, at: usize, up: bool) -> Option<usize> {
+        let next = if up { at.checked_sub(1)? } else { at + 1 };
+        let place = self.places.get(next)?;
+        same_area(place.source, self.places[at].source).then_some(next)
+    }
+
+    /// The table or picture right below or above a title. A short line can stand below the title.
+    fn beside(&self, at: usize, named: Named, up: bool) -> Option<usize> {
+        let mut next = self.next(at, up)?;
+        if !up && self.places[next].part == Part::Line {
+            next = self.next(next, up)?;
+        }
+        self.places[next].holds(named).then_some(next)
+    }
+
+    /// Whether a place is a table or a picture that has no title yet.
+    fn holds_no_title(&self, at: usize, taken: &HashSet<usize>) -> bool {
+        self.places[at].holds(Named::Either) && !taken.contains(&at)
+    }
+
+    /// The table or picture without a title that touches a title on this side.
+    fn free(&self, at: usize, up: bool, taken: &HashSet<usize>) -> Option<usize> {
+        self.next(at, up)
+            .filter(|&next| self.holds_no_title(next, taken))
+    }
+
+    /// The titles of this kind.
+    fn titles(&self, named: Named) -> impl Iterator<Item = usize> {
+        let titles = self.places.iter().enumerate();
+        titles.filter_map(move |(at, place)| (place.part == Part::Title(named)).then_some(at))
+    }
+
+    /// The titles that are part of a table or stand in one paragraph with a picture or a chart.
+    fn certain(&self) -> Vec<(usize, usize)> {
+        let pair = |at: usize| {
+            let (one, next) = (&self.places[at - 1], &self.places[at]);
+            let (a, b) = (one.element?, next.element?);
+            match (one.part, next.part) {
+                // The shared reader puts a picture behind its own paragraph.
+                (Part::Title(_), Part::Picture(None)) if self.sure && a + 1 == b => {
+                    Some((at - 1, at))
+                }
+                (Part::Title(_), _) if next.holds(Named::Either) && a == b => Some((at - 1, at)),
+                (_, Part::Title(_)) if one.holds(Named::Either) && a == b => Some((at, at - 1)),
+                _ => None,
+            }
+        };
+        (1..self.places.len()).filter_map(pair).collect()
+    }
+
+    /// Whether the titles of this kind stand below what they name, and whether anything says so.
+    fn habit(&self, named: Named, taken: &HashSet<usize>) -> (bool, bool) {
+        let mut above = 0;
+        let mut below = 0;
+        for at in self.titles(named) {
+            // A picture can be made as a table.
+            let has = |up: bool| {
+                self.beside(at, named, up).is_some()
+                    || named == Named::Picture && self.free(at, up, taken).is_some()
+            };
+            match (has(true), has(false)) {
+                (true, false) => above += 1,
+                (false, true) => below += 1,
+                _ => {}
+            }
+        }
+        // Where nothing tells, the title of a table stands above it and that of a picture below.
+        let up = above > below || above == below && named == Named::Picture;
+        (up, above != below)
+    }
+
+    /// The titles of this kind, each with the table or picture that it names.
+    fn pairs(&self, named: Named, taken: &HashSet<usize>) -> Vec<(usize, usize)> {
+        let slides = self
+            .places
+            .iter()
+            .any(|p| matches!(p.source, Source::Slide { .. }));
+        if slides {
+            return self.alone(named);
+        }
+        let (up, told) = self.habit(named, taken);
+        let choose = |at: usize| {
+            let (above, below) = (self.beside(at, named, true), self.beside(at, named, false));
+            let part = |place: Option<usize>| place.map(|place| self.places[place].part);
+            let (above, below) = match (part(above), part(below)) {
+                // The title of a table names no pictures if it can name a table.
+                (Some(Part::Table(_)), Some(Part::Frame(_))) if !told && named == Named::Table => {
+                    (above, above)
+                }
+                // The words do not say which of the two kinds they number.
+                (Some(Part::Picture(_) | Part::Chart), Some(_))
+                    if !told && named != Named::Picture =>
+                {
+                    (None, None)
+                }
+                _ => (above, below),
+            };
+            Some((at, if up { above } else { below }?))
+        };
+        self.titles(named).filter_map(choose).collect()
+    }
+
+    /// The titles of slides that have one title of this kind and one table or picture for it. The
+    /// order of the blocks does not say what stands above and what below on a slide.
+    fn alone(&self, named: Named) -> Vec<(usize, usize)> {
+        let mut slides: HashMap<usize, (Vec<usize>, Vec<usize>)> = HashMap::new();
+        for (at, place) in self.places.iter().enumerate() {
+            let Source::Slide { slide } = place.source else {
+                continue;
+            };
+            if place.part == Part::Title(named) {
+                slides.entry(*slide).or_default().0.push(at);
+            } else if place.holds(named) {
+                slides.entry(*slide).or_default().1.push(at);
+            }
+        }
+        let pairs = slides.into_values();
+        pairs
+            .filter_map(|(titles, shown)| match (&titles[..], &shown[..]) {
+                ([title], [shown]) => Some((*title, *shown)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The titles that name nothing yet although something without a title touches them. Only where
+    /// the reader shows every picture is it sure that none stands between.
+    fn left(&self, named: Named, taken: &HashSet<usize>) -> Vec<(usize, usize)> {
+        if !self.sure {
+            return Vec::new();
+        }
+        let (up, _) = self.habit(named, taken);
+        let choose = |at: usize| {
+            // A picture can be made as a table, and a table can be a picture.
+            if let Some(next) = self.free(at, up, taken) {
+                return Some((at, next));
+            }
+            // This title stands on the other side than the rest, so nothing for it is on theirs.
+            let far = std::iter::successors(self.next(at, up), |&next| self.next(next, up));
+            let alone = !far.take(FAR).any(|next| self.holds_no_title(next, taken));
+            Some((at, self.free(at, !up, taken).filter(|_| alone)?))
+        };
+        let left = self.titles(named).filter(|at| !taken.contains(at));
+        left.filter_map(choose).collect()
+    }
+}
+
+/// The charts of a document with values. A line of their own stands above these.
+#[derive(Default)]
+struct Charts {
+    /// All tables of a chart, by the first.
+    tables: HashMap<usize, Vec<usize>>,
+    /// The first table of each table of a chart.
+    first: HashMap<usize, usize>,
+    /// The block with the line, by the first table.
+    lines: HashMap<usize, usize>,
+    /// How the lines of the charts without values begin, up to the word "chart".
+    bare: HashSet<String>,
+}
+
+impl Charts {
+    /// Whether this is the line of a chart without values, such as "Bar chart: Boats".
+    fn tells(&self, text: &str) -> bool {
+        const CHART: &str = "chart";
+        !self.bare.is_empty() && {
+            let line = text.to_lowercase();
+            let end = line.find(CHART).map(|at| at + CHART.len());
+            end.is_some_and(|end| self.bare.contains(&line[..end]))
+        }
+    }
+
+    fn read(doc: &Document) -> Self {
+        let mut charts = Self::default();
+        let records = doc.metadata.fields.get("charts");
+        for record in records.and_then(|v| v.as_array()).into_iter().flatten() {
+            let tables = record.get("tables").and_then(|v| v.as_array());
+            let tables = tables.into_iter().flatten();
+            let tables: Vec<_> = tables
+                .filter_map(|v| usize::try_from(v.as_u64()?).ok())
+                .filter(|&table| table < doc.tables.len())
+                .collect();
+            let Some(&first) = tables.first() else {
+                let kinds = record.get("kind").and_then(|v| v.as_str());
+                let kinds = kinds.unwrap_or_default().to_lowercase();
+                let kinds = match kinds.rsplit_once(", ") {
+                    Some((most, last)) => format!("{most} and {last}"),
+                    None => kinds,
+                };
+                charts.bare.insert(format!("{kinds} chart").trim().into());
+                continue;
+            };
+            let line = doc.tables[first].start_block.checked_sub(1);
+            if let Some(line) = line.filter(|&line| doc.blocks[line].kind == Kind::Caption) {
+                charts.lines.insert(first, line);
+            }
+            charts
+                .first
+                .extend(tables.iter().map(|&table| (table, first)));
+            charts.tables.insert(first, tables);
+        }
+        charts
+    }
+}
+
+/// The tables, pictures and titles of a document in their order, and what stands between them.
+fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
+    let lines: HashSet<_> = charts.lines.values().copied().collect();
+    let mut places: Vec<Place> = Vec::new();
+    let mut tables = doc.tables.iter().enumerate().peekable();
+    let mut pictures = doc.pictures.iter().flatten().copied().peekable();
+    let mut pictured = None;
+    let mut next = 0;
+    while let Some(block) = doc.blocks.get(next) {
+        let at = next;
+        next += 1;
+        let element = match block.source {
+            Source::Element { element } => Some(element),
+            _ => None,
+        };
+        let mut place = |part: Part, block: Option<usize>, element: Option<usize>, source| {
+            places.push(Place {
+                part,
+                block,
+                element,
+                source,
+            });
+        };
+        while let Some(picture) = pictures.next_if(|&picture| Some(picture) <= element) {
+            pictured = Some(picture);
+            if Some(picture) < element {
+                place(Part::Picture(None), None, Some(picture), &block.source);
+            }
+        }
+        // Whether it stands in an element with a picture, and is the first block of it.
+        let own = element.is_some() && pictured == element;
+        let first = own
+            && !matches!(at.checked_sub(1).map(|at| &doc.blocks[at].source), Some(Source::Element { element: before }) if Some(*before) == element);
+        while tables.next_if(|(_, t)| t.start_block < at).is_some() {}
+        let table = tables.next_if(|(_, t)| t.start_block == at && t.end_block > at);
+        let part = if let Some((index, table)) = table {
+            next = table.end_block;
+            // A table in a cell belongs to the table around it.
+            if table.parent_cell.is_some() {
+                continue;
+            }
+            match charts.first.get(&index) {
+                Some(first) if *first == index => Part::Picture(Some(index)),
+                Some(_) => continue,
+                None if titled(doc, table) => Part::Titled,
+                None if own || frames(doc, table) => Part::Frame(index),
+                None => Part::Table(index),
+            }
+        } else {
+            let text = doc.block_text(block).unwrap_or_default().trim();
+            if first {
+                place(Part::Picture(None), None, element, &block.source);
+            }
+            match block.kind {
+                _ if lines.contains(&at) => continue,
+                Kind::Image => Part::Picture(None),
+                Kind::Caption => {
+                    match title(text) {
+                        _ if charts.tells(text) => Part::Chart,
+                        Some((named, _)) => Part::Title(named),
+                        // A sentence that begins with "Table 1".
+                        None if caption(text) => Part::Other,
+                        None => Part::Title(Named::Either),
+                    }
+                }
+                // The words of a picture, and what stands in the flow of the text where a section
+                // begins or ends.
+                _ if own
+                    || matches!(block.source, Source::Header { .. } | Source::Footer { .. }) =>
+                {
+                    continue;
+                }
+                Kind::Text if is_line(text) => {
+                    let says = text.contains(char::is_alphanumeric);
+                    place(Part::Line, says.then_some(at), element, &block.source);
+                    continue;
+                }
+                _ => Part::Other,
+            }
+        };
+        place(part, Some(at), element, &block.source);
+    }
+    places
+}
+
+/// Whether the cells of a table hold nothing but letters, each another one.
+fn frames(doc: &Document, table: &Table) -> bool {
+    let ends = (
+        doc.blocks[table.start_block].start,
+        doc.blocks[table.end_block - 1].end,
+    );
+    let Some(text) = doc
+        .content
+        .get(ends.0..ends.1)
+        .filter(|text| text.len() <= FRAME)
+    else {
+        return false;
+    };
+    let mut seen = HashSet::new();
+    lines(text).all(|line| {
+        let letters = line.trim_matches(|c: char| !c.is_alphanumeric());
+        letters.is_empty()
+            || letters.chars().all(char::is_alphabetic)
+                && letters.chars().nth(3).is_none()
+                && seen.insert(letters)
+    })
+}
+
+/// Whether the first words in a table are the title of a table.
+fn titled(doc: &Document, table: &Table) -> bool {
+    let text = doc.block_text(&doc.blocks[table.start_block]);
+    let first = lines(text.unwrap_or_default()).find(|line| !line.trim().is_empty());
+    first
+        .and_then(title)
+        .is_some_and(|title| title.0 == Named::Table)
+}
+
+/// The lines in the cells of a table that is written in Markdown or HTML.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let texts = text
+        .split('<')
+        .enumerate()
+        .map(|(at, part)| match part.split_once('>') {
+            Some((_, text)) if at > 0 => text,
+            _ => part,
+        });
+    texts.flat_map(|text| text.split(['|', '\n']))
+}

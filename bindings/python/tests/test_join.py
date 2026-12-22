@@ -1,6 +1,7 @@
 """Small neighbouring passages join within one area. Every block stays cited once, in order."""
 
 import doctwill
+import pytest
 from doctwill._join import join
 from doctwill._native import count_tokens
 from doctwill.agent import AgentDocument
@@ -63,8 +64,8 @@ def test_passages_of_two_sheets_or_two_drawing_layers_never_join():
     assert [c.text for c in chunks] == ["Notes", "Notes", "Walls", "Doors"]
 
 
-def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces():
-    title = "**Le valvole**"
+@pytest.mark.parametrize("title", ["**Le valvole**", " ".join(["Così si legge nel manuale"] * 12) + ":"])
+def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces(title):
     first, second = " ".join(["La pompa lavora."] * 10), " ".join(["La valvola chiude."] * 10)
 
     def texts(size, heads=(None, None), key="page"):

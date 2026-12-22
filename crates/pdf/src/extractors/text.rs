@@ -3490,6 +3490,8 @@ pub struct TextExtractor<'doc> {
     /// `span_fonts`: the character spacing (`Tc`), where it is wide enough to
     /// part a sign from its letter.
     spacing_after: HashMap<usize, f32>,
+    /// The raised and lowered runs of the body, found before the snap.
+    raised: Option<super::raised::Scripts>,
     /// Simple Arabic runs with increasing origins, by original span number.
     arabic_runs: HashMap<usize, bool>,
     /// Spans whose own glyphs proved shaped Arabic in visual order.
@@ -3599,6 +3601,7 @@ impl<'doc> TextExtractor<'doc> {
             tj_span_buffer: None, // No buffer initially
             span_fonts: Vec::new(),
             spacing_after: HashMap::new(),
+            raised: None,
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
@@ -4458,6 +4461,11 @@ impl<'doc> TextExtractor<'doc> {
         Ok(self.read_spans(content_stream, false)?.0)
     }
 
+    /// The raised and lowered runs of the body that was read last.
+    pub(crate) fn take_raised(&mut self) -> Option<super::raised::Scripts> {
+        self.raised.take()
+    }
+
     /// The page reader lays out separately placed drawings as blocks. A
     /// caller asking for just spans still receives all the visible text.
     pub(crate) fn read_spans(
@@ -4571,6 +4579,8 @@ impl<'doc> TextExtractor<'doc> {
         // output like `"1,2 ★ 3,4 5 / Chibueze, …"` instead of
         // `"Chibueze,1,2★ Caleb,3,4† …"`.
         scripts::open_lines(&mut self.spans, &self.spacing_after);
+        // The heights are lost with the snap.
+        self.raised = super::raised::find(&self.spans, &self.spacing_after);
         self.snap_superscript_baselines();
 
         self.sort_spans_by_reading_order();
@@ -8256,6 +8266,10 @@ impl<'doc> TextExtractor<'doc> {
                 self.state_stack.current_mut().leading = leading;
             }
             Operator::Ts { rise } => {
+                // An index and the exponent behind it are two runs.
+                if self.state_stack.current().text_rise != rise {
+                    self.flush_tj_span_buffer()?;
+                }
                 self.state_stack.current_mut().text_rise = rise;
             }
             Operator::Tr { render } => {
