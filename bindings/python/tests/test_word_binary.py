@@ -202,6 +202,24 @@ def test_a_word_97_file_with_many_symbols(tmp_path, wide):
     assert shown == signs if wide else shown[:12] == signs[:12] and set(shown[12:]) == {"\ufffd"}
 
 
+@pytest.mark.parametrize("wide", [False, True])
+def test_control_characters_of_a_word_97_file_draw_nothing(tmp_path, wide):
+    path = tmp_path / "column.doc"
+    body = "Two columns\rBefore the end\x0eafter it\r\x0eA new column\rPage -\0- of\0\0two\0\r\0\0\rThe end\r"
+    path.write_bytes(word_97({BODY: [(body, b"")]}, wide=wide))
+    lines = [line for line in doctwill.load(path).content.split("\n") if line]
+    assert lines == [
+        "# Two columns",
+        "Before the end",
+        "after it",
+        "A new column",
+        "Page -- of two",
+        "The end",
+    ]
+    [result] = doctwill.ingest(str(path))
+    assert not [c for text, _ in result.records() for c in text if c < " " and c not in "\n\t"]
+
+
 def note(kind, text, properties=b"", mark="", by=0):
     """A run that refers to a note, for `noted`. The text of the note can be a list of runs."""
     return kind, text, properties, mark, by
