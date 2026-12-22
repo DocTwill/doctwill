@@ -24,6 +24,8 @@ pub(super) struct Found {
     pub hidden: usize,
     /// Pictures that the document does not show.
     pub pictures: usize,
+    /// Text-bearing shapes or diagrams that the document does not show.
+    pub shapes: usize,
     /// Even pages have headers and footers of their own.
     pub even: bool,
     /// Parts with text that the package names and does not have, or that hold no text at all.
@@ -46,10 +48,9 @@ pub(super) fn prepare(
     limits: &doctwill_core::Limits,
 ) -> Result<Option<Vec<u8>>> {
     const PART: &str = "word/document.xml";
-    let skipped = &mut found.skipped;
     let xml = match package::text(package, PART) {
         Err(error @ Error::Limit(..)) => {
-            skipped.push(format!(
+            found.skipped.push(format!(
                 "Automatic numbers and tables of {PART} skipped: {error}"
             ));
             return Ok(None);
@@ -83,6 +84,17 @@ pub(super) fn prepare(
     let chunked = found.chunks.rewrite(package, PART, &xml, limits)?;
     rewritten |= chunked.is_some();
     let xml = chunked.unwrap_or(xml);
+    // Remove hidden pictures and text-bearing shapes before lifting boxes,
+    // joining vanished paragraphs, numbering lists or rewriting links so
+    // nothing inside a hidden shape alters numbering or overlaps later edits.
+    let hidden_cuts =
+        crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+    let xml = if hidden_cuts.is_empty() {
+        xml
+    } else {
+        rewritten = true;
+        package::splice(&xml, hidden_cuts)
+    };
     // The text boxes of list items follow their paragraph, as those of others.
     let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
@@ -95,7 +107,12 @@ pub(super) fn prepare(
     let joined = super::marks::join(&xml, &mut found.hidden);
     rewritten |= joined.is_some();
     let xml = joined.unwrap_or(xml);
-    let notes = crate::word_pictures::notes(package, &mut found.pictures, &mut found.lost);
+    let notes = crate::word_pictures::notes(
+        package,
+        &mut found.pictures,
+        &mut found.shapes,
+        &mut found.lost,
+    );
     let mut parts = HashMap::new();
     for (name, xml, cut) in notes {
         let edited = !cut.is_empty();
@@ -126,15 +143,8 @@ pub(super) fn prepare(
             parts.insert(name, xml);
         }
     }
-    let (even, margins) = super::margins::prepare(
-        package,
-        &xml,
-        &mut found.hidden,
-        &mut found.pictures,
-        media,
-        limits,
-        &mut content,
-    )?;
+    let (even, margins) =
+        super::margins::prepare(package, &xml, found, media, limits, &mut content)?;
     found.even = even;
     for (name, xml) in margins {
         match xml {
@@ -153,12 +163,20 @@ pub(super) fn prepare(
                 (edits, used) = align_rows(&doc, available, max_cells)?.ok_or_else(exceeded)?;
             }
             Err(error @ Error::Limit(..)) => {
-                skipped.push(format!("Omitted table columns of {PART} skipped: {error}"));
+                found
+                    .skipped
+                    .push(format!("Omitted table columns of {PART} skipped: {error}"));
             }
             Err(_) => {}
         }
     }
-    let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
+    let numbers = numbering::markers(
+        package,
+        &xml,
+        available - used,
+        &mut found.skipped,
+        &mut parts,
+    )?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
     if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
@@ -166,7 +184,9 @@ pub(super) fn prepare(
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
             Err(error @ Error::Limit(..)) => {
-                skipped.push(format!("Note settings of {SETTINGS} skipped: {error}"));
+                found
+                    .skipped
+                    .push(format!("Note settings of {SETTINGS} skipped: {error}"));
                 None
             }
             Err(_) => None,
@@ -180,12 +200,6 @@ pub(super) fn prepare(
         edits.extend(custom);
     }
     edits.extend(nested_links(&xml));
-    // No one reads, extracts or describes a picture that the document hides.
-    edits.extend(crate::word_pictures::hidden(
-        package,
-        &xml,
-        &mut found.pictures,
-    ));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
     let diagram_names: Vec<String> = package

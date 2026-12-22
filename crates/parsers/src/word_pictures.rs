@@ -123,6 +123,8 @@ struct Open {
     start: usize,
     /// How many pictures the part had before the element began.
     pictures: usize,
+    /// How many text-bearing shapes/diagrams the part had before the element began.
+    shapes: usize,
     cut: bool,
 }
 
@@ -151,11 +153,12 @@ fn cut(open: &mut [Open], at: usize) {
 type Cuts = Vec<(Range<usize>, String)>;
 
 /// The parts of the notes and comments of a document, as its relationships
-/// name them, with the edits that take out the pictures that they hide. A
-/// part that cannot be read stays as it is.
+/// name them, with the edits that take out the pictures and text-bearing shapes
+/// that they hide. A part that cannot be read stays as it is.
 pub(crate) fn notes<R: Read + Seek>(
     package: &mut ZipArchive<R>,
-    count: &mut usize,
+    pictures: &mut usize,
+    shapes: &mut usize,
     lost: &mut Vec<String>,
 ) -> Vec<(String, String, Cuts)> {
     const KINDS: [&str; 3] = ["/footnotes", "/endnotes", "/comments"];
@@ -191,31 +194,34 @@ pub(crate) fn notes<R: Read + Seek>(
                 continue;
             }
         };
-        let edits = hidden(package, &xml, count);
+        let edits = hidden(package, &xml, pictures, shapes);
         parts.push((name, xml, edits));
     }
     parts
 }
 
-/// The edits that take the pictures that Word does not show out of a part,
-/// and how many pictures they take: a drawing or a group counts once.
+/// The edits that take the pictures and text-bearing shapes that Word does not
+/// show out of a part, and how many of each they take: a drawing or a group
+/// counts once.
 pub(crate) fn hidden<R: Read + Seek>(
     package: &mut ZipArchive<R>,
     xml: &str,
-    count: &mut usize,
+    pictures: &mut usize,
+    shapes: &mut usize,
 ) -> Vec<(Range<usize>, String)> {
-    hidden_objects(package, xml, count, false)
+    hidden_objects(package, xml, pictures, shapes, false)
 }
 
 /// Apply the same run, style and shape visibility to media with no poster.
 pub(crate) fn hidden_media<R: Read + Seek>(package: &mut ZipArchive<R>, xml: &str) -> Cuts {
-    hidden_objects(package, xml, &mut 0, true)
+    hidden_objects(package, xml, &mut 0, &mut 0, true)
 }
 
 fn hidden_objects<R: Read + Seek>(
     package: &mut ZipArchive<R>,
     xml: &str,
-    count: &mut usize,
+    pic_count: &mut usize,
+    shape_count: &mut usize,
     media: bool,
 ) -> Cuts {
     if !["drawing", "pict", "object"]
@@ -233,7 +239,10 @@ fn hidden_objects<R: Read + Seek>(
     }
     let mut reader = Reader::from_str(xml);
     let (mut open, mut edits): (Vec<Open>, Vec<_>) = (Vec::new(), Vec::new());
-    let (mut pictures, mut taken) = (0usize, 0usize);
+    let (mut pictures, mut shapes) = (0usize, 0usize);
+    let (mut taken_pictures, mut taken_shapes) = (0usize, 0usize);
+    let (mut textbox_depth, mut deleted_depth) = (0usize, 0usize);
+    let mut in_t = false;
     loop {
         let start = reader.buffer_position() as usize;
         // Markup that this pass cannot read stays with the shared reader.
@@ -244,13 +253,49 @@ fn hidden_objects<R: Read + Seek>(
         let (tag, empty) = match &event {
             Event::Start(tag) => (tag, false),
             Event::Empty(tag) => (tag, true),
+            Event::Text(text) if in_t && textbox_depth > 0 && deleted_depth == 0 => {
+                if !text.as_ref().trim().is_empty() {
+                    shapes += 1;
+                }
+                continue;
+            }
+            Event::CData(text) if in_t && textbox_depth > 0 && deleted_depth == 0 => {
+                if !text.as_ref().trim().is_empty() {
+                    shapes += 1;
+                }
+                continue;
+            }
+            Event::GeneralRef(_) if in_t && textbox_depth > 0 && deleted_depth == 0 => {
+                shapes += 1;
+                continue;
+            }
             Event::End(_) => {
                 let Some(element) = open.pop() else {
                     return Vec::new();
                 };
-                if element.cut && pictures > element.pictures {
-                    edits.push((element.start..end, String::new()));
-                    taken += 1;
+                match element.name.as_str() {
+                    "txbxContent" | "textbox" | "txBody" => {
+                        textbox_depth = textbox_depth.saturating_sub(1);
+                    }
+                    "del" | "moveFrom" => {
+                        deleted_depth = deleted_depth.saturating_sub(1);
+                    }
+                    "t" => in_t = false,
+                    _ => {}
+                }
+                if element.cut {
+                    let has_pic = pictures > element.pictures;
+                    let has_shape = !media && shapes > element.shapes;
+                    if has_pic || has_shape {
+                        edits.push((element.start..end, String::new()));
+                        if deleted_depth == 0 {
+                            if has_pic {
+                                taken_pictures += 1;
+                            } else {
+                                taken_shapes += 1;
+                            }
+                        }
+                    }
                 }
                 continue;
             }
@@ -298,6 +343,10 @@ fn hidden_objects<R: Read + Seek>(
                 role = Role::Holder;
             }
             "blip" | "imagedata" => pictures += 1,
+            "relIds" if !media && deleted_depth == 0 => shapes += 1,
+            "txbxContent" | "textbox" | "txBody" if !empty => textbox_depth += 1,
+            "del" | "moveFrom" if !empty => deleted_depth += 1,
+            "t" if !empty && textbox_depth > 0 => in_t = true,
             "audioFile" | "videoFile" | "quickTimeFile" | "wavAudioFile" | "media" | "snd"
             | "sndTgt"
                 if media =>
@@ -317,8 +366,8 @@ fn hidden_objects<R: Read + Seek>(
                     false => Some(p),
                 });
                 if let Some(object) = object {
-                    // The picture of a drawing hides the drawing; one of a
-                    // group hides itself.
+                    // The picture or shape of a drawing hides the drawing; one
+                    // of a group hides itself.
                     let whole = object
                         .checked_sub(1)
                         .is_some_and(|p| open[p].name == "graphicData");
@@ -335,7 +384,9 @@ fn hidden_objects<R: Read + Seek>(
         // goes with it, or the shape alone when it is one of a group.
         let invisible = attribute(tag, "style").is_some_and(|style| {
             let style: String = style.split_whitespace().collect();
-            style.to_ascii_lowercase().contains("visibility:hidden")
+            style
+                .split(';')
+                .any(|decl| decl.eq_ignore_ascii_case("visibility:hidden"))
         });
         let mut own_cut = false;
         if invisible && open.iter().any(|o| o.role == Role::Holder) {
@@ -366,6 +417,7 @@ fn hidden_objects<R: Read + Seek>(
                 role,
                 start,
                 pictures,
+                shapes,
                 cut: own_cut,
             });
         }
@@ -373,6 +425,7 @@ fn hidden_objects<R: Read + Seek>(
     if !open.is_empty() {
         return Vec::new();
     }
-    *count += taken;
+    *pic_count += taken_pictures;
+    *shape_count += taken_shapes;
     edits
 }

@@ -282,6 +282,7 @@ fn read(
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
+            crate::visibility::left_out(out, "shapes", found.shapes);
             let nested = found.nested;
             if nested > 0 {
                 out.warn(format!("Tables nested more than {} levels deep: {nested}. Their text was read as paragraphs of the cell around them.", nesting::DEPTH));
