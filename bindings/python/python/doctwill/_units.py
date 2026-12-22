@@ -80,8 +80,9 @@ _KEPT_CHARACTERS = 1 << 24
 _ordinary = count_tokens
 
 
-def counter():
-    """count_tokens for one passage, each text counted once while the limits allow; `token_ends` with it."""
+def counter(headings=()):
+    """count_tokens for one passage, each text counted once while the limits allow; `token_ends` with it. A line that is one
+    of the `headings` counts without its signs: a unit is as long as its index text may be, which has none."""
     kept: dict[str, int] = {}
     held = 0
     # Distinct rows often share the same words and punctuation. Reuse
@@ -90,6 +91,8 @@ def counter():
 
     def measure(value):
         nonlocal held
+        if value in headings:
+            value = heading_text(value)
         found = kept.get(value)
         if found is None:
             found = count(value) if value else 0
@@ -157,18 +160,20 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # A passage that shows the text beside its table: the search finds each of them for itself.
     spot = shared(packet)
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
+    marked = getattr(packet, "_headings", ())
+    plain = unsigned(text, marked)
     merged = packet.get("kind") == "table" and _ADDRESS.search(text) is not None
     # The index text of a table leaves out its marks and amounts. A hit gives them, so that they count too. A macro is
     # searched by the short words for its steps, and its hit gives the code.
     fits = not long and all(
         len(t.encode()) <= size or count_tokens(t) <= size
-        for t in ((primary, text) if packet.get("kind") != "procedure" and primary != text else (primary,))
+        for t in ((primary, plain) if packet.get("kind") != "procedure" and primary != plain else (primary,))
     )
     fits = fits and len(set(slide.values())) < 2
     if fits and spot is None:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
-    tokens = measure or counter()
+    tokens = measure or counter(marked)
 
     # A drawing's lettering in its index form, place for place (`ChunkPacket._lettering`): a unit takes its
     # stretch from it, so that a line cut between units is lowered as the whole line is.
@@ -260,7 +265,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         groups = {i: names for i, names in groups.items() if top <= i < below}
     # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
     # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
-    headings = () if spans else getattr(packet, "_headings", ())
+    headings = () if spans else marked
     context = [
         a < b
         and (

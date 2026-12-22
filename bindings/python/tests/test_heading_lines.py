@@ -2,6 +2,8 @@
 
 import doctwill
 import pytest
+from doctwill._units import place, units
+from doctwill.layers import ChunkPacket
 from pptx import Presentation
 
 COAL = "The depot at Aldby stores coal for the winter, and the yard behind it holds peat."
@@ -93,3 +95,20 @@ def test_a_unit_names_its_own_section_also_in_a_passage_that_begins_inside_a_par
                 assert unit["text"].startswith("Barns\n") and unit["excerpt"].startswith("# Barns\n")
                 seen += 1
     assert seen
+
+
+def test_the_signs_of_headings_take_no_room_of_a_unit():
+    # A unit holds 384 tokens of what is searched, and the signs are not: it ends where it would end without them.
+    def stretches(signs, words):
+        heads = [f"{signs}The yard {n}" for n in range(6)]
+        blocks = {f"g{n}": f"{n}" + " cart" * (words if n % 2 else 100) for n in range(6)}
+        text = "\n".join(f"{head}\n{block}" for head, block in zip(heads, blocks.values(), strict=True))
+        packet = {"kind": "text", "text": text, "evidence": [{"id": key, "page": 1} for key in blocks]}
+        assert place(packet, blocks)
+        packet = ChunkPacket(packet, headings=set(heads) if signs else ())
+        return [text[a:b].replace("## ", "") for _, a, b, *_ in units(packet)]
+
+    found = [stretches("", words) for words in range(265, 285)]
+    # Two sections share a unit as long as there is room.
+    assert {len(parts) for parts in found} == {3, 6}
+    assert [stretches("## ", words) for words in range(265, 285)] == found
