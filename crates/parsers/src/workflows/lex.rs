@@ -83,9 +83,10 @@ pub(super) fn numeral(s: &str) -> bool {
 }
 
 pub(super) fn identifier(s: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     s.len() <= 1024
         && s.starts_with(char::is_alphabetic)
-        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && (s.bytes().all(plain) || s.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
 fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
@@ -155,7 +156,8 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             {
                 n += 1;
             }
-            if c.is_alphabetic() {
+            let small = |b: u8| b.is_ascii() && !b.is_ascii_uppercase();
+            if c.is_alphabetic() && !word.bytes().all(small) {
                 Cow::Owned(word.to_lowercase())
             } else {
                 Cow::Borrowed(word)
