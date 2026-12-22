@@ -3,7 +3,7 @@
 use super::{bands::MAX_COLUMNS, media::Pictures};
 use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
-use roxmltree::Node;
+use roxmltree::{Node, NodeId};
 use std::collections::{HashMap, HashSet};
 
 mod lists;
@@ -163,6 +163,8 @@ struct Line {
     concealing: bool,
     /// Where its first counter stands, such as the number of a table.
     counter: Option<usize>,
+    /// The marks of the notes in a link, which stand after it
+    marks: Option<String>,
 }
 
 impl Line {
@@ -276,6 +278,7 @@ pub(super) struct Styles<'a> {
     lists: Lists<'a>,
     /// Paragraph styles that belong to no list. A heading of one has no number.
     unlisted: HashSet<&'a str>,
+    notes: std::cell::RefCell<Notes>,
     /// Paragraphs and stretches of text that do not show.
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
@@ -756,6 +759,15 @@ impl<'a> Styles<'a> {
                 }
                 "tab" | "tab-stop" => line.push('\t', 1),
                 "line-break" => line.push('\n', 1),
+                "note" if worded(child) => {
+                    let mark = format!("[^{}]", self.notes.borrow_mut().label(child));
+                    line.marks
+                        .as_mut()
+                        .unwrap_or(&mut line.text)
+                        .push_str(&mark);
+                    line.open = true;
+                    aside.push(child);
+                }
                 "p" | "h" | "list" | "table" | "note" | "annotation" => aside.push(child),
                 "image" if self.pictures || self.metafiles => aside.push(child),
                 "span" if self.hides("text", child) => {
@@ -794,6 +806,7 @@ impl<'a> Styles<'a> {
                         let mut inner = Line {
                             open: line.open,
                             concealing: line.concealing,
+                            marks: Some(String::new()),
                             ..Line::default()
                         };
                         self.inline(child, &mut inner, aside, depth + 1, false)?;
@@ -801,6 +814,7 @@ impl<'a> Styles<'a> {
                         line.concealing = inner.concealing;
                         line.open = inner.open;
                         push_link(&mut line.text, &inner.text, &target);
+                        line.text.push_str(&inner.marks.unwrap_or_default());
                     } else {
                         self.inline(child, line, aside, depth + 1, false)?;
                     }
@@ -1274,6 +1288,8 @@ pub(super) fn parse(
         margin: None,
         cut_hrefs,
         above: None,
+        later: Vec::new(),
+        note: None,
     };
     if want_metafiles && let Some(pictures) = reader.pictures.as_mut() {
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
@@ -1343,6 +1359,7 @@ pub(super) fn parse(
     for node in body.children() {
         reader.block(out, node, 0)?;
     }
+    reader.notes(out, 0)?;
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, false, &mut seen_margins)?;
         reader.styles.concealed.set(
@@ -1424,9 +1441,10 @@ fn comments(page: Element<'_>) -> usize {
     count
 }
 
-/// Words in the paragraphs of a comment. Its author and date alone are none.
-fn worded(comment: Element<'_>) -> bool {
-    let mut nodes = vec![(comment, false)];
+/// Words in the paragraphs of a comment, a note or a frame. An author, a date or a number alone
+/// are none.
+fn worded(node: Element<'_>) -> bool {
+    let mut nodes = vec![(node, false)];
     while let Some((node, paragraph)) = nodes.pop() {
         if node.is_text() {
             if paragraph && node.text().is_some_and(|text| !text.trim().is_empty()) {
@@ -1457,6 +1475,50 @@ struct Reader<'a, 's, 'v, 'p> {
     cut_hrefs: HashSet<String>,
     /// The last entry of a list
     above: Option<Above>,
+    /// Notes and comments of the entries of a list. They come after it, so that it stays whole.
+    later: Vec<Element<'a>>,
+    /// The label of a note whose first paragraph comes next
+    note: Option<String>,
+}
+
+/// The labels of notes. The file holds the mark that it shows for each of them.
+#[derive(Default)]
+struct Notes {
+    labels: HashMap<NodeId, String>,
+    /// How often each mark was given, and every label given
+    given: HashMap<String, usize>,
+    taken: HashSet<String>,
+}
+
+impl Notes {
+    /// As in Word files, a later note with the same mark has it with a count, `1-2`.
+    fn label(&mut self, note: Element<'_>) -> String {
+        if let Some(label) = self.labels.get(&note.id()) {
+            return label.clone();
+        }
+        let shown = note.children().filter(|n| tag(*n) == "note-citation");
+        // The mark is plain text. An element in it could hide what it holds.
+        let shown = shown.flat_map(|n| n.children().filter(|n| n.is_text()));
+        let mut mark: String = shown.filter_map(|n| n.text()).collect();
+        // A label ends at a bracket and holds no space.
+        mark.retain(|c| !c.is_whitespace() && !"[]^".contains(c));
+        if mark.is_empty() {
+            mark = (self.labels.len() + 1).to_string();
+        }
+        let count = self.given.entry(mark.clone()).or_default();
+        let mut label = mark.clone();
+        loop {
+            *count += 1;
+            if *count > 1 {
+                label = format!("{mark}-{count}");
+            }
+            if self.taken.insert(label.clone()) {
+                break;
+            }
+        }
+        self.labels.insert(note.id(), label.clone());
+        label
+    }
 }
 
 /// An entry that was written, while nothing else follows it.
@@ -1529,6 +1591,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 
     fn block(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
+        const SILENT: [&str; 5] = [
+            "list",
+            "soft-page-break",
+            "change",
+            "change-start",
+            "change-end",
+        ];
+        if node.is_element() && !SILENT.contains(&tag(node)) {
+            self.notes(out, depth)?;
+        }
         // Sections and lists are transparent block containers. Every
         // child has its own visibility and can be visited iteratively,
         // without resetting the depth of recursive tables or text boxes.
@@ -1536,6 +1608,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
             let mut stack = vec![(node, depth, None)];
             while let Some((part, level, place)) = stack.pop() {
                 if matches!(tag(part), "p" | "h") {
+                    if place.is_none() {
+                        self.notes(out, depth)?;
+                    }
                     self.paragraph(out, part, depth, place)?;
                     continue;
                 }
@@ -1572,6 +1647,14 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "annotation" => return self.comment(out, node, depth),
             // The number of a note is in its paragraph, and deleted text is not in the document.
             "notes" | "note-citation" | "tracked-changes" => return Ok(()),
+            "note" => {
+                self.note = self.styles.notes.borrow().labels.get(&node.id()).cloned();
+                for child in node.children().filter(|n| n.is_element()) {
+                    self.block(out, child, depth + 1)?;
+                }
+                self.note = None;
+                return Ok(());
+            }
             "object" => {
                 if let Some(formula) = object_formula(node, self.styles.formulas) {
                     let source = self.source(out);
@@ -1755,6 +1838,13 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let heading = tag(node) == "h" && self.margin.is_none();
         match place {
             _ if text.is_empty() => (),
+            _ if self.note.is_some() => {
+                let mark = self.note.take().unwrap_or_default();
+                let label = label.map_or(String::new(), |label| format!("{label} "));
+                let text = format!("[^{mark}]: {label}{}", text.replace('\n', "  \n"));
+                let source = self.source(out);
+                out.block(&text, Kind::Text, source, None)?;
+            }
             Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
             _ if heading => {
                 let source = self.source(out);
@@ -1783,7 +1873,21 @@ impl<'a> Reader<'a, '_, '_, '_> {
             }
         }
         for node in aside {
-            self.block(out, node, depth + 1)?;
+            if place.is_some() && matches!(tag(node), "note" | "annotation") {
+                self.later.push(node);
+            } else {
+                self.block(out, node, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The notes and comments of lists that have ended.
+    fn notes(&mut self, out: &mut Builder, depth: usize) -> Result<()> {
+        while !self.later.is_empty() {
+            for node in std::mem::take(&mut self.later) {
+                self.block(out, node, depth + 1)?;
+            }
         }
         Ok(())
     }

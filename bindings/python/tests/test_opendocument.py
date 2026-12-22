@@ -341,7 +341,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         )
     )
     assert load("odt", body).content == (
-        "In 2019 costs rose\n\nSource: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
+        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
     )
 
 
@@ -591,6 +591,60 @@ def test_the_title_of_a_slide_heads_it():
         ("## Old way", 2, 3),
         ("## One", 2, 6),
         ("## See [the plan](https://example.org/)", 2, 7),
+    ]
+
+
+def test_notes_have_a_mark_where_the_text_names_them():
+    def note(text, mark="", kind="footnote"):
+        return (
+            f'<text:note text:note-class="{kind}"><text:note-citation>{mark}</text:note-citation>'
+            f"<text:note-body>{text}</text:note-body></text:note>"
+        )
+
+    comment = "<office:annotation>" + p("check") + "</office:annotation>"
+    off = (
+        '<style:style style:name="Off" style:family="paragraph"><style:text-properties text:display="none"/>'
+    )
+    hidden = '<text:p text:style-name="Off">secret</text:p>'
+    body = (
+        p(
+            "Steel"
+            + note(p("Grade A") + p("or better"), "1")
+            + ", <text:span>wood"
+            + note(p("Oak"), "*")
+            + "</text:span>"
+        )
+        + p("Empty" + note("<text:p/>", "2") + " note, hidden" + note(hidden, "3") + " note")
+        + f'<text:p text:style-name="Off">secret{note(p("secret"), "4")}</text:p>'
+        + p(
+            f'See <text:a {XLINK} xlink:href="https://example.org/">the {note(p("Draft"), "5")}plan</text:a>.'
+        )
+        # Lists stay whole. Their notes and comments follow them.
+        + entries(
+            entry("one" + note(entries(entry("First")), "*"), entries(entry("two" + comment))), style="Steps"
+        )
+        + "<text:soft-page-break/>"
+        + entries(entry("three" + note(p("Third"), "[ iv ]")), style="Dots")
+        + table(row("k", "v"), row("a", "1" + note(p("Rounded"), kind="endnote")))
+        + entries(entry("last" + note(p("End"), "*")))
+    )
+    doc = load("odt", body, LISTS + off + "</style:style>")
+    assert doc.content.split("\n\n") == [
+        "Steel[^1], wood[^*]",
+        "[^1]: Grade A",
+        "or better",
+        "[^*]: Oak",
+        "Empty note, hidden[^3] note",
+        "See [the plan](https://example.org/)[^5].",
+        "[^5]: Draft",
+        "1. one[^*-2]\n    a) two\n- three[^iv]",
+        "[^*-2]: - First",
+        "**Comment:** check",
+        "[^iv]: Third",
+        "| k | v |\n| --- | --- |\n| a | 1[^7] |",
+        "[^7]: Rounded",
+        "- last[^*-3]",
+        "[^*-3]: End",
     ]
 
 
