@@ -502,12 +502,10 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
-        // The run that is read next can stand on either side of this one. The
-        // runs of such a stretch hold their blanks; a word that was cut out of
-        // one knows how many letters are read before it.
-        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
-        let end = || from.1 as usize + prev.text.chars().count();
-        return from.0 != to.0 || word && end() != to.1 as usize;
+        // The run that is read next can stand on either side of this one. Each
+        // knows how many letters are read before it: a blank between them can
+        // be a run of its own, which is not part of the text.
+        return from.0 != to.0 || from.1 as usize + prev.text.chars().count() != to.1 as usize;
     }
     if prev.rtl_place.is_some() != current.rtl_place.is_some() {
         // Only one of them stands in a right-to-left stretch of the line, so a
