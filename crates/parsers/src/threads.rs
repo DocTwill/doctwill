@@ -17,6 +17,11 @@ use std::{
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
 
+/// How many of these threads would find room now beside the one of the caller.
+pub(crate) fn free(wanted: usize) -> usize {
+    Helpers::claim(wanted).0
+}
+
 /// Call `work` for each number below `count`, on the thread of the caller and on up to `wanted`
 /// others. Each thread has a state of its own. As on one thread, the first error in the order of the
 /// numbers is the answer.

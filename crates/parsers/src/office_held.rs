@@ -146,6 +146,13 @@ impl<'a> Growing<'a> {
         at
     }
 
+    /// Another text for an entry with this record and this header.
+    fn part(&mut self, record: usize, header: &Range<usize>, text: &[u8]) {
+        let at = self.header(header);
+        self.more.extend_from_slice(text);
+        self.stored(record, at, crc32fast::hash(text), text.len());
+    }
+
     /// Both headers of an entry that is now stored at `at`. The checksum and the sizes stand in one
     /// row in either of them, behind the flags, the method and the times.
     fn stored(&mut self, record: usize, at: usize, crc: u32, size: usize) {
@@ -163,11 +170,16 @@ impl<'a> Growing<'a> {
         header[14..26].copy_from_slice(&record[16..28]);
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    /// The directory behind the entries. More of them can follow, with a directory of their own.
+    fn close(&mut self) {
         let start = (self.len() as u32).to_le_bytes();
         let end = self.directory.len() - END;
         self.directory[end + 16..end + 20].copy_from_slice(&start);
         self.more.extend_from_slice(&self.directory);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.close();
         self.more
     }
 }
@@ -308,6 +320,19 @@ fn entry(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<En
         size: size as usize,
         crc,
     })
+}
+
+/// How long the XML parts in a folder are together, if the package is an ordinary one.
+pub(super) fn markup(bytes: View<'_>, folder: &[u8]) -> Option<u64> {
+    let (_, records) = directory(bytes)?;
+    let mut total = 0;
+    for at in records {
+        let file = name(bytes, at)?.strip_prefix(folder);
+        if file.is_some_and(|file| file.ends_with(b".xml")) {
+            total += u64::from(u32_at(bytes.rest(at)?, 24)?);
+        }
+    }
+    Some(total)
 }
 
 /// The parts worth holding, if there are any.
@@ -828,13 +853,35 @@ impl Places {
         let Joined { file, more, .. } = package;
         let mut to = Growing::new(&file, more.into(), self.directory, room.sum(), 0);
         for (record, header, name) in &self.entries {
-            let at = to.header(header);
-            let text = parts[name].as_bytes();
-            to.more.extend_from_slice(text);
-            to.stored(*record, at, crc32fast::hash(text), text.len());
+            to.part(*record, header, parts[name].as_bytes());
         }
         let more = to.finish();
         Joined::new(file, more.into())
+    }
+
+    /// Copies of the package that have each another text in the place of these parts. They stand one
+    /// behind the other and share all else. The package itself still ends where it did.
+    pub fn copies(&self, package: &mut Joined<Bytes>, texts: &[String]) -> Vec<Joined<Bytes>> {
+        let Joined { file, more, .. } = std::mem::take(package);
+        let (own, directory) = (more.len(), file.len() + more.len() - self.directory);
+        let headers: usize = self.entries.iter().map(|(_, header, _)| header.len()).sum();
+        let sizes = texts
+            .iter()
+            .map(|text| headers + text.len() * self.entries.len());
+        let room = sizes.map(|size| size + directory).sum();
+        let mut to = Growing::new(&file, more.into(), self.directory, room, 0);
+        let mut ends = Vec::with_capacity(texts.len());
+        for text in texts {
+            for (record, header, _) in &self.entries {
+                to.part(*record, header, text.as_bytes());
+            }
+            to.close();
+            ends.push(to.more.len());
+        }
+        let more = Bytes::from(to.more);
+        *package = Joined::new(file.clone(), more.slice(..own));
+        let copy = |end| Joined::new(file.clone(), more.slice(..end));
+        ends.into_iter().map(copy).collect()
     }
 }
 
@@ -1177,6 +1224,28 @@ mod tests {
     }
 
     #[test]
+    fn copies_of_a_package_differ_in_one_part_and_share_the_rest() {
+        let file = package();
+        for file in [find(&file).unwrap().hold(file.clone().into()), file.into()] {
+            let one = |text: &str| HashMap::from([("word/document.xml".to_owned(), text.into())]);
+            let mut zip = ZipArchive::new(file.view()).unwrap();
+            let places = places(&mut zip, &one("")).unwrap();
+            let texts = ["<w:p>甲</w:p>", "", "<w:p/>"].map(String::from);
+            let mut same = file.clone();
+            let copies = places.copies(&mut same, &texts);
+            assert_eq!(whole(&same), whole(&file));
+            assert_eq!(copies.len(), texts.len());
+            for (copy, text) in copies.iter().zip(&texts) {
+                assert_eq!(copy.file.as_ptr(), file.file.as_ptr());
+                assert_eq!(copy.more.as_ptr(), same.more.as_ptr());
+                let expected = whole(&places.put(file.clone(), &one(text)));
+                assert_eq!(told(&whole(copy)), told(&expected));
+                assert!(!open(&whole(copy)).has_overlapping_entries().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn parts_change_places_only_in_an_ordinary_package() {
         let file = package();
         let one = |name: &str| HashMap::from([(name.to_owned(), String::new())]);
@@ -1326,9 +1395,15 @@ mod tests {
         assert!(guessed);
         // It is the same with threads that began before, with photos that were not linked then, and
         // with those of another copy.
-        assert_eq!(thinned(&|file| Some(Photos::look(file))), (new.clone(), true));
+        assert_eq!(
+            thinned(&|file| Some(Photos::look(file))),
+            (new.clone(), true)
+        );
         assert_eq!(thinned(&|file| Some(some(file, 2))), (new.clone(), false));
-        assert_eq!(thinned(&|file| Some(some(&whole(file).into(), 9))), (new.clone(), true));
+        assert_eq!(
+            thinned(&|file| Some(some(&whole(file).into(), 9))),
+            (new.clone(), true)
+        );
         assert!(new.starts_with(&file));
         let rest = left(&photo, crc32fast::hash(&photo), photo.len()).unwrap();
         assert!(rest.starts_with(PNG) && rest.ends_with(&5008u64.to_le_bytes()));
@@ -1367,8 +1442,9 @@ mod tests {
         for (memory, notices) in [(1 << 30, 0), (4 << 20, 1)] {
             settings.limits.memory_bytes = memory;
             let old = read(&whole, &settings).to_ir();
-            let mut document = read(&file, &settings);
+            let document = read(&file, &settings);
             assert_eq!(drawn(&document.to_ir()), 3 * photo(1).len() as u64);
+            let mut document = document.into();
             let kept = Some(whole.clone());
             let new = super::super::tree(&mut document, kept, Docx, &settings, "a.docx").unwrap();
             assert_eq!(old.metadata.warnings.len(), notices);

@@ -6,6 +6,8 @@ mod boxes;
 pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
+#[path = "office_decks.rs"]
+mod decks;
 #[path = "doc_lists/mod.rs"]
 mod doc_lists;
 #[path = "office_encoding.rs"]
@@ -619,12 +621,16 @@ fn read(
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
-    let (mut whole, mut guesses) = (None, None);
+    let (mut whole, mut guesses, mut runs) = (None, None, Vec::new());
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
         (package, guesses) = held::thin(package, photos.take(), true);
-        whole = (package.more.len() > length)
-            .then(|| Joined::new(package.file.clone(), package.more.slice(..length)));
+        let thinned = package.more.len() > length;
+        // While nobody else holds the package, it grows in its place.
+        if kind == Office::Pptx {
+            runs = decks::runs(&mut package);
+        }
+        whole = thinned.then(|| Joined::new(package.file.clone(), package.more.slice(..length)));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
@@ -637,7 +643,7 @@ fn read(
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
-    let mut document = names::open(package, kind, &settings, name, &mut fixed);
+    let mut document = names::open(package, runs, kind, &settings, name, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
     if let Some(photos) = guesses.and_then(held::Guesses::wrong)
         && let Some(whole) = whole.clone()
@@ -646,7 +652,7 @@ fn read(
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
         fixed = names::Fixed::default();
-        document = names::open(package, kind, &settings, name, &mut fixed);
+        document = names::open(package, Vec::new(), kind, &settings, name, &mut fixed);
     }
     let mut document = document?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
@@ -661,16 +667,16 @@ fn read(
     // they have been looked for.
     if styled
         && !session.settled
-        && let Some(doc) = document.as_docx()
+        && let Some(doc) = document.one().as_docx()
         && (doc.styles.as_ref()).is_none_or(|s| s.styles.is_empty() && s.doc_defaults.is_none())
     {
         return Err(invalid(mend::UNSTYLED));
     }
-    if let Some(doc) = document.as_docx() {
+    if let Some(doc) = document.one().as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = tree(&mut document, whole, kind, &settings, name)?;
-    if let Some(doc) = document.as_docx() {
+    if let Some(doc) = document.one().as_docx() {
         let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
         crate::visibility::left_out(out, "notes", notes);
         crate::visibility::left_out(out, "comments", comments);
@@ -682,7 +688,7 @@ fn read(
     }
     if let Some(labels) = labels {
         even = labels.even();
-        session.cut = Some(labels.cut(document.as_doc()).map(Into::into));
+        session.cut = Some(labels.cut(document.one().as_doc()).map(Into::into));
         marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
     }
     // The notes of each slide, for an index that reads them beside the text.
@@ -691,45 +697,34 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir, &mut spoken);
+        crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
         }
     }
-    reports::remove(&document, &mut ir);
-    let mut origins: Vec<_> = document
-        .as_pptx()
-        .into_iter()
-        .flat_map(|deck| {
-            deck.slides
-                .iter()
-                .zip(&ir.sections)
-                .map(|(slide, section)| origins::for_slide(slide, section))
-        })
-        .collect();
-    if let Some(deck) = document.as_pptx() {
-        let slides = deck.slides.iter().zip(&mut ir.sections);
-        for ((slide, section), ids) in slides.zip(&mut origins) {
-            bullets::apply(slide, section);
-            bullets::diagrams(section, ids);
-        }
+    reports::remove(document.one(), &mut ir);
+    let mut origins = Vec::new();
+    for (slide, section) in document.slides().zip(&mut ir.sections) {
+        let mut ids = origins::for_slide(slide, section);
+        bullets::apply(slide, section);
+        bullets::diagrams(section, &mut ids);
+        origins.push(ids);
     }
     let mut shape_ids = Vec::new();
-    let count = document
-        .as_pptx()
-        .map(|deck| deck.slides.len())
-        .or_else(|| document.as_ppt().map(|deck| deck.slides.len()));
+    let count = match kind {
+        Office::Pptx => Some(document.slides().count()),
+        _ => document.one().as_ppt().map(|deck| deck.slides.len()),
+    };
     // Count the slides with nonblank notes before excluding hidden
     // slides and dropping the parsed deck. Notes never enter the body.
-    if let Some(deck) = document.as_pptx() {
+    if kind == Office::Pptx {
         use office_oxide::pptx::TextContent;
         // Shared notes parts can be arbitrarily large. Inspect each
         // body once even when several slides point to the same part.
         let mut seen = std::collections::HashMap::new();
-        let notes = deck
-            .slides
-            .iter()
+        let notes = document
+            .slides()
             .filter_map(|s| s.notes.as_ref())
             .filter(|body| {
                 let key = std::sync::Arc::as_ptr(body);
@@ -750,15 +745,14 @@ fn read(
         // with the notes, so they are counted too. The shared reader keeps
         // only comments with words; a part several slides name counts once.
         let mut parts = std::collections::HashSet::new();
-        let comments = deck
-            .slides
-            .iter()
+        let comments = document
+            .slides()
             .flat_map(|s| &s.comment_parts)
             .filter(|part| parts.insert(std::sync::Arc::as_ptr(part).cast::<()>()))
             .map(|part| part.len())
             .sum();
         crate::visibility::left_out(out, "comments", comments);
-    } else if let Some(deck) = document.as_ppt() {
+    } else if let Some(deck) = document.one().as_ppt() {
         // MS-PPT Tx_TYPE_NOTES belongs to the notes body, unlike the
         // date, slide-number and header placeholders on the same page.
         let notes = deck
@@ -774,17 +768,17 @@ fn read(
         crate::visibility::left_out(out, "notes", notes);
     }
     if kind == Office::Ppt {
-        session.cut = Some(shapes.cut(document.as_ppt()));
+        session.cut = Some(shapes.cut(document.one().as_ppt()));
     }
     // Only legacy worksheets are read again, and the pictures of legacy slides are placed one slide
     // after the other. The rest is freed before writing.
     let document = matches!(kind, Office::Xls | Office::Ppt).then_some(document);
     let deck_pictures = {
-        let slides = document.as_ref().and_then(|document| document.as_ppt());
+        let slides = (document.as_ref()).and_then(|document| document.one().as_ppt());
         shapes.place(out, slides, &mut ir.sections)
     };
     let mut sheets = records
-        .zip(document.as_ref().and_then(|document| document.as_xls()))
+        .zip((document.as_ref()).and_then(|document| document.one().as_xls()))
         .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
     // The shared reader reports damage it read around only in its metadata.
     for warning in &ir.metadata.warnings {
@@ -994,20 +988,21 @@ fn read(
 /// The tree that the shared reader makes of a document. From a total size on it leaves pictures out,
 /// and says so. A document that may come near is read again as it was before its photos gave way.
 fn tree(
-    document: &mut office_oxide::Document,
+    document: &mut decks::Read,
     whole: Option<Joined<bytes::Bytes>>,
     kind: Office,
     settings: &office_oxide::options::ParseOptions,
     name: &str,
 ) -> Result<DocumentIR> {
     // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
-    let outline = document.as_xls().and_then(crate::xls_outline::read);
-    let ir = outline.unwrap_or_else(|| document.to_ir());
+    let outline = (document.one().as_xls()).and_then(crate::xls_outline::read);
+    let ir = outline.unwrap_or_else(|| document.tree());
     // The limit is half of this memory. A picture in a header counts one time more than it is drawn.
     match whole.filter(|_| held::drawn(&ir) > settings.limits.memory_bytes / 4) {
         Some(whole) => {
-            *document = names::open(whole, kind, settings, name, &mut names::Fixed::default())?;
-            Ok(document.to_ir())
+            let fixed = &mut names::Fixed::default();
+            *document = names::open(whole, Vec::new(), kind, settings, name, fixed)?;
+            Ok(document.tree())
         }
         None => Ok(ir),
     }
@@ -1120,11 +1115,11 @@ fn render(
 
 /// The notes of each slide of a deck. A text atom of a binary one ends its paragraphs with `\r` and a
 /// soft return with `\x0B`; blank lines say nothing. Its lists come with those of the slides.
-fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> Vec<Rc<str>> {
-    if let Some(deck) = document.as_pptx() {
+fn spoken(document: &decks::Read, master: &[Option<BulletStyle>]) -> Vec<Rc<str>> {
+    if document.one().as_pptx().is_some() {
         // Any number of slides can name one page of notes.
         let mut known: HashMap<_, Rc<str>> = HashMap::new();
-        let notes = deck.slides.iter().map(|slide| slide.notes.as_ref());
+        let notes = document.slides().map(|slide| slide.notes.as_ref());
         let mut spoken = |notes: &Arc<TextBody>| {
             let text = || bullets::spoken(notes, master).into();
             (known.entry(Arc::as_ptr(notes)).or_insert_with(text)).clone()
@@ -1133,7 +1128,7 @@ fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> 
             .map(|notes| notes.map_or_else(Rc::default, &mut spoken))
             .collect();
     }
-    let slides = document.as_ppt().map_or(&[][..], |deck| &deck.slides);
+    let slides = (document.one().as_ppt()).map_or(&[][..], |deck| &deck.slides);
     let spoken = slides.iter().map(|slide| {
         let runs = slide.text_runs.iter();
         let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
