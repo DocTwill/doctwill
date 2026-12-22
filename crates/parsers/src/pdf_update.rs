@@ -206,6 +206,7 @@ impl<'a> Update<'a> {
         self.table().ok()?;
         let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
         let copy = PdfDocument::from_bytes(copy).ok()?;
+        copy.allow_same_forms(self.pdf);
         if let Some(fonts) = fonts {
             let written = self.offsets.keys().copied().collect();
             copy.take_over(self.pdf, &written, fonts);

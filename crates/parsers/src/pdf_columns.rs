@@ -488,7 +488,7 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) && !ruled(body, walls) {
+    if listing(body) && !ruled(body, walls) || equation(body) {
         return None;
     }
     let cols = layout(body, walls);
@@ -807,6 +807,19 @@ fn ruled(rows: &[Row], walls: &[f32]) -> bool {
     let several: Vec<&Row> = rows.iter().filter(|r| r.cells.len() > 1).collect();
     let own = |r: &&&Row| left(r.cells[0].x1) < left(r.cells[1].x0);
     several.iter().filter(own).count() * 2 > several.len()
+}
+
+/// Whether the rows are the lines of an equation, whose signs stand below each other as columns do: a
+/// sum, a product or an integral follows an "=". The sign alone can name a column of sums.
+fn equation(rows: &[Row]) -> bool {
+    rows.iter().any(|r| {
+        let bits = r.cells.iter().flat_map(|c| &c.lines).flat_map(|l| &l.bits);
+        let mut equals = false;
+        bits.flat_map(|b| b.text.chars()).any(|c| {
+            equals |= matches!(c, '=' | '≤' | '≥' | '≈' | '≡');
+            equals && matches!(c, '∑' | '∏' | '∫')
+        })
+    })
 }
 
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
@@ -1366,6 +1379,26 @@ mod tests {
         assert_eq!(fields.iter().map(|r| r.join("|")).collect::<Vec<_>>(), rows);
         let spans = merges.iter().map(|m| (m.row, m.column, m.colspan));
         assert_eq!(spans.collect::<Vec<_>>(), [(1, 2, 2)]);
+    }
+
+    #[test]
+    fn an_equation_in_several_lines_is_no_table() {
+        let page = |first: &'static str, sign: &'static str| {
+            table(&[
+                &[(first, 72.), ("=", 150.), (sign, 200.), ("s w ds", 300.)],
+                &[("=", 150.), (sign, 200.), ("s sin(b) ds", 300.)],
+                &[("=", 150.), (sign, 200.), ("s cos(b) ds", 300.)],
+            ])
+        };
+        assert_eq!(page("M(w)", "4").len(), 3);
+        assert!(page("M(w)", "∫").is_empty());
+        // The sign of a sum names a column too.
+        let sums = table(&[
+            &[("Year", 72.), ("∑", 200.), ("Mean", 300.)],
+            &[("2016", 72.), ("1,204", 190.), ("12.1", 300.)],
+            &[("2017", 72.), ("1,318", 190.), ("13.4", 300.)],
+        ]);
+        assert_eq!(sums[0], "Year|∑|Mean");
     }
 
     #[test]

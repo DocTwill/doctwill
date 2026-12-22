@@ -31,7 +31,7 @@ const WHOLE: usize = 40;
 /// The letters of a text that a line above it can name, of one that ends as a sentence does, and
 /// of one that is wholly bold itself.
 const TEXT: usize = 80;
-const SENTENCE: usize = 40;
+const SENTENCE: usize = 30;
 const HEAVY: usize = 120;
 /// Longer lines are looked at for what stands above them only, and their first words are kept.
 const LONG: usize = 300;
@@ -48,6 +48,8 @@ const ROW: usize = 3;
 /// that only their place, their colour or an underline sets apart, count as headings.
 const LIKE: usize = 2;
 const WEAK: usize = 3;
+/// So many plain lines below a line that stands out in several ways are what it names.
+const NAMES: usize = 3;
 /// One in so many lines of a look must stand above running text, before any of them is a heading.
 /// Lines that stand out in so many ways, such as in bold and in capitals, need no others.
 const SHARE: usize = 4;
@@ -681,17 +683,15 @@ impl<'a> Page<'a> {
         self.seen.get(at)?.as_ref()
     }
 
-    /// Whether running text stands right below a line, other than the next entry of its list.
+    /// Whether running text stands right below a line, other than the next entry of its list. A
+    /// number alone on a line belongs to the text below it.
     fn proven(&self, at: usize) -> bool {
-        let Some(below) = self.lines.get(at + 1) else {
+        let number = |line: &Line| line.kind == Kind::Paragraph && bare(line.text());
+        let skip = usize::from(self.lines.get(at + 1).is_some_and(number));
+        let Some(below) = self.lines.get(at + 1 + skip) else {
             return false;
         };
-        let next = match (self.lines[at].kind, below.kind) {
-            (Kind::Entry(list, depth), Kind::Entry(other, below)) => {
-                list == other && below <= depth
-            }
-            _ => false,
-        };
+        let next = next_entry(&self.lines[at], below);
         below.runs() && !next && (self.body.capitals || !below.is_large())
     }
 
@@ -702,6 +702,25 @@ impl<'a> Page<'a> {
             let digits = line.text().chars().filter(|c| c.is_numeric()).count();
             !line.runs() && !seen.stands_out() && digits * 2 <= line.letters
         })
+    }
+
+    /// Whether the text below a line begins with a short line, such as `They are:`. The names and
+    /// the values of a form are no text, and the names of those who sign.
+    fn opens(&self, at: usize) -> bool {
+        self.plain(at + 1)
+            && self.lines.get(at + 2).is_some_and(Line::runs)
+            && self.lines[at].look() != self.lines[at + 1].look()
+            && (self.seen(at + 1)).is_some_and(|seen| seen.name.is_none() && !signs(seen.words))
+    }
+
+    /// Whether a line stands alone above plain ones, as `Contents` does.
+    fn lists(&self, at: usize) -> bool {
+        let quiet = |at: usize| !self.seen(at).is_some_and(Seen::stands_out);
+        let entry = |at: usize| matches!(self.lines[at].kind, Kind::Entry(..)) && quiet(at);
+        at > self.first
+            && at + NAMES < self.lines.len()
+            && quiet(at - 1)
+            && (at + 1..=at + NAMES).all(|at| self.plain(at) || entry(at))
     }
 
     /// Which lines can be headings by their words and their look, whatever stands around them.
@@ -727,6 +746,13 @@ impl<'a> Page<'a> {
                 known.2 |= shown(at + 1) || at > 0 && shown(at - 1);
             }
         }
+        // What stands in brackets is a remark or a gap to fill in, unless text follows several.
+        let boxed = |seen: &Seen| {
+            !seen.numbered && seen.words.starts_with('[') && seen.words.ends_with(']')
+        };
+        let all = self.seen.iter().enumerate();
+        let boxes = all.filter(|(at, seen)| seen.as_ref().is_some_and(boxed) && self.proven(*at));
+        let named = boxes.take(LIKE).count() == LIKE;
         // The first line that stands out above the text is no stressed sentence.
         let loud = |at: &usize| self.seen(*at).is_some_and(Seen::stands_out);
         let head = (0..self.first).find(loud);
@@ -736,6 +762,7 @@ impl<'a> Page<'a> {
                 && (!seen.halts || head == Some(at))
                 && (seen.stands_out() || seen.depth > 0)
                 && !(person(seen.words) && !self.proven(at))
+                && !(boxed(seen) && !(named && self.proven(at)))
                 && !(speaks(seen) && calls[seen.words] >= ROW)
                 && seen.name.is_none_or(|name| {
                     let (_, others, beside) = names[name];
@@ -777,13 +804,15 @@ impl<'a> Page<'a> {
             }
             let proven = self.proven(at);
             let shown = matches!(self.lines[at + 1].kind, Kind::Table | Kind::Entry(..));
+            let above = || {
+                group.plain >= WEAK && (group.plain + group.proven) * 4 >= group.all * 3
+                    || group.proven > 0 && self.opens(at)
+                    || seen.ways >= WAYS && self.lists(at)
+            };
             chosen[at] = if seen.strong {
                 proven && (seen.ways >= WAYS || group.proven * SHARE >= group.all)
                     || group.proven >= LIKE && group.proven * 2 >= group.all
-                    || group.plain >= WEAK
-                        && (group.plain + group.proven) * 4 >= group.all * 3
-                        && !seen.stops
-                        && seen.count <= SHORT
+                    || !seen.stops && seen.count <= SHORT && above()
             } else {
                 group.proven >= WEAK && group.proven * 4 >= group.all * 3 && (proven || shown)
             };
@@ -923,15 +952,60 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// The first lines that stand out name the document, if nothing else above the first text is as
-    /// loud. Where the head of a letter or of a journal comes first, it is the last line in capitals.
+    /// The lines that name the document. They stand above the first text.
     fn title(&self, can: &[bool], chosen: &[bool]) -> Vec<usize> {
-        let head = 0..self.first;
         let stated = |line: &Line| matches!(line.kind, Kind::Heading(_));
-        if self.lines[head.clone()].iter().any(stated) {
+        if self.lines[..self.first].iter().any(stated) {
             return Vec::new();
         }
-        let known = || (head.clone()).filter_map(|at| Some((at, self.seen(at)?)));
+        let first = self.loudest(can, chosen);
+        if first.is_empty() {
+            self.largest(can)
+        } else {
+            first
+        }
+    }
+
+    fn size(&self, seen: &Seen) -> u32 {
+        match seen.look.size {
+            0 => self.body.size,
+            size => size,
+        }
+    }
+
+    /// The largest lines, wherever they stand among smaller ones: below the name of an office, or
+    /// above those of the authors.
+    fn largest(&self, can: &[bool]) -> Vec<usize> {
+        let known = || (0..self.first).filter_map(|at| Some((at, self.seen(at)?)));
+        let most = known().map(|(_, seen)| self.size(seen)).max().unwrap_or(0);
+        let (lines, others): (Vec<_>, Vec<_>) =
+            known().partition(|(_, seen)| self.size(seen) == most);
+        let Some((last, end)) = lines.last() else {
+            return Vec::new();
+        };
+        let smaller = |(_, seen): &(usize, &Seen)| self.size(seen) + TITLE <= most;
+        // The short name of an office, above its long one
+        let below = || self.seen(last + 1).is_some_and(Seen::stands_out);
+        let office = lines.len() == 1 && end.count == 1 && below();
+        let title = !others.is_empty()
+            && others.iter().all(smaller)
+            && lines.len() <= LINES
+            && last + 1 - lines[0].0 == lines.len()
+            && last + 1 < self.lines.len()
+            && lines.iter().all(|(at, _)| can[*at])
+            && lines.iter().any(|(_, seen)| seen.strong)
+            && !end.words.ends_with([':', '：'])
+            && !office;
+        match title {
+            true => lines.iter().map(|(at, _)| *at).collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// The first lines that stand out, if nothing else above the first text is as loud. Where the
+    /// head of a letter or of a journal comes first, the last line in capitals.
+    fn loudest(&self, can: &[bool], chosen: &[bool]) -> Vec<usize> {
+        let known = || (0..self.first).filter_map(|at| Some((at, self.seen(at)?)));
         let Some((first, _)) = known().find(|(_, seen)| seen.stands_out()) else {
             // A single line above the first text names it, even if it looks like that text.
             let names = self.first == 1
@@ -963,18 +1037,14 @@ impl<'a> Page<'a> {
         if chosen[first] {
             return whole(&groups[0]);
         }
-        let size = |seen: &Seen| match seen.look.size {
-            0 => self.body.size,
-            size => size,
-        };
         let alone = |group: &[(usize, &Seen)]| group.len() == 1 && group[0].1.count == 1;
-        let own = size(groups[0][0].1);
+        let own = self.size(groups[0][0].1);
         let ends = groups[0][groups[0].len() - 1].0;
         let later = || known().filter(|(at, seen)| *at > ends && seen.stands_out());
         // Names in the middle below a title in bold or in capitals are not as loud as it is.
         let strong = groups[0][0].1.strong;
         let louder = |(at, seen): (usize, &Seen)| {
-            can[at] && !chosen[at] && size(seen) + TITLE > own && (seen.strong || !strong)
+            can[at] && !chosen[at] && self.size(seen) + TITLE > own && (seen.strong || !strong)
         };
         let stamp = alone(&groups[0]) && later().next().is_some();
         let mut group = 0;
@@ -987,8 +1057,8 @@ impl<'a> Page<'a> {
                 return Vec::new();
             };
             let bold = groups.iter().any(|group| group[0].1.look.bold);
-            let own = size(groups[last][0].1);
-            let larger = |group: &Vec<(usize, &Seen)>| size(group[0].1) > own;
+            let own = self.size(groups[last][0].1);
+            let larger = |group: &Vec<(usize, &Seen)>| self.size(group[0].1) > own;
             if bold && !groups[last][0].1.look.bold || groups[last + 1..].iter().any(larger) {
                 return Vec::new();
             }
@@ -998,7 +1068,8 @@ impl<'a> Page<'a> {
         let follows = |seen: &Seen| seen.words.starts_with(['(', '"', '“', '«', '„', '‘']);
         let lines = group.iter().skip(1).filter(|(_, seen)| !follows(seen));
         // `Approved` above a signature, `Approved by:`
-        let introduces = group[group.len() - 1].1.words.ends_with([':', '：']);
+        let last = group.iter().take_while(|(at, _)| can[*at]).last();
+        let introduces = last.is_some_and(|(_, seen)| seen.words.ends_with([':', '：']));
         if lines.count() >= LINES || introduces || alone(group) && !group[0].1.strong {
             return Vec::new();
         }
@@ -1175,6 +1246,14 @@ impl Stated {
     }
 }
 
+/// Whether a line is the next entry of the same list, or of one around it.
+fn next_entry(above: &Line, below: &Line) -> bool {
+    match (above.kind, below.kind) {
+        (Kind::Entry(list, depth), Kind::Entry(other, below)) => list == other && below <= depth,
+        _ => false,
+    }
+}
+
 /// The number of a line, automatic or typed, and its words.
 fn number_of<'a>(line: &'a Line<'_>) -> Option<(&'a str, &'a str)> {
     let text = line.text();
@@ -1315,6 +1394,24 @@ fn person(words: &str) -> bool {
         && words.split_whitespace().skip(1).any(initial)
 }
 
+/// Whether words can be the name below a signature, with titles: `Ann Doe, B.Sc.`
+fn signs(words: &str) -> bool {
+    let name = |word: &str| {
+        word.starts_with(char::is_uppercase) || word.trim_end_matches(['.', ',']).contains('.')
+    };
+    (2..=5).contains(&words.split_whitespace().count())
+        && words.split_whitespace().all(name)
+        && !words.ends_with([':', '：'])
+}
+
+/// Whether a text is a number and nothing else: `II.`, `3)`.
+fn bare(text: &str) -> bool {
+    let number = text.trim_matches(['.', '(', ')']);
+    let of = |signs: &[u8]| number.bytes().all(|b| signs.contains(&b));
+    (1..=5).contains(&number.len()) && of(b"IVX")
+        || (1..=3).contains(&number.len()) && of(b"0123456789")
+}
+
 /// Whether words are the number of a section and nothing else: `§ 2`, `§ 12a`.
 fn section(words: &str) -> bool {
     words.strip_prefix('§').is_some_and(|number| {
@@ -1372,6 +1469,8 @@ fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool
         // A gap to fill in
         && !(gap(lines, "___") || gap(stops, ".....") || gap(points, "……"))
         && !words.ends_with([',', ';', '，', '；', '،', '/', '&', '-', '–', '—', '('])
+        // Who shouts names nothing: `Please turn over!!`
+        && !(words.ends_with("!!") || words.ends_with("！！"))
         && !(words.ends_with([':', '：']) && count > COLON && !numbered)
         && !(stops > 0 && sentence_inside(words))
         // The names of authors, with the numbers of their notes
