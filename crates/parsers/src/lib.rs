@@ -40,6 +40,7 @@ mod markup;
 mod media;
 mod media_files;
 mod mend;
+mod merged_start;
 mod pdf;
 mod pdf_accents;
 mod pdf_actual;

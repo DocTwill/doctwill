@@ -159,16 +159,17 @@ def test_tables_side_by_side():
 
 def test_merges_count_only_what_shows():
     rows = {n: [None, f"b{n}", f"c{n}", f"d{n}", f"e{n}"] for n in range(2, 7)} | {7: ["end"]}
-    merges = [(1, 1, 0, 4, "Title"), (2, 6, 0, 0, "Group"), (7, 7, 2, 4, "behind a hidden origin")]
+    merges = [(1, 1, 0, 4, "Title"), (2, 6, 0, 0, "Group"), (7, 7, 2, 4, "from a hidden column on")]
     doc = book(rows, merges=merges, hide_rows=(4,), hide_columns=(2,))
     (table,) = doc.tables
     assert (table["range"], table["rows"], table["columns"]) == ("A1:E7", 6, 4)
     assert table["merges"] == [
         {"row": 1, "column": 1, "rowspan": 1, "colspan": 4},
         {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+        {"row": 6, "column": 3, "rowspan": 1, "colspan": 2},
     ]
-    assert "c2" not in doc.content and "b4" not in doc.content and "behind" not in doc.content
-    assert cells(doc)[2, 3] == "d2"
+    assert "c2" not in doc.content and "b4" not in doc.content
+    assert cells(doc)[2, 3] == "d2" and cells(doc)[6, 3] == "from a hidden column on"
 
 
 # ---------------------------------------------------------------- limits
