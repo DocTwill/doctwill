@@ -9,6 +9,7 @@ from test_pdf_characters import stream
 from test_pdf_mapping import composite, page
 
 TEXT = "The quick brown fox jumps over the lazy dog"
+RUSSIAN = "Съешь же ещё этих мягких французских булок"
 
 
 def measures(table):
@@ -23,16 +24,21 @@ T 611 0 688 a 556 -10 538 b 556 -10 725 c 500 -10 538 d 556 -10 725 e 556 -10 53
 h 556 0 725 i 222 0 725 j 222 -208 725 k 500 0 725 l 222 0 725 m 833 0 538 n 556 0 538 o 556 -10 538 p 556 -208 538
 q 556 -208 538 r 333 0 538 s 500 -10 537 t 278 -8 646 u 556 -10 528 v 500 0 528 w 722 0 528 x 500 0 528
 y 500 -208 528 z 500 0 528 – 556 220 287 ’ 222 465 688 “ 333 465 688 ” 333 465 688
+С 722 -10 698 а 556 -10 538 б 573 -10 733 в 531 0 528 г 365 0 528 е 556 -10 538 ж 669 0 528 з 458 -10 538
+и 559 0 528 к 438 0 528 л 583 -10 528 м 688 0 528 н 552 0 528 о 556 -10 538 р 556 -208 538 с 500 -10 538 т 458 0 528
+у 500 -208 528 ф 823 -208 725 х 500 0 528 ц 573 -199 528 ш 802 0 528 щ 823 -199 528 ъ 625 0 528 ь 521 0 528
+э 510 -10 538 я 542 0 528 ё 556 -10 538
 """)
 
 # An accent, drawn as one closed line or more above the letter e.
 ACUTE = [[(240, 600), (300, 736), (400, 736), (300, 600)]]
 GRAVE = [[(256, 600), (156, 736), (256, 736), (316, 600)]]
+DOTS = [[(x, 600), (x, 685), (x + 80, 685), (x + 80, 600)] for x in (150, 320)]
 
 
 def drawn(c):
     """A letter as a box with its edges, and its accent if it has one."""
-    base, accent = {"é": ("e", ACUTE), "è": ("e", GRAVE)}.get(c, (c, []))
+    base, accent = {"é": ("e", ACUTE), "è": ("e", GRAVE), "ё": ("ё", DOTS)}.get(c, (c, []))
     width, low, high = LETTERS[base]
     return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)], *accent]
 
@@ -247,4 +253,25 @@ def test_an_accent_that_leans_the_other_way(tmp_path):
     found, warnings = by_cid(tmp_path / "accent.pdf", text, cids, draws={"é": "è"})
     assert "é" not in found
     assert found.startswith("The quick brown fox")
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+# The place of the first Cyrillic letter in Arial, and one that no font of Windows has. There a single capital could
+# belong to another order.
+@pytest.mark.parametrize("first, text", [(570, RUSSIAN), (700, RUSSIAN[1:])])
+def test_cyrillic_letters_stand_together(tmp_path, first, text):
+    letters = "".join(map(chr, range(0x410, 0x450))) + "ё"
+    cids = {c: first + letters.index(c) for c in set(text) - {" "}}
+    found, warnings = by_cid(tmp_path / "russian.pdf", text, cids)
+    assert found == text
+    assert not warnings
+
+
+def test_a_row_of_letters_that_is_not_cyrillic(tmp_path):
+    letters = "".join(map(chr, range(0x410, 0x450))) + "ё"
+    used = sorted(set(RUSSIAN) - {" "})
+    cids = {c: 700 + letters.index(c) for c in used}
+    draws = dict(zip(used, random.Random(4).sample(used, len(used)), strict=True))
+    found, warnings = by_cid(tmp_path / "other.pdf", RUSSIAN, cids, draws=draws)
+    assert not found
     assert any("Page 1" in w and "Orchid" in w for w in warnings)

@@ -17,6 +17,7 @@
 //! without a character, and so does a glyph that does not fit its own one,
 //! whatever the others prove.
 use super::character_order::{ascii, Order, ADOBE, WINDOWS};
+use super::cyrillic_run;
 use super::far_glyphs;
 use super::font_dict::{expand_ligature_char, Encoding, FontInfo};
 use super::glyph_likeness::{heights, is_like, is_same, likeness, Likeness};
@@ -128,16 +129,22 @@ pub(super) struct GlyphOrder {
 
 impl GlyphOrder {
     fn new(font: &FontInfo) -> Option<Self> {
-        let glyphs = shown_glyphs(font)?;
+        let mut glyphs = shown_glyphs(font)?;
         if glyphs.len() < LEAST {
             return None;
+        }
+        let run = cyrillic_run::find(&glyphs);
+        for glyph in &mut glyphs {
+            let read = || run.as_ref()?.text.get(&glyph.key).copied();
+            glyph.known = glyph.known.or_else(read);
         }
         let family = Order::of_family(&font.base_font);
         let mut proven = proven(&glyphs, font.subtype == "Type0", family.is_some()).into_iter();
         let Some((numbering, shift, best)) = proven.next() else {
-            let text = read_as_a_whole(&glyphs, family)?;
-            return Some(Self {
-                text: text.into_iter().collect(),
+            let mut text = run.map_or_else(HashMap::new, |run| run.without_a_lone_half());
+            text.extend(read_as_a_whole(&glyphs, family).unwrap_or_default());
+            return (!text.is_empty()).then_some(Self {
+                text,
                 blank: None,
                 is_unicode: false,
             });
@@ -160,20 +167,22 @@ impl GlyphOrder {
         if !matches!(shift, 0 | WINDOWS | ADOBE) && !latin.values().any(is_beside) {
             latin.retain(|_, c| !c.is_ascii_digit());
         }
+        let mut text = run.map_or_else(HashMap::new, |run| run.text);
+        text.extend(latin);
         let far = far_glyphs::Font {
             family: family.filter(|_| shift == WINDOWS),
             heights: best.heights,
             likeness: best.likeness,
-            widths: far_glyphs::widths(&glyphs, &latin),
+            widths: far_glyphs::widths(&glyphs, &text),
         };
-        latin.extend(far.read(&glyphs, numbering, shift));
+        text.extend(far.read(&glyphs, numbering, shift));
         // The number of the blank is the CID or the byte itself.
         let is_key = |glyph: &Shown| glyph.numbers[numbering as usize] == Some(glyph.key.into());
         let blank = u16::try_from(32 - shift).ok();
         let blank = blank.filter(|_| glyphs.iter().all(is_key));
         let is_code = numbering == Numbering::Code && shift == 0 && font.subtype == "Type0";
         Some(Self {
-            text: latin,
+            text,
             blank,
             is_unicode: is_code && are_unicode(&glyphs),
         })
