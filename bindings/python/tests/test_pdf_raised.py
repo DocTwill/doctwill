@@ -267,7 +267,8 @@ def test_a_raised_sign_is_no_ornament(tmp_path):
     assert "made of Corian\xae" in text, text
 
 
-def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
+@pytest.mark.parametrize("size, rise, star", [(11, 8, "<sup>*</sup>"), (20, 0, "*")])
+def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise, star):
     path = tmp_path / "heading.pdf"
     page = canvas(path)
     text = page.beginText(72, 700)
@@ -275,7 +276,7 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
     for font, size, rise, part in [
         ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
         ("Helvetica-Bold", 20, 0, " by Ann Lee"),
-        ("Helvetica-Bold", 11, 8, "*"),
+        ("Helvetica-Bold", size, rise, "*"),
     ]:
         text.setFont(font, size)
         text.setRise(rise)
@@ -289,7 +290,7 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
         )
     page.save()
     content = doctwill.load(path).content
-    assert content.startswith("# The Summer Book by Ann Lee<sup>*</sup>\n"), content
+    assert content.startswith(f"# The Summer Book by Ann Lee{star}\n"), content
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):

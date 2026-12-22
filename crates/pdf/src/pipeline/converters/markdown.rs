@@ -2351,8 +2351,9 @@ impl MarkdownOutputConverter {
             // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
-            // Modified by DocTwill: the star of a note is no mark of emphasis.
-            if span.span.text_rise.abs() >= 0.1 {
+            // Modified by DocTwill: the star of a note is no mark of emphasis, and a
+            // heading loses those marks alone.
+            if span.span.text_rise.abs() >= 0.1 || current_heading_level.is_some() {
                 text_str = text_str.replace('*', super::STAR_SENTINEL);
             }
 
