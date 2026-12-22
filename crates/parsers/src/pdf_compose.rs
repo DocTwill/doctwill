@@ -500,7 +500,8 @@ struct Composer<'c> {
 
 /// Places where the text of a sentence, and of a table row, belongs together,
 /// places where an item of a list begins, places where this reading begins a
-/// block in small letters, and the printed lines of the page.
+/// block in small letters, the printed lines of the page, and how many lines
+/// of text stand beside another column of text.
 #[derive(Default)]
 pub(super) struct Evidence {
     text: Joints,
@@ -508,6 +509,7 @@ pub(super) struct Evidence {
     items: Joints,
     small: Joints,
     lines: Vec<crate::pdf_lines::Line>,
+    beside: usize,
 }
 
 /// A piece of a printed line, and the block of the page that holds it with
@@ -1134,6 +1136,7 @@ fn compose<'a>(
         add(paint::Group::of(0, rows), &mut units, &mut slots);
     }
     composer.evidence.lines = printed(lines, &units, ctx.height);
+    composer.evidence.beside = arrange::beside(&units);
     for at in arrange::order(&units) {
         match std::mem::take(&mut slots[at]) {
             (Some(i), _) => composer.parts.push(Part {
@@ -1449,16 +1452,21 @@ pub(super) fn recover(
 
 /// A reading of a page with ruled tables, checked against the first view of
 /// the text around them: the blocks that break a printed line are read line
-/// by line, and if a line stays broken there is no reading.
+/// by line, and if a line stays broken there is no reading. The page is then
+/// read from the top, which runs columns of text into each other. So the
+/// first reading stays if it breaks no more lines than stand in such columns.
 pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Vec<Part>> {
     let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
-    let (mut parts, mut evidence) = read(spans, ctx)?;
-    let mut kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
-    if kept.broken() {
-        (parts, evidence) = compose(spans, ctx, &regions(&kept.breaks, &first))?;
-        kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+    let (parts, evidence) = read(spans, ctx)?;
+    let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
+    if !kept.broken() {
+        return Some(parts);
     }
-    (!kept.broken()).then_some(parts)
+    let whole = compose(spans, ctx, &regions(&kept.breaks, &first)).filter(|(parts, evidence)| {
+        !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
+    });
+    let columns = kept.lost + kept.merged <= evidence.beside;
+    whole.map(|(parts, _)| parts).or(columns.then_some(parts))
 }
 
 /// Whether a reading of a page keeps each place of its printed lines that a

@@ -21,7 +21,7 @@ The passages of an XLSM workbook hold its cells, its formulas and its macros in 
 
 A recognized file signature usually determines the reader. For text without a signature, a recognized text extension can select the reader. Give a chunk's `text` to the model and its `embed` texts to your encoder. Use `load`, `Loader` and `ingest` for the full document model, streaming and evidence packets.
 
-The typed `read_workbook` API can use LibreOffice to convert older or complex XLS files.
+The typed `read_workbook` API reads old XLS files itself, from Excel 2 to 2003, with their formulas, notes, links, pictures and charts. It starts no other program unless you ask for LibreOffice by name.
 
 See the [migration notes](https://github.com/DocTwill/doctwill/blob/v0.3.2/docs/migration.md) before rebuilding an existing index.
 
