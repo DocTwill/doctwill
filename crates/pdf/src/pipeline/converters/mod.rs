@@ -9,12 +9,14 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
 mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use contents::leaders;
 pub use markdown::MarkdownOutputConverter;
 pub use sections::{caption, depth, numbered_title, Items, Look};
 
