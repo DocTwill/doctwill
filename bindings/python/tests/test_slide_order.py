@@ -23,6 +23,10 @@ def numbered(number, markup):
     return markup.replace('id="2"', f'id="{number}"')
 
 
+def empty(size):
+    return f'<a:p><a:endParaRPr sz="{size}"/></a:p>'
+
+
 LONG = "Words that fill the width of their box, as the text of a slide does, and go on for some lines."
 BELOW = "One row of words below the two columns, about as long as the slide is wide."
 READ_BY_PLACE = {
@@ -66,6 +70,20 @@ READ_BY_PLACE = {
     ),
     "only what one sees in two frames contradicts the drawn order": (
         shape("Lower", (500, 1500, 8000, 3000)) + shape("Upper", (500, 300, 8000, 4000)),
+        ["Upper", "Lower"],
+    ),
+    "empty lines take as much room as they say": (
+        shape(
+            "", (500, 300, 8000, 4000), paragraphs=3 * empty(6000) + "<a:p><a:r><a:t>Lower</a:t></a:r></a:p>"
+        )
+        + shape("Upper", (500, 1500, 8000, 500)),
+        ["Upper", "Lower"],
+    ),
+    "a box with the ground of a group that has none": (
+        group(
+            shape("Lower", (500, 1500, 8000, 3000)),
+            shape("Upper", (500, 300, 8000, 4000)).replace("</p:spPr>", "<a:grpFill/></p:spPr>"),
+        ).replace("<p:grpSpPr/>", "<p:grpSpPr><a:noFill/></p:grpSpPr>"),
         ["Upper", "Lower"],
     ),
     "a column that ends above the foot of the other": (

@@ -2313,6 +2313,8 @@ fn begin(
     // The frame that a shape sets itself: the first `xfrm` of its first `spPr`. That of a table or
     // chart stands in the shape itself.
     if let Some(index) = sp {
+        let owner = found.shapes[index].owner;
+        let ground = owner.is_some_and(|owner| found.shapes[owner].painted[0] == Some(true));
         let shape = &mut found.shapes[index];
         let frame = &mut shape.frame;
         let at = open[parent].start;
@@ -2325,7 +2327,11 @@ fn begin(
         if name.ends_with("Fill") {
             let of = [frame.properties, frame.line].map(|start| start == Some(at));
             if let Some(part) = of.into_iter().position(|own| own) {
-                shape.painted[part] = Some(name != "noFill");
+                shape.painted[part] = Some(match name {
+                    "noFill" => false,
+                    "grpFill" => ground,
+                    _ => true,
+                });
             }
         }
         match name {

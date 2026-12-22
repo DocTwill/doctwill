@@ -127,43 +127,45 @@ struct Lines {
     fit: f64,
     /// The width of the frame that the lines can take.
     room: f64,
-    /// How many empty lines stand above the first letter, and the height of the lines from there on, with
-    /// the empty ones that follow the last letter apart.
+    /// The height of the empty lines above the first letter, of the lines from there to the last one, and
+    /// of the empty ones below.
     before: f64,
     high: f64,
     after: f64,
     across: f64,
-    /// The size of the last letters, and the side that the first line leans to.
-    size: f64,
+    /// The side that the first line with letters leans to.
     lean: Option<Side>,
 }
 
 impl Lines {
-    /// Add a paragraph with these lines, each as wide as so many letters of the height 1.
-    fn add(&mut self, widths: &[f64], size: Option<i32>, lean: Option<Side>) {
+    /// The size of the letters of a level that say nothing of it.
+    fn usual(&self, level: usize) -> i32 {
+        self.style.levels[level].0.unwrap_or(1800)
+    }
+
+    /// Add a paragraph with these lines, each as wide as so many letters of the height 1. `filled` says
+    /// whether one sees something of it.
+    fn add(&mut self, widths: &[f64], size: i32, filled: bool, lean: Option<Side>) {
         let open = self.style.open == Some(true);
-        let filled = size.is_some();
-        if let Some(size) = size {
-            self.size = f64::from(size) * self.fit * UNIT;
-        }
-        let mut rows = 0.0;
+        let size = f64::from(size) * self.fit * UNIT;
+        let (mut rows, mut across) = (0.0, 0.0_f64);
         for wide in widths {
-            let wide = wide * self.size;
+            let wide = wide * size;
             rows += match open {
                 true => 1.0,
                 false => (wide / self.room - 0.02).ceil().max(1.0),
             };
-            let seen = if open { wide } else { wide.min(self.room) };
-            self.across = self.across.max(seen);
+            across = across.max(if open { wide } else { wide.min(self.room) });
         }
-        let high = rows * self.size * LINE;
+        let high = rows * size * LINE;
         if filled {
+            self.across = self.across.max(across);
             self.lean.get_or_insert(lean.unwrap_or(Side::Start));
             self.high += std::mem::take(&mut self.after) + high;
         } else if self.lean.is_some() {
             self.after += high;
         } else {
-            self.before += rows;
+            self.before += high;
         }
     }
 }
@@ -180,15 +182,16 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
         high: 0.0,
         after: 0.0,
         across: 0.0,
-        size: 0.0,
         lean: None,
     };
     let mut free = [0.0; 4];
     let mut tags = Tags::new(shape, false);
     let (mut level, mut lean, mut begun, mut text) = (0, None, false, false);
-    // The size of the run in hand and the largest one of the paragraph, and the widths of its lines.
-    let (mut own, mut size, mut widths) = (None, None, Vec::new());
+    // The size of the run in hand, the largest one of the paragraph and that of its blanks, and the widths
+    // of its lines.
+    let (mut own, mut size, mut blank, mut widths) = (None, None, None, Vec::new());
     while let Ok(event) = tags.read_event() {
+        let alone = matches!(event, Event::Empty(_));
         match event {
             Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
                 "p" => {
@@ -207,9 +210,12 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                         .map(|side| f64::from(side.unwrap_or(45_720)));
                         lines.room = (right - left - free[0] - free[2]).max(1.0);
                     }
-                    (level, lean, size) = (0, None, None);
+                    (level, lean, size, blank) = (0, None, None, None);
                     widths.clear();
                     widths.push(0.0);
+                    if alone {
+                        lines.add(&widths, lines.usual(level), false, None);
+                    }
                 }
                 "pPr" if begun => {
                     level = number(&tag, "lvl").map_or(0, |own| own.clamp(0, 8) as usize);
@@ -217,6 +223,7 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                 }
                 "r" | "fld" => own = None,
                 "rPr" => own = number(&tag, "sz").filter(|size| *size > 0),
+                "endParaRPr" => blank = number(&tag, "sz").filter(|size| *size > 0).or(blank),
                 "br" => widths.push(0.0),
                 "t" => text = true,
                 "normAutofit" => {
@@ -230,9 +237,10 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
                 if let Some(width) = widths.last_mut() {
                     *width += words.chars().map(wide).sum::<f64>();
                 }
-                if !words.trim().is_empty() {
-                    let usual = lines.style.levels[level].0.unwrap_or(1800);
-                    size = size.max(Some(own.unwrap_or(usual)));
+                if words.trim().is_empty() {
+                    blank = own.or(blank);
+                } else {
+                    size = size.max(Some(own.unwrap_or(lines.usual(level))));
                 }
             }
             // A sign that the markup names, such as `&amp;`.
@@ -243,7 +251,11 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
             }
             Event::End(tag) => match tag.local_name().as_ref() {
                 "t" => text = false,
-                "p" => lines.add(&widths, size, lean.or(lines.style.levels[level].1)),
+                "p" => {
+                    let lean = lean.or(lines.style.levels[level].1);
+                    let high = size.or(blank).unwrap_or(lines.usual(level));
+                    lines.add(&widths, high, size.is_some(), lean);
+                }
                 _ => {}
             },
             Event::Eof => break,
@@ -253,8 +265,6 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
     let Some(lean) = lines.lean else {
         return frame;
     };
-    // A line of nothing is as high as the first letters.
-    let before = lines.before * lines.size * LINE;
     let place = |side: Side, from: f64, to: f64, long: f64| match side {
         Side::Start => from,
         Side::Middle => (from + to - long) / 2.0,
@@ -263,8 +273,8 @@ pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
     let across = lines.across.max(1.0);
     let x = place(lean, left + free[0], right - free[2], across);
     let anchor = lines.style.anchor.unwrap_or(Side::Start);
-    let all = before + lines.high + lines.after;
-    let y = place(anchor, top + free[1], bottom - free[3], all) + before;
+    let all = lines.before + lines.high + lines.after;
+    let y = place(anchor, top + free[1], bottom - free[3], all) + lines.before;
     // What hangs out of the frame does not count.
     let seen = [
         x.max(left),
@@ -307,9 +317,13 @@ mod tests {
         assert_eq!(rounded(&top, &plain), [0, 0, 520, 120]);
         let below = shape(&body(r#"anchor="b""#), &[ROW, ROW]);
         assert_eq!(rounded(&below, &plain), [0, 760, 520, 1000]);
-        // Lines of nothing take room, and are not seen.
-        let empty = shape(&body(r#"anchor="ctr""#), &["<a:p></a:p>", ROW, ROW]);
-        assert_eq!(rounded(&empty, &plain), [0, 440, 520, 680]);
+        // Lines of nothing take room, as much as they say, and are not seen.
+        const EMPTY: &str = r#"<a:p><a:endParaRPr sz="4000"/></a:p>"#;
+        let empty = shape(&body(r#"anchor="ctr""#), &[EMPTY, ROW, ROW]);
+        assert_eq!(rounded(&empty, &plain), [0, 620, 520, 860]);
+        let blank = ROW.replace("aaaaaaaaaa", &" ".repeat(30));
+        let empty = shape(&body(""), &["<a:p/>", &blank, ROW, EMPTY]);
+        assert_eq!(rounded(&empty, &plain), [0, 336, 520, 456]);
         // A line that is wider than the frame goes on in the next one, unless the text says otherwise.
         let long = ROW
             .repeat(3)
