@@ -107,8 +107,8 @@ struct WordMl {
     aside: Vec<String>,
     endnotes: Vec<String>,
     fields: Vec<FieldState>,
-    /// The fonts that hold letters, as the font table says, and those whose signs are left out.
-    letters: HashSet<String>,
+    /// Whether the fonts hold symbols, as the font table says, and those whose signs are left out.
+    fonts: HashMap<String, bool>,
     unknown: BTreeSet<String>,
 }
 
@@ -160,10 +160,10 @@ impl WordMl {
             u8::from_str_radix(set.trim(), 16).ok()
         };
         let fonts = child(root, "fonts").into_iter().flat_map(|n| n.children());
-        let letters = fonts.filter(|n| n.is_element() && set(*n).is_some_and(|set| set != 2));
-        let letters = letters.filter_map(|n| attr(n, "name").map(str::to_owned));
+        let fonts = fonts.filter(|n| n.is_element());
+        let fonts = fonts.filter_map(|n| Some((attr(n, "name")?.to_owned(), set(n)? == 2)));
         Self {
-            letters: letters.collect(),
+            fonts: fonts.collect(),
             unknown: BTreeSet::new(),
             styles,
             default,
@@ -658,12 +658,16 @@ impl WordMl {
                         .or_else(|| self.fields.iter().rev().find_map(|f| f.hyperlink.clone()));
                     // A symbol font draws signs for letters.
                     let font = rpr.and_then(|rpr| child(rpr, "rFonts"));
-                    let font = font
+                    let name = font
                         .and_then(|font| attr(font, "ascii"))
-                        .and_then(Font::named);
-                    let text = match font {
-                        Some(_) => symbol_fonts::drawn(text, font, font),
+                        .unwrap_or_default();
+                    let text = match Font::named(name) {
                         None => text.to_owned(),
+                        signs => {
+                            let symbols = || self.fonts.get(name) == Some(&true);
+                            let draws = symbol_fonts::exists(name) || symbols();
+                            symbol_fonts::drawn(text, signs.filter(|_| draws), signs)
+                        }
                     };
                     pieces.push(Piece { text, style, link });
                 }
@@ -741,7 +745,7 @@ impl WordMl {
         let Some(byte) = byte.filter(|_| font.is_none()) else {
             return Some(symbol_fonts::drawn(&sign.to_string(), font, font));
         };
-        let sign = symbol_fonts::unlisted(byte, self.letters.contains(name));
+        let sign = symbol_fonts::unlisted(byte, self.fonts.get(name) == Some(&false));
         if sign.is_none() {
             self.unknown.insert(name.to_owned());
         }

@@ -7,7 +7,7 @@ use super::parts::{self, Parts};
 use super::rows::{clip, quote};
 use crate::spreadsheet::{address, area};
 use calamine::Dimensions;
-use doctwill_core::{Block, Document, Kind, Source, is_amount};
+use doctwill_core::{Block, Document, Kind, Source, is_amount, scripts};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -409,6 +409,9 @@ pub(super) fn passages(maker: &mut Maker<'_>, document: &Document, sheets: &Hash
                 end += 1;
             }
             let title = plain(text(block).trim_start_matches('#').trim());
+            blocks[at..end]
+                .iter()
+                .for_each(|block| maker.saw(text(block)));
             chart(
                 maker,
                 document,
@@ -466,12 +469,12 @@ fn picture(
     }
 }
 
-/// The record of the chart under this heading: the next one in its place whose title is in it. A
-/// chart that lacks one of the two never takes that of its neighbour.
+/// The record of the chart under this heading: the next one in its place whose title is in it, which
+/// has no tags there. A chart that lacks one of the two never takes that of its neighbour.
 fn record<'a>(records: &mut &'a [Value], heading: &Block, title: &str) -> Option<&'a Value> {
     let place = serde_json::to_value(&heading.source).ok()?;
     let spaces = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = spaces(title);
+    let title = spaces(&scripts::plain_of(title));
     let found = records.iter().position(|record| {
         let own = record["title"].as_str().unwrap_or_default();
         record["source"] == place && title.ends_with(&spaces(own))

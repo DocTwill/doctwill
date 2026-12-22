@@ -522,7 +522,7 @@ def test_excel_2003_xml_with_ampersands_that_stand_for_themselves(tmp_path):
         assert sheet.links == {"A2": "https://example.org/?a=1&b=2"}
     path = tmp_path / "a.xls"
     path.write_text(text)
-    assert "R &amp; D | 2" in doctwill.load(path).content
+    assert "R & D | 2" in doctwill.load(path).content
 
 
 def test_excel_2003_xml_with_attributes_without_quotes():

@@ -13,6 +13,7 @@ use super::{
     package::{self, Edits},
     text::is_marker,
 };
+use doctwill_core::scripts::{self, Script};
 use memchr::memmem;
 use office_oxide::{
     ir::{Element, InlineContent, List, ListItem, Paragraph, Section, TextSpan},
@@ -21,7 +22,7 @@ use office_oxide::{
     },
 };
 use roxmltree::Node;
-use std::iter::Peekable;
+use std::{borrow::Cow, iter::Peekable};
 
 const LEVELS: usize = 9;
 
@@ -198,7 +199,8 @@ pub(crate) fn list(items: Vec<(usize, ListItem)>) -> Option<Element> {
 }
 
 /// The notes of a slide as lines of plain text, from the level, the mark and the words of each paragraph.
-/// Each item stands below the one that it belongs to, as in the lists of a slide.
+/// Each item stands below the one that it belongs to, as in the lists of a slide. Raised and lowered text
+/// in the words gets its tags.
 pub(crate) fn written<'a>(paragraphs: impl Iterator<Item = (usize, Mark<'a>, String)>) -> String {
     let mut counter = Counter::default();
     // The level of each item above, and where its words begin.
@@ -207,6 +209,10 @@ pub(crate) fn written<'a>(paragraphs: impl Iterator<Item = (usize, Mark<'a>, Str
         if words.trim().is_empty() {
             return words;
         }
+        let words = match scripts::tagged(&words) {
+            Cow::Owned(tagged) => tagged,
+            Cow::Borrowed(_) => words,
+        };
         let label = counter.next(level, mark).unwrap_or_default();
         if mark == Mark::Plain {
             above.clear();
@@ -228,19 +234,32 @@ pub(crate) fn written<'a>(paragraphs: impl Iterator<Item = (usize, Mark<'a>, Str
 /// The notes of a slide. `master` has the bullets that their master gives to each level.
 pub(super) fn spoken(notes: &TextBody, master: &[Option<BulletStyle>]) -> String {
     written(notes.paragraphs.iter().map(|p| {
-        let parts = p.content.iter().map(|part| match part {
-            TextContent::Run(run) => run.text.as_str(),
-            TextContent::Field(field) => field.text.as_str(),
-            TextContent::LineBreak => "\n",
-        });
+        let mut words = String::new();
+        for part in &p.content {
+            match part {
+                TextContent::Run(run) => push(run.baseline, &run.text, &mut words),
+                TextContent::Field(field) => words.push_str(&field.text),
+                TextContent::LineBreak => words.push('\n'),
+            }
+        }
         let level = (p.level as usize).min(LEVELS - 1);
         let above = || master.get(level).and_then(Option::as_ref);
-        (
-            level,
-            mark(p.bullet.as_ref().or_else(above)),
-            parts.collect(),
-        )
+        (level, mark(p.bullet.as_ref().or_else(above)), words)
     }))
+}
+
+/// Adds a piece of the notes of a slide, with [marks](scripts) around it if it stands higher or
+/// lower than the rest. `height` is a part of the size of its letters.
+pub(crate) fn push(height: Option<i32>, text: &str, out: &mut String) {
+    let script = match height.unwrap_or(0) {
+        0 => None,
+        height if height > 0 => Some(Script::Raised),
+        _ => Some(Script::Lowered),
+    };
+    match script.filter(|_| !text.trim().is_empty()) {
+        Some(script) => out.push_str(&script.mark(text)),
+        None => out.push_str(text),
+    }
 }
 
 /// The bullets that the master of the notes gives to each level of their text. The shared reader does

@@ -13,52 +13,113 @@ const A: &[u8] = b"http://schemas.openxmlformats.org/drawingml/2006/main";
 const P: &[u8] = b"http://schemas.openxmlformats.org/presentationml/2006/main";
 const MC: &[u8] = b"http://schemas.openxmlformats.org/markup-compatibility/2006";
 
+/// The namespaces that matter here. A tag is told by a number instead of by the whole of its address.
+#[derive(Clone, Copy)]
+enum Space {
+    A,
+    P,
+    Mc,
+    Other,
+}
+
 /// Elements that `_deck.py` asks nothing about, with all that is in them.
-const LEFT_OUT: [(&[u8], &[&[u8]]); 3] = [
-    (
-        A,
-        &[
-            b"bodyPr",
-            b"custGeom",
-            b"effectLst",
-            b"endParaRPr",
-            b"extLst",
-            b"gradFill",
-            b"graphic",
-            b"ln",
-            b"lstStyle",
-            b"pPr",
-            b"prstGeom",
-            b"rPr",
-            b"solidFill",
-        ],
-    ),
-    (
-        P,
-        &[
-            b"bg",
-            b"clrMap",
-            b"clrMapOvr",
-            b"custDataLst",
-            b"extLst",
-            b"style",
-            b"timing",
-            b"transition",
-            b"txStyles",
-        ],
-    ),
-    (MC, &[b"AlternateContent"]),
-];
+fn left_out(space: Space, name: &[u8]) -> bool {
+    match space {
+        Space::A => matches!(
+            name,
+            b"bodyPr"
+                | b"custGeom"
+                | b"effectLst"
+                | b"endParaRPr"
+                | b"extLst"
+                | b"gradFill"
+                | b"graphic"
+                | b"ln"
+                | b"lstStyle"
+                | b"pPr"
+                | b"prstGeom"
+                | b"rPr"
+                | b"solidFill"
+        ),
+        Space::P => matches!(
+            name,
+            b"bg"
+                | b"clrMap"
+                | b"clrMapOvr"
+                | b"custDataLst"
+                | b"extLst"
+                | b"style"
+                | b"timing"
+                | b"transition"
+                | b"txStyles"
+        ),
+        Space::Mc => name == b"AlternateContent",
+        Space::Other => false,
+    }
+}
 
 /// Deeper parts and elements with more attributes are left to the parser.
 const DEPTH: usize = 128;
 const ATTRIBUTES: usize = 64;
 
-/// A name with its prefix, which is empty where there is none.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a byte may be part of. Text and values hold all but what means something there, and what
+/// may be no XML at all: a control character, and the first byte of U+FFFE and U+FFFF.
+const FIRST: u8 = 1;
+const WORD: u8 = 2;
+const TEXT: u8 = 4;
+const VALUE: u8 = 8;
+const CLASSES: [u8; 256] = {
+    let mut classes = [0; 256];
+    let mut at = 0;
+    while at < 256 {
+        let byte = at as u8;
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            classes[at] |= FIRST | WORD;
+        }
+        if byte.is_ascii_digit() || matches!(byte, b'-' | b'.') {
+            classes[at] |= WORD;
+        }
+        if (byte >= b' ' || space(byte)) && !matches!(byte, b'<' | b'&' | 0xef) {
+            classes[at] |= if byte == b'>' { 0 } else { TEXT };
+            classes[at] |= if matches!(byte, b'"' | b'\'') {
+                0
+            } else {
+                VALUE
+            };
+        }
+        at += 1;
+    }
+    classes
+};
+
+/// The names of a part are short: a call for each comparison takes longer than the comparison.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b)
+}
+
+/// A name as it stands in the part, and where it goes on behind its prefix.
+#[derive(Clone, Copy)]
 struct Name<'a> {
+    whole: &'a [u8],
+    local: usize,
+}
+
+impl<'a> Name<'a> {
+    /// Empty where there is none.
+    fn prefix(&self) -> &'a [u8] {
+        &self.whole[..self.local.saturating_sub(1)]
+    }
+
+    fn local(&self) -> &'a [u8] {
+        &self.whole[self.local..]
+    }
+}
+
+/// A prefix, and what it stands for.
+struct Declared<'a> {
     prefix: &'a [u8],
-    local: &'a [u8],
+    uri: &'a [u8],
+    space: Space,
 }
 
 struct Open<'a> {
@@ -82,15 +143,15 @@ struct Reader<'a> {
     xml: &'a [u8],
     at: usize,
     open: Vec<Open<'a>>,
-    /// The prefixes in force and what they stand for, the last one of a name first.
-    scope: Vec<(&'a [u8], &'a [u8])>,
+    /// The prefixes in force, the last one of a name first.
+    scope: Vec<Declared<'a>>,
     attributes: Vec<Name<'a>>,
     /// What is left out begins here and ends with the element at this depth.
     out: Option<(usize, usize)>,
     left_out: Vec<Range<usize>>,
 }
 
-fn space(byte: u8) -> bool {
+const fn space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
@@ -114,30 +175,45 @@ impl<'a> Reader<'a> {
         self.at > start
     }
 
+    /// Skips the bytes of a class.
+    fn pass(&mut self, class: u8) {
+        let rest = &self.xml[self.at..];
+        let end = rest
+            .iter()
+            .position(|&byte| CLASSES[byte as usize] & class == 0);
+        self.at += end.unwrap_or(rest.len());
+    }
+
     fn word(&mut self) -> Option<&'a [u8]> {
         let start = self.at;
-        let first = |b: u8| b.is_ascii_alphabetic() || b == b'_';
-        self.peek().filter(|&b| first(b))?;
-        let rest = self.xml[start..].iter();
-        let more = |b: &&u8| first(**b) || b.is_ascii_digit() || matches!(**b, b'-' | b'.');
-        self.at += rest.take_while(more).count();
+        self.peek()
+            .filter(|&byte| CLASSES[byte as usize] & FIRST != 0)?;
+        self.pass(WORD);
         Some(&self.xml[start..self.at])
     }
 
     fn name(&mut self) -> Option<Name<'a>> {
-        let word = self.word()?;
+        let start = self.at;
+        let whole = self.word()?;
         if self.peek() != Some(b':') {
-            return Some(Name {
-                prefix: b"",
-                local: word,
-            });
+            return Some(Name { whole, local: 0 });
         }
         self.at += 1;
-        let local = self.word()?;
-        (self.peek() != Some(b':')).then_some(Name {
-            prefix: word,
-            local,
-        })
+        let local = self.at - start;
+        self.word()?;
+        let whole = &self.xml[start..self.at];
+        (self.peek() != Some(b':')).then_some(Name { whole, local })
+    }
+
+    /// What no class takes: a character that XML allows after all, or nothing.
+    fn odd(&mut self) -> Option<()> {
+        let wrong = match self.xml[self.at..] {
+            [0xef, 0xbf, 0xbe | 0xbf, ..] => true,
+            [byte, ..] => byte < b' ' && !space(byte),
+            [] => true,
+        };
+        self.at += 1;
+        (!wrong).then_some(())
     }
 
     /// The five names that XML knows itself, and the number of a character that XML allows.
@@ -170,24 +246,46 @@ impl<'a> Reader<'a> {
         self.at += 1;
         let start = self.at;
         loop {
+            self.pass(VALUE);
             match self.peek()? {
                 b'<' => return None,
                 b'&' => self.reference()?,
                 b if b == quote => break,
-                _ => self.at += 1,
+                _ => self.odd()?,
             }
         }
         self.at += 1;
         Some(&self.xml[start..self.at - 1])
     }
 
-    fn uri(&self, prefix: &[u8]) -> Option<&'a [u8]> {
-        let known = self.scope.iter().rev().find(|(name, _)| *name == prefix);
-        match known {
-            Some(&(_, uri)) => Some(uri),
-            None if prefix.is_empty() => Some(b""),
-            None => None,
+    /// What a prefix stands for here. Without one a name can be of no namespace.
+    fn declared(&self, prefix: &[u8]) -> Option<&Declared<'a>> {
+        const NONE: Declared<'static> = Declared {
+            prefix: b"",
+            uri: b"",
+            space: Space::Other,
+        };
+        let mut known = self.scope.iter().rev();
+        known
+            .find(|known| same(known.prefix, prefix))
+            .or(prefix.is_empty().then_some(&NONE))
+    }
+
+    /// Two names with prefixes can stand for the same one.
+    fn distinct(&self) -> Option<()> {
+        let mut others = self
+            .attributes
+            .iter()
+            .filter(|name| !matches!(name.prefix(), b"" | b"xmlns" | b"xml"));
+        while let Some(name) = others.next() {
+            let uri = self.declared(name.prefix())?.uri;
+            for other in others.clone().filter(|o| same(o.local(), name.local())) {
+                if self.declared(other.prefix())?.uri == uri {
+                    return None;
+                }
+            }
         }
+        Some(())
     }
 
     /// A start tag, from behind its `<` on.
@@ -196,6 +294,7 @@ impl<'a> Reader<'a> {
         let name = self.name()?;
         let scope = self.scope.len();
         self.attributes.clear();
+        let mut prefixed = false;
         let empty = loop {
             let spaced = self.spaces();
             match self.peek()? {
@@ -210,17 +309,22 @@ impl<'a> Reader<'a> {
             let attribute = self.name()?;
             self.take(b"=")?;
             let value = self.value()?;
-            if self.attributes.contains(&attribute) {
+            let mut known = self.attributes.iter();
+            if known.any(|known| same(known.whole, attribute.whole)) {
                 return None;
             }
             self.attributes.push(attribute);
-            let declared = match (attribute.prefix, attribute.local) {
+            let prefix = match (attribute.prefix(), attribute.local()) {
                 (b"xmlns", b"xml" | b"xmlns") => return None,
                 // Only the default can be taken back.
                 (b"xmlns", _) if value.is_empty() => return None,
                 (b"xmlns", prefix) => prefix,
                 (b"", b"xmlns") => b"",
-                _ => continue,
+                (b"", _) => continue,
+                _ => {
+                    prefixed = true;
+                    continue;
+                }
             };
             // The two names of XML itself cannot be declared, in whatever way they are written.
             let own = [
@@ -230,29 +334,26 @@ impl<'a> Reader<'a> {
             if value.contains(&b'&') || own.contains(&value) {
                 return None;
             }
-            self.scope.push((declared, value));
+            let space = match value {
+                A => Space::A,
+                P => Space::P,
+                MC => Space::Mc,
+                _ => Space::Other,
+            };
+            self.scope.push(Declared {
+                prefix,
+                uri: value,
+                space,
+            });
         };
         self.take(b">")?;
-        // Two names can stand for the same one.
-        let others = self
-            .attributes
-            .iter()
-            .filter(|n| !matches!(n.prefix, b"" | b"xmlns"));
-        let mut known: Vec<(&[u8], &[u8])> = Vec::new();
-        for attribute in others {
-            if attribute.prefix == b"xml" {
-                continue;
-            }
-            let found = (self.uri(attribute.prefix)?, attribute.local);
-            if known.contains(&found) {
-                return None;
-            }
-            known.push(found);
+        if prefixed {
+            self.distinct()?;
         }
-        let uri = self.uri(name.prefix)?;
+        let space = self.declared(name.prefix())?.space;
         if self.out.is_some() {
             // A connector is asked for its ends wherever they stand in it.
-            if matches!(name.local, b"stCxn" | b"endCxn") {
+            if matches!(name.local(), b"stCxn" | b"endCxn") {
                 return None;
             }
         } else if let Some(parent) = self.open.last() {
@@ -261,15 +362,14 @@ impl<'a> Reader<'a> {
                 Keeps::First => !parent.parent,
                 Keeps::Nothing => false,
             };
-            let names = LEFT_OUT.iter().find(|(space, _)| *space == uri);
-            if !stays && names.is_some_and(|(_, names)| names.contains(&name.local)) {
+            if !stays && left_out(space, name.local()) {
                 self.out = Some((start, self.open.len()));
             }
         }
         if let Some(parent) = self.open.last_mut() {
             parent.parent = true;
         }
-        let keeps = match name.local {
+        let keeps = match name.local() {
             b"t" => Keeps::All,
             b"sp" | b"grpSp" | b"graphicFrame" | b"cxnSp" | b"pic" | b"contentPart" => Keeps::First,
             _ => Keeps::Nothing,
@@ -297,23 +397,27 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    /// An end tag, from its `/` on. It has the name of the innermost element and nothing else.
     fn end(&mut self) -> Option<()> {
-        self.at += 1;
-        let name = self.name()?;
+        let name = self.open.last()?.name.whole;
+        let start = self.at + 1;
+        self.at = start + name.len();
+        same(self.xml.get(start..self.at)?, name).then_some(())?;
         self.take(b">")?;
-        (self.open.last()?.name == name).then(|| self.close())?
+        self.close()
     }
 
     fn text(&mut self) -> Option<()> {
         let start = self.at;
-        while let Some(byte) = self.peek().filter(|&b| b != b'<') {
-            match byte {
-                b'&' => self.reference()?,
-                b'>' if self.xml[start..self.at].ends_with(b"]]") => return None,
-                _ => self.at += 1,
+        loop {
+            self.pass(TEXT);
+            match self.peek() {
+                None | Some(b'<') => return Some(()),
+                Some(b'&') => self.reference()?,
+                Some(b'>') if self.xml[start..self.at].ends_with(b"]]") => return None,
+                Some(_) => self.odd()?,
             }
         }
-        Some(())
     }
 
     /// The first line: the version, then the encoding and whether the part stands alone if it says so.
@@ -363,12 +467,7 @@ impl<'a> Reader<'a> {
 
 /// The part without what nobody looks at, or nothing if a parser has to see it whole.
 pub(super) fn outline(xml: &[u8]) -> Option<Vec<u8>> {
-    // Neither a control character nor the two that are none can stand in XML.
-    let text = std::str::from_utf8(xml).ok()?;
-    let odd = |b: &u8| *b < b' ' && !space(*b);
-    if xml.iter().any(odd) || text.contains(['\u{fffe}', '\u{ffff}']) {
-        return None;
-    }
+    std::str::from_utf8(xml).ok()?;
     let mut reader = Reader {
         xml,
         at: 0,

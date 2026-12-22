@@ -1,7 +1,8 @@
 //! Read-ahead for convert_all and ingest. A native result crosses into
 //! Python only when the consumer needs it. Preserve the package only where
 //! the Python layout pass needs a second view.
-use super::{PyDocument, Stream, exception, options, workbook};
+use super::{PyDocument, Stream, deck::Package, exception, options, workbook};
+use bytes::Bytes;
 use doctwill::{
     Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
     route, workbook::Workbook,
@@ -18,7 +19,7 @@ struct Parsed {
     read: Read,
     name: String,
     notice: Option<String>,
-    package: Option<Vec<u8>>,
+    package: Option<Package>,
     /// The speaker notes of each shown slide of a deck, by its one-based number.
     notes: Vec<(usize, String)>,
 }
@@ -32,7 +33,7 @@ impl Parsed {
         result
             + self.name.capacity()
             + self.notice.as_ref().map_or(0, String::capacity)
-            + self.package.as_ref().map_or(0, Vec::capacity)
+            + self.package.as_ref().map_or(0, Package::bytes)
             + self
                 .notes
                 .iter()
@@ -85,7 +86,6 @@ impl Parsed {
         // the complete text. Avoid a second copy of millions of cells.
         loader.options.include_table_cells = !is_book && routed.format != Format::Pbix;
         loader.options.image_references = routed.format == Format::Pdf;
-        let package = (routed.format == Format::Pptx).then(|| bytes.clone());
         let mut notes = Vec::new();
         let (read, package) = if routed.format == Format::Pbix && !convert {
             let doc = loader
@@ -111,12 +111,21 @@ impl Parsed {
             (Read::Workbook(Box::new(book)), None)
         } else if matches!(routed.format, Format::Pptx | Format::Ppt | Format::Pps) {
             // The passages give the speaker notes of each shown slide after its text.
-            let (doc, recovered, spoken) =
-                loader
-                    .services
-                    .deck(Path::new(&name), bytes, loader.options)?;
+            let file = Bytes::from(bytes);
+            let (path, slides) = (Path::new(&name), routed.format == Format::Pptx);
+            let read = || (loader.services).deck(path, file.clone(), loader.options);
+            // Where OCR reads the pictures, nobody asks for the shapes.
+            let (read, ahead) = match slides && loader.services.ocr.is_none() {
+                true => doctwill::beside(read, || Package::ahead(file.clone())),
+                false => (read(), None),
+            };
+            let (doc, recovered, spoken) = read?;
             notes = spoken;
-            (Read::Document(Box::new(doc)), recovered.or(package))
+            let package = match recovered {
+                Some(file) => Some(Package::open(file.into())),
+                None => ahead.or_else(|| slides.then(|| Package::open(file))),
+            };
+            (Read::Document(Box::new(doc)), package)
         } else {
             (
                 Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),
@@ -223,9 +232,7 @@ impl Parsed {
                 (book.document, Some((packets, book.lost)))
             }
         };
-        let package = self
-            .package
-            .map(|data| super::deck::Archive::package(py, data));
+        let package = self.package.map(|package| package.into_python(py));
         Ok((
             self.name,
             self.notice,

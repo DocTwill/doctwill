@@ -979,6 +979,7 @@ fn addresses_in(text: &str, found: &mut HashSet<String>) {
 fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)> {
     let mut pending = vec![(0, false, false)];
     let mut leaves = Vec::new();
+    let mut versions = html::Versions::new(out.limits);
     while let Some((id, other, version)) = pending.pop() {
         let Some(part) = message.parts.get(id) else {
             continue;
@@ -986,8 +987,12 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
         if let PartType::Multipart(children) = &part.body {
             let alternative = is(part, "multipart", "alternative");
             let chosen = alternative
-                .then(|| choose(message, children, out.limits))
+                .then(|| choose(message, children, &mut versions))
                 .flatten();
+            // A program that shows the HTML version hides these.
+            let missing = chosen.map_or(0, |(_, missing)| missing);
+            crate::visibility::left_out(out, "words", missing);
+            let chosen = chosen.map(|(id, _)| id);
             for &child in children.iter().rev() {
                 let child = child as usize;
                 if child > id && Some(child) != chosen {
@@ -1350,8 +1355,13 @@ fn unescape(address: &[u8]) -> String {
 /// The alternative to read: the first plain text that says something, as
 /// the plain text is what the sender wrote for every reader, unless a table
 /// makes sense only in the HTML version; otherwise the last part with
-/// something to show, as RFC 2046 puts the richest last.
-fn choose(message: &Message, children: &[u32], limits: Limits) -> Option<usize> {
+/// something to show, as RFC 2046 puts the richest last. With the number of
+/// words that a plain version has beyond the HTML version read for a table.
+fn choose(
+    message: &Message,
+    children: &[u32],
+    versions: &mut html::Versions,
+) -> Option<(usize, usize)> {
     let parts: Vec<(usize, &MessagePart)> = children
         .iter()
         .filter_map(|&id| Some((id as usize, message.parts.get(id as usize)?)))
@@ -1380,25 +1390,26 @@ fn choose(message: &Message, children: &[u32], limits: Limits) -> Option<usize> 
             .map(|&(id, _)| (id, pages(message, id)))
             .find(|(_, pages)| !pages.is_empty());
         if let Some((id, pages)) = rich
-            && html::tells_more(&pages, said, limits)
+            && let Some(missing) = versions.tell_more(&pages, said)
         {
-            return Some(id);
+            return Some((id, missing));
         }
     }
     plain
         .or_else(|| parts.iter().rev().find(|(_, part)| readable(part)))
-        .map(|(id, _)| *id)
+        .map(|(id, _)| (*id, 0))
 }
 
-/// The HTML texts that a part shows, in order. It can hold them with their pictures.
-fn pages<'a>(message: &'a Message, id: usize) -> Vec<&'a str> {
+/// The HTML texts that a part shows, in order and with their numbers. It can hold them with their
+/// pictures.
+fn pages<'a>(message: &'a Message, id: usize) -> Vec<(usize, &'a str)> {
     let (mut pages, mut pending) = (vec![], vec![id]);
     while let Some(id) = pending.pop() {
         let Some(part) = message.parts.get(id) else {
             continue;
         };
         match &part.body {
-            PartType::Html(text) if shown(part) => pages.push(&**text),
+            PartType::Html(text) if shown(part) => pages.push((id, &**text)),
             // A part stands behind the one that holds it.
             PartType::Multipart(children) => {
                 let children = children.iter().rev().map(|&child| child as usize);

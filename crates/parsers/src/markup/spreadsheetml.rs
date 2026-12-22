@@ -134,6 +134,15 @@ fn collect_properties(out: &mut Builder, root: Element<'_>) {
     }
 }
 
+/// Whether an element with this name raises or lowers its text.
+pub(super) fn script(name: &str) -> Option<Script> {
+    match name {
+        "Sup" => Some(Script::Raised),
+        "Sub" => Some(Script::Lowered),
+        _ => None,
+    }
+}
+
 /// The text of a cell or a note, with marks around what stands higher or lower than the rest.
 fn data_text(node: Element<'_>) -> String {
     let mut out = String::new();
@@ -142,11 +151,7 @@ fn data_text(node: Element<'_>) -> String {
             && let Some(t) = desc.text()
         {
             let mut around = desc.ancestors().take_while(|parent| *parent != node);
-            let script = around.find_map(|parent| match local(parent) {
-                "Sup" => Some(Script::Raised),
-                "Sub" => Some(Script::Lowered),
-                _ => None,
-            });
+            let script = around.find_map(|parent| script(local(parent)));
             match script.filter(|_| !t.trim().is_empty()) {
                 Some(script) => out.push_str(&script.mark(t)),
                 None => out.push_str(t),
