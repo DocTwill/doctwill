@@ -10843,6 +10843,22 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Modified by DocTwill: the headings that the tags of a page name. There are none if the tags are
+    /// not to be trusted.
+    pub fn heading_marks(&self, page_index: usize) -> crate::pipeline::HeadingMarks {
+        let Some(tree) = self.struct_tree_trustworthy() else {
+            return Default::default();
+        };
+        let page = page_index as u32;
+        if self.structure_content_cache.lock_or_recover().is_none() {
+            let pages = crate::structure::traverse_structure_tree_all_pages(&tree);
+            *self.structure_content_cache.lock_or_recover() = Some(pages);
+        }
+        let cache = self.structure_content_cache.lock_or_recover();
+        let content = cache.as_ref().and_then(|pages| pages.get(&page));
+        crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
+    }
+
     /// Page's MCID reading order from the all-pages traversal cache
     /// (`structure_content_cache`, populated once). `build_context` previously
     /// re-walked the whole tree per page (≈ O(pages²) on a tagged document);

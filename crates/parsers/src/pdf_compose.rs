@@ -2,7 +2,7 @@
 use super::{arrange, clean_key, columns, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
-use doctwill_pdf::{geometry::Rect, layout::TextSpan};
+use doctwill_pdf::{geometry::Rect, layout::TextSpan, pipeline::HeadingMarks};
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -62,6 +62,8 @@ pub(super) struct Context<'a> {
     pub links: &'a Links,
     /// The first view of the page, if there is one. Its headings are reused.
     pub view: Option<&'a str>,
+    /// The headings that the tags of the page name.
+    pub marks: Option<&'a HeadingMarks>,
     /// The height of the page, which places its margins.
     pub height: f32,
     /// The glyphs without text of the page.
@@ -361,6 +363,13 @@ fn title(text: &str, large: bool) -> bool {
             .any(|w| w[0] == b'.' && w[1] == b' ' && w[2].is_ascii_alphabetic())
 }
 
+/// Whether a heading of the first view is one beside a ruled table. Tags often make a heading of the
+/// caption or the source of the table there, and the text after it would stand under that.
+fn heads(text: &str) -> bool {
+    let text = text.trim();
+    !ends_sentence(text) && !text.ends_with(['-', ',']) && crate::pdf_caption::label(text).is_none()
+}
+
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
     if !title(text, ratio >= 1.4) {
@@ -379,6 +388,7 @@ fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
 
 struct Composer<'c> {
     links: &'c Links,
+    marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
     body: f32,
     height: f32,
@@ -564,7 +574,12 @@ impl Composer<'_> {
         };
         let known = self.headings.get(&clean_key(&plain)).copied();
         let body = match known.or_else(|| level(&lines[0], &plain, self.body)) {
-            Some(n) => Body::Heading(plain, n),
+            Some(n) => {
+                let runs = lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
+                // The size of a title shows that it is one, but not what it stands under.
+                let marked = (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)));
+                Body::Heading(plain, marked.unwrap_or(n))
+            }
             None => {
                 let text = paragraph(lines, Some(self.links));
                 match text.strip_prefix(|c| BULLETS.contains(c)) {
@@ -805,12 +820,16 @@ fn compose<'a>(
     for line in ctx.view.unwrap_or("").lines() {
         let title = line.trim_start_matches('#');
         let depth = line.len() - title.len();
-        if (1..=6).contains(&depth) && title.starts_with(' ') {
+        if (1..=6).contains(&depth)
+            && title.starts_with(' ')
+            && (ctx.regions.is_empty() || heads(title))
+        {
             headings.insert(clean_key(title), depth as u8);
         }
     }
     let mut composer = Composer {
         links: ctx.links,
+        marks: ctx.marks,
         headings,
         body: body_size(&pieces),
         height: ctx.height,
@@ -1183,6 +1202,7 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 pub(super) fn recover(
     spans: &[TextSpan],
     view: &str,
+    marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
     (height, blanks): (f32, &[crate::pdf_sheet::Blank]),
@@ -1191,6 +1211,7 @@ pub(super) fn recover(
         regions: &[],
         links,
         view: Some(view),
+        marks: Some(marks),
         height,
         blanks,
     };
@@ -1246,6 +1267,7 @@ pub(super) fn keeps_lines(
         regions: &[],
         links: &links,
         view: Some(view),
+        marks: None,
         height,
         blanks,
     };
@@ -1500,6 +1522,7 @@ mod tests {
             regions: &[],
             links: &links,
             view: None,
+            marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
         };
@@ -1591,6 +1614,7 @@ mod tests {
             regions: &[],
             links: &links,
             view: None,
+            marks: None,
             height: 792.,
             blanks: &[],
         };

@@ -167,6 +167,24 @@ def test_a_heading_of_the_right_column_does_not_head_the_text_below_both_columns
     assert headings(tmp_path / "columns.pdf", "summer")[-2][-1] == "Exports"
 
 
+def test_a_title_keeps_the_level_of_its_tag_beside_a_ruled_table(tmp_path):
+    pages = []
+    for n, name in enumerate(["COPPER", "TIN", "ZINC"]):
+        values = [YEARS, *([row, *(100 * n + 9 * r + k + 100 for k in range(4))] for r, row in enumerate(ROWS))]
+        drawn = [f"40 {609 - 11 * r} m 560 {609 - 11 * r} l S" for r in range(7)]
+        drawn += [f"{x - 10} 609 m {x - 10} 543 l S" for x in (*COLUMNS, 570)]
+        above = [("H1", [(280, 747, 12, True, name)]), paragraph(720, 6), ("H2", [(45, 630, 10, True, "Table 4. The year")])]
+        below = [("H2", [(45, 525, 10, False, "Source: the office for metals.")]), paragraph(500, 5, start=4)]
+        # Only the second page has a table with lines.
+        pages.append(("\n".join(drawn) if n == 1 else "", [*above, table(600, COLUMNS, values), *below]))
+    path = tagged(tmp_path / "tagged.pdf", pages)
+    assert [headings(path, f"| {first} |")[0][0] for first in (100, 200, 300)] == ["COPPER", "TIN", "ZINC"]
+    # The caption and the source of the table with lines are no headings, whatever their tags say.
+    blocks = doctwill.load(path)._compat_blocks(plain=True)
+    around = [kind for _, kind, _, place, words in blocks if place["page"] == 2 and ("Table 4." in words or "Source:" in words)]
+    assert len(around) == 2 and "heading" not in around
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
