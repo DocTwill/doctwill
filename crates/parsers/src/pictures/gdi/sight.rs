@@ -241,9 +241,16 @@ impl Area {
         let (top, foot) = (run.span[1] - self.pen, run.span[3] + self.pen);
         let passing = |(a, b): &(&Point, &Point)| a.y.min(b.y) <= foot && a.y.max(b.y) >= top;
         let sides: Vec<_> = self.corners.iter().zip(next).filter(passing).collect();
+        let (left, right) = (run.span[0] - self.pen, run.span[2] + self.pen);
+        let near = |(a, b): &(&Point, &Point)| a.x.min(b.x) <= right && a.x.max(b.x) >= left;
+        if !sides.iter().any(near) {
+            // No side comes near the run, so that it is wholly inside or outside.
+            let inside = goes_around(&sides, run.body.at(0.5, 0.5));
+            return Some(if inside { rows } else { Rows::default() });
+        }
         *budget = budget.checked_sub(512 * sides.len() as u64)?;
-        let painted =
-            |p| goes_around(&sides, p) || sides.iter().any(|(a, b)| away(**a, **b, p) < self.pen);
+        let drawn = |p| sides.iter().any(|(a, b)| away(**a, **b, p) < self.pen);
+        let painted = |p| goes_around(&sides, p) || self.pen > 0. && drawn(p);
         Some(rows.and(run.body.points(cells, painted)))
     }
 }
