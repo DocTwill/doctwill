@@ -2724,3 +2724,39 @@ End Sub"#,
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
 }
+
+#[test]
+fn errors_of_the_macro_itself_and_built_names_of_sheets_are_told() {
+    let procs = read(
+        r#"Sub Check()
+Dim ws As Worksheet, prices() As Double
+Const TOO_LATE = "The month is closed"
+If n > 9 Then ReDim prices(n)
+If n > 9 Then ReDim Preserve prices(n + 1)
+If n > 9 Then Erase prices
+If n = 0 Then Err.Raise 513, "Check", "No price for " & item
+If n = 1 Then Err.Raise Number:=514, Description:=TOO_LATE
+If n = 2 Then Err.Raise 5
+If n = 3 Then Err.Raise Err.Number, Err.Source, Err.Description
+If n = 4 Then Err.Raise 515, , "The password is LEAK-7"
+Set ws = Worksheets("Raw")
+ws.Name = "Week " & Format(Date, "ww")
+Worksheets.Add.Name = "Copy of " & n
+End Sub"#,
+    )
+    .unwrap();
+    let text = &procs[0].description;
+    for phrase in [
+        "• if n is 0, raises the error “No price for ” & item (line 7)",
+        "• if n is 1, raises the error “The month is closed” (line 8)",
+        "• if n is 2, raises an error (line 9)",
+        "• if n is 3, passes the error on (line 10)",
+        "• if n is 4, raises an error (line 11)",
+        "• renames sheet Raw to “Week ” & Format(today's date, “ww”) (line 13)",
+        "• adds a sheet named “Copy of ” & n (line 14)",
+        "\nLine 11 has unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK"), "{text}");
+}

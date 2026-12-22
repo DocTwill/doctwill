@@ -1707,8 +1707,8 @@ impl Line<'_> {
         }
     }
     fn prompt(&mut self, kind: &str, args: &Words) {
-        let value = self.state.places.values.text(args.arg("prompt", 0));
         if matches!(kind, "runpython" | "runfrozenpython" | "shell") {
+            let value = self.state.places.values.text(args.arg("prompt", 0));
             let text = values::program(kind, value);
             if matches!(
                 text.as_str(),
@@ -1721,12 +1721,25 @@ impl Line<'_> {
             self.add("run", text);
             return;
         }
-        let (action, verb) = if kind == "inputbox" {
-            ("input", "asks for input")
-        } else {
-            ("message", "shows a message")
+        let (action, verb) = match kind {
+            "inputbox" => ("input", "asks for input"),
+            "raise" => ("message", "raises the error"),
+            _ => ("message", "shows a message"),
         };
-        let question = args.arg("prompt", 0);
+        let question = match kind {
+            "raise" => args.arg("description", 2),
+            _ => args.arg("prompt", 0),
+        };
+        if kind == "raise" && (question.is_empty() || question.key(0) == "err") {
+            // An error that the macro has caught goes on to the macro that called it.
+            let caught = question.key(0) == "err" || args.arg("number", 0).key(0) == "err";
+            let text = if caught {
+                "passes the error on"
+            } else {
+                "raises an error"
+            };
+            return self.add(action, text.into());
+        }
         // What stands in the box before anybody types.
         let (mut start, mut more) = (String::new(), vec![]);
         let default = args.arg("default", 2);
@@ -1737,6 +1750,7 @@ impl Line<'_> {
                 self.proc.untold.insert(self.number);
             }
         }
+        let value = self.state.places.values.text(question);
         if let Some(s) = value.filter(|s| public(s)) {
             self.tell(action, format!("{verb} “{s}”{start}"), more);
         } else if let Some((text, uses)) = self.say(question) {
@@ -1745,7 +1759,7 @@ impl Line<'_> {
             self.tell(action, format!("{verb} {text}{start}"), more);
         } else {
             self.dynamic();
-            self.add(action, verb.to_string());
+            self.add(action, verb.replace("the error", "an error"));
         }
     }
 
@@ -1872,14 +1886,7 @@ impl Line<'_> {
                 return Some(());
             }
             ("redim", _) => {
-                let t = if t.key(1) == "preserve" {
-                    &t[2..]
-                } else {
-                    &t[1..]
-                };
-                for (name, held, _) in declared(t) {
-                    self.state.places.held.insert(name.key.to_string(), held);
-                }
+                self.sized(t);
                 return Some(());
             }
             ("static" | "option", _) => return Some(()),
@@ -2223,6 +2230,15 @@ impl Line<'_> {
         }
     }
 
+    /// `ReDim` and `Erase`. How big an array is says nothing about what the macro does.
+    fn sized(&mut self, t: &Words) {
+        let from = if t.key(1) == "preserve" { 2 } else { 1 };
+        for (name, held, _) in declared(t.get(from..).unwrap_or_default()) {
+            if t.key(0) == "redim" {
+                self.state.places.held.insert(name.key.to_string(), held);
+            }
+        }
+    }
     fn action(&mut self, mut t: &Words) {
         if t.is_empty() {
             return;
@@ -2242,6 +2258,9 @@ impl Line<'_> {
             self.state.unreachable = true;
             self.proc.dynamic_lines.insert(self.number);
             return self.add("flow", format!("goes on at {}", t.raw(0)));
+        }
+        if matches!(t.key(0), "redim" | "erase") {
+            return self.sized(t);
         }
         let is_set = t.key(0) == "set";
         let mut outside = None;
@@ -2472,6 +2491,9 @@ impl Line<'_> {
             }
             return;
         }
+        if t.key(0) == "err" && t.key(1) == "." && t.key(2) == "raise" {
+            return self.prompt("raise", arguments(&t[3..]));
+        }
         if matches!(t.key(0), "debug" | "err") || self.control(t) {
             return;
         }
@@ -2613,19 +2635,22 @@ impl Line<'_> {
         }
         let (args, rest) = expr[3..].arguments();
         let detail = self.relative_sheet(if expr.key(3) == "(" { args } else { rest });
-        let sheet = if rest.key(0) == "." && rest.key(1) == "name" && rest.key(2) == "=" {
-            self.state
-                .places
-                .values
-                .text(&rest[3..])
-                .filter(|s| public(s))
-        } else {
-            None
+        let named = rest.key(0) == "." && rest.key(1) == "name" && rest.key(2) == "=";
+        let given = if named { &rest[3..] } else { &rest[..0] };
+        let sheet = self.state.places.values.text(given);
+        let sheet = sheet.filter(|s| named && public(s));
+        let (name, uses) = match &sheet {
+            Some(sheet) => (format!("sheet {sheet}"), vec![]),
+            None => match self.words(|teller| teller.part(given)).filter(|_| named) {
+                Some((text, uses)) => (format!("a sheet named {text}"), uses),
+                None => ("a sheet".into(), vec![]),
+            },
         };
-        let name = sheet
-            .as_ref()
-            .map_or_else(|| "a sheet".into(), |s| format!("sheet {s}"));
-        self.add("add", format!("adds {name}{detail}"));
+        if named && sheet.is_none() {
+            self.covers(name != "a sheet", given);
+            self.proc.dynamic_lines.insert(self.number);
+        }
+        self.tell("add", format!("adds {name}{detail}"), uses);
         let mut place = Place {
             sheet,
             book,
@@ -2687,6 +2712,10 @@ impl Line<'_> {
                     || p.sheet == self.state.places.active && p.book == self.state.places.book;
                 if let Some(name) = &name {
                     self.place("rename", "renames", p, &format!(" to {name}"))
+                } else if let Some((text, uses)) = self.words(|teller| teller.part(&rest[1..])) {
+                    self.covers(true, &rest[1..]);
+                    self.proc.dynamic_lines.insert(self.number);
+                    self.placed("rename", "renames", p, &format!(" to {text}"), uses)
                 } else {
                     self.dynamic()
                 }
