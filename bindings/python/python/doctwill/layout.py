@@ -694,6 +694,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from .structure import Lines, is_entry
+
     try:
         doc = native if native is not None else Loader(ocr=ocr).load(path)
     except NativeUnsupported as exc:
@@ -707,12 +709,13 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     table_ids = []
     blocks = doc._compat_blocks(plain=True)
     fields = _field_runs(blocks)
+    lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
     spoken = list(reversed(notes))
-    for index, kind, level, source, text in blocks:
+    for place, (index, kind, level, source, text) in enumerate(blocks):
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
@@ -728,6 +731,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             and index not in fields
             and len(text) <= 140
             and (marker := _SECTION.match(text.strip()))
+            and not lines.joined(place)
+            and not is_entry(text)
         ):
             kind = "heading"
             unit = marker.group().lower()

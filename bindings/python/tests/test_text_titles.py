@@ -230,3 +230,109 @@ def test_passages_name_the_section_of_a_text_file(tmp_path):
     assert len(item.chunks) > 3
     assert "1.  Introduction" in first and "2.1.  Seals" not in first
     assert "2.  Care" in last and "2.1.  Seals" in last and "Introduction" not in last
+
+
+def headings(path):
+    return [" ".join(entry["title"].split()) for entry in doctwill.read_layout(path).outline()]
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        # Parts of a wrapped text that begin as titles do
+        (
+            [
+                "The pump runs until the lever is in the position that is shown in",
+                "Section 4 of this book. Turn it off before you look at the seals, see",
+                "4.2 on seals and what is said there about the oil, and then turn the",
+                "PUMP ON AGAIN.",
+                "",
+                "Section 5 tells how to oil the shaft, and what to do when the shaft is",
+                "worn.",
+                "",
+                "4.1 Seals",
+                "",
+                "Every week.",
+            ],
+            ["4.1 Seals"],
+        ),
+        # Capitals within a list
+        (
+            [
+                "Section 2 Signs",
+                "",
+                "0041 CAPITAL A",
+                "0042 CAPITAL B",
+                "0043 CAPITAL C",
+                "",
+                "READ THIS FIRST",
+                "",
+                "x",
+            ],
+            ["Section 2 Signs", "0041 CAPITAL A", "READ THIS FIRST"],
+        ),
+        # Titles right above their text, also longer ones
+        (
+            [
+                "1.1 Scope",
+                "This book is for all who look after a pump.",
+                "Section 2 Care of pumps and of seals",
+                "Oil it.",
+                "HOW TO OIL",
+                "Turn it off.",
+            ],
+            ["1.1 Scope", "Section 2 Care of pumps and of seals", "HOW TO OIL"],
+        ),
+        # Clauses with one line for each
+        (
+            [
+                "第一章 總則",
+                "第一條 本公司依照公司法規定組織之，定名為雙綾幫浦股份有限公司，總公司設於臺北市。",
+                "第二條 本公司所營事業如下：",
+                "第三條 股份之轉讓依法辦理",
+            ],
+            [
+                "第一章 總則",
+                "第一條 本公司依照公司法規定組織之，定名為雙綾幫浦股份有限公司，總公司設於臺北市。",
+                "第二條 本公司所營事業如下：",
+                "第三條 股份之轉讓依法辦理",
+            ],
+        ),
+        # Marks at the right side, as the help files of Vim have them, and a line of signs
+        (
+            [
+                f"{'*pump-care*':>78}",
+                "1.1 Care ~",
+                "Oil the shaft of the pump every week.",
+                "",
+                "=" * 78,
+                "1.2 Seals\t\t\t\t\t\t\t*pump-seals*",
+                "tag\tcommand",
+            ],
+            ["1.1 Care ~", "1.2 Seals *pump-seals*"],
+        ),
+    ],
+)
+def test_a_part_of_a_wrapped_text_heads_no_passage(tmp_path, lines, found):
+    path = tmp_path / "pumps.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    assert headings(path) == found
+
+
+def test_an_entry_of_a_contents_list_heads_no_passage(tmp_path):
+    entries = [
+        "Chapter 1: Scope\t3",
+        "1.2\tCare of pumps\t12",
+        "Annex A: Terms ........ iv",
+        "2.1.  Seals  . . . . . . 9",
+    ]
+    rest = ["Chapter 1: Scope", "All pumps.", "1.3\tThe year 2027"]
+    text, rtf = tmp_path / "pumps.txt", tmp_path / "pumps.rtf"
+    text.write_text("\n\n".join(entries + rest), encoding="utf-8")
+    lines = [line.replace("\t", "\\tab ") for line in entries + rest]
+    rtf.write_text("{\\rtf1 " + "".join(f"\\pard {line}\\par\n" for line in lines) + "}", encoding="ascii")
+    for path in (text, rtf):
+        assert headings(path) == ["Chapter 1: Scope", "1.3 The year 2027"]
+        (item,) = doctwill.ingest([path], chunk_size=512)
+        # The list itself stays in the text.
+        assert all(entry.split()[1] in item.chunks[0]["text"] for entry in entries)
