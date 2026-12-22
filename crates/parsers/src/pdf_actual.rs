@@ -204,7 +204,7 @@ impl<'p> Search<'p> {
         if pdf
             .cached_page_content(page)
             .is_ok_and(|data| mentioned(&data))
-            && let Ok(object) = pdf.get_page(page)
+            && let Ok(object) = pdf.page(page)
         {
             let contents = object.as_dict().and_then(|d| d.get("Contents"));
             self.contents(&parts(pdf, contents), Fonts::Page(page), &resources);

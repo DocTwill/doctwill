@@ -10,6 +10,7 @@ use super::{
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument,
+    elements::PathContent,
     extractors::images::PdfImageHandle,
     geometry::Rect,
     layout::TextSpan,
@@ -554,11 +555,13 @@ impl View {
         // Skip the competing Markdown and secondary renderers altogether
         // unless the OCR decision still needs the original text view.
         let drawn = (ruled && !spans.is_empty()).then(|| drawn(pdf, i, size, &spans, cells));
-        let (sheet, regions) = drawn.map_or((None, None), |(sheet, all)| (sheet, Some(all)));
+        let (sheet, regions, rules) = drawn.map_or((None, None, None), |(sheet, all, rules)| {
+            (sheet, Some(all), rules)
+        });
         let mut plain = false;
         let text = if regions.as_ref().is_some_and(|v| !v.is_empty()) {
             String::new()
-        } else if let Some(markdown) = markdown_page(pdf, i, &Default::default()) {
+        } else if let Some(markdown) = markdown_page(pdf, i, &Default::default(), rules) {
             preserve_text(pdf, i, &spans, markdown)
         } else {
             plain = true;
@@ -584,21 +587,27 @@ fn blanks(sheet: Option<&Sheet>) -> &[super::pdf_sheet::Blank] {
     sheet.map_or(&[], |s| &s.blanks)
 }
 
-// The lines of a page and its ruled tables.
+// The lines of a page and its ruled tables. If it has none, the third part are
+// the paths that the Markdown reader can find a table by.
 fn drawn(
     pdf: &PdfDocument,
     i: usize,
     size: (f32, f32),
     spans: &[TextSpan],
     cells: usize,
-) -> (Option<Sheet>, Vec<ruled::Region>) {
-    let Ok(paths) = pdf.extract_paths(i) else {
-        return (None, Vec::new());
+) -> (Option<Sheet>, Vec<ruled::Region>, Option<Vec<PathContent>>) {
+    let Ok(mut paths) = pdf.extract_paths(i) else {
+        return (None, Vec::new(), None);
     };
     let chars = pdf.extract_chars(i).unwrap_or_default();
     let blanks = super::pdf_sheet::Blank::of(&chars);
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
-    (Some(sheet), ruled::regions(&paths, spans, cells))
+    let regions = ruled::regions(&paths, spans, cells);
+    let rules = regions.is_empty().then(|| {
+        paths.retain(PathContent::is_table_primitive);
+        paths
+    });
+    (Some(sheet), regions, rules)
 }
 
 /// A PDF whose cross-reference table, catalog or page tree cannot be read,
@@ -669,7 +678,6 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     let super::pdf_fonts::Corrected {
         pdf,
         unverified,
-        ahead,
         steady,
     } = super::pdf_fonts::corrected(pdf, pages);
     // The page check already saw the decoded instructions. Only a
@@ -683,7 +691,6 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
-    super::pdf_fonts::prepare(&document.pdf, ahead);
     Prepared {
         document,
         corners,
@@ -1160,7 +1167,7 @@ fn write(
             wrapped.read(&spans);
             let mut regions = early_regions.unwrap_or_else(|| {
                 let regions;
-                (sheet, regions) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
+                (sheet, regions, _) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
                 regions
             });
             let visual = super::pdf_flow::visual_order(&spans);
@@ -1896,8 +1903,11 @@ fn markdown_page(
     pdf: &PdfDocument,
     page: usize,
     options: &doctwill_pdf::converters::ConversionOptions,
+    rules: Option<Vec<PathContent>>,
 ) -> Option<String> {
-    let md = quietly(|| pdf.body_markdown(page, options)).ok()?.ok()?;
+    let md = quietly(|| pdf.body_markdown(page, options, rules))
+        .ok()?
+        .ok()?;
     Some(links::joined(&md).unwrap_or(md))
 }
 
@@ -1953,7 +1963,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
                 ..Default::default()
             };
             if kept + 2 <= labels.len()
-                && let Some(plain) = markdown_page(pdf, page, &alt)
+                && let Some(plain) = markdown_page(pdf, page, &alt, None)
                 && matches(&labels, &plain) >= kept + 2
                 && missing(&plain) <= lost
                 && super::pdf_evidence::keeps_words(&md, &plain)
