@@ -130,39 +130,19 @@ class Grid:
         index = bisect.bisect_left(self.rows, number)
         return index if index < len(self.rows) and self.rows[index] == number else -1
 
-    def spans(self, cells: Iterable[tuple[int, int]], check: Callable[[], None]) -> set[Merge]:
-        """The texts that lie over the blank cells after them, from the cells with that alignment (Center
-        Across Selection)."""
-        found: set[Merge] = set()
-        number = first = last = 0
-        index = -1
-        for count, (row, column) in enumerate(sorted(cells)):
-            if count % 4096 == 0:
-                check()
-            blank = row == number and index >= 0 and not self.kind_at(index, column)
-            if not (blank and first and column == last + 1):
-                if last > first:
-                    found.add(Merge(number, first, number, last))
-                if row != number:
-                    number, index = row, self.index_of(row)
-                first = column if index >= 0 and self.kind_at(index, column) else 0
-            last = column if first else 0
-        if last > first:
-            found.add(Merge(number, first, number, last))
-        return found
-
     def set_merges(
         self,
         ranges: Iterable[tuple[int, int, int, int]],
         check: Callable[[], None],
-        centered: Iterable[tuple[int, int]] = (),
+        across: Iterable[tuple[int, int, int]] = (),
     ) -> None:
         """Keep the merged ranges that matter: of more than one cell, with a value, not over an earlier one.
 
-        A text centered over the cells after it heads them as a merged one does.
+        ``across`` are the texts centered over the blank cells after them, by row, first and last column. They
+        head those cells as a merged one does.
         """
         ranges = {Merge(*item) for item in ranges}
-        self.centered = self.spans(centered, check) - ranges
+        self.centered = {Merge(row, first, row, last) for row, first, last in across} - ranges
         ranges |= self.centered
         kept: list[Merge] = []
         starts: list[int] = []  # first columns of the kept ranges that reach the current row, left to right
@@ -439,12 +419,13 @@ class _Finder:
             if not self._can_be_title(rows[position - 1], low, high):
                 return 0
             if len(header) >= 2 and _header_like(header):
-                above = rows[:position]
-                return (
-                    position
-                    if all(self._is_title_above(index, rows[position], low, high) for index in above)
-                    else 0
-                )
+                titles = 0
+                while titles < position and self._is_title_above(rows[titles], rows[position], low, high):
+                    titles += 1
+                # Labels over a few columns each begin the header, and what stands above them is a title
+                if titles == position or self._ties_header(rows[titles:position], rows[position], low, high):
+                    return titles
+                return 0
         return 0
 
     def _can_be_title(self, index: int, low: int, high: int) -> bool:
