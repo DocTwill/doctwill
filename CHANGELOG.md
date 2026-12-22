@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+The passages of PDF and DOCX tables with merged cells change, so rebuild an index that holds such files. All other passages and the output of `load()` stay the same.
+
+- **The title of a group of rows stands once.** In a table with merged cells, a passage, a search unit or an excerpt that begins inside a group repeats all titles of the group once, at its start and in their order. Inside, a title stands only where the table has it. This removes a known limit of 0.3.2, which wrote the titles before every row: on 4,990 public PDFs the passages of such tables are 8 % shorter, and a table with two titles above each group of short rows loses a third of its length.
+- **The search text of these tables leaves out the addresses of the cells,** because no question asks for them: `Load R3C2=44` reads `Load 44`. Passages and excerpts keep them. In those PDFs, a word search for a title, the first cell of a row and the name of a column finds the row among the first five search units of its file for 96 % of 2,714 rows, up from 91 %.
+- A row below long titles is no longer cut in two where it fits on one line, and a long value keeps the label of its row where the titles find no room.
+
 ## 0.3.2 (22 December 2026)
 
 PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side with other readers on public files, and again with files made for the purpose. What DocTwill got wrong was traced to its cause and repaired by general rules, with tests. Passages change in three of four PDFs and in about three of ten other files, so rebuild an existing index.
