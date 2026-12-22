@@ -336,6 +336,33 @@ def test_the_words_inside_come_out_of_a_run_that_is_cut(name, tmp_path):
     assert doc.warnings[0] == f"{left} may be hidden."
 
 
+def named(name, weight=400, width=0, italic=0):
+    """A font of a WMF, 20 units high."""
+    data = pack("5h8B", -20, width, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0)
+    return [(0x02FB, data + name.ljust(32, b"\0")), (0x012D, pack("H", 1))]
+
+
+# A record that does not say how wide its letters are: the font, where the clip ends, the letters.
+NAMED = {
+    "Arial": ([], 80, b"SEENa"),
+    "Arial beyond the clip": ([], 60, b"LEAKa"),
+    "bold": (named(b"Arial", weight=700), 74, b"LEAKa"),
+    "stretched": (named(b"Arial", width=16), 80, b"LEAKa"),
+    "narrow": (named(b"Arial", width=5), 50, b"SEENa"),
+    "Times": (named(b"Times New Roman"), 72, b"SEENa"),
+    "italic Times": (named(b"Times New Roman", italic=1), 72, b"LEAKa"),
+    "a font that is not known": (named(b"Verdana"), 80, b"LEAKa"),
+    "a letter that is not known": ([], 100, b"LEAKa\xc4"),
+}
+
+
+@pytest.mark.parametrize("name", NAMED)
+def test_the_widths_of_a_known_font_tell_whether_a_run_is_cut(name, tmp_path):
+    font, end, letters = NAMED[name]
+    records = [*font, (0x0416, rect(0, 0, end, 160)), wtext(10, 20, letters)]
+    assert check(records, tmp_path, "wmf").content == (letters.decode() if b"SEEN" in letters else "")
+
+
 def test_the_words_inside_come_out_of_a_wmf_too(tmp_path):
     records = [(0x0416, rect(0, 0, 155, 160)), wide(20, 20, b"SEENa SEENb LEAKa LEAKb")]
     assert check(records, tmp_path, "wmf").content == "SEENa SEENb"

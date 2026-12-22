@@ -6,6 +6,7 @@ mod emf;
 mod plus;
 mod sight;
 mod text;
+mod widths;
 mod wmf;
 mod words;
 pub(crate) use words::Words;
