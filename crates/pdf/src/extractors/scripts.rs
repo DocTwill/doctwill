@@ -306,8 +306,12 @@ fn own_word<'a>(before: &str, runs: impl Iterator<Item = &'a str>) -> bool {
 /// A letter can bear an index and an exponent above each other. Set glyph by
 /// glyph, they would mix on one line; each of them becomes one run then, the
 /// index first, but a prime before the index.
-pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
+///
+/// Gives the numbers of the moved runs with the heights at which they were
+/// drawn, by number.
+pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) -> Vec<(usize, f32)> {
     let drawn: Vec<f32> = spans.iter().map(|s| s.bbox.y).collect();
+    let mut heights = Vec::new();
     let mut borne: HashMap<usize, [Vec<usize>; 2]> = HashMap::new();
     for (i, base) in base_of.iter().enumerate() {
         let Some(base) = *base else { continue };
@@ -317,6 +321,7 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             (sign, letter) = (letter, next);
         }
         spans[i].bbox.y = drawn[letter];
+        heights.push((spans[i].sequence, drawn[i]));
         let height = drawn[sign] - drawn[letter];
         // Smaller letters on the line itself are neither index nor exponent.
         if height.abs() > PLACE_SLACK_PT {
@@ -384,6 +389,16 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             gone.binary_search(&(at - 1)).is_err()
         });
     }
+    heights.sort_unstable_by_key(|(number, _)| *number);
+    heights
+}
+
+/// The height at which a run was drawn. `heights` is from [`set`]. An index
+/// and an exponent begin at one place and stand on one line after it, so that
+/// only this tells the "2" over a "2" from a "2" that is painted twice.
+pub(super) fn height(span: &TextSpan, heights: &[(usize, f32)]) -> f32 {
+    let moved = heights.binary_search_by_key(&span.sequence, |(number, _)| *number);
+    moved.map_or(span.bbox.y, |at| heights[at].1)
 }
 
 /// Put two runs that stand above each other at one letter after one another.

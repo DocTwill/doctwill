@@ -1,9 +1,9 @@
 //! Charts of XLSX, XLSM, PPTX and DOCX, read from their chart parts.
 //!
 //! A chart binds a series, a category and a value. It becomes a table with one
-//! row per category and one column per series, holding the values exactly as the
-//! part caches them. Nothing is recalculated. The embedded workbook only tells
-//! which of them are hidden, and a linked one is not opened.
+//! row per category and one column per series, holding the values that the part
+//! caches, as Office shows them. Nothing is recalculated. The embedded workbook
+//! only tells which of them are hidden, and a linked one is not opened.
 mod binary;
 mod concealed;
 mod extended;
@@ -13,10 +13,18 @@ mod tables;
 pub(crate) use office::{Exchange, StandIns};
 pub(crate) use sheets::Sheets;
 
-use crate::{sheet_media::links, visibility::flagged};
+use crate::{
+    display::{self, Style},
+    sheet_media::links,
+    visibility::flagged,
+};
+use calamine::DataRef;
 use concealed::Lines;
-use doctwill_core::{Error, Result, invalid};
-use ooxml_numfmt::{DateSystem, FormatOptions, NumberFormat};
+use doctwill_core::{
+    Error, Result, invalid,
+    scripts::{self, Script},
+};
+use ooxml_numfmt::{DateSystem, FormatOptions};
 use roxmltree::Node;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -30,6 +38,9 @@ const MAX_SERIES: usize = 255;
 const MAX_LEVELS: usize = 32;
 /// Excel allows 255 characters in a number format, here in UTF-8.
 const MAX_FORMAT: usize = 255 * 4;
+/// How far a number format can move a value, as a share of the largest one of the series: no more than
+/// a reader can tell from the drawing.
+const NEAR: f64 = 0.01;
 /// Levels between a chart and its sheet or slide. Groups are rarely nested at
 /// all. The bound keeps hostile nesting linear.
 const MAX_NESTING: usize = 64;
@@ -59,10 +70,34 @@ struct List<'a> {
 }
 
 impl List<'_> {
+    /// The innermost level, without a number format.
     fn cells(&self) -> Cells {
         let points = self.levels.last().into_iter().flatten();
-        points.map(|(&i, p)| (i, p.text.to_owned())).collect()
+        points.map(|(&i, p)| (i, self.plain(p))).collect()
     }
+
+    /// The text of a point. Office works with the first fifteen digits of a number.
+    fn plain(&self, point: &Point<'_>) -> String {
+        match finite(point.text).filter(|_| self.numbers) {
+            Some(number) => display::general(number),
+            None => point.text.to_owned(),
+        }
+    }
+}
+
+fn finite(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|n: &f64| n.is_finite())
+}
+
+/// The number that a formatted text says, such as `-0.125` for `(12.5%)`.
+fn said(text: &str) -> Option<f64> {
+    if let Some(number) = finite(text) {
+        return Some(number);
+    }
+    let digit = |c: &char| c.is_ascii_digit() || *c == '.';
+    let number = finite(&text.chars().filter(digit).collect::<String>())?;
+    let sign = if text.contains(['-', '(']) { -1.0 } else { 1.0 };
+    Some(sign * number / if text.contains('%') { 100.0 } else { 1.0 })
 }
 
 #[derive(Default)]
@@ -77,6 +112,8 @@ struct Series<'a> {
     labels: Vec<Cells>,
     values: Cells,
     sizes: Cells,
+    /// The numbers behind the values and the sizes whose text is another.
+    stored: [Cells; 2],
     /// The text of the data labels, when it says more than the cached value.
     shown: Cells,
     /// The sources of the labels, values and sizes as the file writes them.
@@ -86,10 +123,8 @@ struct Series<'a> {
 impl Series<'_> {
     /// Leave out these points, with their categories, sizes and labels.
     fn leave_out(&mut self, points: &HashSet<usize>) {
-        let lists =
-            self.labels
-                .iter_mut()
-                .chain([&mut self.values, &mut self.sizes, &mut self.shown]);
+        let own = [&mut self.values, &mut self.sizes, &mut self.shown];
+        let lists = self.labels.iter_mut().chain(own).chain(&mut self.stored);
         for list in lists {
             list.retain(|point, _| !points.contains(point));
         }
@@ -184,9 +219,9 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
     })
 }
 
-/// Typed text, with paragraphs and line breaks as spaces. Office writes a
-/// placeholder such as `[VALUE]` for a field, which `resolve` may replace.
-/// Nothing is added once the text is longer than `room`.
+/// Typed text, with paragraphs and line breaks as spaces, and with [marks](scripts) around what
+/// stands higher or lower than the rest. Office writes a placeholder such as `[VALUE]` for a field,
+/// which `resolve` may replace. Nothing is added once the text is longer than `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
     for node in rich.descendants() {
@@ -196,14 +231,34 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
         match node.tag_name().name() {
             "p" | "br" => text.push(' '),
             "t" => {
-                let field = node.parent().filter(|p| p.tag_name().name() == "fld");
+                let run = node.parent();
+                let field = run.filter(|p| p.tag_name().name() == "fld");
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
-                text.push_str(value.or(node.text()).unwrap_or(""));
+                let words = value.or(node.text()).unwrap_or("");
+                let look = run.and_then(|run| child(run, "rPr"));
+                match look.and_then(raised).filter(|_| !words.trim().is_empty()) {
+                    Some(script) => text.push_str(&script.mark(words)),
+                    None => text.push_str(words),
+                }
             }
             _ => (),
         }
     }
     one_line(&text)
+}
+
+/// Whether the look of a run raises or lowers its text. The height is a part of the size of the
+/// letters.
+pub(super) fn raised(look: Node<'_, '_>) -> Option<Script> {
+    match look
+        .attribute("baseline")?
+        .trim_end_matches('%')
+        .parse::<f64>()
+    {
+        Ok(height) if height > 0. => Some(Script::Raised),
+        Ok(height) if height < 0. => Some(Script::Lowered),
+        _ => None,
+    }
 }
 
 /// A title or series name: typed text, a cached cell or a literal.
@@ -225,7 +280,7 @@ fn words(owner: Option<Node<'_, '_>>) -> String {
 
 /// Number formats, parsed once for each code.
 struct Formats<'a> {
-    parsed: HashMap<&'a str, Option<NumberFormat>>,
+    parsed: HashMap<&'a str, Style>,
     options: FormatOptions,
 }
 
@@ -240,20 +295,61 @@ impl<'a> Formats<'a> {
         }
     }
 
-    fn get(&mut self, code: &'a str) -> Option<&NumberFormat> {
+    fn get(&mut self, code: &'a str) -> Option<&Style> {
         let plain = code.is_empty() || code == "@" || code.eq_ignore_ascii_case("general");
         if plain || code.len() > MAX_FORMAT {
             return None;
         }
-        let parse = || crate::display::read(code);
-        self.parsed.entry(code).or_insert_with(parse).as_ref()
+        let style = self.parsed.entry(code);
+        let style = style.or_insert_with(|| Style::new(code, None));
+        Some(&*style).filter(|style| !matches!(style, Style::General))
     }
 
     fn apply(&mut self, code: &'a str, text: &str) -> Option<String> {
-        let number = text.parse().ok().filter(|n: &f64| n.is_finite())?;
+        let number = DataRef::Float(finite(text)?);
         let options = self.options.clone();
-        let shown = self.get(code)?.format(number, &options);
+        let shown = display::text(&number, Some(self.get(code)?), &options);
         Some(shown.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+
+    /// Values as their number format shows them, and the numbers behind the texts that say another one.
+    /// All of them stay plain numbers if the format moves one by more than [`NEAR`], makes one date of
+    /// two, or makes them longer than the list in the file.
+    fn values(&mut self, list: &List<'a>) -> [Cells; 2] {
+        let shown = self.shown(list).filter(|_| list.numbers);
+        shown.unwrap_or_else(|| [list.cells(), Cells::new()])
+    }
+
+    fn shown(&mut self, list: &List<'a>) -> Option<[Cells; 2]> {
+        let points = list.levels.last()?;
+        let numbers = points.values().filter_map(|p| finite(p.text));
+        let largest = numbers.fold(0.0, |most: f64, number| most.max(number.abs()));
+        let options = self.options.clone();
+        let (mut cells, mut stored, mut dates) = (Cells::new(), Cells::new(), HashMap::new());
+        let mut room = list.size;
+        for (&i, point) in points {
+            let mut text = list.plain(point);
+            let code = point.format.unwrap_or(list.format);
+            if let (Some(shown), Some(number)) = (self.apply(code, point.text), finite(point.text))
+                // A zero can show as a dash, which reads like a gap.
+                && (number != 0.0 || shown.contains('0'))
+            {
+                let style = self.get(code);
+                let keeps = match style.is_some_and(Style::date) {
+                    true => *dates.entry(shown.clone()).or_insert(point.text) == point.text,
+                    false => (said(&shown)? - number).abs() <= NEAR * largest,
+                };
+                if !keeps {
+                    return None;
+                }
+                text = shown;
+                let number = display::stored(&DataRef::Float(number), style, &options, &text);
+                stored.extend(number.map(|number| (i, number)));
+            }
+            room = room.checked_sub(text.len())?;
+            cells.insert(i, text);
+        }
+        Some([cells, stored])
     }
 
     /// Category labels as the axis shows them. Dates are stored as serial
@@ -266,10 +362,10 @@ impl<'a> Formats<'a> {
         }
         let axis = if self.get(axis).is_some() { axis } else { "" };
         let code = if axis.is_empty() { list.format } else { axis };
-        let date = self.get(code).is_some_and(NumberFormat::is_date_format);
+        let date = self.get(code).is_some_and(Style::date);
         if !list.numbers || list.levels.len() > 1 || (dates_only && !date) {
             let raw = |level: &BTreeMap<usize, Point<'_>>| {
-                level.iter().map(|(&i, p)| (i, p.text.into())).collect()
+                level.iter().map(|(&i, p)| (i, list.plain(p))).collect()
             };
             return list.levels.iter().map(raw).collect();
         }
@@ -288,7 +384,7 @@ impl<'a> Formats<'a> {
             let label = |(&i, p): (&usize, &Point<'a>)| {
                 let own = [full, axis, p.format.unwrap_or(list.format)];
                 let code = own.into_iter().find(|c| !c.is_empty()).unwrap_or("");
-                let text = self.apply(code, p.text).unwrap_or_else(|| p.text.into());
+                let text = self.apply(code, p.text).unwrap_or_else(|| list.plain(p));
                 room = room.checked_sub(text.len())?;
                 Some((i, text))
             };
@@ -429,8 +525,8 @@ fn printed<'a>(
         let format = shows.format.or(all.format).filter(|f| !f.is_empty());
         let format = format.or(point.format).unwrap_or(values.format);
         let value = formats.apply(format, point.text);
-        let value = value.as_deref().unwrap_or(point.text);
-        let value = if scaled { "" } else { value };
+        let value = value.unwrap_or_else(|| values.plain(point));
+        let value = if scaled { "" } else { &value };
         let cell = chosen.get(&i).map_or("", |p| p.text);
         let category = item.labels.last().and_then(|l| l.get(&i));
         let category = category.map_or("", String::as_str);
@@ -446,9 +542,14 @@ fn printed<'a>(
                     _ => None,
                 })
             });
+        // The same words say nothing more when some of them are raised.
+        let repeats = |text: &str| {
+            let words = scripts::bare(text);
+            words == category || words == item.name
+        };
         let mut text = match &typed {
             _ if shows.removed => "",
-            Some(text) if *text == category || *text == item.name => "",
+            Some(text) if repeats(text) => "",
             Some(text) => text,
             None if shows.cell => cell,
             None if shows.value => value,
@@ -465,12 +566,11 @@ fn printed<'a>(
             cells.insert(i, text.to_owned());
         }
     }
+    let points = values.levels.last();
     let repeats = |(i, text): (&usize, &String)| {
-        let value = &item.values[i];
-        match (text.replace(',', "").parse::<f64>(), value.parse::<f64>()) {
-            (Ok(a), Ok(b)) => (a - b).abs() <= 1e-12 * b.abs(),
-            _ => text == value,
-        }
+        let stored = points.and_then(|points| finite(points.get(i)?.text));
+        let same = |(a, b): (f64, f64)| (a - b).abs() <= 1e-12 * b.abs();
+        text == &item.values[i] || finite(&text.replace(',', "")).zip(stored).is_some_and(same)
     };
     if cells.iter().all(repeats) {
         cells.clear();
@@ -552,14 +652,17 @@ fn classic<'a>(
             let labels = list(child(series, if xy { "xVal" } else { "cat" }))?;
             let values = list(child(series, if xy { "yVal" } else { "val" }))?;
             let sizes = list(child(series, "bubbleSize"))?;
+            let [shown, stored] = formats.values(&values);
+            let [widths, behind] = formats.values(&sizes);
             let mut item = Series {
                 name: words(Some(series)),
                 xy,
                 along,
                 measure,
                 labels: formats.labels(&labels, format, xy),
-                values: values.cells(),
-                sizes: sizes.cells(),
+                values: shown,
+                sizes: widths,
+                stored: [stored, behind],
                 shown: Cells::new(),
                 ranges: [labels.range, values.range, sizes.range],
             };

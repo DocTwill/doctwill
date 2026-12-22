@@ -586,6 +586,7 @@ fn labels<'a>(
 fn preformatted(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if el.context.is_inline() || el.context.literal {
         let text = Node::Html(el.node.clone()).cell(&mut vec![]).ok()?;
+        let text = doctwill_core::marks::unmarked(&text);
         return Some(
             if el.context.literal {
                 // A tag is no markup in code.

@@ -231,6 +231,28 @@ def test_signs_of_an_unknown_symbol_font_of_word_97_are_no_letters(tmp_path, wid
 
 
 @pytest.mark.parametrize("wide", [False, True])
+def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_path, wide):
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line = struct.pack("<HB", 0x2A3E, 1)
+    texts = {
+        "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
+        "≥60%": [(">", line), ("60%", b"")],
+        "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        # The words beside it are underlined too, or there is no line.
+        "p < 5": [("p < 5", line)],
+        "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],
+        "r < 5": [("r", b""), (" < ", line), ("5", line)],
+        # The line belongs to a link.
+        "See > now": [("See \x13 REF top \x14", b""), (">", line), ("\x15 now", b"")],
+    }
+    runs = [run for text in texts.values() for run in [*text, ("\r", b"")]]
+    path = tmp_path / "limits.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    shown = [text.replace("θ", "o") for text in texts]
+    assert doctwill.load(path).content.replace("\\", "").split("\n\n") == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
     fonts = [
@@ -259,6 +281,14 @@ def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_p
     doc = doctwill.load(path)
     assert doc.content.lstrip("# ") == "5 μg, 6 µg, ≤ 7, “NHTSA’s” Box ◼ (❒ m)"
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+    # No font is called Wingdings2. Word takes another one, which has letters if the file does not say symbols.
+    fonts = ["Times New Roman", "Wingdings2", "SymbolMT", ("Wingdings3", 2), "wingdings 2"]
+    code = [drawn(1, "\uf052"), (" Bed, ", b"")] if wide else []
+    body = [drawn(1, "_ Chair, "), drawn(2, "300 mg/m², "), *code, drawn(3, "h"), (" ", b""), drawn(4, "R")]
+    path.write_bytes(word_97({BODY: [*body, ("\r", b"")]}, fonts, wide))
+    shown = doctwill.load(path).content.replace("\\", "")
+    assert shown == "_ Chair, 300 mg/m², " + "☑ Bed, " * wide + "🡑 ☑"
+    fonts = ["Times New Roman", "Symbol"]
     # More signs than a text with one byte a character has room for keep their letters.
     letters = "abcdefghijklmnopqrstuvwxyz"
     path.write_bytes(word_97({BODY: [drawn(1, letters), (" end\r", b"")]}, fonts, wide))
@@ -372,8 +402,7 @@ def test_notes_and_comments_of_a_word_97_file_stand_after_the_text_that_refers_t
         "[^1]: Built by the river.",
         "**Comment (Bob):** Really rye?",
         "It has two stones[^*] of granite[^i] and a wheel[^2].",
-        "[^*]: \\* One is cracked.",
-        "    It still turns.",
+        "[^*]: \\* One is cracked.  \n    It still turns.",
         "[^2]: Of oak.",
         "Nobody lives there.",
         "[^i]: After the survey.",
@@ -410,7 +439,7 @@ def test_notes_of_a_word_97_file_that_only_hidden_or_deleted_text_refers_to(tmp_
         "[^1]: SEEN two.",
         "SEEN four[^**].",
         "**Comment (Ada):** SEEN five.",
-        "[^**]: \\** SEEN six.",
+        "[^**]: ** SEEN six.",
     ]
     for texts in (passages, units):
         text = "\n".join(texts)
@@ -498,6 +527,26 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         word_97({BODY: [(text, b"")]}, data=data, styles=styles, marks=marks, tables=[(0xCA, table)])
     )
     assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
+
+
+def test_an_ellipsis_alone_in_a_paragraph_of_a_word_97_file(tmp_path):
+    """In a text of one byte for each character, the ellipsis has the number of a control character. The headings that
+    the file states depend on the count of its paragraphs."""
+    styles = [(0, "Normal"), (1, "heading 1")]
+    lines = [
+        ("Harbour board", 0),
+        ("SURVEY", 1),
+        ("…", 0),
+        ("The quay was measured.", 0),
+        ("PILES", 1),
+        ("……", 0),
+    ]
+    text = "".join(line + "\r" for line, _ in lines)
+    path = tmp_path / "quay.doc"
+    marks = [(number, b"") for _, number in lines]
+    path.write_bytes(word_97({BODY: [(text, b"")]}, data=bytes(16), styles=styles, marks=marks))
+    shown = ["Harbour board", "# SURVEY", "…", "The quay was measured.", "# PILES", "……"]
+    assert [line for line in doctwill.load(path).content.split("\n") if line] == shown
 
 
 class Form:
@@ -774,6 +823,92 @@ def test_text_of_a_word_97_file_that_is_only_moved_is_not_raised(tmp_path, wide)
         "Name of the company",
         "The second quarter",
     ]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_raised_text_in_the_notes_and_comments_of_a_word_97_file(tmp_path, wide):
+    field = [("\x13", SPECIAL), (' HYPERLINK "https://example.org/2" ', b""), ("\x14", SPECIAL)]
+    body = [
+        ("The mill stands since 1870", b""),
+        note(
+            "footnote",
+            [(" It has 10", b""), ("3", SUPERSCRIPT), ("LEAK", SUPERSCRIPT + HIDDEN), (" m", b"")]
+            + [
+                ("2", SUPERSCRIPT),
+                (".", b""),
+                (" LEAK", HIDDEN),
+                ("\x07", SPECIAL),
+                ("y", b""),
+                ("i", SUBSCRIPT),
+            ],
+        ),
+        (" and grinds rye", b""),
+        note(
+            "comment", [("H", b""), ("2", SUBSCRIPT), ("O or CO", b""), ("2", raised(-6)), ("?", b"")], by=1
+        ),
+        (" with two stones", b""),
+        note(
+            "footnote",
+            [("\xa0The 7", b""), ("th", SUPERSCRIPT), (" costs 1,234", b""), ("2", SUPERSCRIPT)],
+            mark="*",
+        ),
+        (" of granite", b""),
+        note(
+            "endnote",
+            [(" See ", b""), *field, ("map 4", b""), ("b", SUPERSCRIPT), ("\x15", SPECIAL), (" and 5", b"")]
+            + [
+                ("a ", SUPERSCRIPT),
+                ("c\r", SUPERSCRIPT),
+                ("56", b""),
+                ("a", SUPERSCRIPT),
+                (" ", b""),
+                ("b", SUPERSCRIPT),
+            ],
+        ),
+        (".\r", b""),
+    ]
+    path = tmp_path / "mill.doc"
+    path.write_bytes(noted(body, authors=["Ada", "Bob"], wide=wide))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == [
+        "The mill stands since 1870[^1] and grinds rye with two stones[^*] of granite[^i].",
+        "[^1]: It has 10<sup>3</sup> m<sup>2</sup>.\ty<sub>i</sub>",
+        "**Comment (Bob):** H<sub>2</sub>O or CO<sub>2</sub>?",
+        "[^*]: *\xa0The 7th costs 1,234<sup>2</sup>",
+        "[^i]: See map 4<sup>b</sup> and 5<sup>a c</sup>  \n    56<sup>a b</sup>",
+    ]
+    assert any("10<sup>3</sup> m<sup>2</sup>" in text for text in passages)
+    assert any("10^3 m2" in text for text in units)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_raised_text_in_the_boxes_and_margins_of_a_word_97_file(tmp_path, wide):
+    area = [("An area of 5 km", b""), ("2", SUPERSCRIPT)]
+    path = tmp_path / "boxes.doc"
+    path.write_bytes(
+        boxed(
+            [
+                *[("Area", b""), box([*area, (" in all\rat 10", b""), ("-6", SUPERSCRIPT)])],
+                # Two lines with the same words of which only one is raised, and a sign of a symbol font
+                *[box([("x2", b"")]), box([("x", b""), ("2", SUPERSCRIPT)])],
+                box(
+                    [("5", b""), ("(", symbol(0, 0xF020)), ("(", symbol(0, 0xF06D)), ("m", b"")]
+                    + [("2", SUPERSCRIPT), ("(", symbol(0, 0xF02F)), ("s", b"")]
+                ),
+                (".\r", b""),
+            ],
+            [("Table 1", b""), ("b", SUPERSCRIPT), ("\r", b""), *area, box([("y", b""), ("i", SUBSCRIPT)])],
+            fonts=[("Symbol", 2)],
+            wide=wide,
+        )
+    )
+    lines = doctwill.load(path).content.split("\n\n")
+    assert sorted(lines) == sorted(
+        [
+            *["Table 1<sup>b</sup>", "An area of 5 km<sup>2</sup>", "y<sub>i</sub>", "Area."],
+            *["An area of 5 km<sup>2</sup> in all", "at 10<sup>-6</sup>", "x2", "x2", "5 μm<sup>2</sup>/s"],
+        ]
+    )
 
 
 def test_a_hidden_box_that_shares_its_text_with_the_body(tmp_path):

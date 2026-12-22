@@ -6,13 +6,18 @@ use crate::{
     titles::Titles,
 };
 use doctwill_core::{
-    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
-    is_number, scripts,
+    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, end_name,
+    is_amount, is_number, scripts,
 };
-use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    mem,
+    ops::Range,
+};
 
 /// The most characters of a title, a label or a name that passages repeat.
-const LABEL: usize = 120;
+pub(super) const LABEL: usize = 120;
 /// So many rows show how much room the columns need.
 const SAMPLE: usize = 64;
 /// At most so many columns tell the rows apart.
@@ -125,6 +130,8 @@ pub struct Style<'a> {
     pub lines: bool,
     /// The blocks of the caption, which can also stand below the table: see [`Titles::of`].
     pub caption: &'a [usize],
+    /// Where the table stands in the table around it: see [`Titles::inside`].
+    pub inside: Option<&'a str>,
     /// The names of the columns, where the table goes on with another one and has none itself.
     pub names: Option<&'a [String]>,
 }
@@ -137,8 +144,13 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
         return titled_pieces(doc, at, room, style);
     }
     let titles = Titles::read(doc);
-    let caption = titles.of(at);
-    titled_pieces(doc, at, room, Style { caption, ..style })
+    let (caption, inside) = (titles.of(at), titles.inside(at));
+    let style = Style {
+        caption,
+        inside,
+        ..style
+    };
+    titled_pieces(doc, at, room, style)
 }
 
 /// Fills passages with the rows of `doc.tables[at]`. It has the caption that `style` names, or none.
@@ -151,7 +163,7 @@ pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Re
     let texts = texts.collect::<Result<Vec<_>>>()?;
     // The bytes of a small table prove that it fits. To count its tokens, the vocabulary would have
     // to be loaded, which takes longer than everything else.
-    let above = above(doc, at, style.caption);
+    let above = above(doc, at, &style);
     let mut lines: Vec<_> = texts.iter().copied().chain([style.lead]).collect();
     lines.extend(above.titles.iter().map(String::as_str));
     lines.extend(above.caption.as_deref());
@@ -634,8 +646,7 @@ impl<'a> Filler<'a> {
             rows: texts.len().saturating_sub(head.end),
         };
         let (mut own, mut whole) = (Vec::new(), true);
-        // The cells with raised or lowered text that name columns, and their plain form
-        let mut tagged = Vec::new();
+        let mut tagged = Tagged::default();
         let mut rows = Rows::new(table);
         for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
             let mut cells = rows.read(text);
@@ -645,12 +656,7 @@ impl<'a> Filler<'a> {
                 whole &= all;
             }
             if i < head.end {
-                let scripts = cells.iter().filter(|cell| cell.text.contains("<su"));
-                tagged.extend(scripts.map(|cell| {
-                    let text = index::plain(&cell.text);
-                    let name = scripts::plain_of(&text).into_owned();
-                    (cell.column..=cell.right, name, text)
-                }));
+                tagged.read(&cells);
                 continue;
             }
             for cell in cells.iter().filter(|cell| cell.filled()) {
@@ -702,15 +708,8 @@ impl<'a> Filler<'a> {
         let named = other.is_some() || table.header_table.is_some();
         if !head.is_empty() || named && room.size >= LEAST {
             let names = other.unwrap_or(&table.headers);
-            let names = names.iter().enumerate().map(|(c, name)| {
-                let mut name = Cow::Borrowed(name.as_str());
-                for (_, plain, text) in tagged.iter().filter(|(own, ..)| own.contains(&c)) {
-                    if name.contains(plain) {
-                        name = name.replace(plain, text).into();
-                    }
-                }
-                shorten(&name, LABEL)
-            });
+            let names = names.iter().enumerate();
+            let names = names.map(|(c, name)| shorten_name(&tagged.name(c, name), LABEL));
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
             groups = filler.arrange(&sample, rule, style.unit);
@@ -1286,7 +1285,7 @@ impl<'a> Filler<'a> {
         above.columns.push(0..self.labels);
         let mut fields = Vec::new();
         for (n, cell) in cells.iter().enumerate() {
-            let name = match shorten(&self.names[cell.column], quarter) {
+            let name = match shorten_name(&self.names[cell.column], quarter) {
                 name if name.is_empty() => name,
                 name => name + ": ",
             };
@@ -1495,6 +1494,42 @@ fn together(mut columns: Vec<Range<usize>>) -> Option<Vec<Range<usize>>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// The cells with raised or lowered text that name columns. `Table::headers` has their plain form.
+#[derive(Default)]
+pub(super) struct Tagged {
+    /// Plain and with tags
+    names: Vec<[String; 2]>,
+    /// Which of them stand over a column
+    over: HashMap<usize, Vec<usize>>,
+}
+
+impl Tagged {
+    /// Adds a row of names.
+    pub fn read(&mut self, cells: &[Cell]) {
+        for cell in cells.iter().filter(|cell| cell.text.contains("<su")) {
+            let text = index::plain(&cell.text);
+            for column in cell.column..=cell.right {
+                self.over.entry(column).or_default().push(self.names.len());
+            }
+            self.names
+                .push([scripts::plain_of(&text).into_owned(), text]);
+        }
+    }
+
+    /// The name of a column on one line, with the tags of its cells.
+    pub fn name(&self, column: usize, name: &str) -> String {
+        // The cell has a blank where its text goes on in the next line.
+        let mut name = name.replace(['\r', '\n'], " ");
+        for &at in self.over.get(&column).into_iter().flatten() {
+            let [plain, text] = &self.names[at];
+            if name.contains(plain) {
+                name = name.replace(plain, text);
+            }
+        }
+        name
+    }
+}
+
 /// The start of a text, on one line.
 fn shorten(text: &str, most: usize) -> String {
     let text = text.replace(['\r', '\n'], " ");
@@ -1509,6 +1544,15 @@ fn shorten(text: &str, most: usize) -> String {
     let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
     let start = scripts::uncut(&text[..word.unwrap_or(end)]);
     scripts::tagged(&format!("{}…", start.trim_end())).into_owned()
+}
+
+/// The name of a column, whose own level ends last.
+fn shorten_name(name: &str, most: usize) -> String {
+    if short_of(name, most) {
+        return shorten(name, most);
+    }
+    let name = end_name(&scripts::untagged(name), most, shorten);
+    scripts::tagged(&name).into_owned()
 }
 
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole
@@ -1543,14 +1587,15 @@ struct Above {
     blocks: Vec<usize>,
 }
 
-/// The place in a drawing, and the caption, or else the title over the columns, which a sheet can hold
-/// in a small table of its own.
-fn above(doc: &Document, at: usize, caption: &[usize]) -> Above {
+/// The place in a drawing or in the table around this one, and the caption, or else the title over the
+/// columns, which a sheet can hold in a small table of its own.
+fn above(doc: &Document, at: usize, style: &Style) -> Above {
     let table = &doc.tables[at];
     let start = table.start_block;
-    let titles: Vec<_> = place(&table.source).into_iter().collect();
+    let caption = style.caption;
+    let place = place(&table.source).into_iter();
     let mut above = Above {
-        titles,
+        titles: place.chain(style.inside.map(str::to_owned)).collect(),
         ..Above::default()
     };
     let mut text = String::new();
