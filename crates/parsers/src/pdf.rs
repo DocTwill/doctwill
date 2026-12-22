@@ -1302,6 +1302,7 @@ fn write<'p>(
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
+        super::visibility::left_out(out, "text", pdf.hidden_fields(i));
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);

@@ -776,6 +776,8 @@ pub struct PdfDocument {
     tag_ordered: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: the pages that are known to have no form field.
     pub(crate) without_fields: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how many filled fields a viewer hides, by page.
+    pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
     /// The first rows of tagged tables that go on over the page, by the number
@@ -1560,6 +1562,7 @@ impl PdfDocument {
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
             without_fields: Mutex::default(),
+            hidden_fields: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),

@@ -223,6 +223,10 @@ def test_hidden_fields_stay_out(tmp_path):
     path = form(tmp_path / "hidden.pdf", words, [*hidden, box(74, 679, "/AS/Yes")])
     everything = doctwill.load(path).content + "".join(c["text"] for d in doctwill.ingest(path) for c in d.chunks)
     assert "LEAK" not in everything
+    # Two ticks and a value are missing. An empty field that nobody sees hides nothing.
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 3}
+    empty = [box(74, 699, "/AS/Off").replace("/F 4", "/F 2"), text(200, 696, 100, "").replace("/F 4", "/F 2")]
+    assert "hidden_content" not in doctwill.load(form(tmp_path / "empty.pdf", words, empty)).metadata
     assert lines(path)[1:] == ["SEEN_label", "☒ SEEN_other"] or "SEEN_label ☒ SEEN_other" in " ".join(lines(path))
 
 
@@ -370,12 +374,14 @@ def test_a_stamp_tears_no_line(tmp_path):
     read = " ".join(lines(form(tmp_path / "stamp.pdf", words, fields, more={60: stamp})))
     assert read.endswith("Check the switch of the pump as the list of parts says Nobody may copy this page or a part of it.")
 
+
 def test_small_words_beside_a_title_are_no_part_of_it(tmp_path):
     sign = look("BT /F 6 Tf 2 20 Td 7 TL (Signed by Marit Solheim) Tj T* (Date: 2021.02.15) Tj ET", 120, 30)
     field = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[20 734 140 764]/AP<</N 40 0 R>>>>"
     words = [(300, 740, 28, "Notice"), *((72, 690 - 14 * i, 10, f"Line {i} of the letter stands here for all to read.") for i in range(8))]
     read = lines(form(tmp_path / "beside.pdf", words, [field], more={40: sign}))
     assert "# Notice" in read and "Signed by Marit Solheim Date: 2021.02.15" in read
+
 
 def test_a_note_stays_apart_from_the_field_before_it(tmp_path):
     fields = [

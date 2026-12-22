@@ -269,7 +269,7 @@ impl PdfDocument {
             .as_deref()
             .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
         let notes = notes.as_ref().and_then(Object::as_array);
-        let (mut stale, mut any, mut looks) = (None, false, MAX_LOOKS);
+        let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
         let read = |note: &Object| {
             let id = note.as_reference();
             let note = self.resolve_object(note).ok()?;
@@ -280,6 +280,7 @@ impl PdfDocument {
             }
             any = true;
             if self.annotation_is_hidden(widget) {
+                hidden += usize::from(hidden < MAX_FIELDS && self.is_filled(widget));
                 return None;
             }
             let place = self.numbers(widget.get("Rect")?)?;
@@ -304,7 +305,30 @@ impl PdfDocument {
         if !any {
             self.without_fields.lock_or_recover().insert(page);
         }
+        if hidden > 0 {
+            self.hidden_fields.lock_or_recover().insert(page, hidden);
+        }
         fields
+    }
+
+    /// How many fields of a page hold a value or a tick that a viewer does not show. They are known
+    /// once the page is read.
+    pub fn hidden_fields(&self, page: usize) -> usize {
+        let hidden = self.hidden_fields.lock_or_recover();
+        hidden.get(&page).copied().unwrap_or(0)
+    }
+
+    /// Whether somebody wrote something into a field, chose an entry of it or ticked it.
+    fn is_filled(&self, widget: &Dict) -> bool {
+        let entry = |key| self.resolve_inherited_field_object(widget, key);
+        match entry("FT").as_ref().and_then(Object::as_name) {
+            Some("Btn") => self.has_states(widget) && self.button_is_chosen(widget),
+            Some("Sig") => false,
+            _ => entry("V").is_some_and(|value| match value {
+                Object::Array(chosen) => !chosen.is_empty(),
+                value => Self::name_or_text(&value).is_some_and(|text| !text.trim().is_empty()),
+            }),
+        }
     }
 
     /// Whether the catalog of the file has a form.
