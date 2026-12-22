@@ -738,3 +738,27 @@ def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, m
     words = " ".join(re.sub(r"</?sup>", "", text).replace("*", " ").replace("#", " ").split())
     for line in lines:
         assert line + mark in words, text
+
+
+def test_a_letter_that_reaches_below_a_scanned_line_stays_in_it(tmp_path):
+    """Text recognition gives each word the place and the size of its box. That of a "/" is larger
+    than those of the words beside it, and lower."""
+    boxes = [
+        (72.0, 200.1, 16.5, 10.1, "http"),
+        (88.2, 199.8, 3.0, 9.1, ":"),
+        (91.3, 201.6, 4.0, 12.2, "/"),
+        (96.5, 201.6, 4.0, 12.2, "/"),
+        (101.8, 200.1, 15.0, 10.0, "our"),
+        (116.6, 199.7, 2.2, 8.9, "."),
+        (118.6, 200.0, 9.3, 9.6, "eu"),
+        (128.2, 201.6, 4.0, 12.2, "/"),
+        (133.2, 200.0, 12.6, 9.9, "the"),
+        (145.6, 200.6, 3.5, 13.2, "-"),
+        (148.8, 200.0, 33.4, 9.5, "meeting"),
+        (188.4, 200.0, 14.0, 9.5, "last"),
+    ]
+    content = b""
+    for x, top, wide, size, word in boxes:
+        content += b"%.1f Tz " % (100 * wide / width(word, size)) + t(x, top, word, size=size)
+    text, _ = read(tmp_path / "scan.pdf", content)
+    assert text.strip() == "http://our.eu/the-meeting last"

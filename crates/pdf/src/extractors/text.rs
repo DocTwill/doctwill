@@ -5379,6 +5379,13 @@ impl<'doc> TextExtractor<'doc> {
         let mut near = Vec::new();
         // The base of each script.
         let mut base_of: Vec<Option<usize>> = Vec::new();
+        // The short lines that go up to the line of the word beside them, and
+        // how far.
+        let mut boxes: Vec<(usize, f32)> = Vec::new();
+        let written = |j: usize| {
+            let first = spans[j].text.trim_start().chars().next();
+            first.is_some_and(|c| c.is_ascii_graphic() || c.is_alphanumeric())
+        };
         for i in 0..n {
             let (sx, sy, _sw, sfs) = snapshot[i];
             if sfs <= 0.0 {
@@ -5504,6 +5511,20 @@ impl<'doc> TextExtractor<'doc> {
                         continue;
                     }
                     if rc.in_text(i) {
+                        // Text recognition gives each word the size and the
+                        // place of its box. The box of a word with a letter
+                        // that reaches below the line is larger and lower.
+                        let line = rc.span_line[j];
+                        if bfs <= sfs * 1.5
+                            && y_offset > 0.0
+                            && y_offset <= bfs * WORD_SHIFT
+                            && dx <= bfs * 0.5
+                            && written(j)
+                            && line < rc.lines.len()
+                            && !rc.in_text(j)
+                        {
+                            boxes.push((line, y_offset));
+                        }
                         continue;
                     }
                     if bfs >= sfs * 2.0
@@ -5601,6 +5622,15 @@ impl<'doc> TextExtractor<'doc> {
             if best_base.is_some() {
                 base_of.resize(n, None);
                 base_of[i] = best_base;
+            }
+        }
+        if let Some(rc) = raised.get().filter(|_| !boxes.is_empty()) {
+            let mut up = vec![0.0; rc.lines.len()];
+            for (line, height) in boxes {
+                up[line] = height;
+            }
+            for (span, line) in self.spans.iter_mut().zip(&rc.span_line) {
+                span.bbox.y += up.get(*line).copied().unwrap_or(0.0);
             }
         }
         if base_of.is_empty() {
