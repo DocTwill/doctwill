@@ -680,6 +680,28 @@ fn html_tables_that_only_place_content_are_read_in_order() {
 }
 
 #[test]
+fn html_numbers_that_count_nothing_keep_their_backslash() {
+    for (text, markdown) in [
+        ("1. five", "1. five"),
+        ("12) five", "12) five"),
+        ("1. <b>Five</b> # 5", "1. **Five** # 5"),
+        ("1. -5 °C", "1. -5 °C"),
+        ("1986. A year", "1986\\. A year"),
+        ("4. 5. 2024", "4\\. 5. 2024"),
+        ("2. # five", "2\\. # five"),
+        ("1. &gt; five", "1\\. > five"),
+        ("1. * five", "1\\. * five"),
+        ("1. ``` five", "1\\. ``` five"),
+        ("1. - five<br>2. ~~~", "1\\. - five  \n2\\. ~~~"),
+        ("<ul><li>1. five</li></ul>", "*   1\\. five"),
+        ("<blockquote>1. five</blockquote>", "> 1. five"),
+    ] {
+        let shown = html(&format!("<p>Seven</p><div>{text}</div>"));
+        assert_eq!(shown.trim_end(), format!("Seven\n\n{markdown}"));
+    }
+}
+
+#[test]
 fn html_lists_keep_their_labels_and_nesting() {
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),

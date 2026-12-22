@@ -142,6 +142,20 @@ pub fn fits(text: &str) -> bool {
     !text.bytes().any(|b| CELL[usize::from(b)])
 }
 
+/// Whether the first signs of a line of plain text need a backslash. `inside` the item of a list, a
+/// number that somebody typed would begin one more.
+pub fn opens(line: &str, inside: bool) -> bool {
+    let mut page = Page {
+        text: line,
+        own: &[],
+        first: line.len(),
+        edits: Vec::new(),
+        fences: Vec::new(),
+    };
+    page.begin(0..line.len(), true, inside);
+    !page.edits.is_empty()
+}
+
 /// Whether the first sign of a line can be a mark, or blanks before it make it code. More lines can
 /// follow.
 fn begins(line: &str) -> bool {
