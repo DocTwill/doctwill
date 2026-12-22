@@ -63,7 +63,7 @@ pub(super) fn underlined(before: Option<&str>, line: &str, below: &str) -> Optio
 }
 
 /// The texts between the bars of a row, which can also stand at its ends.
-fn cells(line: &str) -> Vec<&str> {
+pub(super) fn cells(line: &str) -> Vec<&str> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let (mut cells, mut from, mut escaped) = (vec![], 0, false);
@@ -170,6 +170,7 @@ pub(super) fn table(
         },
         // A table without names has an empty first row.
         header_rows: if named { vec![1] } else { vec![] },
+        header_table: None,
         merges: vec![],
         range: None,
         cells: listed,
