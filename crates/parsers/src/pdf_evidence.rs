@@ -236,7 +236,7 @@ impl Secondary {
         let source = self
             .source
             .get_or_insert_with(|| match quietly(|| prepare(bytes)) {
-                Ok(Some(Prepared::Read(file))) => quietly(|| Reader::new(&file)).ok().flatten(),
+                Ok(Some(Prepared::Read(doc))) => quietly(|| Reader::of(*doc)).ok().flatten(),
                 Ok(Some(Prepared::Large)) => {
                     *large = true;
                     None

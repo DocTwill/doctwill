@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const TXO: u16 = 0x01b6;
 pub(super) const TEXTBOX: &[u8] = &[0, 0, 0x0d, 0xf0, 0, 0, 0, 0];
+/// A shape is a picture or is filled with one. Its three tables can say that once each.
+const PICTURES: usize = 6;
 
 /// Reads only successive Continue records. A broken text cannot consume the next Obj or drawing.
 fn more<'a>(stream: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
@@ -83,6 +85,8 @@ pub(super) struct Art {
     ids: HashMap<u16, bool>,
     duplicates: HashSet<u16>,
     notes: Vec<(u16, (u16, u16))>,
+    /// The texts of the notes, by the numbers of their drawings.
+    said: HashMap<u16, String>,
 }
 
 impl Art {
@@ -95,7 +99,15 @@ impl Art {
 
     fn keep(&mut self) {
         let object = std::mem::take(&mut self.current);
-        if !object.pictures.is_empty() || !object.texts.is_empty() || object.caption.present() {
+        if let (true, Some(id)) = (object.caption.note, object.caption.id)
+            && let Some(text) = object.caption.text
+        {
+            self.said.insert(id, text);
+        } else if !object.pictures.is_empty()
+            || !object.texts.is_empty()
+            || object.chart.is_some()
+            || object.caption.present()
+        {
             self.objects.push(object);
         }
     }
@@ -196,6 +208,8 @@ impl Art {
             if self.ids.get(&id) == Some(&false) || self.duplicates.contains(&id) {
                 sheet.disputed.insert(cell);
                 self.duplicates.insert(id);
+            } else if let Some(text) = self.said.remove(&id) {
+                sheet.notes.push((cell, text));
             }
         }
         for object in &mut self.objects {
@@ -218,7 +232,7 @@ pub(super) struct Caption {
     note: bool,
     chart: bool,
     secret: bool,
-    description: Option<String>,
+    pub description: Option<String>,
     word_art: Option<String>,
     geometry: bool,
     description_expected: bool,
@@ -314,7 +328,11 @@ impl Object {
                 continue;
             }
             match key & 0x3fff {
-                0x0104 | 0x0186 if key & 0x4000 != 0 && value > 0 => self.pictures.push(value),
+                0x0104 | 0x0186
+                    if key & 0x4000 != 0 && value > 0 && self.pictures.len() < PICTURES =>
+                {
+                    self.pictures.push(value);
+                }
                 0x03bf if value & 0x0002_0002 == 0x0002_0002 => {
                     self.hider.get_or_insert(number);
                 }

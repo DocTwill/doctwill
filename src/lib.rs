@@ -16,10 +16,12 @@ pub use doctwill_core::{
 #[doc(hidden)]
 pub use doctwill_core::{quietly, reading, shorter_names};
 #[doc(hidden)]
+pub use doctwill_parsers::page_table;
+#[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
 pub use doctwill_parsers::{
-    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
+    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, xls_book,
 };
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;

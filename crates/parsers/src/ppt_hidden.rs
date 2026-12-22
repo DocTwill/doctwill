@@ -166,7 +166,7 @@ fn placeholder(shape: &[u8]) -> bool {
         .any(|record| matches!(record.2, PLACEHOLDER | ROUND_TRIP_PLACEHOLDER))
 }
 
-fn decode(kind: u16, body: &[u8]) -> String {
+pub(crate) fn decode(kind: u16, body: &[u8]) -> String {
     if kind == TEXT_BYTES {
         return body.iter().map(|&byte| char::from(byte)).collect();
     }

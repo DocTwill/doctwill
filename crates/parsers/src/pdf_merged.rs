@@ -3,8 +3,9 @@
 //! The tags state the merged cells. The Markdown of the page cannot show them, so its pipe table
 //! has an empty cell for each place that a merged cell covers. Draw such a table as every other
 //! table with merged cells, with the text that the page has by then.
-use doctwill_core::{Builder, Merge, Result, Source};
+use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source};
 use doctwill_pdf::{PdfDocument, structure::TableShape};
+use std::path::Path;
 
 pub(super) struct Tables(Vec<TableShape>);
 
@@ -40,10 +41,90 @@ impl Tables {
     }
 }
 
-/// The cells of a pipe table without the line below its header.
+/// A table that a page shows only in its Markdown, below its caption in a document of its own. Its
+/// passages are then cut like those of every other table. Markdown puts the first row above a rule,
+/// whether it names the columns or not, and here its rows are looked at.
+pub fn page_table(text: &str, caption: Option<&str>) -> Result<Document> {
+    let mut out = Builder::new(Path::new(""), Format::Pdf, &[], Limits::default())?;
+    let source = Source::Page { page: 1 };
+    if let Some(caption) = caption {
+        out.block(caption, Kind::Caption, source.clone(), None)?;
+    }
+    let rows = fields(text);
+    doctwill_renderers::grid(&mut out, &rows, Vec::new(), source)?;
+    if let Some(table) = out.doc.tables.last_mut()
+        && table.header_rows.len() > 1
+    {
+        let (names, last) = tiers(&rows, &table.header_rows, table.columns);
+        table.headers = names;
+        table.header_rows.drain(..table.header_rows.len() - last);
+    }
+    Ok(out.doc)
+}
+
+/// The names of columns with several rows of them, and how many of these rows they take, from the
+/// last one up. Where the columns are is a guess from the places of the words, so a name that stands
+/// over several columns can be in any of them. It belongs to a column if no other one can be meant:
+/// if each has its own name in the row, or if the names below are the same ones again and again,
+/// once for each name in the row. Any other row stays a line above the names.
+fn tiers(rows: &[Vec<String>], header: &[usize], columns: usize) -> (Vec<String>, usize) {
+    let mut names = vec![String::new(); columns];
+    let mut sure = 0;
+    for &row in header.iter().rev() {
+        let row = &rows[row - 1];
+        let over: Vec<_> = (0..row.len()).filter(|&c| !row[c].is_empty()).collect();
+        let below: Vec<_> = (0..columns).filter(|&c| !names[c].is_empty()).collect();
+        let start = runs(&names, &below, &over).unwrap_or(columns);
+        let (run, alone): (Vec<_>, Vec<_>) = below.into_iter().partition(|&c| c >= start);
+        // A column at the left of all names in the row, such as that of the labels, can have none.
+        let first = over.first().copied().unwrap_or(columns);
+        if !alone.iter().all(|c| *c < first || over.contains(c)) {
+            // What stands over nothing else is the name of its column.
+            for c in over.into_iter().filter(|c| !alone.contains(c)) {
+                names[c].clone_from(&row[c]);
+            }
+            break;
+        }
+        sure += 1;
+        let (own, groups) = over.split_at(over.partition_point(|&c| c < start));
+        let size = run.len() / groups.len().max(1);
+        let reached = run.iter().enumerate().map(|(n, &c)| (groups[n / size], c));
+        for (from, c) in own.iter().map(|&c| (c, c)).chain(reached) {
+            let name = &row[from];
+            names[c] = match names[c].as_str() {
+                "" => name.clone(),
+                below if below == name => continue,
+                below => format!("{name} / {below}"),
+            };
+        }
+    }
+    (names, sure)
+}
+
+/// The column from which on the names `below` are the same two or more again and again, once for each
+/// column of `over` from there on. None of these stands behind its own.
+fn runs(names: &[String], below: &[usize], over: &[usize]) -> Option<usize> {
+    let repeats = |start: &usize| {
+        let over = &over[over.partition_point(|c| c < start)..];
+        let run = &below[below.partition_point(|c| c < start)..];
+        let size = run.len() / over.len().max(1);
+        over.len() > 1
+            && size > 1
+            && run.len() == size * over.len()
+            && (run[size..].iter().zip(run)).all(|(&c, &before)| names[c] == names[before])
+            && (over.iter().zip(run.chunks(size))).all(|(c, own)| own.last() >= Some(c))
+    };
+    below.iter().copied().find(repeats)
+}
+
+/// The cells of each row of a table in Markdown. Its second line is the rule below the names. A row
+/// further down can look like one, as where `---` stands for each value that nobody measured.
 fn fields(text: &str) -> Vec<Vec<String>> {
-    let row = |line: &&str| !line.trim_matches(['|', '-', ' ']).is_empty() || !line.contains("---");
-    text.lines().filter(row).map(cells).collect()
+    let rule = |line: &str| line.contains("---") && line.trim_matches(['|', '-', ' ']).is_empty();
+    let rows = text.lines().enumerate();
+    rows.filter(|&(n, line)| n != 1 || !rule(line))
+        .map(|(_, line)| cells(line))
+        .collect()
 }
 
 pub(super) fn cells(line: &str) -> Vec<String> {
