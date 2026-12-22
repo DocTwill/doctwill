@@ -152,6 +152,15 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
 
     body = run("5 ") + drawn("Symbol", "m") + run("g, 6 ") + drawn("WP MathA", "\uf046") + drawn("Arial", "g")
     assert read(paragraph(body)).content == "5 μg, 6 µg"
+    # No font is called Wingdings2. Word takes another one, which has letters if the file does not say symbols.
+    fonts = "".join(
+        f'<w:font w:name="{name}"><w:charset w:val="{kind}"/></w:font>'
+        for name, kind in [("Wingdings2", "00"), ("Wingdings3", "02"), ("Wingdings 2", "00")]
+    )
+    body = drawn("Wingdings2", "_ Chair, \uf052 Bed ") + drawn("Wingdings3", "h") + drawn("Wingdings 2", "R")
+    data = f"<w:wordDocument {SPACES}><w:fonts>{fonts}</w:fonts><w:body>{paragraph(body)}</w:body></w:wordDocument>"
+    shown = doctwill.load_bytes("a.xml", data.encode()).content
+    assert shown.replace("\\", "") == "_ Chair, ☑ Bed ↑☑"
 
 
 def test_signs_of_an_unknown_symbol_font_are_no_letters():
