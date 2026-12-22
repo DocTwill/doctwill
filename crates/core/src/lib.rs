@@ -24,7 +24,7 @@ pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-pub use shown::{SAME, Shown, is_amount, is_currency, is_number};
+pub use shown::{ABOVE, SAME, Shown, is_amount, is_covered, is_currency, is_number};
 use std::{collections::BTreeMap, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
