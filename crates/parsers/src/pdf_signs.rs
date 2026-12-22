@@ -257,8 +257,8 @@ pub(super) struct Text {
 impl Text {
     pub(super) fn of(text: &str) -> Self {
         let mut found = Self {
-            letters: String::new(),
-            places: Vec::new(),
+            letters: String::with_capacity(text.len()),
+            places: Vec::with_capacity(text.len()),
         };
         let hidden = targets(text);
         let mut hidden = hidden.iter().peekable();

@@ -250,7 +250,7 @@ fn runs(
     lines(spans)
         .into_iter()
         .map(|line| {
-            let mut glyphs = Vec::new();
+            let mut glyphs = Vec::with_capacity(line.iter().map(|span| span.text.len()).sum());
             for span in line {
                 let run = index.get(&(span as *const TextSpan)).copied();
                 let font = usual.font(span);
