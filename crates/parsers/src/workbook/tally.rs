@@ -13,10 +13,58 @@ const PIECE: usize = 192;
 const KEY: usize = 30;
 const SLOTS: usize = 1 << 14;
 
-struct Slot {
-    size: u8,
-    count: u8,
-    word: [u8; KEY],
+/// The bytes of a word, and behind them its count and its length: so it is compared and hashed as
+/// four numbers, without a loop over its bytes.
+#[derive(Clone, Copy)]
+#[repr(align(32))]
+struct Slot([u64; 4]);
+
+/// Where the count stands in the last number.
+const COUNT: u32 = 48;
+
+impl Slot {
+    /// A word of at most [`KEY`] bytes, without its count.
+    fn new(word: &[u8]) -> Self {
+        let size = word.len();
+        let mut numbers = [0; 4];
+        let (parts, rest) = word.as_chunks::<8>();
+        for (number, part) in numbers.iter_mut().zip(parts) {
+            *number = u64::from_le_bytes(*part);
+        }
+        // The last bytes, together with some that stand before them, where there are any.
+        numbers[parts.len()] = if let (1.., Some(end)) = (rest.len(), word.last_chunk::<8>()) {
+            u64::from_le_bytes(*end) >> (64 - 8 * rest.len())
+        } else if let (Some(start), Some(end)) = (rest.first_chunk::<4>(), rest.last_chunk::<4>()) {
+            let end = u64::from(u32::from_le_bytes(*end));
+            u64::from(u32::from_le_bytes(*start)) | end << (8 * (rest.len() - 4))
+        } else {
+            let bytes = rest.iter().rev();
+            bytes.fold(0, |number, &b| number << 8 | u64::from(b))
+        };
+        numbers[3] |= (size as u64) << 56;
+        Self(numbers)
+    }
+
+    /// Words of one hash only push each other out.
+    fn hash(&self) -> usize {
+        let [a, b, c, d] = self.0;
+        let sum = a
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(b.wrapping_mul(0xc2b2_ae3d_27d4_eb4f))
+            .wrapping_add(c.wrapping_mul(0x1656_67b1_9e37_79f9))
+            .wrapping_add(d.wrapping_mul(0xff51_afd7_ed55_8ccd));
+        ((sum ^ (sum >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize
+    }
+
+    /// Whether this is the slot of a word, whatever its count.
+    fn holds(&self, word: &Self) -> bool {
+        let ([a, b, c, d], [e, f, g, h]) = (self.0, word.0);
+        (a ^ e) | (b ^ f) | (c ^ g) | ((d ^ h) & !(0xff << COUNT)) == 0
+    }
+
+    fn count(&self) -> usize {
+        (self.0[3] >> COUNT) as usize & 0xff
+    }
 }
 
 /// The words that were measured. Most workbooks have few, so there are slots only for those.
@@ -29,41 +77,27 @@ struct Words {
 
 impl Words {
     fn count(&mut self, word: &str, measure: &dyn Fn(&str) -> usize) -> usize {
-        let bytes = word.as_bytes();
         if self.places.is_empty() {
             self.places = vec![0; SLOTS];
         }
-        let place = &mut self.places[hash(bytes) as usize % SLOTS];
-        if *place == 0 {
-            self.slots.push(Slot {
-                size: 0,
-                count: 0,
-                word: [0; KEY],
-            });
-            *place = self.slots.len() as u16;
+        let mut own = Slot::new(word.as_bytes());
+        let place = &mut self.places[own.hash() % SLOTS];
+        let slot = usize::from(*place).checked_sub(1);
+        if let Some(slot) = slot.map(|slot| &self.slots[slot])
+            && slot.holds(&own)
+        {
+            return slot.count();
         }
-        let slot = &mut self.slots[usize::from(*place) - 1];
-        if usize::from(slot.size) != bytes.len() || &slot.word[..bytes.len()] != bytes {
-            slot.size = bytes.len() as u8;
-            slot.word[..bytes.len()].copy_from_slice(bytes);
-            slot.count = measure(word).min(255) as u8;
+        own.0[3] |= (measure(word).min(255) as u64) << COUNT;
+        match slot {
+            Some(slot) => self.slots[slot] = own,
+            None => {
+                self.slots.push(own);
+                *place = self.slots.len() as u16;
+            }
         }
-        usize::from(slot.count)
+        own.count()
     }
-}
-
-/// Takes eight bytes at a time. Words of one hash only push each other out.
-fn hash(word: &[u8]) -> u64 {
-    let mix = |hash: u64, part: u64| {
-        let hash = (hash ^ part).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        hash ^ (hash >> 32)
-    };
-    let (parts, rest) = word.as_chunks();
-    let hash = parts.iter().fold(word.len() as u64, |hash, part| {
-        mix(hash, u64::from_le_bytes(*part))
-    });
-    let rest = rest.iter().fold(0, |rest, &b| rest << 8 | u64::from(b));
-    mix(hash, rest)
 }
 
 fn is_space(b: u8) -> bool {
@@ -76,7 +110,15 @@ fn is_line_end(b: u8) -> bool {
 
 /// Part of a word: no space and no digit.
 fn is_word(b: u8) -> bool {
-    !is_space(b) && !b.is_ascii_digit()
+    const WORD: [bool; 256] = {
+        let (mut word, mut b) = ([true; 256], 0);
+        while b < 256 {
+            word[b] = !matches!(b as u8, b' ' | b'\t'..=b'\r' | b'0'..=b'9');
+            b += 1;
+        }
+        word
+    };
+    WORD[usize::from(b)]
 }
 
 pub(super) struct Tally<'m> {
@@ -260,6 +302,32 @@ mod tests {
             assert_eq!(tally.word(word), measure(word), "{word}");
         }
         assert!(tally.words.borrow().slots.len() > SLOTS * 3 / 4);
+    }
+
+    #[test]
+    fn a_slot_holds_one_word_only() {
+        // Words of every length, and those that differ from them in one byte, in the last place or in
+        // zeros at the end.
+        let mut words: Vec<Vec<u8>> = vec![Vec::new()];
+        for size in 1..=KEY {
+            let word: Vec<u8> = (0..size).map(|at| b'a' + at as u8 % 26).collect();
+            for at in 0..size {
+                let mut other = word.clone();
+                other[at] ^= 0x80;
+                words.push(other);
+            }
+            words.push(vec![0; size]);
+            words.push(word);
+        }
+        for (at, word) in words.iter().enumerate() {
+            let mut slot = Slot::new(word);
+            assert_eq!(slot.count(), 0);
+            slot.0[3] |= 255 << COUNT;
+            assert_eq!(slot.count(), 255);
+            for (other, word) in words.iter().enumerate() {
+                assert_eq!(slot.holds(&Slot::new(word)), at == other, "{word:?}");
+            }
+        }
     }
 
     #[test]
