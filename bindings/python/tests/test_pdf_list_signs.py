@@ -40,6 +40,11 @@ def test_a_sign_of_other_texts_marks_items_where_lines_show_a_list(tmp_path: Pat
     assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", sign)
 
 
+def test_the_middle_dot_of_japanese_touches_the_words_of_its_item(tmp_path: Path):
+    lines = [[BEFORE], *([0, words] for words in GOODS)]
+    assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", "・")
+
+
 def test_the_boxes_of_a_form_stay_beside_their_words(tmp_path: Path):
     lines = [[BEFORE], [0, "  Flour from the mill"], [1, "  Honey from the garden"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐☑")

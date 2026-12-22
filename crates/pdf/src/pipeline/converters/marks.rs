@@ -489,7 +489,7 @@ impl Marks {
             false => (from + sum(lead + 1), from + sum(skip)),
         };
         // »Quotation marks« touch the word behind them, and so does a hyphen that a line begins with.
-        let touches = alone && !text.ends_with(char::is_whitespace);
+        let touches = alone && !text.ends_with(char::is_whitespace) && !DOTS.contains(&c);
         if touches && place - end < 0.1 * line.em && !matches!(kind, Kind::Sign | Kind::Private) {
             return None;
         }
