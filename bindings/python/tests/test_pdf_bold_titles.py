@@ -130,6 +130,50 @@ def test_a_bold_line_over_a_few_words_is_one_if_other_titles_look_like_it(tmp_pa
     assert headings(path) == ["Study population", "Method of work", "Funding"]
 
 
+NAMES = ["Boats of the town", "Letters of the captains", "Fees and fines", "Signals at night", "Pilots"]
+
+
+def test_the_lines_of_a_list_are_no_headings(tmp_path):
+    """A list of contents without page numbers: the later lines with the same words are the titles."""
+    contents = [[(name, True)] for name in NAMES]
+    sections = [part for name in NAMES for part in ([(name, True)], TEXT)]
+    parts = [[("The harbour book", 18)], TEXT, *contents, TEXT, *sections]
+    path = page_of(tmp_path / "contents.pdf", parts, leading=11, size=9)
+    assert headings(path) == ["The harbour book", *NAMES]
+    # Two titles above each other are no list.
+    path = page_of(tmp_path / "two.pdf", [*sections, [("Letters", True)], [("Answers", True)], TEXT])
+    assert headings(path) == [*NAMES, "Letters", "Answers"]
+
+
+@pytest.mark.parametrize("colon", ["", ":"])
+def test_a_term_with_its_text_beside_it_is_no_heading(tmp_path, colon):
+    path = tmp_path / "terms.pdf"
+    page = canvas(path)
+
+    def put(x, y, words, bold=False):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 11)
+        page.drawString(x, y, words)
+
+    for name in NAMES:
+        put(72, 740, name, True)
+        for i, line in enumerate(BODY):
+            put(72, 726 - 14 * i, line)
+        page.showPage()
+    for i, term in enumerate(["Owner", "Boats", "Pilots", "Town"]):
+        put(72, 740 - 28 * i, term + colon, True)
+    for i in range(4):
+        put(200, 740 - 28 * i, "the harbour office of the town, which rents its boats")
+        put(200, 726 - 28 * i, "to all who ask for them, and which writes down each")
+    page.save()
+    assert headings(path) == NAMES
+
+
+@pytest.mark.parametrize("words", ["C F G C", "D A D", "Œ Œ Œ Œ"])
+def test_notes_are_no_heading(tmp_path, words):
+    parts = [[(NAMES[0], True)], TEXT, [(words, True)], TEXT, [("Q / A", True)], TEXT]
+    assert headings(page_of(tmp_path / "song.pdf", parts)) == [NAMES[0], "Q / A"]
+
+
 def test_the_head_of_a_table_and_the_label_of_a_field_are_no_headings(tmp_path):
     path = tmp_path / "fields.pdf"
     page = canvas(path)
