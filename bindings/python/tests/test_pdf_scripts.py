@@ -428,3 +428,15 @@ def test_the_raised_number_of_a_note_keeps_a_blank_before_its_text(tmp_path, tab
     content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
     assert any(number + " for an equal" in content for number in ("13", "¹³")), content
     assert any(number + "C is a tracer" in content for number in ("13", "¹³")), content
+
+
+@pytest.mark.parametrize("size,rise", [(8, 3), (8, -3), (7, 5)])
+def test_a_word_set_higher_or_lower_beside_a_word_keeps_a_blank(tmp_path, size, rise):
+    def beside(base, script):
+        x = 72 + w(base, 12)
+        return drawn((72, 700, 12, base), (x, 700 + rise, size, script))
+
+    assert "Smith Director" in read(tmp_path, beside(b"Smith", b"Director"))
+    # An index, a sign and an ending belong to the letters before them.
+    for base, script in ((b"Vm", b"max"), (b"Smith", b"TM"), (b"Smith", b"12,13"), (b"XVI", b"eme")):
+        assert (base + script).decode() in read(tmp_path, beside(base, script))
