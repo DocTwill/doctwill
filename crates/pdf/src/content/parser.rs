@@ -9,6 +9,7 @@
 
 use crate::content::operators::{Operator, TextElement};
 use crate::error::Result;
+use crate::lexer::name_text;
 use crate::object::Object;
 use crate::parser::parse_object;
 use nom::bytes::complete::take_while1;
@@ -764,7 +765,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
     let mut before_string = 0..0;
 
     // Track last name operand for Tf (font name like /F1)
-    let mut last_name: Option<String> = None;
+    let mut last_name = None;
 
     // Sort positions so we can walk forward and match them in order
     let mut sorted_positions: Vec<(usize, usize)> =
@@ -876,9 +877,9 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     let (num_buf, num_count) = prescan_numbers(operands);
                     if num_count >= 1 {
                         let size = num_buf[num_count - 1];
-                        if let Some(ref name) = last_name {
+                        if let Some(name) = last_name {
                             let idx = font_table.len();
-                            font_table.push((name.clone(), size));
+                            font_table.push((name_text(name), size));
                             current_font_idx = Some(idx);
                         }
                     }
@@ -961,9 +962,7 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
             {
                 i += 1;
             }
-            last_name = std::str::from_utf8(&data[name_start..i])
-                .ok()
-                .map(|s| s.to_string());
+            last_name = Some(&data[name_start..i]);
             operand_start = i;
             continue;
         }
@@ -3606,8 +3605,7 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
     while i < data.len() && !is_whitespace_or_delimiter(data[i]) {
         i += 1;
     }
-    let name = String::from_utf8_lossy(&data[name_start..i]).to_string();
-    (name, i)
+    (name_text(&data[name_start..i]), i)
 }
 
 /// Fast parser for a single operator inside a BT/ET text block.
@@ -4518,6 +4516,11 @@ mod literal_tests {
             let state = forward_scan_ctm(bytes.as_bytes(), &[bytes.len() - 2]).unwrap();
             assert_eq!(state[0].ctm, (1., 0., 0., 1., 0., 0.), "{delimiter}");
         }
+
+        // The same name written in two ways.
+        let bytes = b"/A#20B 7 Tf BT";
+        let state = forward_scan_ctm(bytes, &[bytes.len() - 2]).unwrap();
+        assert_eq!(state[0].font, Some(("A B".into(), 7.)));
     }
 
     #[test]

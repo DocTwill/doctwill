@@ -55,3 +55,41 @@ def test_damaged_trailer_with_many_short_lines_fails_promptly():
     with pytest.raises(doctwill.DocumentError):
         doctwill.load_bytes("broken.pdf", data)
     assert time.process_time() - start < 2
+
+
+def passages(path):
+    return "\n".join(r["text"] for item in doctwill.ingest(path) for _, r in item.records())
+
+
+@pytest.mark.parametrize("far", [False, True])
+@pytest.mark.parametrize(
+    "resource, command",
+    [
+        (b"Harbour#20Sans", b"Harbour#20Sans"),
+        (b"Harbour", b"Harbou#72"),
+        (b"Hafen#e4", b"Hafen\xe4"),
+        (b"Hafen\xe4", b"Hafen\xe4"),
+    ],
+)
+def test_a_font_is_found_by_a_name_with_escaped_characters(tmp_path, resource, command, far):
+    table = b"".join(b"<%04X> <%04X>\n" % (ord(c) - 29, ord(c)) for c in "Bridgeopnsatw ")
+    cmap = (
+        b"/CIDInit/ProcSet findresource begin 12 dict begin begincmap\n"
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"14 beginbfchar\n" + table + b"endbfchar endcmap end end"
+    )
+    font = (
+        b"<</Type/Font/Subtype/Type0/BaseFont/HarbourSans/Encoding/Identity-H/ToUnicode 8 0 R"
+        b"/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/HarbourSans/DW 600"
+        b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>"
+    )
+    shown = b"".join(b"%04X" % (ord(c) - 29) for c in "Bridge opens at two")
+    choose = b"/%s 12 Tf" % command
+    gap = b"0 0 m 1 1 l S\n" * (400 if far else 1)
+    # The second text object takes over the font of the first one.
+    body = b"BT %s 40 700 Td ET\n%sBT 40 660 Td <%s> Tj ET" % (choose, gap, shown)
+    fonts = b"/%s 7 0 R" % resource
+    objects = {7: font, 8: stream(cmap)}
+    path = page(tmp_path / "names.pdf", body, objects=objects, fonts=fonts)
+    assert doctwill.load(path).content.strip() == "Bridge opens at two"
+    assert "Bridge opens at two" in passages(path)

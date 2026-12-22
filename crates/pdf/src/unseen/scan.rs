@@ -4,7 +4,7 @@ use crate::content::parser::{
     parse_literal_string_fast, skip_hex_string_raw, skip_literal_string_raw, skip_name_raw,
     BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN, SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
 };
-use crate::lexer::decode_name_escapes;
+use crate::lexer::name_text;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -139,10 +139,9 @@ pub(super) fn all_numbers(operands: &[u8]) -> SmallVec<[f32; 8]> {
 pub(super) fn name(operands: &[u8]) -> Option<Cow<'_, str>> {
     let start = memchr::memrchr(b'/', operands)?;
     let raw = &operands[start + 1..skip_name_raw(operands, start)];
-    let text = String::from_utf8_lossy(raw);
-    Some(match raw.contains(&b'#') {
-        true => decode_name_escapes(&text).into(),
-        false => text,
+    Some(match std::str::from_utf8(raw) {
+        Ok(name) if !raw.contains(&b'#') => name.into(),
+        _ => name_text(raw).into(),
     })
 }
 

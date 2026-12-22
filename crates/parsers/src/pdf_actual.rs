@@ -21,6 +21,7 @@ use super::pdf_update::Update;
 use doctwill_core::quietly;
 use doctwill_pdf::{
     PdfDocument,
+    content::name_text,
     extractors::TextExtractor,
     object::{Object, ObjectRef},
 };
@@ -158,10 +159,10 @@ impl<'p> Search<'p> {
         };
         let pdf = self.pdf;
         let found = || {
-            let name = std::str::from_utf8(name).ok()?;
+            let name = name_text(name);
             let resources = resolved(pdf, Some(resources))?;
             let xobjects = resolved(pdf, resources.as_dict()?.get("XObject"))?;
-            xobjects.as_dict()?.get(name)?.as_reference()
+            xobjects.as_dict()?.get(&name)?.as_reference()
         };
         let Some(id) = found() else {
             return false;
