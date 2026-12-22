@@ -41,4 +41,4 @@ def test_a_deck_reads_the_same_with_end_tags_on_its_empty_elements(tmp_path):
     assert look(short) == look(long)
     assert doctwill.load(long).content == "## Zeitplan\n\n- Goals\n  - Costs"
     (passage,) = doctwill.convert(long, to="chunks")
-    assert passage["text"] == "Zeitplan\n- Goals\n  - Costs\nNotes\nSay hello"
+    assert passage["text"] == "## Zeitplan\n- Goals\n  - Costs\nNotes\nSay hello"

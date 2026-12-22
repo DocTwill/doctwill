@@ -1275,7 +1275,12 @@ def test_odp_slide_footer_declarations_and_static_master_frames():
     assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
     assert "StaticBrandBanner" in by_slide[1]
     assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
-    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    # What the first slide says at its edge comes behind its text. A later slide does not say it again.
+    assert by_slide[1][0] == "SlideOne" and by_slide[2] == ["SlideTwo"]
+    assert doc.metadata["page_furniture"] == [
+        {"slide": 2, "place": "header", "text": "MasterHeader"},
+        {"slide": 2, "place": "footer", "text": "StaticBrandBanner"},
+    ]
     assert by_slide[3] == ["SlideThree"]
     assert "Click to edit Master title style" not in doc.content
     assert "PlaceholderFooter" not in doc.content

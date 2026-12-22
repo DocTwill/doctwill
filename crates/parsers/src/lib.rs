@@ -31,6 +31,8 @@ pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
+#[doc(hidden)]
+pub use pdf::page_table;
 pub use services::Scope;
 pub use unseen::unseen;
 
@@ -96,6 +98,7 @@ mod salvage;
 mod services;
 mod sheet_media;
 mod sheet_shapes;
+mod slide_feet;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;

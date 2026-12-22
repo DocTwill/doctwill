@@ -1,10 +1,11 @@
 //! The operators of a content stream and their operands (ISO 32000-1, 7.8.2).
+use crate::content::inline_data;
 use crate::content::parser::{
-    ends_inline_image, in_ascii85, parse_float_fast, parse_hex_string_fast,
-    parse_literal_string_fast, skip_hex_string_raw, skip_literal_string_raw, skip_name_raw,
-    BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN, SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
+    parse_float_fast, parse_hex_string_fast, parse_literal_string_fast, skip_hex_string_raw,
+    skip_literal_string_raw, skip_name_raw, BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN,
+    SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
 };
-use crate::lexer::decode_name_escapes;
+use crate::lexer::name_text;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -68,7 +69,8 @@ impl<'a> Scan<'a> {
                         b"BI" => self.picture = Some(at),
                         b"ID" => {
                             if let Some(entries) = self.picture.take() {
-                                at = picture_end(data, at, in_ascii85(&data[entries..start]));
+                                at = inline_data(data, entries..start)
+                                    .map_or(data.len(), |found| found.after);
                             }
                         }
                         _ => {}
@@ -91,13 +93,6 @@ impl<'a> Scan<'a> {
         }
         None
     }
-}
-
-/// After the operator that ends the data of an inline image.
-fn picture_end(data: &[u8], start: usize, ascii85: bool) -> usize {
-    let mut ends = memchr::memmem::find_iter(&data[start..], b"EI").map(|at| start + at);
-    ends.find(|at| ends_inline_image(data, start, *at, ascii85))
-        .map_or(data.len(), |at| at + 2)
 }
 
 /// The last numbers among some operands.
@@ -139,10 +134,9 @@ pub(super) fn all_numbers(operands: &[u8]) -> SmallVec<[f32; 8]> {
 pub(super) fn name(operands: &[u8]) -> Option<Cow<'_, str>> {
     let start = memchr::memrchr(b'/', operands)?;
     let raw = &operands[start + 1..skip_name_raw(operands, start)];
-    let text = String::from_utf8_lossy(raw);
-    Some(match raw.contains(&b'#') {
-        true => decode_name_escapes(&text).into(),
-        false => text,
+    Some(match std::str::from_utf8(raw) {
+        Ok(name) if !raw.contains(&b'#') => name.into(),
+        _ => name_text(raw).into(),
     })
 }
 

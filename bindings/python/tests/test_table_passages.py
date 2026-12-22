@@ -55,7 +55,7 @@ def test_each_passage_names_its_sheet_title_and_columns_and_cites_its_rows(book)
     for chunk in chunks:
         assert count_tokens(chunk["text"]) <= 150
         lead, names, rule, *rows = chunk["text"].split("\n")
-        assert lead == "Depot › Stock of pumps"
+        assert lead == "# Depot › Stock of pumps"
         assert names == "| Part | Place | Units |" and rule == "| --- | --- | --- |"
         source, (first, last) = chunk["evidence"][0], chunk["data"]["rows"]
         # The names stand in row 3 of the sheet, and only the first passage cites them.

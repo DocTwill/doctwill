@@ -15,11 +15,10 @@ use super::{
     rows::{clip, quote},
     structured::Tables,
 };
-use crate::{folders, spreadsheet::address, workflows::CALCULATES};
+use crate::{spreadsheet::address, workflows::CALCULATES};
 use doctwill_core::Document;
 use serde_json::{Value, json};
 use std::{
-    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
 };
@@ -180,11 +179,7 @@ fn rows(tables: &[Table<'_>]) -> Option<String> {
     let table = named.max_by_key(|table| (values(table), Reverse(table.lines[0].row)))?;
     // A name that several columns share is told once.
     let mut told = HashSet::new();
-    let name = |i: usize| match folders::text(&table.names[i]) {
-        Cow::Owned(short) => clip(&short, NAME),
-        Cow::Borrowed(_) => table.name(i, NAME),
-    };
-    let names = (0..table.columns.len()).map(name);
+    let names = (0..table.columns.len()).map(|i| table.told(i, NAME));
     let names = names.filter(|name| !name.is_empty() && told.insert(name.clone()));
     let names: Vec<_> = names.collect();
     let rows = many(table.lines.len() - table.body, "row", "rows");

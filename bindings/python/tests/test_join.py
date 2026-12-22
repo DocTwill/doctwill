@@ -47,8 +47,8 @@ def test_slides_join_and_records_keep_their_own_passages():
     graph.add("text", "Costs", {"slide": 3})
     graph.add("text", "Risks", {"slide": 4})
     chunks = list(graph.chunks(500, pack_neighbors=True))
-    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide.
-    assert [c.text for c in chunks] == ["Agenda\nBudget", '{"a": 1}', '{"a": 2}', "Costs\nRisks"]
+    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide, below an empty line.
+    assert [c.text for c in chunks] == ["Agenda\n\nBudget", '{"a": 1}', '{"a": 2}', "Costs\n\nRisks"]
     assert [s["slide"] for s in chunks[0].sources] == [1, 2]
     assert [s["slide"] for s in chunks[-1].sources] == [3, 4]
 
@@ -61,6 +61,34 @@ def test_passages_of_two_sheets_or_two_drawing_layers_never_join():
     graph.add("text", "Doors", {"layer": "A-DOOR"})
     chunks = list(graph.chunks(500, pack_neighbors=True))
     assert [c.text for c in chunks] == ["Notes", "Notes", "Walls", "Doors"]
+
+
+def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces():
+    title = "**Le valvole**"
+    first, second = " ".join(["La pompa lavora."] * 10), " ".join(["La valvola chiude."] * 10)
+
+    def texts(size, heads=(None, None), key="page"):
+        graph = DocumentGraph("relazione.pdf", "d")
+        one, two = (text and graph.add("heading", text, {key: 1}) for text in heads)
+        for text, number, head in ((first, 1, one), (title, 1, one), (second, 2, two)):
+            graph.add("normal", text, {key: number}, head)
+        chunks = graph.chunks(size, measure=count_tokens, pack_neighbors=True)
+        assert [key for c in chunks for key in c.block_ids] == [
+            b.id for b in graph.blocks if b.kind != "heading"
+        ]
+        return [c.text for c in chunks]
+
+    # The passage has room for the title, but not for the text below it.
+    room = count_tokens(f"{first}\n{title}\n{second}")
+    assert texts(room) == [f"{first}\n{title}\n{second}"]
+    assert texts(room - 1) == [first, f"{title}\n{second}"]
+    assert texts(room, ("Impianti", "Valvole")) == [
+        f"Impianti\n{first}",
+        f"Impianti\n{title}\nValvole\n{second}",
+    ]
+    # Where the next one has no room for the title either, it stays, and so does the last line of a slide.
+    assert texts(count_tokens(f"{title}\n{second}") - 1) == [f"{first}\n{title}", second]
+    assert texts(room - 1, key="slide") == [f"{first}\n{title}", second]
 
 
 def test_code_lines_join_and_a_rule_without_words_does_not_cut_them():
@@ -253,7 +281,7 @@ def test_joining_many_short_slides_does_not_recount_each_prefix():
 
     measure._line_tokens = len
     joined = join(graph, parts, 2000, measure)
-    assert [len(c.block_ids) for c in joined] == [1000, 1000, 1000, 1]
+    assert [len(c.block_ids) for c in joined] == [667, 667, 667, 667, 333]
     assert [s for c in joined for s in c.sources] == [c.sources[0] for c in parts]
     assert all(c.text == "1" and len(c.block_ids) == 1 for c in parts)
     # A custom measure can merge tokens across newlines.
@@ -268,7 +296,7 @@ def test_ingest_joins_short_neighbours_and_keeps_every_source(tmp_path):
     (doc,) = doctwill.ingest(path, chunk_size=200)
     packets = [p for _, p in doc.records()]
     texts = [p["text"] for p in packets]
-    assert texts[0].startswith("Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
+    assert texts[0].startswith("# Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
     assert all(t.strip("`\n *") for t in texts)
     assert sum(len(p["evidence"]) for p in packets) == 6 + 40 + 1
     assert all(count_tokens(t) <= 200 for t in texts)

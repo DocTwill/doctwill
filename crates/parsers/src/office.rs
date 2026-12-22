@@ -46,6 +46,8 @@ pub(crate) mod pictures;
 mod reports;
 #[path = "office_salvage.rs"]
 pub(crate) mod salvage;
+#[path = "office_scene.rs"]
+mod scene;
 #[path = "office_silent.rs"]
 mod silent;
 #[path = "office_slides.rs"]
@@ -762,6 +764,7 @@ fn read(
     // A pass that failed may have left some notes.
     session.notes.iter_mut().for_each(Vec::clear);
     let mut heard = 0;
+    let mut feet = crate::slide_feet::Feet::default();
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         deck_pictures.put(index, &mut section.elements);
@@ -802,6 +805,9 @@ fn read(
                 .retain(|e| !matches!(e, Element::Endnote(_)));
         }
         pictures::describe(&mut section.elements, slides);
+        if count.is_some_and(|count| index < count) {
+            feet.part(index + 1, &mut section.elements, origins.get_mut(index));
+        }
         let location = if count.is_some_and(|count| index >= count) {
             // Fixed text of the layouts and masters is on every slide.
             Some(Source::Document)
@@ -900,6 +906,10 @@ fn read(
     margins.end(out, session, &mut writer)?;
     if kind == Office::Docx {
         session.read_media(out, 0)?;
+    }
+    let feet = feet.into_values();
+    if !feet.is_empty() {
+        out.field("page_furniture", feet);
     }
     if !shape_ids.is_empty() {
         shape_ids.resize(out.doc.blocks.len(), None);
