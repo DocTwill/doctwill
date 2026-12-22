@@ -48,12 +48,16 @@ is dated where it stands.
    other readers before 0.3.2 is released, because those readers do not change. It is asked no question of set E, with
    any reader, before the tag v0.3.2 exists. No answer of any set is graded before the tag.
 
+   *Clarified on 22 December, 19:20:* "No answer" means no answer of this measurement. The answers recorded in the run
+   of 0.3.1, whose scores were known, were graded again on 22 December to try the new patterns of the grader (rule 6).
+
    *Added on 22 December, 19:17, before any answer of set E was graded:* From the afternoon of 22 December on, the
-   coordinating session also wrote changes of the reader itself, most of them for PDF files. It had seen the name of one
-   file of set E, so for that file the rule above was not kept. The six questions on this file, three of the 1,000 and three of the 120 on the
-   program of macro workbooks, are therefore left out of set E, for every reader alike. Set E counts 1,114 questions on
-   395 files: 997, and 117 on the program. Only the measuring session was given the list of the six; its SHA-256 is
-   2a0851649e1c94ff032cc6368f5d2b39341456f9a60ae1cea05e99b38984672c. The frozen files stay as they are.
+   coordinating session also wrote changes of the reader itself, most of them for PDF files. It had seen the name of
+   one file of set E, so for that file the rule above was not kept. The six questions on this file, three of the 1,000
+   and three of the 120 on the program of macro workbooks, are therefore left out of set E, for every reader alike.
+   Set E counts 1,114 questions on 395 files: 997, and 117 on the program. Only the measuring session was given the
+   list of the six; its SHA-256 is 2a0851649e1c94ff032cc6368f5d2b39341456f9a60ae1cea05e99b38984672c. The frozen files
+   stay as they are.
 
    The search of the logs was repeated after the release, for every session that has worked on DocTwill, up to the tag:
    no log of a session that changed the reader holds a question or an answer (the longest stretch that one of them shares
