@@ -203,3 +203,18 @@ def test_a_rule_between_numbers_and_names_makes_a_table(tmp_path):
     level = [(n, 56, 150) for n in (0, 1, 7)]
     doc = load(draw(tmp_path / "trees.pdf", lines, level, [(80, 0, 7)]))
     assert rows(doc.content) == [[text for _, text in line] for line in lines]
+
+
+@pytest.mark.parametrize("where", ["above", "below"])
+def test_numbered_lines_beside_a_table_are_no_rows_of_it(tmp_path, where):
+    table = [line(NAMES), *map(line, BODY)]
+    notes = [
+        [(-62, "(1)"), (-90, "Includes the works of the northern coast in both years.")],
+        [(-62, "(2)"), (-90, "The works of the southern coast began in the spring.")],
+        [(-62, "(3)"), (-90, "Measured on the pages of the first part of the report.")],
+        [(-62, "(4)"), (-90, "The mean of seven runs, each of them with other pages.")],
+    ]
+    lines = notes + table if where == "above" else table + notes
+    doc = load(draw(tmp_path / "notes.pdf", lines, [], []))
+    assert rows(doc.content) == [NAMES, *BODY]
+    assert "Includes the works of the northern coast in both years." in doc.content

@@ -312,6 +312,14 @@ fn drawn(rows: &[Row], cols: Vec<Column>, walls: &[f32]) -> Vec<Column> {
     out
 }
 
+/// Whether a row is the sign of an item and its words.
+fn numbered(row: &Row) -> bool {
+    let [sign, words] = &row.cells[..] else {
+        return false;
+    };
+    item(&cell_text(sign)) && Shown::of(&cell_text(words)) == Shown::Text
+}
+
 /// Whether a text is the sign of an item of a list: a bullet, or a number or a letter with a point
 /// or a bracket behind it.
 pub(super) fn item(text: &str) -> bool {
@@ -862,7 +870,20 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
             }
         }
         if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
-            return Some((start, end + 1));
+            let all = Some((start, end + 1));
+            // A numbered title above a table and the notes below it are no rows of it.
+            let own = |j: &usize| solid(&rows[*j]) && !numbered(&rows[*j]);
+            let Some(first) = (start..=end).find(own) else {
+                return all;
+            };
+            let last = (first..=end).rfind(own).unwrap_or(first);
+            let less = (first, last) != (start, end) && first < last;
+            let some = Some((first, last + 1));
+            return if less && !listing(&rows[start..=end]) {
+                some
+            } else {
+                all
+            };
         }
         from = end + 1;
     }
@@ -1275,6 +1296,30 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    #[test]
+    fn a_numbered_title_and_notes_are_no_rows_of_the_table_between_them() {
+        let own: [&[(&str, f32)]; 4] = [
+            &[("Shop", 72.), ("2017", 300.), ("2016", 400.)],
+            &[("Net sales (1)", 72.), ("15,191", 290.), ("13,981", 390.)],
+            &[("Cost of sales", 72.), ("12,741", 290.), ("11,654", 390.)],
+            &[("Gross profit", 72.), ("2,449", 295.), ("2,327", 395.)],
+        ];
+        let title: &[(&str, f32)] = &[("4.", 72.), ("Sales of the two parts", 100.)];
+        let words = "Includes the sales of the shops that were closed.";
+        let notes: [&[(&str, f32)]; 2] = [
+            &[("(1)", 72.), (words, 100.)],
+            &[("(2)", 72.), (words, 100.)],
+        ];
+        let rows = [
+            "Shop|2017|2016",
+            "Net sales (1)|15,191|13,981",
+            "Cost of sales|12,741|11,654",
+            "Gross profit|2,449|2,327",
+        ];
+        assert_eq!(table(&[&[title][..], &own].concat()), rows);
+        assert_eq!(table(&[&own[..], &notes].concat()), rows);
     }
 
     #[test]
