@@ -2423,6 +2423,39 @@ fn same_letter_again(before: &[TextElement], behind: &[TextElement], buffer: &Tj
     }
 }
 
+/// Modified by DocTwill: whether a move goes back by `way` over all that was
+/// painted since the move before it. A line that is read from the right can be
+/// painted so, word by word from the right and the letters of each word from
+/// the left: each word and each blank is a run of its own then. A blank that
+/// the pen only takes back stands under the letter beside it.
+fn back_over_word(buffer: &TjBuffer, mut way: f32, behind: &[TextElement]) -> bool {
+    let em = buffer.font_size.abs();
+    let (mut letters, mut blank) = (0, true);
+    let widths = buffer.char_widths.iter().rev();
+    // No word has more letters.
+    for (c, width) in buffer.unicode.chars().rev().zip(widths).take(64) {
+        if *width < 0.0 {
+            break;
+        }
+        way -= width;
+        if way < 0.0 {
+            return false;
+        }
+        letters += usize::from(crate::text::bidi::rtl_letter(c));
+        blank &= c.is_whitespace();
+    }
+    let next = || {
+        let font = buffer.cached_font.as_deref()?;
+        let string = behind.iter().find_map(|element| match element {
+            TextElement::String(string) if !string.is_empty() => Some(string),
+            _ => None,
+        })?;
+        let (code, bytes) = TextCharIter::new(string, Some(font)).next()?;
+        font.glyph_text(u32::from(code), bytes)?.chars().next()
+    };
+    letters > 1 || blank && way > 0.3 * em && next().is_some_and(crate::text::bidi::rtl_letter)
+}
+
 /// Use the painted axis to identify diagonals. For axis-aligned runs keep
 /// the existing quadrant convention, including the sign of mirrored text.
 fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
@@ -10484,6 +10517,8 @@ impl<'doc> TextExtractor<'doc> {
                                 && last_w > 0.1 * em
                                 && buffer.wmode == 0
                                 && same_letter_again(&array[..idx], &array[idx + 1..], &buffer)
+                            || buffer.wmode == 0
+                                && back_over_word(&buffer, -adv, &array[idx + 1..])
                     } {
                         gaps.push(idx);
                         self.flush_tj_buffer(buffer)?;
