@@ -259,6 +259,12 @@ impl<'a> Line<'a> {
         if self.text.is_empty() {
             self.text = Cow::Borrowed(text);
         } else if self.letters <= LONG {
+            if let Cow::Borrowed(first) = self.text {
+                // Lines of several runs mostly have more than two.
+                let mut all = String::with_capacity(2 * (first.len() + text.len()) + 32);
+                all.push_str(first);
+                self.text = Cow::Owned(all);
+            }
             self.text.to_mut().push_str(text);
         }
         if letters == 0 {
@@ -1201,17 +1207,19 @@ fn typed(text: &str) -> Option<(&str, &str)> {
         return None;
     }
     let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    let word = open
-        .find(|c: char| !c.is_alphabetic())
-        .unwrap_or(open.len());
     let mut end = digits(open);
     let counts = end > 0;
-    let roman = |signs: &[u8]| open[..word].bytes().all(|b| signs.contains(&b));
-    let long = word > 1 && word <= 6 && (roman(b"IVX") || roman(b"ivx"));
-    if !counts && (long || open[..word].chars().count() == 1) {
-        end = word;
-    }
-    if end == 0 || counts && end > 3 {
+    let mut long = false;
+    if !counts {
+        end = open
+            .find(|c: char| !c.is_alphabetic())
+            .unwrap_or(open.len());
+        let roman = |signs: &[u8]| open[..end].bytes().all(|b| signs.contains(&b));
+        long = end > 1 && end <= 6 && (roman(b"IVX") || roman(b"ivx"));
+        if !long && open[..end].chars().count() != 1 {
+            return None;
+        }
+    } else if end > 3 {
         return None;
     }
     let mut levels = 1;
@@ -1327,34 +1335,52 @@ fn begins(words: &str) -> bool {
 /// Whether words can be a title, whatever they look like and however they begin.
 fn can_be_title(words: &str, count: usize, numbered: bool, raised: bool) -> bool {
     let (mut letters, mut digits, mut commas) = (0, 0, 0);
+    let (mut round, mut square, mut open) = (0, 0, false);
+    // Signs that ask for a closer look
+    let (mut stops, mut points, mut lines, mut place) = (0, 0, 0, false);
     for c in words.chars() {
-        letters += usize::from(c.is_alphabetic());
-        digits += usize::from(c.is_numeric());
-        commas += usize::from(c == ',');
+        match c {
+            'a'..='z' | 'A'..='Z' => letters += 1,
+            '0'..='9' => digits += 1,
+            ' ' => {}
+            // The words of two columns, a formula
+            '\t' | '=' => return false,
+            ',' => commas += 1,
+            '(' => (round, open) = (round + 1, true),
+            ')' => round -= 1,
+            '[' => square += 1,
+            ']' => square -= 1,
+            '.' | '。' => stops += 1,
+            '…' => points += 1,
+            '_' => lines += 1,
+            '/' | '@' => place = true,
+            _ => {
+                letters += usize::from(c.is_alphabetic());
+                digits += usize::from(c.is_numeric());
+            }
+        }
     }
-    let pairs =
-        |open: char, close: char| words.matches(open).count() == words.matches(close).count();
+    let gap = |count: usize, gap: &str| count >= gap.chars().count() && words.contains(gap);
     let quoted = || {
         let inside = words.strip_prefix(['"', '“', '„', '«', '”']);
         let inside = inside.and_then(|rest| rest.strip_suffix(['"', '”', '“', '»']));
         inside.is_some_and(|inside| self::count(inside) > 8)
     };
     letters >= 2.max(digits)
-        // The words of two columns, a formula, a gap to fill in
-        && !words.contains(['\t', '='])
-        && !["___", ".....", "……"].iter().any(|gap| words.contains(gap))
+        && round == 0
+        && square == 0
+        // A gap to fill in
+        && !(gap(lines, "___") || gap(stops, ".....") || gap(points, "……"))
         && !words.ends_with([',', ';', '，', '；', '،', '/', '&', '-', '–', '—', '('])
         && !(words.ends_with([':', '：']) && count > COLON && !numbered)
-        && pairs('(', ')')
-        && pairs('[', ']')
-        && !sentence_inside(words)
+        && !(stops > 0 && sentence_inside(words))
         // The names of authors, with the numbers of their notes
         && commas < 3
         && !(commas > 0 && raised)
-        && !address(words)
-        && !cites(words)
+        && !((place || stops > 0) && address(words))
+        && !(open && cites(words))
         && !quoted()
-        && !dated(words)
+        && !(digits > 4 && dated(words))
 }
 
 /// Whether nothing but an amount stands behind a colon.

@@ -222,10 +222,10 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     };
     let mut open = Vec::new();
     let mut last = (0, Props::default());
-    walk(doc, width, pieces, |doc, sign| {
-        last = (sign.at, sign.piece);
+    walk(doc, width, &pieces, |doc, sign| {
+        last = (sign.at, *sign.piece);
         match sign.unit {
-            END => settle(doc, &mut open, sign.at, sign.piece),
+            END => settle(doc, &mut open, sign.at, last.1),
             _ => open.push(last),
         }
     })?;
@@ -253,13 +253,13 @@ pub(super) fn said(doc: &mut [u8]) -> Option<Vec<(Props, bool)>> {
     let pieces = pieces(doc, read)?;
     let mut said = Vec::new();
     let (mut visible, mut first) = (false, true);
-    walk(doc, width, pieces, |_, sign| {
+    walk(doc, width, &pieces, |_, sign| {
         if !matches!(sign.unit, BREAK | END) {
-            visible |= !blank(sign.unit, width);
+            visible = visible || !blank(sign.unit, width);
             return;
         }
         if std::mem::take(&mut visible) && sign.count < body {
-            let mut props = sign.piece;
+            let mut props = *sign.piece;
             let own = paragraphs.at(sign.at as u32);
             let style = props.style.or(own.style).unwrap_or_default();
             props.place = props.place.or(own.place);
@@ -327,19 +327,19 @@ const BREAK: u16 = 11;
 const END: u16 = 13;
 
 /// A character that Word shows, or the end of a paragraph.
-struct Sign {
+struct Sign<'a> {
     /// Where it stands in the file, and how many characters stand before it.
     at: usize,
     count: usize,
     unit: u16,
-    piece: Props,
+    piece: &'a Props,
 }
 
 /// Call `f` with each character that a page shows and with each end of a paragraph.
 fn walk(
     doc: &mut [u8],
     width: usize,
-    pieces: Vec<(usize, usize, Props)>,
+    pieces: &[(usize, usize, Props)],
     mut f: impl FnMut(&mut [u8], Sign),
 ) -> Option<()> {
     let mut fields = Vec::new();
@@ -347,7 +347,7 @@ fn walk(
     // No character of a sound file is read twice.
     let mut left = doc.len();
     let mut count = 0;
-    for (start, len, piece) in pieces {
+    for &(start, len, ref piece) in pieces {
         let end = start.checked_add(len.checked_mul(width)?)?.min(doc.len());
         left = left.checked_sub(end.saturating_sub(start))?;
         for at in (start..end).step_by(width) {

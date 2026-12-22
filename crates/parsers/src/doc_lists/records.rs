@@ -499,11 +499,16 @@ pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Opt
     })
 }
 
+/// Where a page with so many runs tells the place of the record of run `i`. PAPX descriptors are 13
+/// bytes, CHPX descriptors are single bytes.
+fn place(runs: usize, i: usize, para: bool) -> usize {
+    (runs + 1) * 4 + i * if para { 13 } else { 1 }
+}
+
 /// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
-/// Empty where it says nothing. PAPX descriptors are 13 bytes, CHPX descriptors are single bytes.
+/// Empty where it says nothing.
 pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
-    let runs = page[511] as usize;
-    let offset = *page.get((runs + 1) * 4 + i * if para { 13 } else { 1 })? as usize * 2;
+    let offset = *page.get(place(page[511].into(), i, para))? as usize * 2;
     if offset == 0 {
         return Some(&[]);
     }
@@ -536,12 +541,20 @@ impl Runs {
         for page in pages(doc, index) {
             let page = page?;
             let count = page[511] as usize;
+            // Runs of a page share their records. The first run with each, by the place of the record.
+            let (first, mut known) = (runs.len(), [None::<u8>; 256]);
             for i in 0..count {
                 let start = long(page, 4 * i)?;
                 let end = long(page, 4 * i + 4)?;
                 if start >= end || runs.last().is_some_and(|&(_, prev, _)| prev > start) {
                     return None;
                 }
+                let known = &mut known[usize::from(*page.get(place(count, i, para))?)];
+                if let Some(same) = *known {
+                    runs.push((start, end, runs[first + usize::from(same)].2));
+                    continue;
+                }
+                *known = Some(i as u8);
                 let mut props = Props::default();
                 let block = record(page, i, para)?;
                 if !block.is_empty() {
