@@ -402,8 +402,7 @@ def test_notes_and_comments_of_a_word_97_file_stand_after_the_text_that_refers_t
         "[^1]: Built by the river.",
         "**Comment (Bob):** Really rye?",
         "It has two stones[^*] of granite[^i] and a wheel[^2].",
-        "[^*]: \\* One is cracked.",
-        "    It still turns.",
+        "[^*]: \\* One is cracked.  \n    It still turns.",
         "[^2]: Of oak.",
         "Nobody lives there.",
         "[^i]: After the survey.",
@@ -440,7 +439,7 @@ def test_notes_of_a_word_97_file_that_only_hidden_or_deleted_text_refers_to(tmp_
         "[^1]: SEEN two.",
         "SEEN four[^**].",
         "**Comment (Ada):** SEEN five.",
-        "[^**]: \\** SEEN six.",
+        "[^**]: ** SEEN six.",
     ]
     for texts in (passages, units):
         text = "\n".join(texts)
