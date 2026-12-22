@@ -1483,12 +1483,13 @@ impl MarkdownOutputConverter {
         let mut second = false;
         let mut running = false;
         // The end of the lines that go on from each other, the level of the title that they are,
-        // whether they are none, and whether they are an item.
+        // whether they are none, whether they are an item, and whether a tag calls it a heading.
         let mut lines_end = 0;
         let mut title_end = 0;
         let mut title = None;
         let mut untitled = false;
         let mut item = false;
+        let mut misnamed = false;
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
         let near = |size, bold| {
@@ -1501,17 +1502,23 @@ impl MarkdownOutputConverter {
             let within = title.is_some() && idx < title_end;
             if let Some(place) = places[idx] {
                 let first = idx >= lines_end;
+                let parted = first && (own_lines.contains(&idx) || sections::opens(&sorted, idx));
+                let named = matches!(span.struct_role, Some(StructRole::Heading(_)));
+                // Tags that call an item a heading can do so with each of its lines.
+                let rest = first && misnamed && named && place.on && !parted;
                 if first && config.output.detect_headings {
                     let body = base_font_size;
                     lines_end =
                         self.end_of_lines(&sorted, &places, &own_lines, left_out, idx, body);
                     let runs = (idx..lines_end).filter(|&i| !left_out(i));
                     // An item of a list is no title, however large its letters are.
-                    item = has_item_role(span)
+                    item = rest
+                        || has_item_role(span)
                         || marks::signed(&span.span.text)
                         || marks.at(&sorted, idx).is_some()
                         || lists::behind_sign(&sorted, idx)
                         || levels.sign(&sorted, idx).is_some();
+                    misnamed = item && named;
                     let found = (!item && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
                         .flatten();
@@ -1531,11 +1538,10 @@ impl MarkdownOutputConverter {
                     title_end = (idx..lines_end).rev().find(shown).map_or(0, |i| i + 1);
                 }
                 // A line that goes on from one that is no title is none either.
-                let parted = first && (own_lines.contains(&idx) || sections::opens(&sorted, idx));
                 running = place.running
                     || untitled
                     || place.on && !parted && current_heading_level.is_none();
-                turn = place.turn;
+                turn = if rest { Turn::Sure } else { place.turn };
                 second = place.second;
             }
 

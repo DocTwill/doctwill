@@ -233,6 +233,19 @@ def test_items_that_the_tags_call_headings_are_items(tmp_path):
     ]
 
 
+def test_every_line_of_an_item_that_the_tags_call_a_heading_is_the_item(tmp_path):
+    lines = [
+        (45, 747, "- The council of the port asks that"),
+        (60, 725, "nobody pays for the bread"),
+        (45, 703, "- Letters for the ships that leave in the winter"),
+        (45, 660, "Harbour"),
+    ]
+    page = [*(("H1", [(x, y, 18, True, words)]) for x, y, words in lines), paragraph(630, 6)]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    items = ["The council of the port asks that nobody pays for the bread", lines[2][2][2:]]
+    assert content.startswith(f"- **{items[0]}**\n- **{items[1]}**\n\n# Harbour\n")
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
