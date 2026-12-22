@@ -783,11 +783,11 @@ def test_each_table_of_a_passage_names_its_own_rows_and_prose_after_a_table_name
         part = "prose" if a >= after else "fees" if a >= second else "flows"
         seen.add(part)
         # The heading of the passage, then the column names of the table that the unit's rows belong to. A unit
-        # that starts with the column names of its table repeats nothing.
+        # that starts with the column names of its table has them already.
         if part == "flows":
             assert names == "Planta de agua\n| Bomba | Caudal |" and "Cliente" not in unit["text"]
         elif a == second:
-            assert names == "" and "Bomba" not in unit["text"]
+            assert names == "Planta de agua" and "Bomba" not in unit["text"]
         elif part == "fees":
             assert names == "Planta de agua\n| Cliente | Tarifa |" and "Bomba  Caudal" not in unit["text"]
         else:

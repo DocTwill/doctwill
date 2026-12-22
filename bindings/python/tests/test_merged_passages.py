@@ -207,3 +207,20 @@ def test_empty_rows_above_the_names_of_a_table_leave_no_line(tmp_path):
     for size in (4096, 40):
         for packet in passages(tmp_path / "a.docx", size):
             assert all(re.search(r"\w|---", line) for line in packet["text"].split("\n")), packet["text"]
+
+
+def test_amounts_in_millions_are_values_and_no_names(tmp_path):
+    lines = [["Yearly report", "", "", ""], ["Yard", "First half", "Second half", "Orders"]]
+    lines += [["Rail", "$1.2M", "€3,4 Mio.", "12k"], ["", "$1.5M", "¥120億", "1,235k"], ["Road", "$3B", "3.5萬", "9k"]]
+    path = word(tmp_path / "a.docx", lines, [(0, 0, 0, 3), (2, 0, 3, 0)])
+    (table,) = doctwill.load(path).tables
+    assert table["headers"] == ["Yard", "First half", "Second half", "Orders"]
+    (packet,) = passages(path)
+    assert shown(packet["text"]) == (
+        "| Yard | First half | Second half | Orders |",
+        [
+            "| Rail | $1.2M | €3,4 Mio. | 12k |",
+            "| Rail | $1.5M | ¥120億 | 1,235k |",
+            "| Road | $3B | 3.5萬 | 9k |",
+        ],
+    )

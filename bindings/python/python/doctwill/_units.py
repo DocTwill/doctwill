@@ -36,7 +36,7 @@ from ._index import (
     unsigned,
 )
 from ._merged import TITLE, wide
-from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
+from ._native import _shorter_names, _TokenCounter, _typed_scripts, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
 
@@ -385,8 +385,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def flush(part=None):
         nonlocal current, used
-        # A stretch without text, such as the empty line after a passage's last line break, is no unit.
-        if current and text[current[0][0] : current[-1][1]].strip():
+        # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
+        # below names that end the unit before it.
+        bare = all(s[5] in headers for s in current)
+        if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
             cited = list(dict.fromkeys(k for key in owners for k in others.get(key, (key,)))) or ids
@@ -456,7 +458,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if i in proc_scopes and not context[i]:
             heading = proc_scopes[i]
         else:
-            own = context[i] and not (i == top and owner[i])
+            # The names of columns are no heading.
+            own = context[i] and i not in marks and not (i == top and owner[i])
             higher = above and stood.get(i, above)
             heading = "" if own or tokens(higher) > size // 4 else higher
         room = size - named - (tokens(heading) + 1 if heading else 0)
@@ -1111,7 +1114,7 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     # The heading that a later unit repeats reads as it does in the first one.
     lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
-        lead = [unlinked(line) for line in lead]
+        lead = [_typed_scripts(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:

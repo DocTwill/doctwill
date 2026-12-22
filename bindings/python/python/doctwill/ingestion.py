@@ -29,8 +29,9 @@ from ._native import (
     token_ends,
 )
 from ._row_units import separate_tables
+from ._slide_blocks import aside
 from ._title import lead, title
-from ._units import place
+from ._units import UNIT, place
 from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
@@ -204,6 +205,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     cost._byte_bound = True
     cost._line_tokens = tokens.lines
     cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
+    # The names of the columns of a wide table have to fit in the search units that repeat them.
+    cost._unit = UNIT
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
@@ -466,9 +469,16 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         # Retry the already parsed native blocks without another OCR call.
         result.status = "partial"
         result.warnings.append("Layout unavailable, using native evidence: " + _named(exc))
-        graph = DocumentGraph(path.name, meta["sha256"])
-        _native_graph(graph, reader_name, None, doc)
-        result.chunks = _packets(doc, graph, size)
+        try:
+            graph = DocumentGraph(path.name, meta["sha256"])
+            _native_graph(graph, reader_name, None, doc)
+            result.chunks = _packets(doc, graph, size)
+        except Exception:  # noqa: BLE001 - what one part of a file upsets does not cost the words of the others
+            graph, away = DocumentGraph(path.name, meta["sha256"]), aside(meta)
+            for index, _, _, source, text in doc._compat_blocks(plain=True):
+                if index not in away:
+                    graph.add("text", text, source)
+            result.chunks = _packets(doc, graph, size)
     if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (
