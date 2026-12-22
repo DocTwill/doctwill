@@ -108,6 +108,14 @@ struct BoundedObjectCache {
     /// extract its first pages, then fail silently on every later call once the
     /// cache turned over.
     pinned: HashSet<ObjectRef>,
+    /// Modified by DocTwill: the object streams whose objects were all put in.
+    unpacked: HashSet<u32>,
+    /// The unpacked data of streams that had to be unpacked again, because
+    /// objects of them had left the cache. From then on only the object that is
+    /// asked for is parsed. They are part of the memory of this cache.
+    packed: HashMap<u32, Arc<crate::objstm::Unpacked>>,
+    packed_order: std::collections::VecDeque<u32>,
+    packed_bytes: usize,
 }
 
 impl BoundedObjectCache {
@@ -118,7 +126,38 @@ impl BoundedObjectCache {
             current_bytes: 0,
             max_bytes,
             pinned: HashSet::new(),
+            unpacked: HashSet::new(),
+            packed: HashMap::new(),
+            packed_order: std::collections::VecDeque::new(),
+            packed_bytes: 0,
         }
+    }
+
+    /// Keep the unpacked data of an object stream. The oldest ones go when all
+    /// take more than half of the cache.
+    fn keep_packed(&mut self, stream: u32, data: &Arc<crate::objstm::Unpacked>) {
+        let bytes = data.bytes();
+        if bytes > self.max_bytes / 2 || self.packed.contains_key(&stream) {
+            return;
+        }
+        while self.packed_bytes + bytes > self.max_bytes / 2 {
+            let Some(oldest) = self.packed_order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.packed.remove(&oldest) {
+                self.packed_bytes -= gone.bytes();
+            }
+        }
+        self.packed.insert(stream, Arc::clone(data));
+        self.packed_order.push_back(stream);
+        self.packed_bytes += bytes;
+    }
+
+    fn drop_packed(&mut self) {
+        self.unpacked.clear();
+        self.packed.clear();
+        self.packed_order.clear();
+        self.packed_bytes = 0;
     }
 
     /// Insert an object that has no backing bytes and so must never be evicted.
@@ -155,7 +194,7 @@ impl BoundedObjectCache {
         // examined without evicting anything, the queue is all pinned (or all
         // this key) and there is nothing left to reclaim.
         let mut examined = 0usize;
-        while self.current_bytes + entry_size > self.max_bytes {
+        while self.current_bytes + self.packed_bytes + entry_size > self.max_bytes {
             if examined > self.insertion_order.len() {
                 break;
             }
@@ -203,6 +242,9 @@ impl BoundedObjectCache {
             .sum::<usize>()
             .min(self.current_bytes);
         self.insertion_order.retain(|key| !gone(key));
+        if numbers.iter().any(|id| self.unpacked.contains(id)) {
+            self.drop_packed();
+        }
     }
 
     fn len(&self) -> usize {
@@ -224,6 +266,7 @@ impl BoundedObjectCache {
         self.insertion_order.retain(|k| pinned.contains(k));
         self.current_bytes = self.map.values().map(Self::estimate_size).sum();
         self.pinned = pinned;
+        self.drop_packed();
     }
 
     fn estimate_size(obj: &Object) -> usize {
@@ -3300,13 +3343,23 @@ impl PdfDocument {
         stream_obj_num: u32,
         _index_in_stream: u16,
     ) -> Result<Object> {
-        use crate::objstm::parse_object_stream_with_decryption;
+        use crate::objstm::unpack;
 
         log::debug!(
             "[load_compressed_debug] Loading obj {} from stream {}",
             obj_ref.id,
             stream_obj_num
         );
+        // Modified by DocTwill: the data is kept from the second time on.
+        let kept = self
+            .object_cache
+            .lock_or_recover()
+            .packed
+            .get(&stream_obj_num)
+            .cloned();
+        if let Some(kept) = kept {
+            return Ok(self.packed_object(&kept, obj_ref, stream_obj_num));
+        }
 
         // Per PDF §7.6.3, object streams (/Type /ObjStm) shall NOT be individually
         // encrypted. Encryption initialization is therefore not required to read an
@@ -3366,28 +3419,38 @@ impl PdfDocument {
         // (non-standard), the unencrypted parse will fail and we fall back to
         // trying with decryption.
         let handler_ref = self.encryption_handler.lock_or_recover();
-        let objects_map = if handler_ref.is_some() {
+        let unpacked = if handler_ref.is_some() {
             // First try without decryption (spec-compliant path)
-            match parse_object_stream_with_decryption(&stream_obj, None, 0, 0) {
-                Ok(map) => map,
+            match unpack(&stream_obj, None, 0, 0) {
+                Ok(unpacked) => unpacked,
                 Err(_no_decrypt_err) => {
                     // Fallback: try with decryption for non-standard producers
                     let handler = handler_ref.as_ref().unwrap();
                     let decrypt_fn = |data: &[u8]| -> Result<Vec<u8>> {
                         handler.decrypt_stream(data, stream_obj_num, 0)
                     };
-                    parse_object_stream_with_decryption(
-                        &stream_obj,
-                        Some(&decrypt_fn),
-                        stream_obj_num,
-                        0,
-                    )?
+                    unpack(&stream_obj, Some(&decrypt_fn), stream_obj_num, 0)?
                 }
             }
         } else {
-            parse_object_stream_with_decryption(&stream_obj, None, 0, 0)?
+            unpack(&stream_obj, None, 0, 0)?
         };
         drop(handler_ref);
+
+        // Modified by DocTwill: objects of this stream have left the cache.
+        // In a large document that happens again and again. Parse one object
+        // instead of all, and do not push others out of the cache.
+        let mut cache = self.object_cache.lock_or_recover();
+        let again = !cache.unpacked.insert(stream_obj_num);
+        if again {
+            let unpacked = Arc::new(unpacked);
+            cache.keep_packed(stream_obj_num, &unpacked);
+            drop(cache);
+            return Ok(self.packed_object(&unpacked, obj_ref, stream_obj_num));
+        }
+        drop(cache);
+        let objects_map = unpacked.objects();
+        drop(unpacked);
 
         // Extract the requested object
         let obj = match objects_map.get(&obj_ref.id) {
@@ -3431,6 +3494,29 @@ impl PdfDocument {
         }
 
         Ok(obj)
+    }
+
+    /// Modified by DocTwill: parse one object of a stream that the xref table
+    /// names for it, and cache it.
+    fn packed_object(
+        &self,
+        stream: &crate::objstm::Unpacked,
+        obj_ref: ObjectRef,
+        stream_obj_num: u32,
+    ) -> Object {
+        let Some(object) = stream.object(obj_ref.id) else {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            return Object::Null;
+        };
+        self.object_cache
+            .lock_or_recover()
+            .insert(ObjectRef::new(obj_ref.id, 0), object.clone());
+        object
     }
 
     /// Find object header by searching backwards from a given offset.
@@ -21059,6 +21145,91 @@ pub(crate) mod tree_tests {
         let size = 1 + objects.len();
         write!(data, "xref\n0 {size}\n0000000000 65535 f \n{offsets}trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n").unwrap();
         PdfDocument::from_bytes(data.into_bytes()).unwrap()
+    }
+
+    /// Modified by DocTwill: a document with more objects than the cache holds
+    /// asks for some of them again.
+    #[test]
+    fn a_packed_object_that_left_the_cache_is_read_without_its_neighbours() {
+        let mut data = b"%PDF-1.7\n".to_vec();
+        let mut places = vec![[0, 0, 0, 0]];
+        let packed = "4 0 5 7 6 15 (four) [5 5 5] <</Six 6>>";
+        let first = packed.find('(').unwrap();
+        let length = packed.len();
+        for (i, object) in [
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            "<</Type/Pages/Count 0/Kids[]>>".to_owned(),
+            format!(
+                "<</Type/ObjStm/N 3/First {first}/Length {length}>>\nstream\n{packed}\nendstream"
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let [high, low] = (data.len() as u16).to_be_bytes();
+            places.push([1, high, low, 0]);
+            data.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        }
+        places.extend([0, 1, 2].map(|index| [2, 0, 3, index]));
+        let start = data.len();
+        let head = format!(
+            "7 0 obj\n<</Type/XRef/Size 7/Root 1 0 R/W[1 2 1]/Length {}>>\nstream\n",
+            4 * places.len()
+        );
+        data.extend(head.bytes());
+        data.extend(places.concat());
+        data.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").bytes());
+        let doc = PdfDocument::from_bytes(data).unwrap();
+        let read = |id| doc.load_object(ObjectRef::new(id, 0)).unwrap();
+        let kept = || {
+            let cache = doc.object_cache.lock_or_recover();
+            [4, 5, 6].map(|id| cache.get(&ObjectRef::new(id, 0)).is_some())
+        };
+        let leave = || {
+            let gone = HashSet::from([4, 5, 6]);
+            doc.object_cache.lock_or_recover().forget(&gone);
+            assert_eq!(kept(), [false; 3]);
+        };
+        assert_eq!(read(4), Object::String(b"four".to_vec()));
+        assert_eq!(kept(), [true; 3]);
+        let expected = [4, 5, 6].map(read);
+        for _ in 0..3 {
+            leave();
+            assert_eq!(read(5), expected[1]);
+            assert_eq!(kept(), [false, true, false]);
+            assert_eq!([4, 5, 6].map(read), expected);
+        }
+    }
+
+    #[test]
+    fn unpacked_object_streams_are_part_of_the_memory_of_the_cache() {
+        let stream = |size: usize| {
+            let data = format!("1 0 {}", " ".repeat(size)).into_bytes();
+            let entries = [("N", 1), ("First", 4)].map(|(k, v)| (k.to_owned(), Object::Integer(v)));
+            let dict = entries.into_iter().collect();
+            let data = data.into();
+            Arc::new(crate::objstm::unpack(&Object::Stream { dict, data }, None, 0, 0).unwrap())
+        };
+        let mut cache = BoundedObjectCache::new(4000);
+        for i in 0..10 {
+            cache.insert(ObjectRef::new(100 + i, 0), Object::String(vec![b'x'; 300]));
+        }
+        assert_eq!(cache.len(), 10);
+        for number in 0..5 {
+            cache.keep_packed(number, &stream(900));
+            assert!(cache.packed_bytes <= 2000);
+        }
+        // The last ones stay, and the objects have less room.
+        assert_eq!(cache.packed.len(), 2);
+        assert!(cache.packed.contains_key(&4));
+        cache.insert(ObjectRef::new(200, 0), Object::Null);
+        assert!(cache.current_bytes + cache.packed_bytes <= 4000);
+        assert!(cache.len() < 10);
+        // One that is too large for all of them leaves them alone.
+        cache.keep_packed(9, &stream(2100));
+        assert_eq!(cache.packed.len(), 2);
+        cache.clear();
+        assert_eq!((cache.packed.len(), cache.packed_bytes), (0, 0));
     }
 
     #[test]
