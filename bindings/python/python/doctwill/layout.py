@@ -900,7 +900,11 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
         with path.open("rb") as stream:
             return stream.read((64 << 20) + 1)
 
-    if native is None:
+    if native is not None:
+        # The passages of a deck name the values of a table as those of the other formats do. A graph that
+        # was read by itself keeps the plain rows of its blocks.
+        graph._native, graph._ids = native, {}
+    else:
         loader = Loader(include_table_cells=True)
         if include_notes:
             native, notes = loader._deck(graph.filename, held())
@@ -991,7 +995,11 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                     parent = group
             if block.kind == "heading":
                 parent = None
+            if graph._native is not None and block.table is not None:
+                source = {**source, "table_index": block.table}
             bid = graph.add(block.kind, block.text, source, parent, **block.attributes)
+            if graph._native is not None:
+                graph._ids[block.index] = bid
             if "shape" in source:
                 ids[source["shape"]] = bid
             if block.kind == "heading":
