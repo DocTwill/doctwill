@@ -361,15 +361,12 @@ fn converter(
                 if node.hidden() {
                     return None;
                 }
-                let mut plan = None;
-                match elements::arranges(&node) {
-                    Ok(true) => return Some(elements::arranged(handlers, el.node).into()),
-                    Ok(false) => {}
-                    Err(error) => plan = Some(Err(error)),
+                if elements::arranges(&node) {
+                    return Some(elements::arranged(handlers, el.node).into());
                 }
                 let mut state: std::sync::MutexGuard<Tables> =
                     store.lock().expect("per-document table collector");
-                let plan = plan.unwrap_or_else(|| Plan::build(&node, &mut state.0, limits, 0));
+                let plan = Plan::build(&node, &mut state.0, limits, 0);
                 let index = state.1.len();
                 state.1.push(Some(plan));
                 // HTML5 replaces or drops raw NUL and its character reference.

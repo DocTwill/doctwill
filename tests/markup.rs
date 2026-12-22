@@ -440,11 +440,11 @@ fn html_listings_are_fenced_and_never_change() {
     // Headings, lists and tables do not belong to the listing around them.
     let doc = read(
         "page.html",
-        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1</table><br>end</pre>",
+        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1<td>2</table><br>end</pre>",
     );
     assert_eq!(
         doc.content,
-        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 |\n| --- |\n\n```\nend\n```"
+        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 | 2 |\n| --- | --- |\n\n```\nend\n```"
     );
     assert_eq!(kinds(&doc, Kind::Heading), ["## 1. [Scope](#s)"]);
     assert_eq!(doc.tables.len(), 1);
@@ -524,9 +524,10 @@ fn html_links_name_their_target_once() {
             "### [Card](/c)\n\none",
         ),
         ("<a href='/l'><ol><li>1</li></ol></a>", "1.  [1](/l)"),
+        ("<a href='/t'><table><tr><td>1</table></a>", "[1](/t)"),
         (
-            "<a href='/t'><table><tr><td>1</table></a>",
-            "| 1 |\n| --- |",
+            "<a href='/t'><table><tr><td>1<td>2</table></a>",
+            "| 1 | 2 |\n| --- | --- |",
         ),
         (
             "<img src='data:image/gif;base64,AA' data-src=b.png alt=B>",
@@ -636,12 +637,23 @@ fn html_tables_that_only_place_content_are_read_in_order() {
             "<table><tr><th>Notes<tr><td><p>a</p><p>b</p></table>",
             (2, 1),
         ),
-        ("<table border=1><tr><td><p>a</p><p>b</p></table>", (1, 1)),
-        ("<table><tr><td>one</table>", (1, 1)),
+        (
+            "<table border=1><tr><td><p>a</p><p>b</p><td>c</table>",
+            (1, 2),
+        ),
+        ("<table><tr><td>one<td>two</table>", (1, 2)),
     ] {
         let doc = read("page.html", table);
         assert_eq!(doc.tables.len(), 1, "{table}");
         assert_eq!((doc.tables[0].rows, doc.tables[0].columns), cells);
+    }
+    // One cell has nothing beside it that it could belong to.
+    for (table, text) in [
+        ("<table border=1><tr><td><p>a</p><p>b</p></table>", "a\n\nb"),
+        ("<table><tr><td>one</table>", "one"),
+    ] {
+        let doc = read("page.html", table);
+        assert_eq!((&*doc.content, doc.tables.len()), (text, 0), "{table}");
     }
 }
 
@@ -751,7 +763,7 @@ fn deep_html_keeps_text_and_shallow_structure_on_pages_and_in_mail() {
 fn deep_tables_keep_their_text_in_the_last_safe_cell() {
     let html = format!(
         "{}deepest{}",
-        "<table border=1><tr><td>label ".repeat(45),
+        "<table border=1><tr><td>no<td>label ".repeat(45),
         "</td></tr></table>".repeat(45)
     );
     let doc = read("a.html", &html);
