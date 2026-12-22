@@ -29,12 +29,13 @@ def by_slide(doc):
 
 
 def said(path):
-    """The lines of the passages, which each way to them gives, and which the search units have too."""
+    """The lines of the passages, which each way to them gives, and which the search units have too. An empty line
+    stands between two slides."""
     (item,) = doctwill.ingest(path)
     lines = "\n".join(chunk["text"] for chunk in item.chunks).splitlines()
     assert lines == "\n".join(chunk["text"] for chunk in doctwill.convert(path, to="chunks")).splitlines()
     assert set(lines) <= set("\n".join(text for text, _ in item.records()).splitlines())
-    return lines
+    return [line for line in lines if line]
 
 
 def number(before="", after="", kind="sldNum"):
