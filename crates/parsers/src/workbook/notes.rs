@@ -23,10 +23,15 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
 /// East Asian text can have.
 fn lines(note: Node<'_, '_>) -> Vec<String> {
     let body = note.children().find(|n| n.tag_name().name() == "text");
+    // Between runs stands only the layout of the XML.
+    let runs = body.is_some_and(|body| body.children().any(|n| n.is_element()));
     let mut text = String::new();
     for node in body.into_iter().flat_map(|body| body.descendants()) {
         let parent = node.parent().filter(|_| node.is_text());
-        let parent = parent.filter(|parent| matches!(parent.tag_name().name(), "t" | "text"));
+        let parent = parent.filter(|parent| match parent.tag_name().name() {
+            "text" => !runs,
+            name => name == "t",
+        });
         let aid = |n: &Node<'_, '_>| n.tag_name().name() == "rPh";
         if parent.is_some_and(|parent| !parent.ancestors().take(3).any(|n| aid(&n))) {
             let words = node.text().unwrap_or_default();

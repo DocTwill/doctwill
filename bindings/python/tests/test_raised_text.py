@@ -928,8 +928,9 @@ SAID = "Dose of 10^3^ mg/m^2^\nAt 56^(a)^ of CO~2~\nOn the 7^th^ day"
 SAID_PLAIN = "Dose of 10³ mg/m²\nAt 56^(a) of CO₂\nOn the 7th day"
 
 
-def commented(**texts):
-    """A workbook with a comment on a cell and a text box."""
+def commented(indented=False, **texts):
+    """A workbook with a comment on a cell and a text box. Some programs write each element of a part on a
+    line of its own."""
     xlsxwriter = pytest.importorskip("xlsxwriter")
     data = io.BytesIO()
     with xlsxwriter.Workbook(data) as made:
@@ -947,7 +948,8 @@ def commented(**texts):
             f'<r><rPr>{looks[kind]}<sz val="8"/></rPr><t xml:space="preserve">{part}</t></r>'
             for part, kind in pieces(texts["note"])
         )
-        return xml.replace(whole, "".join(words))
+        xml = xml.replace(whole, "".join(words))
+        return re.sub(r"(</?(?:comment|text|r|rPr)\b[^>]*>)", r"\n  \1\n  ", xml) if indented else xml
 
     def box(xml):
         lines = "".join(f"<a:p>{drawn(line)}</a:p>" for line in texts["box"].split("\n"))
@@ -960,9 +962,10 @@ def commented(**texts):
     )
 
 
-def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(tmp_path):
+@pytest.mark.parametrize("indented", [False, True])
+def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(indented, tmp_path):
     path = tmp_path / "a.xlsx"
-    path.write_bytes(commented(note=SAID, box="Area of 5 km^2^, *net*\n^Source: own work^"))
+    path.write_bytes(commented(indented, note=SAID, box="Area of 5 km^2^, *net*\n^Source: own work^"))
     doc = doctwill.load(path)
     assert doc.content.endswith("\n\nArea of 5 km<sup>2</sup>, \\*net\\*\n\nSource: own work")
     [result] = doctwill.ingest(path)
