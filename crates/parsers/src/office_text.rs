@@ -288,8 +288,18 @@ impl Writer {
         }
         let Some(kind) = note.marker.as_deref() else {
             let mark = self.mark(endnote, note.id);
-            // Deeper paragraphs belong to the note in Markdown.
-            return format!("{mark}: {}", body.join("\n\n    ").trim_start());
+            let body = body.join("\n\n");
+            let mut text = format!("{mark}: ");
+            for (at, line) in body.trim_start().split('\n').enumerate() {
+                // Deeper lines belong to the note in Markdown, also those of a table or a list.
+                text.push_str(match at {
+                    0 => "",
+                    _ if line.trim().is_empty() => "\n",
+                    _ => "\n    ",
+                });
+                text.push_str(line);
+            }
+            return text;
         };
         let body = body.join("\n\n");
         // A comment says who made it. Other notes of this form carry only the

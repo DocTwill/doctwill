@@ -470,6 +470,24 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
     assert texts.index("Check Monday.") < texts.index("Last chapter") < texts.index("Final words.")
 
 
+def test_a_table_and_a_list_stay_inside_their_note():
+    """Markdown ends a note at a line that is not indented, so a table of which only the first row was
+    indented was no table any more."""
+    look = numbering(level(0, "%1."), level(1, "%2."))
+    broken = "<w:p><w:r><w:t>Over</w:t><w:br/><w:t>under.</w:t></w:r></w:p>"
+    notes = (
+        paragraph("By size:") + table(map(paragraph, "AB"), map(paragraph, "CD")) + paragraph("Without tax."),
+        listed("One") + listed("Deeper", 1) + listed("Two") + broken,
+    )
+    notes = "".join(NOTE("footnote", i, "", note) for i, note in enumerate(notes, 1))
+    body = paragraph(run("Prices.") + reference("footnote", 1) + reference("footnote", 2))
+    doc = read(word(body, numbering=look, footnotes=notes))
+    assert doc.content.split("\n\n", 1)[1] == (
+        "[^1]: By size:\n\n    | A | B |\n    | --- | --- |\n    | C | D |\n\n    Without tax.\n\n"
+        "[^2]: 1. One\n       1. Deeper\n    2. Two\n\n    Over  \n    under."
+    )
+
+
 def test_notes_of_lists_and_tables_keep_to_their_item_and_table():
     look = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
     notes = "".join(NOTE("footnote", i, "", paragraph(f"Note {i}.")) for i in range(1, 8))
