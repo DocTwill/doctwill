@@ -393,6 +393,42 @@ def test_stacked_header_and_merged_labels(tmp_path):
     assert packet["data"]["merged"] == ["C1:D1", "A3:A6"]
 
 
+@pytest.mark.parametrize("deep", [4, 11])
+def test_a_row_in_which_the_label_of_a_group_begins_names_no_columns(tmp_path, deep):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, loud = book.add_worksheet("Work"), book.add_format({"bold": True, "bg_color": "#DDEEFF"})
+        # The first row of each group is filled as names are.
+        for top, place in ((0, "Harbour"), (deep, "Quay")):
+            sheet.merge_range(top, 0, top + deep - 1, 0, place, loud)
+            sheet.write(top, 1, f"Paint the {place}", loud)
+            sheet.write(top + deep - 2, 1, f"Sweep the {place}")
+            sheet.write_row(top + deep - 1, 1, [f"Wash the {place}", None, 12])
+        sheet.write_row(2 * deep, 0, ["Depot", "Order coal"])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    work = ["Paint", "Sweep", "Wash"]
+    lines = [f"{place} | {what} the {place}" for place in ("Harbour", "Quay") for what in work]
+    text = packet["text"].replace(" | 12", "").splitlines()
+    assert text[1:] == [*lines, "Depot | Order coal"]
+    assert "header_rows" not in packet["evidence"][0]
+    assert not any("field" in cell for cell in packet["data"]["cells"])
+
+
+def test_a_line_between_blank_ones_keeps_the_label_merged_down_beside_it(tmp_path):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Work"), book.add_format({"bold": True})
+        sheet.write_row("A1", ["Place", "Work", "Day"], bold)
+        sheet.merge_range("A2:A8", "Harbour")
+        sheet.write_row("B2", ["Paint the sheds", "Monday"])
+        sheet.write_row("B5", ["Count the ropes"])
+        sheet.write_row("B8", ["Mend the nets", "Friday"])
+        sheet.write_row("A9", ["Quay", "Sweep the quay", "Tuesday"])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert "Harbour | Count the ropes" in packet["text"].splitlines()
+
 def test_cells_of_a_block_without_names_keep_their_places(tmp_path):
     f = tmp_path / "plain.xlsx"
     budget = [

@@ -424,12 +424,47 @@ impl<'a> Lines<'a> {
         top..end
     }
 
-    /// The rows of a header without those at its end that are data.
+    /// The rows of a header without those at its end that are data. A label merged down in the first column can go on below
+    /// them. Where a name over several columns is divided beside it, the names are as deep as the label. Where it goes down to
+    /// the next such label, or further than names reach, it is that of a group of rows, and its first row is no header.
     fn names_only(&self, mut rows: Range<usize>) -> Range<usize> {
+        let below = |&last: &usize| last >= rows.end && last + 1 < self.cells.len();
+        let label = rows
+            .clone()
+            .find_map(|row| Some((row, self.tall(row).filter(below)?)));
+        if let Some((row, last)) = label {
+            let deep = last - row >= DEPTH;
+            if !deep && self.divided(row..last) {
+                return rows.start..last + 1;
+            }
+            if deep || self.tall(last + 1).is_some() {
+                rows.end = row;
+            }
+        }
         while !rows.is_empty() && self.holds_values(rows.end - 1, rows.len() > 1) {
             rows.end -= 1;
         }
         rows
+    }
+
+    /// The last row of the cell that begins in this row of the first column, if it has several.
+    fn tall(&self, row: usize) -> Option<usize> {
+        let cell = self.cells[row].first()?;
+        (cell.column == 0 && cell.top == row && cell.bottom > row).then_some(cell.bottom)
+    }
+
+    /// Whether a name over several columns in one of these rows stands above several cells of the next row.
+    fn divided(&self, mut rows: Range<usize>) -> bool {
+        rows.any(|row| {
+            let own = self.own(row);
+            let mut groups = (own.iter())
+                .filter(|cell| cell.spans() && cell.bottom == row && cell.kind == Shown::Text);
+            let below = self.own(row + 1);
+            groups.any(|group| {
+                let inside = |cell: &&&Cell| (group.column..=group.right).contains(&cell.column);
+                below.iter().filter(inside).count() > 1
+            })
+        })
     }
 
     /// Whether more texts of a row are values than names. A text that also fills a quarter of the cells below it, two at

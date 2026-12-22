@@ -476,9 +476,8 @@ impl<'a> Frame<'a> {
             let column = table.columns[i];
             let value = match cell_at(line, column) {
                 Some(cell) => flat(sheet.shown(cell)),
-                None => (!loose)
-                    .then_some(tall)
-                    .and_then(|tall| tall.over(line.row, column))
+                None => tall
+                    .over(line.row, column)
                     .map(|cell| flat(sheet.shown(cell)))
                     .filter(|text| text.len() <= REPEAT)
                     .unwrap_or_default(),

@@ -235,6 +235,78 @@ def test_merged_names(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("labels", "rows", "header"),
+    [
+        # Each label at the left reaches down over the rows of its group, so the first row holds data.
+        (
+            {"A1:A3": "Harbour", "A4:A5": "Quay"},
+            ["|Paint the sheds|Anna", "|Count the ropes|Bela", "|Mend the nets|Carl", "|Sweep it|Dora", "|Wash it|Emil"],
+            [],
+        ),
+        # No name reaches as deep as this.
+        (
+            {"A1:A9": "Harbour"},
+            ["|Paint the sheds|Anna", *(f"|Mend net {'abcdefgh'[n]}|Bela" for n in range(8)), "Quay|Sweep it|Dora"],
+            [],
+        ),
+        # Names above such groups.
+        (
+            {"A2:A3": "Harbour", "A4:A5": "Quay"},
+            ["Place|Work|Who", "|Paint the sheds|Anna", "|Count the ropes|Bela", "|Sweep it|Carl", "|Wash it|Dora"],
+            [1],
+        ),
+        # A name that reaches down stands above single labels.
+        (
+            {"A1:A2": "Crew", "B1:C1": "Shift"},
+            ["||", "|Morning|Evening", "Anna|yes|no", "Bela|no|yes", "Carl|yes|yes"],
+            [1, 2],
+        ),
+        # Names above the values beside a label. No name beside it is divided below it.
+        (
+            {"A1:A4": "Ramp-up"},
+            ["|Minutes|Share", "|30|10%", "|20|20%", "|10|30%", "All pulses|59|15"],
+            [1],
+        ),
+    ],
+)
+def test_a_label_merged_down_over_a_group_is_no_name(tmp_path, labels, rows, header):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet("Work")
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row.split("|")):
+                if text:
+                    sheet.write(r, c, text)
+        for place, text in labels.items():
+            sheet.merge_range(place, text)
+    (table,) = doctwill.load(path).tables
+    assert table["header_rows"] == header, table
+
+@pytest.mark.parametrize("below", ["Loss", "Loss and delay"])
+def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet("Cables")
+        for place, text in {"A1:A3": "Property", "B1:B3": "Unit", "C1:E1": "Limit", "C2:E2": "Category"}.items():
+            sheet.merge_range(place, text)
+        # Numbers name columns here, as the label beside them shows.
+        sheet.write_row("C3", [5, 6, 7])
+        sheet.write_row("A4", ["Loss", "dB", 0.1, 0.2, 0.3])
+        sheet.write_row("A5", ["Delay", "ns", 25, 26, 27])
+        if below == "Loss and delay":
+            sheet.merge_range("A4:A5", below)
+        sheet.write_row("A6", ["Strength", "kN", 8, 9, 10])
+    (table,) = doctwill.load(path).tables
+    names = ["Property", "Unit", *(f"Limit / Category / {n}" for n in (5, 6, 7))]
+    assert (table["headers"], table["header_rows"]) == (names, [1, 2, 3])
+    (doc,) = doctwill.ingest(path)
+    fields = {c["cell"]: c.get("field") for p in doc.chunks for c in (p.get("data") or {}).get("cells", ())}
+    assert fields["D5"] == "Limit Category 6"
+
+
 def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"
