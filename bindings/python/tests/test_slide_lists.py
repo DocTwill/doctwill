@@ -103,7 +103,7 @@ def test_a_picture_from_the_master_or_the_box_is_a_bullet():
         text = f"<p:txStyles><p:titleStyle/><p:bodyStyle>{levels}</p:bodyStyle><p:otherStyle/></p:txStyles>"
         return replaced(data, master, lambda xml: xml.replace("</p:sldMaster>", text + "</p:sldMaster>"))
 
-    want = "## Plan\n\n7\n\n- Point\n  - deeper\n- Next"
+    want = "## Plan\n\n- Point\n  - deeper\n- Next\n\n7"
     assert read(style(blip), "a.pptx").content.strip() == want
     assert read(style('<a:buChar char="•"/>'), "a.pptx").content.strip() == want
     assert "- Point" not in read(style("<a:buNone/>"), "a.pptx").content

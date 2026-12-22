@@ -180,7 +180,11 @@ pub fn passages(
                 measure: &|text| text.chars().count(),
                 bytes: true,
             };
-            let pieces = titled_pieces(doc, at, &room, Style::default(), titles.of(at))?;
+            let style = Style {
+                caption: titles.of(at),
+                ..Style::default()
+            };
+            let pieces = titled_pieces(doc, at, &room, style)?;
             // The first one shows a title above the table, which needs no passage of its own then.
             let first = pieces.first().and_then(|piece| piece.blocks.first());
             while first.is_some_and(|first| result.last().is_some_and(|p| p.first >= *first)) {

@@ -94,8 +94,8 @@ def test_a_merged_label_keeps_its_entire_group_and_the_next_starts_later(tmp_pat
     )
     (item,) = doctwill.ingest(path, chunk_size=110)
     units = [u["excerpt"] for packet in item.chunks for u in packet.units]
-    assert any("Aube" in text and "Sud R5C4=2" in text for text in units)
-    assert any("Seine" in text and "Nord R7C3=1" in text for text in units)
+    assert any("| Aube | Marge | 1 | 2 |" in text for text in units)
+    assert any("| Seine | Erreur | 1 | 1.2 |" in text for text in units)
 
 
 @pytest.mark.parametrize(

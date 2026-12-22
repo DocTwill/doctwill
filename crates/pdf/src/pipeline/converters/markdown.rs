@@ -11,9 +11,10 @@ use crate::text::HyphenationHandler;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use super::paragraphs::{self, Turn};
+use super::paragraphs::{self, Place, Turn};
 use super::{lists, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
@@ -752,6 +753,12 @@ impl MarkdownOutputConverter {
     ///
     /// Content-based guards only — no language/locale-specific keyword lists.
     fn is_valid_heading_text(text: &str) -> bool {
+        Self::can_be_heading(text, 20) && !Self::mostly_small(text)
+    }
+
+    /// Modified by DocTwill: all of these guards but the one for long lines in small letters, for a
+    /// text with `most` words.
+    fn can_be_heading(text: &str, most: usize) -> bool {
         // Modified by DocTwill: the number of a section is neither a value nor the end of a
         // sentence. The words behind it are judged.
         let trimmed = super::numbered_title(text).unwrap_or(text.trim());
@@ -759,7 +766,7 @@ impl MarkdownOutputConverter {
         // Headings must be non-trivial but also not full paragraphs.
         // 200 chars is ~35 words, which safely accommodates long wrapped titles
         // while excluding paragraph-length runs that share a larger font.
-        if !(2..=200).contains(&text_len) {
+        if !(2..=10 * most).contains(&text_len) {
             return false;
         }
         // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
@@ -776,7 +783,7 @@ impl MarkdownOutputConverter {
         // almost never contains a full stop followed by more text (that's
         // a paragraph, even if it happens to be set in a larger font).
         let word_count = trimmed.split_whitespace().count();
-        if word_count > 20 {
+        if word_count > most {
             return false;
         }
         // Exclude runs with mid-sentence punctuation ("foo. Bar baz") —
@@ -859,6 +866,12 @@ impl MarkdownOutputConverter {
             }
         }
 
+        true
+    }
+
+    /// Whether a line is long and most of its words begin with a small letter.
+    fn mostly_small(text: &str) -> bool {
+        let trimmed = super::numbered_title(text).unwrap_or(text.trim());
         // Title-case vs sentence-case: this is the line-shape signal that a
         // pure font-size heuristic (pymupdf4llm) lacks and an ML layout model
         // (marker) captures. A long line whose Latin-script words are mostly
@@ -866,7 +879,7 @@ impl MarkdownOutputConverter {
         // not a heading, however large the font. Real multi-word headings are
         // title-cased (or short, <=8 words, which are exempt). Only cased-script
         // words are counted, so CJK/Arabic/numeric headings are unaffected.
-        if word_count > 8 {
+        if trimmed.split_whitespace().count() > 8 {
             let cased: Vec<char> = trimmed
                 .split_whitespace()
                 .filter_map(|w| w.chars().next())
@@ -875,13 +888,10 @@ impl MarkdownOutputConverter {
             if !cased.is_empty() {
                 let upper = cased.iter().filter(|c| c.is_uppercase()).count();
                 // < 40% of cased words capitalised → sentence-case body.
-                if upper * 5 < cased.len() * 2 {
-                    return false;
-                }
+                return upper * 5 < cased.len() * 2;
             }
         }
-
-        true
+        false
     }
 
     /// Re-validate every emitted heading against its COMPLETE line, demoting
@@ -893,7 +903,10 @@ impl MarkdownOutputConverter {
     /// applies the same gate at line granularity — the block-level view an ML
     /// layout model would take. Demotion-only: a genuine heading always passes,
     /// so this can never remove a real heading nor create a false one.
-    fn demote_body_like_headings(md: &str) -> String {
+    ///
+    /// Modified by DocTwill: `titles` has the letters of the titles of several lines, which were
+    /// judged by their type as well.
+    fn demote_body_like_headings(md: &str, titles: &HashSet<String>) -> String {
         let mut out = String::with_capacity(md.len());
         for (i, line) in md.split('\n').enumerate() {
             if i > 0 {
@@ -902,7 +915,7 @@ impl MarkdownOutputConverter {
             let hashes = line.bytes().take_while(|&b| b == b'#').count();
             if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
                 let text = line[hashes + 1..].trim();
-                if !Self::is_valid_heading_text(text) {
+                if !Self::is_valid_heading_text(text) && !titles.contains(&letters(text)) {
                     // Demote to a plain paragraph line (keep the text verbatim).
                     out.push_str(line[hashes + 1..].trim_start());
                     continue;
@@ -951,6 +964,12 @@ impl MarkdownOutputConverter {
     /// docs). Without the bold gate this would over-promote
     /// emphasised inline phrases.
     fn heading_level_ratio(&self, span: &TextSpan, text: &str, base_font_size: f32) -> Option<u8> {
+        let level = Self::level_of_type(span, base_font_size)?;
+        Self::is_valid_heading_text(text).then_some(level)
+    }
+
+    /// Modified by DocTwill: the level that the size and the weight of a run give, without its words.
+    fn level_of_type(span: &TextSpan, base_font_size: f32) -> Option<u8> {
         if base_font_size <= 0.0 {
             return None;
         }
@@ -959,20 +978,102 @@ impl MarkdownOutputConverter {
             span.font_weight,
             FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold
         );
-        let level = if size_ratio >= 1.8 {
-            1
+        if size_ratio >= 1.8 {
+            Some(1)
         } else if size_ratio >= 1.4 {
-            2
+            Some(2)
         } else if size_ratio >= 1.2 {
-            3
-        } else if is_bold && size_ratio >= 1.05 {
+            Some(3)
+        } else {
             // Bold text with even slight size increase is a heading signal.
             // H4 (was H3) since the weaker signal warrants a lower level.
-            4
-        } else {
-            return None;
+            (is_bold && size_ratio >= 1.05).then_some(4)
+        }
+    }
+
+    /// Modified by DocTwill: the end of the lines that go on from each other from the run `at` on.
+    /// The writer can end the lines of a title anywhere, so there a short line ends nothing.
+    fn end_of_lines(
+        &self,
+        spans: &[&OrderedTextSpan],
+        places: &[Option<Place>],
+        own_lines: &HashSet<usize>,
+        left_out: impl Fn(usize) -> bool,
+        at: usize,
+        body: f32,
+    ) -> usize {
+        fn differ<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+            a.zip(b).is_some_and(|(a, b)| a != b)
+        }
+        let level = |run: &OrderedTextSpan| Self::level_of_type(&run.span, body);
+        let mut last = spans[at];
+        for i in at + 1..spans.len() {
+            let run = spans[i];
+            if left_out(i) || run.span.text.trim().is_empty() {
+                continue;
+            }
+            if let Some(place) = places[i] {
+                let short = place.turn == Turn::Edge
+                    && level(run).is_some_and(|this| level(last) == Some(this));
+                let turn = if short { Turn::Open } else { place.turn };
+                let free = turn == Turn::Open;
+                if !(place.on || short)
+                    || self.is_paragraph_break(run, last, turn)
+                    || free && (differ(run.group_id, last.group_id) || is_column_gap(last, run))
+                    || place.turn != Turn::Sure && differ(run.block_id, last.block_id)
+                    || own_lines.contains(&i)
+                    || sections::opens(spans, i)
+                {
+                    return i;
+                }
+            }
+            last = run;
+        }
+        spans.len()
+    }
+
+    /// Modified by DocTwill: the words and the level of the title that some lines are together. The
+    /// first line of a title can end with a small word and the last one begin with one, so none of
+    /// them tells alone what it is, and a long title can have few words with a capital. All of its
+    /// letters are larger than the text, and it does not end as a sentence does. In much larger
+    /// letters it can be as long as the title of a paper. A script without capitals tells less about
+    /// its words, so there the letters are much larger too.
+    fn title_of_lines(
+        &self,
+        spans: &[&OrderedTextSpan],
+        places: &[Option<Place>],
+        runs: impl Iterator<Item = usize>,
+        body: f32,
+    ) -> Option<(String, u8)> {
+        let (mut text, mut level, mut lines) = (String::new(), 0, 0);
+        let mut last: Option<&TextSpan> = None;
+        for i in runs {
+            let run = &spans[i].span;
+            if run.text.chars().filter(|c| c.is_alphabetic()).count() > 1 {
+                level = level.max(Self::level_of_type(run, body)?);
+            }
+            lines += usize::from(places[i].is_some());
+            let apart = last
+                .is_some_and(|last| places[i].is_some() || super::has_horizontal_gap(last, run));
+            if apart && !text.ends_with('-') {
+                text.push(' ');
+            }
+            text.push_str(&run.text);
+            last = Some(run);
+        }
+        let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
+        let bare = 2 * bare > text.chars().filter(|c| c.is_alphabetic()).count();
+        let most = match level {
+            1 | 2 if !bare => 40,
+            1 | 2 => 20,
+            3 | 4 if !bare => 20,
+            _ => return None,
         };
-        Self::is_valid_heading_text(text).then_some(level)
+        let title = lines > 1
+            && !Self::starts_with_bullet(&text)
+            && !sections::stops(&text)
+            && Self::can_be_heading(&text, most);
+        title.then_some((text, level))
     }
 
     /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
@@ -1346,21 +1447,39 @@ impl MarkdownOutputConverter {
                 .collect()
         };
         let in_table = |idx: usize| in_table.get(idx).copied().flatten();
-        let places = paragraphs::places(&sorted, |i| {
+        let left_out = |i: usize| {
             let artifact = sorted[i].span.artifact_type.is_some();
-            let left_out = !config.output.include_artifacts && artifact
-                || footnote_plan.definition_spans.contains(&i);
-            (!left_out).then(|| in_table(i).is_none())
-        });
+            !config.output.include_artifacts && artifact
+                || footnote_plan.definition_spans.contains(&i)
+        };
+        let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
         let mut turn = Turn::Open;
         let mut second = false;
         let mut running = false;
+        // The end of the lines that go on from each other, and the level of the title that they are.
+        let mut lines_end = 0;
+        let mut title = None;
+        let mut titles = HashSet::new();
 
         for (idx, span) in sorted.iter().enumerate() {
             // The first run of a line can be left out below.
             if let Some(place) = places[idx] {
+                let first = idx >= lines_end;
+                if first && config.output.detect_headings {
+                    let body = base_font_size;
+                    lines_end =
+                        self.end_of_lines(&sorted, &places, &own_lines, left_out, idx, body);
+                    let runs = (idx..lines_end).filter(|&i| !left_out(i));
+                    title = (!items.contains(idx))
+                        .then(|| self.title_of_lines(&sorted, &places, runs, body))
+                        .flatten()
+                        .map(|(text, level)| {
+                            titles.insert(letters(&text));
+                            level
+                        });
+                }
                 // A line that goes on from one that is no title is none either.
-                running = place.running || place.on && current_heading_level.is_none();
+                running = place.running || place.on && !first && current_heading_level.is_none();
                 turn = place.turn;
                 second = place.second;
             }
@@ -1646,6 +1765,7 @@ impl MarkdownOutputConverter {
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
                 Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
+                _ if title.is_some() && !span.span.text.trim().is_empty() => title,
                 // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
                     self.printed_level(&sorted, idx, base_font_size)
@@ -1925,7 +2045,12 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap || section
+                let entry = turn == Turn::Entry && !same_line;
+                if (soft_break && !merge_wrapped_line)
+                    || list_item_changed
+                    || column_gap
+                    || section
+                    || entry
                 {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
@@ -2515,7 +2640,7 @@ impl MarkdownOutputConverter {
             // Re-apply the heading gate to each COMPLETE line and demote body
             // text back to a paragraph (marker-style block-level classification).
             // Tagged PDFs are skipped — their `/H` tags are authoritative.
-            final_result = Self::demote_body_like_headings(&final_result);
+            final_result = Self::demote_body_like_headings(&final_result, &titles);
         }
         // INTENTIONALLY NOT INVOKED — these would damage legitimate
         // content and were removed after a 70-PDF baseline-vs-HEAD
@@ -3243,6 +3368,18 @@ fn fence_monospace_blocks(s: &str) -> String {
     }
     flush_code(&mut code, &mut out);
     out.join("\n\n")
+}
+
+/// The letters and digits of a line of Markdown, without the addresses of its links.
+fn letters(text: &str) -> String {
+    let mut parts = text.split("](");
+    let first = parts.next().unwrap_or_default();
+    let behind = parts.map(|part| part.split_once(')').map_or("", |(_, rest)| rest));
+    let shown = std::iter::once(first).chain(behind);
+    shown
+        .flat_map(str::chars)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// In a vertical caption a producer can position each upright glyph

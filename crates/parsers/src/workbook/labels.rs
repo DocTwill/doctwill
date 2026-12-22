@@ -1151,7 +1151,7 @@ impl<'a> Labels<'a> {
                 return None;
             }
             match self.headings[sheet][position].source {
-                headings::Source::Own => return Some(table.name(i, LABEL)),
+                headings::Source::Own => return Some(table.told(i, LABEL)),
                 headings::Source::Unknown => return None,
                 headings::Source::Previous(row) => {
                     let prior = self.position(sheet, row, column)?;

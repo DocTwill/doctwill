@@ -29,6 +29,7 @@ mod words;
 pub(crate) use formula::translated;
 pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
+pub(crate) use words::plain;
 
 use crate::spreadsheet::address;
 use doctwill_core::{Document, Result};

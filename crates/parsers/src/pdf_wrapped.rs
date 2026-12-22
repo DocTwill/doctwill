@@ -176,7 +176,9 @@ fn edges(s: &TextSpan) -> (f32, f32) {
 
 fn pieces(row: &Row) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
-    let mut stretch = 0;
+    // The pieces of a stretch all reach from its first run to its last one.
+    let (mut stretch, mut end) = (0, f32::NEG_INFINITY);
+    let whole = |stretch: &mut [Piece], end| stretch.iter_mut().for_each(|piece| piece.x1 = end);
     let (mut edge, mut ink, mut blank) = (f32::NEG_INFINITY, f32::NEG_INFINITY, false);
     for s in &row.spans {
         let gap = s.bbox.x - edge;
@@ -184,21 +186,20 @@ fn pieces(row: &Row) -> Vec<Piece> {
         edge = s.bbox.x + s.bbox.width;
         let far = out.is_empty() || gap > GUTTER * row.size;
         if far {
-            stretch = out.len();
+            whole(&mut out[stretch..], end);
+            (stretch, end) = (out.len(), edge);
         }
+        end = end.max(edge);
         if far || from - ink > APART * row.size {
             out.push(Piece {
                 text: String::new(),
                 x0: out[stretch..].first().map_or(s.bbox.x, |p| p.x0),
-                x1: out[stretch..].first().map_or(edge, |p| p.x1),
+                x1: edge,
                 y: row.y,
                 size: row.size,
             });
         }
         ink = to;
-        for piece in &mut out[stretch..] {
-            piece.x1 = piece.x1.max(edge);
-        }
         let Some(piece) = out.last_mut() else {
             continue;
         };
@@ -209,6 +210,7 @@ fn pieces(row: &Row) -> Vec<Piece> {
         piece.text.push_str(s.text.trim());
         blank = s.text.ends_with(char::is_whitespace);
     }
+    whole(&mut out[stretch..], end);
     out
 }
 
@@ -766,6 +768,25 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_many_pieces_is_read_in_linear_time() {
+        let took = |n: usize| {
+            // Wide blanks, which are no gutters: "ab" is as wide as one em.
+            let spans: Vec<_> = (0..n).map(|i| run(16. * i as f32, 700., "ab")).collect();
+            let rows = rows(&spans);
+            let start = std::time::Instant::now();
+            let pieces = pieces(&rows[0]);
+            let took = start.elapsed().as_secs_f64();
+            assert_eq!(pieces.len(), n);
+            assert!((pieces.iter()).all(|p| p.x0 == 0. && p.x1 == 16. * (n - 1) as f32 + 10.));
+            took
+        };
+        // The best of three, as other work can share the machine.
+        let best = |n| (0..3).map(|_| took(n)).fold(f64::MAX, f64::min);
+        let (small, large) = (best(4_000), best(40_000));
+        assert!(large < 40. * small.max(0.001), "{small} {large}");
+    }
+
+    #[test]
     fn a_word_divided_at_the_end_of_a_line_is_joined() {
         let lines = ["At the same time, decompo-", "sition gases rise."];
         let text = "At the same time, decompo-sition gases rise.";
@@ -1122,6 +1143,13 @@ mod tests {
         )
         .unwrap();
         out.block(
+            "<tr><td>decompo-sition</td><td>x</td></tr>",
+            Kind::Table,
+            Source::Page { page: 1 },
+            None,
+        )
+        .unwrap();
+        out.block(
             "A decompo-sition of",
             Kind::Text,
             Source::Page { page: 1 },
@@ -1147,6 +1175,7 @@ mod tests {
         });
         wrapped.join(&mut doc);
         assert!(doc.content.contains("| decomposition |"));
+        assert!(doc.content.contains("<td>decomposition</td>"));
         assert!(doc.content.contains("A decomposition of"));
         assert_eq!(doc.tables[0].headers, ["decomposition"]);
         let cells: Vec<_> = doc.tables[0].cells.iter().flatten().collect();

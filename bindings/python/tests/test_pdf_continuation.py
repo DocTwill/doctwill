@@ -171,7 +171,7 @@ def test_a_table_over_many_pages_reads_each_of_its_parts_once():
         kind = "table"
 
         def __init__(self, key, page, text):
-            self.id, self.source, self.body = key, {"page": page}, text
+            self.id, self.source, self.body, self.attributes = key, {"page": page}, text, {}
 
         @property
         def text(self):
