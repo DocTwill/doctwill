@@ -107,6 +107,10 @@ impl Notes {
 
     /// Put the control characters into the stream, once it is known what refers to the notes.
     pub fn stand_in(&mut self, doc: &mut [u8], table: &[u8]) -> Option<()> {
+        // Most files have no text of notes, and their stream stays as it is.
+        if [0x50, 0x5c, 0x60].map(|at| long(doc, at)) == [Some(0); 3] {
+            return None;
+        }
         let stand = *symbols::free(doc, &self.text)?.first()?;
         let (mut places, mut dropped) = (Vec::new(), Vec::new());
         let mut starts = [const { Vec::new() }; 3];

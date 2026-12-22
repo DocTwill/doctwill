@@ -412,6 +412,15 @@ pub(super) fn styles(
 
 pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
+/// The pages of properties that a PlcfBte names, `None` for one that the stream does not hold.
+pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Option<&'a [u8]>> {
+    let count = index.len().saturating_sub(4) / 8;
+    (0..count).map(move |i| {
+        let page = (long(index, (count + 1 + i) * 4)? & 0x3fffff) as usize;
+        doc.get(page.checked_mul(512)?..)?.get(..512)
+    })
+}
+
 impl Runs {
     /// A PlcfBte indexes 512-byte formatting pages by file offset. PAPX
     /// descriptors are 13 bytes, CHPX descriptors are single bytes.
@@ -420,15 +429,13 @@ impl Runs {
         if index.is_empty() {
             return Some(Self(runs));
         }
-        let pages = index.len().checked_sub(4)? / 8;
-        if pages > doc.len() / 512 {
+        if index.len().checked_sub(4)? / 8 > doc.len() / 512 {
             return None;
         }
         let mut huge = HashMap::new();
         let mut budget = data.len();
-        for p in 0..pages {
-            let page = (long(index, (pages + 1 + p) * 4)? & 0x3fffff) as usize;
-            let page = doc.get(page.checked_mul(512)?..)?.get(..512)?;
+        for page in pages(doc, index) {
+            let page = page?;
             let count = page[511] as usize;
             for i in 0..count {
                 let start = long(page, 4 * i)?;
@@ -1282,12 +1289,20 @@ fn shared_bytes(plc: &[u8], count: usize, text_len: usize, len: usize) -> Option
     if count < 2 {
         return Some(Vec::new());
     }
+    let place = |piece: &Piece| {
+        let end = piece.at.checked_add(piece.len.checked_mul(piece.width)?)?;
+        (end <= len).then_some(piece.at..end)
+    };
+    let places: Option<Vec<_>> = pieces(plc, count, text_len)?.iter().map(place).collect();
+    let mut places = places?;
+    places.sort_unstable_by_key(|place| place.start);
+    // Counting takes a byte for each byte of the stream. Most files use none twice.
+    if places.windows(2).all(|two| two[0].end <= two[1].start) {
+        return Some(Vec::new());
+    }
     let mut uses = vec![0u8; len];
-    for piece in pieces(plc, count, text_len)? {
-        let size = piece.len.checked_mul(piece.width)?;
-        for b in uses.get_mut(piece.at..)?.get_mut(..size)? {
-            *b = (*b + 1).min(2);
-        }
+    for b in places.into_iter().flatten() {
+        uses[b] = (uses[b] + 1).min(2);
     }
     Some(uses)
 }
