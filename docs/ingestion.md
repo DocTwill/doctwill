@@ -318,7 +318,7 @@ The reader follows the drawing of each page and leaves out text that is
 - in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing.
 - covered by a shape that is painted later, such as a black bar over a name.
 - cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
-- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, over letters that are drawn as lines, or on a page that shows nothing else.
+- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, behind letters that are drawn as lines, or on a page that shows nothing else. For letters that are drawn as lines, a shape is asked for at the place of each letter: one that can be seen and is about as large as the letter. The line of a chart is none.
 
 Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing.
 
