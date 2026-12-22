@@ -458,12 +458,15 @@ fn read(
                     if formulas.len() + told.len() >= out.limits.max_blocks {
                         return Err(Error::Limit("max_blocks", out.limits.max_blocks));
                     }
-                    let cached = (!empty).then(|| Data::from(cell.value.clone()).to_string());
-                    let formula = format!("={}", f.trim_start_matches('='));
-                    told.push((
-                        (r, c),
-                        json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached}),
-                    ));
+                    // Without a list, the formulas of hidden cells count all the same.
+                    let entry = if session.unlisted {
+                        Value::Null
+                    } else {
+                        let cached = (!empty).then(|| Data::from(cell.value.clone()).to_string());
+                        let formula = format!("={}", f.trim_start_matches('='));
+                        json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})
+                    };
+                    told.push(((r, c), entry));
                 }
             } else if empty {
                 continue;
@@ -651,7 +654,7 @@ fn read(
         let untold = |(position, _): &&(_, Value)| unseen.formulas.contains(position);
         crate::visibility::left_out(out, "formulas", told.iter().filter(untold).count());
         told.retain(|(position, _)| unseen.tells(*position));
-        for (position, formula) in &mut told {
+        for (position, formula) in told.iter_mut().filter(|_| !session.unlisted) {
             if let Some(words) = unseen.words.get(position) {
                 formula["cached"] = words.as_str().into();
             } else if unseen.blank.contains(position) {
@@ -708,7 +711,7 @@ fn read(
     if session.book.is_none() {
         uncached.report(out);
     }
-    if session.options.include_formulas {
+    if session.options.include_formulas && !session.unlisted {
         out.field("formulas", Value::Array(formulas));
     }
     if session.media() {

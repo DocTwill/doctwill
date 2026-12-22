@@ -531,7 +531,25 @@ impl Services {
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<crate::workbook::Workbook> {
         doctwill_core::reading("workbook", || {
-            self.read_workbook(path, bytes, options, size, &|text| {
+            self.read_workbook(path, bytes, options, size, true, &|text| {
+                callback(|| measure(text))
+            })
+        })
+    }
+
+    /// `workbook` for a caller that looks only at the passages, which show the formulas beside their
+    /// cells: the metadata has no list of them.
+    #[doc(hidden)]
+    pub fn passages(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+        size: usize,
+        measure: &dyn Fn(&str) -> usize,
+    ) -> Result<crate::workbook::Workbook> {
+        doctwill_core::reading("workbook", || {
+            self.read_workbook(path, bytes, options, size, false, &|text| {
                 callback(|| measure(text))
             })
         })
@@ -543,6 +561,7 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
         size: usize,
+        listed: bool,
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<crate::workbook::Workbook> {
         use doctwill_core::Format;
@@ -558,6 +577,7 @@ impl Services {
             bytes
         };
         let mut session = Session::new(self, options);
+        session.unlisted = !listed;
         let limit = options.limits.max_output_bytes;
         session.book = Some(crate::workbook::Book::new(limit));
         super::parse(&mut out, bytes, &mut session)?;
@@ -624,6 +644,8 @@ pub(crate) struct Session<'a> {
     pub charts: crate::charts::StandIns,
     /// Takes the cells of a workbook that is read for passages instead of Markdown.
     pub book: Option<crate::workbook::Book>,
+    /// Whether the metadata of a workbook goes without the list of its formulas.
+    pub(crate) unlisted: bool,
     /// Takes the speaker notes of each shown slide of a deck that is read for passages.
     pub notes: Option<Vec<(usize, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
@@ -662,6 +684,7 @@ impl<'a> Session<'a> {
             incomplete: false,
             charts: Default::default(),
             book: None,
+            unlisted: false,
             notes: None,
             drawn: HashMap::new(),
             drawn_left: (0, 0, 0),

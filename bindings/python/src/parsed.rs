@@ -94,8 +94,15 @@ impl Parsed {
             (Read::Document(Box::new(doc)), None)
         } else if is_book {
             let measure = workbook::measure();
-            let book = (loader.services).workbook(
-                Path::new(&name),
+            // Only a result with readings of recordings shows its metadata.
+            let read = match loader.services.video {
+                Some(_) => doctwill::Services::workbook,
+                None => doctwill::Services::passages,
+            };
+            let path = Path::new(&name);
+            let book = read(
+                &loader.services,
+                path,
                 bytes,
                 loader.options,
                 size,
