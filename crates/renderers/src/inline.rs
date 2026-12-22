@@ -378,7 +378,7 @@ impl<'a> Parser<'a> {
                     Some((label, href, after)) => {
                         flush(&mut out, plain_from, at);
                         let alt = unescape(&text[label.0..label.1]);
-                        let src = Cow::Borrowed(href);
+                        let src = unescape(href);
                         add(&mut out, Span::Image { alt, src });
                         at = after;
                         plain_from = at;
@@ -389,10 +389,7 @@ impl<'a> Parser<'a> {
                     Some((label, href, after)) => {
                         flush(&mut out, plain_from, at);
                         let text = self.run(label.0, label.1, depth + 1);
-                        let href = match self.cell {
-                            true => unescape(href),
-                            false => Cow::Borrowed(href),
-                        };
+                        let href = unescape(href);
                         add(&mut out, Span::Link { href, text });
                         at = after;
                         plain_from = at;

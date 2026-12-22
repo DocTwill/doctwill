@@ -401,7 +401,11 @@ impl Page<'_> {
                         }
                         b'[' if at + 1 == mark.end => linked = true,
                         b'!' if at + 2 == mark.end => linked = true,
-                        b']' => linked = false,
+                        b']' => {
+                            linked = false;
+                            let guards = guards(&text[mark.clone()]);
+                            guards.for_each(|sign| self.put(mark.start + sign));
+                        }
                         _ => {}
                     }
                     at = mark.end.max(at + 1);
@@ -1091,24 +1095,43 @@ fn first(text: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// An address as `](address)` can hold it. A blank or a bracket would end it, and a backslash before a
-/// sign would fall away.
+/// An address as `](address)` can hold it, where a blank or a bracket would end it. In Markdown it is
+/// [`guarded`].
 pub fn address(url: &str) -> Cow<'_, str> {
-    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>' | '\\') || c.is_control();
+    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>') || c.is_control();
     if !url.contains(ends) {
         return url.into();
     }
     let mut out = String::with_capacity(url.len() + 8);
-    for (at, c) in url.char_indices() {
-        let sign = |next: &u8| next.is_ascii_punctuation();
+    for c in url.chars() {
         match c {
-            '\\' if !url.as_bytes().get(at + 1).is_some_and(sign) => out.push(c),
             c if c.is_control() => {}
             c if ends(c) => out.push_str(&format!("%{:02X}", u32::from(c))),
             c => out.push(c),
         }
     }
     out.into()
+}
+
+/// An address as it stands in Markdown. A reader takes a backslash before a sign, and a reference such
+/// as `&amp;`, for what they are in a text, so both have a backslash.
+pub fn guarded(address: &str) -> Cow<'_, str> {
+    let mark = format!("{address})");
+    let mut out = edited(&mark, guards(&mark).map(|at| (at, 0)));
+    if out.len() == mark.len() {
+        return address.into();
+    }
+    out.pop();
+    out.into()
+}
+
+/// The signs in `](address)` that need a backslash.
+fn guards(mark: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = mark.as_bytes();
+    memchr::memchr2_iter(b'\\', b'&', bytes).filter(|at| match bytes[*at] {
+        b'\\' => bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation),
+        _ => reference(&bytes[at + 1..]),
+    })
 }
 
 /// Takes away the pairs of marks that hold nothing any more, after something between `before` and
@@ -1348,10 +1371,28 @@ mod tests {
                 "https://example.org/<id>\r\n",
                 "https://example.org/%3Cid%3E",
             ),
-            // A backslash before a letter stays one for each reader.
-            (r"C:\plans\_old", r"C:\plans%5C_old"),
+            (r"\\server\plans\_old", r"\\server\plans\_old"),
         ] {
             assert_eq!(address(url), written);
+        }
+        // A backslash before a letter stays one for each reader.
+        for (url, written) in [
+            (r"\\server\plans\_old", r"\\\server\plans\\_old"),
+            (r"C:\plans\", r"C:\plans\\"),
+            (
+                "https://example.org/?a=1&copy=2",
+                "https://example.org/?a=1&copy=2",
+            ),
+            (
+                "https://example.org/?a&amp;b",
+                r"https://example.org/?a\&amp;b",
+            ),
+        ] {
+            assert_eq!(guarded(url), written);
+            assert_eq!(
+                marks(&format!("{{[}}x{{]({url})}}")),
+                format!("[x]({written})")
+            );
         }
     }
 

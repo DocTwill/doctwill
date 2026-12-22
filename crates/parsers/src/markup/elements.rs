@@ -6,6 +6,7 @@ use super::{
 };
 use doctwill_core::{
     Result,
+    marks::{address, guarded},
     scripts::{self, Script},
 };
 use htmd::{
@@ -304,7 +305,7 @@ pub(super) fn target(href: &str) -> Option<String> {
     {
         return None;
     }
-    Some(doctwill_core::marks::address(&href).into_owned())
+    Some(address(&href).into_owned())
 }
 
 fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
@@ -335,7 +336,7 @@ fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
             if title.is_empty() && (same(&url) || url.strip_prefix("mailto:").is_some_and(same)) {
                 words
             } else {
-                format!("[{escaped}]({url}{title})")
+                format!("[{escaped}]({}{title})", guarded(&url))
             }
         }
         None => words,
@@ -353,7 +354,7 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
         // Links that show only an icon say where they lead in an attribute.
         let label = attribute(el.node, "aria-label").or_else(|| attribute(el.node, "title"));
         return Some(match label {
-            Some(label) => format!("[{}]({url})", literal(&label)).into(),
+            Some(label) => format!("[{}]({})", literal(&label), guarded(&url)).into(),
             None => body.into(),
         });
     }
@@ -372,6 +373,7 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     }
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
+    let url = guarded(&url);
     Some(format!("{before}[{label}]({url}{title}){after}").into())
 }
 
@@ -411,6 +413,7 @@ pub(super) fn image(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     };
     let words = words.replace('[', "\\[").replace(']', "\\]");
     let title = title(el, alt.as_deref().unwrap_or_default());
+    let url = guarded(&url);
     Some(format!("![{words}]({url}{title})").into())
 }
 
