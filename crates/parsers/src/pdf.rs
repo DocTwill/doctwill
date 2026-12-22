@@ -445,9 +445,9 @@ fn page_text(
         let depth = paragraph.len() - title.len();
         let signed = (1..=6).contains(&depth) && title.starts_with(' ');
         // An entry of a table of contents is no heading, whatever its type or its tag says.
-        let entry = || doctwill_pdf::pipeline::converters::entry(title.trim_end_matches('*'));
+        let led = || doctwill_pdf::pipeline::converters::led(title);
         let (paragraph, level) = match signed {
-            true if entry() => (title.trim(), None),
+            true if led() => (title.trim(), None),
             true => (paragraph, Some(depth as u8)),
             false => (paragraph, None),
         };
