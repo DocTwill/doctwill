@@ -312,6 +312,10 @@ pub(super) fn open(
         return document;
     }
     let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
+    // A picture bullet matters only on the layouts and masters that the slides have, not on all of them.
+    let deck = document.as_ref().ok().and_then(Document::as_pptx);
+    let used = deck.filter(|_| dots && !hides).and_then(used);
+    let used = used.filter(|used| used.iter().all(|n| package.index_for_name(n).is_some()));
     let names: Vec<_> = package
         .file_names()
         .flatten()
@@ -320,11 +324,11 @@ pub(super) fn open(
                 || (styles && n == "word/styles.xml")
                 || ((hides || dots)
                     && (n.starts_with("ppt/slideLayouts/") || n.starts_with("ppt/slideMasters/"))
-                    && n.ends_with(".xml"))
+                    && n.ends_with(".xml")
+                    && used.as_ref().is_none_or(|used| used.contains(&n[..])))
         })
         .map(|n| n.into_owned())
         .collect();
-    let deck = document.as_ref().ok().and_then(Document::as_pptx);
     let unshown = deck.filter(|_| hides).map(unshown).unwrap_or_default();
     let mut parts = HashMap::new();
     for name in names {
@@ -501,6 +505,18 @@ pub(super) struct Fixed {
     pub hidden: usize,
     /// Parts that cannot be read, or not far enough to tell what they hide.
     pub lost: Vec<String>,
+}
+
+/// The layouts of all slides and the masters of those. Nothing if the shared reader has missed one.
+fn used(deck: &office_oxide::pptx::PptxDocument) -> Option<HashSet<&str>> {
+    let whole = deck.slides.iter().all(|slide| slide.layout_index.is_some())
+        && deck
+            .layouts
+            .iter()
+            .all(|layout| layout.master_index.is_some());
+    let layouts = deck.layouts.iter().map(|layout| &layout.part_name);
+    let names = layouts.chain(deck.masters.iter().map(|master| &master.part_name));
+    whole.then(|| names.map(|name| name.trim_start_matches('/')).collect())
 }
 
 /// The layouts and masters that only hidden slides use.
