@@ -315,8 +315,8 @@ def test_render_mode_3_ocr_layer_over_image_is_seen(tmp_path):
     # Case (d): Invisible OCR text (3 Tr) painted over an image stays SEEN in
     # load(), ingest() passages, and search units.
     img = _stream(
-        b"\x80\x80\x80",
-        b"/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8",
+        b"\x80" * 7500,
+        b"/Type/XObject/Subtype/Image/Width 100/Height 25/ColorSpace/DeviceRGB/BitsPerComponent 8",
     )
     body = (
         b"q 200 0 0 50 72 690 cm /Im1 Do Q\n"
@@ -365,6 +365,20 @@ def _form(content, box="0 0 612 792", more=""):
 def _picture(shade, more=b""):
     head = b"/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceGray"
     return _stream(bytes([shade] * 64), head + more)
+
+
+def _scan():
+    """A picture with pixels enough for the letters of a page."""
+    head = b"/Type/XObject/Subtype/Image/Width 300/Height 400/BitsPerComponent 1/ColorSpace/DeviceGray"
+    return _stream(b"\x5a" * 38 * 400, head)
+
+
+def _over_scan(content, notes=""):
+    """A page with a scan and more on it, a text layer in a font whose letters are 7.2 wide, and a picture of one pixel."""
+    pixel = b"/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray"
+    pictures = {10: _scan(), 11: _stream(b"\x00", pixel)}
+    names = "/XObject<</X1 10 0 R/X2 11 0 R>>"
+    return SCAN + content, names, notes, WIDE_FONT | pictures, "", "0 0 612 792", "/F2 6 0 R"
 
 
 def _hex(text):
@@ -1131,9 +1145,75 @@ UNSEEN = {
         *("", "", WIDE_FONT | {9: WIDE_FONT[9].replace(b"<0020> <007E> <0020>", b"<0020> <200B> <0020>")}),
         *("", "0 0 612 792", "/F2 6 0 R"),
     ),
-    # All that is left of a scan without its pictures.
+    # Where nothing is drawn nobody sees anything.
     "not painted on an empty page": (
-        "1 g 0 0 612 792 re f BT 3 Tr /F1 12 Tf 72 600 Td (SEEN_layer) Tj ET\n",
+        "1 g 0 0 612 792 re f BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_layer) Tj ET\n",
+    ),
+    "drawn letters alone on a page": (
+        "% SEEN_DRAWN\n" + _drawn(72, 600, "SEEN_DRAWN LINES") + "3 Tr " + _wide(72, 600, "SEEN_DRAWN LINES"),
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "other lines alone on a page": ("0.6 w 60 604 m 400 640 l S 3 Tr " + _t(72, 600, "LEAK_layer"),),
+    # The text layer of a scan, where the scan is what a reader sees.
+    "a text layer over a scan": _over_scan("3 Tr " + _t(72, 600, "SEEN_layer of a scan")),
+    "a text layer before its scan": (
+        "q 3 Tr\n" + _t(72, 600, "SEEN_layer of a scan") + "Q\n" + SCAN,
+        FORM,
+        "",
+        {6: _scan()},
+    ),
+    "a text layer over an inline scan": (
+        "q 612 0 0 792 0 0 cm BI /W 300 /H 400 /BPC 1 /CS /G /F /AHx ID "
+        + "5a" * 38 * 400
+        + "> EI Q 3 Tr "
+        + _t(72, 600, "SEEN_layer of a scan"),
+    ),
+    "a text layer under a bar": _over_scan(
+        "q 3 Tr\n" + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest") + "Q 70 594 200 20 re f\n"
+    ),
+    "a text layer over a bar": _over_scan(
+        "70 594 200 20 re f 3 Tr\n" + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest")
+    ),
+    "a word of a text layer under a bar": _over_scan(
+        "134 594 70 20 re f 3 Tr\n" + _wide(72, 600, "SEEN_the LEAK_name SEEN_rest")
+    ),
+    "a part of a word of a text layer under a bar": _over_scan(
+        "160 594 40 20 re f 3 Tr\n" + _wide(72, 600, "SEEN_the LEAK_name SEEN_rest")
+    ),
+    "a text layer under a bar of one pixel": _over_scan(
+        "q 200 0 0 20 70 594 cm /X2 Do Q 3 Tr\n" + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest")
+    ),
+    "a text layer under a white sheet": _over_scan(SHEET + BODY + "3 Tr " + _t(72, 600, "LEAK_layer")),
+    "a text layer under a note": _over_scan(
+        "3 Tr " + _t(72, 600, "LEAK_name") + _t(72, 560, "SEEN_rest"),
+        "/Annots[<</Type/Annot/Subtype/Square/F 4/Rect[70 594 270 614]/IC[0 0 0]>>]",
+    ),
+    # No letter of twelve points shows in a pixel of a hundred, nor on a box, a shading or a pattern.
+    "a text layer over a few pixels": (
+        BODY + SCAN + "3 Tr " + _t(72, 600, "LEAK_layer"),
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a text layer over an inline pixel": (
+        BODY + "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID a EI Q 3 Tr " + _t(72, 600, "LEAK_layer"),
+    ),
+    "a text layer over a box": (BODY + "0.5 g 60 590 400 40 re f 3 Tr " + _t(72, 600, "LEAK_layer"),),
+    "a text layer over a shading": (
+        BODY + "q 60 590 400 40 re W n /S1 sh Q 3 Tr " + _t(72, 600, "LEAK_layer"),
+        "/Shading<</S1<</ShadingType 2/ColorSpace/DeviceGray/Coords[60 0 460 0]/Extend[true true]"
+        "/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>",
+    ),
+    "a text layer over a pattern": (
+        BODY + "/Pattern cs /P1 scn 60 590 400 40 re f 3 Tr " + _t(72, 600, "LEAK_layer"),
+        "/Pattern<</P1 6 0 R>>",
+        "",
+        {
+            6: _stream(
+                b"0.5 g 0 0 4 8 re f",
+                b"/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 8 8]/XStep 8/YStep 8/Resources<<>>",
+            )
+        },
     ),
 }
 
