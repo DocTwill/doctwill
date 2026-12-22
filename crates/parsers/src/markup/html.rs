@@ -1,7 +1,7 @@
 //! HTML as Markdown blocks. Tables leave the converter as numbered slots and
 //! come back through the shared grid renderer.
 use super::{
-    Node, Plan, citations, elements,
+    Node, Plan, citations, elements, lists,
     unseen::{self, Unseen},
     xhtml,
 };
@@ -347,6 +347,8 @@ fn converter(
             |handlers: &dyn Handlers, el: &Element| {
                 if Node::Html(el.node.clone()).copy() {
                     None
+                } else if let Some(label) = lists::inline_label(el.node) {
+                    Some(label.into())
                 } else {
                     handlers.fallback(el)
                 }

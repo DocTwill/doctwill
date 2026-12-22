@@ -649,7 +649,7 @@ fn html_tables_that_only_place_content_are_read_in_order() {
 fn html_lists_keep_their_labels_and_nesting() {
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),
-        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n\n6.\n\n7.  seven"
+        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n6.\n7.  seven"
     );
     assert_eq!(
         html("<ol type=I start=4><li>a<li>b</ol><ol reversed><li>c<li>d</ol><ul><li><li>e</ul>"),
