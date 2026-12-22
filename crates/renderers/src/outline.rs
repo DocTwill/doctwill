@@ -424,7 +424,7 @@ impl<'a> Walker<'a> {
                 let number = row_number(&block.source);
                 let mut at = block.start;
                 for line in text.split('\n') {
-                    if line.trim_start().starts_with('|') {
+                    if line.contains('|') {
                         self.pipes.push((at, at + line.len(), number));
                     }
                     at += line.len() + 1;
@@ -671,11 +671,7 @@ impl<'a> Walker<'a> {
         let mut columns = 0;
         for (i, &(start, end, number)) in lines.iter().enumerate() {
             let line = &content[start..end];
-            if is_separator(line) {
-                if let Some(last) = rows.last_mut() {
-                    let last: &mut Row = last;
-                    last.header = true;
-                }
+            if i == 1 && separator {
                 continue;
             }
             let fields = pipe_fields(line);
@@ -933,7 +929,7 @@ fn is_separator(line: &str) -> bool {
         && fields.iter().all(|f| {
             let f = f.trim();
             let body = f.trim_start_matches(':').trim_end_matches(':');
-            body.len() >= 3 && body.bytes().all(|b| b == b'-')
+            !body.is_empty() && body.bytes().all(|b| b == b'-')
         })
 }
 
@@ -1062,15 +1058,16 @@ enum Written<'t> {
     Pipes(Vec<&'t str>),
 }
 
-/// The rows a table block writes: one HTML row, or pipe rows without separators.
+/// The rows a table block writes: one HTML row, or pipe rows without the rule below the names. A
+/// Markdown file can leave out the bars at both ends of a row.
 fn row_texts(text: &str) -> Vec<Written<'_>> {
     if let Some(at) = text.find("<tr>") {
         return vec![Written::Html(html_cells(&text[at + 4..]))];
     }
     text.split('\n')
-        .map(str::trim)
-        .filter(|line| line.starts_with('|') && !is_separator(line))
-        .map(|line| Written::Pipes(pipe_fields(line)))
+        .enumerate()
+        .filter(|(at, line)| line.contains('|') && !(*at == 1 && is_separator(line)))
+        .map(|(_, line)| Written::Pipes(pipe_fields(line)))
         .collect()
 }
 
@@ -1267,7 +1264,8 @@ mod tests {
                 vec![Span::Text(r"C:\* <sup>2</sup>".into())]
             );
         }
-        assert!(is_separator("| --- | :---: |"));
+        assert!(is_separator("| --- | :---: |") && is_separator(":-|-"));
+        assert!(!is_separator("| --- | |") && !is_separator("| : | - |"));
         assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));
         let mut items = Vec::new();
         fenced("```json\n{\"a\": 1}\n```", Some(3), "", &mut items);
