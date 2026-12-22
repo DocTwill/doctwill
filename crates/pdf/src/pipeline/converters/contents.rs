@@ -166,14 +166,22 @@ pub fn brief(text: &str) -> Option<String> {
         if ends(line) {
             // Where the signs and blanks before a letter begin, and the row that they are.
             let (mut start, mut row) = (0, Row::default());
+            let blank = line.rfind(char::is_whitespace);
+            // Whether the text is stressed so far, its last letter, and where it was read to.
+            let (mut open, mut last, mut read) = (false, ' ', 0);
             for (at, c) in line.char_indices() {
                 if sign(c).is_some() || c.is_whitespace() || c == '*' {
                     row.goes_on(if c == '*' { ' ' } else { c });
                     continue;
                 }
-                let number = c.is_numeric() || !line[at..].contains(char::is_whitespace);
+                let number = c.is_numeric() || blank.is_none_or(|blank| blank < at);
                 if row.whole() && number && !line[start..at].contains('_') {
-                    let (ends, begins) = emphasis(&line[..start], &line[start..at]);
+                    for c in line[read..start].chars() {
+                        open ^= c == '*' && last != '*';
+                        last = c;
+                    }
+                    read = start;
+                    let (ends, begins) = emphasis(open, last, &line[start..at]);
                     out.push_str(&line[from..start]);
                     out.push_str(&ends);
                     out.push('\t');
@@ -189,13 +197,9 @@ pub fn brief(text: &str) -> Option<String> {
 }
 
 /// The asterisks in a row of leaders: those that end the emphasis of the title before it, and those
-/// that begin the one of the number. The ones around leaders alone go with them.
-fn emphasis(title: &str, row: &str) -> (String, String) {
-    let (mut open, mut last) = (false, ' ');
-    for c in title.chars() {
-        open ^= c == '*' && last != '*';
-        last = c;
-    }
+/// that begin the one of the number. The ones around leaders alone go with them. `open` tells whether
+/// the title is stressed at its end, which is the letter `last`.
+fn emphasis(mut open: bool, last: char, row: &str) -> (String, String) {
     let (mut ends, mut begins) = (String::new(), String::new());
     let mut rest = row;
     while let Some(at) = rest.find('*') {
@@ -266,6 +270,23 @@ mod tests {
             brief("Signed ________ 12").as_deref(),
             Some("Signed ________ 12")
         );
+    }
+
+    #[test]
+    fn a_long_line_takes_no_longer_than_its_length() {
+        let entries = ["The Mill ...... 12 ", "*The Mill* ...... 12 ", "ab......"];
+        let entries = entries.map(|part| part.repeat(100_000 / part.len()));
+        let word = "a".repeat(40_000);
+        for text in entries.iter().chain([&word]) {
+            let text = format!("{text} ........ 12");
+            // On a busy machine one slow reading says nothing.
+            let quick = |_| {
+                let start = std::time::Instant::now();
+                assert!(brief(&text).unwrap().ends_with("\t12"));
+                start.elapsed().as_millis() < 1000
+            };
+            assert!((0..5).any(quick), "{}", &text[..20]);
+        }
     }
 
     #[test]
