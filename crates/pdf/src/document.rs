@@ -19497,9 +19497,20 @@ impl PdfDocument {
         // value pairs that align horizontally, form fillable boxes drawn
         // with thin lines). Drop tables that don't look like real grids.
         let raw_count = raw_tables.len();
+        // Modified by DocTwill: the entries of a table of contents are no grid, unless rules
+        // between their fields draw one.
+        let ruled = paths.iter().any(|p| p.is_vertical_line(2.0));
+        let listed = |t: &crate::structure::Table| {
+            let lines = t.rows.iter().map(|row| {
+                let cells: Vec<&str> = row.cells.iter().map(|c| c.text.trim()).collect();
+                cells.join(" ")
+            });
+            !ruled && crate::pipeline::converters::listed(lines)
+        };
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
+            .filter(|t| !listed(t))
             // Prose-shape filter — applies to line-based detection too: a
             // PDF with decorative horizontal rules (newsletter mastheads,
             // press-release banners) can hand `is_real_grid` a "wide data
@@ -19664,6 +19675,7 @@ impl PdfDocument {
                 // running sentences), so a high comma-tail ratio is the
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
+                .filter(|t| !listed(t))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(

@@ -1,6 +1,7 @@
 """Tables of contents of a PDF: each entry stands by itself, with its title and the number of its page."""
 
 import doctwill
+import pytest
 from reportlab.pdfgen.canvas import Canvas
 
 FONT, SIZE = "Times-Roman", 11
@@ -43,3 +44,10 @@ def test_a_text_goes_on_below_a_row_of_points(tmp_path):
     # The number of a form stands in its sentence, and the next line goes on with that.
     lines = [entry("The miller, who was born in Oldenbruck, paid the sum of", 40), "for the wheel."]
     assert page(tmp_path, lines) == [" ".join(lines)]
+
+
+@pytest.mark.parametrize("numbers", [(3, 7, 12, 15), ("v", "xviii", 1, 4), ("4-1", "4-3", "4-10", "5-2")])
+def test_words_below_each_other_are_no_columns_of_contents(tmp_path, numbers):
+    # "The" stands at the beginning of each entry, and so do the second words.
+    lines = [entry(title, number) for title, number in zip(TITLES, numbers)]
+    assert page(tmp_path, lines) == lines

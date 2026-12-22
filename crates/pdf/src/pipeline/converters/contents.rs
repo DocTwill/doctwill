@@ -7,6 +7,8 @@ const ROW: usize = 5;
 const MIDDLE: usize = 4;
 /// The letters or digits before the number of a page that is counted by annexes or chapters.
 const PART: usize = 4;
+/// One number in so many can be lower than the one before it, where a part of a book counts anew.
+const FALLS: usize = 8;
 
 /// Whether a row of points or a line stands behind the last word of a text, and the number of a
 /// page behind it, as in an entry of a table of contents. `before` tells whether the text stands
@@ -67,9 +69,95 @@ impl Row {
     }
 }
 
+/// The number of the page that an entry of a table of contents ends with, and the letters of its
+/// annex or chapter before it: nothing but leaders stands between the title and them. An amount
+/// ("1,204", "3.50") is a value and no page. A roman number has no value here.
+fn page(text: &str) -> Option<(&str, Option<u32>)> {
+    let text = text.trim_end();
+    let title = text.trim_end_matches(char::is_alphanumeric);
+    let number = &text[title.len()..];
+    if number.ends_with(char::is_numeric) && number.chars().count() > PART {
+        return None;
+    }
+    let rest = title.trim_end_matches(['-', '\u{2010}', '\u{2011}', '–']);
+    let title = rest.trim_end_matches(char::is_alphanumeric);
+    let near = title.chars().rev();
+    let mut near = near.take_while(|&c| c.is_whitespace() || sign(c).is_some());
+    let mut row = Row::default();
+    let leads = title.contains(char::is_alphanumeric) && near.any(|c| row.goes_on(c));
+    let page = leads && leaders(text, false).1;
+    page.then(|| (&rest[title.len()..], number.parse().ok()))
+}
+
+/// Whether a text is an entry of a table of contents.
+pub fn entry(text: &str) -> bool {
+    page(text).is_some()
+}
+
+/// Whether lines are a table of contents: most of them are entries, and the numbers of their pages
+/// do not fall, as the values of a table do.
+pub fn listed<T: AsRef<str>>(lines: impl Iterator<Item = T>) -> bool {
+    let (mut all, mut entries, mut falls) = (0, 0, 0);
+    let mut last: Option<(String, u32)> = None;
+    for line in lines {
+        all += 1;
+        let Some((part, number)) = page(line.as_ref()) else {
+            continue;
+        };
+        entries += 1;
+        let next = number.map(|number| (part.to_owned(), number));
+        if let (Some((before, last)), Some((part, number))) = (&last, &next) {
+            falls += usize::from(before == part && number < last);
+        }
+        last = next;
+    }
+    entries * 2 > all && falls * FALLS <= entries
+}
+
 #[cfg(test)]
 mod tests {
-    use super::leaders;
+    use super::{entry, leaders, listed};
+
+    #[test]
+    fn the_numbers_of_contents_do_not_fall() {
+        let lines = |numbers: &[&str]| {
+            let line = |n: &&str| format!("The Flood ........ {n}");
+            listed(numbers.iter().map(line))
+        };
+        assert!(lines(&["3", "7", "7", "12"]));
+        assert!(lines(&["iii", "xii", "1", "4", "9"]));
+        assert!(lines(&["1-1", "1-30", "2-1", "2-9"]));
+        // A second part of the book counts from one.
+        assert!(lines(&["3", "7", "9", "12", "2", "4", "6", "8"]));
+        assert!(!lines(&["412", "97", "508", "33"]));
+        assert!(!lines(&["3", "7", "a", "b"]));
+        assert!(!lines(&["1,204", "2,310", "4,115"]));
+    }
+
+    #[test]
+    fn an_entry_ends_with_the_number_of_a_page_and_no_amount() {
+        for text in [
+            "The Flood ........ 12",
+            "The Flood . . . . . xviii",
+            "GLOSSARY ......S-1",
+            "課題 ・・・・22",
+        ] {
+            assert!(entry(text), "{text}");
+        }
+        for text in [
+            "Revenue ........ 1,204",
+            "Coffee ........ 3.50",
+            "Coffee ........ 3 50",
+            "Tax ........ 12 %",
+            "The Flood ........",
+            "The Flood 12",
+            "Population ........ 41203",
+            "........ 12",
+            "",
+        ] {
+            assert!(!entry(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_row_of_leaders_and_the_number_of_a_page() {

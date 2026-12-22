@@ -16,7 +16,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use contents::leaders;
+pub use contents::{entry, leaders, listed};
 pub use markdown::MarkdownOutputConverter;
 pub use sections::{caption, depth, numbered_title, Items, Look};
 
