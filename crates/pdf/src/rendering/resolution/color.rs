@@ -187,6 +187,7 @@ impl ColorResolver {
             "DeviceGray" | "G" | "CalGray" => Ok(first_as_gray(components, alpha)),
             "DeviceRGB" | "RGB" => Ok(three_as_rgb(components, alpha)),
             "CalRGB" => Ok(resolve_calrgb(arr, components, ctx, alpha)),
+            "Lab" => Ok(resolve_lab(space, components, ctx, alpha)),
             "DeviceCMYK" | "CMYK" => Ok(four_as_cmyk_native(components, alpha)),
             "ICCBased" => self.resolve_iccbased(arr, components, ctx, alpha),
             "Separation" | "DeviceN" => {
@@ -528,10 +529,15 @@ impl ColorResolver {
         }
 
         // Palette entries are bytes; the base space takes components in its
-        // own range, which for every family reachable here is 0..1.
+        // own range, which for every family but `/Lab` is 0..1.
+        let ranges = lab_ranges(&base, ctx).unwrap_or([(0.0, 1.0); 3]);
         let base_components: Vec<f32> = palette[off..off + n]
             .iter()
-            .map(|b| f32::from(*b) / 255.0)
+            .enumerate()
+            .map(|(i, b)| {
+                let (low, high) = ranges.get(i).copied().unwrap_or((0.0, 1.0));
+                low + f32::from(*b) / 255.0 * (high - low)
+            })
             .collect();
         self.resolve_spaced(&base, &base_components, ctx, alpha, depth + 1)
     }
@@ -602,6 +608,48 @@ fn resolve_calrgb(
         b: bb.clamp(0.0, 1.0),
         a: alpha,
     }
+}
+
+/// The least and the largest value of each component of an `/Lab` space.
+fn lab_ranges(space: &Object, ctx: &ResolutionContext) -> Option<[(f32, f32); 3]> {
+    let arr = space.as_array()?;
+    if arr.first()?.as_name() != Some("Lab") {
+        return None;
+    }
+    let dict = arr.get(1).and_then(|o| ctx.doc.resolve_object(o).ok());
+    let range = dict
+        .as_ref()
+        .and_then(|dict| ctx.doc.resolve_object(dict.as_dict()?.get("Range")?).ok());
+    let bound = |i: usize| {
+        let given = range.as_ref().and_then(|range| range.as_array()?.get(i));
+        given.map_or([-100.0, 100.0][i % 2], object_to_f32)
+    };
+    Some([(0.0, 100.0), (bound(0), bound(1)), (bound(2), bound(3))])
+}
+
+/// Map an `/Lab` colour to sRGB (8.6.5.4). Its white point is what the page
+/// shows as white, so it becomes the white of sRGB.
+fn resolve_lab(
+    space: &Object,
+    components: &[f32],
+    ctx: &ResolutionContext,
+    alpha: f32,
+) -> ResolvedColor {
+    let (Some(ranges), [l, a, b, ..]) = (lab_ranges(space, ctx), components) else {
+        return first_as_gray(components, alpha);
+    };
+    let within = |v: f32, (low, high): (f32, f32)| v.min(high).max(low);
+    let part = |t: f32| match t > 6.0 / 29.0 {
+        true => t * t * t,
+        false => 108.0 / 841.0 * (t - 4.0 / 29.0),
+    };
+    let light = (within(*l, ranges[0]) + 16.0) / 116.0;
+    let (r, g, b) = crate::rendering::page_renderer::xyz_to_srgb(
+        0.9505 * part(light + within(*a, ranges[1]) / 500.0),
+        part(light),
+        1.089 * part(light - within(*b, ranges[2]) / 200.0),
+    );
+    ResolvedColor::Rgba { r, g, b, a: alpha }
 }
 
 /// Number of colour components the base of an `/Indexed` space takes.
