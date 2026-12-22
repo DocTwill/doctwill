@@ -62,8 +62,9 @@ def persist(place: int, name: int, texts: int = 0) -> bytes:
     return ppt_record(0x03F3, struct.pack("<IIiII", place, 0, texts, name, 0))
 
 
-def document(slides, outline=(), notes=()) -> bytes:
+def document(slides, outline=(), notes=(), first_number=1) -> bytes:
     """The list of the masters, of the slides with the outline of the first, and of the notes."""
+    atom = ppt_record(0x03E9, struct.pack("<32xHH4x", first_number, 0), version=1)
     lists = ppt_record(0x0FF0, persist(2, MASTER), instance=1, version=0xF)
     entries = [persist(place, SLIDE + at, len(outline)) for at, place in enumerate(slides)]
     entries[1:1] = outline
@@ -72,7 +73,7 @@ def document(slides, outline=(), notes=()) -> bytes:
         named = b"".join(persist(place, NOTES + at) for at, place in enumerate(notes))
         lists += ppt_record(0x0FF0, named, instance=2, version=0xF)
     objects = ppt_record(0x0FC3, struct.pack("<IIIIII", 1, 0, 7, 3, 0, 0))
-    return ppt_holder(0x03E8, ppt_holder(0x0409, ppt_holder(0x0FCC, objects)), lists)
+    return ppt_holder(0x03E8, atom, ppt_holder(0x0409, ppt_holder(0x0FCC, objects)), lists)
 
 
 def drawing(*shapes: bytes) -> bytes:
@@ -102,6 +103,7 @@ def build_deck(
     earlier: bytes = b"",
     lost: tuple = (),
     pictures: tuple = (),
+    first_number: int = 1,
 ) -> bytes:
     """A deck with one master and a directory of its parts. `earlier` is what earlier saves left in the
     file, and the directory names wrong places for the slides in `lost`."""
@@ -109,7 +111,7 @@ def build_deck(
     places = range(3, 3 + len(texts))
     notes = [] if notes_shapes is None else [3 + len(texts)]
     parts = [
-        document(places, outline_entries or (), notes),
+        document(places, outline_entries or (), notes, first_number),
         ppt_holder(0x03F8, drawing(*(master_shapes or ()))),
         *(slide(*own, notes=NOTES * bool(notes), follows_master=follows_master) for own in texts),
     ]

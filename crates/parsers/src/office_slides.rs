@@ -31,6 +31,8 @@ pub(super) const EMPTY: &str = concat!(
 );
 /// Bytes on each side of an equals sign in which the name and the value of a flag stand.
 const NEAR: usize = 64;
+/// What a field for the number of its slide says of itself.
+const NUMBERED: &str = r#"type="slidenum""#;
 
 /// What the slides of a presentation hide.
 #[derive(Default)]
@@ -64,6 +66,7 @@ pub(super) fn arrange(
         .map(|name| name.into_owned())
         .collect();
     let mut parts = HashMap::new();
+    let mut numbers = None;
     for name in names {
         let diagram = name.starts_with("ppt/diagrams/");
         let xml = match package::text(package, &name) {
@@ -79,8 +82,18 @@ pub(super) fn arrange(
             xml => xml?,
         };
         let signs = xml.as_deref().and_then(draw_signs);
-        let drawn = signs.is_some();
-        let xml = signs.or(xml);
+        let mut drawn = signs.is_some();
+        let mut xml = signs.or(xml);
+        if name.starts_with("ppt/slides/")
+            && let Some(text) = &xml
+            && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+        {
+            let numbers = numbers.get_or_insert_with(|| slide_numbers(package));
+            let own = numbers.get(&name);
+            if let Some(updated) = own.and_then(|own| number(text, own)) {
+                (xml, drawn) = (Some(updated), true);
+            }
+        }
         if !name.starts_with("ppt/slides/") && !diagram {
             if let Some(mut text) = xml {
                 let mut changed = drawn;
@@ -168,14 +181,75 @@ pub(super) fn arrange(
     Ok(parts)
 }
 
+/// The number that each slide shows, by the name of its part. Slides that do not show count too.
+fn slide_numbers(package: &mut Package<'_>) -> HashMap<String, String> {
+    let (first, parts) = super::silent::slide_parts(package).unwrap_or_default();
+    let numbers = (0..).map(|place| first.saturating_add(place).to_string());
+    parts.into_iter().zip(numbers).collect()
+}
+
+/// A slide whose fields for its number show it. The words that the file keeps for such a field are those
+/// of the last program that drew it. Google keeps the sign that stands for any number on a layout, `‹#›`,
+/// and a slide that a program moved may keep its old number.
+fn number(xml: &str, number: &str) -> Option<String> {
+    let (mut edits, mut through) = (Edits::new(), 0);
+    for at in memmem::find_iter(xml.as_bytes(), NUMBERED) {
+        if at < through {
+            continue;
+        }
+        let from = xml[..at].rfind('<')? + 1;
+        through = at + xml[at..].find('<')?;
+        let name = xml[from..at]
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()?;
+        let Some(prefix) = name.strip_suffix("fld").filter(|own| !own.contains('>')) else {
+            continue;
+        };
+        let end = at + xml[at..].find(&format!("</{name}>"))?;
+        through = end;
+        let (open, close) = (format!("<{prefix}t>"), format!("</{prefix}t>"));
+        let Some(start) = xml[at..end].find(&open) else {
+            continue;
+        };
+        let start = at + start + open.len();
+        let Some(words) = xml[start..end]
+            .find(&close)
+            .map(|length| start..start + length)
+        else {
+            continue;
+        };
+        // The digits of another script are the number too.
+        let old = &xml[words.clone()];
+        if old != number && !old.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
+            edits.push((words, number.to_owned()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
 /// A part of a deck with the signs that its symbol fonts draw, if it has text in such fonts. The font
 /// that a run names for symbols (`a:sym`) draws the codes of signs alone: PowerPoint leaves it on the
 /// letters typed after a sign.
 pub(super) fn draw_signs(xml: &str) -> Option<String> {
     const FACE: &str = "typeface=\"";
+    /// Every name of a symbol font has one of these. A deck names a font for each run, so a look
+    /// at all the names would cost more than this.
+    const NAMED: [&str; 2] = ["dings", "ymbol"];
     /// More text than this in symbol fonts, in one part, stays as it is: a sign takes up to four
     /// bytes in place of one.
     const ROOM: usize = 64 << 20;
+    let bytes = xml.as_bytes();
+    let drawn = |name: &str| {
+        // Most parts name these fonts for bullets alone.
+        memmem::find_iter(bytes, name).any(|at| {
+            let before = &bytes[at.saturating_sub(40)..at];
+            let start = before.iter().rposition(|&byte| byte == b'"');
+            !start.is_some_and(|start| before[..start].ends_with(b"buFont typeface="))
+        })
+    };
+    if !NAMED.into_iter().any(drawn) {
+        return None;
+    }
     let mut edits = Edits::new();
     let (mut room, mut through) = (ROOM, 0);
     for at in memmem::find_iter(xml.as_bytes(), FACE) {

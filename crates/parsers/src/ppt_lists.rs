@@ -1,4 +1,4 @@
-//! The bullets, automatic numbers and signs of binary decks.
+//! The bullets, automatic numbers, signs and fields of binary decks.
 //!
 //! The shared reader passes over what stands in front of a paragraph, so no text of a `.ppt` was a
 //! list. [MS-PPT] keeps a bullet as a flag of a paragraph run (`TextPFException.bulletFlags`) and an
@@ -7,20 +7,27 @@
 //!
 //! It names the font of the letters of a run too, but not the one of its signs
 //! (`TextCFException.symbolFontRef`), without which the code of a sign says nothing.
+//!
+//! A field is a `*` in the text and a record behind it that tells its place and what it shows. The file
+//! keeps no copy of that: the number of a slide follows from its place, a date is the one of the day. The
+//! words of a footer come with the slide in any case.
 use crate::{
     office::bullets::{self, Counter, Mark},
     ppt_pictures::records,
-    ppt_tables::{Listed, Live, SLIDE, read_u32},
-    symbol_fonts::{Font, is_code},
+    ppt_tables::{Listed, Live, SLIDE, read_u16, read_u32},
+    symbol_fonts::{self, Font, is_code},
 };
 use office_oxide::{
     ir::{DocumentIR, Element, Heading, InlineContent, ListItem, Paragraph, TextSpan},
     ppt::{PptDocument, TextRun, TextType},
 };
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// How many signs of a deck get a piece of text of their own, a hundred times those of real decks.
 const SIGNS: usize = 1 << 16;
+/// What PowerPoint shows on a master for the number of a slide.
+const ANY_NUMBER: &str = "‹#›";
+const DOCUMENT_ATOM: u16 = 0x03E9;
 const SLIDE_ATOM: u16 = 0x03EF;
 const ENVIRONMENT: u16 = 0x03F2;
 const DRAWING: u16 = 0x040C;
@@ -38,6 +45,9 @@ const OUTLINE_STYLES_9: u16 = 0x0FAE;
 const OUTLINE_HEADER_9: u16 = 0x0FAF;
 const FONT: u16 = 0x0FB7;
 const NAME: u16 = 0x0FBA;
+const SLIDE_NUMBER: u16 = 0x0FD8;
+/// `DateTimeMCAtom`, `GenericDateMCAtom`, `HeaderMCAtom`, `FooterMCAtom`, `RTFDateTimeMCAtom`.
+const OTHER_FIELDS: [u16; 5] = [0x0FF7, 0x0FF8, 0x0FF9, 0x0FFA, 0x1015];
 const TAGS: u16 = 0x1388;
 const TAG: u16 = 0x138A;
 const TAG_DATA: u16 = 0x138B;
@@ -270,8 +280,13 @@ fn added(holder: &[u8]) -> impl Iterator<Item = (u16, u16, u16, &[u8])> {
     records(data.unwrap_or_default())
 }
 
+/// Whether a character may stand for something else: the code of a sign, or the place of a field.
+fn stands_in(c: char) -> bool {
+    is_code(c) || c == '*'
+}
+
 /// A text with its styles, as the file stores it.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Text<'a> {
     kind: u32,
     /// The characters, of two bytes each if `wide`.
@@ -279,26 +294,60 @@ struct Text<'a> {
     wide: bool,
     style: &'a [u8],
     numbers: &'a [u8],
+    /// The places of its fields, and whether each is the number of the slide.
+    fields: Vec<(usize, bool)>,
 }
 
 impl<'a> Text<'a> {
-    fn units(self) -> impl Iterator<Item = u16> + 'a {
-        let size = if self.wide { 2 } else { 1 };
-        (self.chars.chunks_exact(size))
+    fn size(&self) -> usize {
+        if self.wide { 2 } else { 1 }
+    }
+
+    fn len(&self) -> usize {
+        self.chars.len() / self.size()
+    }
+
+    fn part(&self, from: usize, to: usize) -> impl Iterator<Item = u16> + 'a {
+        let size = self.size();
+        (self.chars[from * size..to * size].chunks_exact(size))
             .map(|unit| u16::from_le_bytes([unit[0], unit.get(1).copied().unwrap_or(0)]))
     }
 
+    fn units(&self) -> impl Iterator<Item = u16> + 'a {
+        self.part(0, self.len())
+    }
+
+    /// The places of the units that end a paragraph.
+    fn breaks(&self) -> impl Iterator<Item = usize> {
+        (memchr::memchr2_iter(10, 13, self.chars))
+            .filter(|at| !self.wide || at % 2 == 0 && self.chars.get(at + 1) == Some(&0))
+            .map(|at| at / self.size())
+    }
+
+    /// Whether it has the code of a sign.
+    fn has_codes(&self) -> bool {
+        let code = |at: usize| at % 2 == 1 && self.chars[at - 1] >= 0x20;
+        self.wide && memchr::memchr_iter(0xF0, self.chars).any(code)
+    }
+
     /// Whether this is the text that the shared reader gives.
-    fn is(self, text: &str) -> bool {
+    fn is(&self, text: &str) -> bool {
         char::decode_utf16(self.units())
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .eq(text.chars())
     }
 
-    /// The level and the mark of each paragraph with words, and the font of each code of a sign.
-    /// A text with more such codes than `room` still allows keeps them as they are.
-    fn marks(self, styles: &Styles, fonts: &HashMap<u16, Font>, room: &mut usize) -> Marks {
-        let length = self.units().count();
+    /// The level and the mark of each paragraph with words, and what stands for the codes of its signs
+    /// and for its fields, on a slide with this `number`. A text with more of them than `room` still
+    /// allows keeps them as they are.
+    fn marks(
+        &self,
+        styles: &Styles,
+        fonts: &HashMap<u16, Font>,
+        number: &str,
+        room: &mut usize,
+    ) -> Marks {
+        let length = self.len();
         let mut fields = Fields(self.style);
         // Where each run of paragraphs ends, its level, and whether it bears a bullet.
         let (mut runs, mut end) = (Vec::new(), 0usize);
@@ -315,19 +364,26 @@ impl<'a> Text<'a> {
         let mut numbers: Vec<(usize, u16, Number)> = Vec::new();
         let mut entries = Fields(self.numbers);
         let mut entries = std::iter::from_fn(|| entries.entry()).fuse().enumerate();
-        let sign = |unit: &u16| self.wide && matches!(unit, 0xF020..=0xF0FF);
-        let count = self.units().filter(sign).count();
-        let codes = count > 0 && count <= *room;
-        *room -= if codes { count } else { 0 };
+        let codes = self.has_codes();
+        let code = |unit: u16| self.wide && matches!(unit, 0xF020..=0xF0FF);
+        let sign = |unit: &u16| code(*unit) || *unit == u16::from(b'*');
+        let count = if codes || !self.fields.is_empty() {
+            self.units().filter(sign).count()
+        } else {
+            0
+        };
+        let shown: HashMap<_, _> = self.fields.iter().copied().collect();
+        let signs = count > 0 && count <= *room;
+        *room -= if signs { count } else { 0 };
         // Where each run of characters ends, and the font of its signs.
         let (mut looks, mut end) = (Vec::new(), 0usize);
-        while (codes || !self.numbers.is_empty())
+        while (codes && signs || !self.numbers.is_empty())
             && end <= length
             && let Some(count) = fields.long().filter(|&count| count > 0)
-            && let Some((name, signs)) = fields.characters()
+            && let Some((name, font)) = fields.characters()
         {
             end = end.saturating_add(count as usize);
-            looks.push((end, signs.and_then(|font| fonts.get(&font).copied())));
+            looks.push((end, font.and_then(|font| fonts.get(&font).copied())));
             if let Some(last) = numbers.last_mut().filter(|last| last.1 == name) {
                 last.0 = end;
                 continue;
@@ -337,19 +393,23 @@ impl<'a> Text<'a> {
             numbers.push((end, name, number));
         }
         let mut found = Marks::default();
-        let (mut runs, mut numbers) = (runs.iter().peekable(), numbers.iter().peekable());
         let mut looks = looks.iter().peekable();
-        let (mut start, mut blank) = (0, true);
-        for (at, unit) in self.units().chain([13]).enumerate() {
-            if !matches!(unit, 10 | 13) {
-                blank &= char::from_u32(unit.into()).is_some_and(char::is_whitespace);
-                if codes && sign(&unit) {
-                    while looks.next_if(|run| run.0 <= at).is_some() {}
-                    found.signs.push(looks.peek().and_then(|run| run.1));
-                }
-                continue;
-            }
-            if !blank {
+        let units = self.units().enumerate().filter(|(_, unit)| sign(unit));
+        for (at, unit) in units.take(if signs { count } else { 0 }) {
+            found.signs.push(if code(unit) {
+                while looks.next_if(|run| run.0 <= at).is_some() {}
+                let font = looks.peek().and_then(|run| run.1);
+                font.map(|font| font.name().into())
+            } else {
+                let shown = shown.get(&at).map(|&own| if own { number } else { "" });
+                shown.map(|shown| symbol_fonts::showing(shown).into())
+            });
+        }
+        let (mut runs, mut numbers) = (runs.iter().peekable(), numbers.iter().peekable());
+        let space = |unit: u16| char::from_u32(unit.into()).is_some_and(char::is_whitespace);
+        let mut start = 0;
+        for end in self.breaks().chain([length]) {
+            if !self.part(start, end).all(space) {
                 while runs.next_if(|run| run.0 <= start).is_some() {}
                 while numbers.next_if(|run| run.0 <= start).is_some() {}
                 let (level, bullet) = runs.peek().map_or((0, None), |run| (run.1, run.2));
@@ -360,13 +420,13 @@ impl<'a> Text<'a> {
                     .lines
                     .push((level, self.mark(level, bullet, own, styles)));
             }
-            (start, blank) = (at + 1, true);
+            start = end + 1;
         }
         found
     }
 
     fn mark(
-        self,
+        &self,
         level: usize,
         bullet: Option<bool>,
         own: Number,
@@ -396,8 +456,8 @@ impl<'a> Text<'a> {
 struct Marks {
     /// The level and the mark of each paragraph with words.
     lines: Vec<(usize, Mark<'static>)>,
-    /// The font of each code of a sign, if it is a symbol font.
-    signs: Vec<Option<Font>>,
+    /// The font of each character that stands in for something: a symbol font or what a field shows.
+    signs: Vec<Option<Cow<'static, str>>>,
 }
 
 impl Marks {
@@ -407,8 +467,13 @@ impl Marks {
     }
 }
 
-/// The text atoms of a text box or of an entry of the outline.
-fn texts<'a>(holder: &'a [u8], outline: &[Text<'a>], numbers: &'a [u8]) -> Vec<Text<'a>> {
+/// The text atoms of a text box or of an entry of the outline. A text of the outline comes with the
+/// first shape that names it, so that a file whose shapes all name one costs no more than its size.
+fn texts<'a>(
+    holder: &'a [u8],
+    outline: &mut [Option<Text<'a>>],
+    numbers: &'a [u8],
+) -> Vec<Text<'a>> {
     let mut found: Vec<Text<'a>> = Vec::new();
     for (_, _, record, body) in records(holder) {
         match record {
@@ -418,8 +483,8 @@ fn texts<'a>(holder: &'a [u8], outline: &[Text<'a>], numbers: &'a [u8]) -> Vec<T
                 ..Text::default()
             }),
             OUTLINE_REFERENCE => {
-                let place = read_u32(body, 0).and_then(|place| outline.get(place as usize));
-                found.extend(place);
+                let text = read_u32(body, 0).and_then(|place| outline.get_mut(place as usize));
+                found.extend(text.and_then(Option::take));
             }
             _ => {
                 let Some(text) = found.last_mut() else {
@@ -430,6 +495,10 @@ fn texts<'a>(holder: &'a [u8], outline: &[Text<'a>], numbers: &'a [u8]) -> Vec<T
                         (text.chars, text.wide) = (body, record == TEXT_CHARS);
                     }
                     TEXT_STYLE => text.style = body,
+                    _ if record == SLIDE_NUMBER || OTHER_FIELDS.contains(&record) => {
+                        let place = read_u32(body, 0).map(|place| place as usize);
+                        (text.fields).extend(place.map(|place| (place, record == SLIDE_NUMBER)));
+                    }
                     _ => {}
                 }
             }
@@ -439,7 +508,12 @@ fn texts<'a>(holder: &'a [u8], outline: &[Text<'a>], numbers: &'a [u8]) -> Vec<T
 }
 
 /// Gather the texts of the shapes of a slide, in the order of the file.
-fn gather<'a>(holder: &'a [u8], outline: &[Text<'a>], depth: usize, found: &mut Vec<Text<'a>>) {
+fn gather<'a>(
+    holder: &'a [u8],
+    outline: &mut [Option<Text<'a>>],
+    depth: usize,
+    found: &mut Vec<Text<'a>>,
+) {
     for (_, _, record, body) in records(holder) {
         match record {
             DRAWING | DRAWN | GROUP if depth > 0 => gather(body, outline, depth - 1, found),
@@ -456,7 +530,7 @@ fn gather<'a>(holder: &'a [u8], outline: &[Text<'a>], depth: usize, found: &mut 
     }
 }
 
-/// The texts of a slide with their marks.
+/// The texts of a slide, or of all masters, with their marks.
 struct Marked<'a> {
     texts: Vec<Text<'a>>,
     marks: Vec<Marks>,
@@ -467,7 +541,17 @@ struct Marked<'a> {
     looks: usize,
 }
 
-impl Marked<'_> {
+impl<'a> Marked<'a> {
+    /// `None` if no text has anything beside its words.
+    fn new(texts: Vec<Text<'a>>, marks: Vec<Marks>) -> Option<Self> {
+        (!marks.iter().all(Marks::plain)).then(|| Self {
+            looks: 1000 + 4 * texts.len(),
+            texts,
+            marks,
+            next: 0,
+        })
+    }
+
     /// The marks of a text of the shared reader. It gives the texts in the order of the file, except
     /// for the shapes of a grid, which it gives after the others.
     fn find(&mut self, text: &str) -> Option<usize> {
@@ -492,8 +576,9 @@ impl Marked<'_> {
             let place = self.find(&run.text);
             let marks = place.map(|place| &self.marks[place]);
             match marks.filter(|marks| marks.lines.len() == count && !marks.plain()) {
+                Some(marks) if marks.signs.is_empty() => group(lines, &marks.lines, elements),
                 Some(marks) => {
-                    let mut signs = marks.signs.iter().copied();
+                    let mut signs = marks.signs.iter().cloned();
                     let lines = lines.map(|line| name_signs(line, &mut signs));
                     group(lines, &marks.lines, elements);
                 }
@@ -504,8 +589,11 @@ impl Marked<'_> {
     }
 }
 
-/// Give each code of a sign a piece of text of its own, which names its font.
-fn name_signs(mut line: Element, fonts: &mut impl Iterator<Item = Option<Font>>) -> Element {
+/// Give each code of a sign and each field a piece of text of its own, which names its font.
+fn name_signs(
+    mut line: Element,
+    fonts: &mut impl Iterator<Item = Option<Cow<'static, str>>>,
+) -> Element {
     let (Element::Paragraph(Paragraph { content, .. }) | Element::Heading(Heading { content, .. })) =
         &mut line
     else {
@@ -516,11 +604,11 @@ fn name_signs(mut line: Element, fonts: &mut impl Iterator<Item = Option<Font>>)
             content.push(item);
             continue;
         };
-        // Each piece ends with a code, but for the last one.
-        for piece in span.text.split_inclusive(is_code) {
-            let (words, code) = piece.split_at(piece.find(is_code).unwrap_or(piece.len()));
-            for text in [words, code].into_iter().filter(|text| !text.is_empty()) {
-                let font = if text.starts_with(is_code) {
+        // Each piece ends with a sign, but for the last one.
+        for piece in span.text.split_inclusive(stands_in) {
+            let (words, sign) = piece.split_at(piece.find(stands_in).unwrap_or(piece.len()));
+            for text in [words, sign].into_iter().filter(|text| !text.is_empty()) {
+                let font = if text.starts_with(stands_in) {
                     fonts.next().flatten()
                 } else {
                     None
@@ -528,7 +616,7 @@ fn name_signs(mut line: Element, fonts: &mut impl Iterator<Item = Option<Font>>)
                 content.push(InlineContent::Text(TextSpan {
                     text: text.to_string(),
                     font_name: font
-                        .map_or_else(|| span.font_name.clone(), |font| Some(font.name().into())),
+                        .map_or_else(|| span.font_name.clone(), |font| Some(font.into())),
                     ..span.clone()
                 }));
             }
@@ -610,49 +698,51 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
     }
     let masters = live.list(1).into_iter().rev();
     let masters: HashMap<u32, Listed<'_>> = masters.map(|master| (master.id, master)).collect();
+    let holds = |slide: &[u8]| child(slide, SLIDE_ATOM).and_then(|atom| read_u32(atom, 12));
+    let master_styles = |mut own: u32| {
+        let mut styles = common.clone();
+        // A title master names the main master, which alone holds styles.
+        for _ in 0..8 {
+            let Some(holder) = masters.get(&own) else {
+                break;
+            };
+            if holder.kind != SLIDE {
+                styles.read(holder.body);
+                break;
+            }
+            own = holds(holder.body).unwrap_or(0);
+        }
+        styles
+    };
     let mut styles: HashMap<u32, Styles> = HashMap::new();
+    // DocumentAtom ([MS-PPT] 2.4.2): the number of the first slide stands behind two sizes, a scale and
+    // two references. Slides that do not show count too.
+    let first = child(live.document, DOCUMENT_ATOM).and_then(|atom| read_u16(atom, 32));
+    let numbers = usize::from(first.unwrap_or(1))..;
     let sections = deck.slides.iter().zip(&mut ir.sections);
-    for (entry, (slide, section)) in live.slides().into_iter().zip(sections) {
+    for ((entry, number), (slide, section)) in live.slides().into_iter().zip(numbers).zip(sections)
+    {
         if slide.hidden {
             continue;
         }
-        let mut outline = texts(entry.outline, &[], &[]);
-        for (place, text) in (0..).zip(&mut outline) {
-            text.numbers = outlines
-                .get(&(entry.id, place))
-                .copied()
-                .unwrap_or_default();
-        }
-        let mut found = Vec::new();
-        gather(entry.body, &outline, 64, &mut found);
-        let master = |slide: &[u8]| child(slide, SLIDE_ATOM).and_then(|atom| read_u32(atom, 12));
-        let mut own = master(entry.body).unwrap_or(0);
-        let styles = styles.entry(own).or_insert_with(|| {
-            let mut styles = common.clone();
-            // A title master names the main master, which alone holds styles.
-            for _ in 0..8 {
-                let Some(holder) = masters.get(&own) else {
-                    break;
-                };
-                if holder.kind != SLIDE {
-                    styles.read(holder.body);
-                    break;
-                }
-                own = master(holder.body).unwrap_or(0);
-            }
-            styles
-        });
-        let marks: Vec<_> = (found.iter())
-            .map(|text| text.marks(styles, &fonts, &mut room))
+        let outline = (0..=u16::MAX).zip(texts(entry.outline, &mut [], &[]));
+        let mut outline: Vec<_> = outline
+            .map(|(place, text)| {
+                let numbers = outlines.get(&(entry.id, place)).copied();
+                let numbers = numbers.unwrap_or_default();
+                Some(Text { numbers, ..text })
+            })
             .collect();
-        if marks.iter().all(Marks::plain) {
+        let mut found = Vec::new();
+        gather(entry.body, &mut outline, 64, &mut found);
+        let own = holds(entry.body).unwrap_or(0);
+        let styles = &*styles.entry(own).or_insert_with(|| master_styles(own));
+        let number = number.to_string();
+        let marks = found.iter();
+        let marks = marks.map(|text| text.marks(styles, &fonts, &number, &mut room));
+        let marks = marks.collect();
+        let Some(mut marked) = Marked::new(found, marks) else {
             continue;
-        }
-        let mut marked = Marked {
-            looks: 1000 + 4 * found.len(),
-            texts: found,
-            marks,
-            next: 0,
         };
         // The notes of a slide stand beside its text.
         let runs = slide.text_runs.iter();
@@ -671,6 +761,19 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
             for (cell, runs) in rows.flat_map(|(row, runs)| row.cells.iter_mut().zip(runs)) {
                 marked.list(&mut cell.content, runs.iter());
             }
+        }
+    }
+    // The texts of the masters stand together behind the slides.
+    if let Some(section) = ir.sections.get_mut(deck.slides.len()) {
+        let (mut found, mut marks) = (Vec::new(), Vec::new());
+        for master in live.list(1) {
+            gather(master.body, &mut [], 64, &mut found);
+            let styles = &*(styles.entry(master.id)).or_insert_with(|| master_styles(master.id));
+            let own = found[marks.len()..].iter();
+            marks.extend(own.map(|text| text.marks(styles, &fonts, ANY_NUMBER, &mut room)));
+        }
+        if let Some(mut marked) = Marked::new(found, marks) {
+            marked.list(&mut section.elements, deck.master_text.iter());
         }
     }
 }
@@ -706,7 +809,7 @@ mod tests {
             numbers: &numbers,
             ..Text::default()
         };
-        let marks = text.marks(&Styles::default(), &HashMap::new(), &mut 0);
+        let marks = text.marks(&Styles::default(), &HashMap::new(), "", &mut 0);
         let starts: Vec<_> = (marks.lines.into_iter())
             .map(|(_, mark)| match mark {
                 Mark::Number("arabicParenR", start) => start,
@@ -740,7 +843,7 @@ mod tests {
             numbers: &[0xFF; 7],
             ..Text::default()
         };
-        let marks = text.marks(&Styles::default(), &HashMap::new(), &mut 0);
+        let marks = text.marks(&Styles::default(), &HashMap::new(), "", &mut 0);
         assert_eq!(marks.lines, [(0, Mark::Plain); 2]);
     }
 }
