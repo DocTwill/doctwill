@@ -1,0 +1,145 @@
+"""The Markdown of a PDF shows what the page says: a sign of the page has a backslash where a reader of Markdown would
+take it for a mark, and the marks of bold text and links stand where every reader takes them."""
+
+import html
+import re
+
+import doctwill
+import pytest
+from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfgen.canvas import Canvas
+
+FONTS = {
+    "": ("Helvetica", 11),
+    "b": ("Helvetica-Bold", 11),
+    "m": ("Courier", 11),
+    "title": ("Helvetica-Bold", 18),
+}
+FILLER = (
+    "The harbour office answers each letter within the same week, and the committee reads all of them at its next "
+    "meeting. Nobody has to come in person, and no form is needed for that."
+)
+
+
+def make(path, *paragraphs):
+    """A page of paragraphs. Each is a list of lines, and a line is a list of (words, look, address)."""
+    canvas = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    y = 730
+    for lines in paragraphs:
+        for line in [[(lines, "", "")]] if isinstance(lines, str) else lines:
+            x = 72
+            for words, look, address in line:
+                canvas.setFont(*FONTS[look])
+                canvas.drawString(x, y, words)
+                right = x + stringWidth(words, *FONTS[look])
+                if address:
+                    canvas.linkURL(address, (x, y - 2, right, y + 9), relative=0, thickness=0)
+                x = right
+            y -= 14
+        y -= 14
+    canvas.save()
+    return path
+
+
+def body():
+    return [[(line, "", "")] for line in simpleSplit(FILLER, "Helvetica", 11, 460)]
+
+
+def told(path):
+    """The blocks of the page between the two paragraphs around them, and what the other ways out say."""
+    content = doctwill.load(path).content
+    blocks = content.split("\n\n")
+    assert [blocks[0], blocks[-1]] == [FILLER, FILLER]
+    text = doctwill.convert(path, to="text")
+    page = html.unescape(re.sub(r"<[^>]*>", "", doctwill.convert(path, to="html")))
+    [result] = doctwill.ingest(path)
+    return blocks[1:-1], text, page, "\n".join(chunk["text"] for chunk in result.chunks)
+
+
+SIGNS = {
+    "Line 15 is (12)*(13)*(14) for each year.": r"Line 15 is (12)\*(13)\*(14) for each year.",
+    "# 5 of 7 pieces were sent to the office.": r"\# 5 of 7 pieces were sent to the office.",
+    "1986. A year that nobody has forgotten here.": r"1986\. A year that nobody has forgotten here.",
+    "Write to <your clerk> and to <5 others> now.": r"Write to \<your clerk> and to <5 others> now.",
+    "The code &amp; stands for the sign itself.": r"The code \&amp; stands for the sign itself.",
+    "Open [the list](below) or the note [^1] here.": r"Open \[the list\](below) or the note \[^1\] here.",
+    "Press `Enter` and then __stop__ at once.": r"Press \`Enter\` and then \_\_stop\_\_ at once.",
+    # These need nothing.
+    "R&D had p < 0.05 and a<b, and 5 * 3 = 15.": "R&D had p < 0.05 and a<b, and 5 * 3 = 15.",
+    "The file snake_case_name is 4* or ~5 kg [1].": "The file snake_case_name is 4* or ~5 kg [1].",
+}
+
+
+@pytest.mark.parametrize("line", SIGNS)
+def test_only_signs_that_would_be_marks_have_a_backslash(tmp_path, line):
+    path = make(tmp_path / "a.pdf", body(), line, body())
+    blocks, *others = told(path)
+    assert blocks == [SIGNS[line]]
+    for text in others:
+        assert line in text
+
+
+def test_a_title_keeps_its_signs(tmp_path):
+    titles = ["Costs of the harbour*", "Lines (12)*(13)*(14) of the form", "C # and the harbour #"]
+    parts = [part for title in titles for part in (body(), [[(title, "title", "")]])]
+    path = make(tmp_path / "a.pdf", *parts, body())
+    blocks, *others = told(path)
+    assert [block for block in blocks if block != FILLER] == [
+        "# Costs of the harbour*",
+        r"# Lines (12)\*(13)\*(14) of the form",
+        r"# C # and the harbour \#",
+    ]
+    for text in others:
+        assert all(title in text for title in titles)
+
+
+def test_bold_text_ends_where_every_reader_takes_its_mark(tmp_path):
+    lines = [
+        [("Total 4* ", "b", ""), ("for the whole year of the report.", "", "")],
+        [
+            ("(", "", ""),
+            ("net", "b", ""),
+            (")", "", ""),
+            (" and ", "", ""),
+            ("“gross”", "b", ""),
+            ("ly paid.", "", ""),
+        ],
+    ]
+    path = make(tmp_path / "a.pdf", body(), *([line] for line in lines), body())
+    blocks, *_ = told(path)
+    assert blocks == [
+        r"**Total 4\*** for the whole year of the report.",
+        "(**net**) and **“gross**”ly paid.",
+    ]
+
+
+def test_the_pieces_of_a_link_are_one_link(tmp_path):
+    one, other = "https://example.org/a_(1)", "https://example.org/b"
+    lines = [
+        [
+            ("See ", "", ""),
+            ("the report ", "", one),
+            ("of 2024", "b", one),
+            (" and ", "", ""),
+            ("the list", "", other),
+        ],
+        [("This one", "", one), (" ", "", ""), ("and that", "", other), (" stand side by side.", "", "")],
+    ]
+    path = make(tmp_path / "a.pdf", body(), *([line] for line in lines), body())
+    blocks, *_ = told(path)
+    one = one.replace("(", "%28").replace(")", "%29")
+    assert blocks == [
+        f"See [the report **of 2024**]({one}) and [the list]({other})",
+        f"[This one]({one}) [and that]({other}) stand side by side.",
+    ]
+
+
+def test_code_has_no_marks(tmp_path):
+    lines = [
+        [("int *p = a*b;", "m", "")],
+        [("see(", "m", ""), ("https://example.org/a", "m", "https://example.org/a"), (");", "m", "")],
+    ]
+    path = make(tmp_path / "a.pdf", body(), lines, body())
+    blocks, *_ = told(path)
+    assert blocks == ["```\nint *p = a*b;\nsee(https://example.org/a);\n```"]

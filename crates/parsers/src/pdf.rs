@@ -1311,6 +1311,7 @@ fn write<'p>(
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
     let mut raised = super::pdf_raised::Raised::default();
+    let mut signs = super::pdf_marks::Signs::default();
     let mut titles = super::pdf_titles::Titles::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
@@ -1340,6 +1341,7 @@ fn write<'p>(
             let _ = view(i);
             session.incomplete = true;
             if let Some(text) = bounded.1.get(&i) {
+                signs.read(page, std::iter::once(text.as_str()));
                 if session.options.location_markers {
                     out.mark("page", page);
                 }
@@ -1389,6 +1391,12 @@ fn write<'p>(
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
+        let turned = sides.get(&i).into_iter().flatten();
+        let turned = turned.map(|side| side.text.as_str());
+        let slanting = slanted.iter().map(|(_, line)| line.as_str());
+        let drawn = spans.iter().chain(drawings.iter().flatten());
+        let runs = drawn.map(|span| span.text.as_str());
+        signs.read(page, runs.chain(slanting).chain(turned));
         super::visibility::left_out(out, "text", pdf.hidden_fields(i));
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
@@ -1967,36 +1975,8 @@ fn write<'p>(
     if raised.mark(&mut out.doc, out.limits.max_output_bytes) {
         values::settle(&mut out.doc);
     }
-    plain_bars(&mut out.doc, &converted);
+    signs.finish(&mut out.doc, &converted, out.limits.max_output_bytes);
     Ok(())
-}
-
-// The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table, and before a number sign, so
-// that none takes it for a title. `pages` are those it wrote.
-fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
-    for (i, block) in doc.blocks.iter().enumerate() {
-        let Source::Page { page } = block.source else {
-            continue;
-        };
-        let Some(text) = doc.content.get(block.start..block.end) else {
-            continue;
-        };
-        let bar = |line: &str| {
-            let line = line.trim_start();
-            line.starts_with("\\|") || line.starts_with("\\#")
-        };
-        if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
-        {
-            continue;
-        }
-        let lines = text.split('\n').map(|line| match bar(line) {
-            true => line.replacen('\\', "", 1),
-            false => line.to_owned(),
-        });
-        let text = lines.collect::<Vec<_>>().join("\n");
-        doc.unescaped.insert(i, text);
-    }
 }
 
 // A scanner can store one illustration as abutting image XObjects. Test
