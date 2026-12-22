@@ -101,9 +101,14 @@ Starts when you click the button “Create order” at H3 on sheet Stock
 The names of columns stand in row 3 of sheet Stock.
 ~~~
 
-A macro's description says what the macro tests, repeats, reads, writes and starts, with column names and what triggers it (worksheet buttons, Ribbon controls, workbook/sheet/form events and UserForm control captions); pass `include_macro_source=True` to include the VBA source behind it. Passages also carry conditional formatting, data validation, linked controls, named values/formulas, and sanitized Power Query (`DataMashup`) definitions. A formula's result is the one that Excel stored. Hidden sheets, rows,
-columns and values stay out of the text; the document counts the hidden sheets, and the hidden rows and columns that
-hold something. [Workbooks](docs/industry.md#excel-and-erp)
+A macro's description says what the macro tests, repeats, reads, writes and starts, names columns by their headings
+where the sheet makes that certain, and says what starts it: a button on a sheet, a Ribbon control, or an event of the
+workbook, a sheet or a form, with the captions of the form's controls. `include_macro_source=True` adds the source code
+with its line numbers; it is off by default, because code can hold passwords and paths. The passages also hold
+conditional formatting, input rules, linked controls, named values and formulas, and Power Query queries and data
+connections, with passwords, paths and the data written into a query left out. A formula's result is the one that Excel
+stored. Hidden sheets, rows, columns and values stay out of the text; the document counts the hidden sheets, and the
+hidden rows and columns that hold something. [Workbooks](docs/industry.md#excel-and-erp)
 
 In the measurement, on 120 questions of the blind set about the formulas and macros of workbooks, from 53 makers, Tika
 with its extraction of macros switched on answers more of them, within the measuring error, and `ingest()` is ahead of
