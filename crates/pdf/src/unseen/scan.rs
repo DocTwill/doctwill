@@ -1,6 +1,6 @@
 //! The operators of a content stream and their operands (ISO 32000-1, 7.8.2).
 use crate::content::parser::{
-    is_whitespace, is_whitespace_or_delimiter, parse_float_fast, parse_hex_string_fast,
+    ends_inline_image, in_ascii85, parse_float_fast, parse_hex_string_fast,
     parse_literal_string_fast, skip_hex_string_raw, skip_literal_string_raw, skip_name_raw,
     BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN, SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
 };
@@ -29,8 +29,8 @@ pub(super) struct Scan<'a> {
     data: &'a [u8],
     /// After the last operator.
     pub at: usize,
-    /// In an inline image, before its data.
-    picture: bool,
+    /// In an inline image, before its data: where its entries begin.
+    picture: Option<usize>,
     broken: usize,
 }
 
@@ -39,7 +39,7 @@ impl<'a> Scan<'a> {
         Self {
             data,
             at: 0,
-            picture: false,
+            picture: None,
             broken: 0,
         }
     }
@@ -65,10 +65,11 @@ impl<'a> Scan<'a> {
                     let op = &data[start..at];
                     match op {
                         b"true" | b"false" | b"null" => continue,
-                        b"BI" => self.picture = true,
-                        b"ID" if self.picture => {
-                            self.picture = false;
-                            at = picture_end(data, at);
+                        b"BI" => self.picture = Some(at),
+                        b"ID" => {
+                            if let Some(entries) = self.picture.take() {
+                                at = picture_end(data, at, in_ascii85(&data[entries..start]));
+                            }
                         }
                         _ => {}
                     }
@@ -93,15 +94,10 @@ impl<'a> Scan<'a> {
 }
 
 /// After the operator that ends the data of an inline image.
-fn picture_end(data: &[u8], start: usize) -> usize {
+fn picture_end(data: &[u8], start: usize, ascii85: bool) -> usize {
     let mut ends = memchr::memmem::find_iter(&data[start..], b"EI").map(|at| start + at);
-    let alone = |at: &usize| {
-        is_whitespace(data[at - 1])
-            && data
-                .get(at + 2)
-                .is_none_or(|b| is_whitespace_or_delimiter(*b))
-    };
-    ends.find(alone).map_or(data.len(), |at| at + 2)
+    ends.find(|at| ends_inline_image(data, start, *at, ascii85))
+        .map_or(data.len(), |at| at + 2)
 }
 
 /// The last numbers among some operands.
