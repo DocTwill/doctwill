@@ -33,6 +33,7 @@ pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
 pub use pdf::page_table;
+pub use picture_signs::unread as unread_pictures;
 pub use services::Scope;
 pub use unseen::unseen;
 
@@ -77,6 +78,7 @@ mod pdf_update;
 mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
+mod picture_signs;
 mod pictures;
 mod powerbi;
 #[doc(hidden)]

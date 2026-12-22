@@ -362,6 +362,17 @@ impl PyDocument {
                 }
                 _ => (block.kind, i + 1),
             };
+            // To a passage, what somebody wrote about a picture is text, and the sign of a picture that
+            // nobody described is nothing.
+            let sign = doc.unescaped.get(&i);
+            let kind = match sign.filter(|_| plain && kind == doctwill::Kind::Image) {
+                Some(words) if words.is_empty() => {
+                    i = end;
+                    continue;
+                }
+                Some(_) => doctwill::Kind::Text,
+                None => kind,
+            };
             let text = match plain {
                 true => doc.plain_range(i, end),
                 false => (doc.content.get(block.start..doc.blocks[end - 1].end)).map(Cow::from),
@@ -378,6 +389,19 @@ impl PyDocument {
     }
     fn _is_picture(&self) -> bool {
         self.0.metadata.format.is_picture()
+    }
+    /// Whether the text has pictures alone, and no words that somebody wrote about one.
+    fn _only_pictures(&self) -> bool {
+        let wordless = |block: &doctwill::Block| {
+            let text = self.0.content.get(block.start..block.end);
+            let said = text.and_then(doctwill::described);
+            block.kind == doctwill::Kind::Image && said.is_none_or(str::is_empty)
+        };
+        self.0.blocks.iter().all(wordless)
+    }
+    /// Which pages show pictures beside their text that nobody described and nobody read.
+    fn _unread_pictures(&self) -> Option<String> {
+        doctwill::unread_pictures(&self.0)
     }
     /// Picture and recording readings. A block’s reading field indexes this list from zero.
     #[getter]
