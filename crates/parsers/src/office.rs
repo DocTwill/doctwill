@@ -662,9 +662,13 @@ fn read(
     if kind == Office::Ppt {
         session.cut = Some(shapes.cut(document.as_ppt()));
     }
-    let unseen = shapes.place(document.as_ppt());
-    // Only legacy worksheets are read again. The rest is freed before writing.
-    let document = records.is_some().then_some(document);
+    // Only legacy worksheets are read again, and the pictures of legacy slides are placed one slide
+    // after the other. The rest is freed before writing.
+    let document = matches!(kind, Office::Xls | Office::Ppt).then_some(document);
+    let deck_pictures = {
+        let slides = document.as_ref().and_then(|document| document.as_ppt());
+        shapes.place(out, slides, &mut ir.sections)
+    };
     let mut sheets = records
         .zip(document.as_ref().and_then(|document| document.as_xls()))
         .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
@@ -696,6 +700,7 @@ fn read(
     let mut heard = 0;
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
+        deck_pictures.put(index, &mut section.elements);
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
             text::entitle(&mut section.elements);
@@ -721,7 +726,6 @@ fn read(
             }
             notes.push((index + 1, text.to_string()));
         }
-        unseen.strip(out, index, &mut section.elements);
         if let Some(sheets) = &sheets
             && !sheets.strip(out, index, &mut section)
         {

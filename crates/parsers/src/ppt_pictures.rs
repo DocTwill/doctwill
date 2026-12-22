@@ -1,9 +1,16 @@
-//! The pictures that a deck of the binary PowerPoint format hides. office_oxide puts the picture
-//! of every shape on the slide of the shape and does not look at whether the shape shows: a shape
-//! is hidden by its own flag `fHidden` or by a group around it ([MS-ODRAW] 2.3.4.44), and the
-//! Office reader leaves out hidden slides whole. Here a picture that does not show is taken off its
-//! slide, so it is never read, extracted or sent, and it counts as `pictures`, a hidden group once.
-//! One picture can stand in many places: it is read where it shows.
+//! The pictures of a deck of the binary PowerPoint format, each on the slides that show it.
+//!
+//! A shape names its picture by a number in the list of the document, whose entries say where the
+//! picture stands in the `Pictures` stream ([MS-ODRAW] 2.2.20, 2.2.32). office_oxide takes the number
+//! for a place in that stream, which is another picture in many decks, and puts every picture that no
+//! slide names on the last slide: those that fill a shape, those of the masters, and those that an
+//! earlier save left behind. Here each slide gets the pictures that its shapes name, and no others.
+//! Those of the masters come once for the whole deck, as their text does.
+//!
+//! A shape is hidden by its own flag `fHidden` or by a group around it ([MS-ODRAW] 2.3.4.44), and the
+//! Office reader leaves out hidden slides whole. A picture that does not show is never read, extracted
+//! or sent, and it counts as `pictures`, a hidden group once. One picture can stand in many places: it
+//! is read where it shows.
 use crate::office_cut::{Crop, Cut, both};
 use crate::ppt_hidden::{
     COLOR_SCHEME, Covered, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole,
@@ -11,8 +18,8 @@ use crate::ppt_hidden::{
 use doctwill_core::Builder;
 use office_oxide::{
     cfb::CfbReader,
-    ir::Element,
-    ppt::{PptDocument, PptImage},
+    ir::{Element, Image, ImageFormat, Section},
+    ppt::{PptDocument, PptImage, images::extract_images},
 };
 use std::{
     cmp::Reverse,
@@ -37,6 +44,10 @@ const BSTORE: u16 = 0xF001;
 pub(crate) const GROUP: u16 = 0xF003;
 pub(crate) const SHAPE: u16 = 0xF004;
 const FBSE: u16 = 0xF007;
+/// The records that hold a picture ([MS-ODRAW] 2.2.23).
+const PICTURES: [u16; 8] = [
+    0xF01A, 0xF01B, 0xF01C, 0xF01D, 0xF01E, 0xF01F, 0xF029, 0xF02A,
+];
 pub(crate) const FSP: u16 = 0xF00A;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_ANCHOR: u16 = 0xF010;
@@ -53,12 +64,24 @@ const CROP_RIGHT: u16 = 0x0103;
 /// The picture of a shape and the picture that fills it ([MS-ODRAW] `pib`, `fillBlip`).
 const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
+/// What fills a shape ([MS-ODRAW] `fillType`): a texture and a picture, among others.
+const FILL_TYPE: u16 = 0x0180;
+const PICTURE_FILLS: [u32; 2] = [2, 3];
+/// The flags of a fill: `fFilled`, and the bit that says it is set.
+const FILL_FLAGS: u16 = 0x01BF;
+const FILLED: u32 = 0x0000_0010;
+const USES_FILLED: u32 = 0x0010_0000;
 /// The flags of a group or shape, and `fHidden` together with the bit that says it is set.
 pub(crate) const FLAGS: u16 = 0x03BF;
 pub(crate) const HIDDEN: u32 = 0x0002_0002;
 const USES_HIDDEN: u32 = 0x0002_0000;
 /// `OfficeArtFSP.grfPersistent` bits 2 and 3 (`fPatriarch`, `fDeleted`, [MS-ODRAW] §2.2.40).
 const PATRIARCH: u8 = 0x04;
+/// `OfficeArtFSP.fBackground`, in its second byte: the shape is the background of its slide.
+const BACKGROUND: u8 = 0x04;
+/// What a slide shows of its master ([MS-PPT] 2.5.10 `slideFlags`): its shapes, its background.
+const MASTER_OBJECTS: u16 = 0x0001;
+const MASTER_BACKGROUND: u16 = 0x0004;
 /// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
 const PICTURE_FRAME: u16 = 75;
 const DELETED: u8 = 0x08;
@@ -79,19 +102,54 @@ enum Hide {
     Picture,
 }
 
+/// A picture that a shape names, and the hidden shape or group that hides it.
+type Named = (usize, Option<usize>);
+
 /// For every slide of the stream, the pictures of its shapes in their order, with the hidden shape
 /// or group that hides each; and the pictures that some shape names, and some shape that shows.
 #[derive(Default)]
 pub(crate) struct Shapes {
-    slides: Vec<Vec<(usize, Option<usize>)>>,
+    slides: Vec<Vec<Named>>,
+    /// The pictures that fill the shapes of every slide, and its background.
+    fills: Vec<Vec<Named>>,
+    /// The pictures on the masters that some slide shows.
+    masters: Vec<Named>,
+    /// Whether the background of the slide or master shows whose shapes are read.
+    ground: bool,
     named: HashSet<usize>,
     shown: HashSet<usize>,
     cropped: HashMap<usize, Option<Crop>>,
     bstore_live: HashMap<usize, usize>,
     bstore_all: HashMap<usize, Vec<usize>>,
     has_bstore: bool,
+    /// Whether no program saved the deck: it names neither its document nor its slides.
+    unsaved: bool,
     drawing_complete: bool,
+    /// The pictures that office_oxide does not find, and whether it looks into another storage.
+    own: Vec<PptImage>,
+    apart: bool,
     pub(crate) covered: Covered,
+}
+
+/// The pictures of each slide, and behind the last slide those of the masters.
+#[derive(Default)]
+pub(crate) struct Placed<'a>(Vec<Vec<&'a PptImage>>);
+
+impl Placed<'_> {
+    /// Put the pictures of a slide behind its text, before what stands for an embedded object.
+    pub(crate) fn put(&self, slide: usize, elements: &mut Vec<Element>) {
+        let start = (elements.iter())
+            .position(|element| matches!(element, Element::Image(_) | Element::Endnote(_)))
+            .unwrap_or(elements.len());
+        let pictures = self.0.get(slide).into_iter().flatten().map(|image| {
+            Element::Image(Image {
+                data: Some(image.data.clone()),
+                format: ImageFormat::from_blip(&image.format),
+                ..Image::default()
+            })
+        });
+        elements.splice(start..start, pictures);
+    }
 }
 
 impl Shapes {
@@ -101,8 +159,23 @@ impl Shapes {
         let Some(deck) = deck else {
             return Self::default();
         };
-        let slots = picture_slots(&std::mem::take(&mut deck.pics));
-        walk_with_pictures(&deck.main, &slots, deck.current_user.as_deref())
+        let pics = std::mem::take(&mut deck.pics);
+        let mut stored = Stored::read(&pics, deck.apart);
+        let walked = stored.count;
+        let current_user = deck.current_user.as_deref();
+        let mut shapes = walk_with_pictures(&deck.main, &mut stored, current_user);
+        shapes.own = extract_images(&stored.missed);
+        for image in &mut shapes.own {
+            image.index += walked;
+        }
+        shapes.apart = deck.apart;
+        shapes
+    }
+
+    /// The pictures of the file that can be read.
+    fn images<'a>(&'a self, deck: &'a PptDocument) -> impl Iterator<Item = &'a PptImage> {
+        let shared = if self.apart { &[] } else { deck.images() };
+        shared.iter().chain(&self.own)
     }
 
     /// The pictures that some shape that shows them crops or draws at zero/sub-point size, or that
@@ -131,7 +204,7 @@ impl Shapes {
         } else {
             (self.shown.clone(), self.cropped.clone())
         };
-        for image in deck.images() {
+        for image in self.images(deck) {
             let crop = if shown_slots.contains(&image.index) {
                 cropped_slots.get(&image.index).copied()
             } else {
@@ -144,75 +217,143 @@ impl Shapes {
         Some(found)
     }
 
-    /// What hides each picture that office_oxide put on each slide.
-    pub(crate) fn place(self, deck: Option<&PptDocument>) -> Unseen {
-        let unseen: HashSet<usize> = self.named.difference(&self.shown).copied().collect();
-        let hides = self.slides.iter().flatten().any(|(_, unit)| unit.is_some());
-        let Some(deck) = deck.filter(|_| hides || !unseen.is_empty()) else {
-            return Unseen::default();
-        };
-        let images = deck.images();
-        let refs = deck.slides.iter().map(|slide| slide.image_refs.as_slice());
-        let mut leftover_indices = HashSet::new();
-        let mut shown_slots = HashSet::new();
-        if self.has_bstore {
-            for &fbse_idx in &self.shown {
-                if let Some(&slot) = self.bstore_live.get(&fbse_idx) {
-                    shown_slots.insert(slot);
-                }
-            }
-            for &fbse_idx in &unseen {
-                if let Some(slots) = self.bstore_all.get(&fbse_idx) {
-                    for &slot in slots {
-                        if !shown_slots.contains(&slot) {
-                            leftover_indices.insert(slot);
-                        }
-                    }
-                } else if !shown_slots.contains(&fbse_idx) {
-                    leftover_indices.insert(fbse_idx);
-                }
-            }
+    /// The picture that a number means, if the file says so for certain and it can be read.
+    fn find<'a>(
+        &self,
+        number: usize,
+        images: &HashMap<usize, &'a PptImage>,
+    ) -> Option<&'a PptImage> {
+        let slot = if self.has_bstore {
+            // Older saves may have lists of their own, which must agree.
+            let slots = self.bstore_all.get(&number)?;
+            (slots.iter().all(|slot| slot == &slots[0])).then_some(slots[0])?
         } else {
-            leftover_indices = unseen.clone();
-            shown_slots.clone_from(&self.shown);
-        }
-        // Without a list, a shape names its picture by its place among those that can be read.
-        let numbered = |(place, image)| {
-            let image: &PptImage = image;
-            (
-                if self.has_bstore { image.index } else { place },
-                &image.data,
-            )
+            // Without a list the numbers mean nothing, but for a deck that no program saved.
+            self.unsaved.then_some(number)?
         };
-        let mut leftovers = Leftovers::default();
-        for (number, data) in images.iter().enumerate().map(numbered) {
-            if leftover_indices.contains(&number) {
-                leftovers.add(data);
-            }
-        }
-        // The file may hold a picture twice, and one of them may show.
-        for (number, data) in images.iter().enumerate().map(numbered) {
-            if shown_slots.contains(&number) {
-                leftovers.remove(data);
-            }
-        }
-        Unseen {
-            slides: self.masks(refs, images.len(), &unseen),
-            leftovers,
-        }
+        images.get(&slot).copied()
     }
 
-    /// office_oxide gives each slide the pictures of its shapes, in their order, and does not say
-    /// which slide of the stream it read: the slides of the stream with the same pictures are that
-    /// slide, or copies of it that an earlier save left behind, or slides like it. A picture is
-    /// taken off only where all of them hide it; where none has those pictures, only if no shape
-    /// that shows names it. office_oxide leaves out a picture that is not in the file. The mask
-    /// depends on the pictures of a slide alone, so it is made once for each list of pictures:
-    /// many slides with the same pictures cost no more than one each.
+    /// Which pictures stand on which slide. What office_oxide placed is taken off, the pictures that
+    /// the file hides are counted, and those that cannot be placed for certain are reported. A
+    /// picture that no shape names was deleted, and nothing is said of it.
+    pub(crate) fn place<'a>(
+        &'a self,
+        out: &mut Builder,
+        deck: Option<&'a PptDocument>,
+        sections: &mut Vec<Section>,
+    ) -> Placed<'a> {
+        let Some(deck) = deck else {
+            return Placed::default();
+        };
+        for section in sections.iter_mut() {
+            (section.elements).retain(|e| !matches!(e, Element::Image(i) if i.data.is_some()));
+        }
+        let refs = || deck.slides.iter().map(|slide| slide.image_refs.as_slice());
+        // Whether the slides of the stream are those of the deck, one by one.
+        let same = refs().len() == self.slides.len()
+            && (refs().zip(&self.slides))
+                .all(|(deck, own)| deck.iter().eq(own.iter().map(|named| &named.0)));
+        let unseen: HashSet<usize> = self.named.difference(&self.shown).copied().collect();
+        let masks = if same {
+            let hide = |&(_, unit): &Named| unit.map(Hide::Unit);
+            (self.slides.iter())
+                .map(|slide| slide.iter().map(hide).collect())
+                .collect()
+        } else {
+            self.masks(refs(), &unseen)
+        };
+        let mut hidden = 0;
+        let mut numbers: Vec<Vec<usize>> = Vec::new();
+        for (index, (slide, mask)) in deck.slides.iter().zip(&masks).enumerate() {
+            let (mut here, mut units) = (Vec::new(), HashSet::new());
+            if slide.hidden {
+                numbers.push(here);
+                continue;
+            }
+            for (&number, hide) in slide.image_refs.iter().zip(mask) {
+                match hide {
+                    Some(Hide::Unit(unit)) => drop(units.insert(*unit)),
+                    Some(Hide::Picture) => hidden += 1,
+                    None => here.push(number),
+                }
+            }
+            if same {
+                once(
+                    &self.fills[index],
+                    &mut HashSet::new(),
+                    &mut here,
+                    &mut units,
+                );
+            }
+            hidden += units.len();
+            numbers.push(here);
+        }
+        // What stands on a master is on every slide that follows it.
+        let (mut here, mut units) = (Vec::new(), HashSet::new());
+        let mut before = numbers.iter().flatten().copied().collect();
+        once(&self.masters, &mut before, &mut here, &mut units);
+        hidden += units.len();
+        if !here.is_empty() && sections.len() == deck.slides.len() {
+            sections.push(Section::default());
+        }
+        numbers.push(here);
+
+        let images: HashMap<usize, &PptImage> = (self.images(deck))
+            .map(|image| (image.index, image))
+            .collect();
+        let mut lost = HashSet::new();
+        let mut find = |number| {
+            let found = self.find(number, &images);
+            if found.is_none() {
+                lost.insert(number);
+            }
+            found
+        };
+        let placed: Vec<Vec<&PptImage>> = (numbers.into_iter())
+            .map(|numbers| numbers.into_iter().filter_map(&mut find).collect())
+            .collect();
+        let mut loose = 0;
+        if !(same && self.drawing_complete) {
+            // A shape that cannot be read may show a picture that no other shape shows.
+            let unseen = (unseen.iter()).filter_map(|&number| self.find(number, &images));
+            let told: HashSet<usize> = (placed.iter().flatten().copied().chain(unseen))
+                .map(|image| image.index)
+                .collect();
+            loose = images.len() - told.len();
+        }
+        crate::visibility::left_out(out, "pictures", hidden);
+        let said = |n: usize, one: &str, many: &str| match n {
+            1 => format!("Left out a picture: {one}."),
+            _ => format!("Left out {n} pictures: {many}."),
+        };
+        if !lost.is_empty() {
+            out.field("incomplete", true);
+            out.warn(said(
+                lost.len(),
+                "a shape names it, but it cannot be read",
+                "shapes name them, but they cannot be read",
+            ));
+        }
+        if loose > 0 {
+            out.field("incomplete", true);
+            out.warn(said(
+                loose,
+                "the file does not say for certain on which slide it stands",
+                "the file does not say for certain on which slides they stand",
+            ));
+        }
+        Placed(placed)
+    }
+
+    /// The slides of the stream with the same pictures as a slide of office_oxide are that slide, or
+    /// copies of it that an earlier save left behind, or slides like it. A picture is taken off only
+    /// where all of them hide it; where none has those pictures, only if no shape that shows names it.
+    /// The mask depends on the pictures of a slide alone, so it is made once for each list of
+    /// pictures: many slides with the same pictures cost no more than one each.
     fn masks<'a>(
         &self,
         decks: impl Iterator<Item = &'a [usize]>,
-        images: usize,
         unseen: &HashSet<usize>,
     ) -> Vec<Vec<Option<Hide>>> {
         let refs: Vec<Vec<usize>> = (self.slides.iter())
@@ -228,7 +369,7 @@ impl Shapes {
                 (made.entry(deck))
                     .or_insert_with(|| {
                         let candidates = alike.get(deck).map(Vec::as_slice).unwrap_or_default();
-                        self.mask(deck, candidates, images, unseen)
+                        self.mask(deck, candidates, unseen)
                     })
                     .clone()
             })
@@ -241,7 +382,6 @@ impl Shapes {
         &self,
         deck: &[usize],
         candidates: &[usize],
-        images: usize,
         unseen: &HashSet<usize>,
     ) -> Vec<Option<Hide>> {
         let hide = |place: usize, index: usize| match candidates {
@@ -256,94 +396,33 @@ impl Shapes {
                 .flatten(),
         };
         (deck.iter().enumerate())
-            .filter(|&(_, &index)| index < images)
             .map(|(place, &index)| hide(place, index))
             .collect()
     }
 }
 
-/// Pictures by their bytes. They are kept by length, so that only a picture as long as one of them
-/// is looked at.
-#[derive(Default)]
-struct Leftovers(HashMap<usize, HashSet<Vec<u8>>>);
-
-impl Leftovers {
-    fn add(&mut self, data: &[u8]) {
-        let alike = self.0.entry(data.len()).or_default();
-        alike.insert(data.to_vec());
-    }
-    fn remove(&mut self, data: &[u8]) {
-        if let Some(alike) = self.0.get_mut(&data.len()) {
-            alike.remove(data);
+/// Add to `here` each picture that is not among those `before`, and to `units` what hides one.
+fn once(
+    named: &[Named],
+    before: &mut HashSet<usize>,
+    here: &mut Vec<usize>,
+    units: &mut HashSet<usize>,
+) {
+    before.extend(here.iter());
+    for &(number, hides) in named {
+        match hides {
+            Some(unit) => drop(units.insert(unit)),
+            None if before.insert(number) => here.push(number),
+            None => {}
         }
-    }
-    fn contains(&self, data: &[u8]) -> bool {
-        (self.0.get(&data.len())).is_some_and(|alike| alike.contains(data))
-    }
-    fn is_empty(&self) -> bool {
-        self.0.values().all(HashSet::is_empty)
-    }
-}
-
-/// What the slides of a deck hide, as office_oxide put them.
-#[derive(Default)]
-pub(crate) struct Unseen {
-    /// For each slide in the order of the deck, what hides each picture of its shapes.
-    slides: Vec<Vec<Option<Hide>>>,
-    /// The pictures that no shape which shows names. office_oxide puts those that no slide names
-    /// after the pictures of the last slide, and it takes the place of a picture in the list of
-    /// the document for its place in the `Pictures` stream: where the two differ, any of them can
-    /// stand on a slide that shows another one.
-    leftovers: Leftovers,
-}
-
-impl Unseen {
-    /// Take the pictures that do not show off a slide, and count them.
-    pub(crate) fn strip(&self, out: &mut Builder, slide: usize, elements: &mut Vec<Element>) {
-        let mask = self
-            .slides
-            .get(slide)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if mask.iter().all(Option::is_none) && self.leftovers.is_empty() {
-            return;
-        }
-        // office_oxide puts the pictures of the shapes of a slide after its text, in the order of
-        // the shapes; a slide that holds fewer is not as this was told.
-        let pictures = (elements.iter())
-            .filter(|element| matches!(element, Element::Image(image) if image.data.is_some()))
-            .count();
-        let mask = if pictures >= mask.len() { mask } else { &[] };
-        let (mut at, mut units, mut alone) = (0, HashSet::new(), 0);
-        elements.retain(|element| {
-            let Element::Image(image) = element else {
-                return true;
-            };
-            let Some(data) = &image.data else {
-                return true;
-            };
-            let mask = mask.get(at).copied().flatten();
-            let hide = mask.or_else(|| self.leftovers.contains(data).then_some(Hide::Picture));
-            at += 1;
-            match hide {
-                Some(Hide::Unit(unit)) => {
-                    units.insert(unit);
-                    false
-                }
-                Some(Hide::Picture) => {
-                    alone += 1;
-                    false
-                }
-                None => true,
-            }
-        });
-        crate::visibility::left_out(out, "pictures", units.len() + alone);
     }
 }
 
 pub(crate) struct DeckStreams {
     pub(crate) main: Vec<u8>,
     pics: Vec<u8>,
+    /// Whether office_oxide does not find these pictures.
+    apart: bool,
     pub(crate) current_user: Option<Vec<u8>>,
 }
 
@@ -359,62 +438,88 @@ impl DeckStreams {
 
 /// The main stream, optional Pictures stream, and optional Current User stream of the deck.
 pub(crate) fn streams(file: &mut CfbReader<impl Read + Seek>) -> Option<DeckStreams> {
-    let (main, pics, current_user) =
-        if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
-            let pics = file
-                .open_stream_by_path("PP97_DUALSTORAGE/Pictures")
-                .or_else(|_| file.open_stream("Pictures"))
-                .unwrap_or_default();
-            let current_user = file
-                .open_stream_by_path("PP97_DUALSTORAGE/Current User")
-                .or_else(|_| file.open_stream("Current User"))
-                .ok();
-            (main, pics, current_user)
-        } else {
-            let main = file.open_stream("PowerPoint Document").ok()?;
-            let pics = file.open_stream("Pictures").unwrap_or_default();
-            let current_user = file.open_stream("Current User").ok();
-            (main, pics, current_user)
-        };
+    if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
+        let own = file.open_stream_by_path("PP97_DUALSTORAGE/Pictures").ok();
+        let root = file.open_stream("Pictures").ok();
+        let apart = own.is_some() && own != root;
+        let current_user = file
+            .open_stream_by_path("PP97_DUALSTORAGE/Current User")
+            .or_else(|_| file.open_stream("Current User"))
+            .ok();
+        return Some(DeckStreams {
+            main,
+            pics: own.or(root).unwrap_or_default(),
+            apart,
+            current_user,
+        });
+    }
     Some(DeckStreams {
-        main,
-        pics,
-        current_user,
+        main: file.open_stream("PowerPoint Document").ok()?,
+        pics: file.open_stream("Pictures").unwrap_or_default(),
+        apart: false,
+        current_user: file.open_stream("Current User").ok(),
     })
 }
 
-/// Map each BLIP byte offset in the `Pictures` stream to its 0-based `BlipImage::index`,
-/// matching `office_oxide::cfb::blip::extract_blip_images`.
-fn picture_slots(pics: &[u8]) -> HashMap<u32, usize> {
-    let mut offsets = HashMap::new();
-    let mut pos = 0usize;
-    let mut slot = 0usize;
-    while pos + 8 <= pics.len() {
-        let ver_inst = u16::from_le_bytes([pics[pos], pics[pos + 1]]);
-        let rec_type = u16::from_le_bytes([pics[pos + 2], pics[pos + 3]]);
-        let rec_len =
-            u32::from_le_bytes([pics[pos + 4], pics[pos + 5], pics[pos + 6], pics[pos + 7]])
-                as usize;
-        let ver = ver_inst & 0x0F;
-        let data_start = pos + 8;
-        let data_end = data_start.saturating_add(rec_len).min(pics.len());
-        if rec_type == FBSE {
-            slot += 1;
-            pos = data_end;
-        } else if matches!(rec_type, 0xF01A..=0xF01F | 0xF029 | 0xF02A) {
-            if let Ok(off) = u32::try_from(pos) {
-                offsets.insert(off, slot);
+/// The pictures of the `Pictures` stream.
+#[derive(Default)]
+struct Stored<'a> {
+    pics: &'a [u8],
+    /// The place of each record as office_oxide counts them
+    /// (`office_oxide::cfb::blip::extract_blip_images`), by where it begins.
+    slots: HashMap<usize, usize>,
+    /// The pictures that entries of the list name and office_oxide does not come to, one behind the
+    /// other. Their places follow those of the others.
+    missed: Vec<u8>,
+    /// How many records have a place.
+    count: usize,
+}
+
+impl<'a> Stored<'a> {
+    fn read(pics: &'a [u8], apart: bool) -> Self {
+        let mut stored = Self {
+            pics,
+            ..Self::default()
+        };
+        let mut pos = 0;
+        while !apart && let Some((version, _, kind, body, next)) = record(pics, pos) {
+            // A picture has a digest and a tag at least.
+            if PICTURES.contains(&kind) && body.len() > 16 {
+                stored.slots.insert(pos, stored.count);
+            } else if version == 0xF && kind != FBSE {
+                pos += 8;
+                continue;
             }
-            slot += 1;
-            pos = data_end;
-        } else if ver == 0x0F {
-            pos = data_start;
-        } else {
-            slot += 1;
-            pos = data_end;
+            stored.count += 1;
+            pos = next;
         }
+        stored
     }
-    offsets
+
+    /// The place of the picture that an entry of the list names: a picture begins there, and it has
+    /// the size or the digest that the entry says.
+    fn slot(&mut self, offset: u32, size: u32, digest: &[u8]) -> Option<usize> {
+        let offset = offset as usize;
+        let (_, instance, _, body, next) =
+            record(self.pics, offset).filter(|record| PICTURES.contains(&record.2))?;
+        // A picture that was made smaller has the digest of the first one, too.
+        let mut digests = (body.as_chunks::<16>().0.iter()).take(1 + usize::from(instance & 1));
+        if next - offset != size as usize && !digests.any(|own| own == digest) {
+            return None;
+        }
+        if let Some(&slot) = self.slots.get(&offset) {
+            return Some(slot);
+        }
+        // Pictures that lie in one another are not read again and again.
+        let bytes = &self.pics[offset..next];
+        if self.missed.len() + bytes.len() > self.pics.len() {
+            return None;
+        }
+        self.missed.extend_from_slice(bytes);
+        self.slots.insert(offset, self.count);
+        self.count += 1;
+        Some(self.count - 1)
+    }
 }
 
 /// A record: its version, instance, type and body, and where the next one begins. A body that
@@ -476,6 +581,27 @@ fn pib(body: &[u8]) -> Option<usize> {
     let (_, _, value) =
         properties(table.into_iter()).find(|&(id, complex, _)| id == PIB && !complex)?;
     (value as usize).checked_sub(1)
+}
+
+/// The picture that fills a shape, counted from one, and whether the shape is the background of its
+/// slide. Patterns are none.
+fn fill(body: &[u8]) -> Option<(usize, bool)> {
+    let flags = (records(body).find(|record| record.2 == FSP))
+        .and_then(|record| record.3.get(4..6))
+        .unwrap_or(&[0, 0]);
+    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let (mut picture, mut kind, mut filled) = (0, 0, true);
+    for (property, complex, value) in properties(tables) {
+        match property {
+            FILL if !complex => picture = value as usize,
+            FILL_TYPE if !complex => kind = value,
+            FILL_FLAGS if !complex && value & USES_FILLED != 0 => filled = value & FILLED != 0,
+            _ => {}
+        }
+    }
+    let shows = filled && PICTURE_FILLS.contains(&kind) && flags[0] & 1 == 0;
+    let picture = picture.checked_sub(1).filter(|_| shows)?;
+    Some((picture, flags[1] & BACKGROUND != 0))
 }
 
 /// Whether a slide is hidden, as its `SlideShowSlideInfoAtom` says ([MS-PPT] 2.13.24).
@@ -590,16 +716,16 @@ fn group_zero_size(body: &[u8]) -> bool {
         .is_some_and(|record| shape_zero_size(record.3))
 }
 
-/// `masterIdRef` that a slide or title master follows when `fMasterObjects` (`flags & 1`) is set.
+/// `masterIdRef` that a slide or title master follows for `what`: its shapes or its background.
 /// `[MS-PPT] §2.5.2`: `geom`(4)@0, `rgPlaceholderTypes`(8)@4, `masterIdRef`(4)@12, `notesIdRef`(4)@16, `slideFlags`(2)@20.
-fn slide_master_ref(body: &[u8]) -> Option<u32> {
+fn slide_master_ref(body: &[u8], what: u16) -> Option<u32> {
     let (_, _, _, data) = records(body).find(|r| r.2 == SLIDE_ATOM)?;
     if data.len() < 22 {
         return None;
     }
     let master_id = u32::from_le_bytes(data[12..16].try_into().ok()?);
     let flags = u16::from_le_bytes(data[20..22].try_into().ok()?);
-    (flags & 0x0001 != 0 && master_id != 0).then_some(master_id)
+    (flags & what != 0 && master_id != 0).then_some(master_id)
 }
 
 fn user_edit_at(stream: &[u8], off: usize) -> Option<(u32, u32, u32)> {
@@ -705,7 +831,7 @@ fn parse_persist_dir(
     Some((map, doc_pid.unwrap_or(1), complete))
 }
 
-fn parse_bstore(shapes: &mut Shapes, body: &[u8], pic_slots: &HashMap<u32, usize>) {
+fn parse_bstore(shapes: &mut Shapes, body: &[u8], stored: &mut Stored) {
     shapes.has_bstore = true;
     let mut live = HashMap::new();
     let mut at = 0usize;
@@ -730,7 +856,7 @@ fn parse_bstore(shapes: &mut Shapes, body: &[u8], pic_slots: &HashMap<u32, usize
                 let size = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
                 let fo_delay = u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
                 if size > 0
-                    && let Some(&slot) = pic_slots.get(&fo_delay)
+                    && let Some(slot) = stored.slot(fo_delay, size, &entry[2..18])
                 {
                     live.insert(fbse_idx, slot);
                     shapes.bstore_all.entry(fbse_idx).or_default().push(slot);
@@ -780,7 +906,7 @@ struct WalkCtx {
 fn walk_container(
     shapes: &mut Shapes,
     units: &mut usize,
-    pic_slots: &HashMap<u32, usize>,
+    stored: &mut Stored,
     data: &[u8],
     base: usize,
     ctx: WalkCtx,
@@ -826,11 +952,13 @@ fn walk_container(
         );
         let (hidden, slide, zero_size, drawing, allow_shown) = match kind {
             BSTORE => {
-                parse_bstore(shapes, body, pic_slots);
+                parse_bstore(shapes, body, stored);
                 continue;
             }
             SLIDE => {
                 shapes.slides.push(Vec::new());
+                shapes.fills.push(Vec::new());
+                shapes.ground = slide_master_ref(body, MASTER_BACKGROUND).is_none();
                 let hides = slide_hidden(body).then_some(SLIDE_HIDES);
                 let next_hidden = hidden.or(hides);
                 (
@@ -881,8 +1009,17 @@ fn walk_container(
                         cut_off(&mut shapes.cropped, picture, crop);
                     }
                 }
-                if let (Some(slide), Some(picture)) = (slide, pib(body)) {
-                    shapes.slides[slide].push((picture, hides));
+                let fill = fill(body).and_then(|(picture, ground)| match ground {
+                    true => shapes.ground.then_some((picture, None)),
+                    false => (allow_shown && !none).then_some((picture, hides)),
+                });
+                let picture = pib(body).map(|picture| (picture, hides));
+                if let Some(slide) = slide {
+                    shapes.slides[slide].extend(picture);
+                    shapes.fills[slide].extend(fill);
+                } else {
+                    let picture = picture.filter(|_| allow_shown);
+                    shapes.masters.extend(picture.into_iter().chain(fill));
                 }
                 if !neighbours.is_empty() {
                     stack.push(Frame {
@@ -924,14 +1061,10 @@ fn walk_container(
 /// type, and other records are opened when they hold records, as office_oxide walks them.
 #[cfg(test)]
 fn walk(stream: &[u8]) -> Shapes {
-    walk_with_pictures(stream, &HashMap::new(), None)
+    walk_with_pictures(stream, &mut Stored::default(), None)
 }
 
-fn walk_with_pictures(
-    stream: &[u8],
-    pic_slots: &HashMap<u32, usize>,
-    current_user: Option<&[u8]>,
-) -> Shapes {
+fn walk_with_pictures(stream: &[u8], stored: &mut Stored, current_user: Option<&[u8]>) -> Shapes {
     let mut shapes = Shapes {
         drawing_complete: true,
         ..Shapes::default()
@@ -940,6 +1073,7 @@ fn walk_with_pictures(
 
     let directory = parse_persist_dir(stream, current_user);
     let saved = current_user.is_some() || directory.is_some();
+    shapes.unsaved = !saved;
     if let Some((persist, doc_pid, chain_ok)) = directory
         && let Some(&doc_off) = persist.get(&doc_pid)
         && let Some((0xF, DOCUMENT, doc_body, cut)) = named_record(stream, doc_off)
@@ -955,7 +1089,7 @@ fn walk_with_pictures(
         while let Some(buf) = doc_stack.pop() {
             for (cver, cinst, ckind, cbody) in records(buf) {
                 match ckind {
-                    BSTORE => parse_bstore(&mut shapes, cbody, pic_slots),
+                    BSTORE => parse_bstore(&mut shapes, cbody, stored),
                     SLIDE_LIST_WITH_TEXT => {
                         for (_, _, rkind, rbody) in records(cbody) {
                             if matches!(rkind, TEXT_CHARS | TEXT_BYTES)
@@ -1008,7 +1142,8 @@ fn walk_with_pictures(
 
         let mut live_offsets = HashSet::new();
         live_offsets.insert(doc_off);
-        let mut active_masters = HashSet::new();
+        // The masters whose shapes a slide shows, and those whose background.
+        let (mut active_masters, mut grounds) = (HashSet::new(), HashSet::new());
 
         // 1. Live slides (SlideListWithText instance 0).
         shapes.covered.complete = !live_slides.is_empty() && parts.len() == named;
@@ -1025,17 +1160,19 @@ fn walk_with_pictures(
             shapes.drawing_complete &= !cut;
             shapes.covered.spoken = shapes.covered.spoken || speaks(sbody, outline);
             shapes.slides.push(Vec::new());
+            shapes.fills.push(Vec::new());
             let idx = shapes.slides.len() - 1;
             let hides = slide_hidden(sbody).then_some(SLIDE_HIDES);
-            if hides.is_none()
-                && let Some(mid) = slide_master_ref(sbody)
-            {
-                active_masters.insert(mid);
+            let ground = slide_master_ref(sbody, MASTER_BACKGROUND);
+            shapes.ground = ground.is_none();
+            if hides.is_none() {
+                active_masters.extend(slide_master_ref(sbody, MASTER_OBJECTS));
+                grounds.extend(ground);
             }
             walk_container(
                 &mut shapes,
                 &mut units,
-                pic_slots,
+                stored,
                 sbody,
                 off + 8,
                 WalkCtx {
@@ -1048,21 +1185,25 @@ fn walk_with_pictures(
         }
 
         // Expand active masters transitively through title masters following a main master.
-        for _ in 0..MAX_MASTER_CHAIN {
-            let before = active_masters.len();
-            for &(pid, sid) in &live_masters {
-                if !active_masters.contains(&sid) {
-                    continue;
+        for (followed, what) in [
+            (&mut active_masters, MASTER_OBJECTS),
+            (&mut grounds, MASTER_BACKGROUND),
+        ] {
+            for _ in 0..MAX_MASTER_CHAIN {
+                let before = followed.len();
+                for &(pid, sid) in &live_masters {
+                    if !followed.contains(&sid) {
+                        continue;
+                    }
+                    if let Some(&off) = persist.get(&pid)
+                        && let Some((_, _, mbody, _)) = named_record(stream, off)
+                    {
+                        followed.extend(slide_master_ref(mbody, what));
+                    }
                 }
-                if let Some(&off) = persist.get(&pid)
-                    && let Some((_, _, mbody, _)) = named_record(stream, off)
-                    && let Some(parent_mid) = slide_master_ref(mbody)
-                {
-                    active_masters.insert(parent_mid);
+                if followed.len() == before {
+                    break;
                 }
-            }
-            if active_masters.len() == before {
-                break;
             }
         }
 
@@ -1077,11 +1218,13 @@ fn walk_with_pictures(
             }
             shapes.drawing_complete &= !cut;
             let active = active_masters.contains(&sid);
+            shapes.ground =
+                grounds.contains(&sid) && slide_master_ref(mbody, MASTER_BACKGROUND).is_none();
             let hides = (!active).then_some(SLIDE_HIDES);
             walk_container(
                 &mut shapes,
                 &mut units,
-                pic_slots,
+                stored,
                 mbody,
                 off + 8,
                 WalkCtx {
@@ -1093,6 +1236,8 @@ fn walk_with_pictures(
             );
         }
 
+        shapes.ground = false;
+
         // 3. Live notes (SlideListWithText instance 2): never shown on slides.
         for &pid in &live_notes {
             if let Some((off, (0xF, NOTES, nbody, _))) = part(pid)
@@ -1101,7 +1246,7 @@ fn walk_with_pictures(
                 walk_container(
                     &mut shapes,
                     &mut units,
-                    pic_slots,
+                    stored,
                     nbody,
                     off + 8,
                     WalkCtx {
@@ -1125,7 +1270,7 @@ fn walk_with_pictures(
                 walk_container(
                     &mut shapes,
                     &mut units,
-                    pic_slots,
+                    stored,
                     rbody,
                     at + 8,
                     WalkCtx {
@@ -1149,7 +1294,7 @@ fn walk_with_pictures(
     walk_container(
         &mut shapes,
         &mut units,
-        pic_slots,
+        stored,
         stream,
         0,
         WalkCtx {
@@ -1305,7 +1450,7 @@ mod tests {
         );
         let unseen = shapes.named.difference(&shapes.shown).copied().collect();
         let decks: [&[usize]; 4] = [&[0, 1], &[2], &[2, 3], &[9]];
-        let masks = shapes.masks(decks.into_iter(), 4, &unseen);
+        let masks = shapes.masks(decks.into_iter(), &unseen);
         assert_eq!(
             masks,
             [
@@ -1313,8 +1458,7 @@ mod tests {
                 vec![Some(Hide::Unit(4))],
                 // No slide of the stream has these pictures: one that nothing shows is taken off.
                 vec![Some(Hide::Picture), None],
-                // office_oxide leaves out a picture that is not in the file.
-                vec![],
+                vec![None],
             ]
         );
     }
@@ -1333,10 +1477,44 @@ mod tests {
         };
         let decks = vec![[0usize]; slides];
         LOOKED.set(0);
-        let masks = shapes.masks(decks.iter().map(<[usize; 1]>::as_slice), 1, &HashSet::new());
+        let masks = shapes.masks(decks.iter().map(<[usize; 1]>::as_slice), &HashSet::new());
         assert_eq!(LOOKED.get(), slides);
         assert_eq!(masks.len(), slides);
         assert!(masks.iter().all(|mask| mask == &[Some(Hide::Unit(1))]));
+    }
+
+    #[test]
+    fn pictures_that_lie_in_one_another_are_copied_once() {
+        // Ten thousand records that each hold all that follow, and a list with an entry for each.
+        let (count, tail) = (10_000, [7u8; 64]);
+        let mut pics = Vec::new();
+        for at in 0..count {
+            pics.extend(header(
+                PICTURES[4],
+                8 * (count - at - 1) + tail.len(),
+                0x6E0,
+                0,
+            ));
+        }
+        pics.extend(tail);
+        let mut stored = Stored::read(&pics, false);
+        let slots: Vec<_> = (0..count)
+            .map(|at| stored.slot(8 * at as u32, (pics.len() - 8 * at) as u32, &[1; 16]))
+            .collect();
+        // The first one is where a walk through the stream comes to.
+        assert_eq!(slots[..3], [Some(0), Some(1), None]);
+        assert_eq!(slots.iter().flatten().count(), 2);
+        assert_eq!(stored.missed.len(), pics.len() - 8);
+        // Neither the size nor the digest, no picture, behind the stream.
+        for (offset, size) in [
+            (0, 9),
+            (pics.len() - 60, 60),
+            (pics.len(), 0),
+            (usize::MAX, 9),
+        ] {
+            assert_eq!(stored.slot(offset as u32, size, &[1; 16]), None);
+        }
+        assert_eq!(stored.slot(0, 9, &pics[8..24]), Some(0));
     }
 
     #[test]
