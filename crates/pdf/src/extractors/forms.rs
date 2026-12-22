@@ -56,7 +56,7 @@ pub const TURNED: &str = "DocTwillTurned";
 /// Fields that are read on a page, at most.
 const MAX_FIELDS: usize = 20_000;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
-const MAX_LOOKS: usize = 1 << 24;
+pub(crate) const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
 /// something without any word.
@@ -259,6 +259,19 @@ impl PdfDocument {
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
+    /// Where the first line of a note is painted, and in which size. The rectangle of a note is
+    /// often far larger than its letters.
+    pub(crate) fn place_of_note(
+        &self,
+        page: usize,
+        note: &Dict,
+        rect: &Rect,
+        looks: &mut usize,
+    ) -> Option<(Rect, f32)> {
+        let words = look::in_one_piece(self.painted_lines(page, note, rect, looks))?;
+        let (left, right) = words.across?;
+        let y = words.middle - 0.3 * words.size;
+        Some((Rect::new(left, y, right - left, words.size), words.size))
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.

@@ -8767,6 +8767,7 @@ impl PdfDocument {
 
         let mut spans: Vec<TextSpan> = Vec::new();
         let base_sequence = 2_000_000usize; // sort after widget spans
+        let mut looks = crate::extractors::forms::MAX_LOOKS;
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
             let Some(annot) = self.deref_object(annot_obj) else {
@@ -8869,6 +8870,9 @@ impl PdfDocument {
                 }
                 _ => continue,
             };
+            // Modified by DocTwill: the note stands where its letters are painted.
+            let painted = self.place_of_note(page_index, &dict, &rect, &mut looks);
+            let (rect, font_size) = painted.unwrap_or((rect, 12.0));
 
             spans.push(TextSpan {
                 provenance: None,
@@ -8876,7 +8880,7 @@ impl PdfDocument {
                 text,
                 bbox: rect,
                 font_name: String::new(),
-                font_size: 12.0,
+                font_size,
                 font_weight: crate::layout::text_block::FontWeight::Normal,
                 is_italic: false,
                 is_monospace: false,

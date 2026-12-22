@@ -682,3 +682,15 @@ def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):
     assert "☐ Income tax ☒ without the last payment ☐ Sales tax ☐ without the last payment ☐ Tax on wages" in read
 
 
+def test_a_note_stands_where_it_is_painted(tmp_path):
+    """The rectangle of the note reaches down to the line of the signature beside it."""
+    signed = ["Signed by Anna Berg", "Date: 2026.12.01", "Place: Oslo"]
+    own = "".join(f"BT /F 8 Tf 2 {28 - 10 * n} Td ({line}) Tj ET\n" for n, line in enumerate(signed))
+    signature = text(72, 676, 120, " ".join(signed), look=60, height=38)
+    note = "<</Type/Annot/Subtype/FreeText/F 4/Rect[190 704 360 724]/DA(/Helv 12 Tf 0 g)/Contents(Number: 7-258)/AP<</N 61 0 R>>>>"
+    looks = {60: look(own, 120, 38), 61: look("BT /F 12 Tf 2 9 Td (Number: 7-258) Tj ET", 170, 20)}
+    words = [HEAD, (72, 640, 10, "Page of the register")]
+    read = said(form(tmp_path / "note.pdf", words, [signature, note], more=looks))
+    assert read == " ".join(["Application Number: 7-258", *signed, "Page of the register"])
+
+
