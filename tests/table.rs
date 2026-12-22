@@ -435,6 +435,39 @@ fn a_wide_table_stands_in_groups_of_columns() {
     }
 }
 
+/// Long texts in few columns: what each row says stays together where its label is that of others too.
+#[test]
+fn rows_with_one_label_stay_whole() {
+    let mut book = "Fund,Who can ask for it and until when,What it pays,Where to ask".to_owned();
+    for r in 0..6 {
+        let who =
+            format!("Yards of group {r} on the river that were closed in month {r} ").repeat(2);
+        let pays = format!("Up to {r} crowns for each day without work in the yard ").repeat(3);
+        book += &format!("\nHelp for yards,{who},{pays},the office of the harbour");
+    }
+    let doc = load("a.csv", &book);
+    let measure = |text: &str| text.len().div_ceil(3);
+    for unit in [0, 160] {
+        let room = Room {
+            size: 240,
+            measure: &measure,
+            bytes: true,
+        };
+        let style = Style {
+            rule: true,
+            unit,
+            ..Style::default()
+        };
+        let pieces = table_pieces(&doc, 0, &room, style).unwrap();
+        for r in 0..6 {
+            let who = format!("group {r}");
+            let pays = format!("{r} crowns");
+            let lines = || pieces.iter().flat_map(|piece| piece.text.lines());
+            assert!(lines().any(|line| line.contains(&who) && line.contains(&pays)));
+        }
+    }
+}
+
 /// Every size holds, and no word of the table gets lost.
 #[test]
 fn any_size_shows_the_whole_table() {

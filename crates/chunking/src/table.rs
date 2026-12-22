@@ -26,6 +26,9 @@ const SMALL: usize = 8;
 /// The most characters of a name that count where a search unit holds the names of some columns: the
 /// unit shortens longer ones.
 const NAME: usize = 40;
+/// Where no label tells the rows apart, a group of columns for a search unit has at least so many
+/// values on average: a row is then known by them.
+const VALUES: usize = 3;
 /// No table repeats so much that its passages hold more than four times its own text and this.
 const MOST: usize = 32 << 20;
 
@@ -776,7 +779,8 @@ impl<'a> Filler<'a> {
                 true => widths.groups(labels, unit),
                 false => Vec::new(),
             };
-            if groups.len() > 1 {
+            let values = (labels..all.end).filter(|&c| own(c)).count();
+            if groups.len() > 1 && (values >= groups.len() * VALUES || sample.apart(labels)) {
                 let (names, cells) = widths.of(0..labels);
                 let repeated = widths.size(names + cells) * (groups.len() - 1);
                 // One below the other, if that leaves room for more than one row.

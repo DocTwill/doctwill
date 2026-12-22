@@ -119,10 +119,9 @@ def test_chunks_of_a_layout_keep_the_whole_width(tmp_path):
 
 
 def test_the_line_below_a_long_first_row_is_no_unit(tmp_path):
-    words = "river stone copper quiet harbour " * 120
-    (tmp_path / "a.html").write_text(
-        f"<h1>Yard</h1><p>Goods</p><table><tr><td>{words}</td><td>{words}</td></tr></table>"
-    )
-    (item,) = doctwill.ingest(tmp_path / "a.html")
-    parts = [p["text"][slice(*unit["span"])] for p in item.chunks for unit in p.units]
-    assert len(parts) > 3 and all("river" in part for part in parts)
+    for length in range(50, 90, 4):
+        cell = f"<td>{'river stone copper quiet harbour ' * length}</td>"
+        (tmp_path / "a.html").write_text(f"<h1>Yard</h1><p>Goods</p><table><tr>{cell}{cell}</tr></table>")
+        (item,) = doctwill.ingest(tmp_path / "a.html")
+        parts = [p["text"][slice(*unit["span"])] for p in item.chunks for unit in p.units]
+        assert len(parts) > 2 and all(any(c.isalpha() for c in part) for part in parts), length
