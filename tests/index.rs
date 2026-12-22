@@ -219,7 +219,13 @@ fn raised_and_lowered_text_stands_as_people_type_it() {
             "`<sup>` raises, as in 10<sup>3</sup>, `a<sup>b</sup>`",
             "`<sup>` raises, as in 10^3, `a<sup>b</sup>`",
         ),
-        ("a `b<sup>2</sup>", "a `b<sup>2</sup>"),
+        // Backticks that never close open none.
+        ("O`ahu, 1837<sup>9</sup> m<sup>2</sup>", "O`ahu, 1837^9 m2"),
+        ("1<sup>`2</sup>, 3", "1^`2, 3"),
+        (
+            "2011`/12<sup>p</sup>, ``a<sup>b</sup>`` and 10<sup>3</sup>```",
+            "2011`/12^p, ``a<sup>b</sup>`` and 10^3```",
+        ),
         ("x<sup>2 and 5<sub>", "x<sup>2 and 5<sub>"),
     ] {
         assert_eq!(index_text(text), expected, "{text}");

@@ -7,8 +7,8 @@ use memchr::memmem;
 use std::{collections::HashSet, ops::Range};
 
 /// sprmCIss, sprmCHpsPos, sprmCIstd and sprmCHps ([MS-DOC] §2.6.1).
-const SCRIPT: u16 = 0x2a48;
-const SHIFT: u16 = 0x4845;
+pub(super) const SCRIPT: u16 = 0x2a48;
+pub(super) const SHIFT: u16 = 0x4845;
 const STYLE: u16 = 0x4a30;
 const SIZE: u16 = 0x4a43;
 /// Half points of text whose run states no size.
