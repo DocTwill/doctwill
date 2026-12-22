@@ -20,6 +20,7 @@ Covers:
 """
 
 import re
+import time
 import zlib
 
 import doctwill
@@ -383,6 +384,36 @@ WIDE_FONT = {
         b"endcmap end end"
     ),
 }
+
+
+def _wide(x, y, text):
+    """The same with a font of two bytes for each letter, and the words where the test finds them."""
+    return f"% {text}\nBT /F2 12 Tf {x} {y} Td {_hex(text)} Tj ET\n"
+
+
+def _named_cmap(name, ordering, first):
+    """A font that only the name of its CMap describes. The widths of the letters are given from the CID `first` on."""
+    return {
+        6: f"<</Type/Font/Subtype/Type0/BaseFont/Song/Encoding/{name}/DescendantFonts[7 0 R]>>",
+        7: "<</Type/Font/Subtype/CIDFontType0/BaseFont/Song/DW 1000/FontDescriptor 8 0 R"
+        f"/W[{first}[{'500 ' * 95}]]/CIDSystemInfo<</Registry(Adobe)/Ordering({ordering})/Supplement 0>>>>",
+        8: "<</Type/FontDescriptor/FontName/Song/Flags 4/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 900"
+        "/Descent -200/CapHeight 700/StemV 80>>",
+    }
+
+
+# The same font without a width for all letters. Those of each letter are in an object of their own.
+LISTED_FONT = WIDE_FONT | {
+    7: WIDE_FONT[7].replace("/DW 600", "/W[32 10 0 R]"),
+    10: f"[{'500 ' * 95}]",
+}
+
+# As wide as the page if a letter takes half of the size, and twice as wide if it takes all of it.
+LONG_LINE = " ".join(
+    f"SEEN_{word}" for word in ("one", "two", "three", "four", "five", "six", "seven", "eight")
+)
+# Words of narrow letters. In Times they take 281 of the page at a size of 12, and 416 if every letter is 550 wide.
+NARROW_LINE = " ".join(f"SEEN_{word}" for word in ("illitillit", "tillitilli", "littlelilt", "filtifilti"))
 # The words of the second and third mark, in the tree of the document.
 TREE = {
     6: "<</Type/StructTreeRoot/K[7 0 R]/ParentTree<</Nums[0[8 0 R 9 0 R 10 0 R]]>>>>",
@@ -391,8 +422,36 @@ TREE = {
     9: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 1/ActualText(LEAK_tree)>>",
     10: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 2/ActualText(SEEN_tree)>>",
 }
+
+
+def _halves(border, *parts):
+    """The same content painted through the left and through the right part of the page."""
+    left, right = parts if len(parts) == 2 else parts * 2
+    return f"q 0 0 {border} 792 re W n\n{left}Q\nq {border} 0 {612 - border} 792 re W n\n{right}Q\n"
+
+
+def _part(x, y, text, first, last):
+    """Some letters of a text at their place. Each is 7.2 wide."""
+    return f"BT /F2 12 Tf {x + 7.2 * first:.1f} {y} Td {_hex(text[first:last])} Tj ET\n"
+
+
+def _pieces(x, y, text, count=8):
+    """A text as a page without transparency paints it: again and again, each time the letters that one more
+    part of the page meets, through a clip of small squares."""
+    parts = [(i % 3, len(text) - i % 4) for i in range(count)]
+    squares = [""] * count
+    for a in range(12 * len(text)):
+        holders = [i for i, (first, last) in enumerate(parts) if first <= a // 12 < last]
+        for b in range(25):
+            square = f"{x + a * 0.6:.1f} {y - 3 + b * 0.6:.1f} 0.6 0.6 re\n"
+            squares[holders[(a + 3 * b) % len(holders)]] += square
+    paint = zip(squares, parts)
+    return f"% {text}\n" + "".join(f"q {clip}W n\n{_part(x, y, text, *part)}Q\n" for clip, part in paint)
+
+
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
+SHEET = "1 g 0 0 612 792 re f 0 g\n"
 STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
 LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
 CROP = "/CropBox[100 100 500 700]"
@@ -428,9 +487,89 @@ UNSEEN = {
         + _t(72, 600, "SEEN_white"),
     ),
     "white on white strips": (BODY + "1 g\n" + "".join(STRIPS) + _t(72, 600, "LEAK_white"),),
+    "white on a shading of lines": (
+        BODY
+        + "q 0.6 w "
+        + "".join(f"{0.2 + i / 200} G 60 {590 + i / 2} m 300 {590 + i / 2} l S\n" for i in range(60))
+        + "1 G "
+        + "".join(f"60 {550 + i / 2} m 300 {550 + i / 2} l S\n" for i in range(60))
+        + "0 G 60 503 m 300 503 l S 60 506 m 300 506 l S Q 1 g\n"
+        + _t(72, 600, "SEEN_shaded")
+        + _t(72, 560, "LEAK_white")
+        + _t(72, 500, "LEAK_ruled"),
+    ),
     "no ink of a spot colour": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
         "/ColorSpace<</C[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]>>",
+    ),
+    "a spot colour that is given in Lab": (
+        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
+        "/ColorSpace<</C[/Separation/Spot 6 0 R<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[15 -2 -34]/N 1>>]>>",
+        "",
+        {6: "[/Lab<</WhitePoint[.9642 1 .8249]/Range[-128 127 -128 127]>>]"},
+    ),
+    "colours in Lab": (
+        BODY
+        + "/C cs 100 0 0 scn\n"
+        + _t(72, 600, "LEAK_white")
+        + "99 90 0 scn\n"
+        + _t(72, 580, "LEAK_over")
+        + "20 9 -50 scn\n"
+        + _t(72, 560, "SEEN_blue")
+        + "70 0 60 scn\n"
+        + _t(72, 540, "SEEN_ochre"),
+        "/ColorSpace<</C[/Lab<</WhitePoint[.9642 1 .8249]/Range[-50 0 -128 127]>>]>>",
+    ),
+    "a word before a row of dots that the cell cuts": (
+        BODY
+        + "q 70 590 200 20 re W n "
+        + _t(72, 600, "SEEN_word" + "." * 200)
+        + _t(100, 580, "LEAK_below")
+        + "Q\nq 70 550 41 20 re W n "
+        + _t(72, 560, "LEAK_cut_in_the_middle_of_the_word" + "." * 3 + "end")
+        + "Q\n",
+    ),
+    "a palette of colours in Lab": (
+        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_white") + "1 scn\n" + _t(72, 580, "SEEN_dark"),
+        "/ColorSpace<</C[/Indexed[/Lab<</WhitePoint[.9642 1 .8249]/Range[-128 127 -128 127]>>]1<FF8080268080>]>>",
+    ),
+    "letters that the name of a CMap tells": (
+        BODY + _wide(72, 600, LONG_LINE) + _wide(595, 580, "LEAK_off"),
+        "",
+        "",
+        _named_cmap("UniCNS-UCS2-H", "CNS1", 1),
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "letters of half a width in a CMap with a name": (
+        BODY + f"BT /F2 12 Tf 72 600 Td ({LONG_LINE}) Tj ET\nBT /F2 12 Tf 595 580 Td (LEAK_off) Tj ET\n",
+        "",
+        "",
+        _named_cmap("90ms-RKSJ-H", "Japan1", 231),
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "letters with their widths in an object of their own": (
+        BODY + _wide(72, 600, LONG_LINE) + _wide(595, 580, "LEAK_off"),
+        "",
+        "",
+        LISTED_FONT,
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "a font without widths in a cell": (
+        BODY
+        + f"q 70 595 290 14 re W n BT /F2 12 Tf 72 600 Td ({NARROW_LINE}) Tj ET\n"
+        + "BT /F2 12 Tf 362 600 Td (LEAK_off) Tj ET Q\n",
+        "",
+        "",
+        {6: "<</Type/Font/Subtype/Type1/BaseFont/timesi/Encoding/WinAnsiEncoding>>"},
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
     ),
     "white on a sign of a symbol font": (
         BODY
@@ -571,6 +710,144 @@ UNSEEN = {
         None,
         "",
         "0 0 61 79",
+    ),
+    # A page painted in two halves. The border cuts the third letter after the line.
+    "two halves": (BODY + _halves(121, _t(72, 600, "SEEN_halves")),),
+    "two halves with most in the first": (BODY + _halves(133, _t(72, 600, "SEEN_halves")),),
+    "two halves with most in the second": (BODY + _halves(92, _t(72, 600, "SEEN_halves")),),
+    "two halves of a dark page": (
+        BODY + _halves(121, "0.1 g 0 580 612 40 re f 1 g\n" + _t(72, 600, "SEEN_halves")),
+    ),
+    "two halves in white": (BODY + "1 g\n" + _halves(121, _t(72, 600, "LEAK_halves")),),
+    "two halves under a bar": (BODY + _halves(121, _t(72, 600, "LEAK_halves")) + "60 590 300 24 re f\n",),
+    "two halves under a bar for the second word": (
+        BODY + _halves(150, _t(72, 600, "SEEN_a LEAK_b")) + "115 590 300 24 re f\n",
+    ),
+    "two halves under a bar for the end of a word": (
+        BODY + _halves(121, _t(72, 600, "SEEN_abcdef.LEAK")) + "151 590 80 24 re f\n",
+    ),
+    "a bar before the second half": (
+        BODY
+        + "q 0 0 121 792 re W n\n"
+        + _t(72, 600, "LEAK_halves")
+        + "Q 60 590 300 24 re f q 121 0 491 792 re W n\n"
+        + _t(72, 600, "LEAK_halves")
+        + "Q\n",
+    ),
+    "the same half twice": (
+        BODY + ("q 60 590 55 30 re W n\n" + _t(72, 600, "SEEN_a LEAK_cut off") + "Q\n") * 2,
+    ),
+    # The second font shows other letters for the same bytes. The border lies
+    # in the middle of the first word, so neither copy shows most of it.
+    "two halves in two fonts of one name": (
+        BODY
+        + _halves(98, _t(72, 600, "abc_LEAK"), _t(72, 600, "abc_LEAK").replace("/F1", "/F2"))
+        + _halves(121, _t(72, 580, "SEEN_halves"), _t(72, 580, "SEEN_halves").replace("/F1", "/F3")),
+        "",
+        "",
+        {
+            6: "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Type/Encoding"
+            "/BaseEncoding/WinAnsiEncoding/Differences[65/E 75/N 76/S]>>>>",
+            7: FONT,
+        },
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R/F3 7 0 R",
+    ),
+    "three strings through three clips": (
+        BODY
+        + "% SEEN_three\nq 0 0 100 792 re W n\n"
+        + _part(72, 600, "SEEN_three", 0, 7)
+        + "Q\n"
+        + "q 100 0 22 792 re W n\n"
+        + _part(72, 600, "SEEN_three", 3, 10)
+        + "Q\n"
+        + "q 122 0 490 792 re W n\n"
+        + _part(72, 600, "SEEN_three", 5, 10)
+        + "Q\n",
+        "",
+        "",
+        WIDE_FONT,
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "two halves, one as a picture in the form of the letters": (
+        BODY
+        + "q 0 0 92 792 re W n BT 7 Tr /F1 12 Tf 72 600 Td (SEEN_halves) Tj ET 0 0.3 0 rg 60 590 300 30 re f Q\n"
+        + "q 92 0 520 792 re W n\n"
+        + _t(72, 600, "SEEN_halves")
+        + "Q\n",
+    ),
+    "a scan on a white sheet over its text": (
+        BODY + SHEET + "q 612 0 0 792 0 -0.4 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a scan in strips on a white sheet over its text": (
+        BODY + SHEET + "".join(f"q 612 0 0 99 0 {693 - 99 * i} cm /X1 Do Q\n" for i in range(8)),
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a black bar under the white sheet of a scan": (
+        BODY
+        + _t(72, 600, "LEAK_barred")
+        + "0 g 70 595 200 20 re f\n"
+        + SHEET
+        + "q 612 0 0 792 0 0 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "pictures on a white sheet over an old page": (
+        _t(72, 600, "LEAK_old")
+        + _t(72, 200, "LEAK_older")
+        + SHEET
+        + "q 612 0 0 300 0 450 cm /X1 Do Q q 612 0 0 200 0 100 cm /X1 Do Q\n"
+        + _t(72, 400, "SEEN_new"),
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a picture that shines through on a white sheet over an old page": (
+        _t(72, 600, "LEAK_old") + SHEET + "q 612 0 0 792 0 0 cm /X1 Do Q\n" + _t(72, 400, "SEEN_new"),
+        FORM,
+        "",
+        {
+            6: _picture(200).replace(b"/DeviceGray", b"/DeviceGray/SMask 7 0 R", 1),
+            7: _picture(100),
+        },
+    ),
+    "an address across the edge": (
+        BODY
+        + "q 72 590 300 30 re W n\n"
+        + _t(
+            72, 600, "SEEN_at.example.org/a/long/way/to/the/page/of/a/list/that/goes/on/and/on/up/to/the/LEAK"
+        )
+        + "Q\n",
+    ),
+    "many small pieces": (
+        BODY + _pieces(72, 600, "SEEN_pieces") + _pieces(72, 560, "LEAK_pieces") + "60 550 300 24 re f\n",
+        "",
+        "",
+        WIDE_FONT,
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "many small pieces that show": (
+        BODY + _pieces(72, 600, "SEEN_pieces"),
+        "",
+        "",
+        WIDE_FONT,
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "other words in the second half": (
+        BODY + _halves(121, _t(72, 600, "SEEN_a LEAK_a"), _t(72, 600, "LEAK_b SEEN_b")),
     ),
     # Not painted at all, and no picture that shows it.
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
@@ -734,6 +1011,34 @@ def test_pages_of_unusual_files_hide_their_text_too(tmp_path, tree, trailer):
     _write_pdf(path, {n: o.encode() if isinstance(o, str) else o for n, o in objects.items()})
     path.write_bytes(path.read_bytes().replace(b"trailer\n<<", b"trailer\n<<" + trailer.encode()))
     _assert_no_leak(path, ["SEEN_first", "SEEN_last"])
+
+
+def test_a_large_drawing_is_followed_to_its_end(tmp_path):
+    """Triangles over half of the words, as many as in a printed magazine, and one over the rest."""
+    words = "".join(_t(10 + i % 58 * 10, 10 + i // 58 * 5, "LEAK", 4) for i in range(8700))
+    half = "0.5 g " + "3 3 m 600 3 l 600 780 l h f\n" * 100 + "3 3 m 3 780 l 600 780 l h f\n"
+    path = _page(tmp_path / "large.pdf", words + half + "0 g " + _t(72, 400, "SEEN_after", 12))
+    _assert_no_leak(path, ["SEEN_after"])
+    assert not doctwill.load(path).metadata.get("incomplete")
+
+
+def test_a_drawing_with_a_state_and_a_colour_for_each_line_is_quick(tmp_path):
+    """A plan of a building took 19 seconds, because each name was looked up in a copy of all of them."""
+    count = 16_000
+    lines = "".join(f"q /G{i} gs /C{i} cs 0 scn 9 9 m 9 {9 + i % 700} l S Q\n" for i in range(count))
+    path = _page(
+        tmp_path / "names.pdf",
+        _t(72, 600, "SEEN_before") + lines + _t(72, 580, "SEEN_after") + "1 g " + _t(72, 560, "LEAK_white"),
+        "/ExtGState 6 0 R/ColorSpace 7 0 R",
+        more={
+            6: f"<<{''.join(f'/G{i}<</CA 1>>' for i in range(count))}>>",
+            7: f"<<{''.join(f'/C{i}/DeviceGray' for i in range(count))}>>",
+        },
+    )
+    start = time.process_time()
+    text = doctwill.load(path).content
+    assert time.process_time() - start < 3
+    assert "SEEN_before" in text and "SEEN_after" in text and "LEAK" not in text
 
 
 def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):

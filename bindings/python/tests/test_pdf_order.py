@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 import doctwill
+import pytest
 from test_pdf_characters import stream, write
 
 H = 792
@@ -369,6 +370,20 @@ def test_two_narrow_columns_painted_across_the_page_are_read_one_after_the_other
     text, _ = read(tmp_path / "narrow.pdf", content)
     assert "|" not in text, text
     assert key(" ".join(left)) + key(" ".join(right)) in key(text), text
+
+
+@pytest.mark.parametrize("across", [True, False], ids=["across", "one after the other"])
+@pytest.mark.parametrize("columns", [1, 2])
+def test_a_line_that_ends_with_a_space_gets_no_second_one(tmp_path, columns, across):
+    texts = [[line + " " for line in column(17 * c)] for c in range(columns)]
+    lines = [
+        t(60 + 260 * c, 90 + 11 * n, line) for c, text in enumerate(texts) for n, line in enumerate(text)
+    ]
+    if across:
+        lines = [line for n in range(len(texts[0])) for line in lines[n :: len(texts[0])]]
+    text, _ = read(tmp_path / "a.pdf", b"".join(lines))
+    assert key(" ".join(line for text in texts for line in text)) in key(text), text
+    assert "  " not in text
 
 
 def codes(rows, cols, code, across=True):
