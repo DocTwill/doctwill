@@ -84,6 +84,20 @@ def test_code_lines_join_and_a_rule_without_words_does_not_cut_them():
     assert len(graph.chunks(500)) == 6
 
 
+def test_an_empty_table_with_merged_cells_goes_like_one_without():
+    # Without a value, the addresses of its cells say nothing.
+    for table in (
+        "|  |  |\n| --- | --- |\n|  |  |",
+        "R1C1:R1C3=\nR2C1= | R2C2:R2C3=",
+        "R1C1:R1C3=* * *\nR2C1=+)",
+    ):
+        graph = DocumentGraph("modulo.docx", "d")
+        graph.add("normal", "Nome e cognome:", {})
+        graph.add("table", table, {})
+        graph.add("normal", "Firma:", {})
+        assert [c.text for c in graph.chunks(500, pack_neighbors=True)] == ["Nome e cognome:\nFirma:"]
+
+
 def test_signs_that_are_text_stay_and_only_drawn_rules_go():
     kept = ["Poll", "⠓⠑⠇⠇⠕ ⠺⠕⠗⠇⠙", "∀ ∃ ∈ → ≥", "👍👍👎", "★★★★☆", "☑ ☐ ☑", "$ € ¥", "♪ ♫ 𝄞", "< >", "End"]
     drawn = [

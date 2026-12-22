@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._index import _ADDRESS
 from ._line_budget import LineBudget
 from ._merged import title_lines
 
@@ -26,6 +27,8 @@ _ALONE = frozenset(
 # These join only parts of themselves.
 _WHOLE = frozenset({"table", "chart", "image"})
 _RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
+# A letter that no cell address holds: a quick look that spares nearly every table the search for addresses.
+_WORD = re.compile(r"[^\W\d_RC]")
 # Signs of ASCII that draw rules besides punctuation: = ~ + | ^ `.
 _DRAWING = frozenset("=~+|^`")
 
@@ -40,6 +43,9 @@ def join(graph, chunks, max_size, measure):
         area = _area(lookup, chunk)
         head = _head(lookup, chunk)
         body = chunk.text if head is None else chunk.text.partition("\n")[2]
+        if area is not None and area[0] == "part" and not _WORD.search(body):
+            # An empty table with merged cells says no more than one that is only drawn.
+            body = _ADDRESS.sub("", body)
         parts.append((chunk, area, head, area is not None and _drawn(body)))
     # A rule goes, unless the document has nothing else.
     if all(rule for *_, rule in parts):
