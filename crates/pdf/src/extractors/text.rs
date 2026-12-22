@@ -240,6 +240,8 @@ use std::sync::{Arc, Weak};
 mod drop_initial;
 #[path = "scripts.rs"]
 mod scripts;
+#[path = "traced.rs"]
+mod traced;
 
 /// Source of a space decision in the unified pipeline.
 ///
@@ -4616,6 +4618,7 @@ impl<'doc> TextExtractor<'doc> {
         self.sort_spans_by_reading_order();
 
         // Deduplicate overlapping spans
+        traced::drop_copies(&mut self.spans);
         self.deduplicate_overlapping_spans();
 
         // Merge adjacent spans on the same line to reconstruct complete words
