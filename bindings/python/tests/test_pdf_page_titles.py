@@ -8,10 +8,10 @@ from doctwill.layout import read_layout
 from test_pdf_characters import stream, write
 from test_pdf_paint import canvas, width
 
-WORDS = (
+STORY = (
     "the mine at the river sold more ore than in the year before while the works in the north stood still for"
     " most of the summer and the port took in the rest of the metal for the makers of wire and tube"
-).split()
+)
 YEARS = ["Main figures of the year", "2026", "2027", "2028", "2029"]
 ROWS = ["Output of the mines", "Imports of ore", "Exports of metal", "Sales from stock", "Use in the country"]
 COLUMNS = (50, 330, 390, 450, 510)
@@ -19,7 +19,7 @@ COLUMNS = (50, 330, 390, 450, 510)
 
 def lines(count, room, start=0):
     """Lines of running text that fill a column."""
-    words = itertools.islice(itertools.cycle(WORDS), start, None)
+    words = itertools.islice(itertools.cycle(STORY.split()), start, None)
     word = next(words)
     for _ in range(count):
         line = []
@@ -44,7 +44,9 @@ def title(page, x, y, words, size=13):
 
 
 def figures(page, y, first):
-    for r, row in enumerate([YEARS, *([name, *(first + 9 * r + k for k in range(4))] for r, name in enumerate(ROWS))]):
+    for r, row in enumerate(
+        [YEARS, *([name, *(first + 9 * r + k for k in range(4))] for r, name in enumerate(ROWS))]
+    ):
         page.setFont("Helvetica-Bold" if r == 0 else "Helvetica", 10)
         for x, value in zip(COLUMNS, row, strict=True):
             page.drawString(x, y, str(value))
@@ -71,7 +73,10 @@ def tagged(path, pages):
                 kids = f"[{' '.join(f'{add(*part, number)} 0 R' for part in inner)}]"
             else:
                 kids = next(marks)
-                shown = (f"BT /{'FB'[bold]} {size} Tf {x} {y} Td ({words}) Tj ET" for x, y, size, bold, words in inner)
+                shown = (
+                    f"BT /{'FB'[bold]} {size} Tf {x} {y} Td ({words}) Tj ET"
+                    for x, y, size, bold, words in inner
+                )
                 content.append(f"/{tag}<</MCID {kids}>>BDC {' '.join(shown)} EMC")
             objects[number] = f"<</Type/StructElem/S/{tag}/P {parent} 0 R/Pg {sheet} 0 R/K {kids}>>".encode()
             return number
@@ -102,8 +107,13 @@ def table(y, columns, rows, right=False):
     """A tagged table. Its values can end below each other."""
     found = []
     for r, row in enumerate(rows):
-        places = (x - (round(width(str(v))) if right and c else 0) for c, (x, v) in enumerate(zip(columns, row, strict=True)))
-        cells = [("TD" if r else "TH", [(x, y - 11 * r, 10, not r, v)]) for x, v in zip(places, row, strict=True)]
+        places = (
+            x - (round(width(str(v))) if right and c else 0)
+            for c, (x, v) in enumerate(zip(columns, row, strict=True))
+        )
+        cells = [
+            ("TD" if r else "TH", [(x, y - 11 * r, 10, not r, v)]) for x, v in zip(places, row, strict=True)
+        ]
         found.append(("TR", cells))
     return "Table", found
 
@@ -141,7 +151,9 @@ def test_a_title_in_the_middle_of_a_page_heads_the_table_below(tmp_path, beside)
     figures(page, text(page, 50, y, 6, 510, 3), 500)
     page.save()
     assert headings(tmp_path / "metals.pdf", "500") == [["Metals of the country", "Tin"]]
-    (passage,) = (c["text"] for c in doctwill.convert(tmp_path / "metals.pdf", to="chunks") if "| 500 |" in c["text"])
+    (passage,) = (
+        c["text"] for c in doctwill.convert(tmp_path / "metals.pdf", to="chunks") if "| 500 |" in c["text"]
+    )
     assert "Tin" in passage.partition("|")[0]
     (item,) = doctwill.ingest(tmp_path / "metals.pdf")
     (unit,) = (u["text"] for p in item.chunks for u in p.units if "500" in u["excerpt"])
@@ -170,10 +182,17 @@ def test_a_heading_of_the_right_column_does_not_head_the_text_below_both_columns
 def test_a_title_keeps_the_level_of_its_tag_beside_a_ruled_table(tmp_path):
     pages = []
     for n, name in enumerate(["COPPER", "TIN", "ZINC"]):
-        values = [YEARS, *([row, *(100 * n + 9 * r + k + 100 for k in range(4))] for r, row in enumerate(ROWS))]
+        values = [
+            YEARS,
+            *([row, *(100 * n + 9 * r + k + 100 for k in range(4))] for r, row in enumerate(ROWS)),
+        ]
         drawn = [f"40 {609 - 11 * r} m 560 {609 - 11 * r} l S" for r in range(7)]
         drawn += [f"{x - 10} 609 m {x - 10} 543 l S" for x in (*COLUMNS, 570)]
-        above = [("H1", [(280, 747, 12, True, name)]), paragraph(720, 6), ("H2", [(45, 630, 10, True, "Table 4. The year")])]
+        above = [
+            ("H1", [(280, 747, 12, True, name)]),
+            paragraph(720, 6),
+            ("H2", [(45, 630, 10, True, "Table 4. The year")]),
+        ]
         below = [("H2", [(45, 525, 10, False, "Source: the office for metals.")]), paragraph(500, 5, start=4)]
         # Only the second page has a table with lines.
         pages.append(("\n".join(drawn) if n == 1 else "", [*above, table(600, COLUMNS, values), *below]))
@@ -181,7 +200,11 @@ def test_a_title_keeps_the_level_of_its_tag_beside_a_ruled_table(tmp_path):
     assert [headings(path, f"| {first} |")[0][0] for first in (100, 200, 300)] == ["COPPER", "TIN", "ZINC"]
     # The caption and the source of the table with lines are no headings, whatever their tags say.
     blocks = doctwill.load(path)._compat_blocks(plain=True)
-    around = [kind for _, kind, _, place, words in blocks if place["page"] == 2 and ("Table 4." in words or "Source:" in words)]
+    around = [
+        kind
+        for _, kind, _, place, words in blocks
+        if place["page"] == 2 and ("Table 4." in words or "Source:" in words)
+    ]
     assert len(around) == 2 and "heading" not in around
 
 
@@ -209,7 +232,10 @@ def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_p
         paragraph(219, 1, start=7),
         said(197, "Other metals:", "Lead can stand for tin in some uses."),
     ]
-    path = tagged(tmp_path / "late.pdf", [("", [("H1", [(270, 747, 12, True, "COPPER")]), paragraph(720, 3)]), ("", page)])
+    path = tagged(
+        tmp_path / "late.pdf",
+        [("", [("H1", [(270, 747, 12, True, "COPPER")]), paragraph(720, 3)]), ("", page)],
+    )
     # Each line starts at the margin, and the title alone in the middle.
     assert headings(path, "Old metal") == headings(path, "8575.87.8823") == [["TIN PLATE"]]
     (passage,) = (c["text"] for c in doctwill.convert(path, to="chunks") if "8575.87.8823" in c["text"])
