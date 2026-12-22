@@ -90,7 +90,7 @@ impl<K: Eq + std::hash::Hash + Copy, V> BoundedEntryCache<K, V> {
 /// The decoded content of pages. Several passes read the pages of a document
 /// one after the other, so all pages stay while they are small together.
 pub(crate) struct PageContents {
-    cache: BoundedEntryCache<usize, Arc<Vec<u8>>>,
+    cache: BoundedEntryCache<usize, (Object, Arc<Vec<u8>>)>,
     bytes: usize,
 }
 
@@ -108,10 +108,13 @@ impl PageContents {
     }
 
     pub(crate) fn get(&mut self, page: usize) -> Option<Arc<Vec<u8>>> {
-        self.cache.get(&page).cloned()
+        self.cache
+            .get(&page)
+            .map(|(_, content)| Arc::clone(content))
     }
 
-    pub(crate) fn insert(&mut self, page: usize, content: Arc<Vec<u8>>) {
+    /// `entry` is what the page names as its content.
+    pub(crate) fn insert(&mut self, page: usize, entry: Object, content: Arc<Vec<u8>>) {
         self.bytes += content.len();
         let (pages, bytes) = Self::SMALL;
         self.cache.max_entries = match self.bytes <= bytes {
@@ -168,7 +171,8 @@ mod tests {
     fn small_pages_stay_and_of_large_ones_the_last() {
         let kept = |size: usize| {
             let mut pages = PageContents::new();
-            (0..100).for_each(|page| pages.insert(page, Arc::new(vec![0; size])));
+            let content = || Arc::new(vec![0; size]);
+            (0..100).for_each(|page| pages.insert(page, Object::Null, content()));
             let kept: Vec<_> = (0..100).filter(|page| pages.get(*page).is_some()).collect();
             kept
         };

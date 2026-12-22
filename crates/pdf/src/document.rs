@@ -194,6 +194,17 @@ impl BoundedObjectCache {
         self.current_bytes += entry_size;
     }
 
+    /// Leave out the objects with these numbers.
+    fn forget(&mut self, numbers: &HashSet<u32>) {
+        let gone = |key: &ObjectRef| numbers.contains(&key.id);
+        let sizes = self.map.extract_if(|key, _| gone(key));
+        self.current_bytes -= sizes
+            .map(|(_, object)| Self::estimate_size(&object))
+            .sum::<usize>()
+            .min(self.current_bytes);
+        self.insertion_order.retain(|key| !gone(key));
+    }
+
     fn len(&self) -> usize {
         self.map.len()
     }
@@ -682,6 +693,8 @@ pub struct PdfDocument {
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
     /// LRU cache of decompressed page content streams, keyed by page index.
     page_content_cache: Mutex<crate::cache::PageContents>,
+    /// Contents of pages from before an update (see [`Self::take_over`]).
+    earlier_contents: Mutex<HashMap<usize, (Object, Arc<Vec<u8>>)>>,
     /// LRU cache of postprocessed [`TextSpan`]s per page. `to_markdown`/`to_html`
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
@@ -768,6 +781,24 @@ impl std::fmt::Debug for PdfDocument {
             .field("cached_objects", &self.object_cache.lock_or_recover().len())
             .finish_non_exhaustive()
     }
+}
+
+/// The number of the object whose header `N G obj` stands here.
+fn object_number(line: &[u8]) -> Option<u32> {
+    fn digits(bytes: &[u8]) -> usize {
+        let digits = bytes.iter().take_while(|byte| byte.is_ascii_digit());
+        digits.count()
+    }
+    let (number, rest) = line.split_at(digits(line));
+    let rest = rest.strip_prefix(b" ")?;
+    let rest = rest[digits(rest)..].strip_prefix(b" obj")?;
+    if !matches!(
+        rest.first(),
+        None | Some(b'\n' | b'\r' | b' ' | b'\t' | b'<')
+    ) {
+        return None;
+    }
+    std::str::from_utf8(number).ok()?.parse().ok()
 }
 
 /// Scan raw file bytes for candidate ObjStm positions.
@@ -1408,6 +1439,7 @@ impl PdfDocument {
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
             page_content_cache: Mutex::new(crate::cache::PageContents::new()),
+            earlier_contents: Mutex::default(),
             page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
             page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
             reuse_header_spans: false,
@@ -1930,6 +1962,98 @@ impl PdfDocument {
         Ok(())
     }
 
+    /// Take over what `before` has read already, and leave it without that. This
+    /// document is the same file with an update at its end, which writes
+    /// `objects`. With `fonts`, none of them is part of a font.
+    pub fn take_over(&self, before: &Self, objects: &HashSet<u32>, fonts: bool) {
+        fn take<T>(own: &Mutex<T>, before: &Mutex<T>) {
+            std::mem::swap(&mut *own.lock_or_recover(), &mut *before.lock_or_recover());
+        }
+        // What a damaged or an encrypted file holds depends on more than the
+        // places of its objects.
+        let plain = |pdf: &Self| !pdf.xref_reconstructed && !pdf.is_encrypted();
+        let mut places = before.xref.entries.iter();
+        if !plain(self)
+            || !plain(before)
+            || !places.all(|(id, place)| objects.contains(id) || self.xref.get(*id) == Some(place))
+        {
+            return;
+        }
+        let written = |id: &ObjectRef| objects.contains(&id.id);
+        let empty = crate::cache::PageContents::new();
+        let contents = std::mem::replace(&mut *before.page_content_cache.lock_or_recover(), empty);
+        let mut contents = contents.into_pages();
+        contents.retain(|_, (entry, _)| !before.names_one(entry, &written));
+        *self.earlier_contents.lock_or_recover() = contents;
+        take(&self.object_cache, &before.object_cache);
+        self.object_cache.lock_or_recover().forget(objects);
+        take(&self.scanned_object_offsets, &before.scanned_object_offsets);
+        if let Some(found) = self.scanned_object_offsets.lock_or_recover().as_mut() {
+            found.retain(|id, _| !objects.contains(id));
+        }
+        take(&self.image_xobject_cache, &before.image_xobject_cache);
+        self.image_xobject_cache
+            .lock_or_recover()
+            .retain(|id| !written(id));
+        take(&self.xobject_stream_cache, &before.xobject_stream_cache);
+        let mut forms = self.xobject_stream_cache.lock_or_recover();
+        forms.retain(|id, _| !written(id));
+        self.xobject_stream_cache_bytes.store(
+            forms.values().map(|form| form.len()).sum(),
+            Ordering::Relaxed,
+        );
+        before
+            .xobject_stream_cache_bytes
+            .store(0, Ordering::Relaxed);
+        if fonts {
+            take(&self.font_cache, &before.font_cache);
+            take(&self.program_cmaps, &before.program_cmaps);
+            take(&self.font_set_cache, &before.font_set_cache);
+            take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
+            take(&self.font_name_set_cache, &before.font_name_set_cache);
+            take(&self.font_identity_cache, &before.font_identity_cache);
+            take(&self.font_id_hash_cache, &before.font_id_hash_cache);
+        }
+    }
+
+    /// Whether the content of a page is one of these objects or is made of one.
+    fn names_one(&self, entry: &Object, wanted: &impl Fn(&ObjectRef) -> bool) -> bool {
+        let part = |entry: &Object| entry.as_reference().is_some_and(|id| wanted(&id));
+        part(entry)
+            || match self.resolve_object(entry) {
+                Ok(Object::Array(parts)) => parts.iter().any(part),
+                Ok(_) => false,
+                Err(_) => true,
+            }
+    }
+
+    /// The content of a form, if a reader has unpacked it already.
+    pub fn known_form(&self, id: ObjectRef) -> Option<Arc<Vec<u8>>> {
+        self.xobject_stream_cache
+            .lock_or_recover()
+            .get(&id)
+            .cloned()
+    }
+
+    /// Leave the content of a form for the next reader. All of them keep the
+    /// same number of bytes in all.
+    pub fn keep_form(&self, id: ObjectRef, content: &Arc<Vec<u8>>) {
+        let mut forms = self.xobject_stream_cache.lock_or_recover();
+        let used = self.xobject_stream_cache_bytes.load(Ordering::Relaxed);
+        if used + content.len() <= 50 << 20 && forms.insert(id, Arc::clone(content)).is_none() {
+            self.xobject_stream_cache_bytes
+                .fetch_add(content.len(), Ordering::Relaxed);
+        }
+    }
+
+    /// Leave the content of a page for the next reader. `entry` is what the
+    /// page names as its content.
+    pub fn keep_page_content(&self, page: usize, entry: &Object, content: &Arc<Vec<u8>>) {
+        self.page_content_cache
+            .lock_or_recover()
+            .insert(page, entry.clone(), Arc::clone(content));
+    }
+
     /// Scan the file to find an object by its header.
     ///
     /// This is a fallback method used when an object is not in the xref table
@@ -1958,61 +2082,12 @@ impl PdfDocument {
         let content = &self.source_bytes;
         let mut offsets = HashMap::new();
 
-        // Scan for all "N G obj" patterns in the file
-        let mut pos = 0;
-        while pos < content.len() {
-            // Look for digit at a line start (after newline or at file start)
-            let valid_start = pos == 0 || content[pos - 1] == b'\n' || content[pos - 1] == b'\r';
-            if !valid_start || !content[pos].is_ascii_digit() {
-                pos += 1;
-                continue;
+        // Scan for all "N G obj" patterns at the start of a line
+        let lines = memchr::memchr2_iter(b'\n', b'\r', content).map(|end| end + 1);
+        for start in std::iter::once(0).chain(lines) {
+            if let Some(number) = object_number(&content[start..]) {
+                offsets.entry(number).or_insert(start as u64);
             }
-
-            // Try to parse "N G obj" starting at pos
-            let start = pos;
-            // Parse object number (digits)
-            while pos < content.len() && content[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            if pos >= content.len() || content[pos] != b' ' {
-                continue;
-            }
-            let obj_num_str = std::str::from_utf8(&content[start..pos]).unwrap_or("");
-            let obj_num: u32 = match obj_num_str.parse() {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
-
-            pos += 1; // skip space
-
-            // Parse generation number (digits)
-            let gen_start = pos;
-            while pos < content.len() && content[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            if pos >= content.len() || content[pos] != b' ' {
-                continue;
-            }
-            let _gen_str = std::str::from_utf8(&content[gen_start..pos]).unwrap_or("");
-
-            pos += 1; // skip space
-
-            // Check for "obj" keyword
-            if pos + 3 <= content.len() && &content[pos..pos + 3] == b"obj" {
-                let after_obj = pos + 3;
-                // Verify "obj" is followed by whitespace, newline, or '<'
-                let valid_end = after_obj >= content.len() || {
-                    let c = content[after_obj];
-                    c == b'\n' || c == b'\r' || c == b' ' || c == b'\t' || c == b'<'
-                };
-                if valid_end {
-                    offsets.entry(obj_num).or_insert(start as u64);
-                    pos = after_obj;
-                    continue;
-                }
-            }
-            // Reset pos to just after the start to avoid infinite loop
-            pos = start + 1;
         }
 
         log::info!("File scan found {} objects", offsets.len());
@@ -16819,6 +16894,12 @@ impl PdfDocument {
             Some(c) => c,
         };
 
+        let earlier = self.earlier_contents.lock_or_recover().remove(&page_index);
+        if let Some((_, content)) = earlier.filter(|(entry, _)| entry == contents_ref) {
+            self.keep_page_content(page_index, contents_ref, &content);
+            return Ok(content);
+        }
+
         // Contents can be either a single stream, an array of streams, or a direct stream object
         let content_data = if let Some(contents_ref_val) = contents_ref.as_reference() {
             // Contents is a reference - it could point to either a Stream or an Array
@@ -16906,9 +16987,7 @@ impl PdfDocument {
         );
 
         let content_data = std::sync::Arc::new(content_data);
-        self.page_content_cache
-            .lock_or_recover()
-            .insert(page_index, std::sync::Arc::clone(&content_data));
+        self.keep_page_content(page_index, contents_ref, &content_data);
 
         Ok(content_data)
     }
@@ -18188,8 +18267,13 @@ impl PdfDocument {
             _ => return,
         };
         if let Object::Stream { data, .. } = stream {
+            // Modified by DocTwill: a font program has megabytes, so take a
+            // quick hash of it. Keys are never kept beyond the process.
+            use std::hash::BuildHasher;
             (data.len() as u64).hash(hasher);
-            data.as_ref().hash(hasher);
+            foldhash::quality::FixedState::with_seed(0x5eed)
+                .hash_one(data.as_ref())
+                .hash(hasher);
         }
     }
 
@@ -20747,6 +20831,131 @@ pub(crate) mod tree_tests {
         let size = 1 + objects.len();
         write!(data, "xref\n0 {size}\n0000000000 65535 f \n{offsets}trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n").unwrap();
         PdfDocument::from_bytes(data.into_bytes()).unwrap()
+    }
+
+    #[test]
+    fn an_updated_file_takes_over_what_still_holds() {
+        let page = |contents: u32| {
+            format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents {contents} 0 R/Resources<</Font<</F 7 0 R>>>>>>")
+        };
+        let content = |text: &str| {
+            let text = format!("BT /F 12 Tf 20 200 Td ({text}) Tj ET");
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len())
+        };
+        let read = |doc: &PdfDocument| {
+            [0, 1].map(|page| doc.extract_text(page).unwrap().trim().to_owned())
+        };
+        let before = || {
+            let doc = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>".into(),
+                page(4),
+                content("one"),
+                page(6),
+                content("two"),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            ]);
+            assert_eq!(read(&doc), ["one", "two"]);
+            doc
+        };
+        // Another content for the second page.
+        let after = |doc: &PdfDocument| {
+            let mut data = doc.source_bytes.to_vec();
+            let previous = crate::xref::find_xref_offset(&mut std::io::Cursor::new(&data)).unwrap();
+            let object = data.len();
+            data.extend(format!("6 0 obj\n{}\nendobj\n", content("new")).bytes());
+            let table = data.len();
+            data.extend(format!("xref\n6 1\n{object:010} 00000 n \ntrailer\n<</Size 8/Root 1 0 R/Prev {previous}>>\nstartxref\n{table}\n%%EOF\n").bytes());
+            PdfDocument::from_bytes(data).unwrap()
+        };
+        let knows = |doc: &PdfDocument, id| {
+            let cache = doc.object_cache.lock_or_recover();
+            cache.get(&ObjectRef::new(id, 0)).is_some()
+        };
+        let content_of = |doc: &PdfDocument, page| {
+            let contents = doc.earlier_contents.lock_or_recover();
+            contents.contains_key(&page)
+        };
+        let font = |doc: &PdfDocument| {
+            let mut cache = doc.font_cache.lock_or_recover();
+            cache.get(&ObjectRef::new(7, 0)).is_some()
+        };
+
+        let first = before();
+        let second = after(&first);
+        second.take_over(&first, &HashSet::from([6]), true);
+        assert!(knows(&second, 5) && !knows(&second, 6) && !knows(&first, 5));
+        assert!(content_of(&second, 0) && !content_of(&second, 1));
+        assert!(font(&second) && !font(&first));
+        assert_eq!(read(&second), ["one", "new"]);
+        assert_eq!(read(&first), ["one", "two"]);
+
+        // In a damaged file the same number can stand for another page then.
+        let first = before();
+        let second = after(&first);
+        let other = Object::Reference(ObjectRef::new(5, 0));
+        let wrong = Arc::new(b"BT /F 12 Tf 20 200 Td (wrong) Tj ET".to_vec());
+        first.keep_page_content(0, &other, &wrong);
+        second.take_over(&first, &HashSet::from([6]), true);
+        assert!(content_of(&second, 0));
+        assert_eq!(read(&second), ["one", "new"]);
+
+        // A written font is no longer the one that was read.
+        let first = before();
+        let second = after(&first);
+        second.take_over(&first, &HashSet::from([6]), false);
+        assert!(!font(&second) && font(&first));
+        assert_eq!(read(&second), ["one", "new"]);
+
+        // An object that was not announced: nothing is certain then.
+        let first = before();
+        let second = after(&first);
+        second.take_over(&first, &HashSet::from([5]), true);
+        assert!(!knows(&second, 5) && knows(&first, 5));
+        assert_eq!(read(&second), ["one", "new"]);
+    }
+
+    #[test]
+    fn an_object_starts_with_two_numbers_at_the_start_of_a_line() {
+        for (line, number) in [
+            (&b"12 0 obj"[..], Some(12)),
+            (b"12 0 obj\n<<>>", Some(12)),
+            (b"12 0 obj\r", Some(12)),
+            (b"12 0 obj<<", Some(12)),
+            (b"12 0 obj\t1", Some(12)),
+            (b"0012 65535 obj 1", Some(12)),
+            (b"12  obj ", Some(12)),
+            (b"4294967295 0 obj ", Some(u32::MAX)),
+            (b"4294967296 0 obj ", None),
+            (b"12 0 obj[1]", None),
+            (b"12 0 object", None),
+            (b"12 0  obj ", None),
+            (b"12\t0 obj ", None),
+            (b"12 0\nobj ", None),
+            (b" 12 0 obj ", None),
+            (b"-12 0 obj ", None),
+            (b"obj ", None),
+            (b"12 0 ob", None),
+            (b"12", None),
+            (b"", None),
+        ] {
+            assert_eq!(object_number(line), number, "{line:?}");
+        }
+        // The table at the end knows the objects 1 and 2 only.
+        let mut data = b"%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n".to_vec();
+        let pages = data.len();
+        data.extend(b"2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\r7 0 obj (cr) endobj\r\n8 0 obj (both) endobj x 9 0 obj (inside) endobj\n\n7 0 obj (later) endobj\n");
+        let table = data.len();
+        data.extend(format!("xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n{pages:010} 00000 n \ntrailer\n<</Size 3/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n").bytes());
+        let doc = PdfDocument::from_bytes(data).unwrap();
+        let text = |id| match doc.load_object(ObjectRef::new(id, 0)) {
+            Ok(Object::String(text)) => Some(String::from_utf8(text).unwrap()),
+            _ => None,
+        };
+        assert_eq!(
+            [7, 8, 9].map(text),
+            [Some("cr".to_owned()), Some("both".to_owned()), None]
+        );
     }
 
     #[test]

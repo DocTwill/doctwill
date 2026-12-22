@@ -274,7 +274,7 @@ pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
         }
         unverified = checked.unverified + checked.unread;
         if checked.update.len() > 0 {
-            copy = checked.update.open(pages);
+            copy = checked.update.open_fonts(pages);
             if copy.is_none() {
                 unverified += checked.misread;
             }
