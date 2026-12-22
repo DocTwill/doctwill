@@ -8,7 +8,7 @@ use super::{
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
-    extractors::forms::{ends_in_box, has_box},
+    extractors::forms::{ends_in_box, has_box, is_field},
     geometry::Rect,
     layout::TextSpan,
     pipeline::{
@@ -511,7 +511,9 @@ fn heads(text: &str) -> bool {
 
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
-    if !title(text, ratio >= 1.4) {
+    let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
+    // What somebody wrote into a form is no title of it.
+    if !title(text, ratio >= 1.4) || bits.all(|b| is_field(b.span)) {
         return None;
     }
     if ratio >= 1.8 {

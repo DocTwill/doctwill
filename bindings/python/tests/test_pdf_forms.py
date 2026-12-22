@@ -306,12 +306,14 @@ def test_a_value_is_no_heading(tmp_path):
             for i in range(8)
         ),
     ]
+    # A value has the size of its label, and that can have the letters of a title.
+    words.append((72, 500, 13, "Place of birth"))
     name = text(72, 540, 300, "Marit Solheim", height=30).replace("/Helv 10 Tf", "/Helv 20 Tf")
+    town = text(400, 497, 100, "Oslo")
     button = "<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65536/F 4/Rect[400 540 520 570]/MK<</CA(Print form)>>/DA(/Helv 18 Tf 0 g)>>"
-    found = lines(form(tmp_path / "large.pdf", words, [name, button]))
-    assert not [line for line in found if line.startswith("#") and ("Marit" in line or "Print" in line)], (
-        found
-    )
+    found = lines(form(tmp_path / "large.pdf", words, [name, button, town]))
+    titles = [line for line in found if line.startswith("#")]
+    assert not [line for line in titles if "Marit" in line or "Print" in line or "Oslo" in line], found
     assert "Marit Solheim" in " ".join(found) and "Print form" in " ".join(found)
 
 
