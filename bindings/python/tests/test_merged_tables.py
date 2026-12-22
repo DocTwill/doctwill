@@ -146,6 +146,7 @@ def test_empty_worksheet_ranges_are_metadata_only(tmp_path):
         sheet.merge_range("B5:F7", "", book.add_format({"border": 1}))
         sheet.merge_range("A10:B11", "Do not include")
         sheet.set_row(9, None, None, {"hidden": True})
+        sheet.set_row(10, None, None, {"hidden": True})
     doc = doctwill.load(path, include_table_cells=True)
     assert doc.metadata["worksheet_merges"] == {"Plan": ["B5:F7"]}
     assert len(doc.tables) == 1 and doc.tables[0]["range"] == "A1:A1"

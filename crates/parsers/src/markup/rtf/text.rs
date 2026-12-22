@@ -1,6 +1,7 @@
 //! Characters and runs of RTF text: code pages, symbol fonts, field
 //! instructions and the marks of a run.
-use super::super::elements::signs;
+use doctwill_core::scripts::Script;
+use std::borrow::Cow;
 
 /// The Symbol font has signs where other fonts have letters, from 0x20 to
 /// 0x7E and from 0xA0 to 0xFE.
@@ -186,15 +187,6 @@ pub(super) fn target(instruction: &str) -> Option<String> {
     })
 }
 
-/// Raised or lowered text.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(super) enum Script {
-    #[default]
-    Base,
-    Raised,
-    Lowered,
-}
-
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Look {
     pub(super) bold: bool,
@@ -202,7 +194,7 @@ pub(super) struct Look {
     pub(super) strike: bool,
     pub(super) hidden: bool,
     pub(super) deleted: bool,
-    pub(super) script: Script,
+    pub(super) script: Option<Script>,
     /// The number of the link the text belongs to.
     pub(super) link: Option<usize>,
 }
@@ -218,9 +210,19 @@ pub(super) struct Run {
     pub(super) look: Look,
 }
 
-/// The text of runs without marks, as a cell or heading holds it.
+impl Run {
+    fn scripted(&self) -> Cow<'_, str> {
+        match self.look.script {
+            Some(script) if !self.text.trim().is_empty() => script.mark(&self.text).into(),
+            _ => self.text.as_str().into(),
+        }
+    }
+}
+
+/// The text of runs without emphasis, as a cell or heading holds it. Raised and lowered text has the
+/// marks of [`scripts`](doctwill_core::scripts), here and in [`prose`].
 pub(super) fn words_of(runs: &[Run]) -> String {
-    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let text: String = runs.iter().map(Run::scripted).collect();
     lines(&text)
 }
 
@@ -296,7 +298,7 @@ fn combined(group: &[Run]) -> Option<Run> {
         let text = run.text.clone();
         marked(&mut whole, &Run { text, look }, None, None);
     }
-    let script = Script::Base;
+    let script = None;
     Some(Run {
         text: whole,
         look: Look { script, ..look },
@@ -310,15 +312,11 @@ fn marked(out: &mut String, run: &Run, before: Option<char>, after: Option<char>
     let text = run.text.as_str();
     let core = text.trim();
     if core.is_empty() || !core.chars().any(char::is_alphanumeric) || core.contains('\n') {
-        out.push_str(text);
+        out.push_str(&run.scripted());
         return;
     }
     // Raised and lowered text keeps its signs, so that x² does not read x2.
-    let (open, close) = match look.script {
-        Script::Raised => signs("sup"),
-        Script::Lowered => signs("sub"),
-        Script::Base => ("", ""),
-    };
+    let [open, close] = look.script.map_or([""; 2], Script::marks);
     let joined = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let inside = joined(before) && text.starts_with(char::is_alphanumeric)
         || joined(after) && text.ends_with(char::is_alphanumeric);

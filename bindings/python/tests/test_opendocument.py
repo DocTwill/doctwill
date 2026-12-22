@@ -18,7 +18,7 @@ SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
-def load(fmt, body, styles="", common=None, **options):
+def package(fmt, body, styles="", common=None):
     root = "office:document-content"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
@@ -31,7 +31,11 @@ def load(fmt, body, styles="", common=None, **options):
             archive.writestr(
                 "styles.xml", f"<office:document-styles {SPACES}>{common}</office:document-styles>"
             )
-    return doctwill.load_bytes(f"file.{fmt}", data.getvalue(), **options)
+    return data.getvalue()
+
+
+def load(fmt, body, styles="", common=None, **options):
+    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common), **options)
 
 
 def tag(name, content="", /, **attributes):
@@ -1268,7 +1272,17 @@ def test_odp_slide_footer_declarations_and_static_master_frames():
     assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
     assert "StaticBrandBanner" in by_slide[1]
     assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
-    assert "FOSDEM 2026" not in by_slide[2] and "MasterHeader" in by_slide[2]
+    # What stands at the edge of a slide comes behind its text. Passages leave out what the first slide has said.
+    assert by_slide[1][0] == "SlideOne"
+    assert by_slide[2] == ["SlideTwo", "MasterHeader", "StaticBrandBanner"]
+    first = len(by_slide[1]) + 1
+    assert doc.metadata["page_furniture"] == [
+        {"slide": 2, "place": place, "text": text, "start_block": block, "end_block": block + 1}
+        for block, place, text in [
+            (first, "header", "MasterHeader"),
+            (first + 1, "footer", "StaticBrandBanner"),
+        ]
+    ]
     assert by_slide[3] == ["SlideThree"]
     assert "Click to edit Master title style" not in doc.content
     assert "PlaceholderFooter" not in doc.content

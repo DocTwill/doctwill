@@ -12,7 +12,7 @@ use crate::{
         sheets::{Cell, Kind, Look, MAX_ROWS, Sheets},
     },
 };
-use doctwill_core::{Error, Limits, Result, invalid};
+use doctwill_core::{Error, Limits, Result, invalid, scripts};
 use htmd::{HtmlToMarkdown, node::NodeAttrs};
 use regex::Regex;
 use std::{
@@ -338,7 +338,7 @@ impl Pages {
 
     /// Text between tables: a row for each line.
     fn lines(&mut self, text: &str) -> Result<()> {
-        for line in text.lines() {
+        for line in scripts::plain(text).lines() {
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             if line.is_empty() {
                 continue;
@@ -392,7 +392,7 @@ impl Pages {
         let strings = table.attr("x:str").is_some();
         let (formats, looks) = (&self.formats, &mut self.looks);
         let plan = Plan::lay(table, &mut self.left, self.limits, 0, &mut |cell, shown| {
-            said(cell, shown, formats, looks, strings)
+            said(cell, &scripts::plain(shown), formats, looks, strings)
         })?;
         self.write(plan)
     }
@@ -409,7 +409,12 @@ impl Pages {
         Ok(())
     }
 
-    fn write(&mut self, plan: Plan<Said>) -> Result<()> {
+    fn write(&mut self, mut plan: Plan<Said>) -> Result<()> {
+        for (_, shown) in plan.rows.iter_mut().flatten() {
+            if let Cow::Owned(plain) = scripts::plain(shown) {
+                *shown = plain;
+            }
+        }
         self.hidden += plan.hidden_cols;
         self.lines(&plan.caption)?;
         let (after, columns, rows) = self.last;

@@ -78,10 +78,6 @@ def _tables(sheet, digest, unseen=frozenset()):
     hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
     closed = {position[0] for ref in unseen if (position := cell_position(ref))}
 
-    def excluded(ref):
-        addr = cell_position(ref)
-        return addr and (addr[0] in hidden or ref.rstrip("0123456789") in hidden_cols or ref in unseen)
-
     def entries(table, rows, cols, grid):
         summaries = set(table.summary_rows)
         for row in rows:
@@ -94,7 +90,8 @@ def _tables(sheet, digest, unseen=frozenset()):
                 original = table.columns[i].name
                 addr = f"{col.letter}{row.number}"
                 val = row.values[i]
-                if excluded(row.filled_from.get(original, addr)):
+                # A merged cell shows its text as long as a part of it shows, as this one does.
+                if row.filled_from.get(original, addr) in unseen:
                     types.append("-")
                     values.append("")
                     continue

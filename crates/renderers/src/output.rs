@@ -1,7 +1,7 @@
 //! One document in the five outputs of `convert`: Markdown, plain text, HTML,
 //! XML and JSON. All of them say what the Markdown says; HTML and XML add the
 //! structure the blocks record, and JSON is the whole document model.
-use crate::inline::{self, Span};
+use crate::inline::{Span, plain};
 use crate::outline::{self, Cell, Entry, Grid, Item, Part, Place, Role};
 use doctwill_core::{Document, Error, Reading, Result};
 use serde_json::Value;
@@ -665,9 +665,13 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</code></pre>\n");
         }
         Item::Figure { spans, .. } => {
-            w.raw("<figure><figcaption>");
-            html_spans(w, spans, false);
-            w.raw("</figcaption></figure>\n");
+            w.raw("<figure>");
+            if !spans.is_empty() {
+                w.raw("<figcaption>");
+                html_spans(w, spans, false);
+                w.raw("</figcaption>");
+            }
+            w.raw("</figure>\n");
         }
     }
 }
@@ -766,14 +770,10 @@ fn text_part(w: &mut Writer, part: &Part<'_>) -> Result<()> {
     Ok(())
 }
 
-fn plain(spans: &[Span<'_>]) -> String {
-    let mut out = String::new();
-    inline::plain(spans, &mut out);
-    out
-}
-
 fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
     match item {
+        // A picture that nobody described has no words.
+        Item::Figure { spans, .. } if spans.is_empty() => (),
         Item::Heading { spans, .. }
         | Item::Paragraph { spans, .. }
         | Item::Figure { spans, .. } => {
@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn text_has_no_markup_and_tabs_between_cells() {
         let text = render(&report(), Output::Text, usize::MAX).unwrap();
-        assert!(text.starts_with("Plant & <costs>\n\nSome bold and em text, a link (https://example.com) and bad (javascript:alert). Area m2, H2O."), "{text}");
+        assert!(text.starts_with("Plant & <costs>\n\nSome bold and em text, a link (https://example.com) and bad (javascript:alert). Area m², H₂O."), "{text}");
         assert!(text.contains("- one\n- two\n  - nested\n"), "{text}");
         assert!(
             text.contains("Cost\nPump\t1,200\nValve | x\ta b\n"),

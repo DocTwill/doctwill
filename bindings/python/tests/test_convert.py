@@ -527,15 +527,20 @@ def test_a_passage_of_a_word_table_cites_its_rows(tmp_path):
     path = tmp_path / "report.docx"
     path.write_bytes(_word(f"<w:p><w:r><w:t>Loads of the pumps</w:t></w:r></w:p><w:tbl>{table}</w:tbl>"))
     chunks = [c for c in doctwill.convert(path, to="chunks", size=128) if c["kind"] == "data"]
-    spans = _spans(chunks, r"report\.docx, item 2, rows? (?P<first>\d+)(?:-(?P<last>\d+))?")
-    # Row 1 names the columns and stands above every passage; the rows of Pump n are n + 1.
-    _contiguous(spans, 2, 80)
+    spans = _spans(chunks, r"report\.docx, items? (?:1-)?2, rows? (?P<first>\d+)(?:-(?P<last>\d+))?")
+    # Row 1 names the columns and stands above every passage. The first one shows it. The row of Pump n is n + 1.
+    _contiguous(spans, 1, 80)
     for chunk, (first, last) in zip(chunks, spans):
-        assert f"| Pump {first - 1} |" in chunk["text"] and f"| Pump {last - 1} |" in chunk["text"], chunk
+        # The line above the table is its title. The first passage cites it.
+        assert chunk["text"].startswith("Loads of the pumps\n| Part | Load |\n"), chunk
+        assert ("items 1-2" in chunk["cite"]) == (first == 1) and f"| Pump {last - 1} |" in chunk["text"], (
+            chunk
+        )
+        assert first == 1 or f"| Pump {first - 1} |" in chunk["text"], chunk
         assert chunk["packet"]["data"]["rows"] == [first, last]
     # The line above the table shares the passage of the whole table.
     (whole,) = doctwill.convert(path, to="chunks")
-    assert whole["cite"] == "report.docx, items 1-2, rows 2-80" and whole["kind"] == "data"
+    assert whole["cite"] == "report.docx, items 1-2, rows 1-80" and whole["kind"] == "data"
     assert whole["text"].startswith("Loads of the pumps\n| Part | Load |")
 
 

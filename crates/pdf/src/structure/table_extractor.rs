@@ -741,6 +741,7 @@ pub fn extract_table_from_spans_on_page(
                 mcid: s.mcid,
                 sequence: s.sequence,
                 rotation_degrees: s.rotation_degrees,
+                rtl_place: None,
             }
         })
         .collect();
@@ -1494,6 +1495,9 @@ fn extract_cell(
             text_rise: 0.0,
             rtl_draw_logical: false,
             rtl_keep_order: false,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,

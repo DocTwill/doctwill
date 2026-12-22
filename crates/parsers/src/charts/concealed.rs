@@ -508,6 +508,19 @@ pub(super) fn hidden(
     Some(found)
 }
 
+/// Whether the row or the column that all these cells share is hidden, so that the chart draws none
+/// of them.
+pub(super) fn gone(reference: &str, sheets: &mut dyn Lines) -> bool {
+    let lines = lines(reference).unwrap_or_default();
+    let away = |line: &Line| {
+        let ((row, column), to) = (line.from, line.to);
+        (sheets.sheet(&line.sheet)).is_some_and(|hidden| {
+            row == to.0 && hidden.row(row) || column == to.1 && hidden.column(column)
+        })
+    };
+    !lines.is_empty() && lines.iter().all(away)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

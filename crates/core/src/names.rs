@@ -1,9 +1,22 @@
 //! Shorter lines of column names, for search units that repeat them above their rows.
+use crate::scripts;
 
 /// Characters that a name keeps where long names are cut. With fewer it names nothing.
 const SHORTEST: usize = 6;
 /// Words with fewer characters than this are no gain when they go.
 const GAIN: usize = 4;
+
+/// The names, with `…` for the words that each has in common with the one before it: those at its
+/// start and, with `ends`, also those that both end with.
+pub fn brief_names(names: &[&str], ends: bool) -> Vec<String> {
+    // No tag of raised or lowered text is cut in two.
+    let names: Vec<_> = names.iter().map(|name| scripts::untagged(name)).collect();
+    let words = names.iter().map(|name| scripts::words(name).collect());
+    let words: Vec<Vec<_>> = words.collect();
+    let name = |i: usize| brief(&words[i], if i > 0 { &words[i - 1] } else { &[] }, ends);
+    let name = |i| scripts::tagged(&name(i)).into_owned();
+    (0..words.len()).map(name).collect()
+}
 
 /// Column names that together have room, by `fits`. Where they need more, `…` stands for the words
 /// that a name has in common with the name before it: first those at its start, as in `2023 / Plan`
@@ -14,23 +27,24 @@ pub fn shorter_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option
     if fits(&own) {
         return Some(own);
     }
-    let words: Vec<Vec<_>> = (names.iter())
-        .map(|name| name.split_whitespace().collect())
-        .collect();
     let mut short = Vec::new();
     for ends in [false, true] {
-        let name = |i: usize| brief(&words[i], if i > 0 { &words[i - 1] } else { &[] }, ends);
-        short = (0..words.len()).map(name).collect();
+        short = brief_names(names, ends);
         if fits(&short) {
             return Some(short);
         }
     }
+    let short: Vec<_> = short.iter().map(|name| scripts::untagged(name)).collect();
     let cut = |most: usize| -> Vec<String> {
-        let end = |name: &String| match name.char_indices().nth(most) {
-            Some((end, _)) => format!("{}…", name[..end].trim_end_matches([' ', '…'])),
-            None => name.clone(),
+        let end = |name: &str| match name.char_indices().nth(most) {
+            Some((end, _)) => {
+                let start = scripts::uncut(&name[..end]);
+                format!("{}…", start.trim_end_matches([' ', '…']))
+            }
+            None => name.to_owned(),
         };
-        short.iter().map(end).collect()
+        let end = |name| scripts::tagged(&end(name)).into_owned();
+        short.iter().map(|name| end(name)).collect()
     };
     // The most characters of a name with which all of them have room.
     let longest = short.iter().map(|name| name.chars().count()).max()?;
@@ -114,6 +128,31 @@ mod tests {
         let cut = "Site | Number of all the… | Average age of all…";
         assert_eq!(short(&long, 48).as_deref(), Some(cut));
         assert_eq!(short(&long, 20), None);
+    }
+
+    #[test]
+    fn raised_text_stays_whole() {
+        let names = [
+            "Emission in 10<sup>12</sup> t",
+            "Emission of CO<sub>2</sub> in 10<sup>12</sup> t",
+            "Emission of CO<sub>2</sub> in 10<sup>12</sup> t",
+        ];
+        let first = "Emission in 10<sup>12</sup> t | … of CO<sub>2</sub> in 10<sup>12</sup> t | …";
+        assert_eq!(short(&names, 90).as_deref(), Some(first));
+        for room in 20..first.chars().count() {
+            let line = short(&names, room).unwrap_or_default();
+            let whole = line
+                .replace("<sup>12</sup>", "")
+                .replace("<sub>2</sub>", "");
+            assert!(!whole.contains(['<', '>']), "{room}: {line}");
+        }
+        // The two tags around several words stay together, and so do these words.
+        let notes = [
+            "Sales<sup>see note 1</sup> of all plants",
+            "Sales<sup>see note 2</sup> of all plants",
+        ];
+        let line = "Sales<sup>see note 1</sup> of all plants | Sales<sup>see note 2</sup> …";
+        assert_eq!(short(&notes, 75).as_deref(), Some(line));
     }
 
     #[test]

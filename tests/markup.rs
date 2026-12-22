@@ -144,7 +144,7 @@ fn xml_documents_read_as_text() {
     assert_eq!(
         text,
         "Fast [1], see [the data](https://example.test/d) and [b1].\n\n\
-         H_{2}O x_{1}^{2} [Note.]\n\n1. One\n\n   - Deep\n\n(b) Two\n\n```\na\n  b\n```\n\n\
+         H<sub>2</sub>O x_{1}^{2} [Note.]\n\n1. One\n\n   - Deep\n\n(b) Two\n\n```\na\n  b\n```\n\n\
          **note**: Mind the gap."
     );
 }
@@ -428,7 +428,7 @@ fn html_shows_controls_terms_and_text_for_readers_without_scripts() {
              <p>x <math><msup><mi>a</mi><mn>2</mn></msup></math> <svg><title>Logo</title><text>Up</text></svg></p>\
              <p>Auf&shy;gabe&nbsp;1&nbsp;</p><p>&nbsp;</p>"
         ),
-        "H_{2}O ~~5~~ “so” 漢(kan)\n\nx a^{2} Up\n\nAufgabe 1"
+        "H<sub>2</sub>O ~~5~~ “so” 漢(kan)\n\nx a^{2} Up\n\nAufgabe 1"
     );
     // Formulas come with a copy for the eye. Other signs are no copy.
     assert_eq!(
@@ -1044,7 +1044,7 @@ fn rtf_paragraphs_keep_headings_lists_and_marks() {
 }");
     assert_eq!(
         doc.content,
-        "Plain title\n\n# Intro\n\nBody **bold** and *it*^{2} ~~gone~~ xy\n\n\
+        "Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
          - bullet one\n    - nested\n1. num one\n2. num two\n\n## Second part\n\n\\# not a heading"
     );
     assert_eq!(kinds(&doc, Kind::Heading), ["# Intro", "## Second part"]);
@@ -1314,7 +1314,10 @@ fn rtf_marks_never_split_a_word() {
     let doc = rtf(
         r"{\rtf1 jams,c{\i oated in toffee}, x{\super 2}, {\b whole} {\v\*\cs7 gone}{\i0\*\cs7 kept}\par}",
     );
-    assert_eq!(doc.content, "jams,coated in toffee, x^{2}, **whole** kept");
+    assert_eq!(
+        doc.content,
+        "jams,coated in toffee, x<sup>2</sup>, **whole** kept"
+    );
 }
 
 #[test]

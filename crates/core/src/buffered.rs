@@ -61,7 +61,8 @@ impl Document {
             + array(&self.images)
             + array(&self.blocks)
             + array(&self.tables)
-            + array(&self.readings);
+            + array(&self.readings)
+            + self.pictures.as_ref().map_or(0, array);
         for picture in &self.images {
             bytes += picture.data.capacity()
                 + picture.sha256.capacity()

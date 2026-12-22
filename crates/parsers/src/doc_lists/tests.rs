@@ -565,13 +565,13 @@ fn style_visibility_is_resolved_at_the_mark_for_every_story() {
     };
     for value in [0, 0x81] {
         let doc = styled(2, value, 0);
-        assert_eq!(lines(&doc), ["# 乙", "Fin"]);
+        assert_eq!(lines(&doc), ["乙", "Fin"]);
         assert_eq!(doc.metadata.fields["hidden_content"]["text"], 2);
     }
     let doc = styled(0, 0, 0);
-    assert_eq!(lines(&doc), ["# 甲乙丙", "Fin"]);
+    assert_eq!(lines(&doc), ["甲乙丙", "Fin"]);
     assert!(!doc.metadata.fields.contains_key("hidden_content"));
-    assert_eq!(lines(&styled(0, 0x80, 0)), ["# 甲丙", "Fin"]);
+    assert_eq!(lines(&styled(0, 0x80, 0)), ["甲丙", "Fin"]);
     let cell = styled(2, 0, 2);
     assert!(!cell.tables.is_empty(), "{:?}", cell.content);
     assert!(cell.content.contains('乙') && !cell.content.contains(['甲', '丙']));
@@ -835,16 +835,16 @@ fn word6_single_byte_codepage_follows_font_charset_and_run_language() {
 
     // CP1251 "Привет" with sprmCFtc=1 -> font[1].chs=0xCC (RUSSIAN_CHARSET).
     let ru = build(&[0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], 0xcc, &[0x5d, 1, 0]);
-    assert_eq!(lines(&ru), ["# Привет"]);
+    assert_eq!(lines(&ru), ["Привет"]);
     assert!(!ru.metadata.fields.contains_key("hidden_content"));
 
     // CP1250 "před" with sprmCLid=0x0405 (Czech).
     let cz = build(&[b'p', 0xf8, b'e', b'd'], 0x00, &[0x61, 0x05, 0x04]);
-    assert_eq!(lines(&cz), ["# před"]);
+    assert_eq!(lines(&cz), ["před"]);
 
     // CP1252 "Café" stays Windows-1252 when no non-Western charset/lid applies.
     let fr = build(&[b'C', b'a', b'f', 0xe9], 0x00, &[0x5d, 1, 0]);
-    assert_eq!(lines(&fr), ["# Café"]);
+    assert_eq!(lines(&fr), ["Café"]);
 }
 
 #[test]
@@ -891,7 +891,7 @@ fn resultless_eq_and_macrobutton_fields_show_their_display_text() {
     assert_eq!(
         lines(&doc),
         [
-            "# 東京(とうきょう)",
+            "東京(とうきょう)",
             "x = (a + b)/2",
             "[Document Title]",
             "kept"

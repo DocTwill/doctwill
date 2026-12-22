@@ -14,7 +14,7 @@ pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, scripts};
 use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
@@ -256,6 +256,11 @@ impl Words<'_> {
     }
 
     fn finish(self) -> String {
+        scripts::tagged(&self.lines()).into_owned()
+    }
+
+    /// The text with the marks of [`scripts`] around what is raised and lowered in it.
+    fn lines(self) -> String {
         self.text
             .lines()
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -314,6 +319,21 @@ impl<'a> Node<'a> {
             Self::Xml(_) => {
                 let style = self.attr("style");
                 unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
+            }
+        }
+    }
+
+    /// Whether the page gives the element no place at all. One that is only invisible leaves its
+    /// place empty (CSS 2.2 §9.2.4 and §11.2).
+    fn absent(&self) -> bool {
+        match self {
+            Self::Html(n) => unseen::undisplayed(n),
+            Self::Xml(n) => {
+                n.tag_name().namespace() == Some(xhtml::NAMESPACE)
+                    && unseen::hiding(
+                        self.attr("hidden").as_deref(),
+                        self.attr("style").as_deref(),
+                    ) == Some(unseen::Hiding::Displayed)
             }
         }
     }
@@ -541,12 +561,17 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The text of a cell or caption. Tables inside go to `children`.
-    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
+    /// The text of a cell, with the marks of [`scripts`]. Tables inside go to `children`.
+    fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
         let mut words = Words::default();
         self.text(&mut words, 0)?;
         children.append(&mut words.tables);
-        Ok(words.finish())
+        Ok(words.lines())
+    }
+
+    /// The same for a caption or another text that is no cell.
+    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
+        Ok(scripts::tagged(&self.cell(children)?).into_owned())
     }
 
     /// The text of a paragraph, where links keep their targets.
@@ -669,7 +694,7 @@ impl<T: Default> Plan<T> {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.value(&mut vec![])?;
+            plan.caption = label.cell(&mut vec![])?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -724,9 +749,14 @@ impl<T: Default> Plan<T> {
             let end = plan.rows.len() + rows.len();
             for row in rows {
                 let r = plan.rows.len();
+                // Scripts that merge the cells of a table hide those that others cover.
+                let cells: Vec<Node> = row
+                    .children()
+                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry") && !n.absent())
+                    .collect();
                 if r == plan.headers
-                    && (row.children().any(|cell| cell.tag() == "th")
-                        && !row.children().any(|cell| cell.tag() == "td")
+                    && (cells.iter().any(|cell| cell.tag() == "th")
+                        && !cells.iter().any(|cell| cell.tag() == "td")
                         || match &row {
                             Node::Html(node) => {
                                 node.parent().is_some_and(|p| p.tag_name() == Some("thead"))
@@ -740,10 +770,7 @@ impl<T: Default> Plan<T> {
                 }
                 let mut c = 0;
                 let mut values = vec![];
-                for cell in row
-                    .children()
-                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry"))
-                {
+                for cell in cells {
                     let mut w = cell.number("colspan").unwrap_or(1).max(1);
                     let mut h = cell.number("rowspan").unwrap_or(1);
                     if cals {
@@ -800,7 +827,7 @@ impl<T: Default> Plan<T> {
                             });
                         }
                         let mut nested = vec![];
-                        let value = cell.value(&mut nested)?;
+                        let value = cell.cell(&mut nested)?;
                         for child in nested {
                             plan.nested.push((
                                 r + 1,
@@ -826,7 +853,7 @@ impl<T: Default> Plan<T> {
                                 });
                             }
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             for child in nested {
                                 plan.nested.push((
                                     r + 1,
@@ -841,7 +868,7 @@ impl<T: Default> Plan<T> {
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;
@@ -877,7 +904,8 @@ impl Plan {
             element: out.doc.blocks.len() + 1,
         };
         if !self.caption.is_empty() {
-            out.block(&self.caption, Kind::Caption, source.clone(), None)?;
+            let caption = scripts::tagged(&self.caption);
+            out.block(&caption, Kind::Caption, source.clone(), None)?;
         }
         if self.rows.is_empty() || self.columns == 0 {
             return Ok(());

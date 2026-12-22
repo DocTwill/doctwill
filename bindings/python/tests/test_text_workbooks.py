@@ -322,7 +322,7 @@ def test_words_around_the_tables_of_a_page_have_rows_of_their_own():
     with read(page(body)) as book:
         tables = book.sheets[0].tables
         assert [values(table) for table in tables[:2]] == [[("a", 1), ("b", 2)], [("X", 10), ("Y", 20)]]
-        assert [title.text for title in tables[0].title_rows] == ["Stock ^{1}", "All parts"]
+        assert [title.text for title in tables[0].title_rows] == ["Stock ¹", "All parts"]
         assert [title.text for title in tables[1].title_rows] == ["By town"]
 
 
@@ -342,6 +342,18 @@ def test_a_table_inside_a_cell_follows_the_outer_one():
             [("a", "see below"), ("b", "none")],
             [("S", 1), ("M", 2)],
         ]
+
+
+def test_raised_and_lowered_text_of_a_page_is_plain():
+    cells = "<tr><td>10<sup>3</sup></td><td>H<sub>2</sub>O</td></tr><tr><td>5</td><td>x</td></tr>"
+    text = page(
+        f"<p>Area in km<sup>2</sup></p><table><caption>CO<sub>2</sub></caption><tr><th>a<sup>(b)</sup></th><th>c</th></tr>{cells}</table>"
+    )
+    with read(text) as book:
+        (table,) = book.sheets[0].tables
+        assert [title.text for title in table.title_rows] == ["Area in km²", "CO₂"]
+        assert table.columns[0].name == "a^(b)"
+        assert values(table) == [("10³", "H₂O"), (5, "x")]
 
 
 def test_links_of_a_page_stand_with_their_cells():

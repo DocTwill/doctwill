@@ -15,7 +15,7 @@ const EDGE: usize = 5;
 /// The width of the shortest line that can fill a column, in sizes of its letters.
 const SHORT: f32 = 8.;
 /// The letters that a title can have.
-const TITLE: usize = 200;
+pub(super) const TITLE: usize = 200;
 /// The points of a row of leaders. A full stop and an ellipsis are four.
 const ROW: usize = 5;
 /// The lines that an entry of a table of contents can have above the one with its number.
@@ -106,7 +106,7 @@ fn unnumbered(text: &str) -> &str {
 }
 
 /// A letter of a script that has no small ones.
-fn caseless(c: char) -> bool {
+pub(super) fn caseless(c: char) -> bool {
     c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase()
 }
 

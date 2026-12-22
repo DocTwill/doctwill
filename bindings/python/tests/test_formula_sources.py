@@ -74,6 +74,8 @@ def test_a_hidden_name_never_discloses_its_target_or_chain(tmp_path):
     found, packets = formulas(path, "Front")
     assert [i.get("hidden") for i in found["A1"]["inputs"]] == [True] * 3
     data = json.dumps([dict(p) for p in packets] + [p.units for p in packets])
+    # The digest of the file can have these digits by chance.
+    data = data.replace(packets[0]["document"]["sha256"], "")
     for word in ("J8", "J9", "4690", "4567", "129.45", "Source"):
         assert word not in data
 
