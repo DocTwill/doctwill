@@ -88,16 +88,29 @@ def test_the_name_of_a_state_says_nothing(tmp_path, name):
 
 
 def test_one_field_can_have_several_boxes(tmp_path):
-    words = [HEAD, (72, 700, 10, "Status:"), (130, 700, 10, "single"), (190, 700, 10, "married"), (250, 700, 10, "widowed")]
+    words = [
+        HEAD,
+        (72, 700, 10, "Status:"),
+        (130, 700, 10, "single"),
+        (190, 700, 10, "married"),
+        (250, 700, 10, "widowed"),
+    ]
     parent = {30: "<</FT/Btn/Ff 49152/T(status)/V/b/Kids[10 0 R 11 0 R 12 0 R]>>"}
-    boxes = [box(x, 699, f"/Parent 30 0 R/AS/{state}", name, "") for x, name, state in [(116, "a", "Off"), (176, "b", "b"), (236, "c", "Off")]]
+    boxes = [
+        box(x, 699, f"/Parent 30 0 R/AS/{state}", name, "")
+        for x, name, state in [(116, "a", "Off"), (176, "b", "b"), (236, "c", "Off")]
+    ]
     path = form(tmp_path / "group.pdf", words, boxes, more=parent)
     assert "Status: ☐ single ☒ married ☐ widowed" in lines(path)
 
 
 def test_a_box_behind_its_label_stays_there(tmp_path):
     words = [HEAD, (72, 700, 10, "Yes"), (72, 680, 10, "No"), (72, 660, 10, "Not applicable")]
-    path = form(tmp_path / "behind.pdf", words, [box(93, 699, "/AS/Yes"), box(88, 679, "/AS/Off"), box(142, 659, "/AS/Off")])
+    path = form(
+        tmp_path / "behind.pdf",
+        words,
+        [box(93, 699, "/AS/Yes"), box(88, 679, "/AS/Off"), box(142, 659, "/AS/Off")],
+    )
     text = " ".join(lines(path))
     assert "Yes ☒" in text and "No ☐" in text and "Not applicable ☐" in text, text
 
@@ -110,18 +123,36 @@ def test_boxes_in_a_table_stand_in_their_cells(tmp_path):
     boxes = []
     for i, row in enumerate(rows):
         words.append((76, 670 - 20 * i, 10, row))
-        boxes += [box(230, 668 - 20 * i, f"/AS/{'Off' if i % 2 else 'Yes'}"), box(300, 668 - 20 * i, f"/AS/{'Yes' if i % 2 else 'Off'}")]
+        boxes += [
+            box(230, 668 - 20 * i, f"/AS/{'Off' if i % 2 else 'Yes'}"),
+            box(300, 668 - 20 * i, f"/AS/{'Yes' if i % 2 else 'Off'}"),
+        ]
     draw = "".join(f"BT /F {size} Tf {x} {y} Td ({word}) Tj ET\n" for x, y, size, word in words)
     path = form(tmp_path / "table.pdf", [], boxes, more={4: stream((grid + draw).encode())})
-    table = [[cell.strip() for cell in line.strip("|").split("|")] for line in lines(path) if line.startswith("|")]
-    assert [row for row in table if row[0] in rows] == [["Rent", "☒", "☐"], ["Heating", "☐", "☒"], ["Water", "☒", "☐"]]
+    table = [
+        [cell.strip() for cell in line.strip("|").split("|")] for line in lines(path) if line.startswith("|")
+    ]
+    assert [row for row in table if row[0] in rows] == [
+        ["Rent", "☒", "☐"],
+        ["Heating", "☐", "☒"],
+        ["Water", "☒", "☐"],
+    ]
 
 
 def test_a_box_stays_apart_from_its_word_in_a_cell(tmp_path):
     words, boxes = [HEAD], []
-    for i, question in enumerate(["Do you smoke?", "Do you own a vehicle?", "Do you receive a pension?", "Do you live here?"]):
-        words += [(72, 700 - 24 * i, 10, question), (344, 700 - 24 * i, 10, "Yes"), (404, 700 - 24 * i, 10, "No")]
-        boxes += [box(330, 698 - 24 * i, f"/AS/{'Off' if i % 2 else 'Yes'}"), box(390, 698 - 24 * i, f"/AS/{'Yes' if i % 2 else 'Off'}")]
+    for i, question in enumerate(
+        ["Do you smoke?", "Do you own a vehicle?", "Do you receive a pension?", "Do you live here?"]
+    ):
+        words += [
+            (72, 700 - 24 * i, 10, question),
+            (344, 700 - 24 * i, 10, "Yes"),
+            (404, 700 - 24 * i, 10, "No"),
+        ]
+        boxes += [
+            box(330, 698 - 24 * i, f"/AS/{'Off' if i % 2 else 'Yes'}"),
+            box(390, 698 - 24 * i, f"/AS/{'Yes' if i % 2 else 'Off'}"),
+        ]
     path = form(tmp_path / "cells.pdf", words, boxes)
     text = doctwill.load(path).content + "".join(c["text"] for d in doctwill.ingest(path) for c in d.chunks)
     assert text.count("☒ Yes") == text.count("☐ No") == 4
@@ -130,8 +161,20 @@ def test_a_box_stays_apart_from_its_word_in_a_cell(tmp_path):
 
 def test_a_value_stands_in_the_line_of_its_label(tmp_path):
     long = "This form is for those who live here and want to bring a guest of theirs to the house."
-    words = [HEAD, (72, 720, 10, long), (72, 700, 10, "I,"), (210, 700, 10, "born on"), (330, 700, 10, "agree."), (72, 670, 10, "Place:"), (72, 640, 10, long)]
-    fields = [text(86, 696, 120, "Anneliese Kowalski"), text(250, 696, 74, "03/11/1981"), text(104, 666, 200, "Trondheim")]
+    words = [
+        HEAD,
+        (72, 720, 10, long),
+        (72, 700, 10, "I,"),
+        (210, 700, 10, "born on"),
+        (330, 700, 10, "agree."),
+        (72, 670, 10, "Place:"),
+        (72, 640, 10, long),
+    ]
+    fields = [
+        text(86, 696, 120, "Anneliese Kowalski"),
+        text(250, 696, 74, "03/11/1981"),
+        text(104, 666, 200, "Trondheim"),
+    ]
     found = " ".join(lines(form(tmp_path / "line.pdf", words, fields)))
     assert "I, Anneliese Kowalski born on 03/11/1981 agree." in found
     assert f"Place: Trondheim {long}" in found
@@ -141,7 +184,12 @@ def test_no_column_begins_between_a_label_and_its_value(tmp_path):
     words = [
         (36, 745, 15, "Summary of a plan for a public building"),
         (539, 748, 11, "Form F"),
-        (36, 721, 10, "Those who plan a building of public use may hand in this page with each copy of what they write about it,"),
+        (
+            36,
+            721,
+            10,
+            "Those who plan a building of public use may hand in this page with each copy of what they write about it,",
+        ),
         (36, 630, 10, "Name of plan:"),
         (36, 603, 10, "Lead office:"),
         (36, 577, 10, "Contact name:"),
@@ -172,7 +220,9 @@ def test_a_value_reads_as_it_is_painted(tmp_path):
     ]
     looks = {
         40: look("BT /F 10 Tf 2 4 Td ($ 1,250.50) Tj ET", 100),
-        41: look("BT /F 10 Tf 2 46 Td 12 TL (The first line is here) Tj T* (and the second below) Tj ET", 200, 60),
+        41: look(
+            "BT /F 10 Tf 2 46 Td 12 TL (The first line is here) Tj T* (and the second below) Tj ET", 200, 60
+        ),
     }
     found = " ".join(lines(form(tmp_path / "painted.pdf", words, fields, more=looks)))
     assert "Amount: $ 1,250.50" in found and "1250.5 " not in found
@@ -190,14 +240,18 @@ def test_new_looks_are_made_from_the_values(tmp_path):
     # The file says that the looks it holds are old ones.
     field = text(120, 696, 200, "Marit Solheim", look=40)
     old = {40: look("BT /F 10 Tf 2 4 Td (Name of the applicant) Tj ET", 200)}
-    path = form(tmp_path / "old.pdf", [HEAD, (72, 700, 10, "Name:")], [field], "/NeedAppearances true", more=old)
+    path = form(
+        tmp_path / "old.pdf", [HEAD, (72, 700, 10, "Name:")], [field], "/NeedAppearances true", more=old
+    )
     assert "Name: Marit Solheim" in lines(path)
 
 
 def test_an_old_look_of_an_empty_field_is_not_shown(tmp_path):
     old = {40: look("BT /F 10 Tf 2 4 Td (LEAK) Tj ET", 200)}
     field = text(120, 696, 200, "", look=40)
-    path = form(tmp_path / "empty.pdf", [HEAD, (72, 700, 10, "Name:")], [field], "/NeedAppearances true", more=old)
+    path = form(
+        tmp_path / "empty.pdf", [HEAD, (72, 700, 10, "Name:")], [field], "/NeedAppearances true", more=old
+    )
     assert "LEAK" not in doctwill.load(path).content
 
 
@@ -205,7 +259,11 @@ def test_the_chosen_entry_of_a_list_stands_behind_its_label(tmp_path):
     options = "/Opt[[(a)(LEAK_other)][(b)(Second class)][(c)(LEAK_more)]]"
     choice = f"<</Type/Annot/Subtype/Widget/FT/Ch/Ff 131072/F 4/Rect[120 696 260 712]/DA(/Helv 10 Tf 0 g)/V(b){options}>>"
     long = "This ticket is good for one day and for every line of the town and of the country around it."
-    path = form(tmp_path / "choice.pdf", [HEAD, (72, 720, 10, long), (72, 700, 10, "Ticket:"), (72, 670, 10, long)], [choice])
+    path = form(
+        tmp_path / "choice.pdf",
+        [HEAD, (72, 720, 10, long), (72, 700, 10, "Ticket:"), (72, 670, 10, long)],
+        [choice],
+    )
     found = doctwill.load(path).content
     assert "Ticket: Second class" in found and "LEAK" not in found
 
@@ -221,21 +279,33 @@ def test_hidden_fields_stay_out(tmp_path):
     hidden = [box(74, 699, "/AS/Yes").replace("/F 4", f"/F {flag}") for flag in (2, 32)]
     hidden.append(text(200, 696, 100, "LEAK").replace("/F 4", "/F 2"))
     path = form(tmp_path / "hidden.pdf", words, [*hidden, box(74, 679, "/AS/Yes")])
-    everything = doctwill.load(path).content + "".join(c["text"] for d in doctwill.ingest(path) for c in d.chunks)
+    everything = doctwill.load(path).content + "".join(
+        c["text"] for d in doctwill.ingest(path) for c in d.chunks
+    )
     assert "LEAK" not in everything
     # Two ticks and a value are missing. An empty field that nobody sees hides nothing.
     assert doctwill.load(path).metadata["hidden_content"] == {"text": 3}
     empty = [box(74, 699, "/AS/Off").replace("/F 4", "/F 2"), text(200, 696, 100, "").replace("/F 4", "/F 2")]
     assert "hidden_content" not in doctwill.load(form(tmp_path / "empty.pdf", words, empty)).metadata
-    assert lines(path)[1:] == ["SEEN_label", "☒ SEEN_other"] or "SEEN_label ☒ SEEN_other" in " ".join(lines(path))
+    assert lines(path)[1:] == ["SEEN_label", "☒ SEEN_other"] or "SEEN_label ☒ SEEN_other" in " ".join(
+        lines(path)
+    )
 
 
 def test_a_value_is_no_heading(tmp_path):
-    words = [HEAD, *((72, 690 - 14 * i, 9, f"Line {i} of the form says what one has to write down here.") for i in range(8))]
+    words = [
+        HEAD,
+        *(
+            (72, 690 - 14 * i, 9, f"Line {i} of the form says what one has to write down here.")
+            for i in range(8)
+        ),
+    ]
     name = text(72, 540, 300, "Marit Solheim", height=30).replace("/Helv 10 Tf", "/Helv 20 Tf")
     button = "<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65536/F 4/Rect[400 540 520 570]/MK<</CA(Print form)>>/DA(/Helv 18 Tf 0 g)>>"
     found = lines(form(tmp_path / "large.pdf", words, [name, button]))
-    assert not [line for line in found if line.startswith("#") and ("Marit" in line or "Print" in line)], found
+    assert not [line for line in found if line.startswith("#") and ("Marit" in line or "Print" in line)], (
+        found
+    )
     assert "Marit Solheim" in " ".join(found) and "Print form" in " ".join(found)
 
 
@@ -265,33 +335,54 @@ def test_the_two_halves_of_a_signature_are_read_one_after_the_other(tmp_path):
     assert "Signature: Marit Solheim Signed by Marit Solheim Date: 2021.02.27" in found
 
 
-@pytest.mark.parametrize("turn, matrix, place", [(90, "0 1 -1 0", (92, 120, 108, 320)), (270, "0 -1 1 0", (504, 472, 520, 672))])
+@pytest.mark.parametrize(
+    "turn, matrix, place", [(90, "0 1 -1 0", (92, 120, 108, 320)), (270, "0 -1 1 0", (504, 472, 520, 672))]
+)
 def test_a_turned_page_reads_like_a_level_one(tmp_path, turn, matrix, place):
     def at(x, y):  # From the level page of 792 by 612 to the sheet
         return (612 - y, x) if turn == 90 else (y, 792 - x)
 
-    words = [(72, 540, 14, "Application"), (72, 508, 10, "Amount:"), (72, 480, 10, "Paid in full"), (72, 460, 10, "Still open")]
-    draw = "".join(f"BT /F {size} Tf {matrix} {at(x, y)[0]} {at(x, y)[1]} Tm ({word}) Tj ET\n" for x, y, size, word in words)
+    words = [
+        (72, 540, 14, "Application"),
+        (72, 508, 10, "Amount:"),
+        (72, 480, 10, "Paid in full"),
+        (72, 460, 10, "Still open"),
+    ]
+    draw = "".join(
+        f"BT /F {size} Tf {matrix} {at(x, y)[0]} {at(x, y)[1]} Tm ({word}) Tj ET\n"
+        for x, y, size, word in words
+    )
     shift = "16 0" if turn == 90 else "0 200"
-    own = f"/Type/XObject/Subtype/Form/BBox[0 0 200 16]/Matrix[{matrix} {shift}]/Resources<</Font<</F 5 0 R>>>>"
+    own = (
+        f"/Type/XObject/Subtype/Form/BBox[0 0 200 16]/Matrix[{matrix} {shift}]/Resources<</Font<</F 5 0 R>>>>"
+    )
     value = f"<</Type/Annot/Subtype/Widget/FT/Tx/F 4/Rect[{' '.join(map(str, place))}]/V(1250.5)/AP<</N 40 0 R>>>>"
     (x, y), (u, v) = at(140, 479), at(150, 489)
-    tick = box(0, 0, "/AS/Yes").replace("/Rect[0 0 10 10]", f"/Rect[{min(x, u)} {min(y, v)} {max(x, u)} {max(y, v)}]")
+    tick = box(0, 0, "/AS/Yes").replace(
+        "/Rect[0 0 10 10]", f"/Rect[{min(x, u)} {min(y, v)} {max(x, u)} {max(y, v)}]"
+    )
     more = {4: stream(draw.encode()), 40: stream(b"BT /F 10 Tf 2 4 Td ($ 1,250.50) Tj ET", own.encode())}
-    more[100] = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Rotate {turn}/Contents 4 0 R/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>/Annots[10 0 R 11 0 R]>>"
+    more[100] = (
+        f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Rotate {turn}/Contents 4 0 R/Resources<</Font<</F 5 0 R/Z 6 0 R>>>>/Annots[10 0 R 11 0 R]>>"
+    )
     found = " ".join(lines(form(tmp_path / "turned.pdf", [], [value, tick], more=more)))
     assert "Amount: $ 1,250.50" in found and "Paid in full ☒" in found, found
 
 
 @pytest.mark.parametrize("tagged", [False, True])
 def test_a_row_of_points_leads_to_its_box(tmp_path, tagged):
-    ask, then = "Tick this box if you were married all the year and lived in one house", "Caution: Do not sign before every line is full."
+    ask, then = (
+        "Tick this box if you were married all the year and lived in one house",
+        "Caution: Do not sign before every line is full.",
+    )
     points = "".join(f"BT /F 10 Tf {x} 700 Td (.) Tj ET\n" for x in range(378, 540, 12))
     first = f"BT /F 10 Tf 72 700 Td ({ask}) Tj ET\n{points}"
     second = f"BT /F 10 Tf 72 686 Td ({then}) Tj ET\n"
     more = {4: stream(f"/P<</MCID 0>>BDC\n{first}EMC\n/P<</MCID 1>>BDC\n{second}EMC".encode())}
     if tagged:
-        more[1] = "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R]>>/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>"
+        more[1] = (
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R]>>/MarkInfo<</Marked true>>/StructTreeRoot 50 0 R>>"
+        )
         more[50] = "<</Type/StructTreeRoot/K 51 0 R>>"
         more[51] = "<</S/Document/P 50 0 R/K[52 0 R 53 0 R 54 0 R]>>"
         more[52] = "<</S/P/P 51 0 R/Pg 100 0 R/K 0>>"
@@ -310,7 +401,11 @@ def test_a_sign_printed_for_the_box_is_the_box(tmp_path, state, sign):
 
 def test_a_value_stands_for_the_whole_stroke_below_it(tmp_path):
     long = "This form is for those who live here and want to bring a guest of theirs to the house."
-    words = [HEAD, *((72, 700 - 14 * i, 10, long) for i in range(4)), (72, 600, 14, f"Signature: {'_' * 30} Date: {'_' * 10}")]
+    words = [
+        HEAD,
+        *((72, 700 - 14 * i, 10, long) for i in range(4)),
+        (72, 600, 14, f"Signature: {'_' * 30} Date: {'_' * 10}"),
+    ]
     words.append((72, 570, 10, f"From {'_' * 60} by train"))
     fields = [text(300, 598, 80, "Marit"), text(110, 566, 100, "Oslo"), text(260, 566, 100, "Bergen")]
     found = " ".join(lines(form(tmp_path / "stroke.pdf", words, fields)))
@@ -319,21 +414,32 @@ def test_a_value_stands_for_the_whole_stroke_below_it(tmp_path):
 
 def test_a_line_with_a_box_is_no_title(tmp_path):
     long = "This form is for those who live here and want to bring a guest of theirs to the house."
-    words = [HEAD, *((72, 700 - 14 * i, 10, long) for i in range(6)), (72, 580, 14, "Plan"), (134, 580, 14, "indoors"), (224, 580, 14, "outdoors")]
+    words = [
+        HEAD,
+        *((72, 700 - 14 * i, 10, long) for i in range(6)),
+        (72, 580, 14, "Plan"),
+        (134, 580, 14, "indoors"),
+        (224, 580, 14, "outdoors"),
+    ]
     boxes = [box(120, 580, "/AS/Yes"), box(210, 580, "/AS/Off")]
     found = lines(form(tmp_path / "title.pdf", words, boxes))
     assert "Plan ☒ indoors ☐ outdoors" in found
 
 
 def test_a_signature_beside_a_page_number_stays(tmp_path):
-    words = "".join(f"BT /F 10 Tf 72 {700 - 14 * i} Td (Line {i} of the text stands on every page of this letter.) Tj ET\n" for i in range(12))
+    words = "".join(
+        f"BT /F 10 Tf 72 {700 - 14 * i} Td (Line {i} of the text stands on every page of this letter.) Tj ET\n"
+        for i in range(12)
+    )
     sign = "BT /F 8 Tf 2 36 Td 9 TL (MARIT SOLHEIM) Tj T* (MINISTRY OF WORKS) Tj T* (13.08.2020 10:46:08 UTC) Tj ET"
     more = {4: stream(words.encode()), 40: look(sign, 180, 46)}
     for n in range(4):
         more[60 + n] = stream(f"BT /F 12 Tf 294 52 Td ({n + 1}) Tj ET".encode())
         signed = "/Annots[10 0 R]" if n == 3 else ""
         own = "/Resources<</Font<</F 5 0 R>>>>"
-        more[100 + n] = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents[4 0 R {60 + n} 0 R]{own}{signed}>>"
+        more[100 + n] = (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents[4 0 R {60 + n} 0 R]{own}{signed}>>"
+        )
     field = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[330 23 510 69]/AP<</N 40 0 R>>>>"
     found = doctwill.load(form(tmp_path / "signed.pdf", [], [field], pages=4, more=more))
     assert "MARIT SOLHEIM MINISTRY OF WORKS 13.08.2020 10:46:08 UTC" in found.content
@@ -347,7 +453,11 @@ def test_a_high_box_belongs_to_the_line_that_is_nearer(tmp_path):
         box(72, 628, "/AS/Yes", height=17.3),
         box(72, 617.5, "/AS/Off", height=17.3),
     ]
-    assert lines(form(tmp_path / "high.pdf", words, fields))[1:] == ["☐ Sequencing", "☒ Staining", "☐ Culture"]
+    assert lines(form(tmp_path / "high.pdf", words, fields))[1:] == [
+        "☐ Sequencing",
+        "☒ Staining",
+        "☐ Culture",
+    ]
 
 
 def test_a_box_printed_behind_the_words_of_a_line_stays(tmp_path):
@@ -367,18 +477,28 @@ BT /F 11 Tf 72 650 Td (The owner of the house pays for the water.) Tj ET"""
 
 def test_a_stamp_tears_no_line(tmp_path):
     """What a field paints over the words of a page has no place between them."""
-    words = [HEAD, (72, 500, 11, "The pump runs."), (72, 100, 11, "Check the switch"), (161, 100, 11, "of the pump")]
+    words = [
+        HEAD,
+        (72, 500, 11, "The pump runs."),
+        (72, 100, 11, "Check the switch"),
+        (161, 100, 11, "of the pump"),
+    ]
     words += [(225, 100, 11, "as the list"), (283, 100, 11, "of parts says")]
     stamp = look("BT /F 8 Tf 2 5 Td (Nobody may copy this page or a part of it.) Tj ET", 180)
     fields = [text(150, 95, 180, "", "/Ff 1", look=60)]
     read = " ".join(lines(form(tmp_path / "stamp.pdf", words, fields, more={60: stamp})))
-    assert read.endswith("Check the switch of the pump as the list of parts says Nobody may copy this page or a part of it.")
+    assert read.endswith(
+        "Check the switch of the pump as the list of parts says Nobody may copy this page or a part of it."
+    )
 
 
 def test_small_words_beside_a_title_are_no_part_of_it(tmp_path):
     sign = look("BT /F 6 Tf 2 20 Td 7 TL (Signed by Marit Solheim) Tj T* (Date: 2021.02.15) Tj ET", 120, 30)
     field = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[20 734 140 764]/AP<</N 40 0 R>>>>"
-    words = [(300, 740, 28, "Notice"), *((72, 690 - 14 * i, 10, f"Line {i} of the letter stands here for all to read.") for i in range(8))]
+    words = [
+        (300, 740, 28, "Notice"),
+        *((72, 690 - 14 * i, 10, f"Line {i} of the letter stands here for all to read.") for i in range(8)),
+    ]
     read = lines(form(tmp_path / "beside.pdf", words, [field], more={40: sign}))
     assert "# Notice" in read and "Signed by Marit Solheim Date: 2021.02.15" in read
 
