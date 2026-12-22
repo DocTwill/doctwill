@@ -113,3 +113,25 @@ def test_an_item_in_large_type_is_no_heading(tmp_path: Path, sign):
     assert "#" not in text
     for words in GOODS:
         assert f"- **{words}**" in text
+
+
+def test_the_numbers_of_items_are_not_bold(tmp_path: Path):
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS, 1):
+        runs += [
+            (72, 72 + 16 * n, "Helvetica-Bold", 11, f"{n}. {words.split()[0]}"),
+            (125, 72 + 16 * n, "Helvetica", 11, " ".join(words.split()[1:])),
+        ]
+    text = page(tmp_path, runs)
+    for n, words in enumerate(GOODS, 1):
+        first, rest = words.split(maxsplit=1)
+        assert f"\n{n}. **{first}** {rest}" in text
+
+
+def test_a_date_in_bold_type_stays_as_it_is(tmp_path: Path):
+    runs = [
+        *body(72, BEFORE),
+        (72, 100, "Helvetica-Bold", 11, "19. May 2021"),
+        (150, 100, "Helvetica", 11, "the kitchen opens"),
+    ]
+    assert "**19. May 2021** the kitchen opens" in page(tmp_path, runs)

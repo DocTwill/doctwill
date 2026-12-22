@@ -5,6 +5,7 @@
 use super::{baseline_distance, paragraphs::DOTS};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
+use std::collections::HashSet;
 
 const BLANK: char = '\u{FDD0}';
 /// How many spans above and below a marker can hold the next one like it.
@@ -319,6 +320,87 @@ pub(super) fn behind(span: &TextSpan, skip: usize) -> f32 {
         false => 0.5 * span.font_size * skip as f32,
     };
     span.bbox.x + skipped
+}
+
+/// The lines of a text with their numbers out of the marks of bold and italic type: Markdown knows
+/// `17. **Aims** of the club` for an item, but not `**17. Aims** of the club`.
+///
+/// A line that is bold from end to end can be a title and stays as it is. So does a number without
+/// the one before it or after it, which can be a date, or the first letter of a name.
+pub fn unmarked(text: &str) -> String {
+    let all: HashSet<Number> = (text.split('\n'))
+        .filter_map(|line| places(bare(line)))
+        .flatten()
+        .collect();
+    let in_order = |number: &Number| {
+        let (kind, n, end) = *number;
+        all.contains(&(kind, n + 1, end)) || n > 0 && all.contains(&(kind, n - 1, end))
+    };
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let bare = bare(line);
+        out.push_str(&line[..line.len() - bare.len()]);
+        let free = || {
+            let list = places(bare).is_some_and(|places| places.iter().any(in_order));
+            list.then(|| plain_number(bare)).flatten()
+        };
+        match bare.starts_with('*').then(free).flatten() {
+            Some(line) => out.push_str(&line),
+            None => out.push_str(bare),
+        }
+    }
+    out
+}
+
+/// The kind of a number, its place in the row of numbers, and the sign behind it.
+type Number = (char, u32, char);
+
+/// What the number that a line begins with can be: "v." is the fifth one or the letter.
+fn places(line: &str) -> Option<Vec<Number>> {
+    const ROMAN: [&str; 20] = [
+        "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv",
+        "xv", "xvi", "xvii", "xviii", "xix", "xx",
+    ];
+    let line = line.trim_start_matches('*');
+    let word = &line[..line.find([' ', '*']).unwrap_or(line.len())];
+    let end = word.chars().next_back().filter(|c| ".)".contains(*c))?;
+    let word = word[..word.len() - 1].trim_start_matches('(');
+    if word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(vec![('1', word.parse().ok()?, end)]);
+    }
+    let upper = word.starts_with(|c: char| c.is_ascii_uppercase());
+    let mut out = Vec::new();
+    let small = word.to_ascii_lowercase();
+    if let [letter @ b'a'..=b'z'] = small.as_bytes() {
+        out.push((if upper { 'A' } else { 'a' }, u32::from(letter - b'a'), end));
+    }
+    if let Some(n) = ROMAN.iter().position(|roman| *roman == small) {
+        out.push((if upper { 'I' } else { 'i' }, n as u32, end));
+    }
+    Some(out)
+}
+
+/// A line that begins with a number in bold or italic type, with the marks behind the number.
+fn plain_number(line: &str) -> Option<String> {
+    let stars = line.bytes().take_while(|b| *b == b'*').count();
+    // The dots before the number of a page belong to a table of contents.
+    if !(1..=3).contains(&stars) || line.contains("....") {
+        return None;
+    }
+    let (marks, rest) = line.split_at(stars);
+    let (number, words) = rest.split_at(rest.find([' ', '*'])?);
+    super::is_standalone_ordered_list_marker(number)?;
+    if let Some(words) = words.strip_prefix(marks) {
+        let words = words.trim_start();
+        return (!words.is_empty()).then(|| format!("{number} {words}"));
+    }
+    let words = words.trim_start();
+    let behind = words[words.find(marks)? + stars..].trim_start();
+    let goes_on = !words.starts_with('*') && !behind.is_empty() && !behind.starts_with('*');
+    goes_on.then(|| format!("{number} {marks}{words}"))
 }
 
 /// A line without the indentation of an item.

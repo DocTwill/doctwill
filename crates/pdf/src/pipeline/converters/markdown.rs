@@ -2522,6 +2522,8 @@ impl MarkdownOutputConverter {
         // The span flush always appends a blank line, which turns every list
         // into a Markdown "loose" list (each item wrapped in <p>); the golden
         // corpus and most renderers expect a "tight" list. CommonMark §5.3.
+        // Modified by DocTwill: a number in bold type begins its item all the same.
+        final_result = lists::unmarked(&final_result);
         final_result = lists::indented(&tighten_list_items(&final_result));
 
         // Structure-recovery heuristics — UNTAGGED documents only.

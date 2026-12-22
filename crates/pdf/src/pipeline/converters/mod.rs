@@ -16,6 +16,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
 pub use marks::{list_sign, may_mark, tick_box};
 pub use sections::{caption, depth, numbered_title, Items, Look};
