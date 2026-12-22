@@ -483,6 +483,15 @@ COVERS = {
         stock(WHITE),
         polygon((0, 0), (320, 0), (0, 160)),
     ],
+    "thick side of a triangle": [
+        CLEAR,
+        run(200, 65, "LEAKa"),
+        run(265, 135, "SEENa"),
+        stock(WHITE),
+        emr(38, pack("IIiiI", 4, 0, 90, 0, 0xFFFFFF)),
+        stock(4),
+        polygon((0, 0), (320, 0), (0, 160)),
+    ],
     # One of the two rules that fill a polygon leaves its middle free, and the other one does not.
     "star": [
         CLEAR,

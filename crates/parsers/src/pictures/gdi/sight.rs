@@ -224,6 +224,8 @@ struct Area {
     colour: Option<[u8; 3]>,
     /// The corners of a polygon, which may leave much of its box free, like a frame does.
     corners: Box<[Point]>,
+    /// How far from its sides the pen may paint that draws them.
+    pen: f32,
 }
 
 impl Area {
@@ -236,12 +238,22 @@ impl Area {
         }
         // Of its sides, only those that pass the height of the run count for its letters.
         let next = self.corners.iter().cycle().skip(1);
-        let passing =
-            |(a, b): &(&Point, &Point)| a.y.min(b.y) <= run.span[3] && a.y.max(b.y) >= run.span[1];
+        let (top, foot) = (run.span[1] - self.pen, run.span[3] + self.pen);
+        let passing = |(a, b): &(&Point, &Point)| a.y.min(b.y) <= foot && a.y.max(b.y) >= top;
         let sides: Vec<_> = self.corners.iter().zip(next).filter(passing).collect();
         *budget = budget.checked_sub(512 * sides.len() as u64)?;
-        Some(rows.and(run.body.points(cells, |p| goes_around(&sides, p))))
+        let painted =
+            |p| goes_around(&sides, p) || sides.iter().any(|(a, b)| away(**a, **b, p) < self.pen);
+        Some(rows.and(run.body.points(cells, painted)))
     }
+}
+
+/// How far a point is from a side.
+fn away(a: Point, b: Point, p: Point) -> f32 {
+    let (x, y) = (b.x - a.x, b.y - a.y);
+    let long = (x * x + y * y).max(f32::MIN_POSITIVE);
+    let along = (((p.x - a.x) * x + (p.y - a.y) * y) / long).clamp(0., 1.);
+    (p.x - a.x - along * x).hypot(p.y - a.y - along * y)
 }
 
 /// Whether the sides of a polygon go around a point. A point that they do not go around is left
@@ -578,6 +590,7 @@ impl Drawing<'_> {
                 least,
                 colour,
                 corners: Box::default(),
+                pen: 0.,
             });
         }
     }
@@ -655,13 +668,17 @@ impl Drawing<'_> {
                 let least = (figures == 1).then(|| rectangle(points)).flatten();
                 let before = self.scene.as_ref().map_or(0, |s| s.areas.len());
                 self.brush_over(most, least);
+                let pen = self.dc.pen.width.abs() * f32::from(self.dc.pen.style & 15 != 5);
                 if figures == 1
                     && most.is_some()
                     && least.is_none()
+                    && let Ok((x, y)) = self.matrix().map(|t| t.get_scale())
                     && let Some(scene) = &mut self.scene
                 {
                     for area in &mut scene.areas[before..] {
                         area.corners = points.into();
+                        // Half as wide on each side, and wider where two sides meet.
+                        area.pen = pen * x.max(y);
                     }
                 }
             }
@@ -1293,6 +1310,7 @@ mod tests {
             least: Some(span),
             colour: Some(colour),
             corners: Box::default(),
+            pen: 0.,
         }
     }
 
