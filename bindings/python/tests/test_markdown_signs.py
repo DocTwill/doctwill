@@ -181,6 +181,14 @@ def test_a_note_in_italics_keeps_its_own_stars(look, mark):
     assert all(f">{note}<" in page for note in notes), page
 
 
+def test_a_single_backtick_before_quotes_of_two_opens_no_code():
+    """Backslashes make runs of one out of the longer row, and one of them would close it."""
+    text = "He said `yes', then ``no'' and ``maybe''."
+    mail = f"From: a@example.org\nSubject: s\n\n{text}\n"
+    content = doctwill.load_bytes("a.eml", mail.encode()).content
+    assert content.strip().endswith(r"He said \`yes', then \`\`no'' and \`\`maybe''.")
+
+
 def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
     """Its rows are HTML, where no reader of Markdown looks for marks."""
     texts = [
