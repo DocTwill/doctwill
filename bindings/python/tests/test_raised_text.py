@@ -265,6 +265,30 @@ def test_the_names_of_columns_in_every_passage_of_a_table(tmp_path):
         assert "<su" not in json.dumps([unit["text"] for unit in packet.units])
 
 
+def test_units_that_keep_the_bars_of_a_table_have_no_tags(tmp_path):
+    # Only the amounts tell the units of these rows apart, so they keep them in their columns.
+    names = "<th>Site</th>" + "<th>SO<sub>2</sub> (µg m<sup>-3</sup>)</th><th>Flag</th><th>Comment</th>" * 5
+    rows = (f"<tr><td>Ringsend</td>{f'<td>{n}</td><td></td><td></td>' * 5}</tr>" for n in range(200, 400))
+    path = tmp_path / "a.html"
+    path.write_text(f"<table><tr>{names}</tr>{''.join(rows)}</table>")
+    [result] = doctwill.ingest(path)
+    texts = [unit["text"] for packet in result.chunks for unit in packet.units]
+    assert any("| Ringsend |" in text for text in texts)
+    assert all("SO2 (µg m-3)" in text and "<su" not in text for text in texts)
+
+
+def test_units_of_single_rows_have_no_tags(tmp_path):
+    # Two tables that differ in their amounts only are searched row by row.
+    table = "<h2>Halls, m<sup>2</sup></h2><table><tr><th>Site</th><th>SO<sub>2</sub></th></tr>{}</table>"
+    rows = "<tr><td>North</td><td>{}</td></tr><tr><td>South</td><td>{}</td></tr>"
+    path = tmp_path / "a.html"
+    path.write_text("<h1>Air</h1>" + table.format(rows.format(4, 5)) + table.format(rows.format(6, 7)))
+    [result] = doctwill.ingest(path)
+    texts = [unit["text"] for packet in result.chunks for unit in packet.units]
+    assert sum(text.endswith("South  7") for text in texts) == 1
+    assert all("m2" in text and "SO2" in text and "<su" not in text for text in texts)
+
+
 def test_an_exponent_stays_with_its_number_where_a_text_is_cut(tmp_path):
     powers = [f"{n}0<sup>{n + 100}</sup>" for n in range(10, 400)]
     path = tmp_path / "powers.html"
