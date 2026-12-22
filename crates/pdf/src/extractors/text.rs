@@ -3564,12 +3564,12 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Tc is added to the advance and TJ subtracts its move (§9.4.4).
     /// In a run that writes its word spaces — or a glyph-by-glyph TJ array
-    /// whose elements are single characters (e.g. InDesign/Acrobat small-caps
-    /// runs setting `-0.385 Tc` and cancelling it with `-385` moves) — a move
-    /// can just undo negative character spacing. Compare the remaining gap in
-    /// thousandths of an em. Scaling and the text matrix affect both
-    /// displacements equally. Leave multi-character runs without explicit
-    /// spaces to the usual spacing rules.
+    /// with a move at most places between two glyphs (e.g. InDesign/Acrobat
+    /// small-caps runs setting `-0.385 Tc` and cancelling it with `-385`
+    /// moves) — a move can just undo negative character spacing. Compare the
+    /// remaining gap in thousandths of an em. Scaling and the text matrix
+    /// affect both displacements equally. Leave multi-character runs without
+    /// explicit spaces to the usual spacing rules.
     fn negative_tracking(&self, array: &[TextElement]) -> f32 {
         let state = self.state_stack.current();
         if state.char_space >= 0. || state.font_size <= 0. || state.text_wmode != 0 {
@@ -3577,13 +3577,12 @@ impl<'doc> TextExtractor<'doc> {
         }
         let font = state.font.as_deref();
         let mut has_space = false;
-        let mut strings = 0usize;
-        let mut all_single_glyph = true;
+        let (mut strings, mut glyphs) = (0usize, 0usize);
         for element in array {
             if let TextElement::String(s) = element {
-                let mut count = 0usize;
+                strings += usize::from(!s.is_empty());
                 for (code, n) in TextCharIter::new(s, font) {
-                    count += 1;
+                    glyphs += 1;
                     if n == 1
                         && code == 32
                         && font.is_none_or(|f| f.glyph_text(32, n).as_deref() == Some(" "))
@@ -3591,15 +3590,10 @@ impl<'doc> TextExtractor<'doc> {
                         has_space = true;
                     }
                 }
-                if count > 0 {
-                    strings += 1;
-                    if count != 1 {
-                        all_single_glyph = false;
-                    }
-                }
             }
         }
-        if has_space || (strings >= 2 && all_single_glyph) {
+        // Two glyphs have one place between them, and two strings one move.
+        if has_space || 2 * strings > glyphs + 1 {
             1000. * state.char_space / state.font_size
         } else {
             0.
@@ -11738,6 +11732,9 @@ mod combined_tests {
                 ("[(A short sto) -130 (ry)]", "A short story"),
                 ("[(A short) -450 (story)]", "A short story"),
                 ("[(short) -130 (story)]", "short story"),
+                // Letter by letter, but for two that need no move.
+                ("[(1) -130 (23) -130 (4) -130 (5)]", "12345"),
+                ("[(1) -130 (23) -450 (4) -130 (5)]", "123 45"),
             ] {
                 let stream = format!("BT /F {size} Tf {spacing} Tc 85 Tz 20 500 Td {array} TJ ET");
                 let mut extractor = TextExtractor::new();

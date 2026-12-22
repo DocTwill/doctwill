@@ -183,6 +183,29 @@ def test_negative_tc_cancelled_by_tj_in_single_word_array(tmp_path):
     assert "THE CAT" in text, text
 
 
+@pytest.mark.parametrize("turn", [b"10 0 0 10", b"0 10 -10 0"])
+def test_a_number_with_negative_tc_stays_whole_where_two_digits_need_no_move(tmp_path, turn):
+    """A producer that moves the pen between the letters writes two of them in one string where the
+    move would be the usual one. The others still undo the negative `Tc`, and a wide move parts words."""
+    content = (
+        b"BT /F1 1 Tf -0.116 Tc %s 72 600 Tm "
+        b"[(4)-149(7)-67(22)-46(5)-163(-)-72(1)-75(9)] TJ "
+        b"%s 172 600 Tm [(N)-90(o)-66(rt)-80(h)-420(p)-90(i)-67(er)] TJ ET" % (turn, turn)
+    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F1 5 0 R>>>>>>"
+        ),
+        4: stream(content),
+        **HELVETICA,
+    }
+    text = " ".join(doctwill.load(str(write(tmp_path / "number.pdf", objects))).content.split())
+    assert text == "47225-19 North pier", text
+
+
 def test_negative_tc_tj_array_preserves_last_glyph_ink_edge(tmp_path):
     """When negative `Tc` is cancelled by `TJ` moves between interior glyphs,
     the final glyph has no following `TJ` offset, so its advance is shortened
