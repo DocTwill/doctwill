@@ -1,6 +1,7 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
 mod json_size;
+mod memory;
 mod o200k;
 mod o200k_tables;
 mod outline;
@@ -25,11 +26,6 @@ use std::{
     borrow::Cow, cell::Cell, fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex,
     time::Duration,
 };
-
-/// A document becomes millions of short texts, and a fifth of the time went
-/// into the allocator of the system. Python keeps its own.
-#[global_allocator]
-static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// A recognizer written in Python: `OCRAgent`, or a caller's own object with
 /// `recognize(picture, neighbors)`. It may name its `provider`, `model` and
@@ -1201,6 +1197,7 @@ fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyRes
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    memory::keep();
     stream::register(m)?;
     m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
