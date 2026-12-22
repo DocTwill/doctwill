@@ -1,5 +1,6 @@
 """A painted character needs a mapping. A glyph index alone has no spelling."""
 
+import re
 from struct import pack
 
 import doctwill
@@ -186,8 +187,9 @@ def test_actual_text_prevents_a_spurious_mapping_warning(tmp_path):
     assert doc.metadata["ocr_candidates"] == 0
 
 
-def cff_program(*, blank=False, names=(b"uni0E01", b"uni0E32")):
-    """Name-keyed Type 1C, custom Encoding bytes 80 and 81, custom charset SIDs 391 and 392."""
+def cff_program(*, blank=False, names=(b"uni0E01", b"uni0E32"), box=False):
+    """Name-keyed Type 1C, custom Encoding bytes 80 and 81, custom charset SIDs 391 and 392.
+    Glyph 0 draws nothing, or something where `box` is set."""
 
     def index(*items):
         offsets = [1]
@@ -201,7 +203,7 @@ def cff_program(*, blank=False, names=(b"uni0E01", b"uni0E32")):
     charset = pack(">BHH", 0, 391, 392)
     # A move and three lines, so an unmapped glyph is visibly distinct from a space.
     ink = bytes([139, 139, 21, 239, 139, 139, 239, 39, 139, 5, 14])
-    glyphs = index(b"\x0e", b"\x0e" if blank else ink, ink)
+    glyphs = index(ink if box else b"\x0e", b"\x0e" if blank else ink, ink)
     start = len(prefix + index(bytes(6)) + strings)
     top = index(bytes([139 + start, 16, 139 + start + 4, 15, 139 + start + 9, 17]))
     return prefix + top + strings + encoding + charset + glyphs
@@ -215,6 +217,27 @@ def test_cff_charset_without_and_with_a_pdf_encoding(tmp_path, encoding, expecte
     doc = doctwill.load(page(tmp_path / "cff.pdf", font, b"(PQ) Tj", {7: descriptor, 8: data}))
     assert doc.content.strip() == expected
     assert not doc.warnings
+
+
+@pytest.mark.parametrize("size", [7, 14, 28])
+@pytest.mark.parametrize("box", [False, True])
+def test_the_blank_that_a_file_names_notdef(tmp_path, size, box):
+    # Ghostscript 8 gives the blank the name .notdef. A change of font ends the
+    # run, so that the blank is the first or the last glyph of its run.
+    font = (
+        b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R/FirstChar 32/LastChar 81"
+        b"/Widths[%s]/Encoding<</Type/Encoding/Differences[32/.notdef 80/P/Q]>>"
+    ) % b" ".join([b"250"] + [b"600"] * 49)
+    data = stream(cff_program(box=box), b"/Subtype/Type1C")
+    descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile3 8 0 R>>"
+    shown = b"/Plain %d Tf (The) Tj /Ink %d Tf ( PQ QP ) Tj /Plain %d Tf (fox) Tj" % ((size,) * 3)
+    path = page(tmp_path / "blank.pdf", font, shown, {7: descriptor, 8: data})
+    doc = doctwill.load(path)
+    if box:
+        assert any("Omitted 3 glyphs with no Unicode mapping" in w for w in doc.warnings)
+    else:
+        assert re.findall(r"\w+", doc.content) == ["The", "PQ", "QP", "fox"]
+        assert not doc.warnings
 
 
 def cff_predefined_program(*, num_glyphs=229, encoding_id=None, charset_id=None):
