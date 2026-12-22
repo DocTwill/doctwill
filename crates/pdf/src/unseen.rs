@@ -965,6 +965,8 @@ struct Run {
     /// Both for text in the colour of its ground, without that judgement. A
     /// picture that is painted over it takes the ground away.
     pale: Option<Pale>,
+    /// Whether such text has a picture over all of it.
+    under: bool,
     /// Other runs at the same place give all letters that this one loses.
     copy: bool,
     /// Not painted: the text layer of a scan, or hidden text.
@@ -1175,8 +1177,14 @@ struct Walk<'d> {
     /// the page that pictures have covered since then.
     sheet: Vec<Hidden>,
     scan: Area,
-    /// Whether there is text in the colour of its ground.
-    pale: bool,
+    /// How many runs there were before the first of these pictures.
+    began: usize,
+    /// The runs in the colour of their ground.
+    pale: Vec<usize>,
+    /// Whether the document has layers, and which pictures are in one that is
+    /// off.
+    layers: bool,
+    absent: HashMap<ObjectRef, bool>,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1209,7 +1217,13 @@ impl<'d> Walk<'d> {
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
-            pale: false,
+            began: 0,
+            pale: Vec::new(),
+            layers: doc.catalog().map_or(true, |catalog| {
+                let catalog = catalog.as_dict();
+                catalog.is_none_or(|catalog| catalog.contains_key("OCProperties"))
+            }),
+            absent: HashMap::new(),
             last: None,
             off: 0,
             traced: None,
@@ -1595,6 +1609,9 @@ impl<'d> Walk<'d> {
         let sheet = paint.covers(&self.most());
         if sheet {
             self.scan = Area::NONE;
+        } else if self.scan.meets(&paint.area) && self.may(self.sheet.len()) {
+            // It hides a part of the scan with the text layer of that part.
+            self.sheet.retain(|(.., core)| !core.meets(&paint.area));
         }
         for index in under {
             let run = &self.runs[index];
@@ -1724,6 +1741,7 @@ impl<'d> Walk<'d> {
             points: None,
             cut: None,
             pale: None,
+            under: false,
             copy: false,
             layer: marks.is_empty() && !clips,
             clips,
@@ -1742,7 +1760,9 @@ impl<'d> Walk<'d> {
                 (Some(points), cut, pale)
             })
         };
-        self.pale |= pale.is_some();
+        if pale.is_some() {
+            self.pale.push(index);
+        }
         self.runs.push(Run {
             points,
             cut,
@@ -1924,18 +1944,17 @@ impl<'d> Walk<'d> {
     /// most of its page. The colour of so many letters then says nothing.
     fn uncover(&mut self, state: &State, id: ObjectRef) {
         let through = state.mixed || state.masked || state.mixed_group;
-        let none = self.sheet.is_empty() && !self.pale;
+        let none = self.sheet.is_empty() && self.pale.is_empty();
         if none || self.off > 0 || through || state.marks()[0].1 < 1.0 {
             return;
         }
         let picture = self.doc.load_object(id);
         let picture = picture.as_ref().ok().and_then(Object::as_dict);
         let masks = |dict: &HashMap<String, Object>| {
-            let set = |key| {
-                dict.get(key)
-                    .is_some_and(|mask| *mask != Object::Boolean(false))
-            };
-            ["SMask", "Mask", "ImageMask"].into_iter().any(set)
+            let none = [Object::Boolean(false), Object::Integer(0)];
+            let set = |key| dict.get(key).is_some_and(|mask| !none.contains(mask));
+            let keys = ["SMask", "Mask", "ImageMask", "SMaskInData"];
+            keys.into_iter().any(set)
         };
         let shape = Shape::new(vec![on_square(&state.matrix)], false);
         if picture.is_none_or(masks) || !shape.plain || state.clip.cuts.is_some() {
@@ -1947,6 +1966,9 @@ impl<'d> Walk<'d> {
         let same = |i: usize| (a[i] - b[i]).abs() < 1.0 && (a[i + 2] - b[i + 2]).abs() < 1.0;
         let touch = |i: usize| a[i] <= b[i + 2] + 1.0 && b[i] <= a[i + 2] + 1.0;
         let goes_on = same(0) && touch(1) || same(1) && touch(0);
+        if !goes_on {
+            self.began = self.runs.len();
+        }
         self.scan = if goes_on { self.scan.join(&new) } else { new };
         if self.scan.covers(&self.most()) {
             for (index, cut, points, pale, core) in std::mem::take(&mut self.sheet) {
@@ -1954,20 +1976,28 @@ impl<'d> Walk<'d> {
                 (run.cut, run.points, run.pale, run.core) = (cut, points, pale, core);
             }
         }
-        if self.pale && 2.0 * self.scan.size() > self.page.size() && self.may(self.runs.len()) {
-            let scan = self.scan;
-            let under = |run: &Run| {
-                let shows = |pale: &Pale| pale.1.iter().any(|points| *points > 0);
-                scan.covers(&run.core) && run.pale.as_ref().is_some_and(shows)
-            };
-            let letters = self.runs.iter().filter(|run| under(run));
-            if letters.map(|run| run.count).sum::<usize>() < LAYER {
-                return;
+        if !self.may(self.pale.len()) {
+            return;
+        }
+        let (mut under, mut letters) = (Vec::new(), 0);
+        for &index in &self.pale {
+            let run = &mut self.runs[index];
+            // The strips before it lie under it.
+            let over = if index < self.began { &self.scan } else { &new };
+            run.under |= over.covers(&run.core);
+            let shows = |pale: &Pale| pale.1.iter().any(|points| *points > 0);
+            if run.under && self.scan.covers(&run.core) && run.pale.as_ref().is_some_and(shows) {
+                letters += run.count;
+                under.push(index);
             }
-            for run in self.runs.iter_mut().filter(|run| under(run)) {
-                if let Some((cut, points)) = run.pale.as_deref() {
-                    (run.cut, run.points) = (cut.clone(), Some(points.clone()));
-                }
+        }
+        if letters < LAYER || 2.0 * self.scan.size() <= self.page.size() {
+            return;
+        }
+        for index in under {
+            let run = &mut self.runs[index];
+            if let Some((cut, points)) = run.pale.as_deref() {
+                (run.cut, run.points) = (cut.clone(), Some(points.clone()));
             }
         }
     }
@@ -1993,6 +2023,9 @@ impl<'d> Walk<'d> {
             return;
         };
         if !doc.is_form_xobject(id) {
+            if self.layers && self.is_absent(id) {
+                return;
+            }
             self.uncover(state, id);
             return self.picture(state);
         }
@@ -2013,6 +2046,17 @@ impl<'d> Walk<'d> {
             let drawn = Drawn::Form(id, frame, operands);
             self.form(id, &form, state.clone(), drawn, Some(scope), depth);
         }
+    }
+
+    /// Whether no viewer shows a picture, because its own layer is off.
+    fn is_absent(&mut self, id: ObjectRef) -> bool {
+        let doc = self.doc;
+        *self.absent.entry(id).or_insert_with(|| {
+            let picture = doc.load_object(id);
+            let picture = picture.as_ref().ok().and_then(Object::as_dict);
+            let layer = picture.and_then(|picture| picture.get("OC"));
+            layer.is_some_and(|layer| annotation_is_excluded(layer, doc, doc.default_off()))
+        })
     }
 
     /// Follow a form as it is drawn in a state.

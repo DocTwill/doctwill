@@ -456,6 +456,11 @@ SCAN = "q 612 0 0 792 0 0 cm /X1 Do Q\n"
 WHITE_LAYER = "1 g\n" + "".join(
     _t(80, 640 - 16 * n, f"SEEN_{n} the words of a scan stand under its picture") for n in range(12)
 )
+LEFT, RIGHT = (f"q 306 0 0 792 {x} 0 cm /X1 Do Q\n" for x in (0, 306))
+PANEL = "1 g 10 100 290 600 re f\n" + "".join(
+    _t(20, 640 - 16 * n, f"LEAK_{n} the words of a white panel are white") for n in range(12)
+)
+LAYER_OFF = "/OCProperties<</OCGs[8 0 R]/D<</OFF[8 0 R]>>>>"
 STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
 LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
 CROP = "/CropBox[100 100 500 700]"
@@ -690,6 +695,77 @@ UNSEEN = {
         FORM,
         "",
         {6: _picture(230, b"/SMask 7 0 R"), 7: _picture(20)},
+    ),
+    # Only what is painted after the words lies over them.
+    "a banner that touches the picture under a white panel": (
+        "1 g\n" + _t(72, 20, "LEAK_foot") + SCAN + PANEL + "q 612 0 0 60 0 0 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a strip beside a white panel on another one": (
+        "1 g\n" + _t(72, 20, "LEAK_foot") + LEFT + PANEL + RIGHT,
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a white panel on a scan with white words": (
+        WHITE_LAYER.replace("BT /F1 12 Tf 80", "BT /F1 12 Tf 320")
+        + SCAN
+        + PANEL
+        + "q 612 0 0 60 0 0 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "strips that come after their own white words": (
+        "".join(
+            f"1 g\n{_t(20, 760 - 99 * i, f'SEEN_{i} the words of a strip stand under it')}q 612 0 0 99 0 {693 - 99 * i} cm /X1 Do Q\n"
+            for i in range(8)
+        ),
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a white patch between the strips of a scan": (
+        BODY + _t(72, 600, "LEAK_patched") + SHEET + LEFT + "1 g 60 590 200 30 re f\n" + RIGHT,
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    # Pictures that a viewer does not show.
+    "a picture in a layer that is off over white words": (
+        BODY + WHITE_LAYER.replace("SEEN", "LEAK") + SCAN,
+        FORM,
+        "",
+        {6: _picture(230, b"/OC 8 0 R"), 8: "<</Type/OCG/Name(off)>>"},
+        LAYER_OFF,
+    ),
+    "a picture in a layer that is off over a white sheet": (
+        _t(72, 600, "LEAK_old") + SHEET + SCAN + BODY,
+        FORM,
+        "",
+        {6: _picture(230, b"/OC 8 0 R"), 8: "<</Type/OCG/Name(off)>>"},
+        LAYER_OFF,
+    ),
+    "white words on a picture in a layer that is off": (
+        BODY + SCAN + "1 g\n" + _t(72, 600, "LEAK_white"),
+        FORM,
+        "",
+        {6: _picture(20, b"/OC 8 0 R"), 8: "<</Type/OCG/Name(off)>>"},
+        LAYER_OFF,
+    ),
+    "a picture with its own alpha over white words": (
+        BODY + WHITE_LAYER.replace("SEEN", "LEAK") + SCAN,
+        FORM,
+        "",
+        {6: _picture(230, b"/SMaskInData 1")},
+    ),
+    "a picture with its own alpha over a white sheet": (
+        _t(72, 600, "LEAK_old") + SHEET + SCAN + BODY,
+        FORM,
+        "",
+        {6: _picture(230, b"/SMaskInData 1")},
     ),
     # Clipped away.
     "clipped": (BODY + "q 0 0 9 9 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n" + _t(72, 580, "SEEN_after"),),
