@@ -69,7 +69,9 @@ def test_a_slash_over_a_sign_says_not(tmp_path, sign, struck):
 
 
 def test_a_slash_and_its_sign_in_one_run(tmp_path):
-    text = read(tmp_path, t(72, 200, "where the value of x ") + t(177, 200, "\u0338∈") + t(188, 200, "D is zero"))
+    text = read(
+        tmp_path, t(72, 200, "where the value of x ") + t(177, 200, "\u0338∈") + t(188, 200, "D is zero")
+    )
     assert "of x ∉ D is zero" in text
 
 
@@ -111,7 +113,9 @@ def test_the_limit_of_a_sum_is_no_ornament(tmp_path, sign):
 
 
 def fraction(x, above, below):
-    return t(x, 193.2, above) + t(x, 206.9, below) + b"%.1f %.1f %d 0.4 re f\n" % (x, H - 197.3, 5 * len(above))
+    return (
+        t(x, 193.2, above) + t(x, 206.9, below) + b"%.1f %.1f %d 0.4 re f\n" % (x, H - 197.3, 5 * len(above))
+    )
 
 
 def test_a_sign_between_two_fractions_is_no_ornament(tmp_path):
