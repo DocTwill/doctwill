@@ -427,16 +427,15 @@ def _part(x, y, text, first, last):
 def _pieces(x, y, text, count=8):
     """A text as a page without transparency paints it: again and again, each time the letters that one more
     part of the page meets, through a clip of small squares."""
-    out = ""
-    for i in range(count):
-        squares = "".join(
-            f"{x + a * 0.6:.1f} {y - 3 + b * 0.6:.1f} 0.6 0.6 re\n"
-            for a in range(12 * len(text))
-            for b in range(25)
-            if (a + 3 * b) % count == i
-        )
-        out += f"q {squares}W n\n{_part(x, y, text, i % 3, len(text) - i % 4)}Q\n"
-    return out
+    parts = [(i % 3, len(text) - i % 4) for i in range(count)]
+    squares = [""] * count
+    for a in range(12 * len(text)):
+        holders = [i for i, (first, last) in enumerate(parts) if first <= a // 12 < last]
+        for b in range(25):
+            square = f"{x + a * 0.6:.1f} {y - 3 + b * 0.6:.1f} 0.6 0.6 re\n"
+            squares[holders[(a + 3 * b) % len(holders)]] += square
+    paint = zip(squares, parts)
+    return f"% {text}\n" + "".join(f"q {clip}W n\n{_part(x, y, text, *part)}Q\n" for clip, part in paint)
 
 
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
@@ -738,7 +737,7 @@ UNSEEN = {
     ),
     "three strings through three clips": (
         BODY
-        + "q 0 0 100 792 re W n\n"
+        + "% SEEN_three\nq 0 0 100 792 re W n\n"
         + _part(72, 600, "SEEN_three", 0, 7)
         + "Q\n"
         + "q 100 0 22 792 re W n\n"
@@ -753,6 +752,21 @@ UNSEEN = {
         "",
         "0 0 612 792",
         "/F2 6 0 R",
+    ),
+    "two halves, one as a picture in the form of the letters": (
+        BODY
+        + "q 0 0 92 792 re W n BT 7 Tr /F1 12 Tf 72 600 Td (SEEN_halves) Tj ET 0 0.3 0 rg 60 590 300 30 re f Q\n"
+        + "q 92 0 520 792 re W n\n"
+        + _t(72, 600, "SEEN_halves")
+        + "Q\n",
+    ),
+    "an address across the edge": (
+        BODY
+        + "q 72 590 300 30 re W n\n"
+        + _t(
+            72, 600, "SEEN_at.example.org/a/long/way/to/the/page/of/a/list/that/goes/on/and/on/up/to/the/LEAK"
+        )
+        + "Q\n",
     ),
     "many small pieces": (
         BODY + _pieces(72, 600, "SEEN_pieces") + _pieces(72, 560, "LEAK_pieces") + "60 550 300 24 re f\n",

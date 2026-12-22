@@ -9722,6 +9722,7 @@ impl<'doc> TextExtractor<'doc> {
         let mut gaps = Vec::new();
         let parted = self.parted(array);
         let start = self.spans.len();
+        let mut begun = false;
         let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
 
         for (idx, element) in array.iter().enumerate() {
@@ -9773,6 +9774,7 @@ impl<'doc> TextExtractor<'doc> {
 
                     // Single-pass: append unicode + compute width + advance position
                     self.append_advance_buffer(&mut buffer, s)?;
+                    begun |= !s.is_empty();
                 }
                 TextElement::Offset(offset) => {
                     // Track TJ offset for statistical analysis
@@ -9857,6 +9859,7 @@ impl<'doc> TextExtractor<'doc> {
                         if !buffer_ends_with_space
                             && !next_element_starts_with_space
                             && blank != Some(false)
+                            && (begun || !self.closes_up(*offset))
                         {
                             // Insert space character as separate span
                             self.insert_space_as_span()?;
@@ -10817,6 +10820,27 @@ impl<'doc> TextExtractor<'doc> {
             .advance_text_matrix(total_width);
 
         Ok(())
+    }
+
+    /// Whether a move ends right behind a text of the same line. Letters that
+    /// touch are not parted, however the pen gets there.
+    fn closes_up(&self, offset: f32) -> bool {
+        let state = self.state_stack.current();
+        if state.text_wmode != 0 {
+            return false;
+        }
+        let along = -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0;
+        let on_page = |x: f32| {
+            let pen = state.text_matrix.transform_point(x, 0.0);
+            state.ctm.transform_point(pen.x, pen.y)
+        };
+        let (pen, em) = (on_page(along), on_page(along + state.font_size));
+        let size = (em.x - pen.x).hypot(em.y - pen.y);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1 * size;
+        self.spans.iter().rev().take(16).any(|span| {
+            let last = &span.bbox;
+            near(last.y, pen.y) && near(last.x + last.width, pen.x) && !span.text.ends_with(' ')
+        })
     }
 
     /// Insert a space character as a separate span.

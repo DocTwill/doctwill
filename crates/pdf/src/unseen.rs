@@ -57,6 +57,9 @@ const SMALLEST: f32 = 1.0;
 const ENOUGH: u32 = 3;
 /// All points of a glyph.
 const ALL: u16 = 0x1ff;
+/// Letters that say something without the rest of their word. Few words of any
+/// language are as long.
+const REST: usize = 16;
 /// The width in points of a line that text can lie on or under.
 const BAND: f32 = 3.0;
 /// Forms within forms deeper than this are drawn by no real producer.
@@ -909,13 +912,15 @@ enum Show {
     Spaced(f32, f32),
 }
 
-/// A letter that a clip may cut.
+/// A letter at a place of the page, in texts that a clip cuts.
 struct Letter {
+    /// The first run that paints it.
+    run: usize,
     code: SmallVec<[u8; 4]>,
     text: Option<String>,
     /// Two of its nine points.
     ends: [Point; 2],
-    /// The runs that paint it at this place, and where it stands in them.
+    /// The texts that hold it, and where it stands in them.
     copies: SmallVec<[(usize, usize); 2]>,
     /// Which of its points one of the clips leaves.
     cut: u16,
@@ -956,6 +961,15 @@ struct Run {
 }
 
 impl Run {
+    /// The points of each glyph that a clip leaves. Letters that clip what is
+    /// painted next show where it stands out.
+    fn left(&self) -> Option<&[u16]> {
+        match self.clips {
+            true => self.points.as_deref(),
+            false => self.cut.as_deref(),
+        }
+    }
+
     /// The height of the font on the page.
     fn size(&self) -> f32 {
         let at = &self.matrix;
@@ -979,14 +993,28 @@ impl Run {
     /// The edge of a cell or of the page cuts words anywhere. One that shows
     /// for the most part is read as a whole, with `fill`, or as far as it
     /// shows. A smaller rest says something else, as a 3 does for 38, so it is
-    /// left out.
+    /// left out. A long rest, as of an address, is read as far as it shows.
     fn complete(&self, operands: &[u8], points: &mut [u16], fill: bool) {
         let shows = |points: &u16| points.count_ones() >= ENOUGH;
         if points.iter().all(shows) || !points.iter().any(shows) {
             return;
         }
-        // Where words start: after a space or a gap, and at each letter of a
-        // script without spaces or of a font that does not tell its letters.
+        for word in self.words(operands) {
+            let shown = points[word.clone()].iter().filter(|p| shows(p)).count();
+            let most = shown * 2 > word.len();
+            if shown >= REST && word.len() - shown >= REST {
+                continue;
+            }
+            if fill || !most {
+                points[word].fill(if most { ALL } else { 0 });
+            }
+        }
+    }
+
+    /// The glyphs of each word. One starts after a space or a gap, and at each
+    /// letter of a script without spaces or of a font that does not tell its
+    /// letters.
+    fn words(&self, operands: &[u8]) -> Vec<Range<usize>> {
         let (mut starts, mut signs) = (Vec::new(), Vec::new());
         let (mut end, mut alone) = (0.0, true);
         self.kind.write(operands, |glyph| {
@@ -1010,15 +1038,11 @@ impl Run {
             at += row.len();
         }
         at = 0;
-        for word in starts.chunk_by(|_, next| !next) {
-            let word = at..at + word.len();
-            at = word.end;
-            let shown = points[word.clone()].iter().filter(|p| shows(p)).count();
-            let most = shown * 2 > word.len();
-            if fill || !most {
-                points[word].fill(if most { ALL } else { 0 });
-            }
-        }
+        let words = starts.chunk_by(|_, next| !next).map(|word| {
+            at += word.len();
+            at - word.len()..at
+        });
+        words.collect()
     }
 
     /// The operator again, without some of its glyphs.
@@ -1994,15 +2018,15 @@ impl<'d> Walk<'d> {
     /// whole: a later paint may hide the rest of them.
     fn join_copies(&mut self) {
         let shows = |points: u16| points.count_ones() >= ENOUGH;
+        let left = self.runs.iter().filter_map(Run::left);
+        if left.flatten().all(|points| *points == 0) {
+            return;
+        }
         let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
         // The runs that a clip cuts, and their letters.
         let mut texts = Vec::new();
-        let cut = || self.runs.iter().map(|run| run.cut.as_deref());
-        if cut().flatten().flatten().all(|points| *points == 0) {
-            return;
-        }
-        for (index, cut) in cut().enumerate() {
-            let (Some(cut), run) = (cut, &self.runs[index]) else {
+        for (index, run) in self.runs.iter().enumerate() {
+            let Some(cut) = run.left() else {
                 continue;
             };
             let reach = 0.05 * run.size();
@@ -2010,6 +2034,7 @@ impl<'d> Walk<'d> {
             run.kind.write(self.operands(run), |glyph| {
                 let spots = run.spots(&glyph);
                 let new = Letter {
+                    run: index,
                     code: SmallVec::from_slice(glyph.code),
                     text: run.kind.text(&glyph),
                     ends: [spots[0], spots[8]],
@@ -2018,7 +2043,7 @@ impl<'d> Walk<'d> {
                     shown: 0,
                 };
                 let repeats = |known: &Letter| {
-                    let other = &self.runs[known.copies[0].0];
+                    let other = &self.runs[known.run];
                     let font = match (&run.kind.font, &other.kind.font) {
                         (Some(font), Some(other)) => Arc::ptr_eq(font, other),
                         _ => false,
@@ -2041,7 +2066,7 @@ impl<'d> Walk<'d> {
                     let place = Area::around([spots[4]]);
                     cells(self.page, place).for_each(|(cell, _)| places.add(cell, letter));
                 }
-                letters[letter].copies.push((index, text.len()));
+                letters[letter].copies.push((texts.len(), text.len()));
                 letters[letter].cut |= cut[text.len()];
                 text.push(letter);
             });
@@ -2050,45 +2075,54 @@ impl<'d> Walk<'d> {
         if !self.may(letters.len()) {
             return;
         }
-        // How many letters each run can give, and whether its clip hides what
-        // another copy shows. Equal copies stay as they are.
-        let mut runs = vec![(0, false); self.runs.len()];
-        for (index, text) in &texts {
-            let run = &self.runs[*index];
+        // Whether the clip of a run hides what another one shows. Equal copies
+        // stay as they are.
+        let mut parts = Vec::with_capacity(texts.len());
+        for (run, text) in &texts {
+            let run = &self.runs[*run];
             let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
-            let own = run.cut.iter().flatten();
-            let part = own.zip(&points).any(|(own, all)| own != all);
+            let own = run.left().unwrap_or_default().iter();
+            parts.push(own.zip(&points).any(|(own, all)| own != all));
             run.complete(self.operands(run), &mut points, false);
             let own = run.points.iter().flatten();
             for ((letter, points), own) in text.iter().zip(points).zip(own) {
                 letters[*letter].shown |= points | own;
             }
-            runs[*index].1 = part;
         }
-        for (index, text) in &texts {
-            let shown = text.iter().filter(|letter| shows(letters[**letter].shown));
-            runs[*index].0 = shown.count();
+        // How much of its word and of all its text each run shows with a letter.
+        // The most of both keeps it, so that a word stays in one piece.
+        let mut worth: Vec<Vec<(usize, usize)>> = Vec::with_capacity(texts.len());
+        for (run, text) in &texts {
+            let run = &self.runs[*run];
+            let shown = |word: Range<usize>| {
+                let word = text[word].iter();
+                word.filter(|letter| shows(letters[**letter].shown)).count()
+            };
+            let all = shown(0..text.len());
+            let words = run.words(self.operands(run)).into_iter();
+            let words = words.flat_map(|word| vec![(shown(word.clone()), all); word.len()]);
+            worth.push(words.collect());
         }
         for letter in &letters {
-            let copies = letter.copies.iter().map(|(run, _)| *run);
-            let part = copies.clone().any(|run| runs[run].1);
-            let most = copies.rev().max_by_key(|run| runs[*run].0);
-            for &(run, place) in &letter.copies {
+            let part = letter.copies.iter().any(|(text, _)| parts[*text]);
+            let copies = letter.copies.iter().rev();
+            let best = copies.max_by_key(|(text, place)| worth[*text][*place]);
+            for copy in &letter.copies {
                 if part || letter.copies.len() == 1 {
-                    let points = if most == Some(run) { letter.shown } else { 0 };
-                    if let Some(own) = &mut self.runs[run].points {
-                        own[place] = points;
+                    let points = if best == Some(copy) { letter.shown } else { 0 };
+                    if let Some(own) = &mut self.runs[texts[copy.0].0].points {
+                        own[copy.1] = points;
                     }
                 }
             }
         }
-        for (index, text) in &texts {
+        for (run, text) in &texts {
             let mut text = text.iter().map(|letter| &letters[*letter]);
             let given = |letter: &Letter| {
                 let blank = |text: &String| text.chars().all(char::is_whitespace);
                 shows(letter.shown) || letter.text.as_ref().is_some_and(blank)
             };
-            self.runs[*index].copy = text.all(given);
+            self.runs[*run].copy = text.all(given);
         }
     }
 
