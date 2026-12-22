@@ -278,6 +278,59 @@ fn find_trailer<R: Read + Seek>(
             }
         }
     }
+    // PDF 1.5+ cross-reference streams (`/Type /XRef`, ISO 32000-1 §7.5.8) carry
+    // the trailer entries (`/Root`, `/Encrypt`, `/ID`, `/Info`) directly in their
+    // stream dictionary without a `trailer <<` keyword. When an incremental update
+    // appended a cross-reference stream after an earlier traditional trailer,
+    // honor the latest live `/Type /XRef` dictionary by byte offset so deleted
+    // pages from earlier revisions are never resurrected.
+    if contents.windows(5).any(|w| w == b"/XRef") {
+        const MAX_XREF_SCAN: usize = 4096;
+        for obj_num in xref.smallest_object_numbers(MAX_XREF_SCAN) {
+            let Some(entry) = xref.get(obj_num) else {
+                continue;
+            };
+            if !entry.in_use {
+                continue;
+            }
+            let off = entry.offset as usize;
+            let Ok(obj) = load_object_at_offset(reader, entry.offset) else {
+                continue;
+            };
+            let Some(dict) = obj.as_dict() else {
+                continue;
+            };
+            if dict.get("Type").and_then(|t| t.as_name()) != Some("XRef") {
+                continue;
+            }
+            if let Some(root_val) = dict.get("Root") {
+                if root_val
+                    .as_reference()
+                    .is_some_and(|r| catalog_has_live_pages(reader, xref, r))
+                {
+                    if best_valid_trailer.as_ref().is_none_or(|(_, bo)| off > *bo) {
+                        best_valid_trailer = Some((Object::Dictionary(dict.clone()), off));
+                    }
+                } else if best_fallback_trailer
+                    .as_ref()
+                    .is_none_or(|(_, bo)| off > *bo)
+                {
+                    best_fallback_trailer = Some((Object::Dictionary(dict.clone()), off));
+                }
+            } else {
+                for key in ["Encrypt", "ID", "Info"] {
+                    if let Some(v) = dict.get(key) {
+                        let newer = salvaged
+                            .get(key)
+                            .is_none_or(|(_, prev_off)| off > *prev_off);
+                        if newer {
+                            salvaged.insert(key.to_string(), (v.clone(), off));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let merge_salvaged = |trailer: &mut Object, best_off: usize| {
         if !salvaged.is_empty() {
             if let Object::Dictionary(d) = trailer {
@@ -350,11 +403,12 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     log::debug!("Scanning objects to find catalog...");
 
     // We need to find the catalog object
-    // The catalog is an object with /Type /Catalog. Prefer a catalog whose
-    // /Pages reference actually resolves to a loadable dictionary in `xref`,
+    // The catalog is an object with /Type /Catalog. Prefer the most recent
+    // (highest byte offset, per ISO 32000-1 §7.5.6 incremental updates) catalog
+    // whose /Pages reference actually resolves to a loadable dictionary in `xref`,
     // keeping any other /Type /Catalog only as a fallback.
-    let mut catalog_ref = None;
-    let mut fallback_catalog_ref = None;
+    let mut catalog_ref: Option<(u32, u16, u64)> = None;
+    let mut fallback_catalog_ref: Option<(u32, u16, u64)> = None;
 
     // Scan objects looking for the catalog. `all_object_numbers()` is
     // `HashMap`-backed, so iterating it directly is nondeterministic: a
@@ -383,16 +437,23 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
                 Ok(obj) => {
                     if is_catalog(&obj) {
                         if catalog_obj_has_live_pages(reader, xref, &obj) {
-                            log::info!(
-                                "Found catalog: object {} gen {}",
-                                obj_num,
-                                entry.generation
-                            );
-                            catalog_ref = Some((obj_num, entry.generation));
-                            break;
-                        }
-                        if fallback_catalog_ref.is_none() {
-                            fallback_catalog_ref = Some((obj_num, entry.generation));
+                            if catalog_ref
+                                .as_ref()
+                                .is_none_or(|&(_, _, best_off)| entry.offset > best_off)
+                            {
+                                log::info!(
+                                    "Found catalog: object {} gen {} at offset {}",
+                                    obj_num,
+                                    entry.generation,
+                                    entry.offset
+                                );
+                                catalog_ref = Some((obj_num, entry.generation, entry.offset));
+                            }
+                        } else if fallback_catalog_ref
+                            .as_ref()
+                            .is_none_or(|&(_, _, best_off)| entry.offset > best_off)
+                        {
+                            fallback_catalog_ref = Some((obj_num, entry.generation, entry.offset));
                         }
                     }
                 }
@@ -417,11 +478,11 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
     // `synthetic` carries the objects we invent - they have no byte offset, so
     // the caller injects them into the object cache.
     let (root_ref, synthetic) = match catalog_ref {
-        Some((cat_num, cat_gen)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
+        Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
         None => match synthesize_catalog_from_pages(reader, xref) {
             Ok(rebuilt) => rebuilt,
             Err(err) => match fallback_catalog_ref {
-                Some((cat_num, cat_gen)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
+                Some((cat_num, cat_gen, _)) => (ObjectRef::new(cat_num, cat_gen), Vec::new()),
                 None => return Err(err),
             },
         },
@@ -484,9 +545,10 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
     const MAX_SCAN: usize = 4096;
     let obj_nums = xref.smallest_object_numbers(MAX_SCAN);
 
-    // Look for a surviving /Type /Pages node - prefer a genuine ROOT (no /Parent).
-    let mut pages_root: Option<u32> = None;
-    let mut pages_any: Option<u32> = None;
+    // Look for a surviving /Type /Pages node - prefer a genuine ROOT (no /Parent)
+    // at the highest byte offset (latest incremental update).
+    let mut pages_root: Option<(u32, u64)> = None;
+    let mut pages_any: Option<(u32, u64)> = None;
     let mut page_objs: Vec<u32> = Vec::new();
     for obj_num in obj_nums {
         let Some(entry) = xref.get(obj_num) else {
@@ -501,9 +563,18 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
         let Some(dict) = obj.as_dict() else { continue };
         match dict.get("Type").and_then(|t| t.as_name()) {
             Some("Pages") => {
-                pages_any.get_or_insert(obj_num);
-                if dict.get("Parent").is_none() {
-                    pages_root.get_or_insert(obj_num);
+                if pages_any
+                    .as_ref()
+                    .is_none_or(|&(_, off)| entry.offset > off)
+                {
+                    pages_any = Some((obj_num, entry.offset));
+                }
+                if dict.get("Parent").is_none()
+                    && pages_root
+                        .as_ref()
+                        .is_none_or(|&(_, off)| entry.offset > off)
+                {
+                    pages_root = Some((obj_num, entry.offset));
                 }
             }
             Some("Page") => page_objs.push(obj_num),
@@ -511,8 +582,8 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
         }
     }
 
-    // Case 1: a /Pages node survived - point a Catalog at the best one.
-    if let Some(root) = pages_root.or(pages_any) {
+    // Case 1: a /Pages node survived - point a Catalog at the latest one.
+    if let Some((root, _)) = pages_root.or(pages_any) {
         log::info!("Recovery: synthesizing Catalog -> surviving /Pages object {root}");
         let catalog = catalog_dict(ObjectRef::new(root, 0));
         return Ok((
