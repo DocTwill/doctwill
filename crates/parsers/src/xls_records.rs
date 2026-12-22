@@ -9,6 +9,7 @@ use super::{
     bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
     xls_pages::Page,
+    xls_texts::{Fonts, Pieces, font_place},
 };
 use calamine::DataRef;
 use office_oxide::cfb::CfbReader;
@@ -22,7 +23,7 @@ use std::{
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
-const CONTINUE: u16 = 0x003c;
+pub(super) const CONTINUE: u16 = 0x003c;
 /// BIFF8 has 256 columns.
 const COLUMNS: usize = 256;
 
@@ -574,6 +575,8 @@ pub(super) struct Shown {
     pub disputed: HashSet<(u16, u16)>,
     /// VBA code name of this sheet (BIFF8 `CODENAME`, `0x01BA`).
     pub code_name: Option<String>,
+    /// The row and column of each cell with a text in `Records::raised`, and its number there.
+    raised: Vec<(u16, u16, u32)>,
 }
 
 impl Hiding for Shown {
@@ -931,6 +934,9 @@ pub(super) struct Records {
     /// whether that is a guess, because it does not say it clearly.
     undrawn: bool,
     pub unsure: bool,
+    /// The texts of cells that have raised or lowered letters, by the numbers under which the cells
+    /// name them, with marks around these letters.
+    raised: HashMap<u32, String>,
     /// The names in the directory of a workbook, each with the place of its sheet among `sheets`.
     /// Nothing when the directory cannot be read.
     names: Option<Vec<(Option<String>, Option<usize>)>>,
@@ -1013,14 +1019,7 @@ impl Records {
         };
         self.date1904 = styles.date1904;
         if !styles.looks.is_empty() {
-            let bold = |font: u16| {
-                let font = if font >= 4 { font - 1 } else { font };
-                styles
-                    .fonts
-                    .get(usize::from(font))
-                    .copied()
-                    .unwrap_or(false)
-            };
+            let bold = |font: u16| styles.fonts.get(font_place(font)).copied().unwrap_or(false);
             let zero_is_custom = styles
                 .codes
                 .get(&164)
@@ -1050,6 +1049,7 @@ impl Records {
         // BIFF8 begins with Excel 97. The records of Excel 5 and 95 differ in their texts.
         let wide = word(stream, 0)? == BOF && word(stream, 4)? == 0x0600;
         let (mut fonts, mut looks) = (Vec::new(), Vec::new());
+        let mut raised = Fonts::default();
         if !wide {
             self.page = Page::of(stream);
         }
@@ -1074,7 +1074,14 @@ impl Records {
                     self.unsure |= !matches!(says, Some(0..=2));
                 }
                 // FONT
-                0x0031 => fonts.push(word(data, 6).is_some_and(|weight| weight >= 700)),
+                0x0031 => {
+                    fonts.push(word(data, 6).is_some_and(|weight| weight >= 700));
+                    raised.add(data);
+                }
+                // SST
+                0x00fc if wide => {
+                    self.raised = raised.shared(Pieces::new(stream, &mut at, data));
+                }
                 // XF
                 0x00e0 => looks.push(word(data, 0).zip(word(data, 2))),
                 // FORMAT
@@ -1126,11 +1133,7 @@ impl Records {
                 _ => {}
             }
         }
-        let bold = |font: u16| {
-            // Font 4 does not exist, so the fonts after it are numbered one higher.
-            let font = if font >= 4 { font - 1 } else { font };
-            fonts.get(usize::from(font)).copied().unwrap_or(false)
-        };
+        let bold = |font: u16| fonts.get(font_place(font)).copied().unwrap_or(false);
         if !looks.is_empty() || !self.codes.is_empty() {
             let looks = looks.into_iter();
             let looks = looks.map(|look| look.map(|(font, format)| (format, bold(font))));
@@ -1154,7 +1157,13 @@ impl Records {
             starts += 1;
             // Worksheets, charts and macro sheets. A module of macros is no sheet.
             if matches!(kind, None | Some(0x0010 | 0x0020 | 0x0040)) {
-                sheets.push((start, Shown { kind, ..sheet }));
+                let raised = self.raised(&stream[start..at]);
+                let own = Shown {
+                    kind,
+                    raised,
+                    ..sheet
+                };
+                sheets.push((start, own));
             }
         }
         let order = sheets.iter().enumerate();
@@ -1174,6 +1183,33 @@ impl Records {
         });
         self.sheets = sheets.collect();
         whole_file.then_some(())
+    }
+
+    /// The cells of a sheet that have one of the raised texts.
+    fn raised(&self, sheet: &[u8]) -> Vec<(u16, u16, u32)> {
+        let mut cells = Vec::new();
+        let mut at = 0;
+        while !self.raised.is_empty()
+            && let Some((tag, data)) = record(sheet, &mut at)
+        {
+            // LABELSST
+            if tag == 0x00fd
+                && let (Some(row), Some(column)) = (word(data, 0), word(data, 2))
+                && let Some(text) = long(data, 6).filter(|text| self.raised.contains_key(text))
+            {
+                cells.push((row, column, text));
+            }
+        }
+        cells
+    }
+
+    /// The cells of a sheet with raised or lowered letters, and their texts with marks around these.
+    pub fn marked(&self, sheet: usize) -> impl Iterator<Item = (usize, usize, &str)> {
+        let cells = self.sheets.get(sheet).into_iter();
+        let cells = cells.flat_map(|sheet| &sheet.raised);
+        cells.filter_map(|&(row, column, text)| {
+            Some((row.into(), column.into(), self.raised.get(&text)?.as_str()))
+        })
     }
 
     /// The charts and pictures, each with its sheet and what keeps it from somebody who opens the
