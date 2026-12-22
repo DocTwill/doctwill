@@ -137,7 +137,7 @@ def line_in(path, name, descriptor, program=None):
         # A heavy face that its writer calls regular, signs, and too few glyphs.
         (b"ABCDEF+Impact", b"/Flags 4/StemV 80", (b"FontFile2", sfnt(400, 200, mark=0))),
         (b"ABCDEF+Impact", b"/Flags 4/StemV 80/FontWeight 400", (b"FontFile2", sfnt(None, 200))),
-        (b"ABCDEF+Wingdings-Regular", b"/Flags 4/StemV 80", (b"FontFile2", sfnt(None, 200))),
+        (b"ABCDEF+FontAwesome-Regular", b"/Flags 4/StemV 80", (b"FontFile2", sfnt(None, 200))),
         (b"ABCDEF+TT31t00", b"/Flags 4/StemV 80", (b"FontFile2", sfnt(None, 200, glyphs=3))),
     ],
 )

@@ -70,7 +70,7 @@ use crate::{
     picture_signs::{Sign, Signs},
     services::Session,
 };
-use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
@@ -909,6 +909,10 @@ fn read(
                 continue;
             }
             let source = location.clone().unwrap_or(Source::Element { element });
+            if location.is_none() {
+                let pictures = out.doc.pictures.get_or_insert_default();
+                pictures.extend(pictures::holds(&item).then_some(element));
+            }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
             if slides
@@ -1081,7 +1085,7 @@ fn render(
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let captions = captions.unwrap_or_else(|| text::is_caption(&text));
         let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
@@ -1210,6 +1214,7 @@ fn render_table(
             drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
+            text::mark_scripts(&mut cell.content);
             let section = Section {
                 elements: std::mem::take(&mut cell.content)
                     .into_iter()
@@ -1260,13 +1265,13 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), plain.into_owned());
+                    literals.insert((r + 1, column + 1), scripts::plain(&plain).into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
                     literals.insert(
                         (r + 1, column + 1),
-                        numbering::shown(&plain).trim().to_owned(),
+                        scripts::plain(numbering::shown(&plain).trim()).into_owned(),
                     );
                 }
             }

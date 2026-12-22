@@ -302,6 +302,8 @@ pub(crate) use doctwill_core::sha256 as digest;
 struct Kept<D> {
     doc: D,
     unescaped: std::collections::BTreeMap<usize, String>,
+    #[serde(default)]
+    pictures: Option<Vec<usize>>,
 }
 
 impl Services {
@@ -504,7 +506,11 @@ impl Services {
         } else {
             self.cache("documents", (&out.doc.metadata, options, &self.encoding))
         };
-        if let Some(Kept { mut doc, unescaped }) = self.read::<Kept<Document>>(&key)
+        if let Some(Kept {
+            mut doc,
+            unescaped,
+            pictures,
+        }) = self.read::<Kept<Document>>(&key)
             && doc.metadata.sha256 == out.doc.metadata.sha256
             && doc.metadata.filename == out.doc.metadata.filename
             && doc.content.len() <= options.limits.max_output_bytes
@@ -524,6 +530,7 @@ impl Services {
             }
             fields.insert("cache_hit".into(), json!(true));
             doc.unescaped = unescaped;
+            doc.pictures = pictures;
             return Ok(Read {
                 doc,
                 package: None,
@@ -536,10 +543,15 @@ impl Services {
         super::parse(&mut out, bytes, &mut session)?;
         session.report(&mut out);
         let unescaped = std::mem::take(&mut out.doc.unescaped);
+        let pictures = std::mem::take(&mut out.doc.pictures);
         let doc = &out.doc;
-        let kept = Kept { doc, unescaped };
+        let kept = Kept {
+            doc,
+            unescaped,
+            pictures,
+        };
         let failed = !session.incomplete && Self::write(key, &kept).is_err();
-        out.doc.unescaped = kept.unescaped;
+        (out.doc.unescaped, out.doc.pictures) = (kept.unescaped, kept.pictures);
         if failed {
             out.warn("Document cache write failed".into());
         }

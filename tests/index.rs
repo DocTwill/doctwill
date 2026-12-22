@@ -178,6 +178,39 @@ fn strong_marks_go_only_where_they_are_emphasis() {
     }
 }
 
+/// `103` for 10³ is another number, and nobody looks for `m<sup>2</sup>`.
+#[test]
+fn raised_and_lowered_text_stands_as_people_type_it() {
+    for (text, expected) in [
+        (
+            "10<sup>3</sup> m<sup>2</sup> of **H<sub>2</sub>O**, see note<sup>4</sup>",
+            "10^3 m2 of H2O, see note^4",
+        ),
+        (
+            "| Area, m<sup>2</sup> | CO<sub>2</sub> |\n| --- | --- |\n| Hall<sup>a</sup> | 10<sup>-6</sup> |",
+            "Area, m2  CO2\nHall^a  10^-6",
+        ),
+        (
+            "<tr><td>x<sub>i</sub> &lt; 5</td><td colspan=\"2\">R<sup>2</sup></td></tr>",
+            "xi < 5  R2",
+        ),
+        // The mark of a note does not make a word of an amount. A power is one.
+        (
+            "| Item | EUR | Germs |\n| --- | --- | --- |\n| Net | 1,234<sup>2</sup> | 10<sup>3</sup> |",
+            "Item  EUR  Germs\nNet  10^3",
+        ),
+        // In code a tag is text.
+        (
+            "`<sup>` raises, as in 10<sup>3</sup>, `a<sup>b</sup>`",
+            "`<sup>` raises, as in 10^3, `a<sup>b</sup>`",
+        ),
+        ("a `b<sup>2</sup>", "a `b<sup>2</sup>"),
+        ("x<sup>2 and 5<sub>", "x<sup>2 and 5<sub>"),
+    ] {
+        assert_eq!(index_text(text), expected, "{text}");
+    }
+}
+
 #[test]
 fn syntax_that_only_looks_like_layout_is_returned_unchanged() {
     for text in [
@@ -453,6 +486,10 @@ fn hostile_marks_take_linear_time() {
         "```a\n",
         "\n",
         "é**",
+        "<sup>",
+        "</sub>",
+        "`<sup>",
+        "10<sup>10<sup>3</sup></sup>",
     ] {
         let text = unit.repeat((1 << 20) / unit.len());
         index_text(&text);
