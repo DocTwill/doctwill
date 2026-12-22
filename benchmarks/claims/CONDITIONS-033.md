@@ -101,6 +101,15 @@ and what was known then. Nothing here changes a number of 0.3.2.
       words really there by 0.4 to 0.5. Tika and MarkItDown write the two halves; their values move by less than 0.01
       points. No reader loses a word by the rule in any of the files.
 
+**A repair of the program of rule 6.** *Written on 23 December 2026, 07:03, after the words of further unreleased states
+had been counted.* Rule 6 counts the name of a column once, however often a passage of `ingest()` repeats it. The next
+version of DocTwill shows raised and lowered text in worksheets too, so a passage has `Occupation<sup>[1]</sup>`, where
+the evidence beside it has the plain form of that name. The program did not see that the two are one name and counted it
+at every value; now it does. This helps DocTwill only, as rule 6 speaks of no other reader. In one workbook of the
+rehearsal the program had counted 2.2 million words in place of 319,000. The passages of 0.3.2 have no such names: the
+repaired program gave the same text for each of the 453 workbooks on which we tried it, among them all four of the 5,586
+in the rehearsal whose passages have such marks at all.
+
 **Both values.** `seen.py score --as-032` counts without rules 16 to 19; on the 8,904 PDF and PPTX files of the
 rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
 really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
