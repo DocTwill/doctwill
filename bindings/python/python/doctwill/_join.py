@@ -77,7 +77,8 @@ def join(graph, chunks, max_size, measure):
     def finish():
         if len(lines) > 1:
             first = out[-1]
-            out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
+            text = "\n".join(lines)
+            out[-1] = LayoutChunk(text, ids, sources, first.parent, first.index, rows=rows, columns=columns)
 
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
     for n, (chunk, area, head, announced) in enumerate(parts):
@@ -106,7 +107,7 @@ def join(graph, chunks, max_size, measure):
                     first = out[-1]
                     ids, sources = list(first.block_ids), list(first.sources)
                     seen = set(ids)
-                    rows = first.rows
+                    rows, columns = first.rows, first.columns
                 lines.append(extra)
                 if area[0] == "part":
                     told.update(title_lines(extra))
@@ -119,6 +120,7 @@ def join(graph, chunks, max_size, measure):
                 if rows and chunk.rows:
                     # Parts of one table: the rows of both, and the table cited up to the last of them.
                     rows = (rows[0], chunk.rows[1])
+                    columns = _both(columns, chunk.columns)
                     if "last_row" in chunk.sources[0]:
                         sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
@@ -135,6 +137,19 @@ def join(graph, chunks, max_size, measure):
     finish()
     for i, chunk in enumerate(out):
         chunk.index = i
+    return out
+
+
+def _both(columns, more):
+    """The columns that two parts of a table show, as ranges from left to right, or None where one shows all."""
+    if columns is None or more is None:
+        return None
+    out = []
+    for first, last in sorted({*columns, *more}):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = out[-1][0], max(out[-1][1], last)
+        else:
+            out.append((first, last))
     return out
 
 

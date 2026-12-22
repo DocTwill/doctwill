@@ -145,8 +145,10 @@ def test_a_mark_in_a_cell(tmp_path):
         [body(b"Total sum"), up(b"net", 7, 4, 6), body(b" of the year")],
         # a line of small print behind a large word
         [body(b"Total"), up(b"all sums in thousands of dollars", 7, 4)],
+        # a title behind a name
+        [body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of the works")],
     ],
-    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line"],
+    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line", "title"],
 )
 def test_other_small_runs_stay_plain(tmp_path, line):
     text = read(tmp_path, runs(72, 700, *line))
