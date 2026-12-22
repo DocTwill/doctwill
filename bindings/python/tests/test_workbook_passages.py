@@ -232,6 +232,52 @@ def test_long_column_names_stand_in_every_unit_in_a_shorter_form(tmp_path):
     assert sum(whole in unit["text"] for packet in rows(doc) for unit in packet.units) == 1
 
 
+@pytest.mark.parametrize("above", [[], [["Costs by site"]], [["Client:", "Acme"], ["Order:", 4711]]])
+@pytest.mark.parametrize("names", ["years", "months", "words"])
+def test_names_in_plain_type_stand_in_every_unit(tmp_path, names, above):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, month = book.add_worksheet("Data"), book.add_format({"num_format": "mmm yyyy"})
+        for r, cells in enumerate(above):
+            sheet.write_row(r, 0, cells)
+        top = len(above)
+        sheet.write(top, 0, "Site")
+        for c in range(3):
+            value = {"years": 2021 + c, "months": 45292 + 31 * c, "words": ("Rent", "Wages", "Water")[c]}
+            sheet.write(top, c + 1, value[names], month if names == "months" else None)
+        for i in range(200):
+            sheet.write_row(top + 1 + i, 0, [f"Site {i}", i + 0.5, 20 * i, 30 * i])
+    line = {
+        "years": "Site | 2021 | 2022 | 2023",
+        "months": "Site | Jan 2024 | Feb 2024 | Mar 2024",
+        "words": "Site | Rent | Wages | Water",
+    }[names]
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units if "Site 1" in unit["text"]]
+    assert len(units) > 2
+    for unit in units:
+        assert line in unit["text"] and line in unit["excerpt"], unit["text"][:200]
+    if above and len(above[0]) == 1:
+        assert all("Costs by site" in unit["text"] for unit in units)
+
+
+@pytest.mark.parametrize("values", ["texts", "words"])
+def test_names_above_texts_stand_in_every_unit(tmp_path, values):
+    # Numbers and dates that a program has stored as texts, and words below an empty corner
+    f, plain = tmp_path / "t.xlsx", values == "words"
+    with writer.Workbook(f, {"strings_to_numbers": False}) as book:
+        sheet = book.add_worksheet("Data")
+        sheet.write_row(0, 0, [None if plain else "Person", "Card", "Issued", "Order"])
+        for i in range(400):
+            row = ["yes", "no", "absent"] if plain else [f"{1000 + i}", f"{i % 28 + 1:02}-08-2013", f"{i}.5"]
+            sheet.write_row(1 + i, 0, [f"Person {i}", *row])
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "| Card | Issued | Order" in unit["text"], unit["text"][:300]
+
+
 def test_stacked_header_and_merged_labels(tmp_path):
     f = tmp_path / "merged.xlsx"
     with writer.Workbook(f) as book:

@@ -126,9 +126,12 @@ pub struct Header {
 }
 
 impl Header {
+    /// How many rows at the top it looks at.
+    pub const ROWS: usize = SAMPLE;
+
     /// Keeps a row while it can be part of the header or tell where it ends.
     pub fn row<'a>(&mut self, fields: impl Iterator<Item = &'a str>) {
-        if self.rows.len() < SAMPLE {
+        if self.rows.len() < Self::ROWS {
             self.rows.push(fields.map(str::to_owned).collect());
         }
     }
