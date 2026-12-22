@@ -605,6 +605,18 @@ def test_a_middle_dot_begins_an_item(tmp_path, dot):
     assert text == [lines[0].replace("● ", "- "), *lines[1:]]
 
 
+def test_a_number_in_a_ring_begins_an_item_behind_a_sentence(tmp_path):
+    lines = [
+        "①水車は三人の兄弟が建てた小屋で、二階",
+        "には石が三つ、一階には麦の部屋がある。",
+        "②港の人は冬の前に粉を買い、船で運ぶ。",
+        "③春の大水は、車輪の半分と一階を、海ま",
+        "で持っていった。",
+    ]
+    text = [block.replace(" ", "") for block in signs(tmp_path, lines)]
+    assert text == ["".join(lines[:2]), lines[2], "".join(lines[3:])]
+
+
 def test_numbered_titles_in_chinese_are_no_text(tmp_path):
     lines = [
         "第一部分水车概况",

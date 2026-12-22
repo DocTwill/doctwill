@@ -91,8 +91,10 @@ struct Line {
     bare: (bool, bool),
     /// Whether leaders stand behind its last word, and a number behind them.
     leaders: (bool, bool),
-    /// Whether it begins with a middle dot of Japanese or Korean.
+    /// Whether it begins with a middle dot of Japanese or Korean, and whether with a number that has
+    /// a ring or brackets of its own.
     dot: bool,
+    ring: bool,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -222,6 +224,10 @@ fn leaders(text: &str, before: bool) -> (bool, bool) {
     (row, row && !number.is_empty())
 }
 
+fn ring(c: char) -> bool {
+    matches!(c, '①'..='⒛' | '⓪'..='⓿' | '❶'..='➓' | '㈠'..='㈩' | '㊀'..='㊉')
+}
+
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
     let mark = |c: char| ".,:;!?،؛؟۔".contains(c);
@@ -278,6 +284,7 @@ impl Line {
             ),
             leaders: leaders(text, false),
             dot: text.starts_with(DOTS),
+            ring: text.starts_with(ring),
         }
     }
 
@@ -469,7 +476,9 @@ impl<'a> Column<'a> {
         let back = b.leaders.1 && a.x0 - b.x0 > 0.5 * a.em;
         // In a column as narrow as a letter or two a dot stands wherever it comes.
         let dot = b.dot && b.count > 2;
-        if a.leaders.1 && !b.small || back || dot {
+        // Within a sentence such a number names an item.
+        let ring = b.ring && a.ended;
+        if a.leaders.1 && !b.small || back || dot || ring {
             return Turn::Entry;
         }
         let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
