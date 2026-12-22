@@ -27,15 +27,40 @@ mod structured;
 mod tally;
 mod words;
 pub(crate) use formula::translated;
+pub(crate) use labels::{Name, label};
 pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
 pub(crate) use words::plain;
 
 use crate::spreadsheet::address;
-use doctwill_core::{Document, Result};
+use doctwill_core::{Document, Result, callback};
 use packet::{Maker, node};
 use serde_json::json;
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
+
+/// How many units of a limit a text takes, such as tokens.
+pub type Count<'m> = dyn Fn(&str) -> usize + 'm;
+
+/// Where that function comes from.
+#[derive(Clone, Copy)]
+pub(crate) enum Measure<'m> {
+    /// The caller has one for all texts.
+    Own(&'m Count<'m>),
+    /// The caller makes one for each thread.
+    Each(&'m (dyn Fn() -> Box<Count<'static>> + Sync)),
+}
+
+impl<'m> Measure<'m> {
+    fn count(self) -> Rc<Count<'m>> {
+        match self {
+            Self::Own(count) => Rc::new(move |text: &str| callback(|| count(text))),
+            Self::Each(make) => {
+                let count = make();
+                Rc::new(move |text: &str| callback(|| count(text)))
+            }
+        }
+    }
+}
 
 /// A formula as passages print it: a local file has lost its folders.
 pub fn formula_text(formula: &str) -> Cow<'_, str> {
@@ -128,7 +153,7 @@ pub(crate) fn describe(
     book: Book,
     bytes: &[u8],
     size: usize,
-    measure: &dyn Fn(&str) -> usize,
+    measure: Measure<'_>,
 ) -> Result<Workbook> {
     let mut maker = Maker::new(size, measure);
     maker.tagged = book.tagged;

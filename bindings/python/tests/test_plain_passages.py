@@ -188,10 +188,13 @@ def test_a_table_has_references_only_for_signs_that_would_be_markup(merged):
     doc = doctwill.load_bytes("page.html", data)
     for sign in SIGNS:
         assert (f"<td>{sign}</td>" if merged else f"| {sign} |") in doc.content
-    assert doc.content.count("&lt;") == 5 and doc.content.count("&amp;") == 7
     # Every sign reads back as the file has it.
     if merged:
+        assert doc.content.count("&lt;") == 5 and doc.content.count("&amp;") == 7
         assert [text for text in _Cells(doc.content).texts if text != "end"][1:] == SIGNS + MARKUP
+    else:
+        # Between bars it is a backslash.
+        assert doc.content.count("\\<") == 4 and doc.content.count("\\&") == 4
     page = _Cells(doc.render("html")).texts
     assert all(sign in page for sign in SIGNS + MARKUP if ";" not in sign)
     (chunk,) = passages("page.html", data, 4096)
@@ -201,7 +204,7 @@ def test_a_table_has_references_only_for_signs_that_would_be_markup(merged):
 
 def test_only_the_markdown_has_escapes():
     doc = doctwill.load_bytes("page.html", page().encode())
-    assert r"\<Company Name>" in doc.content and "| AT&amp;amp;T |" in doc.content
+    assert r"\<Company Name>" in doc.content and r"| AT\&amp;T |" in doc.content
     assert doc.content == doctwill.convert(named("page.html", page().encode()))
     assert "unescaped" not in doc.to_dict()
     # Spans of the Markdown still give the Markdown.

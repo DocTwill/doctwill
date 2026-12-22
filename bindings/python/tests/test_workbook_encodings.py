@@ -66,7 +66,8 @@ def test_workbook_evidence_uses_the_encoding_of_each_xml_part(tmp_path, parts, c
         assert found[cell]["inputs"][0]["hidden"]
     text = "\n".join(p["text"] for p in doc.chunks)
     assert "Prix du marché" in text and "Montants vérifiés" in text
-    assert "72943" not in json.dumps([dict(p) for p in doc.chunks])
+    # The hash of the file can hold these digits by chance.
+    assert "72943" not in json.dumps([dict(p) for p in doc.chunks]).replace(doc.sha256, "")
 
 
 def test_legacy_control_captions_follow_their_own_xml_encoding(tmp_path):
