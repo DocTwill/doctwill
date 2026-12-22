@@ -181,7 +181,7 @@ fn xml_feeds_show_the_html_they_carry() {
         "{}",
         doc.content
     );
-    assert!(doc.content.contains("description: 2 < 3 and <T> stays"));
+    assert!(doc.content.contains("description: 2 < 3 and \\<T> stays"));
     // XHTML inside of XML follows XML rules.
     let doc = read(
         "cms.xml",
@@ -203,8 +203,8 @@ fn xml_values_are_html_only_where_their_place_says_so() {
 <rights type="html">&lt;p&gt;Free &lt;b&gt;now&lt;/b&gt;&lt;/p&gt;</rights></entry></feed>"#,
     );
     for text in [
-        "summary: Write <p>Hello</p> in the file.",
-        "content: Wrap it in <div><p>x</p></div>.",
+        "summary: Write \\<p>Hello\\</p> in the file.",
+        "content: Wrap it in \\<div>\\<p>x\\</p>\\</div>.",
         "Free **now**",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
@@ -215,8 +215,8 @@ fn xml_values_are_html_only_where_their_place_says_so() {
          <pre>&lt;p&gt;Hi&lt;/p&gt;\n&lt;p&gt;Bye&lt;/p&gt;</pre></doc>",
     );
     for text in [
-        "code: <p>Hello</p>",
-        "literal: <div></div>",
+        "code: \\<p>Hello\\</p>",
+        "literal: \\<div>\\</div>",
         "```\n<p>Hi</p>\n<p>Bye</p>\n```",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
@@ -1437,8 +1437,8 @@ secret note text
     assert_eq!(
         doc.content,
         "# Quarterly plan\n\n\
-         From: Jürgen <j@example.com>  \n\
-         To: Bob <bob@example.com>, team@example.com  \n\
+         From: Jürgen \\<j@example.com>  \n\
+         To: Bob \\<bob@example.com>, team@example.com  \n\
          Cc: Team: x@example.com, y@example.com;  \n\
          Date: Tue, 3 Feb 2026 10:00:00 +0800\n\n\
          Plain body\n\n\
@@ -1818,8 +1818,8 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
         "Repeats: every 2 weeks, until 2027-03-31 01:00 UTC",
         "Summary: Valve holiday\nStart: 2026-12-24\nDuration: 1 d",
         "Location: Room 4B; Building 2",
-        "Organizer: Alice Lin <alice@example.org>",
-        "Attendees: Bob Wu <bob@example.org>",
+        "Organizer: Alice Lin \\<alice@example.org>",
+        "Attendees: Bob Wu \\<bob@example.org>",
         "Description: Bring notes\nCheck specs",
     ] {
         assert!(

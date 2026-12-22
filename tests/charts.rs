@@ -276,7 +276,7 @@ fn a_sheet_chart_binds_series_category_and_value() {
         ),
     ));
     let doc = workbook(&[chart]).load("combo.xlsx");
-    let expected = "## Column and line chart: Sales & margin \\*\n\n\
+    let expected = "## Column and line chart: Sales & margin *\n\n\
         Chart 1, Data!C3:J18. Value axis of Revenue: USD million. Categories: Data!$A$2:$A$5. \
         Values: Revenue Data!$B$2:$B$5; Margin Data!$C$2:$C$5.\n\n\
         | Quarter | Revenue | Margin | Margin (label) |\n\
@@ -973,8 +973,8 @@ fn names_of_an_author_stay_text() {
             "name=\"*One*\" descr=\"Less&#10;&lt;b&gt;\"",
         )
         .load("names.xlsx");
-    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b\\>. \
-        Categories: Data!$A$2:$A$3. Values: Oil\\|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
+    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b>. \
+        Categories: Data!$A$2:$A$3. Values: Oil|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
     assert!(doc.content.contains(expected), "{}", doc.content);
 }
 
@@ -1311,7 +1311,7 @@ fn a_word_chart_leaves_no_trace_in_the_text_around_it() {
         )
     };
     let expected = [
-        "**left** **right**".into(),
+        "**left right**".into(),
         chart("One"),
         chart("Two"),
         "**hidden**".into(),

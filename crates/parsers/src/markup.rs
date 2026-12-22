@@ -204,9 +204,9 @@ impl Words<'_> {
         }
     }
 
-    /// Adds a sign that says how the words beside it look.
+    /// Adds a sign that says how the words beside it look. A blank is none, and folds with others.
     fn sign(&mut self, sign: &str) {
-        match self.marks {
+        match self.marks && !sign.trim().is_empty() {
             true => marks::put(&mut self.text, sign),
             false => self.text.push_str(sign),
         }

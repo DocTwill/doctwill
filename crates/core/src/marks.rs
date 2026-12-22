@@ -1090,23 +1090,29 @@ impl Builder {
         source: Source,
         level: Option<u8>,
     ) -> Result<()> {
-        let (text, own) = parts(text);
-        let edits = edits(&text, &own, Place::Lines);
+        let (text, mut own) = parts(text);
+        // An item without words is `-`, without the blank of its mark.
+        let text = text.trim_end();
+        own.retain(|mark| mark.start < text.len());
+        if let Some(mark) = own.last_mut() {
+            mark.end = mark.end.min(text.len());
+        }
+        let edits = edits(text, &own, Place::Lines);
         if edits.is_empty() {
-            self.append(&text)?;
+            self.append(text)?;
             return self.finish_block(start, kind, source, level);
         }
-        self.append(&edited(&text, edits.iter().copied()))?;
+        self.append(&edited(text, edits.iter().copied()))?;
         self.finish_block(start, kind, source, level)?;
         // A row can have a million signs, so one look at each is enough.
         let mut row = (0..0, false);
         let kept = edits.into_iter().filter(|&(at, cut)| {
             if cut == 0 && !row.0.contains(&at) {
-                row = touching(&text, &own, at);
+                row = touching(text, &own, at);
             }
             cut > 0 || row.1
         });
-        let plain = edited(&text, kept);
+        let plain = edited(text, kept);
         self.doc.unescaped.insert(self.doc.blocks.len() - 1, plain);
         Ok(())
     }
