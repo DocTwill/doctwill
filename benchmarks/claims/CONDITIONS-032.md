@@ -193,7 +193,9 @@ is dated where it stands.
       together, beside the five formats. Only the answers use the plain mean of the five.
     - **Other formats** of the benchmark files stand in the order of the alphabet, HTML among them, and with their
       answers only. Their text measures and failures stand on the pages of claims.
-    - **Retrieval** at one, three and five hits, by the one rule and by the old one, is shown in no text.
+    - **Retrieval** at one, three and five hits, by the one rule and by the old one, is shown in no text. *Added at
+      19:56, before the first score:* the report gives, for set E, the share of questions whose answer stands in the
+      three hits that are handed to the model, as it has since 0.3.0.
     - **Settings.** The other readers run with the settings that the table of [the speed test](../speed/README.md)
       names: their defaults, but with OCR and Xberg's cache off, and with one thread of Docling for each physical
       core. We did not look for better ones. Tika prints slide masters by default, its extraction of macros is
@@ -214,3 +216,9 @@ is dated where it stands.
       files); the text measures of set B; the second proof of the grader, of 18 December; and a trial of 16 December
       in which Docling read 20 PDFs with and without a graphics card. The last two are older than 0.3.2 and do not
       measure DocTwill.
+12. **The questions become public.** *Added on 22 December, 19:56, at the owner's word, before the first score:* after
+    the grading, whatever its result, the questions of the five sets, their answers and the list of their files
+    (address, day of the fetch and SHA-256) are published. The files themselves are not: they belong to their makers,
+    and anybody can fetch them from the address and check the hash. A question, an answer or an address that names a
+    private person or holds a secret is left out, and the list says how many. From then on none of these five sets can
+    be blind or held out for a later version.
