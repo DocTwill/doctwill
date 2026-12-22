@@ -412,6 +412,32 @@ is dated where it stands.
       cell in every cell under it; there a reader passes that only copies cells, and the results say how many these are.
       The PDFs hold one table each, all from scientific papers, so finding a table on a full page is not tested. SciTSR
       has been public for years; we do not know whether the models of Docling and PyMuPDF4LLM were trained on it.
+    - *Made exact on 22 December, 23:46, before any total of any reader:* we compared the marks of
+      [our program](merged_cells.py) with the outputs of all readers on 36 files of the half that was used in
+      development (12 DOCX, 12 XLSX, 6 PPTX, 6 XLSM), pair by pair, and repaired what was wrong. Where the text above
+      says something else or nothing, this holds:
+      - *Joined names* count with a sign between the parts (`2023 / Revenue`) or with a space (`2023 Revenue`), which is
+        how `ingest()` joins the headings of a worksheet. With a space, every word before the heading must come from
+        cells of the file near it, and what follows must as well, or hold a number. No other reader that we saw joins
+        with a space, so this helps DocTwill alone.
+      - *The second condition* takes the value of the first column (row) that stands nearest to the pair's own value, no
+        longer the first one below the heading, which can stand far away in another table of the output.
+      - *Parts of a table.* A value below a later cell that is merged over the same columns, or over more, belongs to
+        that later cell. It makes a pair with the upper one only if the nearest value of the first column stands below
+        the later cell too; then that cell is the title of a part of the table. And a heading that stands several times
+        above the same value makes one pair, the nearest one. Without this, readers that rightly start a new table there
+        lose the pair; that helps Docling and DocTwill.
+      - *False pairs.* One is also left out where its text stands elsewhere in the file and does cover the value. Where
+        a reader joins the rows of a header to one row, a label is not taken to stand beside the title above it.
+      - *Numbers* also count as Python prints them and rounded to up to 17 digits. Not used either are numbers beyond 60
+        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; and
+        labels of SciTSR with LaTeX left in them.
+      - *Of `ingest()`* the tables and the rows of worksheets count, not the passages that describe a workbook in words.
+      - *Files.* What a reader wrote before it stopped early counts as read. A file whose XML our program cannot read is
+        left out, and so is, for every reader, a file on which our program fails or needs more than 600 seconds with the
+        output of one of them. The results say how many there are.
+      - *The seeds* of the made-up tables come from commit `c593becd417061138c0c5f03b3b7baa8748b5b78`, with N from 0 to
+        99.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
