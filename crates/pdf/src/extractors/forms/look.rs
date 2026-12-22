@@ -178,7 +178,8 @@ fn line(runs: Vec<Run>) -> Option<Line> {
 
 /// The lines of a field as one text, at the place of the first one.
 pub(super) fn in_one_piece(lines: Vec<Line>) -> Option<Words> {
-    let first = lines.first()?.clone();
+    let (first, last) = (lines.first()?.clone(), lines.last()?);
+    let middle = |line: &Line| line.from.1 + 0.3 * line.size;
     let level = lines.iter().all(|line| line.degrees == 0.0);
     let left = lines
         .iter()
@@ -190,8 +191,9 @@ pub(super) fn in_one_piece(lines: Vec<Line>) -> Option<Words> {
     let text: Vec<_> = lines.iter().map(|line| &line.text[..]).collect();
     Some(Words {
         text: text.join(" "),
-        middle: first.from.1 + 0.3 * first.size,
+        middle: middle(&first),
         size: first.size,
+        last: middle(last),
         across: level.then_some((left, right)),
         painted: !lines.iter().all(|line| line.sure),
         turned: (!level).then_some((first.degrees, first.from.0, first.from.1, length)),

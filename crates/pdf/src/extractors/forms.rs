@@ -150,6 +150,8 @@ struct Words {
     /// The middle of the letters of the first line, and their size.
     middle: f32,
     size: f32,
+    /// The middle of the letters of the last line.
+    last: f32,
     /// Where they begin and end, if the appearance of the field paints them.
     across: Option<(f32, f32)>,
     /// Read from the glyphs of the appearance and not from a text of the file.
@@ -192,10 +194,12 @@ impl PdfDocument {
                     if beside.fill_box(spans, &place, sign) {
                         continue;
                     }
+                    let middle = place.y + place.height / 2.0;
                     Words {
                         text: sign.to_string(),
-                        middle: place.y + place.height / 2.0,
+                        middle,
                         size: place.height.clamp(6.0, 12.0),
+                        last: middle,
                         across: None,
                         painted: false,
                         turned: None,
@@ -494,6 +498,7 @@ fn written(text: &str, place: &Rect, size: Option<f32>, from_top: bool) -> Words
         text,
         middle,
         size,
+        last: middle,
         across: None,
         painted: false,
         turned: None,

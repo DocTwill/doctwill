@@ -271,6 +271,10 @@ impl Beside {
             let middle = run.bbox.y + 0.3 * run.font_size;
             let more = (0.6 * run.font_size - 0.5 * place.height).max(0.1 * run.font_size);
             let (before, after) = (left - run.bbox.right(), run.bbox.x - right);
+            // The words behind the last line of a text follow all of its lines.
+            if after > before && (middle - line.last).abs() < (middle - line.middle).abs() {
+                return None;
+            }
             let gap = before.max(after);
             let aside = gap > -0.25 * run.bbox.width.min(right - left).max(run.font_size);
             (aside && (low - more..=high + more).contains(&middle)).then_some((

@@ -341,6 +341,22 @@ def test_the_two_halves_of_a_signature_are_read_one_after_the_other(tmp_path):
     assert "Signature: Marit Solheim Signed by Marit Solheim Date: 2021.02.27" in found
 
 
+def test_two_signatures_side_by_side_are_read_from_the_left(tmp_path):
+    """The words behind the last line of a text, here the number of the page, do not give it their line."""
+    signed = {
+        at: f"BT /F 7 Tf 90 44 Td 9 TL (Signed by {name}) Tj T* (Date: 2021.02.27) Tj T* (Place: Oslo) Tj T* (Seal 38) Tj ET"
+        for at, name in ((40, "Marit Solheim"), (41, "Jonas Lie"))
+    }
+    place = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[{} 40 {} 100]/AP<</N {} 0 R>>>>"
+    fields = [place.format(20, 270, 40), place.format(260, 510, 41)]
+    words = [HEAD, (72, 700, 10, "The house is sold to the tenant."), (282, 46, 10, "2 of 2")]
+    more = {at: look(draw, 250, 60) for at, draw in signed.items()}
+    found = said(form(tmp_path / "signatures.pdf", words, fields, more=more))
+    first, second = (f"Signed by {name} Date: 2021.02.27 Place: Oslo Seal 38" for name in ("Marit Solheim", "Jonas Lie"))
+    assert first in found and second in found
+    assert found.index(first) < found.index(second)
+
+
 @pytest.mark.parametrize(
     "turn, matrix, place", [(90, "0 1 -1 0", (92, 120, 108, 320)), (270, "0 -1 1 0", (504, 472, 520, 672))]
 )
