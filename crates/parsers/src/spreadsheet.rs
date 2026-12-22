@@ -1,7 +1,7 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
-    display::{self, Style},
+    display::{self, Style, decoded},
     merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
@@ -247,7 +247,7 @@ pub(super) fn styles(styles: &[calamine::Style]) -> Vec<Style> {
     styles
         .iter()
         .map(|s| match &s.number_format {
-            Some(f) => Style::new(&f.format_code, f.format_id),
+            Some(f) => Style::new(&decoded(&f.format_code), f.format_id),
             None => Style::General,
         })
         .collect()

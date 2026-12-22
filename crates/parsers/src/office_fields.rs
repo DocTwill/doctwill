@@ -1,7 +1,7 @@
 //! Visible Word field instructions that carry display text without a cached
 //! result: `EQ` (ECMA-376 §17.16.5.17, including East Asian phonetic ruby
-//! guides) and `MACROBUTTON` (ECMA-376 §17.16.5.33). Of the other fields only the result shows, so
-//! what stands in their code is taken out.
+//! guides) and the buttons `MACROBUTTON` (ECMA-376 §17.16.5.33) and `GOTOBUTTON` (§17.16.5.23). Of the
+//! other fields only the result shows, so what stands in their code is taken out.
 use super::package::Edits;
 use super::symbols::{kind, value};
 use memchr::memmem;
@@ -145,8 +145,8 @@ fn texts(xml: &str, part: Range<usize>, edits: &mut Edits) {
     }
 }
 
-/// Render the display text of a resultless `EQ` or `MACROBUTTON` field
-/// instruction. Returns `None` for any other field or an empty instruction.
+/// Render the display text of a resultless `EQ`, `MACROBUTTON` or `GOTOBUTTON`
+/// field instruction. Returns `None` for any other field or an empty instruction.
 /// When `unicode` is false (e.g. a single-byte legacy DOC piece), ASCII
 /// fallbacks (`sqrt`, `int`, `sum`, `prod`) are used instead of math symbols.
 pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String> {
@@ -163,7 +163,7 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     if rest.is_empty() {
         return None;
     }
-    if kw.eq_ignore_ascii_case("MACROBUTTON") {
+    if is_button(kw) {
         parse_macrobutton(rest)
     } else if kw.eq_ignore_ascii_case("EQ") {
         let rendered = parse_eq(rest, unicode, 0);
@@ -174,20 +174,58 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
     }
 }
 
+fn is_button(word: &str) -> bool {
+    ["MACROBUTTON", "GOTOBUTTON"]
+        .iter()
+        .any(|button| word.eq_ignore_ascii_case(button))
+}
+
+/// Where the text of a button that holds a field begins in the code of the button, which is given in
+/// UTF-8 or UTF-16 and without that field. The field stood at `field`. Word 95 wrote the page numbers of a
+/// table of contents this way, `{ GOTOBUTTON _Toc1 { PAGEREF _Toc1 } }`, and MathType the numbers of
+/// equations. There is always a blank before the text.
+pub(crate) fn button_text<T: Copy + Into<u32>>(code: &[T], field: usize) -> Option<usize> {
+    let skip = |at: usize, blanks: bool| {
+        let blank = |unit: &&T| matches!((**unit).into(), 0x09..=0x0d | 0x20) == blanks;
+        at + code[at..].iter().take_while(blank).count()
+    };
+    let is = |at: usize, c: char| {
+        code.get(at)
+            .is_some_and(|&unit| unit.into() == u32::from(c))
+    };
+    let start = skip(0, true);
+    let mut end = skip(start, false);
+    let word = code[start..end].iter();
+    let word = word.filter_map(|&unit| char::from_u32(unit.into()));
+    if !is_button(&word.collect::<String>()) {
+        return None;
+    }
+    end = skip(skip(end, true), false);
+    // `\* MERGEFORMAT` says how the text looks.
+    while let look = skip(end, true)
+        && is(look, '\\')
+        && is(look + 1, '*')
+    {
+        end = skip(skip(look + 2, true), false);
+    }
+    let text = skip(end, true).min(field);
+    (text > end).then_some(text)
+}
+
 /// Fast negative pre-check on XML / UTF-8 text (DOCX): true only when the
-/// text contains a candidate `EQ` or `MACROBUTTON` keyword.
+/// text contains a candidate `EQ`, `MACROBUTTON` or `GOTOBUTTON` keyword.
 pub(crate) fn has_utf8_keyword(text: &str) -> bool {
     has_utf8_keyword_bytes(text.as_bytes())
 }
 
 /// Fast negative pre-check on binary DOC `WordDocument` bytes: requires at
-/// least one field-begin byte `0x13` plus a candidate ASCII or UTF-16LE `EQ`
-/// or `MACROBUTTON` keyword.
+/// least one field-begin byte `0x13` plus a candidate ASCII or UTF-16LE `EQ`,
+/// `MACROBUTTON` or `GOTOBUTTON` keyword.
 pub(crate) fn has_doc_keyword(doc: &[u8]) -> bool {
     memchr::memchr(0x13, doc).is_some() && (has_utf8_keyword_bytes(doc) || has_utf16le_keyword(doc))
 }
 
-// Both searches go from one `Q` or `M` to the next, which are rare in text.
+// Both searches go from one `Q` or `B` to the next, which are rare in text.
 
 fn has_utf8_keyword_bytes(bytes: &[u8]) -> bool {
     let begins = |at: usize| at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
@@ -198,12 +236,16 @@ fn has_utf8_keyword_bytes(bytes: &[u8]) -> bool {
             && bytes
                 .get(q + 1)
                 .is_some_and(|b| b.is_ascii_whitespace() || *b == b'\\')
-    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
+    }) || memchr::memchr2_iter(b'B', b'b', bytes).any(|at| {
+        let before = |name: &[u8]| {
+            let start = at.checked_sub(name.len());
+            start.filter(|&start| bytes[start..at].eq_ignore_ascii_case(name))
+        };
         bytes
-            .get(at..at + 11)
-            .is_some_and(|s| s.eq_ignore_ascii_case(b"MACROBUTTON"))
-            && begins(at)
-            && bytes.get(at + 11).is_some_and(u8::is_ascii_whitespace)
+            .get(at..at + 6)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"BUTTON"))
+            && bytes.get(at + 6).is_some_and(u8::is_ascii_whitespace)
+            && before(b"MACRO").or(before(b"GOTO")).is_some_and(begins)
     })
 }
 
@@ -217,11 +259,16 @@ fn has_utf16le_keyword(bytes: &[u8]) -> bool {
             && eq_unit(q - 2, b'E')
             && begins(q - 2)
             && unit(q + 2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\')
-    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
-        let mut keyword = b"MACROBUTTON".iter().enumerate();
-        keyword.all(|(k, &c)| eq_unit(at + k * 2, c))
-            && begins(at)
-            && unit(at + 22).is_some_and(|b| b.is_ascii_whitespace())
+    }) || memchr::memchr2_iter(b'B', b'b', bytes).any(|at| {
+        let word =
+            |at: usize, word: &[u8]| (0..).step_by(2).zip(word).all(|(k, &c)| eq_unit(at + k, c));
+        let before = |name: &[u8]| {
+            let start = at.checked_sub(2 * name.len());
+            start.filter(|&start| word(start, name))
+        };
+        word(at, b"BUTTON")
+            && unit(at + 12).is_some_and(|b| b.is_ascii_whitespace())
+            && before(b"MACRO").or(before(b"GOTO")).is_some_and(begins)
     })
 }
 
@@ -246,7 +293,13 @@ fn parse_macrobutton(rest: &str) -> Option<String> {
             i += 1;
         }
     }
-    let display = rest[i..].trim();
+    let mut display = rest[i..].trim();
+    // `\* MERGEFORMAT` says how the text looks.
+    while let Some(look) = display.strip_prefix("\\*") {
+        let look = look.trim_start();
+        let end = look.find(char::is_whitespace).unwrap_or(look.len());
+        display = look[end..].trim_start();
+    }
     if display.is_empty() {
         return None;
     }
@@ -766,7 +819,9 @@ mod tests {
             let begins = at < step || !unit(at - step).is_some_and(|b| b.is_ascii_alphanumeric());
             let equation =
                 is("EQ") && behind(2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\');
-            let button = is("MACROBUTTON") && behind(11).is_some_and(|b| b.is_ascii_whitespace());
+            let button = ["MACROBUTTON", "GOTOBUTTON"].into_iter().any(|word| {
+                is(word) && behind(word.len()).is_some_and(|b| b.is_ascii_whitespace())
+            });
             begins && (equation || button)
         })
     }
@@ -787,10 +842,12 @@ mod tests {
             "m",
             "MACROBUTTON",
             "macrobutton\n",
+            "GotoButton ",
         ] {
             parts.extend([text.as_bytes().to_vec(), wide(text)]);
         }
-        parts.extend([b"MACRO".to_vec(), b"BUTTON ".to_vec(), wide("\u{5408}")]);
+        parts.extend(["MACRO", "GOTO", "BUTTON "].map(|part| part.as_bytes().to_vec()));
+        parts.push(wide("\u{5408}"));
         let mut random = 7_u64;
         let mut next = |below: usize| {
             random = random
@@ -849,6 +906,10 @@ mod tests {
         assert_eq!(
             format_visible_field("MACROBUTTON \"My Macro\" \"Click Here\"", true),
             Some("Click Here".to_owned())
+        );
+        assert_eq!(
+            format_visible_field("GOTOBUTTON page2 Go to page 2", true),
+            Some("Go to page 2".to_owned())
         );
         assert_eq!(format_visible_field("PAGE \\* MERGEFORMAT", true), None);
     }

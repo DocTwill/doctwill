@@ -307,6 +307,47 @@ class Package:
         return found
 
 
+class Runs:
+    """The text of the runs of a comment or a title, where some are raised or lowered."""
+
+    def __init__(self) -> None:
+        self.clear()
+
+    def clear(self) -> None:
+        self._parts: list[str] = []
+        self._marks: tuple[str, str] | None = None
+        self._marked = False
+
+    def start(self, tag: str, attributes: dict[str, str]) -> None:
+        """Takes in an element that begins a run or tells how its text looks."""
+        if tag in ("r", "fld"):
+            self._marks = None
+        elif tag == "vertAlign":
+            self._marks = _MARKS.get(attributes.get("val"))
+        elif tag == "rPr":
+            # Its height is a part of the size of the letters.
+            height = _number(attributes.get("baseline", "").rstrip("%"))
+            self._marks = _MARKS.get("superscript" if height > 0 else "subscript" if height < 0 else "")
+
+    def add(self, text: str) -> None:
+        if self._marks and text:
+            text = f"{self._marks[0]}{text}{self._marks[1]}"
+            self._marked = True
+        self._parts.append(text)
+
+    def text(self) -> str:
+        """All of it, such as ``10³``."""
+        text = "".join(self._parts)
+        return _plain_marks(text) if self._marked else text
+
+
+def _number(text: str) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
 def resolve(part: str, target: str) -> str | None:
     """The part a relationship of ``part`` points to, or None when it would leave the package."""
     target = target.split("#", 1)[0].replace("\\", "/")
