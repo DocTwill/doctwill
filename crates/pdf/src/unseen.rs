@@ -14,10 +14,9 @@
 //!
 //! What the drawing alone does not tell counts as shown: glyphs over a
 //! picture, a shading or a pattern. Glyphs that are not painted at all (render
-//! mode 3) are the text layer of a scan where one of these lies at their place,
-//! where letters are drawn as lines at the place of each, or where the page
-//! shows nothing else, as after its pictures were taken out. Elsewhere nothing
-//! shows them.
+//! mode 3), or that have no outline, are the text layer of a scan where a
+//! picture lies at their place that can show letters, or where letters are drawn
+//! as lines at the place of each. Elsewhere nothing shows them.
 //!
 //! Annotations are drawn over the content of the page. A black box laid over a
 //! name hides it, and the value of a field is as hidden as the glyphs of its
@@ -26,6 +25,7 @@ use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
+use crate::fonts::ink::{letters, Shows, FEW};
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
 use crate::fonts::{FontInfo, PageFont};
@@ -82,6 +82,13 @@ const DEPTH: usize = 32;
 const PATIENCE: usize = 400_000_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
+/// Steps to look at the outline of a glyph, at most.
+const LOOK: usize = 1 << 14;
+/// The operators that paint something (8.2, table 50).
+const PAINTS: [&[u8]; 16] = [
+    b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh", b"Do", b"BI", b"Tj", b"TJ",
+    b"'", b"\"",
+];
 /// An outline with more points is first reduced to those near a text.
 const LONG: usize = 64;
 
@@ -402,6 +409,7 @@ struct Scope {
     fonts: OnceCell<HashMap<String, PageFont>>,
     widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
     drawn: OnceCell<HashMap<String, ObjectRef>>,
+    procedures: RefCell<HashMap<String, Rc<Object>>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
     properties: RefCell<HashMap<Vec<u8>, Property>>,
@@ -416,6 +424,7 @@ impl Scope {
             fonts: OnceCell::new(),
             widths: RefCell::default(),
             drawn: OnceCell::new(),
+            procedures: RefCell::default(),
             spaces: RefCell::default(),
             looks: RefCell::default(),
             properties: RefCell::default(),
@@ -451,6 +460,19 @@ impl Scope {
         let found = font.widths_by_text().map(Widths::Text);
         let found = found.or_else(codes).map(Rc::new);
         self.widths.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
+    /// The content streams that draw the glyphs of a font (9.6.4).
+    fn procedures(&self, doc: &PdfDocument, name: &str) -> Rc<Object> {
+        if let Some(known) = self.procedures.borrow().get(name) {
+            return Rc::clone(known);
+        }
+        let font = entry(doc, &self.part(doc, "Font"), name);
+        let found = font.and_then(|font| entry(doc, &font, "CharProcs"));
+        let found = Rc::new(found.unwrap_or(Object::Null));
+        let mut known = self.procedures.borrow_mut();
+        known.insert(name.into(), Rc::clone(&found));
         found
     }
 
@@ -669,8 +691,7 @@ impl Type {
     fn coloured(&self, doc: &PdfDocument) -> bool {
         let read = || {
             let (scope, name) = &**self.drawn.as_ref()?;
-            let font = entry(doc, &scope.part(doc, "Font"), name)?;
-            let glyphs = entry(doc, &font, "CharProcs")?;
+            let glyphs = scope.procedures(doc, name);
             let mut glyphs: Vec<_> = glyphs.as_dict()?.iter().collect();
             glyphs.sort_unstable_by_key(|(name, _)| *name);
             Some(glyphs.iter().take(8).any(|(_, glyph)| {
@@ -683,6 +704,32 @@ impl Type {
             }))
         };
         read().unwrap_or(false)
+    }
+
+    /// Whether the content stream for a glyph paints anything. One that is not
+    /// there does not.
+    fn paints(&self, doc: &PdfDocument, code: u16) -> Option<bool> {
+        let (scope, name) = &**self.drawn.as_ref()?;
+        let names = &self.font.as_ref()?.diff_glyph_names;
+        let glyphs = scope.procedures(doc, name);
+        let glyphs = glyphs.as_dict()?;
+        let Some(glyph) = names.get(&u8::try_from(code).ok()?) else {
+            // The encoding below the differences may name others.
+            let named = |glyph: &String| names.values().any(|name| name == glyph);
+            return glyphs.keys().all(named).then_some(false);
+        };
+        let content = || {
+            let id = glyphs.get(glyph)?.as_reference()?;
+            form_content(doc, &doc.load_object(id).ok()?, id)
+        };
+        let content = content().unwrap_or_default();
+        let mut scan = Scan::new(&content);
+        while let Some((op, _)) = scan.next() {
+            if PAINTS.contains(&op) {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// The characters of a glyph, if the font tells them.
@@ -711,6 +758,7 @@ impl Type {
         let unit = self.size * font.map_or(0.001, |font| font.font_matrix_a);
         let mut found = Extent::default();
         let mut pen = 0.0;
+        let known = font.map(|font| &font.known_ink);
         for piece in pieces(operands) {
             match piece {
                 Piece::Shift(by) => pen -= by / 1000.0 * self.size,
@@ -720,6 +768,7 @@ impl Type {
                     for &byte in &text[..] {
                         width += widths.map_or(500.0, |widths| widths[byte as usize]);
                         spaces += usize::from(byte == b' ');
+                        found.plain &= known.is_none_or(|known| known.plain(byte));
                     }
                     let count = text.len();
                     width *= unit;
@@ -756,6 +805,10 @@ impl Type {
             found.wide += glyph.width.abs();
             found.count += 1;
             found.inked |= glyph.code != b" ";
+            found.plain &= font.is_none_or(|font| {
+                let known = font.known_ink.get(glyph.value, glyph.code.len());
+                known == Some(Shows::Text)
+            });
         });
         found
     }
@@ -854,6 +907,8 @@ struct Extent {
     count: usize,
     /// Whether there is anything but spaces.
     inked: bool,
+    /// Whether all glyphs are known to show their text.
+    plain: bool,
 }
 
 impl Default for Extent {
@@ -865,6 +920,7 @@ impl Default for Extent {
             wide: 0.0,
             count: 0,
             inked: false,
+            plain: true,
         }
     }
 }
@@ -1042,6 +1098,8 @@ struct Run {
     /// The same as the clip leaves it, before words are made whole. None for
     /// text that no clip cuts.
     cut: Option<Vec<u16>>,
+    /// The glyphs whose text no reader sees, as those without an outline.
+    bare: Option<Vec<bool>>,
     /// Both for text in the colour of its ground, without that judgement. A
     /// picture that is painted over it takes the ground away.
     pale: Option<Pale>,
@@ -1806,6 +1864,7 @@ impl<'d> Walk<'d> {
             wide,
             count,
             inked,
+            plain,
         } = extent;
         let matrix = state.text.multiply(&state.matrix);
         let (x, y) = if vertical { (0.0, end) } else { (end, 0.0) };
@@ -1843,6 +1902,17 @@ impl<'d> Walk<'d> {
             _ => SmallVec::new(),
         };
         marks.retain(|(ink, alpha)| *ink != Ink::Nothing && *alpha > 0.0);
+        // The outlines of a text layer do not matter. Text that is painted and
+        // draws nothing is one too.
+        let layer = state.mode < 4 && marks.is_empty();
+        let mut bare = match plain || layer {
+            true => None,
+            false => self.bare(kind, operands),
+        };
+        if state.mode < 4 && bare.as_ref().is_some_and(|bare| !bare.contains(&false)) {
+            marks.clear();
+            bare = None;
+        }
         if state.mixed || state.mixed_group {
             marks.iter_mut().for_each(|mark| mark.0 = Ink::Unknown);
         }
@@ -1860,6 +1930,7 @@ impl<'d> Walk<'d> {
             mark: marks.first().copied(),
             points: None,
             cut: None,
+            bare,
             pale: None,
             under: false,
             copy: false,
@@ -1897,6 +1968,51 @@ impl<'d> Walk<'d> {
             };
             state.letters = first..index + 1;
         }
+    }
+
+    /// The glyphs whose text no reader sees, if there are any: they draw nothing,
+    /// or are too small for what they say. Up to `FEW` letters can be one ligature,
+    /// of which only the first glyph draws. No digit is in one, and no sign. Blanks
+    /// are as the glyphs before them.
+    fn bare(&self, kind: &Type, operands: &[u8]) -> Option<Vec<bool>> {
+        let font = kind.font.as_deref()?;
+        let mut found = Vec::new();
+        // How many letters the last glyph that draws stands for.
+        let mut drawn: Option<usize> = None;
+        kind.write(operands, |glyph| {
+            let (code, width) = (glyph.value, glyph.code.len());
+            let known = font.known_ink.get(code, width);
+            let shows = match known.is_some() || self.may(LOOK) {
+                true => font.shows(code, width, || kind.paints(self.doc, code)),
+                false => Shows::Nothing,
+            };
+            let text = kind.text(&glyph);
+            let count = text.as_ref().map_or(1, |text| letters(text));
+            let digit = text.is_some_and(|text| text.contains(char::is_numeric));
+            let blank = kind.blank(&glyph);
+            // Signs alone say nothing, and many of them stand for a blank.
+            if blank || shows == Shows::Nothing && count == 0 {
+                drawn = drawn.filter(|_| !blank);
+                found.push(None);
+                return;
+            }
+            let rest = drawn.filter(|_| shows == Shows::Nothing && !digit);
+            let rest = rest.map(|before| before + count);
+            drawn = match shows {
+                Shows::Text => Some(count),
+                _ => rest.filter(|count| *count <= FEW),
+            };
+            found.push(Some(drawn.is_none()));
+            drawn = drawn.filter(|_| count > 0 && !digit);
+        });
+        let first = found.iter().flatten().next().copied()?;
+        let mut last = first;
+        let found = found.into_iter().map(|bare| {
+            last = bare.unwrap_or(last);
+            last
+        });
+        let found: Vec<bool> = found.collect();
+        found.contains(&true).then_some(found)
     }
 
     /// Letters no larger than dots, or flat as a line.
@@ -2347,7 +2463,7 @@ impl<'d> Walk<'d> {
                 scanned.as_ref().is_none_or(|read| read[glyph])
                     || drawn.get(&index).is_some_and(|drawn| drawn[glyph])
             };
-            if run.points.is_none() && (0..run.count).all(read) {
+            if run.points.is_none() && run.bare.is_none() && (0..run.count).all(read) {
                 return None;
             }
             self.gone(run, read)
@@ -2364,7 +2480,8 @@ impl<'d> Walk<'d> {
         });
         let shows = |i: usize| {
             let points = run.points.as_ref().map_or(ALL, |points| points[i]);
-            read(i) && points.count_ones() >= ENOUGH
+            let bare = run.bare.as_ref().is_some_and(|bare| bare[i]);
+            read(i) && !bare && points.count_ones() >= ENOUGH
         };
         let first = blank.iter().position(|blank| !blank)?;
         let mut last = !shows(first);

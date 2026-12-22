@@ -3,7 +3,7 @@
 import doctwill
 import pytest
 from test_pdf_characters import scan, stream, to_unicode
-from test_pdf_mapping import composite, page
+from test_pdf_mapping import composite, page, type3
 
 
 def mapped(tmp_path, parts, *, reverse=False, invisible=False, gaps=False, mirror=False):
@@ -143,9 +143,10 @@ def test_actualtext_is_already_in_logical_order(tmp_path, operator):
 
 
 def test_a_single_byte_can_stand_for_a_whole_rtl_word(tmp_path):
-    font = b"/Subtype/Type1/BaseFont/Helvetica/ToUnicode 7 0 R"
-    table = b"1 beginbfchar\n<41> <05e905dc05d505dd>\nendbfchar"
-    doc = doctwill.load(page(tmp_path / "word.pdf", font, b"(A) Tj", {7: stream(to_unicode(table))}))
+    font = type3([b"word"]).replace(b"[600 ]", b"[2400]") + b"/ToUnicode 8 0 R"
+    shape = stream(b"2400 0 d0 0 0 2300 700 re f")
+    table = stream(to_unicode(b"1 beginbfchar\n<41> <05e905dc05d505dd>\nendbfchar"))
+    doc = doctwill.load(page(tmp_path / "word.pdf", font, b"(A) Tj", {7: shape, 8: table}))
     assert doc.content.strip() == "שלום"
 
 
