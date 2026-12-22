@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
+use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::titles::caption;
 use regex::Regex;
@@ -1182,6 +1183,10 @@ impl MarkdownOutputConverter {
                     let mut cell_md = String::new();
                     let mut active_bold = false;
                     let mut active_italic = false;
+                    let edges = cell.spans.iter().map(|s| s.bbox.right());
+                    let edge = edges.fold(f32::MIN, f32::max);
+                    // The last run that is no blank.
+                    let mut last: Option<&TextSpan> = None;
 
                     // Order per-span emit: close-old-markers → inter-span
                     // space → open-new-markers → text. This keeps whitespace
@@ -1223,7 +1228,14 @@ impl MarkdownOutputConverter {
                             // alone and so glued tight-set word pairs like
                             // "Value"+"Aktien" -> "ValueAktien" that the main text
                             // path separates via that same boundary metadata.
-                            let has_gap = if super::spans_are_stacked(prev, span) {
+                            let on = last.is_some_and(|last| {
+                                super::spans_are_stacked(last, span)
+                                    && runs_on_below(last, span, edge)
+                            });
+                            let has_gap = if on {
+                                cell_md.truncate(cell_md.trim_end().len());
+                                false
+                            } else if super::spans_are_stacked(prev, span) {
                                 !super::divided(&prev.text, &span.text)
                             } else {
                                 super::has_horizontal_gap(prev, span) || span.split_boundary_before
@@ -1260,6 +1272,9 @@ impl MarkdownOutputConverter {
                             }
                         }
                         cell_md.push_str(&text);
+                        if !span.text.trim().is_empty() {
+                            last = Some(span);
+                        }
                     }
 
                     // Final close: CommonMark forbids whitespace adjacent
@@ -1941,6 +1956,16 @@ impl MarkdownOutputConverter {
                 })
                 .unwrap_or(true);
 
+            // Modified by DocTwill: a text without blanks has none before the first word of a line
+            // either, where the file sets it in with them.
+            if !same_line && span.span.text.trim().is_empty() {
+                let next = sorted[idx..].iter().take(8).map(|s| s.span.text.as_str());
+                let next = next.into_iter().find(|text| !text.trim().is_empty());
+                if next.is_some_and(|next| line_runs_on(&current_line, next)) {
+                    continue;
+                }
+            }
+
             // Close a soft-hyphen wrap, using the same geometry the text
             // assembler uses. §14.8.2.2.3 makes U+00AD a break offered *inside*
             // a word, and §9.4.2 leaves the glyph positions as the only evidence
@@ -2069,6 +2094,9 @@ impl MarkdownOutputConverter {
                     (span.block_id, prev.block_id),
                     (Some(a), Some(b)) if a == b
                 );
+                // Its column, a tag or a list tells that the text goes on with this line.
+                let told = same_block || goes_on || places[idx].is_none_or(|place| place.on);
+                let full = places[idx].is_none_or(|place| place.full);
                 let plain_para = current_heading_level.is_none()
                     && span_heading_level.is_none()
                     && !is_list_item_role
@@ -2273,6 +2301,8 @@ impl MarkdownOutputConverter {
                             for _ in 0..spacing.min(20) {
                                 current_line.push(' ');
                             }
+                        } else if told && full && line_runs_on(&current_line, &span.span.text) {
+                            current_line.truncate(current_line.trim_end().len());
                         } else if !current_line.trim_end().ends_with('-')
                             && !current_line.ends_with(' ')
                             && !vertical_neighbors(prev, span)

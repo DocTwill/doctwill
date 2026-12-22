@@ -9,7 +9,7 @@ use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
     geometry::Rect,
-    layout::TextSpan,
+    layout::{TextSpan, had_room, line_runs_on},
     pipeline::{
         HeadingMarks,
         converters::{
@@ -443,6 +443,18 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
         emphasis: true,
     };
     let mut text = String::new();
+    let edge = lines.iter().map(|line| line.x1).fold(f32::MIN, f32::max);
+    // In Chinese and Japanese a full line goes on in the next one without a blank.
+    let joint = |above: &Piece, p: &Piece, text: &str, other: &'static str| {
+        let last = above.bits.last().map_or("", |b| b.text);
+        if above.y - p.y <= 0.6 * p.em || !line_runs_on(last, text) {
+            other
+        } else if had_room(text, (edge - above.x1) / p.em.max(1.)) {
+            " "
+        } else {
+            ""
+        }
+    };
     for (n, line) in lines.iter().enumerate() {
         for (i, p) in line.pieces.iter().enumerate() {
             for (j, b) in p.bits.iter().enumerate() {
@@ -453,9 +465,12 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
                 } else if j > 0 {
                     paint::space(&p.bits[j - 1], b)
                 } else if i > 0 {
-                    " "
+                    // A field beside a label can have several lines.
+                    joint(line.pieces[i - 1], p, &text, " ")
                 } else {
-                    paint::wrap(lines[n - 1].last(), &text)
+                    let above = &lines[n - 1];
+                    let other = paint::wrap(above.last(), &text);
+                    (above.pieces.last()).map_or(other, |a| joint(a, p, &text, other))
                 };
                 w.bit(p, b, &text, sep);
             }
