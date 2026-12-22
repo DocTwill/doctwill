@@ -199,7 +199,7 @@ fn innermost(open: &mut [Open]) -> Option<&mut Paragraph> {
 /// Whether `xml` can hold an element of this local name, in any namespace.
 fn holds(xml: &str, name: &str) -> bool {
     let bytes = xml.as_bytes();
-    xml.match_indices(name).any(|(at, _)| {
+    memchr::memmem::find_iter(bytes, name).any(|at| {
         let before = at.checked_sub(1).map(|i| bytes[i]);
         let after = bytes.get(at + name.len()).copied();
         matches!(before, Some(b'<' | b':'))

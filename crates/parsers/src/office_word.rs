@@ -331,6 +331,9 @@ pub(super) fn inherited(doc: &office_oxide::docx::DocxDocument, even: bool) -> u
 fn nested_links(xml: &str) -> Edits {
     const NAME: &str = "hyperlink";
     let mut edits = Edits::new();
+    if memchr::memmem::find(xml.as_bytes(), NAME.as_bytes()).is_none() {
+        return edits;
+    }
     // Links are common and nested ones are not. Searching the text for two that
     // begin before one ends takes a small part of the time of reading it.
     let mut begun = 0;
