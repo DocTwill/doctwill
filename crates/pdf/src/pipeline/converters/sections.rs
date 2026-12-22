@@ -3,7 +3,7 @@
 //! A line that begins with a digit is often a value ("4.2 days"), and a full stop inside a line
 //! often ends a sentence. Neither is so for the number of a section, so a heading is judged by the
 //! words behind its number.
-use super::paragraphs::leaders;
+use super::contents::leaders;
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;

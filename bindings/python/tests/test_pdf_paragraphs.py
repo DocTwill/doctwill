@@ -1,5 +1,7 @@
 """Where a paragraph of a PDF begins and ends, told from the lines of its column."""
 
+import re
+
 import doctwill
 import pytest
 from reportlab.lib.utils import simpleSplit
@@ -153,6 +155,29 @@ def test_the_lines_of_an_item_hang_behind_its_sign(tmp_path, signs, step, below)
     canvas.save()
     lines = [line for block in blocks(tmp_path)[below:] for line in block.split("\n")]
     assert lines == [" ".join(item) for item in items]
+
+
+@pytest.mark.parametrize("hang", [0, 18])
+def test_an_item_with_a_small_letter_goes_on_with_no_full_line(tmp_path, hang):
+    """The lines of the items are full and end without a stop, as they do in laws."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y, items = 740.0, []
+    for sign, words in zip(("(i)", "(ii)", "(iii)"), (WORDS, MORE, LAST), strict=True):
+        lines = simpleSplit(words.lower().replace(".", ","), FONT, SIZE, RIGHT - LEFT - 18)[:2]
+        items.append(" ".join([sign, *lines]))
+        canvas.setFont(FONT, SIZE)
+        canvas.drawString(LEFT, y, sign)
+        for i, line in enumerate(lines):
+            x = LEFT + (18 if i == 0 else hang)
+            text = canvas.beginText(x, y)
+            text.setFont(FONT, SIZE)
+            text.setWordSpace((RIGHT - x - canvas.stringWidth(line, FONT, SIZE)) / line.count(" "))
+            text.textOut(line)
+            canvas.drawText(text)
+            y -= 13.2
+        y -= 4
+    canvas.save()
+    assert [line for block in blocks(tmp_path) for line in block.split("\n")] == items
 
 
 def test_the_words_behind_a_wide_blank_stay_in_their_line(tmp_path):
@@ -624,11 +649,16 @@ def entry(title, number):
     return f"{title} {'.' * int(room / width('.', FONT, SIZE))} {number}"
 
 
+def brief(line):
+    """An entry as it is read, with a tab for its leaders."""
+    return re.sub(r" \.{5,} ", "\t", line)
+
+
 @pytest.mark.parametrize("numbers", [(3, 7, 12, 15), ("iii", "vii", "xii", "xv")])
 def test_an_entry_of_a_table_of_contents_ends_with_its_number(tmp_path, numbers):
     titles = ["The mill by the river", "The flood", "The second wheel", "The oven in the cellar"]
     lines = [entry(title, number) for title, number in zip(titles, numbers)]
-    assert typed(tmp_path, lines) == lines
+    assert typed(tmp_path, lines) == [brief(line) for line in lines]
 
 
 @pytest.mark.parametrize("step", [12.0, 14.0])
@@ -644,7 +674,7 @@ def test_a_long_title_in_a_table_of_contents_stays_one(tmp_path, step):
             y -= step
         y -= 6
     canvas.save()
-    assert blocks(tmp_path) == [" ".join(lines) for lines in entries]
+    assert blocks(tmp_path) == [brief(" ".join(lines)) for lines in entries]
 
 
 def test_a_line_between_two_entries_with_numbers(tmp_path):
@@ -751,4 +781,4 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT, 760 - 16 * i, str(i + 1))
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
-    assert blocks(tmp_path) == [f"{i} {text}" for i, text in enumerate(entries, 1)]
+    assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]

@@ -129,6 +129,19 @@ def test_a_file_that_divides_its_words_divides_those_of_two_words_too(tmp_path):
     assert "the equilibrium of it" in text, text
 
 
+def test_the_file_shows_elsewhere_what_the_parts_of_a_word_are(tmp_path):
+    lines = paragraph(["high-resolution", *MANY[:6], "PIN-codes", *MANY[6:], "fuss-free", "sing-ing"])
+    lines += ["They sing, being free high up in a high-rise with a duty-free shop."]
+    text = page(tmp_path / "parts.pdf", lines).content
+    # Both are words, and stand beside a hyphen inside a line too.
+    assert "the high-resolution of it" in text, text
+    assert "the fuss-free of it" in text, text
+    assert "the PIN-codes of it" in text, text
+    # "sing" is a word, but "ing" only ends others.
+    assert "the singing of it" in text, text
+    assert "the equilibrium of it" in text, text
+
+
 def test_a_file_with_many_compounds_keeps_those_at_the_end_of_a_line(tmp_path):
     lines = [
         "A low-cost pump, a two-stage valve, a gas-tight seal and a cast-iron frame",

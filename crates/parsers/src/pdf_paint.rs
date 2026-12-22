@@ -390,6 +390,30 @@ impl<'a> Bit<'a> {
         Some(out)
     }
 
+    /// What stands before one of its characters, if anything does, and what begins there.
+    fn parted(&self, byte: usize) -> Option<(Option<Self>, Self)> {
+        let head = self.text[..byte].trim_end();
+        if head.is_empty() {
+            return Some((None, self.clone()));
+        }
+        let edges = self.edges.as_ref()?.get(self.at..)?;
+        let from = self.text[..byte].chars().count();
+        let left = Self {
+            x1: edges.get(head.chars().count() - 1)?.1,
+            text: head,
+            after: true,
+            ..self.clone()
+        };
+        let right = Self {
+            x0: edges.get(from)?.0,
+            text: &self.text[byte..],
+            at: self.at + from,
+            before: true,
+            ..self.clone()
+        };
+        Some((Some(left), right))
+    }
+
     /// Cut at a blank which covers the range from `x0` to `x1`, and with `apart` also between two
     /// letters without one that are set apart there.
     fn cut(&self, x0: f32, x1: f32, apart: bool) -> Option<(Self, Self)> {
@@ -518,6 +542,14 @@ impl<'a> Piece<'a> {
             }
         }
         Some(out)
+    }
+
+    /// The piece before a character of one of its bits, and the piece from there on.
+    pub fn parted(&self, bit: usize, byte: usize) -> Option<(Self, Self)> {
+        let (head, tail) = self.bits[bit].parted(byte)?;
+        let left: Vec<_> = self.bits[..bit].iter().cloned().chain(head).collect();
+        let right = std::iter::once(tail).chain(self.bits[bit + 1..].iter().cloned());
+        (!left.is_empty()).then(|| (self.with(left), self.with(right.collect())))
     }
 
     /// A piece of these bits on the same line.
@@ -1252,11 +1284,27 @@ pub(crate) fn rebase_shared<'a>(
     Cow::Owned(out)
 }
 
+// Whether a word beside `b` stands as high as it does and is as large. The lines of a scan climb or
+// fall, so a number can be far above the first word of its line and still stand on it. Runs on exactly
+// one baseline were set together, and a phrase can be raised as a whole.
+fn beside_word(p: &Piece, b: &Bit) -> bool {
+    let at = p.bits.partition_point(|w| w.x0 < b.x0);
+    let near = &p.bits[at.saturating_sub(2)..(at + 3).min(p.bits.len())];
+    near.iter().any(|w| {
+        let (off, gap) = ((w.y - b.y).abs(), (w.x0 - b.x1).max(b.x0 - w.x1));
+        off > 0.
+            && off <= 0.1 * b.em
+            && (0.88 * b.em..1.15 * b.em).contains(&w.em)
+            && (-0.3 * b.em..b.em).contains(&gap)
+            && w.text.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2
+    })
+}
+
 // 10⁷ is neither 107 nor 10 7. A smaller digit off the baseline keeps its
 // meaning only if it stays off the baseline in the text.
 fn script(p: &Piece, b: &Bit) -> Option<String> {
     let rise = (b.y - p.y) / p.em;
-    if rise.abs() <= 0.1 || !marked(b, p.em, rise) {
+    if rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
         return None;
     }
     let map = if rise > 0. { raised } else { lowered };
