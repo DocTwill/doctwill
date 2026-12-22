@@ -5,11 +5,14 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
 mod shown;
 pub use agent::AgentView;
+#[doc(hidden)]
+pub use names::shorter_names;
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};

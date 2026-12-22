@@ -320,8 +320,8 @@ def test_each_unit_of_a_long_table_repeats_its_column_names_and_keeps_rows_whole
     assert "\n".join(text[a:b] for _, a, b, *_ in found) == text
 
 
-def test_column_names_that_would_fill_half_a_unit_stay_in_the_first_unit_only():
-    # Twenty long column names in German take more than half a unit: later units hold rows alone.
+def test_column_names_that_would_fill_half_a_unit_are_shorter_in_later_units():
+    # Twenty long column names in German take more than half a unit.
     names = [f"Durchfluss der Pumpengruppe {k} in Litern je Sekunde" for k in range(20)]
     header = "| " + " | ".join(names) + " |"
     rows = ["| " + " | ".join(str(i * 20 + k) for k in range(20)) + " |" for i in range(120)]
@@ -329,8 +329,68 @@ def test_column_names_that_would_fill_half_a_unit_stay_in_the_first_unit_only():
     assert UNIT // 2 < count_tokens(header) < UNIT
     found = units({"kind": "table", "text": text, "evidence": [{"id": "g1"}]})
     assert len(found) > 2 and "Durchfluss" in found[0][0]
-    assert not any("Durchfluss" in index_text for index_text, *_ in found[1:])
+    for index_text, *_, repeated in found[1:]:
+        assert all(f"… {k} …" in index_text for k in range(1, 20))
+        assert repeated.startswith(f"| {names[0]} | … 1 … | … 2 … | … 3 … | ")
+        assert count_tokens(repeated) <= UNIT // 2 and count_tokens(index_text) <= UNIT
     assert "\n".join(text[a:b] for _, a, b, *_ in found) == text
+
+
+def test_long_column_names_repeat_without_the_words_that_they_share():
+    kinds = ("Plan in Millionen Euro", "Ist in Millionen Euro")
+    names = [f"Haushaltsjahr {year} / {kind}" for year in range(2014, 2024) for kind in kinds]
+    lines = [["Gemeinde", *names], ["---"] * 21]
+    lines += [[f"Gemeinde {i}", *(f"{i * k},5" for k in range(20))] for i in range(90)]
+    text = "\n".join(["Haushalt", *("| " + " | ".join(line) + " |" for line in lines)])
+    packet = {"kind": "table", "text": text, "context": ["Haushalt"], "evidence": [{"id": "g1"}]}
+    header = text.split("\n")[1]
+    assert UNIT // 2 < count_tokens(header) < UNIT
+    found = ChunkPacket(packet).units
+    assert len(found) > 5
+    for unit in found[1:]:
+        heading, line = unit["excerpt"].split("\n")[:2]
+        assert heading == "Haushalt" and line.count("|") == header.count("|")
+        assert line.startswith(
+            "| Gemeinde | Haushaltsjahr 2014 / Plan in Millionen Euro | … Ist in Millionen Euro | "
+        )
+        # The index text has the same names without the pipes.
+        assert "… 2019 / Plan in Millionen Euro  … Ist in Millionen Euro" in unit["text"]
+        assert count_tokens(unit["text"]) <= UNIT
+
+
+def test_a_long_heading_takes_no_column_names_from_an_excerpt():
+    # Thirty names need most of the room even where they are short, so that the heading has none.
+    names = [f"{word}{k} der Pumpe" for k in range(10) for word in ("Zufluss", "Abfluss", "Leistung")]
+    heading = "Messwerte " + " ".join(f"Anlage{k}" for k in range(38))
+    lines = [names, ["---"] * 30, *([str(i * k) for k in range(30)] for i in range(90))]
+    text = "\n".join([heading, *("| " + " | ".join(line) + " |" for line in lines)])
+    header = text.split("\n")[1]
+    assert UNIT // 6 < count_tokens(heading) < UNIT // 4
+    assert not _units._shorter(header, UNIT // 3, count_tokens)
+    found = ChunkPacket(
+        {"kind": "table", "text": text, "context": [heading], "evidence": [{"id": "g1"}]}
+    ).units
+    assert len(found) > 5
+    for unit in found[1:]:
+        line = unit["excerpt"].split("\n")[0]
+        assert line.startswith("| Zufluss0") and line.count("|") == 31 and "Zufluss9" in unit["text"]
+
+
+def test_a_line_of_names_keeps_every_column_or_none():
+    def shorter(header, room):
+        line = _units._shorter(header, room, count_tokens)
+        assert count_tokens(line) <= room and line.count("|") in (0, header.count("|"))
+        return line
+
+    header = "| Site | Number of all the persons who left | Average age of all persons who came in |"
+    assert shorter(header, count_tokens(header)) == header
+    # Without words in common the longest names end early.
+    cells = [cell.strip() for cell in shorter(header, 14).strip("|").split("|")]
+    assert cells[0] == "Site" and cells[1].startswith("Number of") and cells[2].startswith("Average")
+    assert cells[1].endswith("…") and cells[2].endswith("…")
+    # More columns than a line has room for.
+    assert shorter("| " + " | ".join(f"Station {i}" for i in range(40)) + " |", 60) == ""
+    assert shorter("", 5) == ""
 
 
 def test_a_heading_above_longer_than_a_quarter_of_a_unit_is_not_repeated():
@@ -609,12 +669,14 @@ def test_names_beyond_half_a_unit_are_left_out_farthest_first():
     assert len(found) > 2 and all("Messwert" in u["text"] for u in found)
     for unit in found[1:]:
         assert _stretch(packet, unit) == f"Messungen\n{header}"
-    # Column names that would fill more than half a unit repeat nowhere: the excerpt keeps the heading.
+    # Column names that would fill more than half a unit are shorter, so that the excerpt keeps the heading.
     packet = measured(20)
     assert count_tokens(packet["text"].split("\n")[1]) > _units.NAMES
     found = packet.units
-    assert len(found) > 2 and not any("Messwert" in u["text"] for u in found[1:])
-    assert all(_stretch(packet, u) == "Messungen" for u in found[1:])
+    short = "| Messwert der Station 0 in Kubikmetern | "
+    short += "".join(f"… {k} in Kubikmetern | " for k in range(1, 20))
+    assert len(found) > 2 and all("… 19 in Kubikmetern" in u["text"] for u in found[1:])
+    assert all(_stretch(packet, u) == f"Messungen\n{short.rstrip()}" for u in found[1:])
     # The title, farthest from the rows, goes first when it does not fit beside the heading and column names.
     near = ["Messungen", header]
     title = "Jahresbericht " + " ".join(f"Anlage{k}" for k in range(40))

@@ -21,7 +21,7 @@ import re
 from collections import defaultdict
 
 from ._index import passage, project, table
-from ._native import _TokenCounter, count_tokens, token_ends
+from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
 
 # Tokens of index text in one unit, the same for every format.
@@ -138,8 +138,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
     first = text[: lines[0][1]]
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
     table_of, headers = _tables(lettering, lines)
-    # The column names of a table repeat on every unit of its rows, unless they would fill half of it.
-    columns = {r: header if tokens(header) <= size // 2 else "" for r, header in headers.items()}
+    # The column names of a table repeat on every unit of its rows, in at most half of it.
+    columns = {r: _shorter(header, size // 2, tokens) for r, header in headers.items()}
     # An excerpt gives them as the passage writes them, also where a drawing is searched in lower case.
     written = {r: text[lines[r - 1][0] : lines[r - 1][1]] for r in headers}
     # The lines that name a table's columns and the rule below them, which a unit of its rows repeats.
@@ -151,7 +151,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     if goes_on := _continued(packet, text, lines, table_of, headers):
         first, last, names = goes_on
         table_of[first : last + 1] = [-1] * (last + 1 - first)
-        columns[-1] = names if tokens(names) <= size // 2 else ""
+        columns[-1] = _shorter(names, size // 2, tokens)
         written[-1] = names
     # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
     # later search units so every split stretch keeps the macro name, what starts it, and any active
@@ -185,6 +185,17 @@ def units(packet, primary=None, size=UNIT, measure=None):
             return -1
         return table_of[i]
 
+    beside = {}
+
+    def beside_heading(rule):
+        """The column names of a table for an excerpt. The heading above them has up to a third of the room, unless
+        they need all of it."""
+        if (rule, heading) not in beside:
+            line, most = written[rule], NAMES - 1
+            left = most - (min(tokens(heading) + 1, NAMES // 3) if heading else 0)
+            beside[rule, heading] = _shorter(line, left, tokens) or _shorter(line, most, tokens)
+        return beside[rule, heading]
+
     result = []
     current, above, heading, room = [], "", "", size
     # A line costs its own tokens and one separator. Charge the separator
@@ -205,13 +216,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 lead = []
             lead += [heading] if heading else []
             # The names of the table whose rows the unit starts with, not those of a table above it.
-            names = columns.get(table_at(current[0][5]), "")
+            own = table_at(current[0][5])
+            names = columns.get(own, "")
             # The tokens of the stretch with what leads it, from the counts of its lines.
             bound = sum(seg[2] + 1 for seg in current) + sum(tokens(x) + 1 for x in [*lead, names] if x) - 1
             # The excerpt of a row repeats what names its table and its column names, the line that the passage
             # writes them on; the rule line below them names nothing. Prose continues the heading above it; the
             # title says which document, which the packet says already.
-            repeated = [*lead, written[table_at(current[0][5])]] if names else [heading] if heading else []
+            repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
             result.append(
                 (_compose(packet, stretch, lead, names, bound), a, b, cited, _names(repeated, tokens))
             )
@@ -449,6 +461,14 @@ def _names(parts, measure):
             kept.append(part)
             used += cost
     return "\n".join(reversed(kept))
+
+
+def _shorter(header, room, measure):
+    """A row of column names in at most `room` tokens, shortened where it takes more. Empty without room for all."""
+    if measure(header) <= room:
+        return header
+    names = _shorter_names(_between(header, _cells(header)), max(0, room))
+    return f"| {' | '.join(names)} |" if names else ""
 
 
 def _tables(text, lines):

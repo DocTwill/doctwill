@@ -208,6 +208,30 @@ def test_long_notes_above_a_table_come_once_and_whole(tmp_path):
     assert [found.count(word) for word in words[50:]] == [1] * 100 and set(words) <= set(found)
 
 
+def test_long_column_names_stand_in_every_unit_in_a_shorter_form(tmp_path):
+    f, kinds = tmp_path / "t.xlsx", ("Plan in Millionen Euro", "Ist in Millionen Euro")
+    names = ["Gemeinde", *(f"Haushaltsjahr {year} / {kind}" for year in range(2014, 2024) for kind in kinds)]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Haushalt"), book.add_format({"bold": True})
+        sheet.write(0, 0, "Ausgaben der Gemeinden", bold)
+        sheet.write_row(1, 0, names, bold)
+        for i in range(200):
+            sheet.write_row(2 + i, 0, [f"Gemeinde {i}", *(i * k + 0.5 for k in range(20))])
+    (doc,) = doctwill.ingest(f)
+    found = [unit for packet in rows(doc) for unit in packet.units if "\nGemeinde 1" in unit["text"]]
+    assert len(found) > 3
+    short = "Gemeinde | Haushaltsjahr 2014 / Plan in Millionen Euro | … Ist in Millionen Euro | … 2015 / Plan"
+    for unit in found:
+        assert short in unit["text"] and count_tokens(unit["text"]) <= 384
+        # A reader of the excerpt sees the title and the name of every column, in full or in short
+        lines = unit["excerpt"].split("\n")
+        (line,) = [line for line in lines if line.startswith("Gemeinde | Haushaltsjahr 2014 / Plan")]
+        assert line.count(" | ") == 20 and "Ausgaben der Gemeinden" in unit["excerpt"]
+    # The names in full are found as well, once
+    whole = " | ".join(names)
+    assert sum(whole in unit["text"] for packet in rows(doc) for unit in packet.units) == 1
+
+
 def test_stacked_header_and_merged_labels(tmp_path):
     f = tmp_path / "merged.xlsx"
     with writer.Workbook(f) as book:

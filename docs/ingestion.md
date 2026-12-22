@@ -114,7 +114,7 @@ def handed(hits):
 - For a model, use `excerpt`. It can include surrounding lines from the packet, up to about one unit of context. `lead` counts the characters added at the front, such as a heading or column names. The rest is the slice given by `excerpt_span`. Cite `excerpt_source_ids` because the wider slice can touch additional blocks.
 - If the reader can place every cited block in the passage, `evidence` includes spans. Otherwise a unit can cite all the packet’s blocks. The added names do not have their own offsets in the original file.
 - When two excerpts of one packet overlap or touch, join their slices by `excerpt_span`. The example accepts hits from a single document. For several documents, group by source identity, digest and packet ID first.
-- A unit stays on one slide, and the speaker notes of a slide are a unit apart. On other inputs, it can span pages. Breaks favor complete blocks, rows or lines. Longer lines can split. Repeated context uses up to 192 tokens, favoring column names over headings and headings over the document title.
+- A unit stays on one slide, and the speaker notes of a slide are a unit apart. On other inputs, it can span pages. Breaks favor complete blocks, rows or lines. Longer lines can split. Repeated context uses up to 192 tokens, favoring column names over headings and headings over the document title. Column names that need more room are shortened: `…` stands for the words that a name shares with the one before it, or for the end of a long name.
 - For a short passage the unit is usually its `content` layer. Longer passages use `detail` layers. `layered_records()` supplies those layers without the excerpt fields. Persist `packet.units` as well if you need the exact excerpts later.
 
 ## One policy per index
@@ -176,7 +176,7 @@ Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
 - `index_text` holds titles, column names, row labels and words, without the cells that hold nothing but an amount. Many amounts drown the words that a question has in common with a passage. They stay in `text`. Years, dates and numbers with a unit stay in both, as in the tables of other files.
 - Worksheet search units can split a long run of rows even when few words remain after amounts are removed. Use `packet.units` to get each unit’s sheet and column context and the span it covers.
 - Worksheet units can cover up to 752 tokens of displayed rows. Wide rows can split between columns. A long value can split into several pieces. Retain the row identity and column names with each hit.
-- Very long headings can form their own units in the first passage. Later units can use only the column names relevant to their values. Otherwise identical units can include cell ranges to distinguish them.
+- Very long column names can form their own units in the first passage. Later units repeat them in a shorter form. Where a table has too many columns for that, each value has its own column name beside it instead. Otherwise identical units can include cell ranges to distinguish them.
 - Worksheet [text boxes and captions](tables.md#text-boxes-and-controls-of-a-worksheet) can share a passage. These passages can include picture descriptions. An object that starts a macro can be grouped with that macro. A source without a known cell can cite the sheet.
 - A sheet without a value or a text box gives a passage with its name.
 
