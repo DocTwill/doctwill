@@ -6,6 +6,8 @@ is read from the title over the authors to the end of the text, and the side col
 comes last. What stands left of the text above it is no side column.
 """
 
+import re
+
 import pytest
 from test_pdf_raised import BODY, body, read, runs, up
 from test_pdf_scripts import w
@@ -148,6 +150,30 @@ def test_a_side_column_beside_a_text_in_columns(tmp_path):
     assert in_order(text, [*order, "number 59 of", *(line.decode() for line in SIDE)]), text
     for k, name in enumerate(names):
         assert f"{name.decode()}<sup>1</sup> {names[k - 1].decode()}<sup>2</sup>" in text, text
+
+
+@pytest.mark.parametrize(
+    ("size", "step", "lines"),
+    [
+        (9, 12, "Dahl MK, Motalleb J, / Nyberg L, Sand M, Sand M, / Nyberg J, Kuhn MK, One M,"),
+        (7, 10, "One J, Motalleb R, Nyberg MK, / Two R, Hansen M, Isgaard L, / Walser M, and Three MK,"),
+        (9, 12, "Kuhn L, Three M, Kuhn J, / Kuhn L, Three R, Hansen R, / Motalleb M, Three R, Hansen R,"),
+    ],
+    ids=["ends", "begins", "same"],
+)
+def test_boxes_behind_the_names_of_a_citation_draw_no_table(tmp_path, size, step, lines):
+    page = []
+    for k, line in enumerate(lines.encode().split(b" / ")):
+        # The lines end at one place, and the boxes of two lines touch each other.
+        x, y = 300 - w(line, size), 600 - step * k
+        for part in re.findall(rb"and|\w+ \w+,", line):
+            if part != b"and":
+                page.append(b"1 g %.2f %.2f %.2f %d re f 0 g" % (x, y - 3, w(part, size), step))
+            page.append(runs(x, y, (part, size, 0)))
+            x += w(part + b" ", size)
+    page += column(100, 700, numbered(6)) + column(100, 500, numbered(6, 12))
+    text = read(tmp_path, *page)
+    assert "|" not in text and "<table" not in text and lines.replace(" /", "") in text, text
 
 
 def test_a_turned_strip_at_the_edge_says_nothing_about_the_columns(tmp_path):
