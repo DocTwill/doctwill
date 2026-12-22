@@ -1125,7 +1125,7 @@ pub(crate) fn rebase_shared<'a>(
         s.chars().all(|c| c.is_ascii_digit() || ",+-−–".contains(c))
             && (s.bytes().any(|c| c.is_ascii_digit()) || s.chars().count() == 1)
     };
-    // The size of a number 1.15 times larger which ends at most its size in
+    // A number 1.15 times larger which ends at most its size in
     // front of such a run, or a quarter of it behind, where pdf_oxide looks
     // for the base of a script. Behind a word the run is no digit of a
     // number.
@@ -1142,11 +1142,11 @@ pub(crate) fn rebase_shared<'a>(
                     && (-0.25 * size..=size).contains(&dx)
                     && b.text.ends_with(|c: char| c.is_ascii_digit())
             })
-            .map(|e| e.1.font_size)
+            .map(|e| e.1)
     };
-    let moved: Vec<(usize, f32)> = (spans.iter().enumerate())
-        .filter(|(_, s)| figures(&s.text))
-        .filter_map(|(i, s)| base(s).map(|size| (i, size)))
+    let moved: Vec<(usize, &TextSpan)> = (spans.iter().enumerate())
+        .filter(|(_, s)| figures(s.text.trim_end()))
+        .filter_map(|(i, s)| Some((i, base(s)?)))
         .collect();
     if moved.is_empty() {
         return Cow::Borrowed(spans);
@@ -1168,21 +1168,31 @@ pub(crate) fn rebase_shared<'a>(
     for ys in at.values_mut() {
         ys.sort_by(f32::total_cmp);
     }
-    let mut out = spans.to_vec();
-    for (i, size) in moved {
-        let s = &spans[i];
-        let (c, x) = (s.text.chars().next(), s.char_x_offsets.first());
-        let (c, n) = key(c.unwrap_or(' '), x.copied().unwrap_or(s.bbox.x));
+    // The baseline of a glyph at `x` that was drawn above its run.
+    let own = |s: &TextSpan, c: Option<char>, x: f32, size: f32| {
+        let (c, n) = key(c.unwrap_or(' '), x);
         // The reader moves a script down by at most this share of its base.
         let most = doctwill_pdf::extractors::text::SCRIPT_RISE * size + 0.01;
         let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + most);
-        let own = (n.saturating_sub(1)..=n.saturating_add(1))
+        (n.saturating_sub(1)..=n.saturating_add(1))
             .filter_map(|n| at.get(&(c, n)))
             .find_map(|ys| {
                 let y = ys[ys.partition_point(|y| *y < low)..].first()?;
                 (*y <= high).then_some(*y)
-            });
-        if let Some(y) = own {
+            })
+    };
+    let mut out = spans.to_vec();
+    for (i, base) in moved {
+        let (s, size) = (&spans[i], base.font_size);
+        let x = s.char_x_offsets.first().copied().unwrap_or(s.bbox.x);
+        let Some(y) = own(s, s.text.chars().next(), x, size) else {
+            continue;
+        };
+        // A number that stands as high itself has the sign as its next digit.
+        let last = base.text.chars().next_back();
+        let end = base.char_x_offsets.last();
+        let high = end.and_then(|x| own(base, last, *x, size));
+        if high.is_none_or(|high| y - high > 0.1 * size) {
             out[i].bbox.y = y;
         }
     }
