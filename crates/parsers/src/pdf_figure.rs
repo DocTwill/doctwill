@@ -137,6 +137,32 @@ fn distinct(out: &Builder, first: usize, drawings: &[Vec<TextSpan>]) -> Vec<Grap
         .collect()
 }
 
+/// Drawings of a page that look for their column. A page with more is a plan
+/// or a map, and its labels go by their height alone.
+const PLACED: usize = 256;
+
+/// The block before which a drawing stands: the first one below its upper edge
+/// in its own column, or the end of the column. A paragraph of the column
+/// beside it can begin at any height and says nothing.
+fn before(rect: Rect, top: f32, blocks: &[Option<[f32; 3]>]) -> usize {
+    let (mut behind, mut below) = (None, None);
+    for (i, block) in blocks.iter().enumerate() {
+        let Some([left, y, right]) = *block else {
+            continue;
+        };
+        let shared = right.min(rect.x + rect.width) - left.max(rect.x);
+        let own = shared > 0.5 * (right - left).min(rect.width);
+        if top >= y {
+            behind = if own { Some(i + 1) } else { behind };
+        } else if own {
+            return i;
+        } else {
+            below = below.or(Some(i));
+        }
+    }
+    behind.or(below).unwrap_or(blocks.len())
+}
+
 /// Merge the blocks in one pass. Keep the existing order and byte separators
 /// of the body, including table rows, page markers and repaired captions.
 pub(super) fn insert(
@@ -164,25 +190,40 @@ pub(super) fn insert(
             .total_cmp(&top(b))
             .then(a.rect.x.total_cmp(&b.rect.x))
     });
-    let mut graphics = graphics.into_iter().peekable();
     let blocks = out.doc.blocks.split_off(first);
+    let positions: Vec<_> = (first..first + blocks.len())
+        .map(|i| boxes.remove(&i.to_string()))
+        .collect();
+    let places: Vec<_> = (positions.iter())
+        .map(|bbox| {
+            let at = |i: usize| Some(bbox.as_ref()?[i].as_f64()? as f32);
+            Some([at(0)?, at(1)?, at(2)?])
+        })
+        .collect();
+    let (many, mut next) = (graphics.len() > PLACED, 0);
+    let mut graphics: Vec<_> = (graphics.into_iter())
+        .map(|g| {
+            if !many {
+                return (before(g.rect, top(&g), &places), g);
+            }
+            while next < places.len() && places[next].is_none_or(|[_, y, _]| top(&g) >= y) {
+                next += 1;
+            }
+            (next, g)
+        })
+        .collect();
+    graphics.sort_by_key(|&(at, _)| at);
+    let mut graphics = graphics.into_iter().peekable();
     if !blocks.is_empty() {
         let base = blocks[0].start;
         let text = out.doc.content.split_off(base);
-        let positions: Vec<_> = (first..first + blocks.len())
-            .map(|i| boxes.remove(&i.to_string()))
-            .collect();
         let mut indices = Vec::with_capacity(blocks.len());
         let mut end = 0;
-        for (mut block, position) in blocks.into_iter().zip(positions) {
+        for (i, (mut block, position)) in blocks.into_iter().zip(positions).enumerate() {
             out.append(&text[end..block.start - base])?;
-            if let Some(ref bbox) = position
-                && let Some(y) = bbox[1].as_f64()
-            {
-                while let Some(g) = graphics.next_if(|g| top(g) < y as f32) {
-                    g.emit(out, place, boxes, figures)?;
-                    out.append("\n\n")?;
-                }
+            while let Some((_, g)) = graphics.next_if(|&(at, _)| at <= i) {
+                g.emit(out, place, boxes, figures)?;
+                out.append("\n\n")?;
             }
             end = block.end - base;
             let body = &text[block.start - base..end];
@@ -209,7 +250,7 @@ pub(super) fn insert(
         }
         words.reindex(first, &indices);
     }
-    for graphic in graphics {
+    for (_, graphic) in graphics {
         if !out.doc.content.is_empty() {
             out.append("\n\n")?;
         }

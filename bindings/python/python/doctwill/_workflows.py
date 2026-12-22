@@ -4,6 +4,8 @@ import re
 from collections import defaultdict
 from functools import lru_cache
 
+from ._native import _value_text
+
 # The button's anchor and source lines belong to the citation. Repeating
 # them in a short index text can make a button match every cell lookup.
 _ANCHOR = re.compile(r" at [A-Z]{1,3}\d+ on sheet ")
@@ -404,6 +406,7 @@ def formula_evidence(graph):
             if ref["reference"] not in (ref["range"], label):
                 label = f"{ref['reference']} ({label})"
             dependencies.append(label)
+        key, field, value = (_value_text(str(text)) for text in (key, field, value))
         description = f"{sheet}!{addr} · {key} · {field} = {value} ← " + ", ".join(
             dict.fromkeys(dependencies)
         )

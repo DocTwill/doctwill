@@ -60,7 +60,7 @@ def test_a_title_of_two_lines_stays_whole(tmp_path):
     "words",
     [
         # The next word had no room on the line.
-        "Nobody had expected that the harbour office would answer the short letter within",
+        "Nobody had expected that the harbour office would answer the short letter in time",
         "Figure 3. Boats in the harbour",
         "Tab. 2-1",
     ],
@@ -71,25 +71,28 @@ def test_stressed_words_and_captions_go_on(tmp_path, words):
 
 
 def test_a_sentence_goes_on_in_small_letters(tmp_path):
+    first = "The harbour office on the other side of the river"
     lines = [
-        ("The harbour office", True),
+        (first, True),
         ("answers each letter within the same week, and the committee", False),
     ]
     path = page_of(tmp_path / "small.pdf", [BELOW, [*lines, (BODY[0], False)], BELOW])
-    assert paragraphs(path)[1].startswith("The harbour office answers each letter")
+    assert paragraphs(path)[1].startswith(f"{first} answers each letter")
 
 
 def test_words_before_the_text_on_their_line_stay_there(tmp_path):
     path = tmp_path / "beside.pdf"
+    # The first word of the next line has no room behind these.
+    words = BODY[0][:77]
     page = canvas(path)
     page.setFont("Helvetica-Bold", 11)
     page.drawString(72, 700, "Harbour.")
     page.setFont("Helvetica", 11)
-    page.drawString(72 + page.stringWidth("Harbour. ", "Helvetica-Bold", 11), 700, BODY[0][:70])
+    page.drawString(72 + page.stringWidth("Harbour. ", "Helvetica-Bold", 11), 700, words)
     for i, line in enumerate(BODY):
         page.drawString(72, 686 - 14 * i, line)
     page.save()
-    assert paragraphs(path) == [f"Harbour. {BODY[0][:70]} {TEXT}"]
+    assert paragraphs(path) == [f"Harbour. {words} {TEXT}"]
 
 
 def test_the_lines_of_a_listing_stay_together(tmp_path):
@@ -104,4 +107,5 @@ def test_the_lines_of_a_listing_stay_together(tmp_path):
         page.setFont(font, 11)
         page.drawString(72, 740 - 14 * i - (20 if font != "Helvetica" else 0), words)
     page.save()
-    assert [p for p in paragraphs(path) if "dirm for userbob" in p and "DVHXMT1191I" in p]
+    # The command in bold type can stand by itself, the answer to it is one.
+    assert [p for p in paragraphs(path) if "DVHXMT1191I" in p and "DVHREQ2288I" in p]

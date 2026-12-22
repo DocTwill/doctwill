@@ -61,6 +61,16 @@ def test_drawings_keep_their_positions_and_leave_the_paragraphs_alone(tmp_path):
     assert all(b["source"]["page"] == 1 for b in doc.blocks)
 
 
+def test_a_drawing_stands_in_its_own_column(tmp_path):
+    line = b"the ice lay on the river until March and nobody"
+    left = [text(42, y, line) for y in (650, 636, 622, 590, 576, 562, 530, 516, 502)]
+    right = [text(320, y, line) for y in (530, 516, 502)]
+    drawing = b"/PlacedPDF BMC\n" + text(340, 640, b"Snow in cm") + text(340, 600, b"2019") + b"EMC\n"
+    path = write_page(tmp_path / "beside.pdf", b"".join(left) + drawing + b"".join(right))
+    found = [p.split("\n")[0][:10] for p in paragraphs(doctwill.load(path))]
+    assert found == ["the ice la"] * 3 + ["Snow in cm", "the ice la"]
+
+
 def test_different_codes_can_repeat_text_and_the_same_codes_can_differ(tmp_path):
     # A second font maps XYZ to ABC and ABC to a different alphabet.
     cmap = to_unicode(b"2 beginbfrange\n<58> <5A> <0041>\n<41> <43> <039A>\nendbfrange")

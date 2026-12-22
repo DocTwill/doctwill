@@ -1,6 +1,10 @@
 //! Model definitions shared by templates, TMSL and TMDL. Formulas and
 //! queries have code blocks of their own. Never publish raw source objects.
 use super::*;
+use crate::{
+    folders::{self, Last},
+    workbook::commands,
+};
 use regex::Regex;
 use serde_json::json;
 use std::{
@@ -9,6 +13,7 @@ use std::{
 };
 
 const OMITTED: &str = "A Power BI expression was withheld because it may contain credentials.";
+const LITERAL: &str = "A Power BI query literal was withheld because it may contain credentials.";
 const MISSING: &str = "Power BI model definitions were incomplete or unsupported";
 const UNSAVED: &str = "Power BI measures have no saved formula";
 
@@ -210,11 +215,28 @@ pub(crate) fn redact(body: &str) -> Option<String> {
 struct Shared<'a> {
     available: HashMap<&'a str, &'a Value>,
     pending: Vec<&'a Value>,
+    /// What all of them say about their names.
+    names: folders::Queries,
 }
 
 impl<'a> Shared<'a> {
-    fn new(expressions: &'a [Value]) -> Self {
+    fn new(m: &'a Value) -> Self {
         let mut shared = Self::default();
+        let expressions = list(&m["expressions"]);
+        let own = expressions
+            .iter()
+            .map(|expr| (exact(&expr["name"]), expression(&expr["expression"])));
+        let tables = list(&m["tables"]).iter().flat_map(|t| {
+            let sources = list(&t["partitions"]).iter().map(|p| &p["source"]);
+            let queries = sources.filter(|s| s["type"] == "m");
+            queries.map(|s| (exact(&t["name"]), expression(&s["expression"])))
+        });
+        let all: Vec<_> = own
+            .chain(tables)
+            .filter_map(|(name, body)| Some((name, body?)))
+            .collect();
+        let all: Vec<_> = all.iter().map(|(name, body)| (*name, &**body)).collect();
+        shared.names = folders::queries(&all);
         for expr in expressions {
             let name = exact(&expr["name"]);
             if hidden(expr) || name.is_empty() || !string(&expr["kind"]).eq_ignore_ascii_case("m") {
@@ -273,19 +295,33 @@ impl<'a> Shared<'a> {
     }
 }
 
+/// What an expression is written in.
+enum Code<'a, 'm> {
+    Dax,
+    /// A query in M, with all others and its name.
+    M(&'a mut Shared<'m>, &'a str),
+    /// A command in SQL, with the connection that takes it.
+    Sql(&'a str),
+}
+
 fn program(
     out: &mut Builder,
     caption: &str,
-    lang: &str,
+    code: Code<'_, '_>,
     value: &Value,
-    shared: Option<&mut Shared<'_>>,
     missing: &mut Places,
 ) -> Result<Option<usize>> {
+    let lang = match code {
+        Code::Dax => "dax",
+        Code::M(..) => "m",
+        Code::Sql(_) => "sql",
+    };
+    let shown = folders::text(caption);
     let Some(body) = expression(value) else {
         // A name can itself be a secret, and then is not told.
         missing.add(match sensitive(caption) {
             true => "an expression".into(),
-            false => brief(caption),
+            false => brief(&shown),
         });
         return Ok(None);
     };
@@ -309,10 +345,7 @@ fn program(
             incomplete(out, OMITTED);
             return Ok(None);
         };
-        incomplete(
-            out,
-            "A Power BI query literal was withheld because it may contain credentials.",
-        );
+        incomplete(out, LITERAL);
         cleaned = safe;
         cleaned.as_str()
     } else {
@@ -343,16 +376,32 @@ fn program(
     } else {
         body
     };
-    if lang == "m"
-        && let Some(shared) = shared
-    {
-        shared.follow(body);
+    // Neither the value of a password nor the folders of a local path.
+    let clean = match code {
+        Code::M(..) => Some(commands::query(body)),
+        Code::Sql(_) => commands::command(body),
+        Code::Dax => Some(body.into()),
+    };
+    let Some(clean) = clean else {
+        incomplete(out, OMITTED);
+        return Ok(None);
+    };
+    if clean != body {
+        incomplete(out, LITERAL);
     }
+    let body = match code {
+        Code::M(shared, name) => {
+            shared.follow(&clean);
+            folders::query(name, &clean, &shared.names)
+        }
+        Code::Sql(connection) => folders::statement(&clean, connection),
+        Code::Dax => folders::dax(&clean),
+    };
     let ticks = body.split(|c| c != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat((ticks + 1).max(3));
     let index = out.doc.blocks.len();
     out.block(
-        &format!("{caption}\n\n{fence}{lang}\n{body}\n{fence}"),
+        &format!("{shown}\n\n{fence}{lang}\n{body}\n{fence}"),
         Kind::Code,
         Source::Document,
         None,
@@ -375,7 +424,7 @@ fn description(out: &mut Builder, item: &Value) -> String {
     if text.is_empty() {
         text
     } else {
-        format!(" — {text}")
+        format!(" — {}", folders::text(&text))
     }
 }
 
@@ -389,7 +438,11 @@ fn location(out: &mut Builder, key: &str, raw: &str) -> Result<()> {
         && !value.contains([';', '\n', '\r', '=', '@', '?', '#'])
         && !sensitive(value)
     {
-        text(out, &format!("{key} · {value}"))?;
+        let last = match key {
+            "file" | "file name" | "database" | "data source" => Last::File,
+            _ => Last::Unknown,
+        };
+        text(out, &format!("{key} · {}", folders::path(value, last)))?;
     }
     Ok(())
 }
@@ -455,7 +508,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
     let mut endpoints = HashSet::new();
     let mut measures = 0;
     let mut queries = Vec::new();
-    let mut shared = Shared::new(list(&m["expressions"]));
+    let mut shared = Shared::new(m);
     // Only what is visible reaches these two.
     let (mut missing, mut unsaved) = (Places::default(), Places::default());
     let mut withheld_sources = HashSet::new();
@@ -516,9 +569,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                 && let Some(block) = program(
                     out,
                     &format!("Calculated column {table}[{name}]"),
-                    "dax",
+                    Code::Dax,
                     expr,
-                    None,
                     &mut missing,
                 )?
             {
@@ -554,7 +606,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             }
             title.push_str(&note);
             let formula = &measure["expression"];
-            if let Some(block) = program(out, &title, "dax", formula, None, &mut missing)? {
+            if let Some(block) = program(out, &title, Code::Dax, formula, &mut missing)? {
                 measures += 1;
                 programs.push(json!({"name":name,"block":block,"format":fmt,"data_type":string(&measure["dataType"])}));
             }
@@ -564,10 +616,15 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
                 continue;
             }
             let s = &partition["source"];
-            let (lang, body) = match string(&s["type"]) {
-                "m" => ("m", &s["expression"]),
-                "calculated" => ("dax", &s["expression"]),
-                "query" | "" if s.get("query").is_some() => ("sql", &s["query"]),
+            let mut sources = list(&m["dataSources"]).iter();
+            let source = sources.find(|source| source["name"] == s["dataSource"]);
+            let connection = source.map_or("", |source| string(&source["connectionString"]));
+            let (lang, code, body) = match string(&s["type"]) {
+                "m" => ("m", Code::M(&mut shared, table), &s["expression"]),
+                "calculated" => ("dax", Code::Dax, &s["expression"]),
+                "query" | "" if s.get("query").is_some() => {
+                    ("sql", Code::Sql(connection), &s["query"])
+                }
                 _ => {
                     missing.add(format!("the source of {}", brief(table)));
                     continue;
@@ -578,8 +635,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
             } else {
                 format!("Query for {table}")
             };
-            let followed = Some(&mut shared);
-            if let Some(block) = program(out, &caption, lang, body, followed, &mut missing)? {
+            if let Some(block) = program(out, &caption, code, body, &mut missing)? {
                 queries.push(json!({"table":table,"language":lang,"block":block}));
             }
         }
@@ -627,9 +683,8 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
         if let Some(block) = program(
             out,
             &format!("Query {name}"),
-            "m",
+            Code::M(&mut shared, name),
             &expr["expression"],
-            Some(&mut shared),
             &mut missing,
         )? {
             queries.push(json!({"name":name,"language":"m","block":block}));
