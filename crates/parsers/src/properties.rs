@@ -15,7 +15,10 @@ const ATTACHMENTS: usize = 100;
 
 /// Publish the values that are set. The order of the first argument decides
 /// when a file states a property twice.
-fn publish<'a>(out: &mut Builder, stated: impl IntoIterator<Item = (&'static str, &'a str)>) {
+pub(crate) fn publish<'a>(
+    out: &mut Builder,
+    stated: impl IntoIterator<Item = (&'static str, &'a str)>,
+) {
     let mut fields = Map::new();
     for (key, value) in stated {
         let clean = value.replace(|c: char| c.is_control(), " ");
