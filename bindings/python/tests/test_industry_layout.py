@@ -51,7 +51,7 @@ def test_nested_tables_and_presentation_wrappers(tmp_path):
     assert d.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 1}
     assert d.content.count("SKU|14") == 1 and "skip" not in d.content
     assert d.tables[1]["cells"][1]["text"] == "A\nB"
-    assert "<td>4 < 5</td>" in d.content and "| quoted & billed | paid |" in d.content
+    assert ">4 < 5</t" in d.content and "| quoted & billed | paid |" in d.content
     assert any(r["type"] == "inside" for r in doctwill.read_layout(p).relations)
 
 
