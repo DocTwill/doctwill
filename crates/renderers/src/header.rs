@@ -537,7 +537,10 @@ impl<'a> Lines<'a> {
             return false;
         }
         let stands_out = |(name, below): &(&&Cell, &Vec<&str>)| {
-            names.contains(&name.column) || stands_out_from(self.text(name), below)
+            let text = self.text(name);
+            // One that comes again is a value, also above numbers.
+            !below.iter().any(|other| alike(text, other))
+                && (names.contains(&name.column) || stands_out_from(text, below))
         };
         own.iter().zip(&below).filter(stands_out).count() * 2 <= own.len()
     }

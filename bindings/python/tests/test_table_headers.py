@@ -238,6 +238,11 @@ def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path
         ["Alt F4|Exit", *(f"Alt F{n + 5}|{asked}" for n, asked in enumerate(ASKED))],
         # A short table has too few rows to tell.
         ["Sun|Leave|dry", "Thursday|Paint the shed|dry", "Saturday|Count the ropes|dry", "Wednesday|Mend the nets|dry"],
+        # Texts above numbers that come again among them are values too.
+        [
+            f"Quay {n}|by barge|ca. {n}30|ca. {n}41|ca. {n}55" if n % 3 == 1 else f"Quay {n}||{n}12|{n}27|{n}48"
+            for n in range(1, 31)
+        ],
     ],
 )
 def test_a_row_of_data_that_differs_by_chance_is_no_row_of_names(tmp_path, rows):
