@@ -1,6 +1,6 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
 use super::{
-    arrange, clean_key, columns, contents,
+    arrange, clean_key, columns, contents, grow,
     heads::{self, Rules},
     paint, weave,
 };
@@ -975,20 +975,29 @@ impl Composer<'_> {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
-                let limit = match at.checked_sub(1) {
-                    Some(last) => rows[last].low(),
-                    None => self.low(&rows[at], axis),
-                };
-                let head = match &rows[at..from] {
-                    [] => 0,
-                    above if known == above.len() => known,
-                    above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
-                };
-                if from - head > at {
-                    self.text(&rows[at..from - head]);
+                let core = grow::core(&rows[from..end]);
+                let (begin, stop) = (from + core.start, from + core.end);
+                // The prose around the values can part them from a table of words.
+                let above = columns::band(&rows[from..begin]).map(|(f, t)| (from + f, from + t));
+                for (from, end) in above.into_iter().chain([(begin, stop)]) {
+                    let limit = match at.checked_sub(1) {
+                        Some(last) => rows[last].low(),
+                        None => self.low(&rows[at], axis),
+                    };
+                    let head = match &rows[at..from] {
+                        [] => 0,
+                        above if known == above.len() => known,
+                        above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
+                    };
+                    if from - head > at {
+                        self.text(&rows[at..from - head]);
+                    }
+                    self.band(&rows[from - head..end], head, limit, axis);
+                    (at, known) = (end, 0);
                 }
-                self.band(&rows[from - head..end], head, limit, axis);
-                at = end;
+                if stop < end {
+                    continue;
+                }
             }
             if at < to {
                 self.text(&rows[at..to]);
@@ -1449,8 +1458,9 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
 pub(super) enum Better {
     /// The page as it was painted.
     Page(Vec<Part>),
-    /// The view with each title before its text.
-    View(String),
+    /// The view with each title before its text, if that changes it, and tables of values that the
+    /// view may show as lines.
+    View(Option<String>, Vec<Part>),
 }
 
 impl Better {
@@ -1590,6 +1600,7 @@ pub(super) fn recover(
     if kept.broken() {
         return None;
     }
+    let parts = grow::add(parts, view);
     let whole = || {
         let tables = parts.iter().filter(|p| matches!(p.body, Body::Table(..)));
         tables.count() >= tables_of(view)
@@ -1600,7 +1611,10 @@ pub(super) fn recover(
     let lists = evidence.unlisted(view, torn) || evidence.glued(view);
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
     if !evidence.against(view) && !(lists && whole()) && !listed(&mut evidence) {
-        return titles_first(view, &parts).map(Better::View);
+        let titled = titles_first(view, &parts);
+        let tables = grow::tables(parts);
+        let better = titled.is_some() || !tables.is_empty();
+        return better.then_some(Better::View(titled, tables));
     }
     let text = text_of(&parts);
     let after = displayed(&text);
