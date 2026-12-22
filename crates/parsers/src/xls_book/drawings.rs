@@ -1,7 +1,7 @@
 //! The pictures and charts of an old workbook as the drawing parts of a new one.
-use super::{LINKS, Relation, inside, parts::Parts, relations};
+use super::{Caps, LINKS, Relation, inside, parts::Parts, relations, spend};
 use crate::xls_records::{Blip, Records, long, word};
-use doctwill_core::Result;
+use doctwill_core::{Error, Result};
 use flate2::read::ZlibDecoder;
 use std::{collections::HashMap, io::Read};
 
@@ -64,6 +64,8 @@ pub(super) struct Art<'a> {
     files: HashMap<u32, Option<String>>,
     /// The numbers of the charts, by the places where their records begin.
     pub charts: HashMap<usize, usize>,
+    /// How many pictures and charts there are on all sheets.
+    count: usize,
 }
 
 impl<'a> Art<'a> {
@@ -73,6 +75,7 @@ impl<'a> Art<'a> {
             blips: records.blips(),
             files: HashMap::new(),
             charts: HashMap::new(),
+            count: 0,
         }
     }
 
@@ -131,6 +134,8 @@ impl<'a> Art<'a> {
         number: usize,
         index: usize,
         chart: Option<usize>,
+        caps: &Caps,
+        room: &mut usize,
     ) -> Result<bool> {
         let mut anchors = Vec::new();
         let mut list: Vec<Relation<'static>> = Vec::new();
@@ -151,6 +156,10 @@ impl<'a> Art<'a> {
                         }
                     }
                 }
+            }
+            self.count += kinds.len();
+            if self.count > caps.annotations {
+                return Err(Error::Limit("max_annotations", caps.annotations));
             }
             for relation in kinds {
                 list.push(relation);
@@ -186,7 +195,8 @@ impl<'a> Art<'a> {
             parts.write(format_args!(
                 "<xdr:{outer}><xdr:{inner}><xdr:cNvPr id=\"{id}\" name=\"{flag}\""
             ));
-            if let Some(description) = description {
+            // One shape with several pictures has one description.
+            if let Some(description) = description.filter(|text| spend(room, text.len())) {
                 parts.raw(b" descr=\"");
                 parts.value(description);
                 parts.raw(b"\"");

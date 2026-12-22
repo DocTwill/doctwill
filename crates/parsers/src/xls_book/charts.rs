@@ -3,22 +3,38 @@
 //! A chart holds copies of its numbers only when they stand on another sheet. Those of its own sheet
 //! are taken from the cells, without the ones in hidden rows and columns when the chart plots
 //! visible cells only, as Excel leaves them out of the copies in a new workbook.
-use super::{Caps, Cell, Globals, Pieces, Value, Version, formulas::error, parts::Parts, truth};
+use super::{Cell, Globals, Pieces, Value, Version, formulas::error, parts::Parts, spend, truth};
 use crate::{
     bands::Hiding,
     display,
     xls_records::{Shown, record, style, word},
 };
 use calamine::DataRef;
-use doctwill_core::{Error, Result};
+use doctwill_core::Result;
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 
-/// Excel draws at most so many series in one chart, and so many points in one series.
+/// Excel draws at most so many series in one chart. In the file each trend line and each side of an
+/// error bar is one more.
 const SERIES: usize = 255;
-const POINTS: usize = 32_000;
+const RECORDS: usize = 8 * SERIES;
+/// The reader of typed tables keeps so many points of a series, of new workbooks too.
+const POINTS: usize = 5_000;
 /// The readers of charts take so many levels of categories.
 const LEVELS: usize = 8;
+/// Excel numbers the groups of series from 0 to 9 (MS-XLS 2.4.48), and has two sets of three axes.
+const GROUPS: usize = 10;
+const AXES: usize = 6;
+/// Texts stand one after the other. Damaged records may begin more than they end.
+const TEXTS: usize = 64;
+/// The letters that a cell can hold, and those of a number format.
+const LETTERS: usize = 32_767;
+const FORMAT: usize = 255 * 4;
+/// What a series, a point and a cell that is passed over take from the room for what a file repeats:
+/// about the memory that each needs until the workbook is read.
+const SERIES_ROOM: usize = 1024;
+const POINT_ROOM: usize = 128;
+const CELL_ROOM: usize = 8;
 
 const SERIES_RECORD: u16 = 0x1003;
 const DATA_FORMAT: u16 = 0x1006;
@@ -42,27 +58,20 @@ pub(super) struct Cells<'a> {
     pub cells: &'a [Cell],
     pub shown: &'a Shown,
     pub globals: &'a Globals,
-    pub caps: &'a Caps,
 }
 
 impl Cells<'_> {
     /// Puts the values of some areas into a list. `visible` leaves out those that do not show.
-    fn list(
-        &self,
-        list: &mut Source,
-        areas: &[[u16; 4]],
-        visible: bool,
-        room: &mut usize,
-    ) -> Result<()> {
+    fn list(&self, list: &mut Source, areas: &[[u16; 4]], visible: bool, room: &mut usize) {
         let (shown, unclear) = (self.shown, self.shown.unclear.is_some());
         let places = areas.iter().flat_map(|&[top, bottom, left, right]| {
             (top..=bottom).flat_map(move |row| (left..=right).map(move |column| (row, column)))
         });
         list.count = 0;
         for (row, column) in places {
-            *room = room
-                .checked_sub(1)
-                .ok_or(Error::Limit("max_cells", self.caps.cells))?;
+            if !spend(room, CELL_ROOM) {
+                break;
+            }
             if visible && (unclear || shown.row(row.into()) || shown.column(column.into())) {
                 continue;
             }
@@ -76,6 +85,14 @@ impl Cells<'_> {
             let Some(cell) = at.ok().map(|at| &self.cells[at]) else {
                 continue;
             };
+            // A text that cells share is not copied here.
+            let copied = match &cell.value {
+                Value::Text(text) => text.len(),
+                _ => 0,
+            };
+            if !spend(room, POINT_ROOM + copied) {
+                break;
+            }
             let format = self.globals.look(cell.look).map(|look| look.format);
             list.points.push(Point {
                 index,
@@ -83,8 +100,14 @@ impl Cells<'_> {
                 value: cell.value.clone(),
             });
         }
-        Ok(())
     }
+}
+
+/// Adds something to a list that may hold `most`. The next one replaces it when it is one too many:
+/// the records behind it are about the last one in the list, and it must not be another one.
+fn add<T>(list: &mut Vec<T>, most: usize, one: T) {
+    list.truncate(most);
+    list.push(one);
 }
 
 /// Where a name or a list of values comes from, and what it holds.
@@ -165,18 +188,11 @@ struct Text {
 }
 
 impl Chart {
-    /// The records from the first one of a chart to its last one. `room` is how many points may
-    /// follow in all charts.
-    pub fn read(
-        stream: &[u8],
-        mut at: usize,
-        globals: &Globals,
-        caps: &Caps,
-        room: &mut usize,
-    ) -> Result<Self> {
+    /// The records from the first one of a chart to its last one, or to where the room ends.
+    pub fn read(stream: &[u8], mut at: usize, globals: &Globals, room: &mut usize) -> Self {
         let mut chart = Self::default();
         if globals.version < Version::Five {
-            return Ok(chart);
+            return chart;
         }
         _ = record(stream, &mut at);
         // The records between a first and a last one belong to the one before them.
@@ -213,13 +229,19 @@ impl Chart {
                     for (source, at) in [(1, 6), (2, 4), (3, 10)] {
                         series.sources[source].count = flags(at).into();
                     }
-                    chart.series.push(series);
+                    if chart.series.len() < RECORDS && !spend(room, SERIES_ROOM) {
+                        break;
+                    }
+                    add(&mut chart.series, RECORDS, series);
                 }
-                TEXT => texts.push(Text {
-                    flags: flags(24),
-                    value: flags(24) & 4 != 0,
-                    ..Text::default()
-                }),
+                TEXT => {
+                    let text = Text {
+                        flags: flags(24),
+                        value: flags(24) & 4 != 0,
+                        ..Text::default()
+                    };
+                    add(&mut texts, TEXTS, text);
+                }
                 // BRAI
                 0x1051 => {
                     let tokens = super::tokens(data, 6).unwrap_or_default().0;
@@ -230,7 +252,7 @@ impl Chart {
                             let source = &mut series.sources[source];
                             source.format = flags(4);
                             source.areas = globals.links.areas(tokens);
-                            source.range = globals.links.text(tokens, &[], None);
+                            source.range = globals.links.text(tokens, &[], None, room);
                         }
                         (Some(TEXT), _, Some(text)) => text.format = own,
                         _ => {}
@@ -295,14 +317,17 @@ impl Chart {
                     }
                 }
                 AXIS_PARENT => parent = flags(0) & 1,
-                AXIS => chart.axes.push(Axis {
-                    parent,
-                    kind: flags(0),
-                    title: None,
-                    format: None,
-                    removed: false,
-                    scaled: false,
-                }),
+                AXIS => {
+                    let axis = Axis {
+                        parent,
+                        kind: flags(0),
+                        title: None,
+                        format: None,
+                        removed: false,
+                        scaled: false,
+                    };
+                    add(&mut chart.axes, AXES, axis);
+                }
                 // The number format of an axis, its line and its unit
                 0x104e | 0x1021 | 0x1007 | 0x0857 if owner == Some(AXIS) => {
                     if let Some(axis) = chart.axes.last_mut() {
@@ -314,16 +339,19 @@ impl Chart {
                         }
                     }
                 }
-                CHART_FORMAT => chart.groups.push(Group {
-                    parent,
-                    kind: "",
-                    solid: false,
-                    horizontal: false,
-                    stacked: false,
-                    percent: false,
-                    spans: false,
-                    values: false,
-                }),
+                CHART_FORMAT => {
+                    let group = Group {
+                        parent,
+                        kind: "",
+                        solid: false,
+                        horizontal: false,
+                        stacked: false,
+                        percent: false,
+                        spans: false,
+                        values: false,
+                    };
+                    add(&mut chart.groups, GROUPS, group);
+                }
                 0x1017..=0x101c | 0x103a | 0x103e..=0x1040 | 0x1061
                     if owner == Some(CHART_FORMAT) =>
                 {
@@ -353,9 +381,9 @@ impl Chart {
                     if let (Some(value), Some(series), 0..POINTS) =
                         (value, chart.series.get_mut(usize::from(flags(2))), index)
                     {
-                        *room = room
-                            .checked_sub(1)
-                            .ok_or(Error::Limit("max_cells", caps.cells))?;
+                        if !spend(room, POINT_ROOM) {
+                            break;
+                        }
                         let source = &mut series.sources[cache];
                         source.count = source.count.max(index + 1);
                         source.points.push(Point {
@@ -372,11 +400,26 @@ impl Chart {
                 break;
             }
         }
+        chart.series.truncate(RECORDS);
+        chart.axes.truncate(AXES);
+        chart.groups.truncate(GROUPS);
         for source in chart.series.iter_mut().flat_map(|s| &mut s.sources) {
             source.points.sort_by_key(|point| point.index);
             source.points.dedup_by_key(|point| point.index);
         }
-        Ok(chart)
+        // The labels of each series in the order of its points. The setting of the series comes last.
+        // Of two for one point the later one counts.
+        let place = |label: &Label| (label.series, label.point.map_or(u32::MAX, u32::from));
+        chart.labels.reverse();
+        chart.labels.sort_by_key(place);
+        chart.labels.dedup_by_key(|label| place(label));
+        chart
+    }
+
+    /// The series that are drawn, each with its number in the file.
+    fn drawn(&self) -> impl Iterator<Item = (usize, &Series)> {
+        let all = self.series.iter().enumerate();
+        all.filter(|(_, series)| !series.extra).take(SERIES)
     }
 
     /// Puts a text in the place that its records name.
@@ -405,62 +448,65 @@ impl Chart {
         }
     }
 
-    /// Takes the values that the chart does not hold from the cells of a sheet, which is the one at
-    /// this place in the directory.
-    pub fn fill(&mut self, entry: usize, cells: &Cells<'_>, room: &mut usize) -> Result<()> {
+    /// Takes the values that the chart does not hold for one of its series from the cells of a sheet,
+    /// which is the one at this place in the directory.
+    pub fn fill(&mut self, series: usize, entry: usize, cells: &Cells<'_>, room: &mut usize) {
         let visible = self.visible;
-        for series in self.series.iter_mut().take(SERIES).filter(|s| !s.extra) {
-            // Whether the values of the series stand in a row
-            let along = match series.sources[1].areas[..] {
-                [(_, [top, bottom, left, right])] if (top, left) != (bottom, right) => {
-                    Some(top == bottom)
-                }
-                _ => None,
-            };
-            for (kind, source) in series.sources.iter_mut().enumerate() {
-                // Several areas are rarely on different sheets. Then the list stays empty.
-                let away = source.areas.iter().any(|&(sheet, _)| sheet != entry);
-                if !source.open(kind) || away {
-                    continue;
-                }
-                let areas: Vec<_> = source.areas.iter().map(|&(_, area)| area).collect();
-                // Categories over several rows and columns are names in groups.
-                if let (2, &[[top, bottom, left, right]]) = (kind, &areas[..])
-                    && top < bottom
-                    && left < right
-                {
-                    let along = along.unwrap_or(right - left > bottom - top);
-                    let levels = if along { top..=bottom } else { left..=right };
-                    for level in levels.rev().take(LEVELS) {
-                        let area = match along {
-                            true => [level, level, left, right],
-                            false => [top, bottom, level, level],
-                        };
-                        let mut list = Source {
-                            format: source.format,
-                            ..Source::default()
-                        };
-                        cells.list(&mut list, &[area], visible, room)?;
-                        source.count = source.count.max(list.count);
-                        source.levels.push(list.points);
-                    }
-                    continue;
-                }
-                cells.list(source, &areas, visible && kind > 0, room)?;
+        let Some(series) = self.series.get_mut(series) else {
+            return;
+        };
+        // Whether the values of the series stand in a row
+        let along = match series.sources[1].areas[..] {
+            [(_, [top, bottom, left, right])] if (top, left) != (bottom, right) => {
+                Some(top == bottom)
             }
+            _ => None,
+        };
+        for (kind, source) in series.sources.iter_mut().enumerate() {
+            // Several areas are rarely on different sheets. Then the list stays empty.
+            let away = source.areas.iter().any(|&(sheet, _)| sheet != entry);
+            if !source.open(kind) || away {
+                continue;
+            }
+            let areas: Vec<_> = source.areas.iter().map(|&(_, area)| area).collect();
+            // Categories over several rows and columns are names in groups.
+            if let (2, &[[top, bottom, left, right]]) = (kind, &areas[..])
+                && top < bottom
+                && left < right
+            {
+                let along = along.unwrap_or(right - left > bottom - top);
+                let levels = if along { top..=bottom } else { left..=right };
+                for level in levels.rev().take(LEVELS) {
+                    let area = match along {
+                        true => [level, level, left, right],
+                        false => [top, bottom, level, level],
+                    };
+                    let mut list = Source {
+                        format: source.format,
+                        ..Source::default()
+                    };
+                    cells.list(&mut list, &[area], visible, room);
+                    source.count = source.count.max(list.count);
+                    source.levels.push(list.points);
+                }
+                continue;
+            }
+            cells.list(source, &areas, visible && kind > 0, room);
         }
-        Ok(())
     }
 
-    /// Whether cells of this sheet are looked up.
-    pub fn asks(&self, entry: usize) -> bool {
-        let all = self.series.iter().take(SERIES).filter(|s| !s.extra);
-        all.flat_map(|series| series.sources.iter().enumerate())
-            .filter(|(kind, source)| source.open(*kind))
-            .any(|(_, source)| source.areas.iter().any(|&(sheet, _)| sheet == entry))
+    /// The sheets whose cells the series need, each with the number of the series.
+    pub fn asks(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.drawn().flat_map(|(number, series)| {
+            let open = series.sources.iter().enumerate();
+            let open = open.filter(|(kind, source)| source.open(*kind));
+            let sheets = open.flat_map(|(_, source)| source.areas.iter().map(|&(sheet, _)| sheet));
+            let sheets: BTreeSet<usize> = sheets.collect();
+            sheets.into_iter().map(move |sheet| (sheet, number))
+        })
     }
 
-    pub fn write(&self, parts: &mut Parts, globals: &Globals) -> Result<()> {
+    pub fn write(&self, parts: &mut Parts, globals: &Globals, room: &mut usize) -> Result<()> {
         parts.raw(
             b"<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
               xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart>",
@@ -473,7 +519,7 @@ impl Chart {
         }
         parts.raw(b"<c:plotArea>");
         for (group, number) in self.groups.iter().zip(0..) {
-            self.group(parts, globals, group, number)?;
+            self.group(parts, globals, group, number, room)?;
         }
         for axis in self.axes.iter().filter(|axis| axis.kind < 3) {
             let xy = |group: &Group| matches!(group.kind, "scatter" | "bubble");
@@ -493,7 +539,7 @@ impl Chart {
                 words(parts, "title", title);
             }
             if let Some(format) = axis.format {
-                self::format(parts, globals, format);
+                self::format(parts, globals, format, room);
             }
             if axis.scaled {
                 parts.raw(b"<c:dispUnits/>");
@@ -516,12 +562,11 @@ impl Chart {
         globals: &Globals,
         group: &Group,
         number: usize,
+        room: &mut usize,
     ) -> Result<()> {
-        let all = self.series.iter().zip(0..).take(SERIES);
-        let mut series: Vec<(&Series, usize)> = all
-            .filter(|(series, _)| series.group == number && !series.extra)
-            .collect();
-        series.sort_by_key(|(series, _)| series.order);
+        let mut series: Vec<(usize, &Series)> = self.drawn().collect();
+        series.retain(|(_, series)| series.group == number);
+        series.sort_by_key(|(_, series)| series.order);
         let stock = group.kind == "line" && group.spans && matches!(series.len(), 3 | 4);
         let kind = if stock { "stock" } else { group.kind };
         if kind.is_empty() {
@@ -539,19 +584,20 @@ impl Chart {
             parts.write(format_args!("<c:grouping val=\"{how}\"/>"));
         }
         let xy = matches!(group.kind, "scatter" | "bubble");
-        for (series, index) in series {
+        for (index, series) in series {
             let order = series.order;
             parts.write(format_args!(
                 "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{order}\"/>"
             ));
             let [name, values, categories, sizes] = &series.sources;
-            name.name(parts);
-            self.labels(parts, globals, group, index);
+            name.name(parts, room);
+            self.labels(parts, globals, group, index, room);
             let (across, up) = if xy { ("xVal", "yVal") } else { ("cat", "val") };
             for (tag, source) in [(across, categories), (up, values), ("bubbleSize", sizes)] {
-                source.list(parts, globals, tag)?;
+                source.list(parts, globals, tag, room)?;
             }
             parts.raw(b"</c:ser>");
+            parts.check()?;
         }
         for axis in self
             .axes
@@ -566,25 +612,30 @@ impl Chart {
     }
 
     /// What is printed at the points of a series.
-    fn labels(&self, parts: &mut Parts, globals: &Globals, group: &Group, series: usize) {
-        let mut labels: Vec<_> = self.labels.iter().filter(|l| l.series == series).collect();
+    fn labels(
+        &self,
+        parts: &mut Parts,
+        globals: &Globals,
+        group: &Group,
+        series: usize,
+        room: &mut usize,
+    ) {
+        let first = self.labels.partition_point(|label| label.series < series);
+        let labels = &self.labels[first..];
+        let labels = &labels[..labels.partition_point(|label| label.series == series)];
         if labels.is_empty() && !group.values {
             return;
         }
-        // The setting of the series comes last. Of two for one point the later one counts.
-        labels.reverse();
-        labels.sort_by_key(|label| label.point.map_or(u32::MAX, u32::from));
-        labels.dedup_by_key(|label| label.point);
         parts.raw(b"<c:dLbls>");
-        let all = labels.pop_if(|label| label.point.is_none());
         for label in labels {
-            let point = label.point.unwrap_or_default();
-            parts.write(format_args!("<c:dLbl><c:idx val=\"{point}\"/>"));
-            label.write(parts, globals);
-            parts.raw(b"</c:dLbl>");
+            if let Some(point) = label.point {
+                parts.write(format_args!("<c:dLbl><c:idx val=\"{point}\"/>"));
+                label.write(parts, globals, room);
+                parts.raw(b"</c:dLbl>");
+            }
         }
-        match all {
-            Some(label) => label.write(parts, globals),
+        match labels.last().filter(|label| label.point.is_none()) {
+            Some(label) => label.write(parts, globals, room),
             None => show(parts, group.values),
         }
         parts.raw(b"</c:dLbls>");
@@ -592,7 +643,7 @@ impl Chart {
 }
 
 impl Label {
-    fn write(&self, parts: &mut Parts, globals: &Globals) {
+    fn write(&self, parts: &mut Parts, globals: &Globals, room: &mut usize) {
         if self.deleted {
             parts.raw(b"<c:delete val=\"1\"/>");
             return;
@@ -601,7 +652,7 @@ impl Label {
             rich(parts, text);
         }
         if let Some(format) = self.format {
-            self::format(parts, globals, format);
+            self::format(parts, globals, format, room);
         }
         show(parts, self.value);
     }
@@ -612,10 +663,18 @@ fn show(parts: &mut Parts, value: bool) {
     parts.write(format_args!("<c:showVal val=\"{value}\"/>"));
 }
 
-fn format(parts: &mut Parts, globals: &Globals, format: u16) {
-    parts.raw(b"<c:numFmt formatCode=\"");
-    parts.value(globals.code(format));
-    parts.raw(b"\" sourceLinked=\"0\"/>");
+/// The code of a number format, unless it is longer than one can be or no room is left for it.
+fn code<'a>(globals: &'a Globals, format: u16, room: &mut usize) -> Option<&'a str> {
+    let code = globals.code(format);
+    (code.len() <= FORMAT && spend(room, code.len())).then_some(code)
+}
+
+fn format(parts: &mut Parts, globals: &Globals, format: u16, room: &mut usize) {
+    if let Some(code) = code(globals, format, room) {
+        parts.raw(b"<c:numFmt formatCode=\"");
+        parts.value(code);
+        parts.raw(b"\" sourceLinked=\"0\"/>");
+    }
 }
 
 fn words(parts: &mut Parts, tag: &str, text: &str) {
@@ -682,7 +741,7 @@ impl Source {
     }
 
     /// The name of a series.
-    fn name(&self, parts: &mut Parts) {
+    fn name(&self, parts: &mut Parts, room: &mut usize) {
         let point = || self.points.first();
         if self.text.is_none() && point().is_none() {
             return;
@@ -698,7 +757,7 @@ impl Source {
             Some(text) => parts.value(text),
             None => point()
                 .into_iter()
-                .for_each(|point| value(parts, &point.value)),
+                .for_each(|point| value(parts, &point.value, room)),
         }
         parts.raw(b"</c:v>");
         if self.range.is_some() {
@@ -707,9 +766,15 @@ impl Source {
         parts.raw(b"</c:tx>");
     }
 
-    fn list(&self, parts: &mut Parts, globals: &Globals, tag: &str) -> Result<()> {
+    fn list(
+        &self,
+        parts: &mut Parts,
+        globals: &Globals,
+        tag: &str,
+        room: &mut usize,
+    ) -> Result<()> {
         if let (Some(range), false) = (&self.range, self.levels.is_empty()) {
-            return self.groups(parts, globals, range);
+            return self.groups(parts, globals, range, room);
         }
         if self.range.is_none() && self.points.is_empty() {
             return Ok(());
@@ -725,9 +790,9 @@ impl Source {
             parts.raw(b"</c:f>");
         }
         parts.write(format_args!("<c:{kind}{inner}>"));
-        if numbers {
+        if numbers && let Some(code) = code(globals, self.format, room) {
             parts.raw(b"<c:formatCode>");
-            parts.value(globals.code(self.format));
+            parts.value(code);
             parts.raw(b"</c:formatCode>");
         }
         let count = self.count;
@@ -735,19 +800,20 @@ impl Source {
         for point in &self.points {
             let index = point.index;
             parts.write(format_args!("<c:pt idx=\"{index}\""));
-            if let Some(format) = point.format.filter(|_| numbers) {
+            let format = point.format.filter(|_| numbers);
+            if let Some(code) = format.and_then(|format| code(globals, format, room)) {
                 parts.raw(b" formatCode=\"");
-                parts.value(globals.code(format));
+                parts.value(code);
                 parts.raw(b"\"");
             }
             parts.raw(b"><c:v>");
             match numbers {
-                true => value(parts, &point.value),
-                false => self.label(parts, globals, point),
+                true => value(parts, &point.value, room),
+                false => self.label(parts, globals, point, room),
             }
             parts.raw(b"</c:v></c:pt>");
+            parts.check()?;
         }
-        parts.check()?;
         parts.write(format_args!("</c:{kind}{inner}>"));
         if self.range.is_some() {
             parts.write(format_args!("</c:{kind}Ref>"));
@@ -759,7 +825,13 @@ impl Source {
 
 impl Source {
     /// The names of categories in groups.
-    fn groups(&self, parts: &mut Parts, globals: &Globals, range: &str) -> Result<()> {
+    fn groups(
+        &self,
+        parts: &mut Parts,
+        globals: &Globals,
+        range: &str,
+        room: &mut usize,
+    ) -> Result<()> {
         parts.raw(b"<c:cat><c:multiLvlStrRef><c:f>");
         parts.value(range);
         let count = self.count;
@@ -770,22 +842,26 @@ impl Source {
             parts.raw(b"<c:lvl>");
             for point in level {
                 parts.write(format_args!("<c:pt idx=\"{}\"><c:v>", point.index));
-                self.label(parts, globals, point);
+                self.label(parts, globals, point, room);
                 parts.raw(b"</c:v></c:pt>");
+                parts.check()?;
             }
             parts.raw(b"</c:lvl>");
-            parts.check()?;
         }
         parts.raw(b"</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>");
         Ok(())
     }
 
     /// The name of a category. A number among texts is written as its cell shows it.
-    fn label(&self, parts: &mut Parts, globals: &Globals, point: &Point) {
+    fn label(&self, parts: &mut Parts, globals: &Globals, point: &Point, room: &mut usize) {
         let Value::Number(number) = point.value else {
-            return value(parts, &point.value);
+            return value(parts, &point.value, room);
         };
-        let look = style(point.format.unwrap_or(self.format), &globals.codes);
+        let format = point.format.unwrap_or(self.format);
+        if code(globals, format, room).is_none() {
+            return;
+        }
+        let look = style(format, &globals.codes);
         let options = FormatOptions {
             date_system: match globals.date1904 {
                 true => DateSystem::Date1904,
@@ -798,16 +874,72 @@ impl Source {
     }
 }
 
-fn value(parts: &mut Parts, value: &Value) {
+/// As many letters of a text as a cell can hold
+fn cut(text: &str) -> &str {
+    let end = text.char_indices().nth(LETTERS);
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
+fn value(parts: &mut Parts, value: &Value, room: &mut usize) {
     match value {
         Value::Number(number) => parts.write(format_args!("{}", number + 0.)),
-        Value::Shared(index) => {
+        // Many points can have one text.
+        Value::Shared(index) if *room > 0 => {
             let text = parts.shared(*index);
-            parts.value(&text);
+            let text = cut(&text);
+            if spend(room, text.len()) {
+                parts.value(text);
+            }
         }
-        Value::Text(text) => parts.value(text),
+        Value::Shared(_) => {}
+        Value::Text(text) => parts.value(cut(text)),
         Value::Bool(value) => parts.raw(if *value { b"TRUE" } else { b"FALSE" }),
         Value::Error(code) => parts.raw(error(*code).as_bytes()),
         Value::Empty | Value::Unknown => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xls_book::Caps;
+
+    #[test]
+    fn a_chart_keeps_as_many_records_as_one_can_have() {
+        let caps = Caps {
+            sheets: 1,
+            cells: 1,
+            merges: 1,
+            annotations: 1,
+            bytes: 1 << 20,
+        };
+        let mut parts = Parts::new(caps.bytes);
+        let globals = Globals::read(&[], Version::Eight, &caps, &mut parts, false).unwrap();
+        let mut stream = vec![9, 8, 0, 0];
+        let mut add = |tag: u16, data: &[u8]| {
+            stream.extend(tag.to_le_bytes());
+            stream.extend((data.len() as u16).to_le_bytes());
+            stream.extend(data);
+        };
+        for _ in 0..20_000 {
+            add(SERIES_RECORD, &[0; 12]);
+            add(AXIS, &[1; 18]);
+            add(CHART_FORMAT, &[0; 20]);
+            add(TEXT, &[0; 32]);
+        }
+        // It is about the last series in the file, which is one too many.
+        add(0x104a, &[0; 2]);
+        add(super::super::EOF, &[]);
+        let mut room = 1 << 30;
+        let chart = Chart::read(&stream, 0, &globals, &mut room);
+        assert_eq!(chart.series.len(), RECORDS);
+        assert_eq!((chart.axes.len(), chart.groups.len()), (AXES, GROUPS));
+        assert_eq!(chart.drawn().count(), SERIES);
+        assert!(chart.series.iter().all(|series| !series.extra));
+        assert_eq!((1 << 30) - room, RECORDS * SERIES_ROOM);
+        // Without room for them the rest of the chart is left out.
+        let mut room = 10 * SERIES_ROOM + 1;
+        let chart = Chart::read(&stream, 0, &globals, &mut room);
+        assert_eq!((chart.series.len(), room), (10, 0));
     }
 }

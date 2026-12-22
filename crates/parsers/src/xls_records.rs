@@ -537,8 +537,8 @@ pub(super) struct Shown {
 
 impl Hiding for Shown {
     fn row(&self, row: u32) -> bool {
-        let among = |rows: &[u16]| rows.binary_search_by_key(&row, |&row| row.into()).is_ok();
-        among(&self.rows) || self.others && !among(&self.open_rows)
+        let open = || self.open_rows.binary_search_by_key(&row, |&row| row.into());
+        self.hides(row) || self.others && open().is_err()
     }
     fn column(&self, column: u32) -> bool {
         self.columns.get(column as usize).copied().unwrap_or(false)
@@ -735,6 +735,12 @@ impl Shown {
         sheet.open_rows.sort_unstable();
         sheet.open_rows.dedup();
         Some(sheet)
+    }
+
+    /// Whether this row is hidden by a record of its own, and not only because all others are.
+    pub fn hides(&self, row: u32) -> bool {
+        let own = self.rows.binary_search_by_key(&row, |&row| row.into());
+        own.is_ok()
     }
 
     /// The hidden columns, each run with its first and last one, counted from 1.

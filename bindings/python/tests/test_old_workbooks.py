@@ -250,6 +250,16 @@ def test_what_is_hidden_says_so():
         assert shown.hidden_rows == (3,) and shown.hidden_columns == ("D",)
         (table,) = shown.tables
         assert [row.hidden for row in table.iter_rows()] == [False, True, False, False, False]
+    # Rows can be hidden unless they say otherwise. Those with cells and those with a record of their own are told.
+    lines = [
+        (0x0225, struct.pack("<HH", 2, 0)),
+        *[(0x0208, struct.pack("<8H", r, 0, 4, 255, 0, 0, hidden, 15)) for r, hidden in ((0, 0), (4, 0x20))],
+        *rows(STOCK),
+        cell(7, 0, "Pin"),
+    ]
+    for more in ([], formula(1, 3, 10, whole(10))):
+        with read(book(("Lager", 0, [*lines, *more]))) as found:
+            assert found.sheets[0].hidden_rows == (2, 3, 5, 8)
 
 
 def note(row, column, number, words):
@@ -614,6 +624,101 @@ def test_limits_hold_and_have_their_names(limit, size):
     with pytest.raises(doctwill.WorkbookLimitError) as stop, read(data, limits=limits) as found:
         [values(sheet) for sheet in found.sheets]
     assert stop.value.limit == limit
+
+
+CHART = (BOF, struct.pack("<HHHHII", 0x0600, 0x0020, 0, 0, 0, 0))
+
+
+def many_axes():
+    group = [(0x1014, bytes(20)), (0x1033, b""), (0x1018, bytes(2)), (0x1034, b"")]
+    return [
+        (
+            "Bild",
+            0,
+            [CHART, (0x1041, bytes(18)), *[(0x101D, b"\1" + bytes(17))] * 2000, *group * 2000, (EOF, b"")],
+        )
+    ]
+
+
+def many_series():
+    return [("Bild", 0, [CHART, *[(0x1003, bytes(12))] * 100_000, (EOF, b"")])]
+
+
+def long_categories():
+    """Categories that all have the same text of 60,000 letters."""
+    lines = [(0x00FD, struct.pack("<HHHI", r, 0, 0, 0)) for r in range(4000)]
+    return [("Lager", 0, lines), ("Bild", 0, drawn(series("", (2, across(0, 0, 3999, 0, 0)), count=4000)))]
+
+
+def long_formulas():
+    """Cells that share a formula with a name of 250 letters in it, sixty times."""
+    name = b"\x43" + struct.pack("<HH", 1, 0)
+    tokens, own = name + (name + JOIN) * 59, b"\x01" + struct.pack("<HH", 0, 0)
+    head = struct.pack("<HHBBBBH", 0, 3999, 0, 0, 0, 3, len(tokens))
+    lines = [record for r in range(4000) for record in formula(r, 0, r, own)]
+    return [("Lager", 0, [lines[0], (0x04BC, head + tokens), *lines[1:]])]
+
+
+def far_links():
+    """Links to a file 65,535 folders further up."""
+    path = b"a.xls\0"
+    body = bytes.fromhex(
+        "d0c9ea79f9bace118c8200aa004ba90b0200000001000000" + "0303000000000000c000000000000046"
+    )
+    body += struct.pack("<HI", 0xFFFF, len(path)) + path + bytes(28)
+    links = [(0x01B8, struct.pack("<4H", r, r, 0, 0) + body) for r in range(1000)]
+    return [("Lager", 0, [*rows(STOCK), *links])]
+
+
+def hidden_rows():
+    """Sheets whose rows are hidden unless they say otherwise, with a cell in the last one."""
+    lines = [(0x0225, struct.pack("<HH", 2, 0)), cell(0, 0, "a"), cell(65535, 0, "z")]
+    return [(f"Lager {n}", 0, lines) for n in range(40)]
+
+
+def many_pictures():
+    """A shape that names a picture a thousand times and has a long description."""
+    words = ("d" * 30000 + "\0").encode("utf-16-le")
+    table = struct.pack("<HI", 0xC381, len(words)) + struct.pack("<HI", 0x4104, 1) * 1000 + words
+    body = atom(0x4B2, 0xF00A, struct.pack("<II", 1025, 0xA00)) + atom(1001 << 4 | 3, 0xF00B, table)
+    body += atom(0, 0xF010, struct.pack("<9H", 2, 6, 0, 1, 0, 9, 0, 8, 0)) + atom(0, 0xF011, b"")
+    art = atom(0xF, 0xF004, body)
+    pieces = [(0x00EC if at == 0 else 0x003C, art[at : at + 8000]) for at in range(0, len(art), 8000)]
+    return [("Lager", 0, [*rows(STOCK), *pieces, (0x005D, struct.pack("<5H16x", 0x15, 0x12, 8, 1, 0))])]
+
+
+@pytest.mark.parametrize(
+    ("make", "size", "told"),
+    [
+        (many_axes, 20_000, False),
+        (many_series, 400_000, False),
+        (long_categories, 8_500_000, True),
+        (long_formulas, 9_000_000, True),
+        (far_links, 150_000, False),
+        (hidden_rows, 100_000, False),
+        (many_pictures, 250_000, False),
+    ],
+)
+def test_a_small_file_does_not_fill_the_memory(make, size, told):
+    """What a few bytes can repeat ends at a fixed count or at a part of `max_total_bytes`, and then it is told."""
+    name = "n" * 250
+    more = [(0x0018, struct.pack("<HBBHHHBBBB", 0, 0, len(name), *[0] * 7) + b"\0" + name.encode())]
+    word = text("x" * 60000)
+    pieces = [word[at : at + 8000] for at in range(3, len(word), 8000)]
+    more += [(0x00FC, struct.pack("<II", 1, 1) + word[:3]), *[(0x003C, b"\1" + piece) for piece in pieces]]
+    blip = atom(0x62, 0xF007, bytes(36) + atom(0x6E00, 0xF01E, bytes(17) + png(40, 40)))
+    more.append((0x00EB, atom(0xF, 0xF000, atom(0xF, 0xF001, blip))))
+    data = book(*make(), more=places(0), tail=more)
+    most = 1 << 26
+    package, _, warnings = doctwill._native.xls_package(data, [256, 10_000_000, 100_000, 100_000, most], True)
+    # The texts that cells share take 60,000 letters of it.
+    assert len(package) < size + 70_000
+    said = "Some formulas or values of charts are left out: the file repeats more than "
+    assert [said + f"max_total_bytes={most} allows."] == warnings if told else not warnings
+    with read(data, limits=doctwill.WorkbookLimits(max_total_bytes=most)) as found:
+        assert found.sheets and found.incomplete is told
+        for sheet in found.sheets:
+            assert all(len(chart.series) <= 255 for chart in sheet.charts)
 
 
 def test_a_damaged_workbook_gives_what_is_left():

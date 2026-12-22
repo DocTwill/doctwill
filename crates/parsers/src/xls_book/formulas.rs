@@ -3,7 +3,7 @@
 //! A formula is a list of tokens in reverse Polish order (MS-XLS 2.2.2). The parentheses that the
 //! author typed are tokens too, so the text needs no rules of precedence. A formula with a token
 //! that is not understood has no text: a wrong one would be worse than none.
-use super::charts::Area;
+use super::{charts::Area, spend};
 use crate::{
     xls_pages::Page,
     xls_records::{characters, word},
@@ -85,6 +85,8 @@ const SIGNS: [&str; 15] = [
 const LONGEST: usize = 16 << 10;
 /// So many letters may be moved while the parts of one formula are put together.
 const WORK: usize = 1 << 20;
+/// What each token takes from the room for what a file repeats.
+const STEP: usize = 8;
 
 /// The version of the records, which decides about the sizes of the tokens.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -535,7 +537,7 @@ impl Links {
     }
 
     /// The values of a constant array, which stand behind the tokens (MS-XLS 2.5.198.8).
-    fn array(&self, extra: &mut &[u8]) -> Option<String> {
+    fn array(&self, extra: &mut &[u8], room: &mut usize) -> Option<String> {
         let head = take(extra, 3)?;
         let (columns, rows) = (usize::from(head[0]), usize::from(word(head, 1)?));
         let (columns, rows) = match self.version {
@@ -544,6 +546,9 @@ impl Links {
         };
         let mut text = String::from("{");
         for at in 0..columns * rows {
+            if !spend(room, STEP) {
+                return None;
+            }
             if at > 0 {
                 text.push(if at % columns == 0 { ';' } else { ',' });
             }
@@ -581,17 +586,22 @@ impl Links {
     }
 
     /// The text of a formula without the sign in front. `extra` is what follows its tokens, and
-    /// `near` the cell that it stands in, for a formula that several cells share.
+    /// `near` the cell that it stands in, for a formula that several cells share. The text and the
+    /// work for it come out of the room for what a file repeats.
     pub fn text(
         &self,
         mut rest: &[u8],
         mut extra: &[u8],
         near: Option<(u16, u16)>,
+        room: &mut usize,
     ) -> Option<String> {
         let mut stack: Vec<String> = Vec::new();
         let mut work = 0;
         while let Some((&first, tail)) = rest.split_first() {
             rest = tail;
+            if !spend(room, STEP) {
+                return None;
+            }
             // Each token of an operand has three numbers, for a reference, a value and an array.
             let token = match first {
                 0x20..0x80 => first & 0x1f | 0x20,
@@ -626,7 +636,7 @@ impl Links {
                 0x1f => number(f64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?)),
                 0x20 => {
                     take(&mut rest, 7)?;
-                    self.array(&mut extra)?
+                    self.array(&mut extra, room)?
                 }
                 0x21 | 0x22 => {
                     let count = match token {
@@ -704,13 +714,13 @@ impl Links {
                 _ => return None,
             };
             work += value.len();
-            if value.len() > LONGEST || work > WORK {
+            if value.len() > LONGEST || work > WORK || !spend(room, value.len() / 16) {
                 return None;
             }
             stack.push(value);
         }
         let text = stack.pop().filter(|text| !text.is_empty())?;
-        stack.is_empty().then_some(text)
+        (stack.is_empty() && spend(room, text.len())).then_some(text)
     }
 
     /// Steps over a reference to cells that are gone.
@@ -751,8 +761,25 @@ mod tests {
         links
     }
 
+    const ROOM: usize = 1 << 20;
+
     fn told(links: &Links, tokens: &[u8]) -> Option<String> {
-        links.text(tokens, &[], None)
+        links.text(tokens, &[], None, &mut ROOM.clone())
+    }
+
+    #[test]
+    fn nothing_is_built_once_the_room_is_used_up() {
+        let links = links(Version::Eight);
+        // 40 & 40 & 40 ...
+        let tokens = [&b"\x1e\x28\0"[..], &b"\x1e\x28\0\x08".repeat(20)].concat();
+        let mut room = 1000;
+        for _ in 0..2 {
+            assert_eq!(links.text(&tokens, &[], None, &mut room).unwrap().len(), 62);
+        }
+        assert!((100..200).contains(&room), "{room}");
+        assert_eq!(links.text(&tokens, &[], None, &mut room), None);
+        assert_eq!(room, 0);
+        assert_eq!(links.text(b"\x1e\x28\0", &[], None, &mut room), None);
     }
 
     #[test]
@@ -827,12 +854,16 @@ mod tests {
         let wide = links(Version::Eight);
         // One row up in the same column, and the column to the left on this row
         let tokens = [0x4c, 0xff, 0xff, 0, 0xc0, 0x4c, 0, 0, 0xff, 0xc0, 0x04];
-        let text = |near| wide.text(&tokens, &[], Some(near)).unwrap();
+        let text = |near| {
+            wide.text(&tokens, &[], Some(near), &mut ROOM.clone())
+                .unwrap()
+        };
         assert_eq!(text((4, 2)), "C4-B5");
         assert_eq!(text((0, 0)), "A65536-IV1");
         let bytes = links(Version::Five);
         let small = [0x4c, 0xff, 0xff, 0, 0x4c, 0, 0xc0, 0xff, 0x04];
-        assert_eq!(bytes.text(&small, &[], Some((4, 2))).unwrap(), "C4-B5");
+        let shared = bytes.text(&small, &[], Some((4, 2)), &mut ROOM.clone());
+        assert_eq!(shared.unwrap(), "C4-B5");
     }
 
     #[test]
@@ -903,9 +934,10 @@ mod tests {
         extra.extend([0x10, 0x2a, 0, 0, 0, 0, 0, 0, 0]);
         let tokens = [0x60, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(
-            wide.text(&tokens, &extra, None).unwrap(),
+            wide.text(&tokens, &extra, None, &mut ROOM.clone()).unwrap(),
             r#"{1,"x";TRUE,#N/A}"#
         );
-        assert_eq!(wide.text(&tokens, &extra[..20], None), None);
+        let cut = wide.text(&tokens, &extra[..20], None, &mut ROOM.clone());
+        assert_eq!(cut, None);
     }
 }

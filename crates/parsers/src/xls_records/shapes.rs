@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const TXO: u16 = 0x01b6;
 pub(super) const TEXTBOX: &[u8] = &[0, 0, 0x0d, 0xf0, 0, 0, 0, 0];
+/// A shape is a picture or is filled with one. Its three tables can say that once each.
+const PICTURES: usize = 6;
 
 /// Reads only successive Continue records. A broken text cannot consume the next Obj or drawing.
 fn more<'a>(stream: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
@@ -326,7 +328,11 @@ impl Object {
                 continue;
             }
             match key & 0x3fff {
-                0x0104 | 0x0186 if key & 0x4000 != 0 && value > 0 => self.pictures.push(value),
+                0x0104 | 0x0186
+                    if key & 0x4000 != 0 && value > 0 && self.pictures.len() < PICTURES =>
+                {
+                    self.pictures.push(value);
+                }
                 0x03bf if value & 0x0002_0002 == 0x0002_0002 => {
                     self.hider.get_or_insert(number);
                 }

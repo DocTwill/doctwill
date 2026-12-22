@@ -36,6 +36,10 @@ const SILENT: &str = ";;;";
 const OWN: u16 = 164;
 const SHEETS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const LINKS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// What a blank cell under a centred text takes from the room for what a file repeats.
+const BLANK_ROOM: usize = 128;
+/// More folders than the path of a file can have
+const FOLDERS: u16 = 255;
 
 /// How much a workbook may hold.
 #[derive(Clone, Copy)]
@@ -47,6 +51,15 @@ pub struct Caps {
     pub annotations: usize,
     /// The bytes of all parts together.
     pub bytes: usize,
+}
+
+/// Takes something from the room for what a file repeats: a name in many formulas, a text at many
+/// points of a chart. A few bytes say that it stands there once more, so a small file could fill the
+/// memory. When the room is not enough nothing is left of it: then this and what follows is left out.
+fn spend(room: &mut usize, size: usize) -> bool {
+    let left = room.checked_sub(size);
+    *room = left.unwrap_or_default();
+    left.is_some()
 }
 
 /// A workbook as a package.
@@ -264,7 +277,7 @@ impl Globals {
                         centered: place & 7 == 6,
                         secret: kind & 2 != 0,
                     });
-                    globals.looks.push(look);
+                    globals.add(look);
                 }
                 0x0043 if version == Version::Two => {
                     let look = data.get(2).map(|&format| Look {
@@ -272,7 +285,7 @@ impl Globals {
                         centered: false,
                         secret: format & 0x80 != 0,
                     });
-                    globals.looks.push(look);
+                    globals.add(look);
                 }
                 0x0243 | 0x0443 if old => {
                     let look = data.get(1).zip(data.get(2)).zip(data.get(4));
@@ -281,7 +294,7 @@ impl Globals {
                         centered: place & 7 == 6,
                         secret: kind & 2 != 0,
                     });
-                    globals.looks.push(look);
+                    globals.add(look);
                 }
                 // FORMAT. Before Excel 5 they are numbered in the order of the file.
                 0x041e if !old => {
@@ -334,6 +347,13 @@ impl Globals {
                 .collect();
         }
         Ok(globals)
+    }
+
+    /// Cells name their look in two bytes. Those that no cell can name are left out.
+    fn add(&mut self, look: Option<Look>) {
+        if self.looks.len() <= usize::from(u16::MAX) {
+            self.looks.push(look);
+        }
     }
 
     /// Text behind one byte with its length. From Excel 97 on another one tells how wide it is,
@@ -514,7 +534,8 @@ struct Sheet<'a> {
     /// The tokens of each formula and what follows them.
     formulas: Vec<(&'a [u8], &'a [u8])>,
     common: HashMap<(u16, u16), Common<'a>>,
-    centered: Vec<(u32, u32)>,
+    /// The blank cells that a text before them can be centred over
+    blank: Vec<(u16, u16)>,
     merges: Vec<[u16; 4]>,
     links: Vec<Link>,
     notes: Vec<((u16, u16), String)>,
@@ -730,12 +751,6 @@ impl<'a> Sheet<'a> {
                 _ => {}
             }
         }
-        for cell in &sheet.cells {
-            if globals.look(cell.look).is_some_and(|look| look.centered) {
-                let place = (u32::from(cell.row) + 1, u32::from(cell.column) + 1);
-                sheet.centered.push(place);
-            }
-        }
         // Of two records for one cell the later one counts.
         let place = |cell: &Cell| (cell.row, cell.column);
         if !sheet.cells.is_sorted_by(|a, b| place(a) < place(b)) {
@@ -802,13 +817,32 @@ impl<'a> Sheet<'a> {
         caps: &Caps,
     ) -> Result<()> {
         if globals.look(look).is_some_and(|look| look.centered) {
-            if self.centered.len() >= caps.cells {
+            if self.blank.len() >= caps.cells {
                 return Err(Error::Limit("max_cells", caps.cells));
             }
-            self.centered
-                .push((u32::from(row) + 1, u32::from(column) + 1));
+            self.blank.push((row, column));
         }
         Ok(())
+    }
+
+    /// The cells that are centred across those after them, and those blank ones, from 1.
+    fn centered(&mut self, globals: &Globals, room: &mut usize) -> Vec<(u32, u32)> {
+        self.blank.sort_unstable();
+        let mut blank = self.blank.iter().peekable();
+        let mut list = Vec::new();
+        let look = |cell: &&Cell| globals.look(cell.look).is_some_and(|look| look.centered);
+        for cell in self.cells.iter().filter(look) {
+            let mut place = (cell.row, cell.column);
+            while blank.next_if(|&&at| at <= place).is_some() {}
+            list.push(place);
+            while blank.peek() == Some(&&(place.0, place.1 + 1)) && spend(room, BLANK_ROOM) {
+                place.1 += 1;
+                list.push(place);
+                blank.next();
+            }
+        }
+        let from_one = |(row, column)| (u32::from(row) + 1, u32::from(column) + 1);
+        list.into_iter().map(from_one).collect()
     }
 
     /// A note before Excel 97 (its text is in the record). A long one goes on in further records.
@@ -894,7 +928,7 @@ fn link(data: &[u8]) -> Option<Link> {
                 take(rest, count).map(text)
             }
             FILE => {
-                let up = word(take(rest, 2)?, 0)?;
+                let up = word(take(rest, 2)?, 0).filter(|&up| up <= FOLDERS)?;
                 let count = size(rest)?;
                 let short = take(rest, count)?;
                 take(rest, 24)?;
@@ -1005,14 +1039,13 @@ struct Writer<'a> {
     globals: &'a Globals,
     /// Whether the formulas are wanted, and not only those without a result.
     formulas: bool,
-    /// The letters of formulas that may follow.
     room: &'a mut usize,
     columns: &'a [String],
 }
 
 impl Writer<'_> {
     /// A formula and its tag. Nothing for a cell whose value comes from the formula of another one.
-    fn formula(&self, sheet: &Sheet<'_>, cell: &Cell) -> Option<(String, String)> {
+    fn formula(&mut self, sheet: &Sheet<'_>, cell: &Cell) -> Option<(String, String)> {
         let at = (cell.row, cell.column);
         let &(tokens, extra) = sheet.formulas.get(cell.formula.checked_sub(1)? as usize)?;
         // A token that points to the cell with the formula of an area
@@ -1023,13 +1056,14 @@ impl Writer<'_> {
             }
             _ => None,
         };
-        let links = &self.globals.links;
+        let (links, room) = (&self.globals.links, &mut *self.room);
         let (tag, text) = match common {
-            None => (String::from("<f>"), links.text(tokens, extra, None)),
+            None => (String::from("<f>"), links.text(tokens, extra, None, room)),
             Some(None) => (String::from("<f>"), None),
             Some(Some((_, common))) if common.kind == 0x04bc => {
                 let (tokens, extra) = common.tokens;
-                (String::from("<f>"), links.text(tokens, extra, Some(at)))
+                let text = links.text(tokens, extra, Some(at), room);
+                (String::from("<f>"), text)
             }
             Some(Some((place, _))) if place != at => return None,
             Some(Some((_, common))) => {
@@ -1039,7 +1073,7 @@ impl Writer<'_> {
                     0x0236 => (format!("<f t=\"dataTable\" ref=\"{area}\">"), None),
                     _ => (
                         format!("<f t=\"array\" ref=\"{area}\">"),
-                        links.text(tokens, extra, Some(at)),
+                        links.text(tokens, extra, Some(at), room),
                     ),
                 }
             }
@@ -1069,10 +1103,7 @@ impl Writer<'_> {
         parts.write(format_args!("<c r=\"{column}{row}\" s=\"{style}{kind}\">"));
         if let Some((tag, text)) = formula {
             parts.raw(tag.as_bytes());
-            if let Some(room) = self.room.checked_sub(text.len()) {
-                *self.room = room;
-                parts.text(&text);
-            }
+            parts.text(&text);
             parts.raw(b"</f>");
         }
         if !unknown {
@@ -1120,7 +1151,8 @@ impl Writer<'_> {
         for row in 0..last {
             let filled = cells.peek().is_some_and(|cell| u32::from(cell.row) == row);
             let hidden = unclear || shown.row(row);
-            if !filled && !(hidden && !unclear) {
+            // Of the blank rows only those are told that have a record of their own.
+            if !filled && (unclear || !shown.hides(row)) {
                 continue;
             }
             let (number, flag) = (row + 1, if hidden { "\" hidden=\"1" } else { "" });
@@ -1248,13 +1280,21 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     }
     globals.styles(&mut parts)?;
     let mut art = drawings::Art::new(&records);
-    let (mut charts, mut points) = (Vec::new(), caps.cells);
+    let mut room = caps.bytes / 8;
+    let mut charts = Vec::new();
     for start in starts {
         if charts.len() >= caps.annotations {
             return Err(Error::Limit("max_annotations", caps.annotations));
         }
-        charts.push(Chart::read(&stream, start, &globals, caps, &mut points)?);
+        charts.push(Chart::read(&stream, start, &globals, &mut room));
         art.charts.insert(start, charts.len());
+    }
+    // The charts and series that take values from the cells of each sheet
+    let mut asking: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (chart, at) in charts.iter().zip(0..) {
+        for (sheet, series) in chart.asks() {
+            asking.entry(sheet).or_default().push((at, series));
+        }
     }
     let mut warnings = Vec::new();
     if records.cut {
@@ -1268,7 +1308,7 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
         ));
     }
     let columns: Vec<_> = (0..256).map(letters).collect();
-    let (mut cells, mut merges, mut room) = (caps.cells, 0, caps.bytes / 4);
+    let (mut cells, mut merges) = (caps.cells, 0);
     let mut centered = Vec::new();
     let mut kinds = Vec::new();
     for (entry, number) in list.iter().zip(1..) {
@@ -1276,25 +1316,23 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
         let name = &entry.name;
         globals.links.here = entry.entry;
         let chart = entry.kind == Some(0x0020);
-        let sheet = match chart {
+        let mut sheet = match chart {
             true => Sheet::default(),
             false => Sheet::read(&stream, shown.start, &globals, caps, &mut cells)?,
         };
+        centered.push(sheet.centered(&globals, &mut room));
         merges += sheet.merges.len();
         if merges > caps.merges {
             return Err(Error::Limit("max_merges", caps.merges));
         }
-        if let Some(entry) = entry.entry {
+        if let Some((entry, asking)) = entry.entry.and_then(|at| Some((at, asking.get(&at)?))) {
             let cells = charts::Cells {
                 cells: &sheet.cells,
                 shown,
                 globals: &globals,
-                caps,
             };
-            for chart in &mut charts {
-                if chart.asks(entry) {
-                    chart.fill(entry, &cells, &mut points)?;
-                }
+            for &(chart, series) in asking {
+                charts[chart].fill(series, entry, &cells, &mut room);
             }
         }
         if sheet.cut && !records.cut {
@@ -1316,6 +1354,8 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
             number,
             entry.index,
             chart.then_some(shown.start),
+            caps,
+            &mut room,
         )?;
         let kind = match (chart, sheet.dialog) {
             (true, _) => "chartsheet",
@@ -1368,15 +1408,21 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
         };
         let folder = format!("xl/{kind}s/_rels/sheet{number}.xml.rels");
         relations(&mut parts, folder, &list)?;
-        centered.push(sheet.centered);
     }
     if globals.cut {
         warnings.push("The table of texts ends early. Some values may be missing.".to_owned());
     }
     for (chart, number) in charts.iter().zip(1..) {
         parts.begin(format!("xl/charts/chart{number}.xml"));
-        chart.write(&mut parts, &globals)?;
+        chart.write(&mut parts, &globals, &mut room)?;
         parts.end()?;
+    }
+    if room == 0 {
+        let what = "Some formulas or values of charts are left out";
+        warnings.push(format!(
+            "{what}: the file repeats more than max_total_bytes={} allows.",
+            caps.bytes
+        ));
     }
     workbook(&mut parts, &records, &globals, &list, &kinds)?;
     Ok(Book {
