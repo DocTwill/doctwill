@@ -209,7 +209,7 @@ pub(super) fn say(formula: &str, namer: &mut dyn Namer) -> Option<String> {
 }
 
 /// The name of a function as Excel shows it.
-pub(super) fn plain(name: &str) -> &str {
+pub(crate) fn plain(name: &str) -> &str {
     let mut name = name;
     for mark in ["_xlfn.", "_xlws.", "_xludf.", "_xlpm."] {
         name = name.strip_prefix(mark).unwrap_or(name);
