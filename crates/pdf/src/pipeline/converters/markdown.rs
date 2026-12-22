@@ -932,7 +932,7 @@ impl MarkdownOutputConverter {
                 let title = Self::is_valid_heading_text(text) || titles.contains(&letters(text));
                 if !title || marks::signed(text) {
                     // Demote to a plain paragraph line (keep the text verbatim).
-                    out.push_str(line[hashes + 1..].trim_start());
+                    out.push_str(&super::no_title(line[hashes + 1..].trim_start()));
                     continue;
                 }
             }
@@ -2210,7 +2210,7 @@ impl MarkdownOutputConverter {
                             if let Some(level) = current_heading_level {
                                 push_title(&mut result, &current_line, level);
                             } else {
-                                result.push_str(current_line.trim());
+                                result.push_str(&super::no_title(current_line.trim()));
                                 result.push('\n');
                             }
                             current_line.clear();
@@ -2649,7 +2649,7 @@ impl MarkdownOutputConverter {
                 result.push('\n');
             } else {
                 push_aside_sign(&mut result, current_line.trim(), current_line_aside);
-                result.push_str(current_line.trim());
+                result.push_str(&super::no_title(current_line.trim()));
                 result.push('\n');
             }
         }
@@ -3474,7 +3474,7 @@ fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool
         result.push(MONO_SENTINEL);
     } else {
         push_aside_sign(result, line, aside);
-        result.push_str(line);
+        result.push_str(&super::no_title(line));
     }
     result.push_str("\n\n");
 }

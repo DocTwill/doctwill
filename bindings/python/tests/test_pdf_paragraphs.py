@@ -259,6 +259,13 @@ def test_a_title_of_several_lines_is_one_heading(tmp_path, title, kind):
     assert titled(tmp_path, title, size=size, font=font) == [f"# {' '.join(title)}"]
 
 
+def test_a_number_sign_that_the_page_has_makes_no_title(tmp_path):
+    line = "# of boats in the harbour of the county: 4"
+    assert titled(tmp_path, [line], size=10) == [f"\\{line}"]
+    (item,) = doctwill.ingest(tmp_path / "a.pdf")
+    assert any(line in text and f"\\{line}" not in text for text, _ in item.records())
+
+
 def test_blank_lines_below_a_bold_title_are_no_heading(tmp_path):
     title = ["Notes on the Harbour", "and the mills of the lower river"]
     lines = [*title, "", " ", " "]

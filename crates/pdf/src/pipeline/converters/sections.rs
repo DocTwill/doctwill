@@ -8,7 +8,7 @@ use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use doctwill_core::titles::{self, caption, caption_number};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 /// The full stops of the scripts that have one of their own.
 const STOPS: [char; 9] = ['.', '。', '．', '｡', '।', '॥', '۔', '።', '។'];
@@ -221,6 +221,17 @@ pub fn heads_nothing(line: &str) -> bool {
     }
     let mut words = line.split(|c: char| !c.is_alphabetic());
     line.contains(char::is_lowercase) && words.all(|word| word.chars().nth(1).is_none())
+}
+
+/// A line of a text that is no title. A "#" that the page itself has at its start makes one of it for
+/// all who read Markdown.
+pub fn no_title(line: &str) -> Cow<'_, str> {
+    let rest = line.trim_start_matches('#');
+    let signs = line.len() - rest.len();
+    if (1..=6).contains(&signs) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return format!("\\{line}").into();
+    }
+    line.into()
 }
 
 /// Whether a run begins the numbered title of a section and cannot go on with a title above it.

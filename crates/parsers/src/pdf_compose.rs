@@ -12,7 +12,7 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, Run, Turn, depth, heads_nothing, numbered_title, turns,
+            Items, Look, Run, Turn, depth, heads_nothing, no_title, numbered_title, turns,
         },
     },
 };
@@ -819,7 +819,7 @@ impl Composer<'_> {
                     };
                     places.between(last, &text);
                 }
-                Body::Text(text)
+                Body::Text(no_title(&text).into_owned())
             }
         };
         self.parts.push(Part { rect, body });
