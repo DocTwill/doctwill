@@ -155,7 +155,7 @@ pub fn regions(
     limit: usize,
 ) -> Vec<Region> {
     let (h, v) = segments(paths);
-    if h.len() < 2 || v.len() < 2 || h.len().saturating_mul(v.len()) > 4_000_000 {
+    if h.len() < 2 || v.is_empty() || h.len().saturating_mul(v.len()) > 4_000_000 {
         return vec![];
     }
     let mut groups: Vec<_> = (0..h.len() + v.len()).collect();
@@ -230,12 +230,53 @@ fn enclosing(mut regions: Vec<Region>, spans: &[TextSpan], texts: &[Text]) -> Ve
     regions
 }
 
+/// The upper and the lower end of a grid without a rule there. All upright rules then end at the
+/// same height beyond the last level rule, and the row between them has its own text.
+fn open_ends(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
+    let (xs, ys) = (axes(v), axes(h));
+    let (Some(&left), Some((&low, &top))) = (xs.first(), ys.first().zip(ys.last())) else {
+        return vec![];
+    };
+    let mut ends = vec![];
+    if xs.len() * v.len() > 4_000_000 {
+        return ends;
+    }
+    for (inner, sign) in [(top, 1.), (low, -1.)] {
+        // Distances grow outwards at both ends.
+        let reach = |x: f32| {
+            let rules = v.iter().filter(|e| (e.axis - x).abs() < 1.5);
+            let ends = rules.map(|e| if sign > 0. { e.hi } else { -e.lo });
+            ends.fold(f32::MIN, f32::max)
+        };
+        let outer = reach(left);
+        let rule = h.iter().filter(|e| (e.axis - inner).abs() < 1.5);
+        let (lo, hi) = rule.fold((f32::MAX, f32::MIN), |(lo, hi), e| {
+            (lo.min(e.lo), hi.max(e.hi))
+        });
+        let own = |p: &Point| {
+            let y = p.y * sign;
+            inner * sign < y && y < outer && lo < p.x && p.x < hi
+        };
+        let own = texts
+            .iter()
+            .filter(|(p, s)| own(p) && !s.text.trim().is_empty());
+        if outer > inner * sign + 6.
+            && xs.iter().all(|x| (reach(*x) - outer).abs() < 1.5)
+            && own.take(2).count() == 2
+        {
+            let axis = outer * sign;
+            ends.push(Edge { axis, lo, hi });
+        }
+    }
+    ends
+}
+
 // Journals leave the outer sides of a grid open. The rules at the top and at
 // the bottom then end at the same place beyond the last vertical rule, and
 // the column between them has its own text.
 fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
     let (xs, ys) = (axes(v), axes(h));
-    let (&[left, .., right], &[low, .., top]) = (&xs[..], &ys[..]) else {
+    let (Some((&left, &right)), &[low, .., top]) = (xs.first().zip(xs.last()), &ys[..]) else {
         return vec![];
     };
     if ys.len() * h.len() > 4_000_000 {
@@ -288,7 +329,10 @@ fn build(
     page: &[Edge],
     rules: &dyn Deref<Target = Rules>,
 ) -> Option<Region> {
-    let (h, mut v) = (&single(h)[..], single(v));
+    let (mut h, mut v) = (single(h), single(v));
+    let assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
+    h.extend(open_ends(&h, &v, texts));
+    let h = &h[..];
     v.extend(open_sides(h, &v, texts));
     let v = &v[..];
     let xs = axes(v);
@@ -372,6 +416,11 @@ fn build(
     let (_, columns) = drawn.filled();
     let crowded = drawn.crowded();
     let painted = crowded.then(|| drawn.read(rules)).flatten();
+    // A grid that is none without the ends or sides that are not drawn is only taken where its rows
+    // are known.
+    if assumed && crowded && !painted.as_ref().is_some_and(|p| p.sure) {
+        return None;
+    }
     let mut shared = vec![false; nr];
     let mut held = vec![false; nr * nc];
     let mut wide = vec![false; nr];

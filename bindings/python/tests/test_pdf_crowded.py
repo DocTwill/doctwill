@@ -100,6 +100,33 @@ CLOSE = [
 ]
 
 
+def close(path, count, level, upright):
+    start = 70 - 1 - 9 * 0.001 * width("Tarn valley", 1000)
+    lines = [[(-x, text) for x, text in zip([start, 71, 111], row)][:count] for row in CLOSE]
+    end = [70, 110, 150][count - 1]
+    return draw(path, lines, [(n, 15, end) for n in level], [(x, 0, 4) for x in upright])
+
+
+@pytest.mark.parametrize("walls", [[70], [70, 110]])
+def test_the_outer_sides_need_no_rules(tmp_path, walls):
+    count = len(walls) + 1
+    doc = load(close(tmp_path / "open.pdf", count, range(5), walls))
+    assert rows(doc.content) == [row[:count] for row in CLOSE]
+
+
+def test_the_ends_need_no_rule(tmp_path):
+    doc = load(close(tmp_path / "ends.pdf", 3, [1, 2, 3], [15, 70, 110, 150]))
+    assert rows(doc.content) == CLOSE
+
+
+def test_one_upright_rule_is_no_grid_of_a_part_of_the_table(tmp_path):
+    # The upright rule stands beside the values only. The names above it belong to the table.
+    lines = [line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in (0, 1, 3, 5)]
+    doc = load(draw(tmp_path / "part.pdf", lines, level, [(130, 1, 5)]))
+    assert rows(doc.content) == [NAMES, *BODY]
+
+
 def test_a_label_covers_the_rows_that_are_drawn_beside_it(tmp_path):
     middles = [170, 250, 290]
     lines = [
@@ -221,6 +248,20 @@ def test_a_rule_between_numbers_and_names_makes_a_table(tmp_path):
     lines = [[(-62, "No."), (-85, "Tree")], *([(-62, str(n)), (-85, t)] for n, t in enumerate(names, 1))]
     level = [(n, 56, 150) for n in (0, 1, 7)]
     doc = load(draw(tmp_path / "trees.pdf", lines, level, [(80, 0, 7)]))
+    assert rows(doc.content) == [[text for _, text in line] for line in lines]
+
+
+def test_a_grid_without_its_ends_needs_known_rows(tmp_path):
+    # Nothing shows that the values of a column are no lines of one text. The words are read as if
+    # no rule stood there.
+    lines = [
+        [(-62, "Model"), (150, "all-fine"), (210, "root-fine")],
+        [(-62, "Tree of words"), (150, "83.4 (0.3)"), (210, "50.4 (0.9)")],
+        [(-62, "Two sequences"), (150, "83.3 (0.4)"), (210, "49.8 (0.9)")],
+        [(-62, "Hier-sequence"), (150, "82.9 (0.3)"), (210, "50.7 (0.8)")],
+    ]
+    level = [(n, 56, 238) for n in (1, 4)]
+    doc = load(draw(tmp_path / "models.pdf", lines, level, [(124, 0, 4), (180, 0, 4)]))
     assert rows(doc.content) == [[text for _, text in line] for line in lines]
 
 
