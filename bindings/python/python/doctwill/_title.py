@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._native import _plain_scripts, _typed_title
+
 # Words of a title, in any script: a run of two or more letters or digits.
 _WORD = re.compile(r"[^\W_]{2,}")
 # A Markdown link, of which the label stays. The label holds no bracket and the target at most one level of
@@ -110,6 +112,9 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
+    # A passage has tags around raised figures, and its index text has them as people type them.
+    if (typed := _typed_title(name, True)) != name:
+        name, text = typed, _typed_title(text, True)
     name = _flat(name)
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
     return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
@@ -121,8 +126,8 @@ def _flat(text):
 
 
 def _plain(text):
-    """Text without Markdown links, emphasis and heading marks, on one line."""
-    return " ".join(_LINK.sub(r"\1", text).replace("*", " ").replace("#", " ").split())
+    """Text without Markdown links, emphasis, heading marks and tags of raised figures, on one line."""
+    return " ".join(_plain_scripts(_LINK.sub(r"\1", text)).replace("*", " ").replace("#", " ").split())
 
 
 def _named(text):
@@ -147,5 +152,5 @@ def lead(packet, name, measure, size):
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None
-    text = name + "\n" + view
+    text = _typed_title(name, False) + "\n" + view
     return text if measure(text) <= size else None

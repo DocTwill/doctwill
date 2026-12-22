@@ -1,0 +1,69 @@
+// Added by DocTwill to pdf_oxide 0.3.78.
+//! The fonts of a page in the hands of the one thread that reads it.
+use super::FontInfo;
+use std::{ops::Deref, sync::Arc};
+
+/// A font as the reader of one page holds it.
+///
+/// Each string, each run and each saved graphics state keeps its font. The
+/// pages of a document share their fonts, and when several threads change one
+/// counter for each string, it goes from processor to processor every time.
+/// With four threads that took a twentieth of the time of a long document. So
+/// a page takes a shared font once, and counts for itself who holds it.
+#[derive(Clone, Debug)]
+// The second counter is what this type is for.
+#[allow(clippy::redundant_allocation)]
+pub struct PageFont(Arc<Arc<FontInfo>>);
+
+impl PageFont {
+    /// Whether both are one font, and not only equal ones.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self.shared(), other.shared())
+    }
+
+    /// The font that the pages share.
+    pub fn shared(&self) -> &Arc<FontInfo> {
+        &self.0
+    }
+}
+
+impl From<Arc<FontInfo>> for PageFont {
+    fn from(font: Arc<FontInfo>) -> Self {
+        Self(Arc::new(font))
+    }
+}
+
+impl Deref for PageFont {
+    type Target = FontInfo;
+
+    fn deref(&self) -> &FontInfo {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::object::Object;
+
+    #[test]
+    fn a_page_takes_a_shared_font_once() {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Count 0/Kids[]>>",
+        ];
+        let doc = crate::document::tree_tests::from_objects(&objects.map(String::from));
+        let entry = |key: &str, value: &str| (key.to_owned(), Object::Name(value.to_owned()));
+        let entries = [entry("Subtype", "Type1"), entry("BaseFont", "Helvetica")];
+        let entries = Object::Dictionary(entries.into_iter().collect());
+        let simple_font = || FontInfo::from_dict(&entries, &doc).unwrap();
+        let font = Arc::new(simple_font());
+        let page = PageFont::from(Arc::clone(&font));
+        let runs = vec![page.clone(); 100];
+        assert_eq!(Arc::strong_count(&font), 2);
+        // Another page and another name of the page hold the same font.
+        let other = PageFont::from(Arc::clone(&font));
+        assert!(runs.iter().all(|run| run.is(&other)));
+        assert!(!page.is(&PageFont::from(Arc::new(simple_font()))));
+    }
+}

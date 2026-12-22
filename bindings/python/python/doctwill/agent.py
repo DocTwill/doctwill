@@ -11,7 +11,7 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import headed, project, unsigned
+from ._index import FIGURES, headed, project, unsigned
 from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
@@ -205,12 +205,12 @@ def _table_numbers(chunk):
 
 
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
-    first block that is not the header or footer of a Word document, which has no place there, or its first block when
-    it holds nothing else."""
+    """The block that places a passage in the outline: its table or chart, where the text beside it shares the
+    passage, else its first block that is not the header or footer of a Word document, which has no place there,
+    or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
     if chunk.places:
-        return next(b for b in blocks if b.kind == "table")
+        return next(b for b in blocks if b.kind in FIGURES)
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 

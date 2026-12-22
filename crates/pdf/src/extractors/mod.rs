@@ -13,6 +13,7 @@ pub mod images;
 
 pub mod paths;
 pub mod pattern_detector;
+pub mod raised;
 
 #[cfg(test)]
 mod form_fonts;

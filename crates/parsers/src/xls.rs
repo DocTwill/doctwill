@@ -6,8 +6,9 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Bands, Hiding, Names, Writer},
+    bands::{self, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
+    merged_start::{Moved, put_back, uncover},
     unseen::Unseen,
     visibility::left_out,
     xls_pages::Page,
@@ -20,10 +21,7 @@ use office_oxide::{
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use std::{
-    cell::OnceCell,
-    collections::{BTreeSet, HashMap, HashSet},
-};
+use std::{cell::OnceCell, collections::HashMap};
 
 /// Whether a cell shows something.
 fn filled(value: &CellValue) -> bool {
@@ -117,18 +115,20 @@ impl Looks {
         Some((text, stored.flatten()))
     }
 
-    /// Which of these rows show bold text only.
-    fn bold(&self, sheet: &Sheet, shown: &Shown, rows: BTreeSet<u32>) -> HashSet<u32> {
-        rows.into_iter()
-            .filter(|&r| {
-                let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
-                row.iter().enumerate().all(|(c, value)| {
-                    !filled(value)
-                        || shown.column(c as u32)
-                        || self.of(sheet, r as usize, c).is_none_or(|(_, bold)| bold)
-                })
-            })
-            .collect()
+    /// Reads which of these rows show bold text.
+    fn bold(&self, sheet: &Sheet, shown: &Shown, mut bold: Bold) -> Bold {
+        for r in bold.rows() {
+            let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
+            for (c, value) in row.iter().enumerate() {
+                if filled(value)
+                    && !shown.column(c as u32)
+                    && let Some((_, heavy)) = self.of(sheet, r as usize, c)
+                {
+                    bold.add(r, heavy);
+                }
+            }
+        }
+        bold
     }
 }
 
@@ -145,6 +145,35 @@ fn lost(out: &mut Builder, what: String) {
     out.field("incomplete", true);
 }
 
+/// A copy of a sheet with the first cells of these merged areas where the areas begin to show, and
+/// the first cells of those that have something below them there.
+fn uncovered(sheet: &Sheet, spans: &mut [Dimensions], moved: &Moved) -> (Sheet, Vec<(u32, u32)>) {
+    /// The cell at a place. The rows end with their last filled cell.
+    fn at<T: Clone + Default>(rows: &mut Vec<Vec<T>>, (row, column): (u32, u32)) -> &mut T {
+        let (row, column) = (row as usize, column as usize);
+        rows.resize(rows.len().max(row + 1), Vec::new());
+        let cells = &mut rows[row];
+        cells.resize(cells.len().max(column + 1), T::default());
+        &mut cells[column]
+    }
+    let mut copy = Sheet {
+        rows: sheet.rows.clone(),
+        xf: sheet.xf.clone(),
+        ..Default::default()
+    };
+    let (mut below, mut bare) = (Vec::new(), HashMap::new());
+    for (&first, &place) in moved {
+        let look = std::mem::take(at(&mut copy.xf, first));
+        let value = std::mem::take(at(&mut copy.rows, first));
+        bare.extend((!filled(&value)).then_some((place, first)));
+        *at(&mut copy.xf, place) = look;
+        let covered = std::mem::replace(at(&mut copy.rows, place), value);
+        below.extend(filled(&covered).then_some(first));
+    }
+    put_back(spans, &bare);
+    (copy, below)
+}
+
 /// Writes the tables of a worksheet.
 fn table(
     out: &mut Builder,
@@ -154,14 +183,27 @@ fn table(
     name: &str,
     shown: &Shown,
 ) -> Result<()> {
+    let mut spans = bands::apart(out, name, merges(sheet));
+    let moved = uncover(&mut spans, shown);
+    let copy;
+    let (sheet, below) = match moved.is_empty() {
+        true => (sheet, Vec::new()),
+        false => {
+            let (uncovered, below) = uncovered(sheet, &mut spans, &moved);
+            copy = uncovered;
+            (&copy, below)
+        }
+    };
     let mut bands = Bands::default();
     let mut unknown = 0;
     for (r, cells) in sheet.rows.iter().enumerate() {
         let row = r as u32;
+        if !cells.iter().any(filled) {
+            continue;
+        }
+        bands.reached(row, shown);
         if shown.row(row) {
-            if cells.iter().any(filled) {
-                bands.hidden_row(row);
-            }
+            bands.hidden_row(row);
             continue;
         }
         for (c, value) in cells.iter().enumerate() {
@@ -200,11 +242,11 @@ fn table(
             format!("Left out {cells} of sheet {name} whose number format cannot be read."),
         );
     }
-    let spans = bands::apart(out, name, merges(sheet));
     let (rows, columns) = bands.concealed();
     let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
-    let bold = looks.bold(sheet, shown, bands::undecided(&bands));
+    let bold = looks.bold(sheet, shown, bands::undecided(&bands, shown));
     let mut unseen = Unseen::new(spans, Vec::new());
+    below.into_iter().for_each(|first| unseen.under(first));
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
     let mut names = Names::default();

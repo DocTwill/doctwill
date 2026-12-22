@@ -8,21 +8,19 @@ mod reading;
 pub use reading::{Clip, Statement, VideoAnswer, VideoReader};
 pub(crate) use reading::{Playback, is_media};
 mod drawing;
-pub(crate) use drawing::{MEDIA, names};
+pub(crate) use drawing::{MEDIA, names, plays};
 mod odp;
 
-use crate::services::Session;
+use crate::{
+    office::joined::{Joined, Zip as Package},
+    services::Session,
+};
 use bytes::Bytes;
 use container::Header;
 use doctwill_core::{Builder, Limits, Source};
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    io::{Cursor, Read},
-};
-use zip::{CompressionMethod, ZipArchive};
-
-type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
+use std::{collections::HashMap, io::Read};
+use zip::CompressionMethod;
 
 /// The package part is read at most once even for a logo-like repeated clip.
 #[derive(Default)]
@@ -132,7 +130,7 @@ impl Inventory {
         self.items.push((item, job));
     }
 
-    pub fn report(mut self, out: &mut Builder, session: &mut Session<'_>, bytes: &Bytes) {
+    pub fn report(mut self, out: &mut Builder, session: &mut Session<'_>, bytes: &Joined<Bytes>) {
         self.items
             .sort_by_key(|(item, _)| item["source"]["slide"].as_u64().unwrap_or(u64::MAX));
         let mut items = Vec::with_capacity(self.items.len());
@@ -141,7 +139,7 @@ impl Inventory {
                 if let Some((start, _)) = job.file.stored {
                     // This range was checked against this very package in open().
                     let size = job.file.size.unwrap_or_default() as usize;
-                    job.file.data = bytes.slice(start..start + size);
+                    job.file.data = bytes.slice(start..start + size).unwrap_or_default();
                 }
                 session.video.push(index, job);
             }
@@ -172,7 +170,7 @@ impl File {
         // A cloned archive shares its index, and the cursor borrows the
         // original buffer. Stored media can have a movie box after a very
         // large payload. Inspect it in place, even past the unpacking budget.
-        let source = package.clone().into_inner().into_inner();
+        let source = package.clone().into_inner();
         let part = package
             .by_name(name)
             .map_err(|_| "The media part is missing.")?;
@@ -187,7 +185,7 @@ impl File {
                 .and_then(|at| usize::try_from(at).ok())
                 .ok_or("Missing media offset.")?;
             let slice = source
-                .get(start..)
+                .rest(start)
                 .and_then(|s| s.get(..usize::try_from(size).ok()?))
                 .ok_or("The stored media part is truncated.")?;
             self.header = Header::inspect(slice);

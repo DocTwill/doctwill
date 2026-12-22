@@ -2,6 +2,9 @@
 
 import doctwill
 import pytest
+from doctwill._native import count_tokens
+from doctwill._units import UNIT, place, units
+from doctwill.layers import ChunkPacket
 from pptx import Presentation
 
 COAL = "The depot at Aldby stores coal for the winter, and the yard behind it holds peat."
@@ -78,3 +81,46 @@ def test_the_title_of_a_slide_heads_the_text_of_its_groups_too(tmp_path):
     (item,) = doctwill.ingest(tmp_path / "halls.pptx")
     (packet,) = item.chunks
     assert packet["text"].split("\n") == ["## Yards", COAL, "Hall north", "Hall south", WOOD]
+
+
+def test_a_unit_names_its_own_section_also_in_a_passage_that_begins_inside_a_paragraph(tmp_path):
+    """The places of the blocks are not known there: the first one is not there as a whole."""
+    carts = " ".join(f"Cart {n} left the yard before noon." for n in range(95))
+    barns = "\n\n".join(f"Barn {n} is dry. " + f"It holds {n} loads of hay. " * 4 for n in range(8))
+    (tmp_path / "yards.md").write_text(f"# Yards\n\n{carts}\n\n# Barns\n\n{barns}\n")
+    (item,) = doctwill.ingest(tmp_path / "yards.md", chunk_size=700)
+    seen = 0
+    for packet in item.chunks[1:]:
+        for unit in packet.units:
+            if packet["text"][slice(*unit["span"])].startswith("Barn "):
+                assert unit["text"].startswith("Barns\n") and unit["excerpt"].startswith("# Barns\n")
+                seen += 1
+    assert seen
+
+
+def test_the_signs_of_headings_take_no_room_of_a_unit():
+    # A unit holds 384 tokens of what is searched, and the signs are not: it ends where it would end without them.
+    def stretches(signs, words):
+        heads = [f"{signs}The yard {n}" for n in range(6)]
+        blocks = {f"g{n}": f"{n}" + " cart" * (words if n % 2 else 100) for n in range(6)}
+        text = "\n".join(f"{head}\n{block}" for head, block in zip(heads, blocks.values(), strict=True))
+        packet = {"kind": "text", "text": text, "evidence": [{"id": key, "page": 1} for key in blocks]}
+        assert place(packet, blocks)
+        packet = ChunkPacket(packet, headings=set(heads) if signs else ())
+        return [text[a:b].replace("## ", "") for _, a, b, *_ in units(packet)]
+
+    found = [stretches("", words) for words in range(265, 285)]
+    # Two sections share a unit as long as there is room.
+    assert {len(parts) for parts in found} == {3, 6}
+    assert [stretches("## ", words) for words in range(265, 285)] == found
+
+
+@pytest.mark.parametrize("words", range(29, 36))
+def test_a_unit_of_headings_alone_has_the_size_of_all_others(tmp_path, words):
+    # A book of songs whose reader takes each verse for a heading: the last one has text below it.
+    verses = [f"## {n}" + " cart" * words for n in range(12)]
+    path = tmp_path / "songs.md"
+    path.write_text("# Songs\n\n" + "\n\n".join(verses) + f"\n\n{COAL}\n")
+    (item,) = doctwill.ingest(path)
+    found = [unit["text"] for packet in item.chunks for unit in packet.units]
+    assert len(found) > 1 and max(count_tokens(text) for text in found) <= UNIT

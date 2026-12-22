@@ -1,6 +1,9 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
-use crate::spreadsheet::{area, position};
+use crate::{
+    bands::{DIGIT, LINE, MAX_COLUMNS},
+    spreadsheet::{area, position},
+};
 use calamine::Dimensions;
 use doctwill_core::{Builder, Result, invalid};
 use quick_xml::{
@@ -10,7 +13,7 @@ use quick_xml::{
 use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -52,6 +55,12 @@ pub(crate) struct Hidden {
     pub rich: Vec<(usize, u32, u32)>,
     pub rows: HashSet<u32>,
     pub columns: HashSet<u32>,
+    /// Rows and columns that show and are thinner than `bands::LINE`, in points.
+    low: HashMap<u32, f32>,
+    narrow: HashMap<u32, f32>,
+    /// Rows that the file leaves out of a sheet whose other rows are hidden unless it has them, as
+    /// stretches in ascending order, each with the row behind it. They are empty.
+    absent: Vec<(u32, u32)>,
     /// ISO 29500-1 §18.3.1.40: an array has one formula at the upper
     /// left and one ref for its entire result, including empty positions.
     pub arrays: HashMap<(u32, u32), (u32, u32)>,
@@ -89,6 +98,12 @@ impl Hidden {
             lines.sort_unstable();
             lines
         })
+    }
+    /// The row behind the absent ones that this one is among.
+    fn absent(&self, row: u32) -> Option<u32> {
+        let next = self.absent.partition_point(|&(_, end)| end <= row);
+        let &(from, end) = self.absent.get(next)?;
+        (from <= row).then_some(end)
     }
     pub fn contains(&self, row: u32, col: u32) -> bool {
         self.unclear || self.rows.contains(&row) || self.columns.contains(&col)
@@ -187,10 +202,22 @@ impl Folds {
 }
 impl super::bands::Hiding for Hidden {
     fn row(&self, row: u32) -> bool {
-        self.unclear || self.rows.contains(&row)
+        self.unclear || self.rows.contains(&row) || self.absent(row).is_some()
     }
     fn column(&self, column: u32) -> bool {
         self.unclear || self.columns.contains(&column)
+    }
+    fn behind(&self, row: u32) -> u32 {
+        match self.unclear {
+            true => u32::MAX,
+            false => self.absent(row).unwrap_or(row + 1),
+        }
+    }
+    fn low(&self, row: u32) -> Option<f32> {
+        self.low.get(&row).copied()
+    }
+    fn narrow(&self, column: u32) -> Option<f32> {
+        self.narrow.get(&column).copied()
     }
 }
 
@@ -333,6 +360,8 @@ pub(crate) struct Line<'a> {
     pub closed: bool,
     /// The mark is no truth value.
     guessed: bool,
+    /// Its height or width, if that is small.
+    size: Option<f32>,
 }
 
 impl<'a> Line<'a> {
@@ -348,9 +377,16 @@ impl<'a> Line<'a> {
                     line.closed |= flagged(value);
                     line.guessed |= truth(value).is_none();
                 }
-                // Few sizes begin like a zero.
-                "ht" | "width" if value.trim_start().starts_with(['0', '.', '-', '+']) => {
-                    line.closed |= value.parse() == Ok(0.0);
+                // Few sizes are small ones, with a single digit before the point.
+                "ht" | "width"
+                    if matches!(
+                        value.trim_start().as_bytes(),
+                        [b'0' | b'.' | b'-' | b'+', ..] | [_] | [_, b'.', ..]
+                    ) =>
+                {
+                    let size: Option<f64> = value.parse().ok();
+                    line.closed |= size == Some(0.0);
+                    line.size = size.map(|size| size as f32).filter(|size| *size > 0.0);
                 }
                 _ => (),
             }
@@ -601,7 +637,7 @@ impl RichSpaces {
     }
 }
 
-fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -> bool {
+fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
     let Ok(file) = archive.by_name(part) else {
         return false;
     };
@@ -685,6 +721,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut hidden = Hidden::default();
     let mut row = 0u32;
     let mut inside = false;
+    let mut folded = false;
     let mut value = Value::default();
     let mut rich = RichSpaces::new("is");
     let mut sheet_data = false;
@@ -780,7 +817,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 let first = number(line.first);
                 let is_row = name == "row";
                 if is_row {
+                    let above = row;
                     row = first.unwrap_or(row.saturating_add(1));
+                    if row <= above {
+                        // Out of order. Which ones are absent is not known then.
+                        folded = false;
+                        hidden.absent.clear();
+                    } else if folded && row > above + 1 {
+                        hidden.absent.push((above, row - 1));
+                    }
                 }
                 inside = is_row && line.closed;
                 hidden.guessed |= line.guessed;
@@ -797,7 +842,24 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                         }
                         _ => hidden.unclear = true,
                     }
+                } else if let Some(size) = line.size {
+                    let room = MAX_COLUMNS as usize - hidden.narrow.len();
+                    match (first, number(line.last)) {
+                        _ if is_row && size < LINE && row > 0 => {
+                            hidden.low.insert(row - 1, size);
+                        }
+                        (Some(min), Some(max)) if !is_row && size * DIGIT < LINE => {
+                            let columns = (min.max(1) - 1..max.min(MAX_COLUMNS)).take(room);
+                            hidden.narrow.extend(columns.map(|c| (c, size * DIGIT)));
+                        }
+                        _ => (),
+                    }
                 }
+            }
+            // Then a row without an entry of its own does not show.
+            "sheetFormatPr" => {
+                let zero = tag.try_get_attribute("zeroHeight").map_err(invalid)?;
+                folded = zero.is_some_and(|a| truth(&a.value) == Some(true));
             }
             // The bounds of a sheet are a hint. Each cell says itself where it stands, so bounds
             // that cannot be read, such as `A:C` or none at all, cost nothing.
@@ -925,7 +987,7 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
     index(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?)
 }
 
-pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetIndex> {
+pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<WorksheetIndex> {
     let workbook = crate::tree::text(&mut archive, "xl/workbook.xml")?;
     let rels = crate::tree::text(&mut archive, "xl/_rels/workbook.xml.rels")?;
     if [&workbook, &rels]
@@ -1154,8 +1216,8 @@ pub(super) fn without_unlinked(bytes: &[u8], missing: &mut Vec<String>) -> Resul
 /// A copy of a package for the reader of the cells only, kept in memory. `main` is the new text of
 /// the workbook part, and `edit` gives that of each of the `parts`. All source identities and links
 /// come from the original.
-pub(super) fn rewrite(
-    zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn rewrite<R: Read + Seek>(
+    zip: ZipArchive<R>,
     main: Option<&str>,
     parts: &HashSet<String>,
     edit: impl FnMut(&str, String) -> Result<String>,
@@ -1166,8 +1228,8 @@ pub(super) fn rewrite(
 /// A replacement has already been checked by its own parser. Its
 /// original may end halfway through a UTF-8 character. Never decode
 /// that discarded suffix a second time.
-pub(super) fn replace(
-    mut zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn replace<R: Read + Seek>(
+    mut zip: ZipArchive<R>,
     replacement: Option<(&str, &str)>,
     parts: &HashSet<String>,
     mut edit: impl FnMut(&str, String) -> Result<String>,
@@ -1301,6 +1363,47 @@ mod tests {
         .unwrap();
         assert_eq!(sheet.sorted(), [vec![1, 2], vec![4]]);
         assert!(!sheet.guessed && !sheet.unclear);
+    }
+
+    #[test]
+    fn thin_rows_and_columns_have_a_size() {
+        use crate::bands::Hiding;
+        let sheet = scan(
+            &br#"<worksheet><sheetFormatPr zeroHeight="1"/><cols><col min="1" max="2" width="0.5"/>
+            <col min="3" max="3" width="1.2"/><col min="4" max="4" width="0.4" hidden="1"/>
+            <col min="9" max="20000" width="1"/></cols><sheetData>
+            <row r="2" ht="3.75"/><row r="3" ht="6"/><row r="4" ht="5.99"/><row r="5" ht="1" hidden="1"/>
+            <row r="9" ht="12.75"/><row/><row r="1048576"/></sheetData></worksheet>"#[..],
+        )
+        .unwrap();
+        let low = (0..10).filter_map(|row| Some((row, sheet.low(row)?)));
+        assert_eq!(low.collect::<Vec<_>>(), [(1, 3.75), (3, 5.99)]);
+        let narrow = (0..8).filter_map(|column| Some((column, sheet.narrow(column)?)));
+        assert_eq!(narrow.collect::<Vec<_>>(), [(0, 2.625), (1, 2.625)]);
+        assert_eq!((sheet.narrow(8), sheet.narrow(16_384)), (Some(5.25), None));
+        // The file says that a row without an entry does not show.
+        let hidden = (0..12).filter(|&row| sheet.row(row));
+        assert_eq!(hidden.collect::<Vec<_>>(), [0, 4, 5, 6, 7, 10, 11]);
+        assert_eq!(
+            sheet.shown(0..1 << 20).collect::<Vec<_>>(),
+            [1, 2, 3, 8, 9, 1_048_575]
+        );
+        assert_eq!(sheet.sorted(), [vec![4], vec![3]]);
+        for (folded, rows) in [
+            ("", r#"<row r="5"/>"#),
+            (
+                r#"zeroHeight="1""#,
+                r#"<row r="5"/><row r="3"/><row r="9"/>"#,
+            ),
+            (
+                r#"zeroHeight="1""#,
+                r#"<row r="5"/><row r="0" ht="1"/><row r="9"/>"#,
+            ),
+        ] {
+            let xml = format!("<x><sheetFormatPr {folded}/><sheetData>{rows}</sheetData></x>");
+            let sheet = scan(xml.as_bytes()).unwrap();
+            assert!((0..12).all(|row| !sheet.row(row)), "{xml}");
+        }
     }
 
     #[test]

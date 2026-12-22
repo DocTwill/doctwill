@@ -18,9 +18,10 @@ use std::{
 
 /// Threads that read one document, with the thread of the caller.
 const THREADS: usize = 4;
-/// Pages that are read or ready, from the one that is needed. The library
-/// keeps what it found on the last eight pages, and the caller asks for more.
-const AHEAD: usize = 6;
+/// Pages that are read or ready, from the one that is needed. A page that takes
+/// long holds nobody up as long as the others find pages to read. The library
+/// keeps what it found on the last sixteen pages, and the caller asks for more.
+const AHEAD: usize = 12;
 /// One page is read by the caller.
 pub const MIN_PAGES: usize = 2;
 /// As much as the threads of a batch have.
@@ -30,10 +31,10 @@ const STACK: usize = 8 << 20;
 /// at once share them, as their own threads already use the machine.
 static HELPING: AtomicUsize = AtomicUsize::new(0);
 
-struct Helpers(usize);
+pub struct Helpers(pub usize);
 
 impl Helpers {
-    fn claim(wanted: usize) -> Self {
+    pub fn claim(wanted: usize) -> Self {
         if wanted == 0 {
             return Self(0);
         }
@@ -407,6 +408,24 @@ mod tests {
                 thread::sleep(Duration::from_micros(200));
             }
         });
+    }
+
+    /// The caller waits for the first page until ten others are read.
+    #[test]
+    fn a_long_page_holds_nobody_up() {
+        let (read, more) = (Mutex::new(0), Condvar::new());
+        let long = |page| {
+            let mut read = read.lock().unwrap();
+            if page > 0 {
+                *read += 1;
+                more.notify_all();
+                return true;
+            }
+            let limit = Duration::from_secs(20);
+            let waited = more.wait_timeout_while(read, limit, |n| *n < 10);
+            !waited.unwrap().1.timed_out()
+        };
+        assert!(with(3, 100, long, nothing, |next| (0..100).all(&mut *next)));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! for a double-painted character. A page-wide recall score cannot protect
 //! a value that differs by one digit.
 use doctwill_pdf::layout::TextSpan;
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 fn horizontal(a: &TextSpan, b: &TextSpan) -> bool {
@@ -337,20 +338,46 @@ impl Values {
     pub fn missing(&self, rendered: &str) -> usize {
         self.absent(rendered).map(|(_, n)| n).sum()
     }
-    /// Values which a rendering shows less often than the page.
+    /// Values which a rendering shows less often than the page. The digits of
+    /// one can also stand in a cell of a table each.
     pub fn absent(&self, rendered: &str) -> impl Iterator<Item = (&str, usize)> {
+        let plain = if self.0.is_empty() {
+            String::new()
+        } else {
+            rendered.replace("**", "")
+        };
         let mut extracted = Self::default();
-        if !self.0.is_empty() {
-            extracted.collect(&rendered.replace("**", ""));
-        }
+        extracted.collect(&plain);
+        let single = LazyCell::new(move || single_digits(&plain));
         self.0
             .iter()
             .map(move |(k, n)| {
-                let shown = extracted.0.get(k).unwrap_or(&0);
-                (k.as_str(), n.saturating_sub(*shown))
+                let mut shown = extracted.0.get(k).copied().unwrap_or(0);
+                if shown < *n {
+                    shown += single.get(k).copied().unwrap_or(0);
+                }
+                (k.as_str(), n.saturating_sub(shown))
             })
             .filter(|(_, n)| *n > 0)
     }
+}
+
+/// The digits that follow each other in the rows of tables, one in each cell,
+/// and how often.
+fn single_digits(rendered: &str) -> HashMap<String, usize> {
+    let mut found = HashMap::new();
+    for row in rendered.lines().filter(|line| line.starts_with('|')) {
+        let mut run = String::new();
+        // Behind the last bar stands an empty cell, which ends the run.
+        for cell in row.split('|') {
+            match cell.trim().as_bytes() {
+                [digit @ b'0'..=b'9'] => run.push(char::from(*digit)),
+                _ if run.len() > 1 => *found.entry(std::mem::take(&mut run)).or_default() += 1,
+                _ => run.clear(),
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]
