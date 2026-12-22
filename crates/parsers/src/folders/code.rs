@@ -936,6 +936,10 @@ mod tests {
             ),
             (r#"File.Contents("a.csv")"#, r#"File.Contents("a.csv")"#),
             (
+                r#"let v = "%TEMP%\zebra\", s = File.Contents(v & "a.csv") in s"#,
+                r#"let v = "[folder]", s = File.Contents(v & "a.csv") in s"#,
+            ),
+            (
                 r#"File.Contents("C:\Users\" & "maria.zebra" & "\a.csv")"#,
                 r#"File.Contents("[folder]\" & "[folder]" & "\a.csv")"#,
             ),
@@ -1077,6 +1081,11 @@ mod tests {
                 "Data",
                 r#"let a = "D:", b = "%TEMP%", c = "\zebra\a.csv" in {a & c, b & c}"#,
                 r#"let a = "D:", b = "%TEMP%", c = "\[folder]\a.csv" in {a & c, b & c}"#,
+            )],
+            &[(
+                "Data",
+                r#"let a = "%TEMP%\zebra\", b = "2026" in File.Contents(a & "zebra\plan" & b & ".csv")"#,
+                r#"let a = "[folder]", b = "2026" in File.Contents(a & "[folder]\plan" & b & ".csv")"#,
             )],
             // The name of the file goes on in another piece.
             &[(

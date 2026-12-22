@@ -1018,8 +1018,9 @@ pub(crate) fn local(s: &str) -> bool {
 
 /// Whether a text is a drive or a variable of the system, and nothing else: `C:`, `%TEMP%`.
 pub(crate) fn root(s: &str) -> bool {
-    let drive = matches!(s.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
-    let variable = s.starts_with(['%', '$']) && s.len() < 32;
+    let disk = s.strip_prefix("file:///").unwrap_or(s);
+    let drive = matches!(disk.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
+    let variable = s.starts_with(['%', '$']) && s.len() < 32 && !s.contains(['\\', '/']);
     drive || variable && local(&format!("{s}\\xy"))
 }
 
@@ -1446,6 +1447,7 @@ mod tests {
             r"\\",
             r"\\server\",
             "file:///",
+            "file:///C:",
             "%USERPROFILE%",
             "%HomeDrive%%HomePath%",
             "$HOME",
@@ -1457,6 +1459,20 @@ mod tests {
             "", "C", "~", "%", "100%", "%x%", "$", "$A$1", "/", r"\", r"Data\",
         ] {
             assert!(!opens(s), "{s}");
+        }
+        for s in ["C:", "file:///C:", "%USERPROFILE%", "$HOME", "$env:TEMP"] {
+            assert!(root(s), "{s}");
+        }
+        for s in [
+            r"C:\",
+            r"%TEMP%\zebra\",
+            "$HOME/zebra",
+            "%x%",
+            "http:",
+            "file:",
+            "",
+        ] {
+            assert!(!root(s), "{s}");
         }
     }
 
