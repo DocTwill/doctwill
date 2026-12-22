@@ -1,5 +1,6 @@
 //! Static evidence only. Never invoke Excel, follow external links or publish VBA source.
 use crate::{
+    folders,
     sheet_media::links,
     sheet_shapes::Shape,
     visibility::{Hidden, flagged},
@@ -8,6 +9,7 @@ mod analysis;
 mod describe;
 mod forms;
 mod lex;
+mod paths;
 mod places;
 mod project;
 mod values;
@@ -21,6 +23,7 @@ use std::{
     io::{Cursor, Read},
     sync::LazyLock,
 };
+pub(crate) use values::private;
 use zip::ZipArchive;
 
 type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;
@@ -124,6 +127,19 @@ fn controls(
                     }
                     buttons.push(button);
                 }
+            }
+        }
+    }
+    buttons
+}
+
+/// The buttons as the passages tell them. One can start a macro of another workbook, which it names
+/// with its folders.
+fn told(mut buttons: Vec<Value>) -> Vec<Value> {
+    for button in &mut buttons {
+        for field in ["label", "target"] {
+            if let Value::String(text) = &mut button[field] {
+                folders::clear(text);
             }
         }
     }
@@ -520,7 +536,7 @@ pub(super) fn inspect(
         out.warn("Legacy macro sheets are not interpreted.".into());
     }
     out.field("workflows",json!({"analysis":"static","vba":status,"partial":partial,
-        "code_names":code_names,"modules":modules,"procedures":procedures,"controls":buttons,"named_ranges":ranges,"macro_sheets":macro_sheets}));
+        "code_names":code_names,"modules":modules,"procedures":procedures,"controls":told(buttons),"named_ranges":ranges,"macro_sheets":macro_sheets}));
     if with_source && let Some(flows) = out.doc.metadata.fields.get_mut("workflows") {
         flows["declarations"] = json!(declarations);
     }

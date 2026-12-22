@@ -97,6 +97,9 @@ impl Line<'_> {
     pub(super) fn built(&self, what: Built, t: &Words) -> Option<(String, Vec<String>)> {
         self.words(|teller| {
             teller.built = what;
+            if let Some(last) = what.last() {
+                teller.masks = paths::path(&teller.places.values, t, last);
+            }
             teller.part(t)
         })
     }
@@ -149,22 +152,18 @@ impl Line<'_> {
             return Some(Default::default());
         }
         let (mut all, mut uses) = (vec![], vec![]);
+        let local = self.symbols.local(&self.state.places.values, called, args);
         let mut rest = args;
-        while !rest.is_empty() {
+        for (value, at) in self.symbols.given(called, args) {
             let first = rest.first_arg();
-            let (name, value) = match first.key(1) {
-                ":=" => (format!("{} = ", first.raw(0)), &first[2..]),
-                _ => (String::new(), first),
+            let name = match first.key(1) {
+                ":=" => format!("{} = ", first.raw(0)),
+                _ => String::new(),
             };
-            let hidden = match first.key(1) {
-                ":=" => {
-                    let mut names = self.symbols.params.get(called).into_iter().flatten();
-                    let at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
-                    values::private(first.raw(0))
-                        || at.is_some_and(|at| self.symbols.asks(called, at))
-                }
-                _ => self.symbols.asks(called, all.len()),
-            };
+            let hidden = at.is_some_and(|at| self.symbols.asks(called, at))
+                || !name.is_empty() && values::private(first.raw(0));
+            let facts = at.filter(|_| local);
+            let facts = facts.map(|at| self.symbols.handed(called, at));
             let sheet = || {
                 let (place, n) = self.state.places.path(value, self.context)?;
                 let whole = n == value.len() && place.is_sheet() && !place.vague;
@@ -175,7 +174,10 @@ impl Line<'_> {
                 false if hidden || secret => ("a value that is not shown".to_owned(), vec![]),
                 false => match sheet() {
                     Some(sheet) => sheet,
-                    None => self.words(|teller| teller.part(value))?,
+                    None => self.words(|teller| {
+                        teller.goes_to(facts.unwrap_or_default(), value);
+                        teller.part(value)
+                    })?,
                 },
             };
             all.push(name + &text);
@@ -359,9 +361,14 @@ impl Line<'_> {
             uses.extend(place.somewhere().then(|| ACTIVE.to_owned()));
             return Some((format!("sets {name} to {}", place.columns()), uses));
         }
-        let (text, uses) = match own.last().is_some_and(|word| word.key == "pattern") {
-            true => self.built(Built::Pattern, rhs)?,
-            false => self.say(rhs)?,
+        let (text, uses) = match own.last().map(|word| &*word.key) {
+            Some("pattern") => self.built(Built::Pattern, rhs)?,
+            _ => self.words(|teller| {
+                if let Some(name) = paths::filled(own) {
+                    teller.goes_to(places.values.facts(&name), rhs);
+                }
+                teller.say(rhs)
+            })?,
         };
         Some((format!("sets {name} to {text}"), uses))
     }

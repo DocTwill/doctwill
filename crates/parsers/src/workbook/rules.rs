@@ -5,10 +5,11 @@ use super::{
     model::Sheet,
     packet::{CELL, Maker, Packet, node, range},
     parts::{Parts, moves, place, unquoted},
-    rows::clip,
+    rows::{clip, quote},
     structured::Tables,
 };
 use crate::{
+    folders,
     spreadsheet::{address, area},
     visibility::{flagged, truth},
 };
@@ -127,7 +128,14 @@ fn read(xml: &str) -> Vec<Rule> {
             }
             Event::End(tag) => {
                 match tag.local_name().as_ref() {
-                    "dataValidation" => rules.extend(open.take()),
+                    "dataValidation" => {
+                        if let Some(rule) = open.as_mut() {
+                            for text in &mut rule.text[..2] {
+                                *text = folders::formula(text).into_owned();
+                            }
+                        }
+                        rules.extend(open.take());
+                    }
                     "formula1" | "formula2" | "sqref" => field = None,
                     _ => (),
                 }
@@ -387,7 +395,7 @@ impl<'a> Speaker<'a> {
     fn now(&self, index: usize, area: &Dimensions) -> Option<String> {
         let sheet = &self.labels.book.sheets[index];
         let cell = sheet.at(area.start.0, area.start.1);
-        let shown = clip(sheet.shown(cell.filter(|_| area.start == area.end)?), 80);
+        let shown = quote(sheet.shown(cell.filter(|_| area.start == area.end)?), 80);
         (!shown.is_empty()).then_some(shown)
     }
 
@@ -431,7 +439,7 @@ impl<'a> Speaker<'a> {
             }
             self.work.set(self.work.get() + 1);
             let cells = sheet.row(next.row, area.start.1, area.end.1).iter();
-            let shown = cells.map(|cell| clip(sheet.shown(cell), 80));
+            let shown = cells.map(|cell| quote(sheet.shown(cell), 80));
             values.extend(shown.filter(|value| !value.is_empty()).take(LISTED + 1));
             row = next.row + 1;
         }

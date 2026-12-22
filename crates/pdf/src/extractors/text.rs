@@ -2696,9 +2696,10 @@ impl TjBuffer {
             && positions.windows(2).all(|w| w[0].1 < w[1].1)
             && widths.as_slice().is_empty()
         {
-            // Keep plain Hebrew in the existing path. Its page pass uses
-            // measured glyphs to stamp each origin and check word order.
-            return (text.chars().rev().collect(), false, false);
+            // It is in reading order now, and no later pass may turn it again.
+            // One that tells by the measured glyphs cannot match a string whose
+            // last blank is taken back under a letter, and turned it back.
+            return (text.chars().rev().collect(), true, false);
         }
         if widths.next().is_none() && (visual_order(&positions) || lone_word(&positions)) {
             // Shaped Arabic in visual order also decides for the other runs

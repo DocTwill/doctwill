@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Passages change where a document has small tables or tables with merged cells: in PDF, Word, PowerPoint, OpenDocument, RTF, HTML and Markdown files. Rebuild an index that holds such files. The passages of XLSX and XLSM worksheets and the output of `load()` stay the same.
+Passages change where a document has small tables or tables with merged cells: in PDF, Word, PowerPoint, OpenDocument, RTF, HTML and Markdown files. Rebuild an index that holds such files. The passages of XLSX and XLSM worksheets and the output of `load()` stay the same, but for the [paths of local files](#paths-of-local-files) that they name.
 
 - **A small table shares its passage with the text beside it.** Before, each table ended a passage, so a hit on a table gave the model the table alone, and a hit on the lines above it, which say what it shows, gave those lines alone. Now a table smaller than a search unit takes the nearest paragraphs above and below it while all of it fits in one excerpt, and both are found. The packet keeps the kind, the cells and the headings of its table, and `evidence` says which block is the table.
 - **A hit on a part of a short passage gives the whole passage,** where that fits in an excerpt.
@@ -10,6 +10,18 @@ Passages change where a document has small tables or tables with merged cells: i
 - **The title of a group of rows stands once.** In a table with merged cells, a passage, a search unit or an excerpt that begins inside a group repeats all titles of the group once, at its start and in their order. Inside, a title stands only where the table has it. This removes a known limit of 0.3.2, which wrote the titles before every row: on 4,990 public PDFs the passages of such tables are 8 % shorter, and a table with two titles above each group of short rows loses a third of its length.
 - **The search text of these tables leaves out the addresses of the cells,** because no question asks for them: `Load R3C2=44` reads `Load 44`. Passages and excerpts keep them. In those PDFs, a word search for a title, the first cell of a row and the name of a column finds the row among the first five search units of its file for 96 % of 2,714 rows, up from 91 %.
 - A row below long titles is no longer cut in two where it fits on one line, and a long value keeps the label of its row where the titles find no room.
+
+### Paths of local files
+
+- **What is written about macros, queries, connections and formulas names a local file without its folders,** because they often hold the name of a person: `opens file [folder]\prices.xlsx`, and `[folder]` alone where no file is named. In 0.3.2 only `File.Contents` and `Folder.Files` of Power Query leave them out, and every other path stands whole in the passages. The repair covers macros, Power Query, SQL text, connections, formulas, defined names, input rules, conditional formats, controls, the source ranges of charts, the overview of a workbook, Power BI models and the packets of `read_agent()`, also where constants, variables, parameters or the fields of a record hold the pieces of a path, and where the words about a formula or a macro take a path from a cell. [What counts as local, and what can remain](docs/industry.md#paths-of-local-files)
+- An index that 0.3.2 or an older version made of such files still holds the paths. Rebuild it.
+- What the cells, notes and text boxes of a sheet show stays as written. `include_macro_source=True` gives the source of macros as it is, and `load(include_formulas=True)` the formulas as they are stored.
+- A file on a server has its name in the steps of a macro: `opens file [folder]\stock.xlsx`, where 0.3.2 says `opens a file`. `File.Contents` says `[folder]\prices.xlsx`, where 0.3.2 says `prices.xlsx`.
+- In SQL text and in Power Query, the value of a field with a name such as `pw`, `pin` or `password` stays out: `WHERE pw='[withheld]'`. A warning says so.
+
+### Memory
+
+- **A process that reads many files of mixed formats holds about as much memory as with 0.3.1 again.** Over 1,760 public files, at the median, it holds 118 MiB in `load()` (204 with 0.3.2, 113 with 0.3.1) and 171 MiB in `ingest()` (253 with 0.3.2, 204 with 0.3.1). The allocator gives free memory back after a hundredth of a second, as before 0.3.2, and not after a tenth. That costs about 2.5 % of the processor time. `MIMALLOC_PURGE_DELAY=100` in the environment sets the tenth of a second of 0.3.2.
 
 ## 0.3.2 (22 December 2026)
 
