@@ -383,3 +383,16 @@ def test_a_heading_over_two_columns_wraps_in_its_drawn_cell(tmp_path):
     assert (1, 2, 1, 2, "Share of the mixture that is asked for") in found
     assert (1, 1, 2, 1, "Volume") in found
     assert (1, 4, 1, 1, "Rest") in found
+
+
+def test_a_colon_between_label_and_text_is_no_bullet(tmp_path):
+    # The first row goes on with the label of the page before.
+    fields = [
+        ["", ":", "Wear gloves"],
+        ["Soil", ":", "Keep it from the ground"],
+        ["Cleaning up", ":", "Take it up with sand"],
+        ["First help", ":", "Rinse the eyes with water"],
+        ["Storage", ":", "Cool and dry"],
+    ]
+    lines = [[(x, text) for x, text in zip([-60, -160, -172], row, strict=True) if text] for row in fields]
+    assert rows(doctwill.load(draw(tmp_path / "safety.pdf", lines, [], [])).content) == fields

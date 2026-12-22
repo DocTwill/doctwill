@@ -322,10 +322,10 @@ fn numbered(row: &Row) -> bool {
 }
 
 /// Whether a text is the sign of an item of a list: a bullet, or a number or a letter with a point
-/// or a bracket behind it.
+/// or a bracket behind it. A colon stands between a label and its text.
 pub(super) fn item(text: &str) -> bool {
     let bullet = !text.contains(char::is_alphanumeric);
-    enumerator(text) && (bullet || text.ends_with(['.', ')', ']', ':']))
+    text.trim() != ":" && enumerator(text) && (bullet || text.ends_with(['.', ')', ']', ':']))
 }
 
 fn overlap(c: &Cell, k: &Column) -> f32 {
