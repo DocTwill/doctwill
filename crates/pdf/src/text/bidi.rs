@@ -135,29 +135,37 @@ pub(crate) fn presentation(ch: char) -> bool {
     matches!(ch,'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{fefc}')
 }
 
-/// A visible word needs two distinct origins in increasing order.
-/// Ties, backtracking and incomplete position data give no permission to
-/// turn the run. The caller supplies origins in the baseline frame.
+/// Whether the letters of a run are painted from left to right, so that the
+/// last one read comes first. The caller supplies origins in the baseline
+/// frame. A run of one letter, letters that go to the left and incomplete
+/// position data give no permission to turn the run.
+///
+/// Kerning puts a letter back under its neighbour: a reh beside an alef starts
+/// at the same place or a little before it. One such pair does not hide the
+/// way of a whole line, so fewer than half of the steps may stand still or go
+/// back, none of them by more than half of the mean step.
 /// A kashida (U+0640) only lengthens the joint between two letters: layout
 /// programs overlap its glyphs until the line is full, so its origin says
 /// nothing about the order of the letters.
 pub(crate) fn visual_order(chars_with_x: &[(char, f32)]) -> bool {
-    let mut rtl = chars_with_x
-        .iter()
-        .filter(|(c, _)| rtl_letter(*c) && *c != '\u{640}')
-        .map(|(_, x)| *x);
-    let Some(mut previous) = rtl.next() else {
+    let letters = || {
+        chars_with_x
+            .iter()
+            .filter(|(c, _)| rtl_letter(*c) && *c != '\u{640}')
+            .map(|(_, x)| *x)
+    };
+    let (Some(first), Some(last)) = (letters().next(), letters().next_back()) else {
         return false;
     };
-    let mut pair = false;
-    for x in rtl {
-        if !x.is_finite() || !previous.is_finite() || x <= previous {
-            return false;
-        }
-        previous = x;
-        pair = true;
-    }
-    pair
+    let steps = letters().count() - 1;
+    let mean = (last - first) / steps as f32;
+    let mut back = 0;
+    let steady = letters().zip(letters().skip(1)).all(|(x, next)| {
+        let step = next - x;
+        back += usize::from(step <= 0.);
+        step >= mean * -0.5
+    });
+    mean.is_finite() && mean > 0. && steady && back * 2 < steps
 }
 
 /// A word of a single glyph, such as a lam-alef, with blanks beside it. Its one
@@ -528,10 +536,17 @@ mod tests {
     #[test]
     fn require_distinct_monotone_painted_origins() {
         assert!(visual_order(&[('ג', 2.), ('ב', 3.), ('א', 4.)]));
+        // A reh starts where its alef starts, or a little to the left of it.
+        for reh in [8., 7.4] {
+            let run = [('ر', 2.), ('ا', 8.), ('ر', reh), ('ق', 14.)];
+            assert!(visual_order(&run));
+        }
         for run in [
             [('א', 4.), ('ב', 3.), ('ג', 2.)],
             [('א', 2.), ('ב', 2.), ('ג', 4.)],
             [('א', 2.), ('ב', 4.), ('ג', 3.)],
+            [('א', 2.), ('ב', 4.), ('ג', 3.2)],
+            [('א', 2.), ('ב', 8.), ('ג', 4.)],
             [('א', 2.), ('ב', f32::NAN), ('ג', 4.)],
             [('١', 2.), ('٢', 3.), ('٣', 4.)],
         ] {
