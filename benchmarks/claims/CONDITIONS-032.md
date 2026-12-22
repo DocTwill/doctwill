@@ -537,7 +537,7 @@ is dated where it stands.
       whole table, and 2 were surely headings of some columns. So we also counted a generous reading
       ([merged_titles.py](merged_titles.py)), in which such a line covers all columns of the table: up to three lines
       right above it, a table that holds a single text, the title of a passage, and a line of its own between the rows
-      of a worksheet. There `load()`, `ingest()` and Docling keep 99.6, 99.0 and 97.6 % on DOCX, 100.0, 87.7 and 98.6 %
+      of a worksheet. There `load()`, `ingest()` and Docling keep 99.6, 99.0 and 97.6 % on DOCX, 99.99, 87.7 and 98.6 %
       on PPTX, 98.4, 76.7 and 96.5 % on XLSX, 98.2, 71.8 and 96.0 % on XLSM and 72.9, 57.9 and 86.9 % on PDF, where the
       false pairs of `load()` rise from 1.1 to 16.1 %. The other readers, counted so on DOCX, PPTX and PDF, stay behind
       them. The same reader is first in each format, but on XLSX DocTwill's lead over Docling is no longer certain (+1.9
