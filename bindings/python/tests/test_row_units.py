@@ -165,3 +165,57 @@ def test_the_extra_allowance_counts_only_growth_and_includes_its_endpoint(monkey
         packets = _statements(1, 2)
         _row_units.separate_tables(packets)
         assert [len(p.units) for p in packets] == [expected, expected]
+
+
+def test_tables_beside_text_are_told_apart_by_their_amounts_where_their_units_read_the_same(tmp_path):
+    def month(name, k):
+        told = " ".join(
+            f"In {name} the northern works took in {n} loads by rail and by road."
+            for n in ("few", "many", "no", "some")
+        )
+        rows = "".join(
+            f"<tr><td>{site}</td><td>{100 * k + i}</td></tr>"
+            for i, site in enumerate(("Aldby", "Brack", "Corley"))
+        )
+        return (
+            f"<p>{told}</p><table><tr><th>Site</th><th>Load (t)</th></tr>{rows}</table><p>Source: scales.</p>"
+        )
+
+    path = tmp_path / "loads.html"
+    path.write_text(
+        "<h1>Loads</h1>" + "".join(month(name, k) for k, name in enumerate(("May", "June", "July"), 1))
+    )
+    (doc,) = doctwill.ingest(path)
+    texts = [u["text"] for p in doc.chunks for u in p.units]
+    assert len(texts) == len(set(texts))
+    for k, packet in enumerate(doc.chunks, 1):
+        assert packet["kind"] == "table"
+        above, *rows = packet.units
+        assert above["text"].startswith("Loads\nIn ") and "Site" not in above["text"]
+        assert [u["text"] for u in rows] == [
+            f"Loads\nSite  Load (t)\nAldby  {100 * k}",
+            f"Loads\nSite  Load (t)\nBrack  {100 * k + 1}",
+            f"Loads\nSite  Load (t)\nCorley  {100 * k + 2}\nSource: scales.",
+        ]
+        # The units cover the passage, each cites its own blocks, and a hit gives the whole passage.
+        assert "\n".join(packet["text"][slice(*u["span"])] for u in packet.units) == packet["text"]
+        ids = [e["id"] for e in packet["evidence"]]
+        assert [u["source_ids"] for u in packet.units] == [ids[:1], ids[1:2], ids[1:2], ids[1:]]
+        assert all(u["excerpt"] == packet["text"] for u in packet.units)
+
+
+def test_the_few_words_beside_equal_tables_stay_with_their_first_and_last_row(tmp_path):
+    table = "<table><tr><th>Site</th><th>Load (t)</th></tr><tr><td>Aldby</td><td>{}</td></tr><tr><td>Brack</td><td>7</td></tr></table>"
+    path = tmp_path / "loads.html"
+    path.write_text(
+        "".join(f"<p>Loads of the month</p>{table.format(n)}<p>Source: scales.</p>" for n in (31, 32))
+    )
+    (doc,) = doctwill.ingest(path)
+    assert len(doc.chunks) == 2
+    for n, packet in zip((31, 32), doc.chunks, strict=True):
+        above, table_id, below = (e["id"] for e in packet["evidence"])
+        assert [(u["text"], u["source_ids"]) for u in packet.units] == [
+            (f"Loads of the month\nSite  Load (t)\nAldby  {n}", [above, table_id]),
+            ("Loads of the month\nSite  Load (t)\nBrack  7\nSource: scales.", [table_id, below]),
+        ]
+        assert "\n".join(packet["text"][slice(*u["span"])] for u in packet.units) == packet["text"]

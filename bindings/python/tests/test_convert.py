@@ -533,8 +533,10 @@ def test_a_passage_of_a_word_table_cites_its_rows(tmp_path):
     for chunk, (first, last) in zip(chunks, spans):
         assert f"| Pump {first - 1} |" in chunk["text"] and f"| Pump {last - 1} |" in chunk["text"], chunk
         assert chunk["packet"]["data"]["rows"] == [first, last]
-    (whole,) = [c for c in doctwill.convert(path, to="chunks") if c["kind"] == "data"]
-    assert whole["cite"] == "report.docx, item 2, rows 2-80"
+    # The line above the table shares the passage of the whole table.
+    (whole,) = doctwill.convert(path, to="chunks")
+    assert whole["cite"] == "report.docx, items 1-2, rows 2-80" and whole["kind"] == "data"
+    assert whole["text"].startswith("Loads of the pumps\n| Part | Load |")
 
 
 # Decks that are damaged only where the Python layout step looks; the native reader reads them.

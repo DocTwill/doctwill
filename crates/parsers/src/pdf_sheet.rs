@@ -436,6 +436,12 @@ impl Sheet {
         }
     }
 
+    /// The upright lines and boxes of the page, as the file draws them.
+    pub fn boxes(&self) -> &[Area] {
+        let level = self.frames.iter().find(|f| f.turn == 0);
+        level.map_or(&[], |f| &f.boxes)
+    }
+
     /// A box in points from the top left corner of the page, like a block box.
     pub fn place(&self, frame: &Frame, a: Area) -> Value {
         let (w, h) = (self.width, self.height);
