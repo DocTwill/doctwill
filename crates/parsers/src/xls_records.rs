@@ -9,9 +9,10 @@ use super::{
     bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
     xls_pages::Page,
-    xls_texts::{Fonts, Pieces, font_place},
+    xls_texts::{Fonts, Pieces, font_place, runs},
 };
 use calamine::DataRef;
+use doctwill_core::scripts;
 use office_oxide::cfb::CfbReader;
 use ooxml_numfmt::FormatOptions;
 use shapes::{Art, Caption, TEXTBOX, TXO};
@@ -628,6 +629,8 @@ impl Shown {
         let mut depth = 0usize;
         let mut art = Art::new(chart, biff);
         let mut embedded = None;
+        // The runs of the next text of a chart
+        let mut looks = Vec::new();
         let mut formats = 0;
         let page = match biff {
             Biff::Single => Page::of(stream),
@@ -672,12 +675,17 @@ impl Shown {
                     }
                 }
                 EOF => break,
+                // TEXT and ALRUNS
+                0x1025 if depth > 0 => looks.clear(),
+                0x1050 if depth > 0 => looks = runs(data),
                 // SERIESTEXT
                 0x100d if depth > 0 => {
+                    let looks = std::mem::take(&mut looks);
                     if let (Some(&count), Some(flags)) = (data.get(2), data.get(3))
                         && let Some(text) = characters(&data[4..], count.into(), flags & 1 != 0)
                     {
-                        art.current.texts.push(text.trim().to_owned());
+                        let marked = fonts.marked(&text, &looks);
+                        art.current.texts.push(marked.unwrap_or(text));
                     }
                 }
                 _ if depth > 0 => {
@@ -1279,11 +1287,18 @@ impl Records {
         shown.collect()
     }
 
-    /// The texts of the charts that somebody can see.
-    pub fn charts(&self) -> HashSet<&str> {
+    /// The texts of the charts that somebody can see, and those with raised or lowered letters with
+    /// marks around these. Of two texts that differ only there nobody knows which one is meant.
+    pub fn charts(&self) -> HashMap<String, Option<&str>> {
         let shown = self.objects().filter(|(.., hider)| hider.is_none());
-        let texts = shown.flat_map(|(_, object, _)| &object.texts);
-        texts.map(String::as_str).collect()
+        let mut texts = HashMap::new();
+        for text in shown.flat_map(|(_, object, _)| &object.texts) {
+            let marked = scripts::marked(text).then_some(text.as_str());
+            let own = texts.entry(scripts::bare(text).trim().to_owned());
+            let own = own.or_insert(marked);
+            *own = own.filter(|own| marked == Some(own));
+        }
+        texts
     }
 
     /// How many drawings with a picture do not show on a sheet that does. A hidden group counts
@@ -1697,7 +1712,7 @@ mod tests {
         let read = |state: u8, records: &[Vec<u8>]| {
             let records = [&[bof(0x0010)], records, &[objects.clone(), entry(EOF, &[])]].concat();
             let records = Records::read(&workbook(&[], &[(state, records)]), false);
-            let mut texts: Vec<_> = records.charts().into_iter().map(str::to_owned).collect();
+            let mut texts: Vec<_> = records.charts().into_keys().collect();
             texts.sort();
             let shown = records.objects().filter(|(.., hider)| hider.is_none());
             let pictures: Vec<_> = shown.flat_map(|(_, o, _)| o.pictures.clone()).collect();
@@ -1747,7 +1762,7 @@ mod tests {
                 .objects()
                 .filter(|(_, object, hider)| hider.is_none() && object.pictures == [1]);
             assert_eq!(pictures.count(), usize::from(shows), "{says:?}");
-            assert_eq!(records.charts().contains("a chart"), shows, "{says:?}");
+            assert_eq!(records.charts().contains_key("a chart"), shows, "{says:?}");
             assert_eq!(records.unseen(), usize::from(!shows), "{says:?}");
             assert_eq!(records.unsure, unsure, "{says:?}");
         }

@@ -19,7 +19,7 @@ use super::{
 use calamine::{DataRef, Dimensions};
 use doctwill_core::{Builder, Result, scripts};
 use office_oxide::{
-    ir::{Element, Image, InlineContent, Note, Paragraph, Section, TextSpan},
+    ir::{Element, Image, InlineContent, Paragraph, Section, TextSpan},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -407,12 +407,11 @@ fn pictures(records: &Records, sections: &mut [Section]) {
     }
 }
 
-/// Raises and lowers the letters of a note that stand so in the file, by its text with marks.
-/// office_oxide gives it without any look.
-fn raise(note: &mut Note, text: &str) {
+/// Raises and lowers the letters of a note or of a text of a chart that stand so in the file, by the
+/// text with marks. office_oxide gives it without any look.
+fn raise(paragraph: &mut Paragraph, text: &str) {
     let words = |text: &str| -> String { text.split_whitespace().collect() };
-    if let [Element::Paragraph(paragraph)] = &mut note.content[..]
-        && let [InlineContent::Text(span)] = &mut paragraph.content[..]
+    if let [InlineContent::Text(span)] = &mut paragraph.content[..]
         && words(&span.text) == words(&scripts::bare(text))
     {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -524,8 +523,10 @@ impl<'a> Sheets<'a> {
                 let Some(own) = sheet.comments.get(note.id as usize) else {
                     return false;
                 };
-                if let Some(text) = raised.get(&(own.row, own.col)) {
-                    raise(note, text);
+                if let Some(text) = raised.get(&(own.row, own.col))
+                    && let [Element::Paragraph(paragraph)] = &mut note.content[..]
+                {
+                    raise(paragraph, text);
                 }
                 shown.unclear.is_none()
                     && !shown.disputed.contains(&(own.row, own.col))
@@ -547,12 +548,16 @@ impl<'a> Sheets<'a> {
     fn charts(&self, section: &mut Section) {
         let seen = self.records.charts();
         let mut heading = None;
-        for element in std::mem::take(&mut section.elements) {
-            match &element {
+        for mut element in std::mem::take(&mut section.elements) {
+            match &mut element {
                 Element::Heading(_) => heading = Some(element),
                 Element::Paragraph(paragraph) => {
                     let own = heading.take();
-                    if own.is_none() || plain(paragraph).is_some_and(|text| seen.contains(text)) {
+                    let seen = plain(paragraph).and_then(|text| seen.get(text));
+                    if let Some(Some(text)) = seen {
+                        raise(paragraph, text);
+                    }
+                    if own.is_none() || seen.is_some() {
                         section.elements.extend(own);
                         section.elements.push(element);
                     }

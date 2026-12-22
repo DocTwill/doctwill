@@ -7,6 +7,14 @@ use std::collections::HashMap;
 /// Where letters of a text begin that have a font of their own, and its number.
 pub(super) type Run = [u16; 2];
 
+/// The runs of a text in a chart (MS-XLS 2.4.12). Their record stands in front of the text.
+pub(super) fn runs(data: &[u8]) -> Vec<Run> {
+    let count = word(data, 0).unwrap_or_default();
+    let runs = data.get(2..).unwrap_or_default().as_chunks::<4>().0.iter();
+    let runs = runs.map(|&[a, b, c, d]| [[a, b], [c, d]].map(u16::from_le_bytes));
+    runs.take(count.into()).collect()
+}
+
 /// For each font of a workbook whether its letters stand higher or lower.
 #[derive(Default)]
 pub(super) struct Fonts(Vec<Option<Script>>);

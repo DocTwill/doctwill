@@ -969,14 +969,29 @@ def test_a_description_that_says_the_raised_words_of_its_shape_is_not_told_twice
     assert doctwill.load(path).content.endswith("|\n\nArea of 5 km<sup>2</sup>")
 
 
-def lifted(records, text):
-    """The records of a note or a box of an old workbook, where the runs of a text have the fonts 5 and 6."""
-    at, looks = 0, b""
+# The fonts of an old workbook. The fifth and the sixth one have the numbers 5 and 6: no font has the number 4.
+FONTS = [
+    (0x0031, struct.pack("<5H4xBB", 200, 0, 0x7FFF, 400, look, 5, 0) + b"Arial")
+    for look in (0, 0, 0, 0, 1, 2)
+]
+
+
+def bare(text):
+    return "".join(part for part, _ in pieces(text))
+
+
+def fonts(text):
+    """The places where the runs of a text begin, each with its font. The last one says where the text ends."""
+    starts, at = [], 0
     for part, kind in pieces(text):
-        looks += struct.pack("<HH4x", at, {"sup": 5, "sub": 6, None: 0}[kind])
+        starts.append((at, {"sup": 5, "sub": 6, None: 0}[kind]))
         at += len(part)
-    # The last run says where the text ends.
-    looks += struct.pack("<H6x", at)
+    return [*starts, (at, 0)]
+
+
+def lifted(records, text):
+    """The records of a note or a box of an old workbook with the runs of its text."""
+    looks = b"".join(struct.pack("<HH4x", *run) for run in fonts(text))
     [n] = [n for n, (kind, _) in enumerate(records) if kind == 0x01B6]
     data = records[n][1]
     records[n] = 0x01B6, data[:12] + struct.pack("<H", len(looks)) + data[14:]
@@ -989,22 +1004,14 @@ def test_raised_text_in_the_notes_and_boxes_of_an_old_workbook(tmp_path):
     import test_old_workbooks as old
     from test_xls_shapes import box
 
-    def bare(text):
-        return "".join(part for part, _ in pieces(text))
-
     boxed = "Area of 5 km^2^, net\r^Source: own work^"
     lines = [
         *old.rows([["Dose", "Yield"], [5, 1200]]),
         *lifted(old.note(1, 1, 7, bare(SAID)), SAID),
         *lifted(box(8, bare(boxed), row=3, props=[(0x381, bare(boxed))]), boxed),
     ]
-    # No font has the number 4.
-    fonts = [
-        (0x0031, struct.pack("<5H4xBB", 200, 0, 0x7FFF, 400, look, 5, 0) + b"Arial")
-        for look in (0, 0, 0, 0, 1, 2)
-    ]
     path = tmp_path / "a.xls"
-    path.write_bytes(old.book(("Wells", 0, lines), more=fonts))
+    path.write_bytes(old.book(("Wells", 0, lines), more=FONTS))
     note = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
     shape = "Area of 5 km<sup>2</sup>, net  \nSource: own work"
     doc = doctwill.load(path)
@@ -1028,3 +1035,32 @@ def test_raised_text_in_the_comments_of_an_excel_2003_file():
     head, tail = data.rsplit("</Cell>", 1)
     with doctwill.read_workbook((head + note + tail).encode(), filename="a.xml") as book:
         assert book.sheets[0].comments == {"B2": SAID_PLAIN}
+
+
+def test_raised_text_in_the_title_of_a_chart_of_an_old_workbook(tmp_path):
+    pytest.importorskip("xlwt")
+    import test_old_workbooks as old
+
+    title = "Flow, 10^3^ m^3^/s as CO~2~"
+    kept = [(0x1065, struct.pack("<H", 2)), *old.rows([["May"], ["June"]])]
+    kept += [(0x1065, struct.pack("<H", 1)), *old.rows([[7], [8]])]
+    chart = old.drawn(old.series("Yield", (1, b""), (2, b"")), title=bare(title), kept=kept)
+    # The runs stand in front of the text.
+    [at] = [
+        n for n, (kind, data) in enumerate(chart) if kind == 0x100D and "Flow".encode("utf-16-le") in data
+    ]
+    runs = fonts(title)
+    chart.insert(
+        at, (0x1050, struct.pack("<H", len(runs)) + b"".join(struct.pack("<HH", *run) for run in runs))
+    )
+    path = tmp_path / "a.xls"
+    lines = [*old.rows([["Dose", "Yield"], [5, 1200]]), *old.placed(chart)]
+    path.write_bytes(old.book(("Wells", 0, lines), more=FONTS))
+    with doctwill.read_workbook(path) as book:
+        assert [chart.title for chart in book.sheets[0].charts] == ["Flow, 10³ m³/s as CO₂"]
+    shown = "Flow, 10<sup>3</sup> m<sup>3</sup>/s as CO<sub>2</sub>"
+    assert shown in doctwill.load(path).content
+    [result] = doctwill.ingest(path)
+    assert any(shown in packet["text"] for packet in result.chunks)
+    assert any("Flow, 10^3 m3/s as CO2" in packet["index_text"] for packet in result.chunks)
+    assert "Flow, 10³ m³/s as CO₂" in doctwill.convert(path, to="text")
