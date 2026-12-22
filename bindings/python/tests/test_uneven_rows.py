@@ -3,6 +3,7 @@
 import io
 import struct
 import zipfile
+from itertools import pairwise
 
 import doctwill
 import pytest
@@ -95,7 +96,7 @@ def doc(rows, end=row_end):
 def docx(rows):
     """The same as a DOCX file, with a column for each edge. None is a place that a row leaves out."""
     ends = sorted({0, *(end for row, _ in rows for end in row)})
-    widths = (round(20 * (end - start)) for start, end in zip(ends, ends[1:], strict=False))
+    widths = (round(20 * (end - start)) for start, end in pairwise(ends))
     body = "<w:tblGrid>" + "".join(f'<w:gridCol w:w="{width}"/>' for width in widths) + "</w:tblGrid>"
     for row, texts in rows:
         cells = left = ""
