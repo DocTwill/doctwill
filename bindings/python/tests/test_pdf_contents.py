@@ -5,6 +5,7 @@ import re
 import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
+from test_pdf_characters import stream, write
 
 FONT, SIZE = "Times-Roman", 11
 LEFT, RIGHT = 72, 432
@@ -115,3 +116,31 @@ def test_the_points_of_a_price_list_stay(tmp_path):
         f"{title} {'.' * 40} {price}" for title, price in zip(TITLES, ("3.50", "1,204", "12.80", "0.75"))
     ]
     assert page(tmp_path, lines) == lines
+
+
+@pytest.mark.parametrize("tag", ["H1", "H3", "P"])
+def test_an_entry_is_no_heading_whatever_its_tag_says(tmp_path, tag):
+    # The contents of a text processor can have the style of the titles that they name.
+    lines = [entry(title, 5 * i) for i, title in enumerate(TITLES, 1)]
+    names = ["H1", "P", tag, "P", tag]
+    drawn = [
+        f"/{name}<</MCID {i}>>BDC BT /F {SIZE} Tf {LEFT} {700 - 14 * i} Td ({line}) Tj ET EMC"
+        for i, (name, line) in enumerate(zip(names, ["Contents", *lines]))
+    ]
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        4: stream("\n".join(drawn).encode()),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>",
+        6: b"<</Type/StructTreeRoot/K[7 0 R 8 0 R 9 0 R 10 0 R 11 0 R]>>",
+    }
+    for i, name in enumerate(names):
+        objects[7 + i] = f"<</Type/StructElem/S/{name}/P 6 0 R/Pg 3 0 R/K {i}>>".encode()
+    write(tmp_path / "a.pdf", objects)
+    title, *entries = blocks(tmp_path)
+    assert title == "# Contents"
+    assert entries == brief(lines)
