@@ -112,9 +112,19 @@ class _Tokens:
     on memory; a line that fell out is counted again."""
 
     def __init__(self):
-        self.count = _TokenCounter() if count_tokens is _ordinary else count_tokens
-        self.line = lru_cache(maxsize=1 << 16)(self.count)
         self.last = ("", 0)
+        if count_tokens is _ordinary:
+            self.count = _TokenCounter()
+            self.lines = self.count.lines
+            return
+        self.count = count_tokens
+        line = lru_cache(maxsize=1 << 16)(count_tokens)
+
+        def lines(text):
+            parts = text.split("\n")
+            return sum(line(part) for part in parts if part) + len(parts) - 1
+
+        self.lines = lines
 
     def __call__(self, text):
         if "\n" not in text:
@@ -124,11 +134,9 @@ class _Tokens:
             return value
         at = len(known)
         if known and text[at : at + 1] == "\n" and text.startswith(known):
-            rest = text[at + 1 :]
+            value += 1 + self.lines(text[at + 1 :])
         else:
-            rest, value = text, -1
-        lines = rest.split("\n")
-        value += sum(self.line(line) for line in lines if line) + len(lines)
+            value = self.lines(text)
         self.last = (text, value)
         return value
 
@@ -176,7 +184,7 @@ def _packets(doc, graph, size, kinds=None):
         return tokens(s)
 
     cost._byte_bound = True
-    cost._line_tokens = tokens.line
+    cost._line_tokens = tokens.lines
     cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.

@@ -47,6 +47,18 @@ impl Counter {
         py.detach(|| self.within(text, limit))
             .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
+
+    /// The tokens of each line of a text, and one for each line break.
+    fn lines(&mut self, py: Python<'_>, text: &str) -> PyResult<usize> {
+        py.detach(|| {
+            let mut total = 0;
+            for line in text.split('\n') {
+                total += 1 + self.line(line)?;
+            }
+            Some(total - 1)
+        })
+        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+    }
 }
 
 impl Counter {
@@ -79,15 +91,31 @@ impl Counter {
         let Some(n) = self.tokens(text) else {
             return text.len();
         };
-        // Bound both the storage for strings and the number of entries.
-        if self.rows.len() < 65536
-            && text.len() <= (32 << 20) - self.retained
-            && !text.contains('\n')
-        {
+        if !text.contains('\n') {
+            self.retain(text, n);
+        }
+        n
+    }
+
+    /// The same for a line of a passage. A short one is counted as soon as it is found.
+    fn line(&mut self, text: &str) -> Option<usize> {
+        if text.len() < 32 {
+            return self.tokens(text);
+        }
+        if let Some(&n) = self.rows.get(text) {
+            return Some(n);
+        }
+        let n = self.tokens(text)?;
+        self.retain(text, n);
+        Some(n)
+    }
+
+    /// Bound both the storage for strings and the number of entries.
+    fn retain(&mut self, text: &str, n: usize) {
+        if self.rows.len() < 65536 && text.len() <= (32 << 20) - self.retained {
             self.retained += text.len();
             self.rows.insert(text.into(), n);
         }
-        n
     }
 
     pub(super) fn tokens(&mut self, text: &str) -> Option<usize> {
