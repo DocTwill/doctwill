@@ -157,6 +157,17 @@ impl<'m> Tally<'m> {
         self.total(text).0
     }
 
+    /// When deciding whether to join units, a prefix can rule out a
+    /// stretch. Use the same sum as count(), stopping at the first excess.
+    pub fn fits(&self, text: &str, limit: usize) -> bool {
+        let mut sum = 0;
+        self.walk(text, &mut |_, _, count| {
+            sum += count;
+            sum <= limit
+        });
+        sum <= limit
+    }
+
     /// How many bytes of the text have at most this count.
     pub fn reach(&self, text: &str, room: usize) -> usize {
         let (mut sum, mut end, mut over) = (0, 0, None);
@@ -205,6 +216,25 @@ mod tests {
         assert_eq!(tally.count(line), 10);
         assert_eq!(calls.get() - before, 4);
         assert!(tally.count(line) >= measure(line));
+    }
+
+    #[test]
+    fn a_full_unit_does_not_measure_the_remaining_rows() {
+        let calls = Cell::new(0);
+        let measure = |s: &str| {
+            calls.set(calls.get() + 1);
+            s.len()
+        };
+        let tally = Tally::new(&measure);
+        let before = calls.get();
+        assert!(!tally.fits("wide header\nmany more rows", 3));
+        assert_eq!(calls.get() - before, 1);
+        for text in ["", "a 42", " 名称\n12.500", "A\n\nB", &"z".repeat(512)] {
+            let n = tally.count(text);
+            for limit in [0, n.saturating_sub(1), n, n + 1] {
+                assert_eq!(tally.fits(text, limit), n <= limit);
+            }
+        }
     }
 
     /// Counts as a tokenizer does that cuts text into words with the space before them, digits in

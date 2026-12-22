@@ -202,9 +202,23 @@ impl Sheet {
         }
     }
 
-    fn position(&self, cell: &Cell) -> usize {
-        self.cells
-            .partition_point(|c| (c.row, c.column) < (cell.row, cell.column))
+    pub(super) fn position(&self, cell: &Cell) -> usize {
+        // Rows and headers borrow cells from the sheet. Check the identity
+        // before using the offset, so a copy still works by coordinates.
+        let offset = std::ptr::from_ref(cell)
+            .addr()
+            .wrapping_sub(self.cells.as_ptr().addr())
+            / size_of::<Cell>();
+        if self
+            .cells
+            .get(offset)
+            .is_some_and(|c| std::ptr::eq(c, cell))
+        {
+            offset
+        } else {
+            self.cells
+                .partition_point(|c| (c.row, c.column) < (cell.row, cell.column))
+        }
     }
 }
 

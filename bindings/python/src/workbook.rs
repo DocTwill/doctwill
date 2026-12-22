@@ -1,12 +1,21 @@
 //! Packets of a workbook as Python dictionaries. Cells are most of them, so their keys and column
 //! names are shared objects.
-use super::{DocumentError, count, view};
+use super::{DocumentError, token_count::Counter, view};
 use doctwill::{Error, workbook::Workbook};
 use pyo3::{
     intern,
     prelude::*,
     types::{PyDict, PyList, PyString},
 };
+use std::cell::RefCell;
+
+/// The sheet tally caches short words. Longer words and whole units can
+/// still repeat many of the same tokenizer pieces. Share those counts
+/// within this workbook only, without retaining any complete rows.
+pub(super) fn measure() -> impl Fn(&str) -> usize {
+    let counter = RefCell::new(Counter::default());
+    move |text| counter.borrow_mut().tokens(text).unwrap_or(text.len())
+}
 
 pub(super) fn read(
     py: Python<'_>,
@@ -15,7 +24,7 @@ pub(super) fn read(
     data: &[u8],
     size: usize,
 ) -> Result<Workbook, Error> {
-    py.detach(|| loader.workbook(name, data.to_vec(), size, &count))
+    py.detach(|| loader.workbook(name, data.to_vec(), size, &measure()))
 }
 
 /// Each packet with the units to search it by. The book gives its packets away one by one, so that

@@ -1048,11 +1048,6 @@ fn tokens(text: &str) -> Option<usize> {
     doctwill::quietly(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text)).ok()
 }
 
-/// The same for a limit. Text that has no token count takes one token per byte, the most there is.
-fn count(text: &str) -> usize {
-    tokens(text).unwrap_or(text.len())
-}
-
 /// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
 /// a character ends after it, so every offset can cut the text.
 #[pyfunction]

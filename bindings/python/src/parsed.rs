@@ -1,7 +1,7 @@
 //! Read-ahead for convert_all and ingest. A native result crosses into
 //! Python only when the consumer needs it. Preserve the package only where
 //! the Python layout pass needs a second view.
-use super::{PyDocument, Stream, count, exception, options, workbook};
+use super::{PyDocument, Stream, exception, options, workbook};
 use doctwill::{
     Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
     route, workbook::Workbook,
@@ -103,7 +103,7 @@ impl Parsed {
                 bytes,
                 loader.options,
                 size,
-                &count,
+                &workbook::measure(),
             )?;
             (Read::Workbook(Box::new(book)), Some(package))
         } else if let Some(original) = package {
