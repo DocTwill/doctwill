@@ -7,6 +7,7 @@
 //!
 //! Example content stream:
 
+use crate::content::inline_image::inline_data;
 use crate::content::operators::{Operator, TextElement};
 use crate::error::Result;
 use crate::lexer::name_text;
@@ -831,30 +832,18 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
 
             match op {
                 b"BI" => {
-                    // Inline image (§8.9.7): `BI key/val pairs ID
-                    // <binary data> EI`. The binary image bytes can
-                    // contain stray q/Q/cm-shaped ASCII sequences
-                    // that would corrupt the CTM stack if parsed as
-                    // operators. Skip the whole block by scanning
-                    // to the first whitespace-bounded `EI` (`EI`
-                    // embedded inside the binary data is tolerated
-                    // because the surrounding bytes are unlikely to
-                    // be whitespace).
-                    let head = &data[i..len.min(i + 1024)];
-                    let entries = memchr::memmem::find(head, b"ID").unwrap_or(0);
-                    let ascii85 = in_ascii85(&head[..entries]);
-                    let mut j = i;
-                    while j + 1 < len {
-                        if data[j] == b'E'
-                            && data[j + 1] == b'I'
-                            && ends_inline_image(data, i, j, ascii85)
-                        {
-                            j += 2;
-                            break;
-                        }
-                        j += 1;
-                    }
-                    i = j;
+                    // Inline image (§8.9.7). Its bytes can hold q, Q or
+                    // cm by chance, so skip the whole of it.
+                    let head = &data[i..len.min(i + 4096)];
+                    let entries = memchr::memmem::find_iter(head, b"ID").find(|&at| {
+                        let alone = |b: Option<&u8>| b.is_some_and(|b| is_whitespace(*b));
+                        alone(head.get(at + 2))
+                            && at
+                                .checked_sub(1)
+                                .is_some_and(|before| is_whitespace_or_delimiter(head[before]))
+                    });
+                    i = inline_data(data, i..i + entries.unwrap_or(0))
+                        .map_or(len, |found| found.after);
                     operand_start = i;
                     continue;
                 }
@@ -2569,65 +2558,23 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
         }
     }
 
-    let ascii85 = in_ascii85(&input[..input.len() - remaining.len()]);
+    // Step 2: Find the end of the data by the entries and by what follows
+    let entries = 0..input.len() - remaining.len() - 2;
+    let found = inline_data(input, entries).ok_or_else(|| {
+        nom::Err::Error(nom::error::Error::new(
+            remaining,
+            nom::error::ErrorKind::Tag,
+        ))
+    })?;
 
-    // Step 2: Skip whitespace after ID
-    let (inp, _) = multispace0.parse(remaining)?;
-    remaining = inp;
-
-    // Step 3: Read binary image data until we find EI
-    // EI must be preceded and followed by whitespace
-    let (_inp, end) = find_ei_operator(remaining, ascii85)?;
-    let data = remaining[..end].to_vec();
-
-    // Step 4: Skip the whitespace behind the data and the EI operator
-    remaining = &remaining[end + 3..];
-
-    // Step 5: Return the InlineImage operator
+    // Step 3: Return the InlineImage operator
     Ok((
-        remaining,
+        &input[found.after..],
         Operator::InlineImage {
             dict: Box::new(dict),
-            data,
+            data: input[found.bytes].to_vec(),
         },
     ))
-}
-
-/// Whether the entries of an inline image name the filter of ASCII85 data.
-pub(crate) fn in_ascii85(entries: &[u8]) -> bool {
-    let named = |name: &[u8]| memchr::memmem::find(entries, name).is_some();
-    named(b"/A85") || named(b"/ASCII85Decode")
-}
-
-/// Whether the `EI` at a place ends the data of an inline image, which begin
-/// at `start`. A line of ASCII85 data can begin with `EI`, and a bracket or a
-/// slash can follow it there: such data end behind their own mark.
-pub(crate) fn ends_inline_image(data: &[u8], start: usize, at: usize, ascii85: bool) -> bool {
-    let marked = || data[start..at].trim_ascii_end().ends_with(b"~>");
-    at > 0
-        && is_whitespace(data[at - 1])
-        && data.get(at + 2).is_none_or(|b| {
-            is_whitespace(*b) || is_whitespace_or_delimiter(*b) && (!ascii85 || marked())
-        })
-}
-
-/// Find the EI operator in the input, which must be preceded by whitespace.
-/// Returns the position of the whitespace before EI.
-fn find_ei_operator(input: &[u8], ascii85: bool) -> IResult<&[u8], usize> {
-    for i in 0..input.len().saturating_sub(2) {
-        // Check if we have whitespace followed by "EI"
-        if is_whitespace(input[i])
-            && &input[i + 1..i + 3] == b"EI"
-            && ends_inline_image(input, 0, i + 1, ascii85)
-        {
-            return Ok((input, i));
-        }
-    }
-
-    Err(nom::Err::Error(nom::error::Error::new(
-        input,
-        nom::error::ErrorKind::Tag,
-    )))
 }
 
 /// Check if a byte is whitespace (null, tab, LF, FF, CR, space — PDF spec Table 1).
@@ -4517,8 +4464,8 @@ mod literal_tests {
             assert_eq!(state[0].ctm, (1., 0., 0., 1., 0., 0.), "{delimiter}");
         }
 
-        // The same name written in two ways.
-        let bytes = b"/A#20B 7 Tf BT";
+        // The same name written in two ways, and a picture that holds its own end.
+        let bytes = b"/A#20B 7 Tf BI /W 2 /H 4 /BPC 8 /CS /G ID q EI 5 Q EI BT";
         let state = forward_scan_ctm(bytes, &[bytes.len() - 2]).unwrap();
         assert_eq!(state[0].font, Some(("A B".into(), 7.)));
     }

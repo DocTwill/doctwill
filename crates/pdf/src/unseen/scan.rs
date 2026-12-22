@@ -1,8 +1,9 @@
 //! The operators of a content stream and their operands (ISO 32000-1, 7.8.2).
+use crate::content::inline_data;
 use crate::content::parser::{
-    ends_inline_image, in_ascii85, parse_float_fast, parse_hex_string_fast,
-    parse_literal_string_fast, skip_hex_string_raw, skip_literal_string_raw, skip_name_raw,
-    BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN, SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
+    parse_float_fast, parse_hex_string_fast, parse_literal_string_fast, skip_hex_string_raw,
+    skip_literal_string_raw, skip_name_raw, BYTE_CLASS, SCAN_ALPHA, SCAN_ANGLE, SCAN_PAREN,
+    SCAN_PERCENT, SCAN_SKIP, SCAN_SLASH,
 };
 use crate::lexer::name_text;
 use smallvec::SmallVec;
@@ -68,7 +69,8 @@ impl<'a> Scan<'a> {
                         b"BI" => self.picture = Some(at),
                         b"ID" => {
                             if let Some(entries) = self.picture.take() {
-                                at = picture_end(data, at, in_ascii85(&data[entries..start]));
+                                at = inline_data(data, entries..start)
+                                    .map_or(data.len(), |found| found.after);
                             }
                         }
                         _ => {}
@@ -91,13 +93,6 @@ impl<'a> Scan<'a> {
         }
         None
     }
-}
-
-/// After the operator that ends the data of an inline image.
-fn picture_end(data: &[u8], start: usize, ascii85: bool) -> usize {
-    let mut ends = memchr::memmem::find_iter(&data[start..], b"EI").map(|at| start + at);
-    ends.find(|at| ends_inline_image(data, start, *at, ascii85))
-        .map_or(data.len(), |at| at + 2)
 }
 
 /// The last numbers among some operands.

@@ -61,6 +61,37 @@ def passages(path):
     return "\n".join(r["text"] for item in doctwill.ingest(path) for _, r in item.records())
 
 
+# Points as dark as letters, which read as commands leave nothing to see behind them.
+DARK = b"night EI 0 0 1 1 re W n q " * 12
+
+
+@pytest.mark.parametrize("far", [False, True])
+@pytest.mark.parametrize(
+    "entries, data",
+    [
+        # Only width, height and bits tell the end.
+        (b"/W 30 /H 10 /BPC 8 /CS /G", DARK[:300]),
+        (b"/Width 5 /Height 20 /BitsPerComponent 8 /ColorSpace /DeviceRGB", DARK[:300]),
+        (b"/W 24 /H 100 /IM true", DARK[:300]),
+        # The page names its colours: one, three or four numbers for a point.
+        (b"/W 10 /H 10 /BPC 8 /CS /Ink", DARK[:300]),
+        # A packed one ends before the next commands, which are plain text.
+        (b"/W 9 /H 9 /BPC 8 /CS /G /F /RL", b"\x15 EI \x8f0 0 1 1 re W n q \xce\x02\x80"),
+    ],
+)
+def test_the_bytes_of_a_picture_do_not_end_it(tmp_path, entries, data, far):
+    lines = b"".join(text(40, 600 - 20 * i, b"Line %d behind it" % i) for i in range(4))
+    # Behind the first 4,096 bytes of a page another part of the reader looks for the text.
+    before = text(40, 700, b"Opening") + b"0 0 m 1 1 l S\n" * (400 if far else 1)
+    picture = b"q 90 0 0 90 40 610 cm BI %s\nID %s\nEI Q\n" % (entries, data)
+    space = b"/ColorSpace<</Ink /DeviceRGB>>"
+    path = page(tmp_path / "picture.pdf", before + picture + lines, resources=space)
+    told = ["Opening", *(f"Line {i} behind it" for i in range(4))]
+    for out in (doctwill.load(path).content, passages(path)):
+        assert all(out.count(line) == 1 for line in told)
+        assert "night" not in out
+
+
 @pytest.mark.parametrize("far", [False, True])
 @pytest.mark.parametrize(
     "resource, command",
