@@ -98,11 +98,21 @@ def forms(text):
 
 
 DATE = re.compile(r"[ymdhs]", re.IGNORECASE)
+CONDITION = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)")
+HOLDS = {
+    "<=": Decimal.__le__,
+    ">=": Decimal.__ge__,
+    "<>": Decimal.__ne__,
+    "<": Decimal.__lt__,
+    ">": Decimal.__gt__,
+    "=": Decimal.__eq__,
+}
 
 
 def number_format(code):
-    """What a number format shows: ("plain", decimals or None, percent, letters) or (why it is not used,)."""
-    sections, i = [[]], 0
+    """What each section of a number format shows: ("plain", decimals or None, percent, letters, its parts) or (why it is
+    not used,); and the condition of each section, or None."""
+    sections, conditions, i = [[]], [None], 0
     text = code or "General"
     while i < len(text):
         c = text[i]
@@ -124,9 +134,12 @@ def number_format(code):
                 sections[-1].append(("literal", inside[1:].split("-")[0]))
             elif re.fullmatch(r"h+|m+|s+", inside, re.IGNORECASE):
                 sections[-1].append(("code", inside))
+            elif test := CONDITION.fullmatch(inside.strip()):
+                conditions[-1] = (HOLDS[test[1]], Decimal(test[2]))
             i = j + 1
         elif c == ";":
             sections.append([])
+            conditions.append(None)
             i += 1
         else:
             sections[-1].append(("code", c))
@@ -137,7 +150,7 @@ def number_format(code):
         letters = "".join(c for kind, v in section if kind == "literal" for c in v.casefold() if c.isalpha())
         plain = re.sub("general", "", body, flags=re.IGNORECASE)
         if plain != body or "@" in body:
-            out.append(("plain", None, False, letters))
+            out.append(("plain", None, False, letters, section))
         elif DATE.search(plain):
             out.append(("date",))
         elif "/" in plain or "E" in plain or "e" in plain:
@@ -148,8 +161,65 @@ def number_format(code):
             out.append(("scaled",))
         else:
             _, dot, after = plain.partition(".")
-            out.append(("plain", len(re.findall(r"[0#?]", after)) if dot else 0, "%" in plain, letters))
-    return out
+            places = len(re.findall(r"[0#?]", after)) if dot else 0
+            out.append(("plain", places, "%" in plain, letters, section))
+    if len(out) > 1 and any(kind == "code" and v == "@" for kind, v in sections[-1]):
+        del out[-1], conditions[-1]  # the section for texts
+    return out[:3], conditions[:3]
+
+
+def section_of(value, code):
+    """The section of a number format that shows a value, as spreadsheet programs choose it."""
+    sections, conditions = number_format(code)
+    if len(sections) == 1:
+        return sections[0]
+    first, second = conditions[:2]
+    if not (first or second):
+        return sections[1 if value < 0 else 0]
+    if first and first[0](value, first[1]):
+        return sections[0]
+    if second and second[0](value, second[1]):
+        return sections[1]
+    return sections[(2 if len(sections) > 2 else 0) if first and second else 1]
+
+
+def written(digits, after, parts):
+    """The digits of a number before and after the point in the places of its format, with the signs that stand between
+    them: 8809 under 00"-"00 is 88-09. Digits without a place of their own stand at the first one."""
+    body = "".join(v if kind == "code" else "\0" * len(v) for kind, v in parts)
+    start = re.search("general", body, re.IGNORECASE)
+    if start or "@" in body:
+        at = start.start() if start else body.index("@")
+        whole = "".join(v for _, v in parts)
+        return whole[:at] + digits + ("." + after if after else "") + whole[at + (7 if start else 1) :]
+    point = next((i for i, part in enumerate(parts) if part == ("code", ".")), len(parts))
+    places = [i for i in range(point) if parts[i][0] == "code" and parts[i][1] in "0#?"]
+    grouped = any(parts[i] == ("code", ",") for i in range(places[0], places[-1])) if places else False
+    out, left = [], digits.lstrip("0")
+    count = 0
+    for i in reversed(range(point)):
+        kind, v = parts[i]
+        if i not in places:
+            out.append("" if kind == "code" and v == "," else v[::-1])
+            continue
+        taken = left[-1:] if i != places[0] else left
+        left = left[: len(left) - len(taken)]
+        for digit in reversed(taken or {"0": "0", "?": " "}.get(v, "")):
+            if grouped and count and count % 3 == 0 and digit.isdigit():
+                out.append(",")
+            out.append(digit)
+            count += 1
+    text, rest = "".join(out)[::-1], after
+    if point < len(parts):
+        tail = []
+        for kind, v in parts[point + 1 :]:
+            if kind == "code" and v in "0#?":
+                digit, rest = rest[:1], rest[1:]
+                tail.append("" if v == "#" and not (digit + rest).strip("0") else digit)
+            else:
+                tail.append("" if kind == "code" and v == "," else v)
+        text += "." + "".join(tail)
+    return text
 
 
 BUILTIN = {
@@ -179,11 +249,10 @@ def number_keys(raw, code):
         return None, "", "no number"
     if value == 0:
         return None, "0", "zero"
-    sections = number_format(code)
-    section = sections[1] if value < 0 and len(sections) > 1 else sections[0]
+    section = section_of(value, code)
     if section[0] != "plain":
         return None, raw, section[0]
-    _, decimals, percent, letters = section
+    _, decimals, percent, letters, parts = section
     # As stored, as Python prints it, and as programs round long numbers: to 6 decimals or to so many digits.
     found = {canon(value), canon(Decimal(repr(float(value))))}
     found |= {canon(Decimal(f"{value:.{n - 1}e}")) for n in (7, *range(9, 18))}
@@ -195,14 +264,23 @@ def number_keys(raw, code):
         if abs(value) > Decimal(10) ** 25 or places > 25:
             return None, raw, "size"
         step = Decimal(1).scaleb(-places)
-        rounded = abs(value).quantize(step, "ROUND_HALF_UP", LONG_NUMBERS)
+        # Excel rounds to 15 digits first, so 76.349999999999994 is shown as 76.4; other programs round the number itself.
+        rounded = Decimal(f"{abs(value):.14e}").quantize(step, "ROUND_HALF_UP", LONG_NUMBERS)
         if rounded == 0:
             return None, raw, "zero"
-        found |= {canon(rounded), canon(abs(value).quantize(step, "ROUND_HALF_EVEN", LONG_NUMBERS))}
+        ways = {abs(value).quantize(step, way, LONG_NUMBERS) for way in ("ROUND_HALF_UP", "ROUND_HALF_EVEN")}
+        found |= {canon(x) for x in ways | {rounded} if x}
         shown = f"{rounded.scaleb(2) if percent else rounded:,.{decimals}f}" + ("%" if percent else "")
     keys = {f"n::{n}" for n in found}
     if letters:
         keys |= {f"n:{letters}:{n}" for n in found}
+    plain = shown.replace(",", "").removesuffix("%").partition(".")
+    whole = written(plain[0], plain[2], parts).strip()
+    if key(whole) and forms(whole).isdisjoint(
+        keys
+    ):  # signs or digits of the format stand between or beside the digits
+        keys.add("t:" + key(whole))
+        shown = whole
     return keys, shown, ""
 
 

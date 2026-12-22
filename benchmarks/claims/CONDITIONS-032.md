@@ -494,6 +494,11 @@ is dated where it stands.
         output of one of them. The results say how many there are.
       - *The seeds* of the made-up tables come from commit `c593becd417061138c0c5f03b3b7baa8748b5b78`, with N from 0 to
         99.
+    - *The program repaired on 23 December, 00:58, before any total of any reader:* as a control, LibreOffice wrote 800 of
+      the files as HTML, 200 of each format, and our program read that output like a reader's. It showed that the program
+      did not know two ways in which a worksheet shows a number: with signs of its format between the digits (8809 as
+      `88-09`), and rounded as Excel does it, to 15 digits first (76.349999999999994 as `76.4`). Both are the number "as
+      its number format shows it", so the rule stays as it was. All XLSX and XLSM files were then counted again.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and

@@ -464,6 +464,67 @@ def test_numbers_are_compared_as_stored_and_as_shown():
     assert truth.key("1.23") != truth.key("12.3") and truth.key("1,234") == truth.key("1234")
 
 
+PHONE = r"[<=9999999]###\-####;\(###\)\ ###\-####"
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "text", "wrong"),
+    [
+        ("8809", '0#"-"0#', "88-09", "88-90"),
+        ("2125551234", PHONE, "(212) 555-1234", "212555-1234"),
+        ("5551234", PHONE, "555-1234", "55-51234"),
+        ("31122024", '00"."00"."0000" г."', "31.12.2024 г.", "31.12.2024"),
+        ("12345", r"00000\-0000", "00001-2345", "12345-0000"),
+        ("123", '0" "#" "#', "1 2 3", "1 23"),
+        ("12", '0#" "##" "##', "0  12", "0 0 12"),
+        ("12345", r"_(* ###0\,0_);_(* \(###0\,0\)", "1234,5", "123,45"),
+        ("5", '"Q1 "0', "Q1 5", "Q2 5"),
+        ("5", '"Q1 "General', "Q1 5", "Q2 5"),
+        ("1234567", '"No. 3: "#,##0', "No. 3: 1,234,567", "No. 4: 1,234,567"),
+        ("0.0165", '"40 to 64 ("0.00%")"', "40 to 64 (1.65%)", "40 to 64 (0.0165)"),
+        ("20.5", '0.0" of 100"', "20.5 of 100", "20.5 of 10"),
+        ("20.25", '0.0#0" of 100"', "20.250 of 100", "20.25 100"),
+        ("1234.5", '0"."0', "123.5", "1.235"),
+        ("1500", '0"h"00', "15h00", "1h500"),
+    ],
+)
+def test_a_number_also_counts_with_the_signs_that_its_format_puts_between_the_digits(raw, code, text, wrong):
+    # LibreOffice's output of 400 workbooks showed that this was missing; readers that write 8809 are right as well.
+    keys, shown, why = truth.number_keys(raw, code)
+    assert why == "" and truth.key(shown) == truth.key(text)
+    assert keys & truth.forms(text) and keys & truth.forms(raw)
+    assert not keys & truth.forms(wrong)
+
+
+def test_a_number_is_also_rounded_as_a_spreadsheet_program_does_it():
+    # 76.35 is stored as 76.349999999999994: Excel shows 76.4, a program that rounds the stored number itself 76.3.
+    for raw, code, texts, wrong in (
+        ("76.349999999999994", "0.0", ("76.4", "76.3"), "76.5"),
+        ("0.28499999999999998", "0%", ("29%", "28%"), "30%"),
+        ("27253.294999999998", "#,##0.00", ("27,253.30", "27,253.29"), "27,253.31"),
+        ("0.49999999999999994", "0", ("1",), "0"),
+    ):
+        keys = truth.number_keys(raw, code)[0]
+        assert all(keys & truth.forms(text) for text in texts), raw
+        assert not keys & truth.forms(wrong), raw
+
+
+def test_the_section_of_a_format_that_shows_a_number():
+    scale = '[>=1000000]0.0,,"M";[>=1000]0.0,"K";0.0'
+    assert [truth.number_keys(raw, scale)[2] for raw in ("2500000", "2500", "250")] == [
+        "scaled",
+        "scaled",
+        "",
+    ]
+    assert truth.number_keys("-1.26", "0.0;@")[1] == "1.3"  # the last section is for texts
+    assert truth.number_keys("-5", "dd/mm/yyyy;@")[2] == "date"
+    assert (
+        truth.number_keys("-1.26", "0.0;0.00")[1] == "1.26"
+        and truth.number_keys("1.26", "0.0;0.00")[1] == "1.3"
+    )
+    assert truth.number_keys("5", '[=1]"yes";[=2]"no";0')[1] == "5"
+
+
 # ----------------------------------------------------------------------------------------------- which pairs count
 
 
@@ -1055,7 +1116,7 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
 
 def test_a_number_with_more_digits_than_decimal_keeps():
     keys, shown, why = truth.number_keys("1234567890123456", "0." + "0" * 14)
-    assert "n::1234567890123456" in keys and shown == "1,234,567,890,123,456." + "0" * 14 and not why
+    assert "n::1234567890123456" in keys and shown == "1,234,567,890,123,460." + "0" * 14 and not why
 
 
 def test_a_broken_file_is_an_error():
