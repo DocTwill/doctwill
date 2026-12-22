@@ -19,6 +19,7 @@ pub mod font_dict; // Private module - only used internally by font_dict
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
 pub(crate) mod known_texts;
+mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
 /// references one of the Adobe-Japan1 / Adobe-GB1 / Adobe-CNS1 / Adobe-Korea1
 /// faces (Ryumin-Light, GothicBBB-Medium, STSong-Light, …) without embedding
@@ -40,6 +41,7 @@ mod weight;
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
+pub use page_font::PageFont;
 
 pub use provenance::MappingProvenance;
 pub use truetype_cmap::TrueTypeCMap;

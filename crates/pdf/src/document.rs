@@ -94,7 +94,10 @@ pub(crate) use crate::cache::BoundedEntryCache;
 /// insert-once-read-once — higher-level caches (font caches, xobject stream
 /// cache) serve repeated lookups, so recency is not a useful signal here.
 struct BoundedObjectCache {
-    map: HashMap<ObjectRef, Object>,
+    /// Modified by DocTwill: shared, so that nobody has to copy an object, which
+    /// can be a dictionary with thousands of names, while others wait for the
+    /// cache.
+    map: HashMap<ObjectRef, Arc<Object>>,
     insertion_order: std::collections::VecDeque<ObjectRef>,
     current_bytes: usize,
     max_bytes: usize,
@@ -166,11 +169,12 @@ impl BoundedObjectCache {
         self.insert(key, value);
     }
 
-    fn get(&self, key: &ObjectRef) -> Option<&Object> {
+    fn get(&self, key: &ObjectRef) -> Option<&Arc<Object>> {
         self.map.get(key)
     }
 
-    fn insert(&mut self, key: ObjectRef, value: Object) {
+    fn insert(&mut self, key: ObjectRef, value: impl Into<Arc<Object>>) {
+        let value = value.into();
         let entry_size = Self::estimate_size(&value);
 
         // Don't cache objects that alone exceed the budget
@@ -264,7 +268,7 @@ impl BoundedObjectCache {
         let pinned = std::mem::take(&mut self.pinned);
         self.map.retain(|k, _| pinned.contains(k));
         self.insertion_order.retain(|k| pinned.contains(k));
-        self.current_bytes = self.map.values().map(Self::estimate_size).sum();
+        self.current_bytes = self.map.values().map(|v| Self::estimate_size(v)).sum();
         self.pinned = pinned;
         self.drop_packed();
     }
@@ -2245,7 +2249,7 @@ impl PdfDocument {
                 // Only overwrite entries we'd otherwise have resolved to
                 // Null (the free-entry short-circuit caches Null). Never
                 // clobber a real object loaded through the normal path.
-                match cache.get(&cache_ref) {
+                match cache.get(&cache_ref).map(|known| &**known) {
                     Some(Object::Null) | None => {
                         cache.insert(cache_ref, object);
                         recovered += 1;
@@ -2284,6 +2288,17 @@ impl PdfDocument {
     /// - A circular reference is detected
     /// - The recursion depth limit is exceeded
     pub fn load_object(&self, obj_ref: ObjectRef) -> Result<Object> {
+        self.shared_object(obj_ref).map(Arc::unwrap_or_clone)
+    }
+
+    /// Modified by DocTwill: an object that is in the cache.
+    fn cached_object(&self, id: ObjectRef) -> Option<Arc<Object>> {
+        self.object_cache.lock_or_recover().get(&id).cloned()
+    }
+
+    /// Modified by DocTwill: the same without a copy, for those who only look
+    /// at it.
+    pub(crate) fn shared_object(&self, obj_ref: ObjectRef) -> Result<Arc<Object>> {
         log::debug!("Loading object {} gen {}", obj_ref.id, obj_ref.gen);
 
         // Check recursion depth (per-thread counter; no lock needed)
@@ -2313,8 +2328,7 @@ impl PdfDocument {
         }
 
         // Check cache first (warm path: fully parallel, no serialization).
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             return Ok(cached);
         }
 
@@ -2327,7 +2341,7 @@ impl PdfDocument {
             let guard = self.load_lock.lock_or_recover();
             // Double-checked: another thread may have loaded and cached
             // this object while we were blocked on the guard.
-            if let Some(cached) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
+            if let Some(cached) = self.cached_object(obj_ref) {
                 return Ok(cached);
             }
             Some(guard)
@@ -2369,7 +2383,7 @@ impl PdfDocument {
                         self.object_cache
                             .lock_or_recover()
                             .insert(obj_ref, Object::Null);
-                        return Ok(Object::Null);
+                        return Ok(Arc::new(Object::Null));
                     }
                 }
             }
@@ -2419,8 +2433,8 @@ impl PdfDocument {
             // mis-flag every compressed object's xref slot as free, so
             // sweep the object streams once and recheck the cache.
             self.recover_from_object_streams();
-            if let Some(obj) = self.object_cache.lock_or_recover().get(&obj_ref).cloned() {
-                if !matches!(obj, Object::Null) {
+            if let Some(obj) = self.cached_object(obj_ref) {
+                if !matches!(*obj, Object::Null) {
                     log::debug!("Object {} recovered from object-stream sweep", obj_ref.id);
                     return Ok(obj);
                 }
@@ -2435,7 +2449,7 @@ impl PdfDocument {
             self.object_cache
                 .lock_or_recover()
                 .insert(obj_ref, Object::Null);
-            return Ok(Object::Null);
+            return Ok(Arc::new(Object::Null));
         }
 
         // Mark as being resolved (per-thread cycle detection)
@@ -2473,7 +2487,7 @@ impl PdfDocument {
                 self.object_cache
                     .lock_or_recover()
                     .insert(obj_ref, Object::Null);
-                Ok(Object::Null)
+                Ok(Arc::new(Object::Null))
             }
         }
     }
@@ -2590,8 +2604,7 @@ impl PdfDocument {
         }
 
         // If already in object cache, check directly
-        let cached_opt = self.object_cache.lock_or_recover().get(&obj_ref).cloned();
-        if let Some(cached) = cached_opt {
+        if let Some(cached) = self.cached_object(obj_ref) {
             let is_form = cached
                 .as_dict()
                 .and_then(|d| d.get("Subtype"))
@@ -2632,7 +2645,7 @@ impl PdfDocument {
     }
 
     /// Load an uncompressed object (Type 1 xref entry).
-    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Object> {
+    fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Arc<Object>> {
         self.load_uncompressed_object_impl(obj_ref, offset, false)
     }
 
@@ -3206,7 +3219,7 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         offset: u64,
         already_corrected: bool,
-    ) -> Result<Object> {
+    ) -> Result<Arc<Object>> {
         // ISO 32000-1 §7.3.10: the header ends with the keyword obj. The
         // dictionary can follow immediately, including on a CR-only line.
         // Never decode a potentially multi-megabyte line to read two numbers.
@@ -3330,9 +3343,10 @@ impl PdfDocument {
         self.settle_filters(&mut obj);
 
         // Cache the object
+        let obj = Arc::new(obj);
         self.object_cache
             .lock_or_recover()
-            .insert(obj_ref, obj.clone());
+            .insert(obj_ref, Arc::clone(&obj));
 
         Ok(obj)
     }
@@ -3349,7 +3363,7 @@ impl PdfDocument {
         obj_ref: ObjectRef,
         stream_obj_num: u32,
         _index_in_stream: u16,
-    ) -> Result<Object> {
+    ) -> Result<Arc<Object>> {
         use crate::objstm::unpack;
 
         log::debug!(
@@ -3398,7 +3412,7 @@ impl PdfDocument {
                     self.object_cache
                         .lock_or_recover()
                         .insert(obj_ref, Object::Null);
-                    return Ok(Object::Null);
+                    return Ok(Arc::new(Object::Null));
                 }
             };
 
@@ -3459,25 +3473,16 @@ impl PdfDocument {
         let objects_map = unpacked.objects();
         drop(unpacked);
 
-        // Extract the requested object
-        let obj = match objects_map.get(&obj_ref.id) {
-            Some(o) => o.clone(),
-            None => {
-                // PDF Spec §7.3.10: treat as null
-                log::warn!(
-                    "Object {} not found in object stream {}, treating as Null",
-                    obj_ref.id,
-                    stream_obj_num
-                );
-                Object::Null
-            }
-        };
-
+        let mut requested = None;
         // Cache all objects from the stream for future access
         // IMPORTANT: Only cache objects whose xref entry points to THIS stream.
         // In incremental updates, the same object number may exist in multiple streams,
         // and we must not cache a stale version from an older stream.
         for (obj_num, object) in objects_map {
+            let object = Arc::new(object);
+            if obj_num == obj_ref.id {
+                requested = Some(Arc::clone(&object));
+            }
             let cache_ref = ObjectRef::new(obj_num, 0);
             let should_cache = if let Some(entry) = self.xref.get(obj_num) {
                 // Only cache if the xref says this object belongs to this stream
@@ -3500,7 +3505,15 @@ impl PdfDocument {
             }
         }
 
-        Ok(obj)
+        Ok(requested.unwrap_or_else(|| {
+            // PDF Spec §7.3.10: treat as null
+            log::warn!(
+                "Object {} not found in object stream {}, treating as Null",
+                obj_ref.id,
+                stream_obj_num
+            );
+            Arc::new(Object::Null)
+        }))
     }
 
     /// Modified by DocTwill: parse one object of a stream that the xref table
@@ -3510,7 +3523,7 @@ impl PdfDocument {
         stream: &crate::objstm::Unpacked,
         obj_ref: ObjectRef,
         stream_obj_num: u32,
-    ) -> Object {
+    ) -> Arc<Object> {
         let Some(object) = stream.object(obj_ref.id) else {
             // PDF Spec §7.3.10: treat as null
             log::warn!(
@@ -3518,11 +3531,12 @@ impl PdfDocument {
                 obj_ref.id,
                 stream_obj_num
             );
-            return Object::Null;
+            return Arc::new(Object::Null);
         };
+        let object = Arc::new(object);
         self.object_cache
             .lock_or_recover()
-            .insert(ObjectRef::new(obj_ref.id, 0), object.clone());
+            .insert(ObjectRef::new(obj_ref.id, 0), Arc::clone(&object));
         object
     }
 
@@ -11941,7 +11955,7 @@ impl PdfDocument {
         page_index: usize,
         appearance: Option<ObjectRef>,
         spans: &mut Vec<crate::layout::TextSpan>,
-        fonts: &[Option<Arc<crate::fonts::FontInfo>>],
+        fonts: &[Option<crate::fonts::PageFont>],
     ) {
         if !spans.iter().any(|s| s.text.contains('\u{fffd}')) {
             return;
@@ -21340,6 +21354,20 @@ pub(crate) mod tree_tests {
             assert_eq!(kept(), [false, true, false]);
             assert_eq!([4, 5, 6].map(read), expected);
         }
+    }
+
+    #[test]
+    fn an_object_is_looked_at_without_a_copy() {
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 0/Kids[]>>".into(),
+            "<</A 1>>".into(),
+        ]);
+        let look = |id| doc.shared_object(ObjectRef::new(id, 0)).unwrap();
+        let first = look(3);
+        assert!(Arc::ptr_eq(&first, &look(3)));
+        assert_eq!(doc.load_object(ObjectRef::new(3, 0)).unwrap(), *first);
+        assert_eq!(*look(9), Object::Null);
     }
 
     #[test]
