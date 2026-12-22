@@ -262,14 +262,14 @@ def test_what_is_hidden_says_so():
             assert found.sheets[0].hidden_rows == (2, 3, 5, 8)
 
 
-def note(row, column, number, words):
+def note(row, column, number, words, author="Ann"):
     """The object of a note, its text, and the cell that it belongs to."""
     return [
         (0x005D, struct.pack("<HHHHH16x", 0x15, 0x12, 0x19, number, 0)),
         (0x01B6, struct.pack("<HHHHHHHI", 0, 0, 0, 0, 0, len(words), 16, 0)),
         (0x003C, b"\1" + words.encode("utf-16-le")),
         (0x003C, bytes(16)),
-        (0x001C, struct.pack("<HHHH", row, column, 0, number) + text("Ann") + b"\0"),
+        (0x001C, struct.pack("<HHHH", row, column, 0, number) + text(author) + b"\0"),
     ]
 
 

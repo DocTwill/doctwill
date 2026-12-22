@@ -11,7 +11,9 @@ use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
 use doctwill_core::{
     Builder, Error, Kind, Merge, ParentCell, Result, Source,
-    scripts::{self, Script},
+    emphasis::{self, Look, Part},
+    marks,
+    scripts::Script,
 };
 use roxmltree::Node;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -51,7 +53,7 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
     // Word prints endnotes at the end.
     let endnotes = std::mem::take(&mut reader.endnotes);
     for text in endnotes {
-        out.block(&text, Kind::Text, Source::Document, None)?;
+        out.prose(&text, Kind::Text, Source::Document, None)?;
     }
 
     // Emit active footers once (deduplicated, suppressing page-number-only margins).
@@ -389,7 +391,7 @@ impl WordMl {
     /// Word shows footnotes and comments beside the text that refers to them.
     fn write_aside(&mut self, out: &mut Builder) -> Result<()> {
         for text in std::mem::take(&mut self.aside) {
-            out.block(&text, Kind::Text, Source::Document, None)?;
+            out.prose(&text, Kind::Text, Source::Document, None)?;
         }
         Ok(())
     }
@@ -724,7 +726,7 @@ impl WordMl {
                             self.aside.push(note);
                         }
                         pieces.push(Piece {
-                            text: format!("[^{id}]"),
+                            text: marks::own(&format!("[^{id}]")),
                             style: RunStyle::default(),
                             link: None,
                         });
@@ -778,7 +780,7 @@ impl WordMl {
                     self.collect_plain_para(ch, pv, None, &mut pieces, depth + 1);
                     let line = format_pieces(&pieces);
                     if !line.trim().is_empty() {
-                        lines.push(scripts::tagged(line.trim()).into_owned());
+                        lines.push(line.trim().to_owned());
                     }
                 }
                 name if matches!(name, "tbl" | "tr" | "tc") || wraps(ch) => {
@@ -828,7 +830,6 @@ impl WordMl {
         }
         let body = format_pieces(pieces);
         pieces.clear();
-        let body = scripts::tagged(&body);
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Ok(false);
@@ -836,12 +837,12 @@ impl WordMl {
         let source = Source::Element {
             element: element_id,
         };
-        let text = format!("{}{trimmed}", list_prefix.unwrap_or_default());
+        let text = marks::own(list_prefix.unwrap_or_default()) + trimmed;
         if let Some(level) = heading {
-            let hashes = "#".repeat(usize::from(level.clamp(1, 6)));
-            out.block(&format!("{hashes} {text}"), Kind::Heading, source, None)?;
+            let hashes = "#".repeat(usize::from(level.clamp(1, 6))) + " ";
+            out.prose(&(marks::own(&hashes) + &text), Kind::Heading, source, None)?;
         } else {
-            out.block(&text, Kind::Text, source, None)?;
+            out.prose(&text, Kind::Text, source, None)?;
         }
         Ok(true)
     }
@@ -1286,67 +1287,33 @@ fn collect_sect_margins<'a>(
     }
 }
 
-/// Markdown for the runs of a paragraph, with the marks of [`scripts`] around raised and lowered text.
+/// The text of a paragraph with its marks.
 fn format_pieces(pieces: &[Piece]) -> String {
-    // Merge adjacent pieces with identical style and hyperlink before wrapping.
-    let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
-    for p in pieces {
-        if p.text.is_empty() {
-            continue;
+    let mut parts = Vec::with_capacity(pieces.len());
+    for group in pieces.chunk_by(|one, two| one.link == two.link) {
+        let before = parts.len();
+        for piece in group {
+            if marks::marked(&piece.text) {
+                parts.push(Part::Mark(marks::parts(&piece.text).0));
+                continue;
+            }
+            let from = parts.len();
+            let look = Look {
+                bold: piece.style.bold,
+                italic: piece.style.italic,
+                strike: piece.style.strike,
+            };
+            parts.push(Part::Words(piece.text.as_str().into(), look));
+            if let Some([open, close]) = piece.style.script.map(Script::tags) {
+                emphasis::wrap(&mut parts, from, open, close);
+            }
         }
-        let text = match p.style.script.filter(|_| !p.text.trim().is_empty()) {
-            Some(script) => script.mark(&p.text),
-            None => p.text.clone(),
-        };
-        let style = RunStyle {
-            script: None,
-            ..p.style
-        };
-        if let Some(last) = merged.last_mut()
-            && last.style == style
-            && last.link == p.link
-        {
-            last.text.push_str(&text);
-        } else {
-            merged.push(Piece {
-                text,
-                style,
-                link: p.link.clone(),
-            });
+        if let Some(url) = &group[0].link {
+            let label: String = group.iter().map(|piece| piece.text.as_str()).collect();
+            if label.trim() != url.trim() {
+                emphasis::wrap(&mut parts, before, "[", format!("]({url})"));
+            }
         }
     }
-    let mut out = String::new();
-    for p in merged {
-        let mut s = p.text;
-        let leading = s.len() - s.trim_start().len();
-        let trailing = s.trim_end().len();
-        if leading >= trailing {
-            out.push_str(&s);
-            continue;
-        }
-        let pre = &s[..leading];
-        let post = &s[trailing..];
-        let core = s[leading..trailing].to_owned();
-        let mut wrapped = core;
-        if p.style.strike {
-            wrapped = format!("~~{wrapped}~~");
-        }
-        if p.style.bold && p.style.italic {
-            wrapped = format!("***{wrapped}***");
-        } else if p.style.bold {
-            wrapped = format!("**{wrapped}**");
-        } else if p.style.italic {
-            wrapped = format!("*{wrapped}*");
-        }
-        if let Some(url) = &p.link
-            && wrapped.trim() != url.trim()
-        {
-            wrapped = format!("[{wrapped}]({url})");
-        }
-        out.push_str(pre);
-        out.push_str(&wrapped);
-        out.push_str(post);
-        s.clear();
-    }
-    out
+    emphasis::join(parts)
 }

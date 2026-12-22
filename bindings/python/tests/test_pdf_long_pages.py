@@ -53,3 +53,22 @@ def test_a_text_object_uses_the_values_of_an_earlier_one(tmp_path: Path, first: 
     assert long.content == short.content
     words = [w for w in long.content.split() if w in ("Alpha", "Bravo", "Charlie", "Delta")]
     assert words == ["Alpha", "Bravo", "Charlie", "Delta"] * 7
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "QUATRE DOMAINES ET DES MISSIONS",
+        "The office will speak to the press at 5:30 p.m. ET on Friday.",
+        "The commands BT and ET stand around a text, and Do calls a form.",
+    ],
+    ids=["heading", "time", "commands"],
+)
+@pytest.mark.parametrize("last", [False, True], ids=["before-the-drawing", "after-it"])
+def test_a_word_that_is_also_a_command_ends_no_text(tmp_path: Path, line: str, last: bool) -> None:
+    text = f"BT /F1 10 Tf 14 TL 72 740 Td ({line}) Tj T* (The bridge stays closed until noon.) Tj ET\n"
+    short = doctwill.load(page(tmp_path, "short", text))
+    long = doctwill.load(page(tmp_path, "long", DRAWING + text if last else text + DRAWING))
+    assert long.content == short.content
+    assert line in long.content and "The bridge stays closed until noon." in long.content
+    assert not long.warnings
