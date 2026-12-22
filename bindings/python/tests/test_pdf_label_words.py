@@ -85,6 +85,26 @@ def test_the_lines_of_addresses_are_no_table(tmp_path, font):
     assert all(line in content for line in lines)
 
 
+@pytest.mark.parametrize(
+    ("font", "size", "more"), [("Courier", 9, 0), ("Helvetica", 11, 2), ("Times-Roman", 11, 2)]
+)
+def test_lines_that_are_painted_word_by_word_are_no_table(tmp_path, font, size, more):
+    """One blank parts the words of most lines. Two lines have more, as where text fills a line."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(font, size)
+    lines = ["Upper Farrow Mill", "East Barrow Dock", "North Quay House", "Old Denham Road"]
+    lines += ["Port Elsdon Lane", "West Garton Hall", "New Hexham Yard", "Lower Corley Inn"]
+    for i, line in enumerate(lines):
+        x = 60
+        for word in line.split():
+            canvas.drawString(x, 700 - 1.6 * size * i, word)
+            x += canvas.stringWidth(word + " ", font, size) + more * (i % 4 == 1)
+    canvas.save()
+    content = doctwill.load(tmp_path / "a.pdf").content
+    assert tables(content) == []
+    assert " ".join(lines) in " ".join(content.split())
+
+
 def test_a_run_that_several_cells_share_is_not_repeated_below_the_table(tmp_path):
     rows = numbers(TOWNS)
     content = page(tmp_path / "a.pdf", rows, joined=(2, 3, 5))
