@@ -46,6 +46,28 @@ fn table_rows_become_their_cells() {
 
 /// They tell rows apart and not what a table is about.
 #[test]
+fn rows_of_a_markdown_file_can_have_bars_without_spaces() {
+    let tail = "\ncat a.log|sort|uniq -c\nEnd";
+    for (table, expected) in [
+        (
+            "| Part | Steel |\n|---|---|\n|Seal|grade 4|\n|Shaft|grade 5|",
+            "Part  Steel\nSeal  grade 4\nShaft  grade 5",
+        ),
+        (
+            "Part|Steel\n---|---\nSeal|grade 4",
+            "Part  Steel\nSeal  grade 4",
+        ),
+    ] {
+        assert_eq!(index_rows(table), expected);
+        // The table ends at the empty line.
+        assert_eq!(
+            index_rows(&format!("{table}\n{tail}")),
+            format!("{expected}{tail}")
+        );
+    }
+}
+
+#[test]
 fn amounts_in_the_cells_of_a_table_are_left_out() {
     for (text, expected) in [
         (

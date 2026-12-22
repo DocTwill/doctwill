@@ -5,7 +5,7 @@
 //! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
-use crate::{Builder, Document, Kind};
+use crate::{Builder, Document, Format, Kind};
 use std::{borrow::Cow, collections::HashMap};
 
 impl Builder {
@@ -46,16 +46,26 @@ impl Document {
         let last = self.blocks.get(end.checked_sub(1)?)?;
         let text = self.content.get(block.start..last.end)?;
         Some(match block.kind {
-            Kind::TableHeader | Kind::TableRow => rows(text),
+            Kind::TableHeader | Kind::TableRow => self.plain_rows(text),
             _ => text.into(),
         })
+    }
+
+    /// Table rows of this document as the file has them. Those of a Markdown file are the lines of
+    /// their author, and each sign in them stays.
+    #[doc(hidden)]
+    pub fn plain_rows<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        match self.metadata.format {
+            Format::Md => text.into(),
+            _ => rows(text),
+        }
     }
 }
 
 /// Table rows that DocTwill wrote in Markdown, each cell as the file has it. Two marks that say
 /// something stay. A bar inside a cell keeps its backslash: without it the row would have one cell
 /// more. `<br>` is a line break of the cell. Rows in HTML, and the lines around them, stay as they are.
-pub fn rows(text: &str) -> Cow<'_, str> {
+fn rows(text: &str) -> Cow<'_, str> {
     if !text.contains(['\\', '&', '<']) {
         return text.into();
     }
