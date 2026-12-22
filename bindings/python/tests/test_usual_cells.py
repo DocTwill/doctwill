@@ -13,8 +13,8 @@ writer = pytest.importorskip("xlsxwriter")
 STRINGS = "xl/sharedStrings.xml"
 
 
-def made():
-    """A sheet of four hundred rows with cells of each kind."""
+def made(rows=400):
+    """A sheet with cells of each kind."""
     data = io.BytesIO()
     with writer.Workbook(data, {"in_memory": True}) as book:
         sheet = book.add_worksheet("Pumps")
@@ -24,7 +24,7 @@ def made():
         bold = book.add_format({"bold": True})
         heads = ["Name", "Since", "Share", "Time", "Price", "Twice", "Open", "Team", "Note", "LEAK"]
         sheet.write_row("A1", heads, bold)
-        for row in range(1, 400):
+        for row in range(1, rows):
             sheet.write_string(row, 0, f"Pump {row % 37} <&> \u00e9")
             for column, look in enumerate(looks, 1):
                 sheet.write_number(row, column, row * 1.25 + column, look)
@@ -103,6 +103,29 @@ def test_all_kinds_of_cells(tmp_path):
 def test_one_cell_of_another_form(tmp_path, old, new):
     content, *_ = compared(changed(made(), SHEET, old, new), tmp_path / "pumps.xlsx")
     assert f"{298 * 1.25 + 4:,.2f}" in content and f"{398 * 1.25 + 4:,.2f}" in content
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("", ""),
+        (r'<c r="E2300" s="\d+">', '<c r="E2300" s="999">'),
+        (r'(<c r="E2300" s="\d+">)<v>[^<]*</v>', r"\g<1><v/>"),
+        # What stops the quick reader late: a text that the table does not hold
+        (r'(<c r="A2300" t="s"><v>)\d+<', r"\g<1>99999<"),
+        (r'<c r="A2300"', "<c"),
+        (r'<row r="2300"[^>]*>', '<row r="2300" hidden="1">'),
+        (r'<row r="2300"[^>]*>', '<!-- --><row r="2300">'),
+    ],
+)
+def test_a_sheet_that_several_threads_read(tmp_path, old, new):
+    files = made(2500)
+    assert len(files[SHEET]) > 800_000
+    if old:
+        files = changed(files, SHEET, old, new)
+    content, *_ = compared(files, tmp_path / "pumps.xlsx")
+    rows = [content.index(f"| {row * 1.25 + 4:,.2f} |") for row in range(1, 2500) if row not in (7, 2299)]
+    assert rows == sorted(rows)
 
 
 @pytest.mark.parametrize("old,new", [("E300", "E299"), ("E300", "E301"), ("A300", "A12"), ("A300", "B300")])
