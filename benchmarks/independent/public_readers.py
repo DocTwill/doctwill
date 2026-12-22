@@ -43,7 +43,7 @@ class Process(timing_run().Worker):
         self.log = open(log, "a")  # noqa: SIM115 - kept open as long as the process lives
         self.proc = subprocess.Popen(
             [
-                str(Path(envs).absolute() / engine / "bin/python"),
+                str(Path(envs).absolute() / engine.split("-")[0] / "bin/python"),
                 "-I",
                 str(HERE / "public_worker.py"),
                 engine,

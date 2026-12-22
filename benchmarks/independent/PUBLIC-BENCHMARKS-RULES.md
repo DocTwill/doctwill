@@ -1,7 +1,7 @@
 # Rules for three public benchmarks, written before the first run
 
-Written on 22 December 2026, 21:34 Taipei time, before DocTwill or any other reader had read a single file of these benchmarks. The commit that
-adds this page also holds the adapters. Later changes are in the history of this file, and
+Written on 22 December 2026, 21:34 Taipei time, before DocTwill or any other reader had read a single file of these
+benchmarks. The commit that adds this page also holds the adapters. Later changes are in the history of this file, and
 [the page of results](PUBLIC-BENCHMARKS.md) names each one.
 
 DocTwill's makers wrote this page and the adapters. The benchmarks, their reference texts and their scorers are other
@@ -99,4 +99,103 @@ gives the number found. If there are any, it also gives all scores without them.
 
 ## Office Comprehension Benchmark (Microsoft)
 
-Its rules follow on this page, before the first question is answered.
+Written on 22 December 2026, 22:01 Taipei time, before a reader had read one of its files and before the model had seen
+one of its questions. The adapter is [office_comprehension.py](office_comprehension.py).
+
+**What it is.** Microsoft's [benchmark](https://github.com/microsoft/OfficeComprehensionBench) asks questions about
+Word, Excel and PowerPoint files. A language model answers from the text of the file, and a second call to a model
+judges each claim that a right answer has to make. For open models the makers give a program that takes the text from
+Apache Tika. We put the texts of the other readers in the place of Tika's. Everything else stays equal, so the
+benchmark compares the readers here, and not the models.
+
+| | |
+|---|---|
+| Programs | commit `af9a3e15b36718fa049193ca93bf226df0a9a1ea`, MIT licence |
+| Questions | data set [microsoft/OfficeComprehensionBenchmark](https://huggingface.co/datasets/microsoft/OfficeComprehensionBenchmark), `f0af07f52481e7b2ad7381fcbbfd6c7a5204841d`, CDLA-Permissive-2.0 |
+| Model that answers | Qwen3.8 Flash Next, Unsloth's 4-bit file UD-IQ4_XS, on our own server, temperature 0, no thinking |
+| Model that judges | the same |
+
+**Not comparable with the makers' own list.** They let other models answer and judge, and they have all files.
+
+### Which questions are asked
+
+Of the 898 public questions of the File Fidelity track, those whose file can be had without an account: **763
+questions with 1,118 claims on 211 files.**
+
+| | Questions | Claims | Files | Not asked, because their file is missing |
+|---|---:|---:|---:|---:|
+| Word | 349 | 442 | 65 | 34 |
+| Excel (with 62 CSV files and an XLSM) | 277 | 499 | 113 | 0 |
+| PowerPoint | 137 | 177 | 33 | 101 |
+
+- 108 questions need a file that the makers convert from PDF or HTML with a service of Adobe that asks for an account.
+  They are not asked.
+- The other files come from the addresses that the makers name, with their own download program. Addresses that no
+  longer answered were looked up in the Internet Archive: 34 files, each in a copy older than the data set. 27
+  questions stay without their file. The makers publish no checksums, so nobody can tell whether each file is still the
+  one they had.
+- **The Domain track is not asked.** That was decided before any score: 49 of its 120 questions have their file, on 15
+  files, which is too few to compare six readers.
+
+### The readers
+
+Tika, Xberg, MarkItDown and Docling in the versions and settings above, and DocTwill twice. PyMuPDF4LLM reads no Office
+files and does not appear.
+
+| Text | Call |
+|---|---|
+| Apache Tika 3.3.1 | the makers' own `tika_parser.py`, unchanged, with a Tika server of this version |
+| DocTwill 0.3.2, `load()` | `load(path).content` |
+| DocTwill 0.3.2, `ingest()` | `convert(path, to="chunks")`, the passages of `ingest()`: all of them in their order, each with its `cite` line and its `text` |
+| Xberg 1.5.5, MarkItDown 0.1.10, Docling 2.159.0 | the calls above |
+
+None of them uses a model for these files. Docling's layout and table models are for PDFs and pictures.
+
+### How a text is handed over
+
+- **The makers' block, system prompt and user prompt**, word for word: the file's name, the facts about the file, the
+  text, then the question. The system prompt says for every reader that the text comes from Apache Tika, and it explains
+  the marks that Tika's text has. That can only help Tika. Nothing tells the model which reader made a text.
+- **Facts about the file.** The makers print title, author, type and the numbers of pages, slides and words before
+  Tika's text. The other readers get the same lines, as far as the same call returns the facts.
+- **Long texts.** Every text is cut at 100,000 tokens of the answering model, back to the end of the line, with the
+  makers' own note that the rest was left out. The makers cut at 200,000 characters. That is about 45,000 tokens of
+  prose, and between 62,000 and 189,000 tokens of the CSV files here (median 122,000). The page says how often each
+  reader is cut.
+- **Failures.** A file has 300 seconds and 32 GiB. A reader that fails, or gives an empty text, has met none of the
+  claims on that file. The model is not asked then, because "the text does not say" is the right answer to some
+  questions.
+- An answer has at most 2,048 tokens, as in the makers' program. An empty answer is asked for up to three times. A
+  request that the server does not answer is sent again and never counted against a reader.
+
+### How an answer is judged
+
+- **The makers' judge prompt** (`eval_prompt.md`), unchanged, at temperature 0, **one call for each claim**. The
+  functions of `multi_llm_evaluator.py` fill it in and read its answer. The makers' program for a single judge fills in
+  names that do not stand in this prompt, so its judge would see neither the answer nor the claim. We do not use it.
+- **Blind.** The judge sees the question, the answer and the claim. No reader's name is in a request or in its number.
+  Requests with the same words are sent once.
+- **The score** is the makers' formula, `calculate_categorized_accuracy_metrics`: the mean over the questions of the
+  share of claims met. There is one table for each format and no mean over the formats.
+- **Intervals.** 95% intervals come from drawing the files of a format again 10,000 times with replacement. The same is
+  done for the difference between DocTwill and each other reader.
+
+### Is the judge good enough?
+
+The judge is a small model, so it is tested twice, and the page gives both results.
+
+1. **Before the first answer.** 79 questions with 100 claims were drawn by lot. The public data hold no reference
+   answers, so we wrote a right answer to each question from the claims, in other words, and a wrong one, in which the
+   fact that decides is changed ([office_judge_test.jsonl](office_judge_test.jsonl)). Each claim is judged on the right
+   answer, on the wrong one, and on the right answer to another question of the same format. If the judge accepts fewer
+   than 90% of the right ones, or more than 10% of those to another question, the run does not start.
+2. **After the run.** 150 verdicts are drawn by lot, in equal parts over readers and formats. Claude Opus 5.6, the model
+   that also wrote this adapter, reads question, claim and answer without the reader's name and without the verdict, and
+   decides. If the judge differs in more than 5 of 100, the page says so beside the scores.
+
+### The run
+
+- Each reader reads each file once. Then the files are taken in an order by lot. All six texts of a file are asked and
+  judged before the next file. If the run is broken off, the files that are done for all readers count, and the page
+  says how many.
+- The program was tested on four made-up files and five made-up questions only.

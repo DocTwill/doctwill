@@ -71,3 +71,75 @@ def test_the_four_means_are_read_wherever_they_stand(tmp_path):
     path = tmp_path / "evaluation.json"
     path.write_text(json.dumps({"metrics": {"score": dict.fromkeys(found.MEANS, 0.5)}, "documents": []}))
     assert found.means(path) == dict.fromkeys(found.MEANS, 0.5)
+
+
+office = module("office_comprehension")
+
+
+class Words:
+    """A tokenizer that counts words, for the cut."""
+
+    def encode(self, text, add_special_tokens):
+        import re
+
+        found = list(re.finditer(r"\S+", text))
+        return type("Found", (), {"ids": found, "offsets": [m.span() for m in found]})
+
+
+def test_every_text_is_cut_at_the_same_number_of_tokens_and_at_the_end_of_a_line():
+    text = "\n".join("one two three" for _ in range(100))
+    assert office.cut(text, Words(), limit=300) == (text, False, 300)
+    short, was_cut, tokens = office.cut(text, Words(), limit=200)
+    assert was_cut and tokens == 200
+    assert short == "\n".join("one two three" for _ in range(66)) + office.OMITTED
+    assert office.cut("a b", Words(), more=True) == (
+        "a b" + office.OMITTED,
+        True,
+        2,
+    )  # Tika broke off by itself
+
+
+def test_only_the_named_parts_of_the_makers_program_are_loaded(tmp_path):
+    path = tmp_path / "theirs.py"
+    path.write_text(
+        "import no_such_package\nWORDS = 'a'\nraise SystemExit\ndef twice(x: Nothing) -> No:\n    return WORDS + x\n"
+    )
+    assert office.makers(path, "WORDS", "twice").twice("b") == "ab"
+
+
+class Server:
+    """A model that answers with the last word, and counts how often it is asked."""
+
+    def __init__(self):
+        self.asked = 0
+
+    def ask(self, messages):
+        self.asked += 1
+        return {"text": messages[-1]["content"].split()[-1], "finish": "stop"}
+
+
+def test_a_second_start_goes_on_behind_the_last_whole_answer(tmp_path):
+    path, server = tmp_path / "answers.jsonl", Server()
+    tasks = [{"id": f"v{i}", "prompt": f"say {i}"} for i in range(5)]
+    office.send(tasks[:3], path, server, office.as_messages)
+    with open(path, "a") as f:
+        f.write('{"id": "v3", "te')  # the machine stopped in the middle of a line
+    found = office.send(tasks, path, server, office.as_messages, parallel=2)
+    assert [found[t["id"]]["text"] for t in tasks] == list("01234")
+    assert server.asked == 5 and len(office.rows(path)) == 5
+
+
+def test_equal_requests_for_the_judge_are_one_and_name_no_reader():
+    a, b = office.verdict_task("the same words"), office.verdict_task("the same words")
+    assert a == b and set(a) == {"id", "prompt"} and a["id"] != office.verdict_task("others")["id"]
+
+
+def test_the_interval_of_a_difference_is_narrow_when_readers_fail_on_the_same_files():
+    asked = {str(i): {"format": "Word", "file": str(i // 2)} for i in range(200)}
+    met = {("doctwill", k): [int(k) % 4 < 2] for k in asked}
+    met |= {("tika", k): [int(k) % 4 < 2 and int(k) > 9] for k in asked}
+    found = office.intervals(asked, met, ["doctwill", "tika"], draws=500)["Word"]
+    low, high = found["tika"]["own"]
+    assert low < 47 < high and high - low > 15
+    gap, low, high = found["tika"]["gap"]
+    assert gap == pytest.approx(3) and 0 <= low < 3 < high < 8

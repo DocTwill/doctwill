@@ -1,6 +1,6 @@
 """One reader for the public benchmarks: a file per request, run with `python -I` in that reader's own environment.
 
-  <env>/bin/python -I benchmarks/independent/public_worker.py ENGINE --form markdown|parsebench
+  <env>/bin/python -I benchmarks/independent/public_worker.py ENGINE --form markdown|parsebench|office
 
 Requests arrive on stdin as JSON lines, `{"path": ..., "save": ...}`. The worker makes one call to the reader, with the
 settings of the timing run (benchmarks/speed/worker.py, whose code it uses), writes what the reader returned to `save`
@@ -15,6 +15,11 @@ well, what ParseBench 2 can score: the text, and the places on the page where th
   pymupdf4llm   `to_markdown(page_chunks=True, table_output="html")`, the call of ParseBench's own code, with OCR off
   tika, markitdown   the text only; they give no places
 
+`office` is for Microsoft's Office Comprehension Benchmark (office_comprehension.py): the first million characters of the
+text, its full length, and the facts about the file that the makers' program puts before Tika's text (title, author,
+number of slides and so on), as far as the same call returns them. `doctwill-ingest` is `ingest()`: every passage in
+order as `convert(path, to="chunks")` gives it, a line with its place in the file and then its text.
+
 Docling runs on `--threads` threads (4, its own default), because several readers run side by side here.
 """
 
@@ -24,6 +29,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -169,14 +175,111 @@ def places(engine, speed, device):
     return lambda path: {"text": plain(convert(path))}
 
 
+FACTS = (  # the fields that the makers' program prints, by its own names (`_METADATA_KEYS_OF_INTEREST`)
+    "dc:title",
+    "dc:creator",
+    "Content-Type",
+    "csv:delimiter",
+    "xmpTPg:NPages",
+    "meta:page-count",
+    "meta:slide-count",
+    "meta:word-count",
+    "Application-Name",
+)
+CHARACTERS = 1_000_000  # more than any text keeps after the cut at the same number of tokens
+
+
+def named(**facts):
+    """The facts that a reader gave, under the makers' names and in their order."""
+    found = {key: facts.get(re.sub(r"\W", "_", key).lower()) for key in FACTS}
+    return {
+        k: ", ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v) for k, v in found.items() if v
+    }
+
+
+def office(engine, speed, device):
+    """The reader's one call for an Office file: a function from the path to its text and the facts beside it."""
+    if engine == "doctwill":
+        from doctwill import Loader
+
+        loader = Loader()
+
+        def read(path):
+            doc = loader.load(path)
+            meta, own = doc.metadata, doc.metadata.get("properties") or {}
+            return doc.content, named(
+                dc_title=own.get("title"),
+                dc_creator=own.get("author"),
+                content_type=meta.get("format"),
+                csv_delimiter=meta.get("delimiter"),
+                meta_slide_count=meta.get("slide_count"),
+            )
+
+        return read
+    if engine == "doctwill-ingest":
+        import doctwill
+
+        def read(path):
+            chunks = doctwill.convert(path, to="chunks")
+            about = chunks[0]["packet"].get("document") or {} if chunks else {}
+            return "\n\n".join(f"[{c['cite']}]\n{c['text']}" for c in chunks), named(
+                dc_title=about.get("title")
+            )
+
+        return read
+    if engine == "xberg":
+        import asyncio
+
+        import xberg
+
+        loop = asyncio.new_event_loop()
+        config = xberg.ExtractionConfig(output_format="markdown", disable_ocr=True, use_cache=False)
+
+        def read(path):
+            result = loop.run_until_complete(xberg.extract({"kind": "uri", "uri": str(path)}, config=config))
+            if result.errors or len(result.results) != 1:
+                raise ValueError("Incomplete Xberg result")
+            found = result.results[0]
+            meta = found.metadata
+            kind = meta.format if isinstance(meta.format, dict) else {}
+            more = meta.additional or {}
+            return found.content, named(
+                dc_title=meta.title,
+                dc_creator=meta.authors or meta.created_by,
+                content_type=getattr(found, "mime_type", None),
+                csv_delimiter=kind.get("delimiter"),
+                meta_page_count=more.get("page_count"),
+                meta_slide_count=kind.get("slide_count") or more.get("slide_count"),
+                meta_word_count=more.get("word_count"),
+                application_name=more.get("application"),
+            )
+
+        return read
+    if engine == "markitdown":
+        from markitdown import MarkItDown
+
+        md = MarkItDown(enable_plugins=False)
+
+        def read(path):
+            found = md.convert_local(str(path))
+            return found.markdown, named(dc_title=found.title)
+
+        return read
+    convert, _ = speed.converter(engine, device)
+    return lambda path: (plain(convert(path)), {})
+
+
 def plain(answer):
     return answer[0] if isinstance(answer, tuple) else answer  # Docling's converter also says what it lost
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("engine", choices=("doctwill", "tika", "xberg", "markitdown", "pymupdf4llm", "docling"))
-    p.add_argument("--form", choices=("markdown", "parsebench"), required=True)
+    p.add_argument(
+        "engine",
+        choices=("doctwill", "doctwill-ingest", "tika", "xberg", "markitdown", "pymupdf4llm", "docling"),
+    )
+    p.add_argument("--form", choices=("markdown", "parsebench", "office"), required=True)
     p.add_argument("--device", default="cpu")
     p.add_argument("--threads", type=int, default=4)
     a = p.parse_args()
@@ -186,6 +289,12 @@ def main():
     speed.SETTINGS["docling"]["threads"] = a.threads
     if a.form == "parsebench":
         read = places(a.engine, speed, a.device)
+    elif a.form == "office":
+        answer_of = office(a.engine, speed, a.device)
+
+        def read(path):
+            text, facts = answer_of(path)
+            return {"text": text[:CHARACTERS], "facts": facts, "chars": len(text)}
     else:
         convert, _ = speed.converter(a.engine, a.device)
 
@@ -204,7 +313,7 @@ def main():
             found = read(Path(request["path"]))
             answer = {
                 "status": "ok" if speed.has_text(found["text"]) else "empty",
-                "chars": len(found["text"]),
+                "chars": found.get("chars", len(found["text"])),
             }
             target = Path(request["save"])
             target.parent.mkdir(parents=True, exist_ok=True)
