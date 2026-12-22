@@ -241,8 +241,9 @@ class _Native:
 class AgentDocument:
     """One parsed document, its source graph, and individually citable evidence packets."""
 
-    def __init__(self, doc, graph):
-        if graph.digest != doc.metadata["sha256"]:
+    def __init__(self, doc, graph, _meta=None):
+        self._meta = doc.metadata if _meta is None else _meta
+        if graph.digest != self._meta["sha256"]:
             raise ValueError("Document changed during layout extraction")
         self.document = doc
         self.graph = graph
@@ -264,7 +265,6 @@ class AgentDocument:
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
         self._tables = doc._table_layout()
-        self._meta = doc.metadata
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }

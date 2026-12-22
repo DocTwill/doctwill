@@ -182,13 +182,15 @@ def _timed(doc, graph, meta):
         )
 
 
-def _packets(doc, graph, size, kinds=None):
+def _packets(doc, graph, size, kinds=None, meta=None):
     # Coordinate maps, CAD vertex lists and fully cited formulas can be much
     # larger than their index passage. Keep the serialized evidence bounded
     # independently so metadata cannot force the text to use the whole budget.
-    if "video" in (meta := doc.metadata):
+    # Each look at the metadata of a document makes new objects of all of it.
+    meta = doc.metadata if meta is None else meta
+    if "video" in meta:
         _timed(doc, graph, meta)
-    source = AgentDocument(doc, graph)
+    source = AgentDocument(doc, graph, meta)
     tokens = _Tokens()
 
     def cost(s):
@@ -288,11 +290,12 @@ def _renamed(value, key=None):
 
 def _linked(doc, name, size, count):
     """Passages of macros and controls. The native reader writes those of all that stands on the sheets."""
-    flows = doc.metadata.get("workflows")
+    meta = doc.metadata
+    flows = meta.get("workflows")
     if not flows or not (flows["procedures"] or flows["controls"] or flows.get("declarations")):
         return []
-    graph = DocumentGraph(name.name, doc.metadata["sha256"])
-    sheet_names = list(doc.metadata.get("sheet_names") or ())
+    graph = DocumentGraph(name.name, meta["sha256"])
+    sheet_names = list(meta.get("sheet_names") or ())
     if not sheet_names:
         sheet_names = list(
             dict.fromkeys(
@@ -325,7 +328,7 @@ def _linked(doc, name, size, count):
                     sheet=sheet,
                     range=cells,
                 )
-    packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}))
+    packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}), meta)
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
     budget = _packet_budget(size)
@@ -449,7 +452,7 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     try:
         graph = _graph(doc, data, reader_name, ocr, notes)
         graph.filename = path.name
-        result.chunks = _packets(doc, graph, size)
+        result.chunks = _packets(doc, graph, size, meta=meta)
         if meta.get("format") == "xls" and "workflows" in meta:
             linked = _linked(doc, reader_name, size, len(result.chunks))
             for chunk in linked:

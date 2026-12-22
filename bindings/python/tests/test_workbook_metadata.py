@@ -1,9 +1,10 @@
-"""The metadata of a workbook: the list of its formulas is made only for a caller who can see it."""
+"""The metadata of a workbook: the list of its formulas is made only for a caller who can see it, and
+the passages of a document do not ask for the metadata again and again."""
 
 import doctwill
 import pytest
 import xlsxwriter
-from doctwill import _convert
+from doctwill import _convert, ingestion
 from doctwill._native import Loader
 from test_hidden_pictures import HIDDEN_ROWS
 from test_macro_passages import macro_book, project
@@ -77,3 +78,35 @@ def test_a_result_that_shows_its_metadata_has_the_list(tmp_path):
     assert item.metadata["formulas"] == [{"sheet": "Shown", "cell": "A2", "formula": "=6*7", "cached": "42"}]
     (item,) = doctwill.ingest(path)
     assert item.metadata == {} and "6*7" in str([dict(packet) for packet in item.chunks])
+
+
+class Counted:
+    """A document that counts how often its metadata is asked for."""
+
+    def __init__(self, doc):
+        self.doc, self.looks = doc, 0
+
+    def __getattr__(self, name):
+        return getattr(self.doc, name)
+
+    @property
+    def metadata(self):
+        self.looks += 1
+        return self.doc.metadata
+
+
+@pytest.mark.parametrize("name", ["b.xlsm", "c.md"])
+def test_passages_ask_seldom_for_the_metadata(tmp_path, name):
+    path = tmp_path / name
+    if name == "b.xlsm":
+        macros(path)
+    else:
+        path.write_text("# Pumps\n\nEach pump has a valve.\n", encoding="utf-8")
+    reader, _, doc, data, book, notes = parsed(path, Loader())
+    doc = Counted(doc)
+    result = ingestion._ingested(name, ingestion._Name(reader), doc, data, book, 4096, None, [], notes)
+    assert doc.looks <= 4
+    (item,) = doctwill.ingest(path)
+    assert item.chunks and [dict(packet) for packet in result.chunks] == [
+        dict(packet) for packet in item.chunks
+    ]
