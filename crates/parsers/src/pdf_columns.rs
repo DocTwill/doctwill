@@ -4,9 +4,10 @@
 //! result is only used when nearly every row agrees with the same corridors,
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
+use super::covers::{self, Edges};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use doctwill_core::{Merge, Shown, is_currency};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
@@ -256,12 +257,13 @@ pub(super) enum Grid {
     Lines,
 }
 
-/// A table, lines, or nothing. `text` writes a field.
-pub(super) fn grid(rows: &[Row], text: impl Fn(&Cell) -> String) -> Option<Grid> {
+/// A table, lines, or nothing. `text` writes a field, and `edges` are the lines around the rows.
+pub(super) fn grid(rows: &[Row], edges: &Edges, text: impl Fn(&Cell) -> String) -> Option<Grid> {
     if listing(rows) {
         return None;
     }
-    if let Some((fields, merges)) = columns(rows).and_then(|cols| assign(rows, cols, &text)) {
+    if let Some((fields, merges)) = columns(rows).and_then(|cols| assign(rows, cols, edges, &text))
+    {
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
     let wide = rows.iter().filter(|r| r.cells.len() >= 3).count();
@@ -271,6 +273,7 @@ pub(super) fn grid(rows: &[Row], text: impl Fn(&Cell) -> String) -> Option<Grid>
 fn assign(
     rows: &[Row],
     mut cols: Vec<Column>,
+    edges: &Edges,
     text: impl Fn(&Cell) -> String,
 ) -> Option<(Vec<Vec<String>>, Vec<Merge>)> {
     // A sparse column hides in a corridor. Two fields which overlap each
@@ -293,13 +296,24 @@ fn assign(
     cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
+    let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
     let (mut clashes, mut spans) = (0, 0);
     for (n, r) in rows.iter().enumerate() {
         let mut line = vec![String::new(); cols.len()];
         let mut last = None;
         let mut clash = false;
+        let mut places = Vec::with_capacity(r.cells.len());
         for c in &r.cells {
             let (at, to) = place(c, &cols);
+            places.push(covers::Text {
+                first: at,
+                last: to,
+                x0: c.x0,
+                x1: c.x1,
+                top: c.top(),
+                low: c.low(),
+                em: c.em(),
+            });
             spans += usize::from(to > at && r.cells.len() > 1);
             clash |= last.is_some_and(|l| at <= l);
             last = Some(to.max(last.unwrap_or(0)));
@@ -319,6 +333,7 @@ fn assign(
         }
         clashes += usize::from(clash);
         fields.push(line);
+        texts.push(places);
     }
     if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
         return None;
@@ -340,8 +355,41 @@ fn assign(
             colspan: 1,
         })
     });
-    let merges = merges.collect();
+    let mut merges: Vec<Merge> = merges.collect();
+    // The places that a field from above reaches down into.
+    let below = |m: &Merge| (m.row..m.row + m.rowspan - 1).zip(std::iter::repeat(m.column - 1));
+    let held: HashSet<(usize, usize)> = merges.iter().flat_map(below).collect();
+    let held = |row: usize, column: usize| held.contains(&(row, column));
+    let name = |row: usize, column: usize| fields[row][column].clone();
+    let wide = covers::across(&texts, &cols, &held, &name, first_values(&fields), edges);
+    for cover in wide {
+        // The text stands in the first column that it covers.
+        let at = texts[cover.row][cover.text].first;
+        fields[cover.row].swap(at, cover.first);
+        merges.push(Merge {
+            row: cover.row + 1,
+            column: cover.first + 1,
+            rowspan: 1,
+            colspan: cover.last - cover.first + 1,
+        });
+    }
     Some((fields, merges))
+}
+
+/// The first row with values in most of its fields behind the first one. Without such a row, the
+/// one below the first full row.
+fn first_values(fields: &[Vec<String>]) -> usize {
+    let filled = |row: &[String]| row.iter().skip(1).filter(|v| !v.is_empty()).count();
+    let values = |row: &Vec<String>| {
+        let value = |v: &&String| Shown::of(v) != Shown::Text;
+        let count = row.iter().skip(1).filter(|v| !v.is_empty()).filter(value);
+        let count = count.count();
+        count > 0 && count * 2 >= filled(row)
+    };
+    let most = fields.iter().map(|row| filled(row)).max().unwrap_or(0);
+    let full = || fields.iter().position(|row| filled(row) == most);
+    let first = fields.iter().position(values);
+    first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
 }
 
 /// The groups of a page, each header of a table together with its rows.
@@ -378,8 +426,13 @@ fn table(rows: &[Row]) -> Option<usize> {
     let rows = settle(rows.to_vec());
     let (from, to) = band(&rows)?;
     let whole = to >= rows.len().min(from + 4);
-    let grid = grid(&rows[from..to], |_| String::new());
-    (whole && matches!(grid, Some(Grid::Table(_)))).then_some(from)
+    (whole && holds(&rows[from..to])).then_some(from)
+}
+
+/// Whether some rows are a table.
+pub(super) fn holds(rows: &[Row]) -> bool {
+    let grid = grid(rows, &Edges::of(&[], 0), |_| String::new());
+    matches!(grid, Some(Grid::Table(_)))
 }
 
 /// Whether the last row of a group has several fields and stands just above the group painted next.

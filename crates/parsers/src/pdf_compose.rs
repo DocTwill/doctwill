@@ -1,5 +1,5 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
-use super::{arrange, clean_key, columns, paint, weave};
+use super::{arrange, clean_key, columns, covers::Edges, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{geometry::Rect, layout::TextSpan, pipeline::HeadingMarks};
@@ -68,6 +68,8 @@ pub(super) struct Context<'a> {
     pub height: f32,
     /// The glyphs without text of the page.
     pub blanks: &'a [crate::pdf_sheet::Blank],
+    /// The lines and boxes that the page draws.
+    pub boxes: &'a [crate::pdf_sheet::Area],
 }
 
 struct Line<'a, 'b> {
@@ -392,6 +394,9 @@ struct Composer<'c> {
     headings: HashMap<String, u8>,
     body: f32,
     height: f32,
+    boxes: &'c [crate::pdf_sheet::Area],
+    /// The edges of the boxes, for each writing direction with a table.
+    edges: HashMap<i8, Edges>,
     parts: Vec<Part>,
     evidence: Evidence,
 }
@@ -593,11 +598,13 @@ impl Composer<'_> {
         self.parts.push(Part { rect, body });
     }
 
-    fn table(&mut self, rows: &[Row]) -> bool {
+    fn table(&mut self, rows: &[Row], axis: i8) -> bool {
         let divided = columns::divided(rows);
         let rows = divided.as_deref().unwrap_or(rows);
+        let edges = self.edges.entry(axis);
+        let edges = edges.or_insert_with(|| Edges::of(self.boxes, axis));
         // Fields are plain text, as in the tables of the first view.
-        let Some(grid) = columns::grid(rows, paint::cell_text) else {
+        let Some(grid) = columns::grid(rows, edges, paint::cell_text) else {
             return false;
         };
         // A sentence beside a sentence is no evidence: another reading can
@@ -674,6 +681,7 @@ impl Composer<'_> {
     }
 
     fn group(&mut self, g: Group) {
+        let axis = g.axis;
         let rows = columns::settle(g.rows);
         if let Some(columns) = prose(&rows) {
             for column in &columns {
@@ -699,7 +707,7 @@ impl Composer<'_> {
                 if from > at {
                     self.text(&rows[at..from]);
                 }
-                if !self.table(&rows[from..end]) {
+                if !self.table(&rows[from..end], axis) {
                     self.text(&rows[from..end]);
                 }
                 at = end;
@@ -833,6 +841,8 @@ fn compose<'a>(
         headings,
         body: body_size(&pieces),
         height: ctx.height,
+        boxes: ctx.boxes,
+        edges: HashMap::new(),
         parts: Vec::new(),
         evidence: Evidence::default(),
     };
@@ -1205,7 +1215,7 @@ pub(super) fn recover(
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
-    (height, blanks): (f32, &[crate::pdf_sheet::Blank]),
+    (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
 ) -> Option<Better> {
     let ctx = Context {
         regions: &[],
@@ -1213,7 +1223,8 @@ pub(super) fn recover(
         view: Some(view),
         marks: Some(marks),
         height,
-        blanks,
+        blanks: sheet.map_or(&[], |s| &s.blanks),
+        boxes: sheet.map_or(&[], |s| s.boxes()),
     };
     let before = displayed(view);
     let first = rows_of_view(&before);
@@ -1270,6 +1281,7 @@ pub(super) fn keeps_lines(
         marks: None,
         height,
         blanks,
+        boxes: &[],
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
@@ -1525,6 +1537,7 @@ mod tests {
             marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
+            boxes: &[],
         };
         let read = |plain: &Plain| {
             let took = || {
@@ -1617,6 +1630,7 @@ mod tests {
             marks: None,
             height: 792.,
             blanks: &[],
+            boxes: &[],
         };
         let (mut tables, mut text) = (Vec::new(), Vec::new());
         for part in read(spans, &ctx).unwrap().0 {

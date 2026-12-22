@@ -33,6 +33,8 @@ mod arrange;
 pub(super) mod columns;
 #[path = "pdf_compose.rs"]
 mod compose;
+#[path = "pdf_covers.rs"]
+mod covers;
 #[path = "pdf_figure.rs"]
 mod figure;
 #[path = "pdf_fragments.rs"]
@@ -1245,7 +1247,7 @@ fn write(
                         let spans = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
                         let links = notes.links(pdf, i);
                         let marks = pdf.heading_marks(i);
-                        let geometry = (height, blanks(sheet.as_ref()));
+                        let geometry = (height, sheet.as_ref());
                         compose::recover(&spans, view, &marks, &links, &values, geometry)
                     })
                     .flatten();
@@ -1306,6 +1308,7 @@ fn write(
                     marks: Some(&pdf.heading_marks(i)),
                     height,
                     blanks: blanks(sheet.as_ref()),
+                    boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
                 };
                 let first: Vec<String> =
                     around(&spans, &regions).into_iter().map(|t| t.1).collect();
