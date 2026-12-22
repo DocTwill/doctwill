@@ -37,6 +37,8 @@ pub(super) struct Props {
     character_style: Option<u16>,
     deleted: Option<bool>,
     huge: Option<u32>,
+    /// The font and the code of a character inserted from a symbol font.
+    pub symbol: Option<(u16, u16)>,
     pub table: bool,
     pub outline: Option<u8>,
     pub removed: bool,
@@ -122,6 +124,7 @@ pub(super) fn properties(mut data: &[u8]) -> Option<Props> {
             0x0806 => props.binary = Some(value[0] != 0),
             0x6a03 => props.location = long(value, 0),
             0x4a30 => props.character_style = word(value, 0),
+            0x6a09 => props.symbol = Some((word(value, 0)?, word(value, 2)?)),
             0x300a => props.title_page = value[0] != 0,
             _ => {}
         }
@@ -379,12 +382,12 @@ fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
     Some(styles)
 }
 
-struct Runs(Vec<(u32, u32, Props)>);
+pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
 impl Runs {
     /// A PlcfBte indexes 512-byte formatting pages by file offset. PAPX
     /// descriptors are 13 bytes, CHPX descriptors are single bytes.
-    fn read(doc: &[u8], index: &[u8], data: &[u8], para: bool) -> Option<Self> {
+    pub fn read(doc: &[u8], index: &[u8], data: &[u8], para: bool) -> Option<Self> {
         let mut runs = Vec::new();
         if index.is_empty() {
             return Some(Self(runs));
@@ -807,6 +810,36 @@ pub(super) fn paragraphs(
         }
     }
     (cp == text_len && !visible && spans.is_empty()).then_some((count, conflict))
+}
+
+/// The pieces of the text in order: where each begins in the stream, how many characters it
+/// holds, and how many bytes each of them takes.
+pub(super) fn pieces(doc: &[u8], table: &[u8]) -> Option<Vec<(usize, usize, usize)>> {
+    let mut clx = part(doc, table, 0x1a2)?;
+    while clx.first() == Some(&1) {
+        let size = word(take(&mut clx, 3)?, 1)?;
+        take(&mut clx, size as usize)?;
+    }
+    if take(&mut clx, 1)?[0] != 2 {
+        return None;
+    }
+    let size = long(take(&mut clx, 4)?, 0)? as usize;
+    let plc = take(&mut clx, size)?;
+    let count = size.checked_sub(4)? / 12;
+    // Pieces can share bytes. Together they are not longer than a real text can be.
+    if long(plc, 4 * count)? as usize > doc.len().saturating_mul(2) {
+        return None;
+    }
+    let piece = |i: usize| {
+        let len = long(plc, 4 * i + 4)?.checked_sub(long(plc, 4 * i)?)? as usize;
+        let fc = long(plc, 4 * (count + 1) + 8 * i + 2)? as usize;
+        Some(if fc & 0x4000_0000 == 0 {
+            (fc, len, 2)
+        } else {
+            ((fc & 0x3fff_ffff) / 2, len, 1)
+        })
+    };
+    (0..count).map(piece).collect()
 }
 
 /// Expand resultless visible Word fields (`EQ` phonetic guides/equations and

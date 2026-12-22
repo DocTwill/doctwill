@@ -7,6 +7,7 @@ mod dense;
 mod levels;
 mod pictures;
 mod records;
+mod symbols;
 
 use super::numbering::{CLOSE, OPEN};
 use doctwill_core::Builder;
@@ -28,6 +29,7 @@ pub(super) struct Labels {
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
+    symbols: symbols::Symbols,
 }
 
 #[derive(Default)]
@@ -100,9 +102,7 @@ impl Labels {
         let expanded = records::expand_visible_fields(&mut doc, &table);
         if !numbered && !file.has_stream("Data") && long(&doc, 0x22e).unwrap_or(0) == 0 && !may_hide
         {
-            if expanded {
-                self.text = Some((doc, 0));
-            }
+            self.keep(doc, &table, 0, expanded);
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -166,7 +166,7 @@ impl Labels {
                 self.pictures.fail_closed();
             }
             self.conflict = conflict;
-            self.text = (count > 0 || expanded).then_some((doc, count));
+            self.keep(doc, &table, count, expanded);
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
@@ -174,11 +174,20 @@ impl Labels {
             if numbered {
                 return None;
             }
-            if expanded && !may_hide {
-                self.text = Some((doc, 0));
+            if !may_hide {
+                self.keep(doc, &table, 0, expanded);
             }
         }
         Some(())
+    }
+
+    /// Keep the changed stream for `conceal`. `count` stretches of hidden text left it.
+    fn keep(&mut self, mut doc: Vec<u8>, table: &[u8], count: usize, expanded: bool) {
+        let symbols = symbols::Symbols::mark(&mut doc, table);
+        if count > 0 || expanded || symbols.is_some() {
+            self.text = Some((doc, count));
+        }
+        self.symbols = symbols.unwrap_or_default();
     }
 
     pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
@@ -214,6 +223,7 @@ impl Labels {
     }
 
     pub(super) fn apply(self, ir: &mut DocumentIR, out: &mut Builder) {
+        self.symbols.show(ir);
         self.pictures.strip(ir, out);
         let mut slots: [Slots<'_>; 7] = Default::default();
         for (index, section) in ir.sections.iter_mut().enumerate() {
