@@ -1016,17 +1016,17 @@ pub(crate) fn local(s: &str) -> bool {
     may(s) && begins(s, 0, 0, false, Last::Unknown).is_some_and(|start| start.from == 0)
 }
 
-/// Whether what follows a text belongs to a local path that begins it: `C:\`, `C:`, `~/`,
-/// `%USERPROFILE%`.
+/// Whether a text is a drive or a variable of the system, and nothing else: `C:`, `%TEMP%`.
+pub(crate) fn root(s: &str) -> bool {
+    let drive = matches!(s.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
+    let variable = s.starts_with(['%', '$']) && s.len() < 32;
+    drive || variable && local(&format!("{s}\\xy"))
+}
+
+/// Whether what follows a text belongs to a local path that begins it: `C:\`, `C:`, `~/`.
 pub(crate) fn opens(s: &str) -> bool {
-    let drive = |s: &str| matches!(s.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
-    let short = s.len() < 32;
-    let slash = short && s.ends_with(['\\', '/']);
-    let variable = short && s.starts_with(['%', '$']);
-    local(s)
-        || drive(s)
-        || slash && local(&format!("{s}xy"))
-        || variable && local(&format!("{s}\\xy"))
+    let slash = s.ends_with(['\\', '/']) && s.len() < 32;
+    local(s) || root(s) || slash && local(&format!("{s}xy"))
 }
 
 /// A text without the folders of the local paths in it.

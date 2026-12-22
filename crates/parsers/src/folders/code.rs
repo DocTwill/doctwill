@@ -484,7 +484,7 @@ impl<'a> Walk<'a> {
     fn alone(&mut self, at: Range<usize>, last: Last) {
         let text = &self.code[at.clone()];
         let web = behind(text, "http").is_some() && personal(text).is_none();
-        if last == Last::Unknown || web || text.trim_matches(['\\', '/']).is_empty() {
+        if last == Last::Unknown || web || !text.contains(char::is_alphanumeric) {
             self.change(at, Last::Unknown);
         } else if local(text) {
             self.change(at, last);
@@ -984,6 +984,7 @@ mod tests {
         }
         for s in [
             r#"Text.Split([Folder Path], "\")"#,
+            r#"Text.BetweenDelimiters([Folder Path], "\", "-", 1, 0)"#,
             r#"Web.Contents("https://a.com/", [RelativePath = "/users/1/x"])"#,
             r#"each [Folder Path] & "a.csv""#,
             r#"Table.SelectRows(x, each [Folder Path] = "https://a.sharepoint.com/sites/Team/Plans/")"#,
@@ -1070,6 +1071,12 @@ mod tests {
                 "Data",
                 r#"let a = "C:\Users\zebra\", b = "OneDrive - Zebra\", c = "Plans" in Folder.Files(a & b & c)"#,
                 r#"let a = "[folder]", b = "[folder]", c = "[folder]" in Folder.Files(a & b & c)"#,
+            )],
+            // A drive on its own names nobody.
+            &[(
+                "Data",
+                r#"let a = "D:", b = "%TEMP%", c = "\zebra\a.csv" in {a & c, b & c}"#,
+                r#"let a = "D:", b = "%TEMP%", c = "\[folder]\a.csv" in {a & c, b & c}"#,
             )],
             // The name of the file goes on in another piece.
             &[(

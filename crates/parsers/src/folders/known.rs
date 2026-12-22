@@ -6,7 +6,7 @@
 //! with a path says whether it names a file or a folder. Who reads the code collects the texts that
 //! it joins and where they go. Then `solve` finds out first what each name holds, and after that
 //! where it stands in a path.
-use super::{Change, FOLDER, Last, Piece, Value, ended, is_ending, joined, local, opens};
+use super::{Change, FOLDER, Last, Piece, Value, ended, is_ending, joined, local, opens, root};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -296,8 +296,12 @@ pub(crate) fn changes(parts: &[Part], stands: Stands, last: Last) -> Vec<(usize,
     changes
 }
 
-/// How to look at a text of which this is known. An ending on its own stays as it is.
+/// How to look at a text of which this is known. An ending on its own stays as it is, and so does
+/// a drive.
 pub(crate) fn place(facts: Facts, parts: &[Part]) -> Option<(Stands, Last)> {
+    if matches!(parts, [Part::Text(text)] if root(text)) {
+        return None;
+    }
     let last = match (facts.has(Folder), facts.has(File)) {
         // The name of a file is one, whatever else happens to its variable.
         (true, false) if !ends(parts) => Last::Folder,

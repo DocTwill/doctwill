@@ -239,6 +239,8 @@ pub(crate) fn query(code: &str) -> Cow<'_, str> {
                 '=' | '<' | '>' if rest.starts_with("=>") => held = false,
                 '=' | '<' | '>' => held = !name.is_empty() && secret(name),
                 ',' | ';' => (name, held) = ("", false),
+                // `Clave` is a password in Spanish, and also a key: `Clave = {"Fecha", "Hora"}`.
+                '{' => held &= !rest[..rest.find('}').unwrap_or(rest.len())].contains(','),
                 _ => {}
             }
             at += c.len_utf8();
@@ -304,8 +306,8 @@ mod tests {
                 r#"Table.SelectRows(a, each [pw] = "[withheld]" and [State] = "open") // pw"#,
             ),
             (
-                r#"f("a", [#"App PIN" = "zebra", b = "c", pin = 1234])"#,
-                r#"f("a", [#"App PIN" = "[withheld]", b = "c", pin = [withheld]])"#,
+                r#"f("a", [#"App PIN" = "zebra", b = "c", pin = 1234, pw = {"zebra"}])"#,
+                r#"f("a", [#"App PIN" = "[withheld]", b = "c", pin = [withheld], pw = {"[withheld]"}])"#,
             ),
             (
                 r#"Odbc.Query("dsn=a", "SELECT * FROM t WHERE pw='zebra' AND b = 'c'")"#,
@@ -322,6 +324,7 @@ mod tests {
             r#"Table.RenameColumns(a, {{"PIN", "PIN = number"}})"#,
             r#"Odbc.Query("dsn=a", "SELECT a.b FROM a JOIN c ON a.pin = c.pin")"#,
             r#"let pw = File in pw"#,
+            r#"let Clave = {"Fecha", "Hora"}, b = Table.Distinct(a, Clave) in b"#,
         ] {
             assert_eq!(query(s), s);
         }

@@ -447,6 +447,7 @@ def test_a_path_goes_through_procedures_and_modules(tmp_path):
     assert "opens the file “[folder]\\” & Who & “\\” & " in text
     assert "opens the file the result of Desk & “\\[folder]\\c.xlsx”" in text or "Desk()" in text
     assert "opens the file Root & “\\[folder]\\b.xlsx”" in text
+    assert "sets Base to “%USERPROFILE%”" in text
     assert "opens the file Base & “\\[folder]\\d.xlsx”" in text
 
 
