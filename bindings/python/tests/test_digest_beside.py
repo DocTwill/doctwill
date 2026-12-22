@@ -56,10 +56,13 @@ def test_every_view_of_a_document_has_the_digest(package):
 
 def test_threads_that_ask_at_once_get_one_answer(package):
     known = hashlib.sha256(package.read_bytes()).hexdigest()
+
+    def ask(doc, digest, found):
+        found.append(doc.metadata["sha256"] if digest else doc.content.strip())
+
     for _ in range(5):
         doc, found = doctwill.Loader().load(package), []
-        ask = [lambda: found.append(doc.metadata["sha256"]), lambda: found.append(doc.content.strip())] * 4
-        threads = [threading.Thread(target=one) for one in ask]
+        threads = [threading.Thread(target=ask, args=(doc, n % 2, found)) for n in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
