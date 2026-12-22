@@ -327,7 +327,7 @@ impl<'a> Cutter<'a, '_> {
         let cells = lines.iter().zip(&rows).flat_map(|(line, &row)| {
             line.cells.iter().map(move |cell| {
                 let value = match cell.kind {
-                    Kind::Text => Value::Text(sheet.shown(cell)),
+                    Kind::Text => Value::Text(sheet.plain(cell)),
                     Kind::Number => Value::Number(cell.number),
                     Kind::Date => Value::Date(cell.number.to_bits()),
                     _ => Value::Other,

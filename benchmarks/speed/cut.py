@@ -9,7 +9,8 @@ python cut.py tars    ~/blocks/BLOCK.tar: files/NAME, manifest.jsonl (file, form
                       warm-FORMAT.tar the same way. run.py takes such a folder as its corpus.
 
 It ran on 22 December 2026 as it stands here; new are only this text, the line breaks, one import on each line, two
-notes for the linter and the condition before the last line."""
+notes for the linter and the condition before the last line. middling_first was a program of its own there: it ran once
+after `plan`, before any public file was timed, and `tars` then packed the warm-up lists again."""
 
 import collections
 import concurrent.futures as cf
@@ -77,6 +78,15 @@ def check(part):
     return found
 
 
+def middling_first(names, size):
+    """The list with its first file of middling size (from the 40th to the 60th percentile) at the head, so that the time
+    to the first document is that of a typical file and not of whatever file the hash put first"""
+    sizes = sorted(size[n] for n in names)
+    least, most = sizes[int(0.4 * len(sizes))], sizes[int(0.6 * len(sizes))]
+    first = next(n for n in names if least <= size[n] <= most)
+    return [first, *(n for n in names if n != first)]
+
+
 def plan():
     where = {}
     with cf.ProcessPoolExecutor(8) as pool:
@@ -89,6 +99,7 @@ def plan():
         r = json.loads(line)
         facts[r["sha256"]] = r
     name_of = {n.split(".")[0]: n for n in where}
+    size = {n: w[2] for n, w in where.items()}
     assert name_of.keys() == facts.keys(), (len(name_of), len(facts))
     sample = set((H / "kit/sample.txt").read_text().split())
     assert len(sample) == 2000 and sample <= facts.keys()
@@ -106,7 +117,7 @@ def plan():
             ),
             key=lambda s: h("warm:" + s),
         )
-        warm[fmt] = [name_of[s] for s in pool[:WARM]]
+        warm[fmt] = middling_first([name_of[s] for s in pool[:WARM]], size)
         number = 0
         for is_sample in (True, False):
             files = sorted(groups[fmt, is_sample], key=h)

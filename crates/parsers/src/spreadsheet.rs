@@ -13,7 +13,7 @@ use calamine::{
     Cell, Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxCellReader,
     XlsxFormulaMetadata,
 };
-use doctwill_core::{Builder, Error, Limits, Result, invalid};
+use doctwill_core::{Builder, Error, Limits, Result, invalid, scripts};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use serde_json::{Value, json};
 use std::{
@@ -524,7 +524,8 @@ fn read(
                 }
                 if session.options.include_formulas && !session.unlisted {
                     if formulas.len() + told.len() < out.limits.max_blocks {
-                        let cached = (!empty).then(|| Data::from(content.clone()).to_string());
+                        let cached = || Data::from(content.clone()).to_string();
+                        let cached = (!empty).then(|| scripts::plain(&cached()).into_owned());
                         let formula = format!("={}", f.trim_start_matches('='));
                         told.push(((r, c), json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})));
                     } else {
@@ -909,10 +910,6 @@ impl Found<'_> {
                             }
                             match &mut session.book {
                                 Some(book) => {
-                                    let used = book.used().saturating_add(text.len());
-                                    if let Some(end) = gauge.end(used, r, behind) {
-                                        return Ok(Err(end));
-                                    }
                                     match unseen.words.get(&(r, c)) {
                                         Some(words) => {
                                             let words = DataRef::SharedString(words);
@@ -921,6 +918,9 @@ impl Found<'_> {
                                         None => {
                                             book.cell((r, c), cell.get_value(), *style, &text);
                                         }
+                                    }
+                                    if let Some(end) = gauge.end(book.used(), r, behind) {
+                                        return Ok(Err(end));
                                     }
                                 }
                                 None => {

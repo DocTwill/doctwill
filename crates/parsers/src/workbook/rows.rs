@@ -5,6 +5,7 @@ use super::{
     packet::{CELL, Maker, Packet, letters, node, placed, range},
 };
 use crate::{folders, spreadsheet::address};
+use doctwill_core::scripts;
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
@@ -61,7 +62,7 @@ pub(super) fn clip(text: &str, most: usize) -> String {
         .rfind(' ')
         .filter(|&i| i > most / 2)
         .unwrap_or(end);
-    format!("{}…", &text[..end])
+    format!("{}…", scripts::start(&text, end).trim_end())
 }
 
 /// The same for what a cell shows, in words about it: a local file has lost its folders there. The
@@ -479,8 +480,8 @@ impl<'a> Frame<'a> {
                 None => (!loose)
                     .then_some(tall)
                     .and_then(|tall| tall.over(line.row, column))
+                    .filter(|cell| flat(sheet.plain(cell)).len() <= REPEAT)
                     .map(|cell| flat(sheet.shown(cell)))
-                    .filter(|text| text.len() <= REPEAT)
                     .unwrap_or_default(),
             };
             if value.is_empty() && !placed {
@@ -915,7 +916,7 @@ impl<'a> Frame<'a> {
                     (head.as_str(), maker.size - taken)
                 };
                 maker
-                    .cell_parts(value, room)
+                    .cell_parts(value, sheet.plain(cell).trim(), room)
                     .into_iter()
                     .map(|v| {
                         let text = if head.is_empty() {
@@ -968,7 +969,7 @@ impl<'a> Frame<'a> {
                     self.program(maker, &mut packet, std::iter::once(cell), over);
                 }
                 if parts > 1 {
-                    packet.part = Some(piece);
+                    packet.part = Some(self.book.untagged(piece));
                     // Parts of one text stay apart, as their evidence is the same cell.
                     packet.cost.1 = maker.budget;
                 }
@@ -1088,7 +1089,9 @@ impl<'a> Frame<'a> {
             evidence,
             sheet: Some(sheet.clone()),
             cells,
-            names: group.iter().map(|&i| table.name(i, NAME)).collect(),
+            names: (group.iter())
+                .map(|&i| self.book.untagged(table.name(i, NAME)))
+                .collect(),
             data,
             nodes,
             ..Default::default()
@@ -1127,7 +1130,7 @@ impl<'a> Frame<'a> {
         if let Some(&(i, key)) = row.cells.first()
             && i < table.labels
             && row.cells.len() > 1
-            && sheet.shown(key).len() <= REPEAT
+            && sheet.plain(key).len() <= REPEAT
         {
             head.push_str(" › ");
             head.push_str(&flat(sheet.shown(key)));
@@ -1166,7 +1169,7 @@ impl<'a> Frame<'a> {
                 metadata = 0;
             }
             if cost > room || 3 * cost + 2 * taken + fields > maker.budget {
-                let pieces = maker.cell_parts(value, room - named);
+                let pieces = maker.cell_parts(value, sheet.plain(cell).trim(), room - named);
                 let count = pieces.len();
                 ready.extend(pieces.into_iter().enumerate().map(|(n, piece)| {
                     let part = Some((piece.to_owned(), n + 1, count));
@@ -1224,7 +1227,7 @@ impl<'a> Frame<'a> {
             if let Some((piece, n, count)) = part {
                 packet.evidence[0]["part"] = json!(n);
                 packet.evidence[0]["parts"] = json!(count);
-                packet.part = Some(piece);
+                packet.part = Some(self.book.untagged(piece));
             }
             if again {
                 packet.program = None;

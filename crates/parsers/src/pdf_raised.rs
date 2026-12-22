@@ -8,9 +8,10 @@
 //! shows these letters with this run raised, and never otherwise, and if
 //! nothing but the run stands there in the text. All other runs stay as they
 //! are: a wrong mark is worse than none.
-use doctwill_core::{Block, Document, Kind, Source};
-use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
-use std::collections::BTreeMap;
+use crate::pdf_stars::Stars;
+use doctwill_core::{Block, Document, Kind, Source, scripts};
+use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,12 +26,17 @@ const WIDE: (usize, usize) = (60, 60);
 const TELLING: usize = 5;
 /// Fewer still tell nothing.
 const LEAST: usize = 2;
-/// Bytes to search in one file.
-const MAX_WORK: usize = 1 << 28;
-/// Bytes of a line in which the stars of its Markdown are counted, and bytes
-/// between two letters in which a sign is looked for.
+/// Bytes to search for the runs of one page, and what each place counts that is
+/// looked at there.
+const MAX_WORK: usize = 1 << 26;
+const PLACE: usize = 1 << 12;
+/// Bytes on each side in which the edge of a paragraph is looked for, to count
+/// the stars of its Markdown.
 const MAX_LINE: usize = 4096;
+/// Bytes between two letters in which a sign is looked for, and how many cells
+/// or paragraphs with stars they can have.
 const MAX_GAP: usize = 512;
+const MAX_UNITS: usize = 4;
 
 /// The raised and lowered runs of the pages of a file.
 #[derive(Default)]
@@ -48,6 +54,9 @@ struct Mark {
     space: Range<usize>,
     text: Range<usize>,
     raised: bool,
+    /// Marks of emphasis that are open before the text and end in it, and that
+    /// begin in it and are open behind it.
+    cut: (usize, usize),
 }
 
 fn end_of(content: &str, at: usize) -> usize {
@@ -55,7 +64,7 @@ fn end_of(content: &str, at: usize) -> usize {
 }
 
 /// What Markdown adds around words, and what has no ink.
-fn filler(c: char) -> bool {
+pub(crate) fn filler(c: char) -> bool {
     matches!(c, '*' | '_' | '\\') || unseen(c)
 }
 
@@ -71,7 +80,7 @@ fn tag(rest: &str) -> bool {
 }
 
 /// Signs that are drawn in several forms, in one of them.
-fn same(c: char) -> char {
+pub(crate) fn same(c: char) -> char {
     match c {
         '\u{2010}'..='\u{2015}' | '\u{2212}' | '⁻' | '₋' | '\u{ad}' => '-',
         '⁺' | '₊' => '+',
@@ -177,10 +186,11 @@ impl Raised {
         self.0.extend(runs.map(|runs| (page, runs)));
     }
 
-    /// Put the marks into the text, up to `limit` bytes in all.
-    pub fn mark(self, doc: &mut Document, limit: usize) {
+    /// Put the marks into the text, up to `limit` bytes in all. Whether it has
+    /// any.
+    pub fn mark(self, doc: &mut Document, limit: usize) -> bool {
         if self.0.is_empty() {
-            return;
+            return false;
         }
         let mut blocks: BTreeMap<usize, Vec<&Block>> = BTreeMap::new();
         for block in &doc.blocks {
@@ -193,17 +203,15 @@ impl Raised {
             }
         }
         let mut marks = BTreeMap::new();
-        let mut work = 0;
         for (page, runs) in &self.0 {
             if let Some(blocks) = blocks.get(page) {
                 let found = Letters::of(&doc.content, blocks);
-                find(&doc.content, &found, runs, &mut marks, &mut work);
-            }
-            if work > MAX_WORK {
-                break;
+                find(&doc.content, &found, runs, &mut marks);
             }
         }
+        let marked = !marks.is_empty();
         write(doc, marks, limit);
+        marked
     }
 }
 
@@ -211,13 +219,15 @@ impl Raised {
 type Window = (Range<usize>, Rule);
 
 /// Which places of these letters count.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Rule {
     Each,
     /// Those that are all that a cell holds.
     Cell,
     /// Each one, if the text has as many as the page.
     Count,
+    /// Those that are one of the lines of a cell.
+    Line,
 }
 
 /// Where to look for a run, the most telling first: with the letters beside it
@@ -245,12 +255,12 @@ fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
         }
         found
     };
-    let few = match run.part.len() - run.at.len() {
-        _ if run.part.is_empty() => 0..0,
-        count => 0..(count < TELLING) as usize + (LEAST..TELLING).contains(&count) as usize,
-    };
+    let count = run.part.len() - run.at.len();
+    let few = [(Rule::Cell, 0), (Rule::Count, LEAST), (Rule::Line, 1)]
+        .into_iter()
+        .filter(|(_, least)| !run.part.is_empty() && (*least..TELLING).contains(&count));
     let mut groups = vec![around(&run.part)];
-    groups.extend(few.map(|i| vec![(run.part.clone(), [Rule::Cell, Rule::Count][i])]));
+    groups.extend(few.map(|(rule, _)| vec![(run.part.clone(), rule)]));
     if run.line != run.part {
         groups.insert(groups.len().min(2), around(&run.line));
     }
@@ -258,59 +268,70 @@ fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
 }
 
 /// Find each run of a page in its text.
-fn find(
-    content: &str,
-    found: &Letters,
-    page: &Scripts,
-    marks: &mut BTreeMap<usize, Mark>,
-    work: &mut usize,
-) {
-    for run in page.runs.iter().filter(|run| !ordinal(page, run)) {
+fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usize, Mark>) {
+    let mut work = 0;
+    // What came of a window. The runs of lines that are alike share it: the
+    // first of them has looked at all their places.
+    let mut known: HashMap<_, Option<bool>> = HashMap::new();
+    for run in &page.runs {
         // A window shows the run in doubt: narrower ones do so all the more.
         let mut look = |(window, rule): &Window| {
-            *work += found.text.len() + page.text.len();
-            if *work > MAX_WORK {
-                return Some(true);
-            }
             let wanted = &page.text[window.clone()];
             let shift = run.at.start - window.start;
-            let mut any = false;
-            let mut here = Vec::new();
-            let mut seen = 0;
-            for at in places(&found.text, wanted) {
-                let own = at + shift..at + shift + run.at.len();
-                let all = at..at + wanted.len();
-                seen += 1;
-                let counts = match rule {
-                    Rule::Each => true,
-                    Rule::Cell => whole(content, found, all),
-                    Rule::Count => {
-                        *work += page.text.len() * 2;
-                        *work <= MAX_WORK && words(content, found, page, all)
+            let first = run.at.start == run.line.start;
+            let shown = (&run.shown, &run.after, run.raised, run.before, first);
+            *known
+                .entry((wanted, shift, *rule, shown))
+                .or_insert_with(|| {
+                    work += found.text.len() + page.text.len();
+                    let mut here = Vec::new();
+                    let mut seen = 0;
+                    for at in places(&found.text, wanted) {
+                        work += PLACE;
+                        if work > MAX_WORK {
+                            return None;
+                        }
+                        let own = at + shift..at + shift + run.at.len();
+                        let all = at..at + wanted.len();
+                        seen += 1;
+                        let counts = match rule {
+                            Rule::Each => true,
+                            Rule::Cell => whole(content, found, all),
+                            Rule::Line => {
+                                work += page.text.len() * 2;
+                                one_of_several(content, found, page, all)
+                            }
+                            Rule::Count => {
+                                work += page.text.len() * 2;
+                                words(content, found, page, all)
+                            }
+                        };
+                        if counts {
+                            here.extend(place(content, found, run, own));
+                        }
                     }
-                };
-                if counts {
-                    here.extend(place(content, found, run, own));
-                }
-            }
-            if here.is_empty() {
-                return None;
-            }
-            // The page shows these letters only with this run at its height. A
-            // run of signs is seen in the text itself.
-            let clear = run.at.is_empty()
-                || places(&page.text, wanted).all(|at| {
-                    let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
-                    !counts || twin(page, run, at + shift)
-                });
-            // The end of one line and the beginning of the next can look alike.
-            let clear =
-                clear && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
-            for mark in here.into_iter().filter(|_| clear) {
-                any = true;
-                marks.entry(mark.text.start).or_insert(mark);
-            }
-            Some(any)
+                    if here.is_empty() {
+                        return None;
+                    }
+                    // The page shows these letters only with this run at its height.
+                    // A run of signs is seen in the text itself.
+                    let clear = run.at.is_empty()
+                        || places(&page.text, wanted).all(|at| {
+                            work += PLACE;
+                            let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
+                            !counts || twin(page, run, at + shift)
+                        });
+                    // The end of one line and the beginning of the next can look
+                    // alike.
+                    let clear = clear
+                        && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
+                    if clear {
+                        for mark in here {
+                            marks.entry(mark.text.start).or_insert(mark);
+                        }
+                    }
+                    Some(clear)
+                })
         };
         for group in windows(page, run) {
             let seen = group.iter().find_map(&mut look);
@@ -319,7 +340,7 @@ fn find(
                 break;
             }
         }
-        if *work > MAX_WORK {
+        if work > MAX_WORK {
             return;
         }
     }
@@ -347,6 +368,29 @@ fn whole(content: &str, found: &Letters, range: Range<usize>) -> bool {
         && (after.is_empty() || after.starts_with(['|', '\n', '<']))
 }
 
+/// Whether these letters are a line of the page in a cell with several of them,
+/// as "(m²)" below "Area": where they end, other lines end and begin.
+fn one_of_several(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) -> bool {
+    const LONGEST: usize = 14;
+    let edge = ['|', '\n', '<', '>'];
+    let first = found.places[range.start];
+    let last = end_of(content, found.places[range.end - 1]);
+    let head = &content[content.floor_char_boundary(first.saturating_sub(MAX_GAP))..first];
+    let head = head.rsplit(edge).next().unwrap_or_default();
+    let tail = &content[last..content.floor_char_boundary(last + MAX_GAP)];
+    let tail = tail.split(edge).next().unwrap_or_default();
+    let above = letters(head).collect::<Vec<_>>();
+    let above: String = above[above.len().saturating_sub(LONGEST)..]
+        .iter()
+        .collect();
+    let below: String = letters(tail).take(LONGEST).collect();
+    let sign = |c: &char| !c.is_alphanumeric();
+    let blank = |c: char| c.is_whitespace();
+    let ends = || head.chars().rev().take_while(sign).any(blank) && page.ends(&above);
+    let begins = || tail.chars().take_while(sign).any(blank) && page.begins(&below);
+    (above.is_empty() || ends()) && (below.is_empty() || begins())
+}
+
 /// Whether the words at both ends of these letters are whole. A word can also
 /// go on where a line of the page ends or begins.
 fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) -> bool {
@@ -368,19 +412,10 @@ fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) ->
         && (tail.is_empty() || places(&page.text, &tail).any(edge))
 }
 
-/// The raised letters of `7th` and `no 3` are typography.
-fn ordinal(page: &Scripts, run: &Script) -> bool {
-    const AFTER_DIGIT: [&str; 12] = [
-        "st", "nd", "rd", "th", "er", "re", "ère", "ème", "eme", "ième", "nde", "os",
-    ];
-    if !run.raised || run.before {
-        return false;
-    }
-    let mark = run.shown.to_lowercase();
-    let mut before = page.text[run.part.start..run.at.start].chars().rev();
-    let last = before.next();
-    last.is_some_and(|c| c.is_ascii_digit()) && AFTER_DIGIT.contains(&mark.as_str())
-        || matches!(last, Some('n' | 'N')) && matches!(mark.as_str(), "o" | "os" | "º")
+/// Whether a run is the first of its line and only signs stand before it: a
+/// number in brackets of its own, as in "(¹) Regulation".
+fn opens(run: &Script) -> bool {
+    run.at.start == run.line.start && !run.after.is_empty() && !run.before
 }
 
 /// Where a run stands in the content, if these letters are its own and nothing
@@ -390,9 +425,7 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
         true => Some(at.end),
         false => at.start.checked_sub(1),
     };
-    // A number in brackets of its own can begin a line: (¹) Regulation.
-    let opens = run.at.start == run.line.start && !run.after.is_empty();
-    if !found.letter(word) && !(opens && !run.before) {
+    if !found.letter(word) && !opens(run) {
         return None;
     }
     let gap = found.gap(content, at.start);
@@ -429,27 +462,31 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     if inner.contains(foreign) {
         return None;
     }
+    let mut cut = (0, 0);
     if inner.contains('*') && !run.shown.chars().any(|c| same(c) == '*') {
-        // Bold signs in it: the marks go around all of the emphasis.
-        start = gap.start + content[gap.start..start].trim_end_matches('*').len();
-        end = content.len() - content[end..].trim_start_matches('*').len();
-        let stars = content[start..end].split(|c| c != '*');
-        let mut widths = stars.map(str::len).filter(|width| *width > 0);
-        let first = widths.next();
-        if !widths.clone().all(|width| Some(width) == first) || widths.count() % 2 == 0 {
-            return None;
-        }
+        // Slanted or bold signs in it: the marks go around all of an emphasis
+        // where they can. One that goes on beside them is cut there.
+        let first = gap.start + content[gap.start..start].trim_end_matches('*').len();
+        let last = content.len() - content[end..].trim_start_matches('*').len();
+        let unit = unit(content, start).filter(|unit| last <= unit.end)?;
+        let ranges = [start..end, first..last, first..end, start..last].map(|range| {
+            let own = range.start - unit.start..range.end - unit.start;
+            (Stars::of(&content[unit.clone()]).cut(own), range)
+        });
+        let least = ranges.into_iter().min_by_key(|(cut, _)| cut.0 + cut.1)?;
+        (cut, Range { start, end }) = least;
     } else {
         // The emphasis of the run alone goes between its marks: right behind a
         // letter, stars open none before a tag.
         let stars = |text: &mut dyn Iterator<Item = u8>| text.take_while(|b| *b == b'*').count();
         let before = stars(&mut content[gap.start..start].bytes().rev());
         let after = stars(&mut content[end..].bytes());
-        if before > 0 && before == after && open(content, start - before) == Some(0) {
+        if before > 0 && before == after && !in_emphasis(content, start - before) {
             (start, end) = (start - before, end + after);
         }
     }
-    mark(content, run, gap.start, start..end)
+    let mark = mark(content, run, gap.start, start..end)?;
+    Some(Mark { cut, ..mark })
 }
 
 /// The place of a run without letters, as `*` or `+`, in what stands between
@@ -460,15 +497,16 @@ fn signs(content: &str, run: &Script, gap: Range<usize>) -> Option<Mark> {
     let is_star = |c: char| same(c) == '*';
     // A star of the page that is none of Markdown can be told at once.
     let own = !run.shown.contains('*') && text.contains(&run.shown);
+    let mut chars: Vec<(usize, char)> = text.char_indices().collect();
     if run.shown.contains(is_star) && !own {
-        // Stars are marks of emphasis too. Those that end one are no signs.
-        let stars = text.chars().filter(|c| is_star(*c)).count();
-        let open = open(content, gap.start)?;
-        if stars != run.shown.chars().filter(|c| is_star(*c)).count() + open {
+        // Stars are marks of emphasis too.
+        let wanted = run.shown.chars().filter(|c| is_star(*c)).count();
+        let stars = stars(content, &gap)?;
+        if stars.len() != wanted {
             return None;
         }
+        chars.retain(|(at, c)| *c != '*' || stars.contains(&(gap.start + at)));
     }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let fits = |from: &usize| {
         let alike = |(a, b): (char, char)| if own { a == b } else { same(a) == same(b) };
         let shown = chars[*from..].iter().map(|(_, c)| *c);
@@ -486,65 +524,105 @@ fn signs(content: &str, run: &Script, gap: Range<usize>) -> Option<Mark> {
     )
 }
 
-/// The stars that are open at this place of a line. None if the line is too long.
-fn open(content: &str, at: usize) -> Option<usize> {
+/// The paragraph around this place, or the cell of a table: an emphasis begins
+/// and ends in it. None if it is too long to tell the stars of the page from
+/// marks of emphasis.
+fn unit(content: &str, at: usize) -> Option<Range<usize>> {
     let from = content.floor_char_boundary(at.saturating_sub(MAX_LINE));
-    match content[from..at].rfind('\n') {
-        Some(end) => Some(emphasis(&content[from + end + 1..at])),
-        None => (from == 0).then(|| emphasis(&content[..at])),
-    }
+    let to = content.floor_char_boundary(at + MAX_LINE);
+    let (head, tail) = (&content[from..at], &content[at..to]);
+    let line = head.rfind('\n').map_or(0, |end| end + 1);
+    let bars = content[from + line..].starts_with('|');
+    let last = head.rmatch_indices('<').find(|(i, _)| tag(&head[*i..]));
+    let starts = [
+        head.rfind("\n\n").map(|end| end + 2),
+        head.rfind('|').filter(|_| bars).map(|bar| bar + 1),
+        last.and_then(|(i, _)| Some(i + head[i..].find('>')? + 1)),
+        (from == 0).then_some(0),
+    ];
+    let next = tail.match_indices('<').find(|(i, _)| tag(&tail[*i..]));
+    let ends = [
+        tail.find("\n\n"),
+        tail.find(['|', '\n']).filter(|_| bars),
+        next.map(|(i, _)| i),
+        (to == content.len()).then_some(tail.len()),
+    ];
+    let start = starts.into_iter().flatten().max()?;
+    Some(from + start..at + ends.into_iter().flatten().min()?)
 }
 
-/// The stars that a later `*` or `**` has to match in this part of a line.
-fn emphasis(text: &str) -> usize {
-    let mut open = 0;
-    let mut rest = text;
-    while let Some(at) = rest.find('*') {
-        let run = rest[at..].len() - rest[at..].trim_start_matches('*').len();
-        let before = rest[..at].chars().next_back();
-        let after = rest[at + run..].chars().next();
-        if open == run {
-            open = 0;
-        } else if open == 0
-            && after.is_none_or(|c| !c.is_whitespace())
-            && before.is_none_or(|c| !c.is_alphanumeric())
-        {
-            open = run;
+/// Whether an emphasis is open at this place, or can be.
+fn in_emphasis(content: &str, at: usize) -> bool {
+    unit(content, at).is_none_or(|unit| Stars::of(&content[unit.clone()]).open(at - unit.start))
+}
+
+/// Where the stars of the page stand in a gap between two letters.
+fn stars(content: &str, gap: &Range<usize>) -> Option<Vec<usize>> {
+    let mut found = Vec::new();
+    let mut at = gap.start;
+    for _ in 0..MAX_UNITS {
+        let Some(next) = content[at..gap.end].find('*') else {
+            return Some(found);
+        };
+        let unit = unit(content, at + next)?;
+        for (_, own) in Stars::of(&content[unit.clone()]) {
+            let own = unit.start + own.start..unit.start + own.end;
+            found.extend(own.filter(|star| gap.contains(star) && *star >= at));
         }
-        rest = &rest[at + run..];
+        at = unit.end.clamp(at + next + 1, gap.end);
     }
-    open
+    None
 }
 
 /// The mark for this text, if nothing but Markdown, a space and the signs that
 /// the page shows there part it from the letter before it.
 fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<Mark> {
-    let between = &content[word..text.start];
+    let mut between = &content[word..text.start];
     let mut space = text.start..text.start;
+    // In a link the marks stand around its text.
+    if content[text.end..].starts_with("](") {
+        between = between.strip_suffix('[').unwrap_or(between);
+    }
     if run.before {
         // The mark of a note that the converter found, `[^1]`, stays.
         if between.ends_with("[^") {
             return None;
         }
     } else {
+        let ends = between.chars().filter(|c| *c == '\n').count();
         // A star can be a sign of the page and a mark of Markdown.
         let signs = |text: &str| {
             let signs = text.chars().filter(|c| !filler(*c)).map(same);
             signs.collect::<String>()
         };
+        let (blank, between, after) = (between, signs(between), signs(&run.after));
+        // Of two signs above each other either can be read first, as a mark
+        // above a comma. Of two that are alike nobody can tell which is raised.
+        // And before the signs of its own line stand those that end the last one.
+        let alike = |c: char| run.shown.chars().any(|shown| same(shown) == c);
+        let behind = |rest: &str| {
+            let next = content[text.end..].chars().filter(|c| !filler(*c));
+            !rest.contains(alike) && next.map(same).take(rest.chars().count()).eq(rest.chars())
+        };
+        let fits = after.strip_prefix(&between).is_some_and(behind)
+            || opens(run) && between.ends_with(&after);
         // The line can end before the run, but not the paragraph.
-        let ends = between.chars().filter(|c| *c == '\n').count();
-        if signs(between) != signs(&run.after) || ends > 1 {
+        if !fits || ends > 1 {
             return None;
         }
-        // The space right before the run goes, but none inside the signs.
-        let blank = between.trim_end_matches(|c| filler(c) && !unseen(c));
-        space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
+        // The space right before the run goes, but none inside the signs and
+        // none before a word: "TERT High", "Ann Smith Director".
+        let own = content[text.clone()].trim_start_matches('*');
+        if !own_word(&content[..word], std::iter::once(own)) {
+            let blank = blank.trim_end_matches(|c| filler(c) && !unseen(c));
+            space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
+        }
     }
     Some(Mark {
         space,
         text,
         raised: run.raised,
+        cut: (0, 0),
     })
 }
 
@@ -557,10 +635,15 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
     let mut out = String::with_capacity(content.len() + marks.len() * 11);
     // Where each mark ends, before and now.
     let mut ends: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
+    let (mut at, mut added) = (0, 0);
+    // The marks of the emphasis that was opened again right before this place.
+    let mut again = 0;
     let mut marks = marks.into_values().peekable();
     while let Some(first) = marks.next() {
-        if first.space.start < at || content.len() + (ends.len() + 1) * 11 > limit {
+        let (before, after) = first.cut;
+        let more = added + 11 + 2 * (before + after);
+        let beside = first.space.start == at && again > 0;
+        if first.space.start < at || content.len() + more > limit || beside && before != again {
             continue;
         }
         let mut text = content[first.text.clone()].to_owned();
@@ -568,19 +651,51 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         // Runs of one height side by side have one pair of marks.
         while let Some(next) = marks.next_if(|next| {
             next.raised == first.raised
+                && first.cut == (0, 0)
+                && next.cut == (0, 0)
                 && next.space.start == end
                 && next.space.end == next.text.start
         }) {
             text.push_str(&content[next.text.clone()]);
             end = next.text.end;
         }
-        let tag = if first.raised { "sup" } else { "sub" };
-        out.push_str(&content[at..first.space.start]);
+        let script = match first.raised {
+            true => scripts::Script::Raised,
+            false => scripts::Script::Lowered,
+        };
+        let text = text.chars().map(|c| if high(c) { same(c) } else { c });
+        let text: String = text.collect();
+        // `7th`, `No` and the sign of a trade mark are raised by custom alone.
+        let word = content[..first.space.start].trim_end_matches('*');
+        let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
+        let next = content[end..].chars().next();
+        if scripts::customary(script, word, bare.unwrap_or(&text), next) {
+            continue;
+        }
+        let stars = |count: usize| std::iter::repeat_n('*', count);
+        let [open, close] = script.tags();
+        // An emphasis that the tags would cut ends before them and begins again.
+        let words = content[at..first.space.start].trim_end();
+        match beside {
+            true => out.truncate(out.len() - again),
+            false => out.push_str(words),
+        }
+        out.extend(stars(if beside { 0 } else { before }));
+        out.push_str(&content[at + words.len()..first.space.start]);
         out.push_str(&content[first.space.end..first.text.start]);
-        out.push_str(&format!("<{tag}>"));
-        out.extend(text.chars().map(|c| if high(c) { same(c) } else { c }));
-        out.push_str(&format!("</{tag}>"));
-        at = end;
+        out.push_str(open);
+        out.extend(stars(before));
+        out.push_str(&text);
+        out.extend(stars(after));
+        out.push_str(close);
+        if after > 0 {
+            let blank = content[end..].trim_start_matches(' ');
+            let blank = content.len() - blank.len();
+            out.push_str(&content[end..blank]);
+            end = blank;
+        }
+        out.extend(stars(after));
+        (at, added, again) = (end, more, after);
         ends.push((end, out.len()));
     }
     out.push_str(&content[at..]);
@@ -715,6 +830,21 @@ mod tests {
                 "**a value 0.45**<sup>*</sup> here",
             ),
             (
+                "Ann Lee^*^ — Bo Yi^*^ — Cy",
+                "**Ann Lee*** — **Bo Yi*** — **Cy**",
+                "**Ann Lee**<sup>*</sup> — **Bo Yi**<sup>*</sup> — **Cy**",
+            ),
+            (
+                "all [11].|^*^ Ann Lee, Bonn",
+                "**all [11].**\n* Ann Lee, Bonn",
+                "**all [11].**\n<sup>*</sup> Ann Lee, Bonn",
+            ),
+            (
+                "in Bonn|^*^mail: ann",
+                "*in Bonn *mail: ann*",
+                "*in Bonn <sup>*</sup>mail: ann*",
+            ),
+            (
                 "with Na^+^ and more",
                 "with Na+ and more",
                 "with Na<sup>+</sup> and more",
@@ -784,9 +914,77 @@ mod tests {
                 "the Commission (2) and",
                 "the Commission (<sup>2</sup>) and",
             ),
+            (
+                "(^2^) Regulation of",
+                "of the Council.\n(2) Regulation of",
+                "of the Council.\n(<sup>2</sup>) Regulation of",
+            ),
+            (
+                "Ann Lee,^∗^ Bo Yi",
+                "Ann Lee ∗, Bo Yi",
+                "Ann Lee<sup>∗</sup>, Bo Yi",
+            ),
+            (
+                "^*^Corresponding author.",
+                "*Corresponding author. E-mail",
+                "<sup>*</sup>Corresponding author. E-mail",
+            ),
+            (
+                "Karen Lu^1^ and",
+                "Karen Lu[1](http://a.org/1) and",
+                "Karen Lu[<sup>1</sup>](http://a.org/1) and",
+            ),
+            (
+                "each x~i−1~ of the sum",
+                "each *xi*−1 of the sum",
+                "each *x*<sub>*i*−1</sub> of the sum",
+            ),
+            (
+                "the Fe~1−x~S and",
+                "the Fe1−*xS* and",
+                "the Fe<sub>1−*x*</sub>*S* and",
+            ),
+            (
+                "each x~i−j~ y of the sum",
+                "**each *xi*−*j y* of the sum**",
+                "**each *x*<sub>*i*−*j*</sub> *y* of the sum**",
+            ),
+            (
+                "for x in R+^∗^ and",
+                "for x in **R∗**+ and",
+                "for x in **R<sup>∗</sup>**+ and",
+            ),
+            (
+                "Hardy Landolt^*^",
+                "*Hardy Landolt **",
+                "*Hardy Landolt<sup>*</sup>*",
+            ),
         ] {
             assert_eq!(text(&[line], plain), wanted);
         }
+    }
+
+    #[test]
+    fn each_of_many_lines_that_are_alike_is_marked() {
+        const LINES: usize = 3000;
+        let line = "we count 103 cells here\n";
+        let mut out = Builder::new(
+            std::path::Path::new("a.pdf"),
+            Format::Pdf,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut raised = Raised::default();
+        for page in 1..=3 {
+            let text = line.repeat(LINES);
+            out.block(&text, Kind::Text, Source::Page { page }, None)
+                .unwrap();
+            let lines = ["we count 10^3^ cells here"; LINES];
+            raised.read(page, Some(Arc::new(runs(&lines))));
+        }
+        raised.mark(&mut out.doc, usize::MAX);
+        assert_eq!(out.doc.content.matches("<sup>").count(), 3 * LINES);
     }
 
     #[test]
@@ -807,6 +1005,8 @@ mod tests {
             // The note is marked already, and an ordinal is none.
             (&["as shown^1^ before"], "as shown[^1] before"),
             (&["on the 7^th^ of May"], "on the 7th of May"),
+            (&["the N^o^ 3 of Acme^®^"], "the **N**o 3 of Acme**®**"),
+            (&["only $14.^95^ each"], "only **$14.**95 each"),
             // The page has the line twice, once with the number on the line.
             (
                 &[
@@ -817,10 +1017,6 @@ mod tests {
             ),
             // A star that ends an emphasis.
             (&["the value^*^ here"], "the *value* here"),
-            (
-                &["the end of it.^2–4^ The"],
-                "the **end of it.**2**–4** The",
-            ),
             (&["about 10^3^ cells"], "```\nabout 103 cells\n```"),
         ] {
             assert_eq!(text(lines, plain), plain);
@@ -877,6 +1073,43 @@ mod tests {
         let row = [(Kind::TableRow, "| p < 0.05 | Middleb | 167 > 1 |")];
         let wanted = "| p < 0.05 | Middle<sup>b</sup> | 167 > 1 |";
         assert_eq!(marked(&["p005|Middle^b^|1671"], &row), [wanted]);
+        // Two lines of the page in one cell, and what only looks like them.
+        let head = [(
+            Kind::TableHeader,
+            "| Area (m2) | X (11) Δ (12) | Cream2 | 1 6 |",
+        )];
+        let wanted = "| Area (m<sup>2</sup>) | X (<sup>11</sup>) Δ (12) | Cream2 | 1 6 |";
+        let lines = ["Area|X (^11^)|Cream|^1^", "(m^2^)|Δ (12)|6"];
+        assert_eq!(marked(&lines, &head), [wanted]);
+        let lines = ["Area|X (^11^)|Cream2|^1^", "(m^2^)|Δ (12)|6"];
+        let wanted = wanted.replace("m<sup>2</sup>", "m2");
+        assert_eq!(marked(&lines, &head), [wanted]);
+        // The stars of two cells are no marks of emphasis.
+        let row = "<tr><td>CB2 (*)</td><td>-0,506**</td><td>0,323**</td><td>[1.02-1.06]*</td></tr>";
+        let wanted = "<tr><td>CB2<sup>(*)</sup></td><td>-0,506<sup>**</sup></td>\
+            <td>0,323<sup>**</sup></td><td>[1.02-1.06]<sup>*</sup></td></tr>";
+        let line = ["CB2^(*)^|-0,506^**^|0,323^**^|[1.02-1.06]^*^"];
+        assert_eq!(marked(&line, &[(Kind::Table, row)]), [wanted]);
+        // The same short cell in two rows, one of them read with its line.
+        let rows = [
+            (Kind::Text, "Level 0.5 (1.2;0.1)# 0.2 (0.8)"),
+            (Kind::Text, "0.4 (0.9;0.0)# 0.6 (1.2;0.1)#"),
+        ];
+        let wanted = [
+            "Level 0.5 (1.2;0.1)<sup>#</sup> 0.2 (0.8)",
+            "0.4 (0.9;0.0)<sup>#</sup> 0.6 (1.2;0.1)<sup>#</sup>",
+        ];
+        let lines = [
+            "Level 0.5|(1.2;0.1)^#^|0.2 (0.8)",
+            "(0.9;0.0)^#^|(1.2;0.1)^#^",
+        ];
+        assert_eq!(marked(&lines, &rows), wanted);
+        // The sign of a heading below it is not the one that the text lost.
+        let heading = [(Kind::Text, "the notes #"), (Kind::Text, "## Next part")];
+        assert_eq!(
+            marked(&["the notes #^#^"], &heading),
+            [heading[0].1, heading[1].1]
+        );
         // The mark and the number of another cell are no run.
         let row = [(Kind::TableRow, "| North | m | 2 |")];
         assert_eq!(marked(&["m^2^"], &row), [row[0].1]);
