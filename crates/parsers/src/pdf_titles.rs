@@ -50,6 +50,8 @@ const DRAWN: usize = 1_000_000;
 const PAGES: usize = 3;
 /// So many titles that stand above running text show how the titles of a file look.
 const LIKE: usize = 2;
+/// So many titles and bold lines that look alike, with nothing between them, are a list.
+const ROW: usize = 4;
 
 const OPENING: [char; 11] = ['"', '\'', '“', '‘', '«', '„', '¿', '¡', '「', '『', '《'];
 const CLOSING: [char; 11] = ['"', '\'', '”', '’', '»', '“', ')', ']', '」', '』', '》'];
@@ -80,6 +82,8 @@ struct Title {
     parts: usize,
     /// Running text stands below it.
     sure: bool,
+    row: Row,
+    side: bool,
     /// Its letters, and how far below the top of its page it stands, in points.
     key: String,
     top: i32,
@@ -180,10 +184,11 @@ impl Titles {
             return;
         }
         let drawn = Drawn::of(frame);
+        let from = self.found.len();
         let mut count = 0;
         for block in blocks.start..blocks.end.saturating_sub(1) {
             if self.found.len() >= MAX_TITLES || count >= BOLD {
-                return;
+                break;
             }
             // The first view of a page gives numbered titles in bold type a level by their number.
             let known = numbered(doc, block);
@@ -219,6 +224,14 @@ impl Titles {
                 continue;
             }
             let (small, parts) = look(&words);
+            // "Date:" has its value beside it, and the next label below it.
+            let label = || {
+                let next = plain(doc, block + 1).map(|(_, marked)| marked);
+                print.side && words.ends_with(COLONS) && next != Some(false)
+            };
+            if !sure && parts == PLAIN && label() {
+                continue;
+            }
             self.found.push(Title {
                 block,
                 page: sheet.page,
@@ -229,9 +242,16 @@ impl Titles {
                 },
                 parts,
                 sure,
+                row: Row::default(),
+                side: print.side,
                 key: words.chars().filter(|c| c.is_alphabetic()).collect(),
                 top: place.y0.round() as i32,
             });
+        }
+        let page = (&frame.lines[..], height);
+        for title in &mut self.found[from..] {
+            let line = |block| Bold::of(doc, boxes, page, block);
+            title.row = Row::of(title.block, &blocks, page, line);
         }
     }
 
@@ -248,10 +268,12 @@ impl Titles {
                 pages.insert(title.page);
             }
         }
+        let lists = Lists::of(doc, &self.found);
         let mut titles = HashMap::new();
         for title in &self.found {
             let like = looks.get(&(title.look, title.parts));
-            let known = title.sure || like.is_some_and(|n| *n >= LIKE);
+            let like = || like.is_some_and(|n| *n >= LIKE) && !lists.hold(title);
+            let known = (title.sure || like()) && !lists.contents(title);
             let pages = places.get(&(title.key.as_str(), title.top));
             if known && pages.is_none_or(|pages| pages.len() < PAGES) {
                 titles.insert(title.block, title.look);
@@ -368,15 +390,20 @@ fn half_points(size: f32) -> Reverse<u32> {
 
 /// How many numbers the number of a heading has: "2.1 Method" has two, "Section 2: Method" has one.
 fn rank(words: &str) -> Option<usize> {
-    depth(words).or_else(|| {
-        let mut words = words.split_whitespace();
-        let part = words.next().filter(|word| names_part(word))?;
-        let number = words
-            .next()?
-            .trim_end_matches(['.', ':', ')', '-', '–', '—']);
-        let digits = number.bytes().all(|b| b.is_ascii_digit());
-        (digits && !part.is_empty() && (1..=3).contains(&number.len())).then_some(1)
-    })
+    let digits = |number: &&str| number.bytes().all(|b| b.is_ascii_digit());
+    depth(words).or_else(|| part_number(words).filter(digits).map(|_| 1))
+}
+
+/// The number of a named part: "4" of "Chapter 4", "II" of "Part II: The harbour", "A" of "Annex A".
+fn part_number(words: &str) -> Option<&str> {
+    let mut words = words.split_whitespace();
+    words.next().filter(|word| names_part(word))?;
+    let number = words.next()?;
+    let number = number.trim_end_matches(['.', ':', ')', '-', '–', '—']);
+    let digits = number.len() <= 3 && number.bytes().all(|b| b.is_ascii_digit());
+    let roman = number.len() <= 7 && number.bytes().all(|b| b"IVXLC".contains(&b));
+    let letter = number.len() == 1 && number.bytes().all(|b| b.is_ascii_uppercase());
+    (!number.is_empty() && (digits || roman || letter)).then_some(number)
 }
 
 /// The words of a heading.
@@ -419,6 +446,149 @@ fn numbered(doc: &Document, block: usize) -> Option<&str> {
     let words = doc.block_text(found)?.trim_start_matches(['#', ' ']);
     let parts = depth(words).filter(|parts| *parts > 1)?;
     (found.level == Some((3 + parts).min(6) as u8)).then_some(words)
+}
+
+/// A title or another short line in bold type on a page.
+struct Bold {
+    place: Place,
+    look: Look,
+}
+
+impl Bold {
+    /// A number or a field to fill in is no line of a list.
+    fn of(
+        doc: &Document,
+        boxes: &Map<String, Value>,
+        (lines, height): (&[Line], f32),
+        block: usize,
+    ) -> Option<Self> {
+        let line = || {
+            let (words, marked) = plain(doc, block)?;
+            let short = !words.ends_with(STOPS) && words.split_whitespace().count() <= WORDS;
+            let named = letters(&words) >= 2 && !words.contains("__");
+            (marked && short && named).then_some(words)
+        };
+        let words = heading(doc, block).map(str::to_owned).or_else(line)?;
+        let place = Place::of(boxes, block)?;
+        let look = printed(lines, place, height, &words)?;
+        Some(Self { place, look })
+    }
+
+    /// Whether this line and one `below` it are lines of one list: they look alike, begin at the same edge
+    /// or have the same middle, and nothing is printed between them.
+    fn above(&self, below: &Self, (lines, height): (&[Line], f32)) -> bool {
+        let (a, b) = (self.place, below.place);
+        let edge = (a.x0 - b.x0).abs() < 3. || (a.x0 + a.x1 - b.x0 - b.x1).abs() < 6.;
+        if !edge || self.look != below.look || b.y0 < a.y1 - 2. {
+            return false;
+        }
+        let (x0, x1) = (a.x0.min(b.x0), a.x1.max(b.x1));
+        let from = lines.partition_point(|line| line.y >= height - a.y1 - 1.);
+        let to = from + lines[from..].partition_point(|line| line.y > height - b.y0);
+        let over = |cell: &Cell| cell.x0 < x1 && cell.x1 > x0 && letters(&cell.text) > 0;
+        let between = &lines[from..to];
+        between.len() <= AROUND && !between.iter().any(|line| line.cells.iter().any(over))
+    }
+}
+
+/// How many titles and short bold lines stand right above and right below a title. They look like it,
+/// and nothing is printed between them.
+#[derive(Default)]
+struct Row {
+    above: usize,
+    below: usize,
+}
+
+impl Row {
+    fn of(
+        block: usize,
+        blocks: &Range<usize>,
+        page: (&[Line], f32),
+        line: impl Fn(usize) -> Option<Bold>,
+    ) -> Self {
+        let Some(title) = line(block) else {
+            return Self::default();
+        };
+        let count = |others: &mut dyn Iterator<Item = usize>, above: bool| {
+            let (mut last, mut n) = (None, 0);
+            for next in others.take(ROW).map_while(&line) {
+                let this = last.as_ref().unwrap_or(&title);
+                let (upper, lower) = if above { (&next, this) } else { (this, &next) };
+                if !upper.above(lower, page) {
+                    break;
+                }
+                (last, n) = (Some(next), n + 1);
+            }
+            n
+        };
+        Self {
+            above: count(&mut (blocks.start..block).rev(), true),
+            below: count(&mut (block + 1..blocks.end), false),
+        }
+    }
+}
+
+/// Finds the titles of a file that stand in its lists.
+struct Lists<'a> {
+    doc: &'a Document,
+    /// The first and the last title with the same letters and digits.
+    places: HashMap<String, (usize, usize)>,
+}
+
+impl<'a> Lists<'a> {
+    fn of(doc: &'a Document, titles: &[Title]) -> Self {
+        let mut places = HashMap::new();
+        for title in titles {
+            if let Some(words) = line_signs(doc, title.block) {
+                let place = places.entry(words).or_insert((title.block, title.block));
+                place.1 = title.block;
+            }
+        }
+        Self { doc, places }
+    }
+
+    /// Where the words of a line are a title for the first and for the last time.
+    fn places(&self, block: usize) -> Option<(usize, usize)> {
+        self.places.get(&line_signs(self.doc, block)?).copied()
+    }
+
+    /// Whether the words of a line are a title again behind it.
+    fn again(&self, block: usize) -> bool {
+        self.places(block).is_some_and(|(_, last)| last > block)
+    }
+
+    /// Whether a title is an entry of a list of contents without page numbers: its words are a title
+    /// again behind it, and so are those of a line beside it. The title right behind such a list has its
+    /// words in the list.
+    fn contents(&self, title: &Title) -> bool {
+        let Row { above, below } = title.row;
+        let beside =
+            || above > 0 && self.again(title.block - 1) || below > 0 && self.again(title.block + 1);
+        let first = || {
+            self.places(title.block)
+                .is_some_and(|(first, _)| first == title.block)
+        };
+        above + below + 2 >= ROW && self.again(title.block) && (!title.sure || first()) && beside()
+    }
+
+    /// Whether a title that no text follows is a line of another list: a name below a letter, a term with
+    /// its text beside it. The first line can be the title of the list.
+    fn hold(&self, title: &Title) -> bool {
+        let Row { above, below } = title.row;
+        let part = || {
+            let words = plain(self.doc, title.block);
+            words.is_some_and(|(words, _)| part_number(&words).is_some())
+        };
+        // A title with a number can have its text beside it, and "Chapter 4" its name below it.
+        let numbered = || title.side && title.parts != PLAIN || part();
+        (above > 0 || title.side) && above + below + 1 >= ROW && !numbered()
+    }
+}
+
+/// The letters and digits of a heading or a short paragraph.
+fn line_signs(doc: &Document, block: usize) -> Option<String> {
+    let line = || Some(signs(&plain(doc, block)?.0));
+    heading(doc, block).map(signs).or_else(line)
 }
 
 /// The words of a short paragraph without the signs of bold type, and whether all of them are in bold
@@ -467,13 +637,29 @@ fn title(text: &str) -> bool {
         && named * 2 >= signs
         && opens
         && balanced
-        && !(stops || lead || barred || sentences(words) || person(words))
+        && !(stops || lead || barred || notes(words) || sentences(words) || person(words))
         && !words.ends_with(NOTES)
         && !words.contains('@')
         && !["://", "www.", "....", "]("]
             .iter()
             .any(|mark| words.contains(mark))
         && !caption(text)
+}
+
+/// Whether the words are the names of notes, or one letter again and again: "C F G", and "œ œ œ" in a
+/// font of notes.
+fn notes(words: &str) -> bool {
+    let words = words.split_whitespace();
+    let mut names = words.map(|word| word.trim_matches(|c: char| !c.is_alphabetic()));
+    let Some(first) = names.next().filter(|name| name.chars().count() == 1) else {
+        return false;
+    };
+    let note = |name: &str| name.len() == 1 && name.bytes().all(|b| (b'A'..=b'H').contains(&b));
+    let (mut same, mut notes, mut count) = (true, note(first), 1);
+    for name in names {
+        (same, notes, count) = (same && name == first, notes && note(name), count + 1);
+    }
+    count > 1 && (same || notes)
 }
 
 /// Whether a text begins with the name of a person that has an initial in it: "Dr. Jane A. Doe".
@@ -555,6 +741,8 @@ fn sentences(text: &str) -> bool {
 
 /// The size and the printed lines of a title.
 struct Print {
+    /// A text in no bold type begins on its first line to the right of it.
+    side: bool,
     size: f32,
     lines: Range<usize>,
 }
@@ -571,7 +759,7 @@ fn alone(
     let from = lines.partition_point(|line| line.y > top);
     let inside =
         |cell: &&Cell| (place.x0 - 1.5..=place.x1 + 1.5).contains(&((cell.x0 + cell.x1) / 2.));
-    let (mut size, mut count, mut print) = (0f32, 0, None);
+    let (mut size, mut count, mut print, mut side) = (0f32, 0, None, false);
     for (at, line) in lines.iter().enumerate().skip(from).take(AROUND) {
         if line.y < bottom - 1. {
             break;
@@ -600,6 +788,11 @@ fn alone(
         if count > LINES || !(words.bold || marked) || others.iter().any(strange) {
             return None;
         }
+        if count == 1 {
+            let value = |cell: &&&Cell| !cell.bold && cell.x0 >= place.x1;
+            let mut values = others.iter().filter(value).take(NEAR);
+            side = values.any(|cell| begins(lines, at, cell));
+        }
         size = size.max(words.size.max(1.));
         print = Some(print.map_or(at..at + 1, |p: Range<usize>| p.start..at + 1));
     }
@@ -615,7 +808,19 @@ fn alone(
             return None;
         }
     }
-    Some(Print { size, lines: print })
+    Some(Print {
+        side,
+        size,
+        lines: print,
+    })
+}
+
+/// Whether nothing stands right above a cell.
+fn begins(lines: &[Line], at: usize, cell: &Cell) -> bool {
+    let near = |line: &&Line| line.y - lines[at].y < 1.7 * cell.size.max(1.);
+    let over = |c: &Cell| c.x0 < cell.x1 && c.x1 > cell.x0 && letters(&c.text) > 0;
+    let mut above = lines[..at].iter().rev().take(AROUND).take_while(near);
+    letters(&cell.text) > 0 && !above.any(|line| line.cells.iter().any(over))
 }
 
 /// What a page draws, for the question whether a title stands in a row of a table.
