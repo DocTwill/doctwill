@@ -217,7 +217,7 @@ pub trait OutputConverter: Send + Sync {
 }
 
 /// Returns `true` if `c` is a CJK character (Chinese, Japanese, or Korean).
-fn is_cjk_char(c: char) -> bool {
+pub(crate) fn is_cjk_char(c: char) -> bool {
     matches!(c,
         '\u{3040}'..='\u{309F}' |   // Hiragana
         '\u{30A0}'..='\u{30FF}' |   // Katakana
