@@ -186,6 +186,12 @@ fn strong_marks_go_only_where_they_are_emphasis() {
             "Total 12, -5 °C and (a).",
         ),
         ("***Note:*** use **C++**", "Note: use C++"),
+        ("*one, **two*** three", "*one, two* three"),
+        ("***one,** two* three", "*one, two* three"),
+        (
+            "The **Gender  \nAppraisal** of",
+            "The Gender  \nAppraisal of",
+        ),
         ("共**十二**個，**總計**：12", "共十二個，總計：12"),
         ("**kw: `**kwargs`** and **x**", "**kw: `**kwargs`** and x"),
     ] {
@@ -250,6 +256,7 @@ fn syntax_that_only_looks_like_layout_is_returned_unchanged() {
         "src/**/test/**/*.py",
         "/** @param x **/",
         "int **p, **q;",
+        "int **p,  \nint **q;",
         // Mathematics and significance marks.
         "|x| + |y| >= |x + y|",
         "P(A | B) = P(B | A) P(A) / P(B)",
