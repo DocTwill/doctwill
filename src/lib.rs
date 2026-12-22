@@ -19,7 +19,7 @@ pub use doctwill_core::{
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
 };
 #[doc(hidden)]
-pub use doctwill_core::{quietly, reading, shorter_names};
+pub use doctwill_core::{plain::described, quietly, reading, shorter_names};
 #[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
@@ -177,6 +177,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
 }
 pub use doctwill_parsers::lettering;
 pub use doctwill_parsers::typed;
+pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
 pub use doctwill_parsers::workbook;
 pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};
