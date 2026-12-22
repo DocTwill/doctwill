@@ -62,7 +62,7 @@ def form(content, box, entries=FONTS % b""):
 
 def words(doc):
     """The text of a document without the signs of a table."""
-    return " ".join(doc.content.replace("|", " ").split())
+    return " ".join(doc.content.replace("|", " ").replace("---", " ").split())
 
 
 @pytest.mark.parametrize(
@@ -82,9 +82,8 @@ def test_turned_tables_keep_equal_cells(tmp_path: Path, way, rotate, options):
     doc = doctwill.load(path)
     text = " ".join(" ".join(row) for row in ROWS)
     assert words(doc) == f"Table 4. Nowcasts by district {text}"
-    if rotate:
-        lines = [line for line in doc.content.splitlines() if line]
-        assert lines[1:] == [" ".join(row) for row in ROWS]
+    rows = [line for line in doc.content.splitlines() if line.startswith("|") and "---" not in line]
+    assert rows == [f"| {' | '.join(row)} |" for row in ROWS]
     assert doc.metadata["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 

@@ -198,3 +198,82 @@ def test_a_name_at_the_right_rule_can_continue_on_the_next_line(tmp_path):
     (table,) = doctwill.load(path, include_table_cells=True).tables
     assert table["rows"] == 2
     assert table["cells"][3]["text"] == "Posten Aufwendungen für den Betrieb"
+
+
+KEEPERS = [
+    ["Town", "Keeper", "Part", "Goods"],
+    ["Aldby", "Ann Miller", "north", "coal and gas"],
+    ["Barrow", "Ben Carter", "south", "peat"],
+    ["Corley", "", "west", "wood and coal"],
+    ["Denham", "Dan Baker", "east", ""],
+    ["Elsdon", "Eve Turner", "north", "gas"],
+    ["Formby", "Finn Mason", "west", "peat and wood"],
+    ["Garton", "Gus Fisher", "south", "coal"],
+]
+
+
+def framed(path, records, order):
+    """Upright rules, a frame and a rule below the header, but none between the rows."""
+    from reportlab.lib.utils import simpleSplit
+
+    page = canvas(path)
+    xs, y, text = [48, 168, 288, 408, 540], 760, []
+    page.line(xs[0], y, xs[-1], y)
+    for i, record in enumerate(records):
+        fields = [
+            simpleSplit(field, "Helvetica", 9, right - left - 10)
+            for field, left, right in zip(record, xs, xs[1:])
+        ]
+        for j, field in enumerate(fields):
+            text += [(i, j, n, y - 13 - 11 * n, line) for n, line in enumerate(field)]
+        y -= 7 + 11 * max(map(len, fields))
+        if i in (0, len(records) - 1):
+            page.line(xs[0], y, xs[-1], y)
+    for x in xs:
+        page.line(x, 760, x, y)
+    text.sort(
+        key={
+            "column": lambda t: (t[1], t[0]),
+            "field": lambda t: t[:3],
+            "line": lambda t: (t[0], t[2], t[1]),
+        }[order]
+    )
+    page.setFont("Helvetica", 9)
+    for _, j, _, y, line in text:
+        page.drawString(xs[j] + 5, y, line)
+    page.save()
+    return path
+
+
+@pytest.mark.parametrize("order", ["column", "field", "line"])
+def test_rows_of_words_without_rules_between_them_stay_apart(tmp_path, order):
+    assert rows(doctwill.load(framed(tmp_path / "a.pdf", KEEPERS, order)).content) == KEEPERS
+
+
+@pytest.mark.parametrize("order", ["column", "field"])
+def test_a_field_that_wraps_stays_in_its_row(tmp_path, order):
+    records = [row[:] for row in KEEPERS]
+    records[1][3] = "coal, gas and some peat of the northern coast"
+    records[3][1] = "Cara Smith and the two sons of her brother"
+    records[6][3] = "wood of the upper yard and of the lower one, both sold in the spring of the year"
+    path = framed(tmp_path / "a.pdf", records, order)
+    assert rows(doctwill.load(path).content) == records
+
+
+@pytest.mark.parametrize("order", ["column", "line"])
+def test_the_lines_of_one_record_are_no_rows(tmp_path, order):
+    head = ["Buyer", "Seller", "Carrier", "Agent"]
+    parts = [
+        "Ann Miller\n12 High Street\nAldby\nNorthern Coast",
+        "Ben Carter\n3 Low Road\nBarrow\nSouth Shore",
+    ]
+    record = [*parts, "Cara Smith\n5 Mill Lane\nCorley\nWest Hills", "Dan Baker\n8 Quay\nDenham\nEast Moor"]
+    if order == "line":
+        record = [
+            "Coal and gas for the yards of the northern coast in the winter of the year",
+            "Peat and wood for the yards of the southern coast in the spring and summer",
+            "Ann Miller and the two sons of her brother in the western hills",
+            "Paid in full before the first day of the month and not in parts or later",
+        ]
+    path = framed(tmp_path / "a.pdf", [head, record], order)
+    assert rows(doctwill.load(path).content) == [head, [field.replace("\n", " ") for field in record]]

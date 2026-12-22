@@ -719,7 +719,7 @@ impl PyLoader {
             .map(PyDocument)
             .map_err(exception)
     }
-    /// The document of a PPT or PPS deck, and the speaker notes of each shown slide by its
+    /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
     /// one-based number, which the document leaves out.
     fn _deck(
         &self,
@@ -734,7 +734,7 @@ impl PyLoader {
             )));
         }
         py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, notes)| (PyDocument(doc), notes))
+            .map(|(doc, _, notes)| (PyDocument(doc), notes))
             .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
@@ -1142,6 +1142,19 @@ fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, Py
     project(text, doctwill::plain_index_rows)
 }
 
+/// Column names that take at most `room` tokens as a row of a Markdown table, shortened where they
+/// need more, or None without room for all of them.
+#[pyfunction]
+fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec<String>> {
+    let names: Vec<_> = names.iter().map(|name| &**name).collect();
+    let fits = |names: &[String]| {
+        let row = format!("| {} |", names.join(" | "));
+        // Text that has no token count takes one token per byte, the most there is.
+        token_count::ordinary(&row).unwrap_or(row.len()) <= room
+    };
+    py.detach(|| doctwill::shorter_names(&names, fits))
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1208,6 +1221,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(_shorter_names, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;

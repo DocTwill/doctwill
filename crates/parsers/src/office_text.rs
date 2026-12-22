@@ -7,11 +7,14 @@
 //! what a Markdown reader shows.
 use super::{
     notes,
-    numbering::{self, CLOSE, OPEN},
+    numbering::{self, BULLET, CLOSE, OPEN},
 };
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign, inline_to_text},
+    ir::{
+        Element, Heading, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
+        inline_to_text,
+    },
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
@@ -233,6 +236,7 @@ impl Writer {
             let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
             let blank = content.is_empty();
             let (marker, width, counted) = match label {
+                Some(label) if label == BULLET => (label, 2, false),
                 Some(label) if is_marker(&label) => {
                     let marker = format!("{} ", label.trim_end());
                     let width = marker.len();
@@ -283,9 +287,7 @@ impl Writer {
             return String::new();
         }
         let Some(kind) = note.marker.as_deref() else {
-            let mark = self.mark(endnote, note.id);
-            // Deeper paragraphs belong to the note in Markdown.
-            return format!("{mark}: {}", body.join("\n\n    ").trim_start());
+            return self::note(&self.mark(endnote, note.id), &body.join("\n\n"));
         };
         let body = body.join("\n\n");
         // A comment says who made it. Other notes of this form carry only the
@@ -341,6 +343,62 @@ pub(super) fn is_comment(note: &Note) -> bool {
         .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
 }
 
+/// Paragraphs of a longer row in the style of a title are text in large type, such as a form.
+const TITLES: usize = 4;
+
+/// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
+/// style states no outline level, as a table of contents leaves the title out, so the shared
+/// reader gives plain text. Word stores its name in English, whatever the language of the user.
+pub(super) fn entitle(elements: &mut [Element]) {
+    let mut row = Vec::new();
+    for at in 0..=elements.len() {
+        match elements.get_mut(at) {
+            Some(Element::Paragraph(p)) => {
+                let name = p.style.as_deref().unwrap_or_default();
+                let title = name.eq_ignore_ascii_case("title");
+                if title || !row.is_empty() {
+                    let blank = inline_to_text(&p.content).trim().is_empty();
+                    if title && !blank {
+                        row.push(at);
+                    }
+                    if title || blank {
+                        continue;
+                    }
+                }
+            }
+            Some(Element::TextBox(frame)) => entitle(&mut frame.content),
+            _ => {}
+        }
+        let titles = std::mem::take(&mut row);
+        if titles.len() > TITLES {
+            continue;
+        }
+        for title in titles {
+            if let Element::Paragraph(p) = &mut elements[title] {
+                elements[title] = Element::Heading(Heading {
+                    level: 1,
+                    content: std::mem::take(&mut p.content),
+                    page_break_before: p.page_break_before,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
+/// Whether a paragraph names a table or a picture, where its style says so. Word has a style for
+/// captions, in any language, and one for the entries of a list of figures, which repeat them.
+pub(super) fn captions(element: &Element) -> Option<bool> {
+    let Element::Paragraph(p) = element else {
+        return None;
+    };
+    let style = p.style.as_deref()?;
+    if style.eq_ignore_ascii_case("caption") {
+        return Some(true);
+    }
+    (style.eq_ignore_ascii_case("table of figures")).then_some(false)
+}
+
 /// Whether a paragraph with this text names a table or a figure.
 pub(super) fn is_caption(text: &str) -> bool {
     ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
@@ -371,7 +429,7 @@ pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
                         holds[at] = matches!(elements.get(at + 1), Some(Element::Image(_)));
                         return None;
                     }
-                    if is_caption(text) {
+                    if captions(element).unwrap_or_else(|| is_caption(text)) {
                         Part::Caption
                     } else {
                         Part::Other
@@ -518,6 +576,20 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
     *content = out;
 }
 
+/// A note in Markdown. Deeper lines belong to it, also those of a table or a list.
+pub(crate) fn note(mark: &str, body: &str) -> String {
+    let mut text = format!("{mark}: ");
+    for (at, line) in body.trim_start().split('\n').enumerate() {
+        text.push_str(match at {
+            0 => "",
+            _ if line.trim().is_empty() => "\n",
+            _ => "\n    ",
+        });
+        text.push_str(line);
+    }
+    text
+}
+
 /// RTF and Word render a comment with the same label and escapes.
 pub(crate) fn comment_marker(author: &str) -> String {
     let author = author.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -571,7 +643,8 @@ fn label(content: &mut [InlineContent]) -> Option<String> {
     Some(label)
 }
 
-fn is_marker(label: &str) -> bool {
+/// Whether a label is a marker of an ordered list in Markdown.
+pub(super) fn is_marker(label: &str) -> bool {
     let label = label.trim_end();
     label
         .strip_suffix(['.', ')'])

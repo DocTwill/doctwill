@@ -19,7 +19,7 @@ struct Parsed {
     name: String,
     notice: Option<String>,
     package: Option<Vec<u8>>,
-    /// The speaker notes of each shown slide of a PPT deck, by its one-based number.
+    /// The speaker notes of each shown slide of a deck, by its one-based number.
     notes: Vec<(usize, String)>,
 }
 
@@ -102,22 +102,14 @@ impl Parsed {
                 &measure,
             )?;
             (Read::Workbook(Box::new(book)), None)
-        } else if let Some(original) = package {
-            let (doc, recovered) =
+        } else if matches!(routed.format, Format::Pptx | Format::Ppt | Format::Pps) {
+            // The passages give the speaker notes of each shown slide after its text.
+            let (doc, recovered, spoken) =
                 loader
                     .services
-                    .load_with_package(Path::new(&name), bytes, loader.options)?;
-            (
-                Read::Document(Box::new(doc)),
-                Some(recovered.unwrap_or(original)),
-            )
-        } else if matches!(routed.format, Format::Ppt | Format::Pps) {
-            // The passages give the speaker notes of each shown slide after its text.
-            let (doc, spoken) = loader
-                .services
-                .deck(Path::new(&name), bytes, loader.options)?;
+                    .deck(Path::new(&name), bytes, loader.options)?;
             notes = spoken;
-            (Read::Document(Box::new(doc)), None)
+            (Read::Document(Box::new(doc)), recovered.or(package))
         } else {
             (
                 Read::Document(Box::new(loader.load_bytes(&name, bytes)?)),

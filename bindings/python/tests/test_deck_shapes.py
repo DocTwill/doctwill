@@ -339,7 +339,7 @@ def test_a_deck_with_layouts_reads_the_same_either_way(monkeypatch):
     assert _outlined(data, monkeypatch, "read_shapes", "read_links", "read_slides", "read_outline") == found
 
 
-def test_notes_pictures_and_groups_of_a_deck_either_way(monkeypatch):
+def test_pictures_and_groups_of_a_deck_either_way(monkeypatch):
     data = deck(group(shape("前"), shape("Après", hidden=True)) + picture("Cover"), shape("End"))
     for closed in ((), ("read_shapes",)):
         native = _deck._Package._native

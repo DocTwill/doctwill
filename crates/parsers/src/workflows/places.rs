@@ -42,6 +42,10 @@ pub(super) enum Held {
     List,
     /// True or false.
     Flag,
+    /// Something of another program or of a library. What happens to it moves nothing in Excel.
+    Foreign,
+    Outlook,
+    Mail,
     Value,
 }
 
@@ -449,6 +453,10 @@ pub(super) struct Places {
     pub with: Vec<Option<Place>>,
     /// For each `With`, whether it names the functions of the worksheet.
     pub functions: Vec<bool>,
+    /// For each `With`, what it names where that has no words of its own.
+    pub things: Vec<Option<super::words::Thing>>,
+    /// Variables whose cells have moved since they were set.
+    pub moved: HashSet<String>,
     /// Declared variables and what they hold, and those of the module.
     pub held: HashMap<String, Held>,
     pub outer: std::rc::Rc<Outer>,

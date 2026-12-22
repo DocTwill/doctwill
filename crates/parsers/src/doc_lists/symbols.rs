@@ -4,7 +4,7 @@
 //! byte for a character, which has no room for the sign. So a control character stands in for it
 //! in the stream, and the sign takes its place in the finished document.
 use super::{
-    records::{Runs, Text, part, take, word},
+    records::{Runs, Text, pages, part, take, word},
     texts,
 };
 use office_oxide::DocumentIR;
@@ -40,9 +40,14 @@ impl Symbols {
     /// `None` when there are none, or when the file cannot be read.
     pub fn mark(doc: &mut [u8], table: &[u8]) -> Option<Self> {
         // Few files have such a run, and the search for its property is quick.
-        memchr::memmem::find(doc, &[0x09, 0x6a])?;
+        let index = part(doc, table, 0xfa)?;
+        let property = memchr::memmem::Finder::new(&[0x09, 0x6a]);
+        let named = |page: Option<&[u8]>| property.find(page.unwrap_or_default()).is_some();
+        if !pages(doc, index).take(doc.len() / 512).any(named) {
+            return None;
+        }
         let fonts = fonts(part(doc, table, 0x112)?);
-        let mut runs = Runs::read(doc, part(doc, table, 0xfa)?, &[], false)?.0;
+        let mut runs = Runs::read(doc, index, &[], false)?.0;
         runs.retain(|(_, _, run)| run.symbol.is_some());
         let text = Text::read(doc, table)?;
         let mut free = free(doc, &text)?;

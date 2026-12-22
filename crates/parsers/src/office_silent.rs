@@ -171,7 +171,7 @@ enum Background {
 /// content: it shows nothing on a slide. What cannot be read shows nothing.
 fn backdrops<R: Read + Seek>(zip: &mut ZipArchive<R>, wanted: &[usize]) -> Vec<usize> {
     let mut found = Vec::new();
-    let Some(order) = slide_parts(zip) else {
+    let Some((_, order)) = slide_parts(zip) else {
         return found;
     };
     let mut looked = HashMap::new();
@@ -209,21 +209,30 @@ fn backdrops<R: Read + Seek>(zip: &mut ZipArchive<R>, wanted: &[usize]) -> Vec<u
     found
 }
 
-/// The slide parts in the order of the presentation.
-fn slide_parts<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Option<Vec<String>> {
+/// The number of the first slide, and the slide parts in the order of the presentation.
+pub(super) fn slide_parts<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Option<(u32, Vec<String>)> {
+    const END: &str = "</p:sldIdLst>";
     let part = "ppt/presentation.xml";
     let links = crate::sheet_media::links(zip, part, "slide").ok()?;
     let xml = crate::tree::text(zip, part).ok()?;
-    let doc = crate::tree::parse(&xml).ok()?;
-    let list = doc
-        .descendants()
-        .find(|n| n.tag_name().name() == "sldIdLst")?;
-    let ids = list.children().filter(|n| n.tag_name().name() == "sldId");
-    let parts = ids.map(|n| {
-        let id = crate::office::names::relationship(n, "id")?;
-        links.get(id).cloned()
-    });
-    parts.collect()
+    let read = |xml: &str| {
+        let doc = crate::tree::parse(xml).ok()?;
+        let first = doc.root_element().attribute("firstSlideNum");
+        let first = first.and_then(|first| first.parse().ok());
+        let list = doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "sldIdLst")?;
+        let ids = list.children().filter(|n| n.tag_name().name() == "sldId");
+        let parts = ids.map(|n| {
+            let id = crate::office::names::relationship(n, "id")?;
+            links.get(id).cloned()
+        });
+        Some((first.unwrap_or(1), parts.collect::<Option<_>>()?))
+    };
+    // Most of the part are the styles of text that follow the list.
+    let start = xml.find(END).map(|at| &xml[..at + END.len()]);
+    let start = start.and_then(|start| read(&format!("{start}</p:presentation>")));
+    start.or_else(|| read(&xml))
 }
 
 fn look<R: Read + Seek>(

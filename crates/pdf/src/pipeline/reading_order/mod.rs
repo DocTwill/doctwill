@@ -86,6 +86,11 @@ pub struct ReadingOrderContext {
     /// boundary, so a form's MCID 0 was ordered into the page's slot.
     pub mcid_order: Option<Vec<crate::pipeline::reading_order::structure_tree::McidKey>>,
 
+    /// Marked content that stands beside what follows it by nature, such as the
+    /// cells of a table row. It tells nothing about text columns.
+    pub goes_across:
+        std::collections::HashSet<crate::pipeline::reading_order::structure_tree::McidKey>,
+
     /// Ordered article-thread bead rectangles for this page, in `/N` order
     /// (ISO 32000-1:2008 §12.4.3). Set only when the document declares
     /// `/Threads`, no trustworthy structure tree governs the page, and the
@@ -137,6 +142,15 @@ impl ReadingOrderContext {
     ) -> Self {
         self.has_structure_tree = true;
         self.mcid_order = Some(mcid_order);
+        self
+    }
+
+    /// Set the marked content that stands beside what follows it by nature.
+    pub fn with_goes_across(
+        mut self,
+        content: std::collections::HashSet<crate::pipeline::reading_order::structure_tree::McidKey>,
+    ) -> Self {
+        self.goes_across = content;
         self
     }
 

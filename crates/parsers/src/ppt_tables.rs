@@ -21,7 +21,10 @@ use office_oxide::{
     ir::{Element, InlineContent, List, Paragraph, Table, TableCell, TableRow, TextSpan},
     ppt::PptDocument,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 const DOCUMENT: u16 = 0x03E8;
 pub(crate) const SLIDE: u16 = 0x03EE;
@@ -40,14 +43,11 @@ const FOPT: u16 = 0xF00B;
 const CLIENT_TEXTBOX: u16 = 0xF00D;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const TERTIARY_FOPT: u16 = 0xF122;
-const FLAGS: u16 = 0x03BF;
-const HIDDEN: u32 = 0x0002_0002;
 const IS_TABLE: u16 = 0x039F;
 /// `[MS-ODRAW]` §2.3.21.1 `gtextUNICODE` (WordArt UTF-16LE text) and §2.3.21.16 `fGtext` flags.
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
 const MSOSPT_LINE: u16 = 20;
-const ENCRYPTED: u32 = 0xF3D1_C4DF;
 const MAX_EDITS: usize = 1024;
 const MAX_GRID_CELLS: usize = 100_000;
 
@@ -67,19 +67,21 @@ struct TableSpec {
 }
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
-/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts.
-pub(crate) fn apply(streams: &DeckStreams, deck: Option<&PptDocument>, ir: &mut DocumentIR) {
+/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
+/// notes, if `spoken` has them.
+pub(crate) fn apply(
+    streams: &DeckStreams,
+    deck: Option<&PptDocument>,
+    ir: &mut DocumentIR,
+    spoken: &mut [Rc<str>],
+) {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
-    if let Some(cu) = current_user
-        && cu.len() >= 16
-        && u16::from_le_bytes([cu[2], cu[3]]) == CURRENT_USER
-        && u32::from_le_bytes([cu[12], cu[13], cu[14], cu[15]]) == ENCRYPTED
-    {
+    if streams.encrypted() {
         return;
     }
     let live = Live::read(main, current_user);
     if let (Some(live), Some(deck)) = (&live, deck) {
-        crate::ppt_lists::apply(live, deck, ir);
+        crate::ppt_lists::apply(live, deck, ir, spoken);
     }
     let has_tables = memchr::memmem::find(main, &[0x9F, 0x03]).is_some();
     let has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
@@ -117,7 +119,7 @@ pub(crate) fn apply(streams: &DeckStreams, deck: Option<&PptDocument>, ir: &mut 
     }
 }
 
-fn read_u16(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn read_u16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
@@ -275,20 +277,7 @@ impl<'a> Live<'a> {
 }
 
 fn shape_is_hidden(body: &[u8]) -> bool {
-    let mut at = 0;
-    while let Some((_, inst, kind, data, next)) = next_record(body, at) {
-        at = next;
-        if matches!(kind, FOPT | 0xF121 | TERTIARY_FOPT) {
-            for entry in data.as_chunks::<6>().0.iter().take(usize::from(inst)) {
-                let id = u16::from_le_bytes([entry[0], entry[1]]) & 0x3FFF;
-                let val = u32::from_le_bytes([entry[2], entry[3], entry[4], entry[5]]);
-                if id == FLAGS && (val & HIDDEN) == HIDDEN {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::ppt_pictures::shape(body).1
 }
 
 fn shape_is_table(body: &[u8]) -> bool {

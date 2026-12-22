@@ -1,6 +1,6 @@
 //! Read the Word 97+ properties needed for numbers and visibility. The
 //! shared reader exposes neither the paragraph's ilfo nor its position.
-use super::notes::{Notes, State};
+use super::notes::Notes;
 use std::{collections::HashMap, ops::Range};
 
 /// How far from the mark of a comment the text that it is about is looked for.
@@ -31,7 +31,7 @@ pub(super) fn part<'a>(doc: &[u8], table: &'a [u8], pair: usize) -> Option<&'a [
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Props {
-    style: Option<u16>,
+    pub style: Option<u16>,
     pub ilfo: Option<i16>,
     pub depth: Option<u8>,
     vanish: Option<u8>,
@@ -58,12 +58,36 @@ impl Props {
         matches!(self.vanish, Some(1 | 0x81))
     }
 
+    pub fn state(self) -> State {
+        match self.deleted {
+            Some(true) => State::Deleted,
+            _ if self.veiled() => State::Hidden,
+            _ => State::Shown,
+        }
+    }
+
     /// Visibility in the shared paragraph reader before style resolution.
     pub fn excluded(self) -> bool {
         self.vanish == Some(1) || self.deleted == Some(true)
     }
 
-    fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
+    /// Word 6 and 95 number their properties with one byte. The short form on a piece still does.
+    pub fn set(&mut self, code: u8, value: &[u8]) {
+        let Some(&first) = value.first() else {
+            return;
+        };
+        match code {
+            0x02 => self.style = word(value, 0),
+            0x41 => self.deleted = Some(first != 0),
+            0x47 => self.binary = Some(first != 0),
+            0x50 => self.character_style = word(value, 0),
+            0x5c => self.vanish = Some(first),
+            0x75 => self.special = Some(matches!(first, 1 | 0x81)),
+            _ => {}
+        }
+    }
+
+    pub fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
         let mut base = paragraph;
         if let Some(id) = extra.character_style.or(self.character_style)
             && let Some(style) = styles.get(id as usize)
@@ -204,28 +228,15 @@ fn charset_lid(chs: u8) -> Option<u16> {
 
 /// Decode `sprmCFtc` (0x5D), `sprmCLid` (0x61), and `sprmCFSpec` (0x75) from
 /// a Word 6.0 / Word 95 single-byte-opcode CHPX `grpprl`.
-fn word6_chpx(mut grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
+fn word6_chpx(grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
     let (mut ftc, mut lid, mut special) = (None, None, false);
-    while let Some(&op) = grp.first() {
-        grp = &grp[1..];
-        let size = match op {
-            83 => 0,
-            65..=67 | 71 | 75 | 85..=92 | 94 | 98 | 100 | 102 | 104 | 117 | 118 => 1,
-            69 | 72 | 80 | 93 | 96 | 97 | 99 | 101 | 107 | 109 | 110 => 2,
-            73 | 95 => 3,
-            70 => 4,
-            68 | 74 | 81 | 82 | 103 | 105 | 106 | 108 => usize::from(take(&mut grp, 1)?[0]),
-            _ => return None,
-        };
-        let val = take(&mut grp, size)?;
-        match op {
-            93 => ftc = word(val, 0),
-            97 => lid = word(val, 0),
-            117 => special = val[0] != 0,
-            _ => {}
-        }
-    }
-    Some((ftc, lid, special))
+    let rest = super::old::each(grp, false, |op, val| match op {
+        93 => ftc = word(val, 0),
+        97 => lid = word(val, 0),
+        117 => special = val[0] != 0,
+        _ => {}
+    });
+    rest.is_empty().then_some((ftc, lid, special))
 }
 
 /// Infer the effective single-byte non-Western LCID for a Word 6.0 / Word 95
@@ -329,7 +340,12 @@ pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
 
 /// [MS-DOC] §2.4.6.5: in a paragraph style, the first LPUpx after
 /// xstzName is a PAPX. Resolve base styles once, in inheritance order.
-fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
+/// Before Word 97, a name took one byte per character (not `wide`).
+pub(super) fn styles(
+    mut bytes: &[u8],
+    wide: bool,
+    properties: impl Fn(&[u8]) -> Option<Props>,
+) -> Option<Vec<Props>> {
     if bytes.is_empty() {
         return Some(Vec::new());
     }
@@ -345,7 +361,11 @@ fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
         let kind = word(style, 2).unwrap_or(0);
         let mut props = Props::default();
         if matches!(kind & 15, 1 | 2) && word(style, 4)? & 15 != 0 {
-            let mut start = fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?;
+            let mut start = if wide {
+                fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?
+            } else {
+                (fixed + 2 + usize::from(*style.get(fixed)?)).next_multiple_of(2)
+            };
             // A paragraph style has PAPX then CHPX. Character styles
             // begin directly with CHPX. Each UPX is word aligned.
             if kind & 15 == 1 {
@@ -392,6 +412,15 @@ fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
 
 pub(super) struct Runs(pub Vec<(u32, u32, Props)>);
 
+/// The pages of properties that a PlcfBte names, `None` for one that the stream does not hold.
+pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Option<&'a [u8]>> {
+    let count = index.len().saturating_sub(4) / 8;
+    (0..count).map(move |i| {
+        let page = (long(index, (count + 1 + i) * 4)? & 0x3fffff) as usize;
+        doc.get(page.checked_mul(512)?..)?.get(..512)
+    })
+}
+
 impl Runs {
     /// A PlcfBte indexes 512-byte formatting pages by file offset. PAPX
     /// descriptors are 13 bytes, CHPX descriptors are single bytes.
@@ -400,15 +429,13 @@ impl Runs {
         if index.is_empty() {
             return Some(Self(runs));
         }
-        let pages = index.len().checked_sub(4)? / 8;
-        if pages > doc.len() / 512 {
+        if index.len().checked_sub(4)? / 8 > doc.len() / 512 {
             return None;
         }
         let mut huge = HashMap::new();
         let mut budget = data.len();
-        for p in 0..pages {
-            let page = (long(index, (pages + 1 + p) * 4)? & 0x3fffff) as usize;
-            let page = doc.get(page.checked_mul(512)?..)?.get(..512)?;
+        for page in pages(doc, index) {
+            let page = page?;
             let count = page[511] as usize;
             for i in 0..count {
                 let start = long(page, 4 * i)?;
@@ -467,7 +494,7 @@ impl Runs {
         run.location.filter(|_| run.binary == Some(true))
     }
 
-    fn at(&self, fc: u32) -> Props {
+    pub fn at(&self, fc: u32) -> Props {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
         self.0
             .get(i)
@@ -478,21 +505,30 @@ impl Runs {
 }
 
 /// A Prm on a piece adds properties after the paragraph's direct formatting.
-fn piece_props(prm: u16, groups: &[Props]) -> Option<Props> {
+pub(super) fn piece_props(prm: u16, groups: &[Props]) -> Option<Props> {
     if prm & 1 != 0 {
         return groups.get((prm >> 1) as usize).copied();
     }
     let mut props = Props::default();
     let value = (prm >> 8) as u8;
-    match (prm & 255) >> 1 {
+    match (prm as u8) >> 1 {
         0x0c => props.depth = Some(value),
-        0x41 => props.deleted = Some(value != 0),
-        0x47 => props.binary = Some(value != 0),
-        0x5c => props.vanish = Some(value),
-        0x75 => props.special = Some(matches!(value, 1 | 0x81)),
-        _ => {}
+        code => props.set(code, &[value]),
     }
     Some(props)
+}
+
+/// What Word does with a character that a note or a shape hangs on. Of two that disagree, the
+/// later one counts.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum State {
+    Shown,
+    Hidden,
+    /// Deleted by a tracked change, or never used.
+    Deleted,
+    /// Not found, or not readable.
+    #[default]
+    Lost,
 }
 
 /// A valid selection cannot cross a story boundary (§2.2.3). The PLC
@@ -570,6 +606,28 @@ impl<'a> Stories<'a> {
     }
 }
 
+/// The text that Word does not show and that left the stream.
+#[derive(Default)]
+pub(super) struct Withheld {
+    /// How many stretches of hidden text, without those that were deleted or stand in a box.
+    pub count: usize,
+    pub any: bool,
+    /// Some could not leave it, because the same bytes show elsewhere.
+    pub conflict: bool,
+}
+
+/// Whether characters of this size hold more than white space.
+fn words(text: &[u8], size: usize) -> bool {
+    text.chunks_exact(size).any(|u| {
+        let c = if size == 1 {
+            u[0] as u16
+        } else {
+            u16::from_le_bytes([u[0], u[1]])
+        };
+        !char::from_u32(c.into()).is_some_and(char::is_whitespace)
+    })
+}
+
 /// Whether a `PlcfHdd` sub-story ([MS-DOC] §2.4.6.2) is inactive for the
 /// document's `fFacingPages` (`even`) and per-section `fTitlePage` flags.
 fn inactive_header_story(slot: usize, even: bool, title_pages: &[bool]) -> bool {
@@ -610,7 +668,7 @@ pub(super) fn paragraphs(
     pictures: &mut super::pictures::Anchors,
     notes: &mut Notes,
     mut emit: impl FnMut(Part, usize, Props, bool, bool) -> Option<()>,
-) -> Option<(usize, bool)> {
+) -> Option<Withheld> {
     let mut stories = Stories::read(doc, table)?;
     let text_len = stories.parts.last()?.1;
     if text_len > doc.len().saturating_mul(2) {
@@ -618,7 +676,7 @@ pub(super) fn paragraphs(
     }
     let para = Runs::read(doc, part(doc, table, 0x102)?, data, true)?;
     let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false)?;
-    let styles = styles(part(doc, table, 0xa2)?)?;
+    let styles = styles(part(doc, table, 0xa2)?, true, properties)?;
     let sed = part(doc, table, 0xca)?;
     let sections = sed.len().saturating_sub(4) / 16;
     let mut section = 1;
@@ -642,17 +700,24 @@ pub(super) fn paragraphs(
     let mut hidden_text = false;
     let mut fields = Vec::new();
     let mut instructions = 0;
-    let check = styles
-        .iter()
-        .chain(&groups)
-        .chain(chars.0.iter().map(|r| &r.2))
-        .any(|p| matches!(p.vanish, Some(1 | 0x81)));
+    let runs = || chars.0.iter().map(|r| &r.2);
+    let veiled = styles.iter().chain(&groups).chain(runs());
+    // Where text that must leave the stream begins, at the earliest. The shared reader leaves
+    // the deleted text of the body out, but not that of the other stories.
+    let from = if veiled.copied().any(Props::veiled) {
+        0
+    } else if runs().any(|run| run.deleted == Some(true)) {
+        stories.parts[0].1
+    } else {
+        let boxed = |part: &(Part, usize, &[u8])| matches!(part.0, Part::Box | Part::HeaderBox);
+        let boxes = stories.parts.iter().position(boxed);
+        boxes.map_or(usize::MAX, |i| stories.parts[i - 1].1)
+    };
     // Fast saves can reuse the same bytes. Count every use before changing
     // a character. When even one occurrence shows, leave those bytes alone.
     let mut uses = Vec::new();
-    let mut conflict = false;
     let mut scanned = false;
-    let mut count = 0;
+    let mut withheld = Withheld::default();
     let mut spans: Vec<(Range<usize>, usize, Props)> = Vec::new();
     // Where the paragraph begins, the references to notes in it, and the next one.
     let (mut first, mut cited, mut next) = (0, Vec::new(), 0);
@@ -674,7 +739,11 @@ pub(super) fn paragraphs(
             (fc, 2)
         };
         let extra = piece_props(word(plc, pcd + 6)?, &groups)?;
-        let check = check || extra.vanish.is_some();
+        let from = if extra.vanish.is_some() || extra.deleted == Some(true) {
+            0
+        } else {
+            from
+        };
         for j in 0..end.checked_sub(cp)? {
             cp += 1;
             let fc = base.checked_add((j * width) as u32)?;
@@ -697,8 +766,14 @@ pub(super) fn paragraphs(
                 let result = chars.at(fc).resolve(extra, Props::default(), &styles);
                 if result.special == Some(true) && result.binary != Some(true) {
                     let (kind, _, slot) = stories.at(cp - 1)?;
-                    let story_hidden =
+                    let unused =
                         kind == Part::Header && inactive_header_story(slot, even, title_pages);
+                    // A field shows its result, not its instruction.
+                    let state = if unused || instructions > 0 {
+                        State::Deleted
+                    } else {
+                        pictures.state((doc, table), kind, slot)
+                    };
                     let anchor = if unit == 1 {
                         result.location.map(super::pictures::Anchor::Inline)
                     } else {
@@ -710,7 +785,7 @@ pub(super) fn paragraphs(
                     if let Some(anchor) = anchor {
                         budget =
                             budget.checked_sub(size_of::<(super::pictures::Anchor, Props)>())?;
-                        pending.push((anchor, fc, extra, story_hidden));
+                        pending.push((anchor, fc, extra, state));
                     }
                 }
             }
@@ -726,9 +801,9 @@ pub(super) fn paragraphs(
                 if let Some(base) = styles.get(style as usize) {
                     props.inherit(*base);
                 }
-                for (anchor, pos, piece, story_hidden) in pending.drain(..) {
+                for (anchor, pos, piece, state) in pending.drain(..) {
                     let run = chars.at(pos).resolve(piece, props, &styles);
-                    pictures.add(anchor, run.hidden() || story_hidden);
+                    pictures.add(anchor, state.max(run.state()));
                 }
                 for (i, pos, piece) in cited.drain(..) {
                     let direct = chars.at(pos);
@@ -765,7 +840,8 @@ pub(super) fn paragraphs(
                     let width = notes.text.find(note.cp).map_or(1, |found| found.0.width);
                     note.run = chars.rest(pos) / width;
                 }
-                first = cp;
+                let (kind, story, slot) = stories.at(cp - 1)?;
+                let state = pictures.state((doc, table), kind, slot);
                 let mut stretch = false;
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
@@ -778,9 +854,15 @@ pub(super) fn paragraphs(
                         };
                         let end = end.min(range.end);
                         let run = direct.resolve(piece, props, &styles);
-                        if run.hidden() {
+                        let special = run.special == Some(true);
+                        let boxed = state != State::Shown;
+                        if boxed && !run.hidden() && !special && words(&doc[pos..end], size) {
+                            pictures.boxes.leave_out(kind, slot, state);
+                        }
+                        if boxed || run.hidden() {
                             hidden_text = true;
-                            if run.deleted != Some(true) {
+                            let deleted = run.deleted == Some(true);
+                            if kind != Part::Body || direct.deleted != Some(true) {
                                 if !scanned {
                                     uses = shared_bytes(plc, pieces, text_len, doc.len())?;
                                     scanned = true;
@@ -790,36 +872,34 @@ pub(super) fn paragraphs(
                                     if at + size > end
                                         || (!uses.is_empty() && uses[at..at + size].contains(&2))
                                     {
-                                        conflict = true;
+                                        pictures.boxes.unchecked |= boxed;
+                                        withheld.conflict |= !boxed;
                                         continue;
                                     }
-                                    count += usize::from(!stretch && run.special != Some(true));
-                                    stretch = true;
+                                    let word = !deleted && !boxed && !special;
+                                    withheld.count += usize::from(!stretch && word);
+                                    withheld.any = true;
+                                    stretch = !deleted;
                                     doc[at..at + size].copy_from_slice(&[31, 0][..size]);
                                 }
                             }
                         } else {
                             stretch = false;
-                            visible = visible
-                                || doc[pos..end].chunks_exact(size).any(|u| {
-                                    let c = if size == 1 {
-                                        u[0] as u16
-                                    } else {
-                                        u16::from_le_bytes([u[0], u[1]])
-                                    };
-                                    !char::from_u32(c.into()).is_some_and(char::is_whitespace)
-                                });
+                            visible = visible || words(&doc[pos..end], size);
                         }
                         pos = end;
                     }
                 }
+                let empty = cp - first == 1;
+                first = cp;
                 let mark = chars.at(fc).resolve(extra, props, &styles);
                 // A hidden stand-alone mark may advance a counter without
                 // printing it (§2.4.6.4). A removed item, or one with all
                 // of its text and the mark hidden, never enters the list.
-                props.removed =
-                    mark.deleted == Some(true) || (!visible && hidden_text && mark.hidden());
-                let (kind, story, _) = stories.at(cp - 1)?;
+                // Neither does a paragraph that is only the end of a section.
+                props.removed = mark.deleted == Some(true)
+                    || (!visible && hidden_text && mark.hidden())
+                    || (boundary && empty);
                 emit(
                     kind,
                     story,
@@ -835,7 +915,7 @@ pub(super) fn paragraphs(
             }
             // The shared reader hands on these control characters, which may stand in for text.
             let text = matches!(unit, 6 | 9 | 11 | 15..=18 | 22..=30 | 32..);
-            if check && instructions == 0 && text {
+            if cp > from && instructions == 0 && text {
                 let pos = fc as usize;
                 if let Some((range, _, _)) = spans.last_mut()
                     && j != 0
@@ -850,7 +930,7 @@ pub(super) fn paragraphs(
                 }
                 continue;
             }
-            if visible
+            if visible && !matches!(unit, 19..=21)
                 || matches!(unit, 1 | 2 | 5 | 8 | 31)
                 || char::from_u32(unit.into()).is_some_and(char::is_whitespace)
             {
@@ -878,7 +958,7 @@ pub(super) fn paragraphs(
             }
         }
     }
-    (cp == text_len && !visible && spans.is_empty()).then_some((count, conflict))
+    (cp == text_len && !visible && spans.is_empty()).then_some(withheld)
 }
 
 /// A stretch of the text whose characters follow each other in the stream.
@@ -1212,12 +1292,20 @@ fn shared_bytes(plc: &[u8], count: usize, text_len: usize, len: usize) -> Option
     if count < 2 {
         return Some(Vec::new());
     }
+    let place = |piece: &Piece| {
+        let end = piece.at.checked_add(piece.len.checked_mul(piece.width)?)?;
+        (end <= len).then_some(piece.at..end)
+    };
+    let places: Option<Vec<_>> = pieces(plc, count, text_len)?.iter().map(place).collect();
+    let mut places = places?;
+    places.sort_unstable_by_key(|place| place.start);
+    // Counting takes a byte for each byte of the stream. Most files use none twice.
+    if places.windows(2).all(|two| two[0].end <= two[1].start) {
+        return Some(Vec::new());
+    }
     let mut uses = vec![0u8; len];
-    for piece in pieces(plc, count, text_len)? {
-        let size = piece.len.checked_mul(piece.width)?;
-        for b in uses.get_mut(piece.at..)?.get_mut(..size)? {
-            *b = (*b + 1).min(2);
-        }
+    for b in places.into_iter().flatten() {
+        uses[b] = (uses[b] + 1).min(2);
     }
     Some(uses)
 }

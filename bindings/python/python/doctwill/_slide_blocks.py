@@ -20,6 +20,9 @@ class Reading:
     source: dict
     attributes: dict = field(default_factory=dict)
     shape: int | None = None
+    # The place of its first block, and that of a table among the tables of the document.
+    index: int = 0
+    table: int | None = None
 
 
 def _table(table, source, text):
@@ -53,7 +56,7 @@ def by_slide(doc):
     meta = doc.metadata
     charts = {c["start_block"]: c for c in meta.get("charts", ()) if "start_block" in c}
     ids = meta.get("block_shapes", ())
-    tables = {table["start_block"]: table for table in doc.tables}
+    tables = {table["start_block"]: (n, table) for n, table in enumerate(doc.tables)}
     slides = defaultdict(list)
     blocks = doc._compat_blocks(plain=True)
     i = 0
@@ -67,11 +70,14 @@ def by_slide(doc):
                 i += 1
             reading = Reading("chart", "\n".join(lines), source)
         elif kind == "table":
-            reading = _table(tables[index], source, text)
+            number, table = tables[index]
+            reading = _table(table, source, text)
+            reading.table = number
         else:
             if kind == "heading":
                 text = text.lstrip("#").strip()
             reading = Reading(kind, text, source)
+        reading.index = index
         if index < len(ids):
             reading.shape = ids[index]
         slides[source.get("slide")].append(reading)

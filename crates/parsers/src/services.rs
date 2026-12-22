@@ -424,15 +424,16 @@ impl Services {
         })
     }
 
-    /// Reads a PPT or PPS deck for an index: the document that `load` gives, and the speaker notes
-    /// of each shown slide by its one-based number. The notes never enter the document.
+    /// Reads a PPTX, PPT or PPS deck for an index: what `load_with_package` gives, and the speaker
+    /// notes of each shown slide by its one-based number. The notes never enter the document.
     #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
     pub fn deck(
         &self,
         path: &Path,
         bytes: Vec<u8>,
         options: Options,
-    ) -> Result<(Document, Vec<(usize, String)>)> {
+    ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
         use doctwill_core::Format;
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
@@ -444,13 +445,12 @@ impl Services {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
-        if !matches!(route.format, Format::Ppt | Format::Pps) {
+        if !matches!(route.format, Format::Pptx | Format::Ppt | Format::Pps) {
             let format = route.format;
             return Err(Error::Unsupported(format!("speaker notes of {format:?}")));
         }
         doctwill_core::reading(crate::route::label(route.format), || {
             self.load_as(path, bytes, options, route, package, true)
-                .map(|(doc, _, notes)| (doc, notes))
         })
     }
 
@@ -624,7 +624,7 @@ pub(crate) struct Session<'a> {
     pub charts: crate::charts::StandIns,
     /// Takes the cells of a workbook that is read for passages instead of Markdown.
     pub book: Option<crate::workbook::Book>,
-    /// Takes the speaker notes of each shown slide of a PPT deck that is read for passages.
+    /// Takes the speaker notes of each shown slide of a deck that is read for passages.
     pub notes: Option<Vec<(usize, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
     /// number of its bytes and their digest.

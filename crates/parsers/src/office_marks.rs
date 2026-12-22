@@ -5,7 +5,9 @@
 //! shows, Word shows what is left of the paragraph at the start of the next one,
 //! with the properties of that one. The shared reader keeps every paragraph, so
 //! a list item that Word does not show would take a line and a number. Here such
-//! paragraphs are joined to the next one in the document part.
+//! paragraphs are joined to the next one in the document part. A drop cap, the large
+//! first letter of a paragraph, stands in a paragraph of its own and is joined too:
+//! nobody finds `Once` in `O` and `nce`.
 use super::numbering::{Properties, is_on, next, reader, setting};
 use super::package::{self, Edits};
 use quick_xml::events::Event;
@@ -72,6 +74,7 @@ pub(super) fn join(xml: &str, hidden: &mut usize) -> Option<String> {
     if !["vanish", "del", "moveFrom"]
         .iter()
         .any(|name| holds(xml, name))
+        && memchr::memmem::find(xml.as_bytes(), b"dropCap").is_none()
     {
         return None;
     }

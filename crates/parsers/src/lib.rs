@@ -4,6 +4,7 @@ pub mod biff;
 mod cad;
 mod charts;
 mod data;
+mod data_tables;
 mod display;
 mod dxf;
 #[cfg(test)]
@@ -66,6 +67,7 @@ mod pdf_spaces;
 mod pdf_table_tags;
 mod pdf_tags;
 mod pdf_torn;
+mod pdf_unseen;
 mod pdf_update;
 mod pdf_upright;
 mod pdf_wrapped;
@@ -82,6 +84,7 @@ mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
 mod ppt_tables;
+mod printed;
 mod properties;
 pub mod route;
 mod ruled;
@@ -273,7 +276,15 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     } else {
                         text
                     };
-                    doctwill_layout::text(out, text, format == Format::Md)?;
+                    if format == Format::Md {
+                        doctwill_layout::text(out, text, true)?;
+                        properties::front_matter(out, text);
+                    } else if let Some((text, margins)) = printed::clear(text) {
+                        doctwill_layout::text(out, &text, false)?;
+                        out.field("page_furniture", margins);
+                    } else {
+                        doctwill_layout::text(out, text, false)?;
+                    }
                 }
                 Format::Json | Format::Jsonl => {
                     data::json(out, text, options.strict_jsonl, original_text.as_deref())?

@@ -1,5 +1,6 @@
 //! Bounded edits of an Office package before the shared reader opens it.
 use doctwill_core::{Result, invalid};
+use quick_xml::events::Event;
 use roxmltree::Node;
 use std::{
     collections::HashMap,
@@ -151,6 +152,37 @@ pub(super) fn closed(xml: &str) -> Option<String> {
     whole.push_str(&xml[..open + 2 + name.len()]);
     whole.push_str(&xml[end.len() - 1..]);
     Some(whole)
+}
+
+/// XML lets an empty element have an end tag of its own: `<p:ph></p:ph>` is `<p:ph/>`, and ONLYOFFICE
+/// writes all of them so. The shared reader knows a placeholder, and the mark of a level of a layout or
+/// master, in the short form alone. Without it the slides have no title and no notes, and the prompts of
+/// the layouts come out as text. `None` when no placeholder has the long form.
+pub(super) fn shortened(xml: &str) -> Option<String> {
+    let bytes = xml.as_bytes();
+    let ends = |at: usize| {
+        let before = &bytes[at.saturating_sub(40)..at];
+        let open = before.iter().rposition(|&byte| byte == b'<');
+        let name = open.and_then(|open| before[open..].strip_prefix(b"</"));
+        name.is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(b":"))
+    };
+    memchr::memmem::find_iter(bytes, b"ph>").find(|&at| ends(at))?;
+    let mut reader = super::xml::Tags::new(xml, true);
+    let known = |name: &str| matches!(name, "ph" | "buNone" | "buChar" | "buAutoNum");
+    let (mut edits, mut open) = (Edits::new(), None);
+    loop {
+        let event = reader.read_event().ok()?;
+        let at = reader.buffer_position() as usize;
+        match event {
+            Event::Start(tag) if known(tag.local_name().as_ref()) => open = Some(at - 1),
+            Event::End(tag) if known(tag.local_name().as_ref()) => {
+                edits.extend(open.take().map(|from| (from..at, "/>".to_owned())));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    (!edits.is_empty()).then(|| splice(xml, edits))
 }
 
 /// XML lets an ampersand only begin a reference: `&name;`, `&#digits;` or

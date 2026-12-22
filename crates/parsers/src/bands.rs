@@ -3,8 +3,10 @@
 //! A blank row or column separates two tables. There are four exceptions, and each needs proof in
 //! the file: hidden rows and columns that hold data lie inside a table, a merged range holds its
 //! rows and columns together, the rows after a single blank row carry on the table above when they
-//! fit its columns and bring no header of their own, and values without labels of their own stay
-//! with the labels at their left. Hidden values never show.
+//! fit its columns and bring no header of their own, as they do some rows below names that have no
+//! values yet, and values without labels of their own stay with the labels at their left. Tables
+//! beside each other can end at different rows, so what stands below the shorter one is read as if
+//! it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
@@ -12,16 +14,26 @@ use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet},
-    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
 pub(super) const MAX_ROWS: u32 = 1_048_576;
 pub(super) const MAX_COLUMNS: u32 = 16_384;
 /// A header with its titles is not longer than this.
 const HEADER_ROWS: usize = 6;
+/// Rows that can part names from the values below them, where nothing else has these names.
+const FAR: u32 = 5;
+/// Rows of words above the first values of a table that can hold its names. A column that says `end
+/// of row` everywhere makes several cells of every title.
+const WORDS: usize = 16;
 /// Parts of a sheet that are further apart than this are never one table.
 const GAP: usize = 256;
+/// The cells that a sheet keeps to read parts beside each other again, at most, and the rows of a
+/// table that keep them until an empty column shows such parts.
+const KEPT: (usize, usize) = (1 << 18, 64);
+/// Parts inside parts of a sheet are read to this depth.
+const DEPTH: usize = 8;
 /// Values stand at most this many empty columns away from their labels.
 const SPACERS: usize = 6;
 /// Names that tables repeat from a header above them take at most this many bytes on a sheet, and
@@ -39,7 +51,8 @@ pub(super) trait Hiding {
 pub(super) enum Value<'a> {
     Text(&'a str),
     Number(f64),
-    Date,
+    /// With a number that tells it from another date.
+    Date(u64),
     /// Booleans, errors and formulas without a result. They fit any column.
     Other,
 }
@@ -67,19 +80,40 @@ fn fits(found: u8, column: u8) -> bool {
         || wide(found) & wide(column) & (TEXT | NUMBER | DATE) != 0
 }
 
+#[derive(Clone, Copy)]
 struct Seen {
     column: u32,
     kind: u8,
-    /// Tells a text from another one, where that matters. The bits of a number.
+    /// Tells a text or a date from another one. The bits of a number.
     words: u64,
     /// A date, or a text with a letter. Only these can name a row.
     names: bool,
+    /// Whether it can name a column: such a cell, a year, or a text such as `2019/20`. A mark such as
+    /// `-` cannot, nor a number that is stored as a text, nor a label such as `Month:`.
+    speaks: bool,
 }
 
 impl Seen {
     fn number(&self) -> Option<f64> {
         (self.kind & (NUMBER | YEAR) != 0).then(|| f64::from_bits(self.words))
     }
+}
+
+/// A number that tells a text from another one. The start of a long text is enough.
+pub(super) fn mark(text: &str) -> u64 {
+    let bytes = &text.as_bytes()[..text.len().min(256)];
+    bytes.chunks(8).fold(text.len() as u64, |mark, chunk| {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let mark = mark ^ u64::from_le_bytes(word);
+        mark.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+    })
+}
+
+/// The cell of a row in this column.
+fn at(cells: &[Seen], column: u32) -> Option<&Seen> {
+    let i = cells.binary_search_by_key(&column, |cell| cell.column);
+    i.ok().map(|i| &cells[i])
 }
 
 /// The first row of a table with several cells, which is where its header would be.
@@ -91,9 +125,7 @@ struct Head {
 
 impl Head {
     fn kind(&self, column: u32) -> u8 {
-        self.cells
-            .binary_search_by_key(&column, |c| c.column)
-            .map_or(0, |i| self.cells[i].kind)
+        at(&self.cells, column).map_or(0, |cell| cell.kind)
     }
     fn repeats(&self, other: &Self) -> bool {
         self.kinds == TEXT
@@ -135,6 +167,11 @@ struct Column {
     cells: usize,
     /// The number of cells that can name their row.
     names: usize,
+    /// The cells below the header: how many are values, how many are words, and what they hold.
+    /// Marks such as `-`, which can stand for a number, do not count.
+    values: usize,
+    words: usize,
+    data: u8,
     count: Count,
     /// Whether a text of its own stands above the head in this column, and whether that text
     /// reaches over the next columns.
@@ -149,6 +186,9 @@ impl Column {
         kinds: 0,
         cells: 0,
         names: 0,
+        values: 0,
+        words: 0,
+        data: 0,
         count: Count::Empty,
         title: false,
         wide: false,
@@ -189,6 +229,43 @@ impl Leap {
 /// left that names the row.
 type Place = (u32, Option<u32>, Option<u32>);
 
+/// A row of words below values. What follows tells whether it belongs to them or begins a table.
+struct Waiting {
+    row: u32,
+    cells: Vec<Seen>,
+    /// Hidden columns with data in this row.
+    hidden: Vec<u32>,
+}
+
+impl Waiting {
+    /// A single text, such as the title of a table. It can have a number before it. What the row
+    /// below says as well in the same column, such as `end of row`, does not count.
+    fn title(&self, below: &Self) -> Option<&Seen> {
+        let own =
+            |cell: &&Seen| at(&below.cells, cell.column).is_none_or(|b| b.words != cell.words);
+        let mut own = self.cells.iter().filter(own);
+        let title = match (own.next(), own.next(), own.next()) {
+            (Some(title), None, _) => title,
+            (Some(number), Some(title), None) if !number.names => title,
+            _ => return None,
+        };
+        Some(title).filter(|title| title.names)
+    }
+    /// Whether it has names for most values of the row below it.
+    fn names(&self, next: &[Seen]) -> bool {
+        let values = next.iter().filter(|cell| cell.kind & VALUES != 0);
+        let named = |cell: &&Seen| at(&self.cells, cell.column).is_some_and(|name| name.speaks);
+        values.clone().filter(named).count() * 2 > values.count()
+    }
+    /// Whether it can hold names for groups of the columns that the row below names: each one stands
+    /// above another name, or at the left of all.
+    fn groups(&self, below: &Self) -> bool {
+        let first = below.cells[0].column;
+        (self.cells.iter())
+            .all(|cell| cell.column < first || at(&below.cells, cell.column).is_some())
+    }
+}
+
 /// Rows without a separating blank row.
 #[derive(Default)]
 pub(super) struct Band {
@@ -209,6 +286,21 @@ pub(super) struct Band {
     second: Option<(u32, bool)>,
     /// What all columns hold below the head.
     below: u8,
+    /// Whether the header has ended. It goes on with rows of words, years and dates below the head.
+    body: bool,
+    /// Whether a column has more than one value below the header.
+    long: bool,
+    /// While the rows of the band are read: the texts that stand alone above the head, and the rows
+    /// of the header below it.
+    titles: Vec<u64>,
+    names: Vec<Vec<Seen>>,
+    /// Whether it begins right below the band above.
+    touches: bool,
+    /// The cells from the row `since` on. They tell the tables of a part of the band apart. The
+    /// bands above keep `spent` cells.
+    kept: Vec<(u32, Seen)>,
+    since: u32,
+    spent: usize,
 }
 
 /// Consecutive columns and the rows they fill. Hidden columns in between are left out.
@@ -217,6 +309,8 @@ pub(super) struct Region {
     pub right: u32,
     hidden: Vec<u32>,
     rows: Range<usize>,
+    /// What these cells are on their own, where they do not go on as far as the band does.
+    own: Option<Rc<Band>>,
 }
 
 impl Region {
@@ -249,6 +343,8 @@ pub(super) struct Bands {
     start: u32,
     separated: bool,
     row: Vec<Seen>,
+    /// The rows of words right above the row at hand.
+    waiting: Vec<Waiting>,
     /// Hidden columns with data in this row.
     aside: (u32, Vec<u32>),
     /// How many hidden rows hold data, the last of them, and one bit for each
@@ -318,31 +414,19 @@ impl Bands {
 
     /// A filled cell that shows. Returns the rows it belongs to.
     pub fn cell(&mut self, row: u32, column: u32, value: Value<'_>) -> &mut Band {
-        if !self.is_open(row) {
-            self.end_row();
-            self.reach(row);
-            if std::mem::take(&mut self.separated) {
-                self.bands.push(Band {
-                    first: self.start,
-                    last: row,
-                    ..Default::default()
-                });
-            }
-            self.bands.last_mut().unwrap().rows.push(row);
-        }
-        let band = self.bands.last_mut().unwrap();
-        let (mut words, mut names) = (0, false);
+        let (mut words, mut names, mut speaks) = (0, false, false);
         let kind = match value {
             Value::Text(text) => {
                 let text = text.trim();
                 names = text.contains(char::is_alphabetic);
-                // Only a head is compared by its words. The start of a long text is enough.
-                if band.head.is_none() {
-                    let mut hasher = DefaultHasher::new();
-                    let text = text.as_bytes();
-                    (text.len(), &text[..text.len().min(256)]).hash(&mut hasher);
-                    words = hasher.finish();
-                }
+                speaks = if names {
+                    // `Month:` is the label of the value beside it.
+                    !text.ends_with([':', '：'])
+                } else {
+                    text.contains(|c: char| c.is_ascii_digit())
+                        && doctwill_core::Shown::of(text) != doctwill_core::Shown::Number
+                };
+                words = mark(text);
                 TEXT
             }
             Value::Number(n) => {
@@ -353,43 +437,323 @@ impl Bands {
                     NUMBER
                 }
             }
-            Value::Date => {
-                names = true;
+            Value::Date(date) => {
+                (words, names, speaks) = (date, true, true);
                 DATE
             }
             Value::Other => OTHER,
         };
-        self.row.push(Seen {
+        let seen = Seen {
             column,
             kind,
             words,
             names,
-        });
-        band
+            speaks: speaks || kind == YEAR,
+        };
+        self.seen(row, seen)
+    }
+
+    fn seen(&mut self, row: u32, seen: Seen) -> &mut Band {
+        if !self.is_open(row) {
+            self.end_row();
+            self.reach(row);
+            if std::mem::take(&mut self.separated) {
+                self.settle();
+                self.open(Band {
+                    first: self.start,
+                    last: row,
+                    ..Default::default()
+                });
+            }
+            self.bands.last_mut().unwrap().rows.push(row);
+        }
+        self.row.push(seen);
+        self.bands.last_mut().unwrap()
+    }
+
+    fn open(&mut self, mut band: Band) {
+        if let Some(above) = self.bands.last_mut() {
+            (above.titles, above.names) = Default::default();
+            if !above.is_apart() {
+                above.forget(above.last + 1);
+            }
+            band.spent = above.spent + above.kept.len();
+        }
+        self.bands.push(band);
     }
 
     fn end_row(&mut self) {
         let Some(band) = self.bands.last_mut() else {
             return;
         };
-        if band.rows.last() == Some(&self.aside.0) {
+        let row = *band.rows.last().unwrap();
+        let aside = self.aside.0 == row;
+        if band.waits(&self.row, &self.waiting) {
+            if self.waiting.len() == HEADER_ROWS {
+                // Titles and names take fewer rows.
+                band.take(self.waiting.remove(0));
+            }
+            let mut waiting = Waiting {
+                row,
+                cells: std::mem::take(&mut self.row),
+                hidden: Vec::new(),
+            };
+            if aside {
+                waiting.hidden.append(&mut self.aside.1);
+            }
+            self.waiting.push(waiting);
+            return;
+        }
+        if !self.row.is_empty() {
+            self.settle();
+        }
+        let band = self.bands.last_mut().unwrap();
+        if aside {
             band.hidden.extend(self.aside.1.drain(..));
         }
         if !self.row.is_empty() {
-            band.observe(&mut self.row);
+            band.observe(row, &mut self.row);
             self.row.clear();
+        }
+    }
+
+    /// Gives the rows that wait to the values above them, or to a table that begins with them.
+    fn settle(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let begins = (self.bands.last()).and_then(|band| band.begins(&self.waiting, &self.row));
+        if begins.is_none()
+            && let Some(band) = self.bands.last_mut()
+            && band.is_form()
+            && (self.waiting.iter().rfind(|row| row.cells.len() > 1))
+                .is_some_and(|names| names.names(&self.row))
+        {
+            band.reopen();
+        }
+        for (i, waiting) in std::mem::take(&mut self.waiting).into_iter().enumerate() {
+            let above = self.bands.last_mut().unwrap();
+            if begins == Some(i) {
+                let first = waiting.row;
+                let at = above.rows.partition_point(|&row| row < first);
+                let mut below = Band {
+                    rows: above.rows.split_off(at),
+                    first,
+                    last: above.last,
+                    touches: true,
+                    ..Default::default()
+                };
+                above.last = first - 1;
+                below.take(waiting);
+                self.open(below);
+            } else {
+                above.take(waiting);
+            }
         }
     }
 
     pub fn finish(mut self) -> Vec<Band> {
         self.end_row();
+        self.settle();
         self.bands
     }
 }
 
 impl Band {
-    fn observe(&mut self, cells: &mut Vec<Seen>) {
-        let row = *self.rows.last().unwrap();
+    /// Whether this is no table so far but a line such as `Level: | 22 | Month: | 3`, whose values
+    /// have no names above them.
+    fn is_form(&self) -> bool {
+        !self.long && !self.top().flatten().any(|cell| self.names_values(cell))
+    }
+
+    /// The first row with several cells and the rows of words below it, up to the first values.
+    fn top(&self) -> impl Iterator<Item = &[Seen]> {
+        let names = self.names.iter().map(Vec::as_slice);
+        self.head.iter().map(|head| &head.cells[..]).chain(names)
+    }
+
+    /// Begins with the header again, because the rows so far are above it.
+    fn reopen(&mut self) {
+        self.body = false;
+        for column in self.columns.values_mut() {
+            (column.values, column.words, column.data) = (0, 0, 0);
+        }
+    }
+
+    fn take(&mut self, mut waiting: Waiting) {
+        self.hidden.extend(waiting.hidden);
+        self.observe(waiting.row, &mut waiting.cells);
+    }
+
+    /// Whether a row below the values of this table can be a title, or the names of another table.
+    /// Years and dates can be names below a title, or where this table has years and dates as well.
+    fn waits(&self, cells: &[Seen], waiting: &[Waiting]) -> bool {
+        let known = |cell: &&Seen| {
+            let mut own = self.top().filter_map(|row| at(row, cell.column));
+            own.any(|own| own.words == cell.words || own.kind & cell.kind & !TEXT != 0)
+        };
+        self.body
+            && !cells.is_empty()
+            && cells.iter().all(|cell| cell.kind & LABELS != 0)
+            && (!waiting.is_empty()
+                || cells.iter().all(|cell| cell.kind == TEXT)
+                || cells.iter().filter(known).nth(1).is_some())
+    }
+
+    /// The rows of the header, each with the number of rows above it. Below the first one, a row of
+    /// words belongs to it if it names a column of values that no row above names. Otherwise it can
+    /// be the first row with data, such as `Ulm | n/a | n/a`.
+    fn header(&self) -> Vec<(usize, &[Seen])> {
+        let mut header = Vec::new();
+        let mut above: Vec<&[Seen]> = Vec::new();
+        for (i, row) in self.top().enumerate() {
+            let names = |cell: &Seen| {
+                let named = |row: &&[Seen]| at(row, cell.column).is_some_and(|name| name.speaks);
+                self.names_values(cell) && !above.iter().any(named)
+            };
+            if i == 0 || row.iter().any(names) {
+                header.push((i, row));
+            }
+            above.push(row);
+        }
+        header
+    }
+
+    /// Which of the rows between the values of this table and the row `next` begins another table,
+    /// if one does. That table has names of its own, or the ones of this table below another title.
+    fn begins(&self, waiting: &[Waiting], next: &[Seen]) -> Option<usize> {
+        let several = |row: &Waiting| row.cells.len() > 1;
+        let header = self.header();
+        let same = |own: &[Seen], cell: &Seen| {
+            cell.speaks && at(own, cell.column).is_some_and(|own| own.words == cell.words)
+        };
+        let named = |cell: &Seen| header.iter().any(|(_, own)| same(own, cell));
+        // This also knows the rows of words between the names and the first values.
+        let says = |cell: &Seen| self.top().any(|own| same(own, cell));
+        // The first row that says again what one of the header says, and the number of the latter.
+        let again = |row: &Waiting| {
+            let own = header.iter().find(|(_, own)| {
+                let found = || row.cells.iter().filter(|cell| same(own, cell));
+                let count = found().count();
+                let name = found().find(|cell| self.names_values(cell));
+                count > 1
+                    && count * 2 >= row.cells.len()
+                    && name.is_some_and(|name| {
+                        // The same word in several columns behind the label, such as `n/a`, is a value.
+                        let label = row.cells[0].column;
+                        let rest = |cell: &&Seen| ![label, name.column].contains(&cell.column);
+                        let mut rest = found().filter(rest).peekable();
+                        rest.peek().is_none() || rest.any(|cell| cell.words != name.words)
+                    })
+            });
+            own.map(|&(above, _)| above)
+        };
+        let mut rows = waiting.iter().enumerate();
+        let again = rows.find_map(|(i, row)| Some((i, again(row)?)));
+        let last = match again {
+            Some((i, _)) => i,
+            None => waiting.iter().rposition(several)?,
+        };
+        // The outer names of its columns stand above, and up to three lines of titles.
+        let outer = waiting[..last].iter().rev().enumerate();
+        let outer = outer.take_while(|(i, row)| {
+            let known = again.is_some_and(|(_, own)| *i < own);
+            several(row)
+                && row.groups(&waiting[last - i])
+                && (known || row.cells.iter().any(|cell| self.is_new(cell)))
+        });
+        let first = last - outer.count();
+        // Such a line at the right edge holds the number of a page, or the unit below a title.
+        let edge = waiting[last].cells.last().map_or(0, |cell| cell.column);
+        let title = |at: usize| waiting[at].title(&waiting[at + 1]);
+        let lines = (0..first)
+            .rev()
+            .take(3)
+            .take_while(|&at| title(at).is_some());
+        let top = (lines.min().unwrap_or(first)..first)
+            .find(|&at| title(at).is_some_and(|title| title.column < edge))
+            .unwrap_or(first);
+        let begins = if again.is_some() {
+            // The same header once more, as at the top of the next printed page, changes nothing.
+            let other = |cell: &Seen| cell.speaks && !says(cell);
+            let renamed = || {
+                let below = waiting[last + 1..].iter().filter(|row| several(row));
+                (waiting[first..=last].iter().flat_map(|row| &row.cells)).any(other)
+                    || (below.flat_map(|row| &row.cells))
+                        .any(|cell| self.names_values(cell) && other(cell))
+            };
+            // Words in every second row, such as `D | Fair` above `48.6 | 50`, are values.
+            let rare = |cell: &Seen| {
+                let column = self.columns.get(&cell.column);
+                named(cell) && column.is_some_and(|c| c.values > 1 && c.values >= c.words * 4)
+            };
+            (top..first)
+                .filter_map(title)
+                .any(|title| !self.titles.contains(&title.words) && !says(title))
+                || waiting[last].cells.iter().any(rare) && renamed()
+        } else {
+            let known = waiting[first..=last].iter().any(|row| named(&row.cells[0]));
+            self.renamed(&waiting[first..=last], next, top < first, known)
+        };
+        begins.then_some(top)
+    }
+
+    /// Whether a cell can be the name of values: its column holds values of another kind, such as
+    /// numbers below a word or a year, and few words.
+    fn names_values(&self, cell: &Seen) -> bool {
+        let column = self.columns.get(&cell.column);
+        cell.speaks
+            && column.is_some_and(|column| {
+                column.data & VALUES & !cell.kind != 0 && column.values >= column.words * 2
+            })
+    }
+
+    /// Whether this is the first cell of its kind among the values of its column: a word below
+    /// numbers, or a year below amounts.
+    fn is_new(&self, cell: &Seen) -> bool {
+        let kinds = if cell.kind == TEXT { TEXT } else { LABELS };
+        let column = self.columns.get(&cell.column);
+        cell.speaks && column.is_none_or(|column| column.data & kinds == 0)
+    }
+
+    /// Whether these rows name the columns of the values `next` below them, as the first words among
+    /// the numbers of several columns. Below a title that is proof enough. Without one, the first
+    /// column must have the same name as before, if that is `known`, or none, as remarks in place of
+    /// the values of a row stand behind its label.
+    fn renamed(&self, names: &[Waiting], next: &[Seen], titled: bool, known: bool) -> bool {
+        // A word that several columns share, such as `n/a`, is a value.
+        let differ = |row: &Waiting| {
+            let mut words: Vec<_> = row.cells.iter().map(|cell| cell.words).collect();
+            words.sort_unstable();
+            words.windows(2).all(|pair| pair[0] != pair[1])
+        };
+        let Some(last) = names.last().filter(|names| names.names(next)) else {
+            return false;
+        };
+        let (mut values, mut new, mut long) = (0, 0, false);
+        for cell in next.iter().filter(|cell| cell.kind & VALUES != 0) {
+            values += 1;
+            if at(&last.cells, cell.column).is_some_and(|name| self.is_new(name)) {
+                new += 1;
+                let above = self.columns.get(&cell.column);
+                long |= above.is_some_and(|column| column.values > 1);
+            }
+        }
+        let unlabelled = known
+            || names.iter().any(|row| {
+                let column = self.columns.get(&row.cells[0].column);
+                column.is_none_or(|column| column.names * 2 < column.cells)
+            });
+        let years = (names.iter().flat_map(|row| &row.cells)).any(|cell| cell.kind != TEXT);
+        let proof = match (titled, new) {
+            (true, 1) => values == 1 && unlabelled,
+            (true, _) => new > 1 && (unlabelled || !years),
+            (false, _) => new > 1 && unlabelled && long,
+        };
+        proof && names.iter().any(differ)
+    }
+
+    fn observe(&mut self, row: u32, cells: &mut Vec<Seen>) {
         let next = |a: &Seen, b: &Seen| {
             let (a, b) = (a.number(), b.number().filter(|_| b.column == a.column + 1));
             a.is_some_and(|n| n.fract() == 0.0 && b == Some(n + 1.0))
@@ -406,16 +770,24 @@ impl Band {
         // Values can have a head of text. A head with values is data as well.
         below |= several && kinds != TEXT;
         self.leap(cells, below);
+        self.body |= below && (kinds & !LABELS != 0 || self.names.len() == WORDS);
         for cell in cells.iter() {
             let column = self.columns.entry(cell.column).or_insert(Column::EMPTY);
             column.add(row, row, if below { cell.kind } else { 0 });
             column.cells += 1;
             column.names += usize::from(below && cell.names);
+            if self.body && (cell.kind != TEXT || cell.speaks) {
+                column.values += usize::from(cell.kind & VALUES != 0);
+                column.words += usize::from(cell.kind == TEXT);
+                column.data |= cell.kind;
+                self.long |= column.values > 1;
+            }
             column.title |= self.head.is_none() && !several;
             if let Some(n) = cell.number().filter(|_| below) {
                 column.count = column.count.then(Count::Up(n, n));
             }
         }
+        self.keep(row, cells);
         if below {
             self.below |= kinds;
         }
@@ -426,10 +798,43 @@ impl Band {
                     kinds,
                     cells: std::mem::take(cells),
                 });
+            } else if self.titles.len() < HEADER_ROWS {
+                self.titles.push(cells[0].words);
             }
-        } else if several && self.second.is_none() {
+            return;
+        }
+        if several && self.second.is_none() {
             self.second = Some((row, kinds == TEXT));
         }
+        if !self.body {
+            if let [title] = &cells[..] {
+                self.titles.push(title.words);
+            }
+            self.names.push(std::mem::take(cells));
+        }
+    }
+
+    /// Whether an empty column lies between its columns.
+    fn is_apart(&self) -> bool {
+        let (first, last) = (self.columns.keys().next(), self.columns.keys().next_back());
+        first
+            .zip(last)
+            .is_some_and(|(first, last)| (last - first) as usize >= self.columns.len())
+    }
+
+    /// Keeps the cells of a row while the table is short or has an empty column inside.
+    fn keep(&mut self, row: u32, cells: &[Seen]) {
+        let few = self.rows.len() <= KEPT.1 || self.is_apart();
+        if few && self.spent + self.kept.len() + cells.len() <= KEPT.0 {
+            self.kept.extend(cells.iter().map(|&seen| (row, seen)));
+        } else {
+            self.forget(row + 1);
+        }
+    }
+
+    /// Drops the cells of the rows above this one.
+    fn forget(&mut self, row: u32) {
+        (self.kept, self.since) = (Vec::new(), row);
     }
 
     /// Notes what follows the empty cells of a row.
@@ -592,11 +997,37 @@ impl Band {
                     .kinds |= cell.kind;
             }
         }
+        if below.since > below.first {
+            (self.kept, self.since) = (below.kept, below.since);
+        } else {
+            self.kept.extend(below.kept);
+        }
         self.spans.extend(below.spans);
         self.hidden.extend(below.hidden);
         self.links.append(below.links);
         self.cells += below.cells;
         self.last = self.last.max(below.last);
+    }
+
+    /// Whether this is nothing but the names of the columns below, which some blank rows part from
+    /// them: two of them or more stand above values, and no column of values has none.
+    fn heads(&self, below: &Self) -> bool {
+        let (Some(names), Some(first)) = (&self.head, &below.head) else {
+            return false;
+        };
+        let values = below.columns.iter();
+        let mut values = values.filter(|(_, column)| column.kinds & VALUES != 0);
+        // A mark such as `*` is no name, nor is a number that is stored as a text.
+        let named = values.clone().filter(|&(&column, _)| {
+            let mut rows = self.names.iter().chain([&names.cells]);
+            rows.any(|row| at(row, column).is_some_and(|cell| cell.speaks))
+        });
+        below.first - self.last <= FAR
+            && self.rows.len() <= HEADER_ROWS
+            && (names.kinds | self.below) & !LABELS == 0
+            && first.kinds & VALUES != 0
+            && named.count() > 1
+            && values.all(|(column, _)| self.columns.contains_key(column))
     }
 
     /// Whether the rows after one blank row carry on this table. `bold` has the heads in bold text.
@@ -702,6 +1133,7 @@ impl Band {
                 right: column,
                 hidden: Vec::new(),
                 rows: 0..0,
+                own: None,
             };
             regions.push((region, seen.first, seen.last));
         }
@@ -714,6 +1146,162 @@ impl Band {
             })
             .collect()
     }
+}
+
+/// The hidden columns of a part of a band. Its rows are the ones that show.
+struct Inside<'a>(&'a BTreeSet<u32>);
+
+impl Hiding for Inside<'_> {
+    fn row(&self, _: u32) -> bool {
+        false
+    }
+    fn column(&self, column: u32) -> bool {
+        self.0.contains(&column)
+    }
+}
+
+impl Band {
+    /// The tables of the band: its parts from left to right, and in each part those below each
+    /// other from the top.
+    fn tables(&self, limits: &Limits, depth: usize) -> Vec<Region> {
+        let mut regions = self.regions();
+        // A region is made of cells, so it has rows. One without has nothing to write.
+        regions.retain(|region| !region.rows.is_empty());
+        if regions.len() < 2 || depth == DEPTH {
+            return regions;
+        }
+        let part = |column: u32| {
+            let i = regions.partition_point(|region| region.right < column);
+            regions
+                .get(i)
+                .filter(|region| region.left <= column)
+                .map(|_| i)
+        };
+        // Counted by the rows that show, because hidden ones part no table.
+        let place = |row: u32| self.rows.partition_point(|&shown| shown < row) as u32;
+        let mut parts: Vec<(Bands, Vec<Dimensions>)> = Vec::new();
+        parts.resize_with(regions.len(), Default::default);
+        for &(row, seen) in &self.kept {
+            if let Some(i) = part(seen.column) {
+                parts[i].0.seen(place(row), seen);
+            }
+        }
+        for span in &self.spans {
+            let ((top, left), (bottom, right)) = (span.start, span.end);
+            let end = place(bottom + 1);
+            if let Some(i) = part(left).filter(|&i| Some(i) == part(right) && end > 0) {
+                let (start, end) = ((place(top), left), (end - 1, right));
+                parts[i].1.push(Dimensions { start, end });
+            }
+        }
+        let parts = regions.into_iter().zip(parts);
+        let tables = parts.map(|(region, (bands, spans))| {
+            let known = region.width() > 1 && self.since <= self.rows[region.rows.start];
+            let bands = known.then(|| self.stacks(&region, bands, spans, limits));
+            let bands = bands.flatten().into_iter().flatten().map(Rc::new);
+            let mut tables = Vec::new();
+            for band in bands {
+                for table in band.tables(limits, depth + 1) {
+                    let rows = &band.rows[table.rows.clone()];
+                    tables.push(Region {
+                        rows: rows[0] as usize..rows[rows.len() - 1] as usize + 1,
+                        own: table.own.or_else(|| Some(band.clone())),
+                        ..table
+                    });
+                }
+            }
+            if tables.is_empty() {
+                tables.push(region);
+            }
+            tables
+        });
+        tables.flatten().collect()
+    }
+
+    /// The tables below each other in one part of the band, if there are several. Where the part
+    /// beside it goes on, their rows are not blank for the band. So this part is read again as if it
+    /// stood alone: `bands` has its cells.
+    fn stacks(
+        &self,
+        region: &Region,
+        bands: Bands,
+        spans: Vec<Dimensions>,
+        limits: &Limits,
+    ) -> Option<Vec<Band>> {
+        let hidden = Inside(&self.hidden);
+        let bands = merge(bands.finish(), spans, &hidden, limits).ok()?;
+        let mut spare = self.area();
+        let mut bands = named(join(bands, &hidden, &HashSet::new(), &mut spare));
+        let within = region.left..=region.right;
+        let hides = self.hidden.range(within.clone()).copied();
+        let empty = (self.columns.range(within)).filter(|(_, column)| column.cells == 0);
+        let empty = empty.map(|(&column, _)| column);
+        let more = hides.clone().count() + empty.clone().count();
+        if bands.len() < 2 || bands.len().saturating_mul(more) > KEPT.0 {
+            return None;
+        }
+        for band in &mut bands {
+            // Empty columns that the whole band has inside a table stay there.
+            let (first, last) = (band.columns.keys().next(), band.columns.keys().next_back());
+            let inside = first.copied().unwrap_or(0)..=last.copied().unwrap_or(0);
+            (empty.clone().filter(|column| inside.contains(column)))
+                .for_each(|column| band.bridge(column));
+            band.hidden.extend(hides.clone());
+        }
+        attach(&mut bands, &hidden, self.area(), &mut spare);
+        Some(bands)
+    }
+}
+
+/// The tables of a part of a sheet: each one after the first begins with words above numbers or
+/// dates. The rows of such a part follow those of the table beside it, so blank ones alone prove no
+/// end: `Rent | Wages` can stand four rows above its values. Titles between two tables stay apart.
+fn named(parts: Vec<Band>) -> Vec<Band> {
+    fn add(above: &mut Band, band: Band) {
+        let next = above.rows[above.rows.len() - 1] + 1;
+        above.rows.extend(next..band.rows[0]);
+        above.rows.extend(&band.rows);
+        above.absorb(band);
+    }
+    let mut tables: Vec<Band> = Vec::with_capacity(parts.len());
+    let mut titles: Vec<Band> = Vec::new();
+    for part in parts {
+        let begins = |head: &Head| {
+            let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !head.kind(c) != 0;
+            head.kinds & !LABELS == 0 && part.columns.iter().any(values)
+        };
+        match tables.last_mut() {
+            Some(above) if above.second.is_none() => add(above, part),
+            Some(_) if part.head.is_none() => titles.push(part),
+            Some(_) if part.head.as_ref().is_some_and(begins) => {
+                tables.append(&mut titles);
+                tables.push(part);
+            }
+            Some(above) => {
+                titles.drain(..).for_each(|title| add(above, title));
+                add(above, part);
+            }
+            None => tables.push(part),
+        }
+    }
+    if let Some(above) = tables.last_mut() {
+        titles.into_iter().for_each(|title| add(above, title));
+    }
+    tables
+}
+
+/// The first rows of the tables that begin right below the values of another one, among cells in
+/// reading order.
+pub(super) fn touching<'a>(cells: impl Iterator<Item = (u32, u32, Value<'a>)>) -> Vec<u32> {
+    let mut bands = Bands::default();
+    for (row, column, value) in cells {
+        bands.cell(row, column, value);
+    }
+    let bands = bands.finish().into_iter();
+    bands
+        .filter(|band| band.touches)
+        .map(|band| band.first)
+        .collect()
 }
 
 /// The merged ranges of a sheet without the ones that overlap another. A cell belongs to one
@@ -828,8 +1416,9 @@ pub(super) fn merge(
     }
     let mut grouped: Vec<Band> = Vec::new();
     for band in bands {
+        // A merged range can reach from one table into the one that begins right below it.
         if let Some(above) = grouped.last_mut()
-            && above.last + 1 >= band.first
+            && above.last + u32::from(!band.touches) >= band.first
         {
             above.absorb(band);
         } else {
@@ -880,23 +1469,21 @@ pub(super) fn join(
     let mut joined: Vec<Band> = Vec::with_capacity(bands.len());
     for band in bands {
         if let Some(above) = joined.last_mut()
-            && above.last + 2 == band.first
+            && (above.last + 2 == band.first || above.heads(&band))
         {
+            let blank = above.last + 1..band.first;
             let width = above.columns.len()
                 + band
                     .columns
                     .keys()
                     .filter(|&c| !above.columns.contains_key(c))
                     .count();
-            let rows = above.rows.len() + 1 + band.rows.len();
+            let rows = above.rows.len() + blank.len() + band.rows.len();
             let padding = width.saturating_mul(rows) - above.area() - band.area();
             // A wide table must not pad a long narrow one.
             if padding <= band.allowance() && padding <= *spare && above.continues(&band, bold) {
                 *spare -= padding;
-                let blank = above.last + 1;
-                if !hidden.row(blank) {
-                    above.rows.push(blank);
-                }
+                above.rows.extend(blank.filter(|&row| !hidden.row(row)));
                 above.rows.extend(&band.rows);
                 above.absorb(band);
                 continue;
@@ -1028,6 +1615,9 @@ pub(super) struct Writer<'a> {
     at: usize,
     grid: Grid,
     regions: Vec<Region>,
+    /// The tables that begin further down, the next one last, and those that the row at hand is in.
+    waiting: Vec<usize>,
+    open: Vec<usize>,
     merges: Vec<Vec<Merge>>,
     side: Vec<Vec<Vec<String>>>,
     /// For each region the stored values, by the row and column of the table.
@@ -1057,6 +1647,7 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
 
 /// Names the columns of the table that was written last, where only a header above it does.
 fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+    let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
     let table = &mut out.doc.tables[at];
     let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
@@ -1077,23 +1668,30 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
 
 impl<'a> Writer<'a> {
     pub fn new(out: &Builder, sheet: &'a str, band: &'a Band) -> Result<Self> {
-        let mut regions = band.regions();
-        // A region is made of cells, so it has rows. One without has nothing to write.
-        regions.retain(|region| !region.rows.is_empty());
+        let regions = band.tables(&out.limits, 0);
         if regions.is_empty() {
             return Err(invalid("worksheet table without rows"));
         }
         let mut merges: Vec<Vec<Merge>> = regions.iter().map(|_| Vec::new()).collect();
+        // The tables in each column where a merged range starts, from the top.
+        let starts = band.spans.iter().map(|span| (span.start.1, Vec::new()));
+        let mut having: BTreeMap<u32, Vec<usize>> = starts.collect();
+        for (i, region) in regions.iter().enumerate() {
+            let columns = having.range_mut(region.left..=region.right);
+            columns.for_each(|(_, tables)| tables.push(i));
+        }
         for span in &band.spans {
             let ((top, left), (bottom, right)) = (span.start, span.end);
-            let i = regions.partition_point(|region| region.right < left);
-            let Some(region) = regions.get(i).filter(|region| region.left <= left) else {
+            let Ok(at) = band.rows.binary_search(&top) else {
                 continue;
             };
-            let rows = &band.rows[region.rows.clone()];
-            let Ok(start) = rows.binary_search(&top) else {
+            let tables = &having[&left];
+            let below = tables.partition_point(|&i| regions[i].rows.end <= at);
+            let Some(&i) = (tables.get(below)).filter(|&&i| regions[i].rows.contains(&at)) else {
                 continue;
             };
+            let region = &regions[i];
+            let (rows, start) = (&band.rows[region.rows.clone()], at - region.rows.start);
             let rowspan = rows.partition_point(|&row| row <= bottom) - start;
             let colspan = region.index(right.min(region.right) + 1) - region.index(left);
             if rowspan > 1 || colspan > 1 {
@@ -1112,7 +1710,11 @@ impl<'a> Writer<'a> {
             &regions[0],
             std::mem::take(&mut merges[0]),
         )?;
+        let mut waiting: Vec<usize> = (0..regions.len()).collect();
+        waiting.sort_by_key(|&i| Reverse(regions[i].rows.start));
         Ok(Self {
+            waiting,
+            open: Vec::new(),
             side: regions[1..].iter().map(|_| Vec::new()).collect(),
             stored: regions.iter().map(|_| Vec::new()).collect(),
             sheet,
@@ -1158,10 +1760,13 @@ impl<'a> Writer<'a> {
         if !values.is_sorted_by_key(|(column, ..)| *column) {
             values.sort_by_key(|(column, ..)| *column);
         }
-        for (i, region) in self.regions.iter().enumerate() {
-            if !region.rows.contains(&self.at) {
-                continue;
-            }
+        self.open.retain(|&i| self.regions[i].rows.end > self.at);
+        let begins = |&mut i: &mut usize| self.regions[i].rows.start <= self.at;
+        while let Some(i) = self.waiting.pop_if(begins) {
+            self.open.push(i);
+        }
+        for &i in &self.open {
+            let region = &self.regions[i];
             let from = values.partition_point(|(column, ..)| *column < region.left);
             let to = values.partition_point(|(column, ..)| *column <= region.right);
             let row = self.at - region.rows.start + 1;
@@ -1326,6 +1931,48 @@ mod tests {
     }
 
     #[test]
+    fn parts_beside_a_longer_one_are_read_alone_within_bounds() {
+        // Names above a row of values in two columns, with hidden ones between them, beside a longer
+        // column
+        let tables = |rows: u32, hidden: u32| {
+            let mut bands = Bands::default();
+            for row in 0..rows {
+                bands.cell(row, 0, Value::Number(1.5));
+                if row % 4 > 1 {
+                    continue;
+                }
+                let names = row % 4 == 0;
+                let value = |name, n| {
+                    if names {
+                        Value::Text(name)
+                    } else {
+                        Value::Number(n)
+                    }
+                };
+                bands.cell(row, 2, value("Rent", 2.5));
+                if row == 0 {
+                    (3..3 + hidden).for_each(|column| bands.hidden_column(row, column));
+                }
+                bands.cell(row, 3 + hidden, value("Wages", 3.5));
+            }
+            bands.finish()[0].tables(&Limits::default(), 0).len()
+        };
+        assert_eq!((tables(400, 0), tables(400, 100)), (101, 101));
+        // Too many hidden columns to look at for each table, and too many cells to keep
+        assert_eq!(tables(400, 3_000), 2);
+        assert_eq!(tables(200_000, 0), 2);
+        // The bound holds for all bands of a sheet together
+        let mut bands = Bands::default();
+        for row in (0..KEPT.0 as u32).filter(|row| row % 8 != 0) {
+            for column in [0, 2] {
+                bands.cell(row, column, Value::Number(1.5));
+            }
+        }
+        let kept = bands.finish().iter().map(|band| band.kept.len()).sum();
+        assert!((KEPT.0 - 16..=KEPT.0).contains(&kept), "{kept}");
+    }
+
+    #[test]
     fn values_far_from_their_labels_stay_within_bounds() {
         let attached = |gap: u32, hidden: Range<u32>, limit: usize, mut spare: usize| {
             let mut bands = Bands::default();
@@ -1363,7 +2010,7 @@ mod tests {
         bands.hidden_row(5);
         bands.hidden_row(2);
         bands.hidden_column(1, 7);
-        bands.cell(6, 0, Value::Date);
+        bands.cell(6, 0, Value::Date(45_000));
         bands.hidden_row(7);
         bands.cell(8, 0, Value::Other);
         let bands = bands.finish();

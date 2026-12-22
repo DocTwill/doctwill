@@ -113,6 +113,15 @@ pub struct OrderedContent {
     pub mcid_scope: Option<McidScope>,
 }
 
+impl OrderedContent {
+    /// Whether the content stands beside what follows it by nature, as the
+    /// cells of a table row and the label of a list item do. Its place then
+    /// says nothing about text columns of the page.
+    pub fn goes_across(&self) -> bool {
+        self.in_table || self.list_role == Some(ListRole::Lbl)
+    }
+}
+
 /// Inheritable context propagated down the structure tree during traversal.
 ///
 /// Tracks the nearest heading and list ancestors so deeply nested MCRs

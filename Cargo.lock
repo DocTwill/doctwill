@@ -883,6 +883,7 @@ dependencies = [
  "fast_image_resize",
  "fax 0.3.0",
  "flate2",
+ "foldhash",
  "fontdb",
  "getrandom",
  "harfrust 0.13.3",

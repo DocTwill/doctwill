@@ -366,7 +366,12 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
     let mut groups = Vec::new();
     for (r, shared) in shared.into_iter().enumerate() {
         let lines: Vec<_> = fields.by_ref().take(nc).collect();
-        let records = (!shared).then(|| columns::records(&lines, &xs)).flatten();
+        let records = (!shared).then(|| {
+            // Rules around the header, the body and at most a sum below it.
+            let alone = r > 0 && nr <= 3 && !bar(r);
+            columns::records(&lines, &xs).or_else(|| subrows::body(&lines, &xs, alone))
+        });
+        let records = records.flatten();
         // Reserve a place for every remaining physical row.
         let room = (limit.min(50_000) / nc).saturating_sub(values.len() + nr - r - 1);
         if let Some(rows) = records.filter(|v| (nr + values.len() + v.len()) * nc <= limit) {
