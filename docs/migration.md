@@ -2,7 +2,7 @@
 
 ## Changes since 0.3.1
 
-Many files give more text, and some give less: workbooks with macros, formulas, named values, controls, Power Query or conditional formatting get new and longer passages, and PDF, Word, PowerPoint, OpenDocument, RTF, HTML and email files give more of what a person sees and less of what is hidden. Rebuild the passages of such files. A DOC, PPT, ODT, ODP or RTF file with a metafile picture whose text is withheld is `partial`, with one warning. In Rust, `Options` has a new field, `include_macro_source`: a struct literal must add it or end with `..Default::default()`. Details: [0.3.2 in the changelog](../CHANGELOG.md#032-22-december-2026).
+Rebuild your index: passages change in most files. A PDF gives only what its page shows, and lists, headings, notes and tables of most formats come out differently, so texts, heading paths and the place of footnotes and comments change. The search units of spreadsheets and slide tables repeat more column names, so an index of them grows. A file in which the text of a picture is left out, in whole or in part, is `partial`, with a warning. The field for a slide number gives the place of the slide in the deck. A table can have the new field [`header_table`](tables.md#interpreting-coordinates). In Rust, `Table` has the new field `header_table`, which code that builds a `Table` must set to `None`, and `Options` has `include_macro_source`: a struct literal must add it or end with `..Default::default()`. Details: [0.3.2 in the changelog](../CHANGELOG.md#032-22-december-2026).
 
 ## Changes since 0.3.0
 
