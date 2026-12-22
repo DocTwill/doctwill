@@ -15,7 +15,10 @@ pub(crate) use sheets::Sheets;
 
 use crate::{sheet_media::links, visibility::flagged};
 use concealed::Lines;
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{
+    Error, Result, invalid,
+    scripts::{self, Script},
+};
 use ooxml_numfmt::{DateSystem, FormatOptions, NumberFormat};
 use roxmltree::Node;
 use std::{
@@ -184,9 +187,9 @@ fn list<'a>(owner: Option<Node<'a, '_>>) -> Result<List<'a>> {
     })
 }
 
-/// Typed text, with paragraphs and line breaks as spaces. Office writes a
-/// placeholder such as `[VALUE]` for a field, which `resolve` may replace.
-/// Nothing is added once the text is longer than `room`.
+/// Typed text, with paragraphs and line breaks as spaces, and with [marks](scripts) around what
+/// stands higher or lower than the rest. Office writes a placeholder such as `[VALUE]` for a field,
+/// which `resolve` may replace. Nothing is added once the text is longer than `room`.
 fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&'s str>) -> String {
     let mut text = String::new();
     for node in rich.descendants() {
@@ -196,14 +199,34 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
         match node.tag_name().name() {
             "p" | "br" => text.push(' '),
             "t" => {
-                let field = node.parent().filter(|p| p.tag_name().name() == "fld");
+                let run = node.parent();
+                let field = run.filter(|p| p.tag_name().name() == "fld");
                 let value = field.and_then(|f| resolve(f.attribute("type")?));
-                text.push_str(value.or(node.text()).unwrap_or(""));
+                let words = value.or(node.text()).unwrap_or("");
+                let look = run.and_then(|run| child(run, "rPr"));
+                match look.and_then(raised).filter(|_| !words.trim().is_empty()) {
+                    Some(script) => text.push_str(&script.mark(words)),
+                    None => text.push_str(words),
+                }
             }
             _ => (),
         }
     }
     one_line(&text)
+}
+
+/// Whether the look of a run raises or lowers its text. The height is a part of the size of the
+/// letters.
+fn raised(look: Node<'_, '_>) -> Option<Script> {
+    match look
+        .attribute("baseline")?
+        .trim_end_matches('%')
+        .parse::<f64>()
+    {
+        Ok(height) if height > 0. => Some(Script::Raised),
+        Ok(height) if height < 0. => Some(Script::Lowered),
+        _ => None,
+    }
 }
 
 /// A title or series name: typed text, a cached cell or a literal.
@@ -446,9 +469,14 @@ fn printed<'a>(
                     _ => None,
                 })
             });
+        // The same words say nothing more when some of them are raised.
+        let repeats = |text: &str| {
+            let words: String = scripts::parts(text).map(|(_, words)| words).collect();
+            words == category || words == item.name
+        };
         let mut text = match &typed {
             _ if shows.removed => "",
-            Some(text) if *text == category || *text == item.name => "",
+            Some(text) if repeats(text) => "",
             Some(text) => text,
             None if shows.cell => cell,
             None if shows.value => value,
