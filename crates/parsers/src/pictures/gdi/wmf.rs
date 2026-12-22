@@ -237,6 +237,7 @@ impl Drawing<'_> {
                         area,
                         wide: false,
                         advances,
+                        upright: true,
                     },
                     k,
                 )?;

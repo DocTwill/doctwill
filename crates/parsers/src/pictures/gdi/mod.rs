@@ -841,8 +841,8 @@ impl Drawing<'_> {
         });
         let anchor = if self.dc.align & 1 != 0 {
             let from = self.dc.current;
-            let mut end = Point::from_xy(advance, 0.);
-            Transform::from_rotate(font.angle).map_point(&mut end);
+            let t = self.matrix().unwrap_or_default();
+            let end = text.end(Point::from_xy(advance, 0.), font.angle, t);
             self.dc.current = Point::from_xy(from.x + end.x, from.y + end.y);
             from
         } else {
@@ -873,7 +873,12 @@ impl Drawing<'_> {
             Err(_) if blank => return Ok(()),
             t => t?,
         };
-        let turn = Transform::from_rotate(font.angle).post_concat(t);
+        let (angle, scale) = text.stands(font.angle, t);
+        let turn = Transform::from_rotate(angle).post_concat(scale);
+        if turn.sx * turn.sy - turn.kx * turn.ky < 0. {
+            self.unplaced(letters);
+            return Ok(());
+        }
         let measure = |dx: f32, dy: f32| {
             let mut v = Point::from_xy(dx, dy);
             Transform::from_row(turn.sx, turn.ky, turn.kx, turn.sy, 0., 0.).map_point(&mut v);
