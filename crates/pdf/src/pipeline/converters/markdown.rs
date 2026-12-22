@@ -1008,6 +1008,7 @@ impl MarkdownOutputConverter {
             }
             if let Some(place) = places[i] {
                 let short = place.turn == Turn::Edge
+                    && place.alike
                     && level(run).is_some_and(|this| level(last) == Some(this));
                 let turn = if short { Turn::Open } else { place.turn };
                 let free = turn == Turn::Open;
@@ -1480,6 +1481,7 @@ impl MarkdownOutputConverter {
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
         let mut turn = Turn::Open;
+        let mut alike = false;
         let mut second = false;
         let mut running = false;
         // The end of the lines that go on from each other, the level of the title that they are,
@@ -1548,6 +1550,7 @@ impl MarkdownOutputConverter {
                     || untitled
                     || place.on && !parted && current_heading_level.is_none();
                 turn = if rest { Turn::Sure } else { place.turn };
+                alike = place.alike;
                 second = place.second;
             }
 
@@ -2107,12 +2110,13 @@ impl MarkdownOutputConverter {
                     turn => turn,
                 };
                 // Where all lines are equally far apart, a heading, an item of a list and the number
-                // or the title of a picture can have short lines as well.
+                // or the title of a picture can have short lines as well. The lines of a heading have
+                // one size.
                 let begins = !same_line
                     && turn == Turn::Edge
                     && !same_block
                     && !span_starts_list
-                    && current_heading_level.is_none()
+                    && (current_heading_level.is_none() || !alike)
                     && !(below_item && levels.goes_on(&sorted, idx))
                     && !(second && caption(&current_line))
                     && !vertical_neighbors(prev, span);

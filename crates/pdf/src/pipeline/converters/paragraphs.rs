@@ -47,6 +47,8 @@ pub(super) enum Turn {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Place {
     pub(super) turn: Turn,
+    /// Its letters are as large as those of the line above.
+    pub(super) alike: bool,
     /// It goes on with the line above in the same letters.
     pub(super) on: bool,
     /// The line above is the first one of its paragraph.
@@ -466,12 +468,13 @@ impl<'a> Column<'a> {
         let mut letters = 0;
         for (i, line) in self.lines.iter().enumerate() {
             let turn = if i == 0 { Turn::Open } else { self.turn(i) };
+            let above = i.checked_sub(1).map(|i| &self.lines[i]);
+            let alike = above.is_some_and(|above| above.alike(line.em));
             // A title above a text can fill its line, and is told by its letters then.
             let on = turn == Turn::Sure
-                || i > 0 && matches!(turn, Turn::On | Turn::Open) && {
-                    let above = &self.lines[i - 1];
-                    above.alike(line.em) && above.bold.1 == line.bold.0
-                };
+                || alike
+                    && matches!(turn, Turn::On | Turn::Open)
+                    && above.is_some_and(|above| above.bold.1 == line.bold.0);
             let second = i > 0 && from + 1 == i;
             if !on {
                 (from, letters) = (i, 0);
@@ -480,6 +483,7 @@ impl<'a> Column<'a> {
             let running = letters > TITLE;
             out[line.first] = Some(Place {
                 turn,
+                alike,
                 on,
                 second,
                 running,
@@ -516,6 +520,7 @@ pub(super) fn places(
             Some(part) if !part || !level => {
                 places[i] = Some(Place {
                     turn: Turn::Open,
+                    alike: false,
                     on: false,
                     second: false,
                     running: false,

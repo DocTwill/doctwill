@@ -171,8 +171,8 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     """The blocks of some lines in larger letters above a text, set in unless they are blank."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
     y = 760.0
-    canvas.setFont(font, size)
-    for line in lines:
+    for size, line in zip(size if isinstance(size, list) else [size] * len(lines), lines, strict=True):
+        canvas.setFont(font, size)
         canvas.drawString(LEFT + middle * bool(line.strip()), y, line)
         y -= step * size
     canvas.setFont(FONT, 10)
@@ -390,6 +390,13 @@ def test_a_blank_before_a_title_does_not_tear_it(tmp_path):
         canvas.drawString(LEFT, 710 - 13.2 * i, line)
     canvas.save()
     assert blocks(tmp_path) == ["#### NOTES OF THE HARBOUR COUNCIL AND ITS MILLS", WORDS]
+
+
+def test_a_title_below_a_larger_one_stands_by_itself(tmp_path):
+    lines = ["6 The Council of the", "Harbour", "Boats"]
+    found = titled(tmp_path, lines, size=[26, 26, 19])
+    assert all(title.startswith("#") for title in found)
+    assert [title.lstrip("# ") for title in found] == ["6 The Council of the Harbour", "Boats"]
 
 
 def test_a_word_cut_at_the_end_of_a_short_line_goes_on(tmp_path):
