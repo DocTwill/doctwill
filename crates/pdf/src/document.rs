@@ -17446,7 +17446,10 @@ impl PdfDocument {
     /// from per-glyph advance evidence can come back in fragments and
     /// surface as spaces inside a table cell. Re-glue the fragments the
     /// merger marked as boundary-free before handing spans to the detector.
-    fn extract_table_word_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
+    pub(crate) fn extract_table_word_spans(
+        &self,
+        page_index: usize,
+    ) -> Result<Vec<crate::layout::TextSpan>> {
         use crate::extractors::forms::is_lone_box;
         let (words, continues_prev, turned) = self.extract_words_inner(page_index)?;
         let mut fused: Vec<crate::layout::Word> = Vec::with_capacity(words.len());
@@ -19593,10 +19596,9 @@ impl PdfDocument {
             // text_fallback=true: to_markdown explicitly targets structured output,
             // so we enable the text-only spatial fallback for line-less tables
             // (e.g. sailing-score grids with no ruling lines — issue #486).
-            Self::tables_in_frame(
-                self.extract_page_tables(page_index, &base_spans, options, true, rules),
-                reading_frame,
-            )
+            let mut found = self.extract_page_tables(page_index, &base_spans, options, true, rules);
+            self.add_tables_of_boxes(page_index, &base_spans, &mut found);
+            Self::tables_in_frame(found, reading_frame)
         } else {
             Vec::new()
         };

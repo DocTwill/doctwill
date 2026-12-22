@@ -10,13 +10,14 @@ use crate::document::PdfDocument;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::object::{Object, ObjectRef};
-use crate::structure::McidScope;
+use crate::structure::{McidScope, Table};
 use crate::utils::safe_float_cmp;
 use beside::{is_tick, join_labels, Beside, Mark, Placed, Side};
 use look::{take_value, Match};
 use std::collections::HashMap;
 
 mod beside;
+mod grid;
 mod look;
 
 type Dict = HashMap<String, Object>;
@@ -291,6 +292,33 @@ impl PdfDocument {
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
+    }
+
+    /// Add the tables of boxes to tick that no line divides, where no other table was found.
+    pub(crate) fn add_tables_of_boxes(
+        &self,
+        page: usize,
+        spans: &[TextSpan],
+        tables: &mut Vec<Table>,
+    ) {
+        let lone = |span: &&TextSpan| span.text.len() < 8 && is_lone_box(span.text.trim());
+        if spans.iter().filter(lone).nth(3).is_none() {
+            return;
+        }
+        let words = self.extract_table_word_spans(page).unwrap_or_default();
+        for table in grid::tables(&words) {
+            let meets = |other: &Table| {
+                other
+                    .bbox
+                    .zip(table.bbox)
+                    .is_none_or(|(a, b)| a.intersects(&b))
+            };
+            if !tables.iter().any(meets) {
+                tables.push(table);
+            }
+        }
+    }
+
     /// Where the first line of a note is painted, and in which size. The rectangle of a note is
     /// often far larger than its letters.
     pub(crate) fn place_of_note(

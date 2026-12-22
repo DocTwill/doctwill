@@ -704,3 +704,65 @@ def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     assert read == ["# Application", "☒ Adult ☐ Child ☒ Guest"]
 
 
+STAY = [("Friendly staff", 0), ("Short waiting time", 1), ("Clean rooms", 2), ("Clear information", 0), ("Fair price", None)]
+
+
+def grid(rows, heads, y=700, step=18):
+    """The words and fields of a table without lines: a question, and a box in each column."""
+    words = [(x, y, 10, name) for x, name in heads]
+    fields = []
+    for n, (question, on) in enumerate(rows, 1):
+        words.append((72, y - step * n, 10, question))
+        for k, (x, _) in enumerate(heads):
+            fields.append(box(x + 3, y - step * n - 2, "/AS/Yes" if k == on else "/AS/Off"))
+    return words, fields
+
+
+def test_the_columns_of_a_table_without_lines_are_named_above_it(tmp_path):
+    words, fields = grid(STAY, ((300, "Yes"), (350, "No"), (398, "n/a")))
+    read = doctwill.load(form(tmp_path / "stay.pdf", [HEAD, *words], fields)).content
+    rows = ["|  | Yes | No | n/a |", "|---|---|---|---|"]
+    for question, on in STAY:
+        rows.append(f"| {question} | {' | '.join('☒' if k == on else '☐' for k in range(3))} |")
+    assert "\n".join(rows) in read
+
+
+def test_a_row_of_such_a_table_can_have_several_lines(tmp_path):
+    words = [HEAD]
+    for x, lines_of_head in ((330, ("Very", "good")), (400, ("Rather", "good")), (470, ("Not", "good"))):
+        words += [(x, 700 - 11 * n, 10, line) for n, line in enumerate(lines_of_head)]
+    asked = [
+        (["How we answered your", "questions on the telephone"], 0),
+        (["The hours of the office"], 2),
+        (["The room in which you had", "to wait"], 1),
+    ]
+    fields, y = [], 660
+    for question, on in asked:
+        words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
+        middle = y - 6 * (len(question) - 1)
+        fields += [box(x + 8, middle - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))]
+        y -= 40
+    read = doctwill.load(form(tmp_path / "house.pdf", words, fields)).content
+    assert "|  | Very good | Rather good | Not good |" in read
+    for question, on in asked:
+        assert f"| {' '.join(question)} | {' | '.join('☒' if k == on else '☐' for k in range(3))} |" in read
+
+
+def test_two_columns_of_boxes_with_words_are_no_table(tmp_path):
+    left, right = ("Passport", "Photograph", "Visa"), ("Letter", "Old permit", "Ticket")
+    words, fields = [HEAD, (72, 720, 10, "Please bring these papers with you:")], []
+    for x, names in ((90, left), (250, right)):
+        for n, name in enumerate(names):
+            words.append((x, 700 - 18 * n, 10, name))
+            fields.append(box(x - 16, 698 - 18 * n, "/AS/Off"))
+    read = doctwill.load(form(tmp_path / "papers.pdf", words, fields)).content
+    assert "|" not in read
+    assert all(f"☐ {name}" in read for name in left + right)
+
+
+def test_a_sentence_over_columns_of_boxes_does_not_name_them(tmp_path):
+    words, fields = grid(STAY, ((300, ""), (350, ""), (398, "")))
+    words = [w for w in words if w[3]] + [(72, 706, 10, "Please tick one of the three boxes in each line and give the form to the person at the desk")]
+    read = doctwill.load(form(tmp_path / "desk.pdf", [HEAD, *words], fields)).content
+    assert "Please tick one of the three boxes in each line and give the form to the person at the desk" in read
+    assert all(question in read for question, _ in STAY)
