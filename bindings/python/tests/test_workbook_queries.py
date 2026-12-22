@@ -182,7 +182,7 @@ in
     assert "ChainedHidden" not in all_text
 
     # Safe query keeps filename and operation.
-    assert 'File.Contents("monthly_sales.csv")' in all_text
+    assert 'File.Contents("[folder]\\monthly_sales.csv")' in all_text
     assert "Power Query “Entered”" in all_text
     assert "Table.FromRecords" in all_text
 

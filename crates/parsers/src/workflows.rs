@@ -21,6 +21,7 @@ use std::{
     io::{Cursor, Read},
     sync::LazyLock,
 };
+pub(crate) use values::private;
 use zip::ZipArchive;
 
 type Package<'a> = ZipArchive<Cursor<&'a [u8]>>;

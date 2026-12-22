@@ -5,6 +5,7 @@
 //! passage after the other. Each says where it comes from. Nothing is calculated or run, and
 //! nothing that the workbook hides is read out.
 mod calculations;
+mod commands;
 mod drawn;
 mod expression;
 mod formatting;

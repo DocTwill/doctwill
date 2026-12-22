@@ -6,6 +6,7 @@ import json
 import doctwill
 import pytest
 from test_ocr_objects import opendocument
+from test_workbook_queries import _mashup_xml, _patch_xlsx
 
 xlsxwriter = pytest.importorskip("xlsxwriter")
 
@@ -130,3 +131,150 @@ def test_what_a_sheet_shows_stays_as_it_is(tmp_path):
     text = "\n".join(p["text"] for p in doc.chunks)
     for shown in [f"| {file} |", f"From {file}", f"=B2 → {file}", f"Hint: File: {file}"]:
         assert shown in text, text
+
+
+def with_parts(tmp_path, parts):
+    """A workbook with one small sheet and these parts beside it."""
+    base = tmp_path / "base.xlsx"
+    with xlsxwriter.Workbook(base) as wb:
+        wb.add_worksheet("Plan").write_row("A1", ["Part", "Price"])
+    path = tmp_path / "parts.xlsx"
+    _patch_xlsx(base, path, parts)
+    return path
+
+
+def with_query(tmp_path, *queries):
+    code = "section Section1;\n" + "\n".join(f"shared {query}\n;" for query in queries)
+    return with_parts(tmp_path, {"customXml/item1.xml": _mashup_xml(code)})
+
+
+PARAMETER = 'meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]'
+
+
+@pytest.mark.parametrize(
+    ("queries", "shown"),
+    [
+        ([f'Root = "{HOME}" {PARAMETER}'], f'"[folder]" {PARAMETER}'),
+        ([f'Root = "{HOME}"'], '"[folder]"'),
+        (['Root = "/Users/maria.zebra/Documents"'], '"[folder]"'),
+        (['File = "\\\\server\\zebra\\prices.csv"'], '"[folder]\\prices.csv"'),
+        (
+            [f'Orders = let Root = "{HOME}\\", Data = File.Contents(Root & "a.csv") in Data'],
+            'let Root = "[folder]", Data = File.Contents(Root & "a.csv") in Data',
+        ),
+        # The folder in the parameter, more folders behind it in another query.
+        (
+            [f'Root = "{HOME}"', 'Orders = File.Contents(Root & "\\Maria Zebra\\a.csv")'],
+            'File.Contents(Root & "\\[folder]\\a.csv")',
+        ),
+        (
+            [f'Orders = Table.SelectRows(Folder.Files("{HOME}"), each [Folder Path] = "{HOME}\\")'],
+            'Table.SelectRows(Folder.Files("[folder]"), each [Folder Path] = "[folder]")',
+        ),
+        (
+            ['Orders = Table.SelectRows(All, each Text.Contains([Folder Path], "Maria Zebra"))'],
+            'Table.SelectRows(All, each Text.Contains([Folder Path], "[folder]"))',
+        ),
+        (
+            [f'Orders = All{{[#"Folder Path"="{HOME}\\",Name="a.csv"]}}[Content]'],
+            'All{[#"Folder Path"="[folder]",Name="a.csv"]}[Content]',
+        ),
+        (
+            ['Orders = Folder.Files("C:\\Users\\maria.zebra" & "\\")'],
+            'Folder.Files("[folder]" & "\\")',
+        ),
+        (
+            ['Orders = File.Contents("C:\\Users\\" & "maria.zebra" & "\\sales.csv")'],
+            'File.Contents("[folder]\\" & "[folder]" & "\\sales.csv")',
+        ),
+        ([f'Orders = File.Contents("{HOME}\\sales.csv")'], 'File.Contents("[folder]\\sales.csv")'),
+        (['Orders = File.Contents("/home/zebra/報表.csv")'], 'File.Contents("[folder]/報表.csv")'),
+        (
+            ['Orders = SharePoint.Files("https://zebra-my.sharepoint.com/personal/maria_zebra_com")'],
+            'SharePoint.Files("[folder]")',
+        ),
+        (
+            [f'Orders = let #"{HOME}\\_a xlsx" = 1 in #"{HOME}\\_a xlsx" // from {HOME}'],
+            'let #"[folder]\\_a xlsx" = 1 in #"[folder]\\_a xlsx" // from [folder]',
+        ),
+        (
+            [f'Orders = Odbc.Query("dsn=a", "SELECT * FROM `{HOME}\\a.accdb`.T WHERE b = 1")'],
+            'Odbc.Query("dsn=a", "SELECT * FROM `[folder]\\a.accdb`.T WHERE b = 1")',
+        ),
+        ([f'#"{HOME}\\a.csv" = 1'], "Power Query “[folder]\\a.csv”"),
+    ],
+)
+def test_a_query_names_a_file_without_its_folders(tmp_path, queries, shown):
+    assert shown in told(with_query(tmp_path, *queries))
+
+
+def test_a_query_keeps_folders_that_are_not_local(tmp_path):
+    queries = [
+        'A = File.Contents(Excel.CurrentWorkbook(){[Name="Root"]}[Content]{0}[Column1] & "\\Slips\\2026\\a.csv")',
+        'B = SharePoint.Files("https://firm.sharepoint.com/sites/Plans", [ApiVersion = 15])',
+        'C = Web.Contents("https://example.com/", [RelativePath = "/users/7/orders"])',
+        'D = Text.Split([Folder Path], "\\")',
+    ]
+    text = told(with_query(tmp_path, *queries))
+    for query in queries:
+        assert query.split(" = ", 1)[1] in text
+
+
+def connection(tmp_path, source, command, more="", url=""):
+    from xml.sax.saxutils import escape
+
+    source, command, more = (escape(s, {'"': "&quot;", "\n": "&#10;"}) for s in (source, command, more))
+    inner = f'<webPr url="{escape(url)}"/>' if url else f'<dbPr connection="{source}" command="{command}"/>'
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<connection id="1" name="Query from {more or "Files"}" description="{more}" type="1">{inner}'
+        "</connection></connections>"
+    )
+    return with_parts(tmp_path, {"xl/connections.xml": xml.encode()})
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (
+            f"SELECT `Plan$`.Item\nFROM `{HOME}\\b.xlsx`.`Plan$` `Plan$`",
+            "FROM `[folder]\\b.xlsx`.`Plan$` `Plan$`",
+        ),
+        # The driver for Access leaves the ending of the database out.
+        (f"SELECT a.b FROM `{HOME}\\Shop`.Orders a", "SELECT a.b FROM `[folder]\\Shop`.Orders a"),
+        (
+            f"SELECT * FROM [Excel 12.0;Database={HOME}\\b.xlsx].[Plan$]",
+            "SELECT * FROM [Excel 12.0;Database=[folder]\\b.xlsx].[Plan$]",
+        ),
+        (
+            "SELECT * FROM Orders WHERE pw='zebra123' AND State='open'",
+            "SELECT * FROM Orders WHERE pw='[withheld]' AND State='open'",
+        ),
+    ],
+)
+def test_a_command_names_a_database_without_its_folders(tmp_path, command, shown):
+    path = connection(tmp_path, f"DSN=MS Access Database;DBQ={HOME}\\Shop.mdb;DefaultDir={HOME};", command)
+    assert shown in told(path)
+
+
+def test_the_words_and_the_source_of_a_connection_name_files_without_their_folders(tmp_path):
+    text = told(connection(tmp_path, "Provider=x", "Orders", f"{HOME}\\b.accdb"))
+    assert "Data connection “Query from [folder]\\b.accdb”" in text
+    assert "\n[folder]\\b.accdb\n" in text
+    text = told(connection(tmp_path, "", "", url=f"{HOME}\\levels.xml"))
+    assert "Web source: [folder]\\levels.xml" in text
+
+
+def test_a_value_of_a_password_field_is_withheld_with_a_warning(tmp_path):
+    (doc,) = doctwill.ingest(connection(tmp_path, "Provider=x", "SELECT * FROM a WHERE pin = 1234"))
+    assert "SELECT * FROM a WHERE pin = [withheld]" in "\n".join(p["text"] for p in doc.chunks)
+    assert "it may be a password" in " ".join(doc.warnings)
+    (doc,) = doctwill.ingest(connection(tmp_path, "Provider=x", "INSERT INTO a (b, pw) VALUES (1, 'x')"))
+    assert "INSERT" not in "\n".join(p["text"] for p in doc.chunks)
+    assert "it may contain credentials" in " ".join(doc.warnings)
+    queries = ['pin = "1234"', 'Orders = Table.SelectRows(All, each [pw] = "1234" and [State] = "open")']
+    (doc,) = doctwill.ingest(with_query(tmp_path, *queries))
+    text = "\n".join(p["text"] for p in doc.chunks)
+    assert "1234" not in text and '[pw] = "[withheld]" and [State] = "open"' in text
+    assert len(doc.warnings) == 2

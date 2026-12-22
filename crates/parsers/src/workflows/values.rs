@@ -137,7 +137,7 @@ pub(super) fn clean(s: &str) -> bool {
 
 /// A variable or a parameter whose name says that it holds something that nobody should read. Short
 /// names count only as a whole word: `pw`, `strPin`.
-pub(super) fn private(name: &str) -> bool {
+pub(crate) fn private(name: &str) -> bool {
     if !safe(name) {
         return true;
     }
