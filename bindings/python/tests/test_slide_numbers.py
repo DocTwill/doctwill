@@ -98,11 +98,12 @@ def test_a_slide_shows_its_number_whatever_the_field_keeps():
     slides = [numbered("‹#›") + shape("‹#›"), numbered("3") + numbered(""), numbered("٦") + numbered("6")]
 
     def told(data):
-        """The text, and the numbers that stand beside it because they only say which slide this is."""
+        """The text, and the numbers that only say which slide this is."""
         doc = doctwill.load_bytes("a.pptx", data)
         return lines(doc), [(n["slide"], n["text"]) for n in doc.metadata["page_furniture"]]
 
-    assert told(deck(*slides)) == (["‹#›", "٦"], [(1, "1"), (2, "2"), (2, "2"), (3, "3")])
+    shown = ["‹#›", "1", "2", "2", "٦", "3"]
+    assert told(deck(*slides)) == (shown, [(1, "1"), (2, "2"), (2, "2"), (3, "3")])
     # The place in the presentation counts, and not the name of the part. It starts where the deck says,
     # and a slide that does not show has a number too.
     data = replaced(
@@ -117,5 +118,5 @@ def test_a_slide_shows_its_number_whatever_the_field_keeps():
     hidden = replaced(
         data, "ppt/slides/slide3.xml", lambda xml: xml.replace("<p:sld ", '<p:sld show="0" ', 1)
     )
-    assert told(data) == (["٦", "4", "‹#›", "5", "6"], [(3, "6")])
-    assert told(hidden) == (["‹#›", "5", "6"], [(3, "6")])
+    assert told(data) == (["٦", "4", "‹#›", "5", "6", "6"], [(3, "6")])
+    assert told(hidden) == (["‹#›", "5", "6", "6"], [(3, "6")])

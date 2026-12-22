@@ -56,6 +56,8 @@ mod titled;
 #[path = "pdf_weave.rs"]
 mod weave;
 
+pub(crate) use merged::fields as rows;
+
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
 
