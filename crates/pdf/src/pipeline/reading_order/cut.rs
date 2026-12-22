@@ -666,10 +666,13 @@ impl<'a> Region<'a> {
         // The marker of an item and the text beside it on the same side are one line. Where the markers have the side
         // for themselves, they are the labels.
         let listed = self.listed(part.clone());
-        let marks = |k: usize| {
+        let before_text = |k: usize| {
             let text = |j: usize| !self.marker(j);
             !listed && self.marker(k) && self.beside(k, self.sides[k]).any(text)
         };
+        let marks: Vec<bool> = part.clone().map(before_text).collect();
+        let marks =
+            |k: usize| k.checked_sub(part.start).and_then(|at| marks.get(at)) == Some(&true);
         let marks = &marks;
         let of = |part: &Range<usize>, side: Side| self.of(part, side).filter(move |&k| !marks(k));
         // Labels stand one below the other, and so do their texts. Beside columns every line finds a neighbour.
@@ -731,8 +734,9 @@ impl<'a> Region<'a> {
             sure += usize::from(fits && (sign || below > lines && next.is_some_and(white)));
             // The first line of the text can stand a little above its label, and the marker of an item before it.
             let start = |k: usize| self.beside(k, other).min().map_or(k, |j| j.min(k));
-            let behind = |&&k: &&usize| k > last && !self.lines[k].beside(&self.lines[last]);
-            let behind = texts.iter().find(behind).map(|&k| start(k));
+            let below = &texts[texts.partition_point(|&k| k <= last)..];
+            let behind = |&&k: &&usize| !self.lines[k].beside(&self.lines[last]);
+            let behind = below.iter().find(behind).map(|&k| start(k));
             rows.push((start(first), behind));
         }
         rows.dedup_by_key(|row| row.0);
