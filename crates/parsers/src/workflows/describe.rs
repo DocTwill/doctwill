@@ -4,6 +4,7 @@ use super::{
     analysis::{Procedure, Step},
     places::{CELL, Context, nearer, on_sheet},
 };
+use crate::folders;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
@@ -368,6 +369,11 @@ pub(super) fn describe(
     for index in 0..procedures.len() {
         let p = &mut procedures[index];
         for step in &mut p.steps {
+            // The words leave the folders of a path out where it is known as one. This is for all
+            // the other texts.
+            for text in [&mut step.text, &mut step.lead, &mut step.condition] {
+                folders::clear(text);
+            }
             if step.uses.iter().any(|name| name == CELL) {
                 for text in [&mut step.text, &mut step.lead, &mut step.condition] {
                     *text = nearer(text);
@@ -387,6 +393,7 @@ pub(super) fn describe(
         if p.entry && p.triggers.is_empty() {
             p.triggers.push("from Excel’s Macros dialog".into())
         }
+        p.triggers.iter_mut().for_each(folders::clear);
         p.entry |= !p.triggers.is_empty();
         p.summary = summary(p);
         let id = p.id();

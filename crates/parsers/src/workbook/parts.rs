@@ -5,6 +5,7 @@ use super::{
     package::Package,
 };
 use crate::{
+    folders,
     sheet_media::attribute,
     spreadsheet::area,
     visibility::{away, flagged},
@@ -173,7 +174,7 @@ pub(super) fn read(package: &mut Package<'_>) -> Parts {
                 parts.known.entry(key).or_insert(parts.names.len());
                 parts.names.push(Name {
                     name: name.to_owned(),
-                    text: text.trim().trim_start_matches('=').to_owned(),
+                    text: folders::formula(text.trim().trim_start_matches('=')).into_owned(),
                     hidden: node.attribute("hidden").is_some_and(flagged)
                         || scope.is_some_and(|id| concealed.contains(&id)),
                 });

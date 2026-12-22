@@ -1,5 +1,6 @@
 //! Formulas whose result is not stored in the file. Excel and LibreOffice calculate a workbook before
 //! they save it. Libraries that write one do not, and then no cell with a formula has a value.
+use crate::folders;
 use doctwill_core::{Builder, Limits};
 
 const PLACEHOLDER: &str = "[no cached result]";
@@ -29,7 +30,8 @@ impl Uncached {
         let mut text = " =".to_owned();
         // A line break would end the row of the table.
         let plain = |c: char| if c.is_control() { ' ' } else { c };
-        let mut letters = formula.trim_start_matches('=').chars();
+        let formula = folders::formula(formula.trim_start_matches('='));
+        let mut letters = formula.chars();
         text.extend(letters.by_ref().take(FORMULA).map(plain));
         if letters.next().is_some() {
             text.push('…');

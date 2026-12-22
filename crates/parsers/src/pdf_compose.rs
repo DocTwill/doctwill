@@ -206,7 +206,7 @@ fn numbered_lines(rows: &[Row]) -> bool {
     on >= 2 && on * 4 >= all
 }
 
-const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇❏❑❍⚫⚪♦▸";
+pub(super) const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇❏❑❍⚫⚪♦▸";
 
 fn dash(c: char) -> bool {
     matches!(c, '-' | '–' | '—' | '−')
@@ -1316,6 +1316,22 @@ pub(super) enum Better {
     Page(Vec<Part>),
     /// The view with each title before its text.
     View(String),
+}
+
+impl Better {
+    /// The paragraphs and headings of a page that is better as it was painted.
+    pub fn paragraphs(self) -> Option<String> {
+        let Self::Page(parts) = self else {
+            return None;
+        };
+        let text = |part: Part| match part.body {
+            Body::Text(text) | Body::Heading(text, 0) => Some(text),
+            Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
+            Body::Table(..) | Body::Region(_) => None,
+        };
+        let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
+        Some(texts.join("\n\n"))
+    }
 }
 
 /// Whether two texts begin alike. One of them can be a part of the other.

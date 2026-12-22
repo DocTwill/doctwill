@@ -1079,6 +1079,18 @@ fn project<'py>(
     })
 }
 
+/// A formula as passages print it: a local file has lost its folders.
+#[pyfunction]
+fn _formula_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::workbook::formula_text)
+}
+
+/// The same for what a cell shows, in words about it.
+#[pyfunction]
+fn _value_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::workbook::value_text)
+}
+
 /// Use the Office reader's alternative text rule on worksheet drawings.
 #[pyfunction]
 fn written_description(text: &str) -> bool {
@@ -1217,6 +1229,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(archive, m)?)?;
     m.add_function(wrap_pyfunction!(guess_encoding, m)?)?;
     m.add_function(wrap_pyfunction!(_before_ocr, m)?)?;
+    m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_value_text, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;

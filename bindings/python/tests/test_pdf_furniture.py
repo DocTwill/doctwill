@@ -645,7 +645,11 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
         else:
             marked(page, "Header", lambda: page.drawString(72, 760, "To the board of the port"))
         if n == 2:
-            marked(page, "Footer", lambda: page.drawString(72, 60, "Tide tables were bought from the observatory."))
+            marked(
+                page,
+                "Footer",
+                lambda: page.drawString(72, 60, "Tide tables were bought from the observatory."),
+            )
         marked(page, "Footer", lambda n=n: page.drawString(300, 36, f"Page {n}"))
         lines += text(page, n)
         page.showPage()
@@ -721,3 +725,26 @@ def test_a_file_of_one_page_loses_only_its_page_number(tmp_path):
     assert "1" in head
     assert "457" in doc.content
     assert furniture(doc) == [(1, "footer", "Page 1")]
+
+
+def test_the_first_letter_of_a_running_head_is_not_looked_for_in_the_text(tmp_path):
+    # The sign of a value is a run of its own in the left column, and the head above the right one begins with the
+    # same letter.
+    path = tmp_path / "columns.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica", 10)
+        for x in (60, 320):
+            for k in range(44):
+                page.drawString(x, 690 - 12 * k, f"Sample {n}.{x + k} was kept in salt water for a day")
+        page.drawString(60, 150, f"The groups of year {n} differ with")
+        page.drawString(222, 150, "below 5 in 100.")
+        page.drawString(490, 760, f"Page {n} of 5")
+        page.setFont("Helvetica-Oblique", 10)
+        page.drawString(212, 150, "p")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == [(n, "header", f"Page {n} of 5") for n in range(1, 6)]
+    assert "of 5" not in doc.content
+    assert doc.content.count("*p*") == 5
