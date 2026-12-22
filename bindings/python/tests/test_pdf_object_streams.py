@@ -25,9 +25,14 @@ def packed(count):
 
 
 def labels():
-    """80 labels among many lines, a page that is read a second time."""
+    """80 labels among many lines, a page that has much ink for its few words."""
     shown = b"".join(text(40 + i % 10 * 50, 700 - i // 10 * 12, b"L%02d" % i, 7) for i in range(80))
     return shown + b"0 0 1 RG 10 10 m 20 20 l S\n" * 1500
+
+
+def scattered():
+    """The same page with many more pieces of text than letters. Most letters may be lost, so it is read a second time."""
+    return labels() + text(40, 20, b" ", 7) * 1000
 
 
 def peak():
@@ -36,15 +41,23 @@ def peak():
 
 
 def test_object_streams_too_large_for_the_second_reading(tmp_path):
-    large = page(tmp_path / "large.pdf", labels(), objects={20: packed(NULLS)})
+    large = page(tmp_path / "large.pdf", scattered(), objects={20: packed(NULLS)})
     before = peak()
     doc = doctwill.load(large)
     assert peak() - before < 1 << 30
     assert "L00" in doc.content and "L79" in doc.content
     assert any("not read a second time" in note for note in doc.warnings)
     # A list a thousand times shorter is read as before.
-    small = page(tmp_path / "small.pdf", labels(), objects={20: packed(NULLS // 1000)})
+    small = page(tmp_path / "small.pdf", scattered(), objects={20: packed(NULLS // 1000)})
     doc = doctwill.load(small)
+    assert "L00" in doc.content and "L79" in doc.content
+    assert not any("second time" in note for note in doc.warnings)
+
+
+def test_a_page_that_was_read_whole_is_not_read_again(tmp_path):
+    # Nobody loads the file a second time, or it would say that this takes too much memory.
+    whole = page(tmp_path / "whole.pdf", labels(), objects={20: packed(NULLS)})
+    doc = doctwill.load(whole)
     assert "L00" in doc.content and "L79" in doc.content
     assert not any("second time" in note for note in doc.warnings)
 
@@ -91,7 +104,7 @@ def test_an_object_stream_whose_length_stands_in_itself_is_left_out(tmp_path):
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 10 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
         5: FONT,
-        10: stream(labels()),
+        10: stream(scattered()),
         20: own,
     }
     path = tmp_path / "own.pdf"
