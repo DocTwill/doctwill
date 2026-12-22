@@ -86,22 +86,33 @@ struct Rest<'a> {
 }
 
 impl<'a> Rest<'a> {
-    /// Whether this comes next. Then it is taken.
+    /// Whether this comes next. Then it is taken. The length is known when this is compiled, so that
+    /// a few bytes are compared at once and without a call.
     #[inline(always)]
-    fn takes(&mut self, text: &[u8]) -> bool {
-        let rest = self.bytes.strip_prefix(text);
-        self.bytes = rest.unwrap_or(self.bytes);
-        rest.is_some()
+    fn takes<const N: usize>(&mut self, text: &[u8; N]) -> bool {
+        match self.bytes.split_first_chunk() {
+            Some((next, rest)) if next == text => {
+                self.bytes = rest;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The same for a tag, of which the prefix is known.
     #[inline(always)]
-    fn tag(&mut self, before: &[u8], name: &[u8]) -> bool {
-        let mut rest = self.bytes.strip_prefix(before);
-        if !self.prefix.is_empty() {
-            rest = rest.and_then(|rest| rest.strip_prefix(self.prefix));
+    fn tag<const B: usize, const N: usize>(&mut self, before: &[u8; B], name: &[u8; N]) -> bool {
+        let whole = self.bytes;
+        let found =
+            self.takes(before) && (self.prefix.is_empty() || self.prefixed()) && self.takes(name);
+        if !found {
+            self.bytes = whole;
         }
-        let rest = rest.and_then(|rest| rest.strip_prefix(name));
+        found
+    }
+
+    fn prefixed(&mut self) -> bool {
+        let rest = self.bytes.strip_prefix(self.prefix);
         self.bytes = rest.unwrap_or(self.bytes);
         rest.is_some()
     }
@@ -232,7 +243,7 @@ impl<'a> Rest<'a> {
 
     /// The text of an element that has this name and holds one text of one look. Also whether the
     /// blanks around it count.
-    fn plain(&mut self, name: &[u8]) -> Option<(&'a str, bool)> {
+    fn plain(&mut self, name: &[u8; 3]) -> Option<(&'a str, bool)> {
         self.blanks();
         if !(self.tag(b"<", name) && self.tag(b"<", b"t")) {
             return None;
