@@ -100,8 +100,10 @@ def test_a_table_is_read_from_the_html_version(tmp_path, picture):
         ),
         # The plain version says things that the HTML version leaves out.
         (
-            "The meeting moves to Tuesday. Bring your notes, the old plan and a drawing of the bridge.\n"
-            "Lunch is at noon in the small hall; tell Mia before Friday if you cannot eat nuts or fish.",
+            (
+                "The meeting moves to Tuesday. Bring your notes, the old plan and a drawing of the bridge.\n"
+                "Lunch is at noon in the small hall; tell Mia before Friday if you cannot eat nuts or fish."
+            ),
             ROWS,
         ),
     ],

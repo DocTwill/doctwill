@@ -12,7 +12,7 @@ pub use doctwill_chunking::{
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
 #[doc(hidden)]
 pub use doctwill_core::scripts::{
-    plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+    plain as plain_marks, plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
 };
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
@@ -181,4 +181,4 @@ pub use doctwill_parsers::typed;
 pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
 pub use doctwill_parsers::workbook;
-pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};
+pub use doctwill_parsers::worksheet::{Across, Note, RawRow, Worksheet};

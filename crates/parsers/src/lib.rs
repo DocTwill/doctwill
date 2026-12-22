@@ -31,6 +31,7 @@ mod xls_outline;
 mod xls_package;
 mod xls_pages;
 mod xls_records;
+mod xls_texts;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
@@ -47,6 +48,7 @@ pub use services::Scope;
 pub use threads::beside;
 pub use unseen::unseen;
 
+mod looks;
 mod markup;
 mod media;
 mod media_files;
