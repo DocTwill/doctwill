@@ -202,7 +202,7 @@ fn ends(text: &str) -> bool {
 
 /// Whether a row of points or a line stands behind the last word of a text, and a number behind it,
 /// as in an entry of a table of contents. `before` tells whether the text stands behind such a row.
-fn leaders(text: &str, before: bool) -> (bool, bool) {
+pub(super) fn leaders(text: &str, before: bool) -> (bool, bool) {
     let rest = text.trim_end_matches(char::is_alphanumeric);
     let number = &text[rest.len()..];
     let roman = |c: char| "ivxlcIVXLC".contains(c);

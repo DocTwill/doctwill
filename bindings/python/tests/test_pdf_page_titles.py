@@ -262,8 +262,8 @@ def test_an_item_with_a_plain_sign_and_a_bold_text_is_one_item(tmp_path):
 
 @pytest.mark.parametrize("size", [10, 14])
 def test_a_numbered_title_that_the_tags_call_an_item_is_a_title(tmp_path, size):
-    """Word writes a numbered title that has no style of its own as an item. One with a sign and one
-    right below another one stay items."""
+    """Word writes a numbered title that has no style of its own as an item. One with a sign, one right
+    below another one and an entry of a table of contents stay items."""
 
     def item(y, sign, words):
         label = ("Lbl", [(45, y, size, True, sign)])
@@ -280,10 +280,32 @@ def test_a_numbered_title_that_the_tags_call_an_item_is_a_title(tmp_path, size):
         paragraph(495, 4),
         *(item(435 - 1.3 * size * n, f"3.{n + 1}.", words) for n, words in enumerate(ROWS)),
         paragraph(330, 4),
+        item(270, "2.3.", "Boats . . . . . . . . . . . . . . . . 9"),
+        paragraph(245, 4),
     ]
     content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
     found = [line.lstrip("# ") for line in content.split("\n") if line.startswith("#")]
     assert found == [" ".join(title) for title in titles]
+
+
+@pytest.mark.parametrize("size", [10, 14])
+@pytest.mark.parametrize("parts", ["item", "sign and text"])
+@pytest.mark.parametrize("below", ["text", "table"])
+def test_a_numbered_title_reads_the_same_with_the_tag_of_an_item(tmp_path, size, parts, below):
+    """Its second line has no sign, and the first row of a table is as bold as a title is."""
+    words = ["Terms on which the council of the lower harbour lets the boats of", "the villages"]
+    sign = (45, 690, size, True, "2.3.")
+    text = [(45 + 2.2 * size, 690 - 1.2 * size * n, size, True, line) for n, line in enumerate(words)]
+    apart = ("LI", [("Lbl", [sign]), ("LBody", text)])
+    tags = [("P", [sign, *text]), ("L", [apart if parts == "sign and text" else ("LI", [sign, *text])])]
+    rows = [["Year", "Boats"], ["2026", "41"], ["2027", "52"]]
+    y = 690 - 3.7 * size
+    rest = [table(y, (50, 200), rows), paragraph(y - 60, 4)] if below == "table" else [paragraph(y, 4)]
+    as_text, as_item = (
+        doctwill.load(tagged(tmp_path / "a.pdf", [("", [paragraph(750, 4), tag, *rest])])).content
+        for tag in tags
+    )
+    assert as_item == as_text and f"2.3. {' '.join(words)}" in as_item
 
 
 ADDRESSES = ["www.harbour-council.example", "https://harbour.example/mills", "mills@harbour.example"]

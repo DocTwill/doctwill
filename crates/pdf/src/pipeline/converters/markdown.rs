@@ -1492,15 +1492,17 @@ impl MarkdownOutputConverter {
         let mut second = false;
         let mut running = false;
         // The end of the lines that go on from each other, the level of the title that they are,
-        // whether they are none, whether they are an item, whether a tag calls it a heading, and
-        // whether they can head nothing.
+        // whether they are none, whether they are an item, whether a tag calls it a heading,
+        // whether tags call the title of a section an item, and whether they can head nothing.
         let mut lines_end = 0;
         let mut title_end = 0;
         let mut title = None;
         let mut untitled = false;
         let mut item = false;
         let mut misnamed = false;
+        let mut section = false;
         let mut nothing = false;
+        let mut last_was_list_item = false;
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
         let near = |size, bold| {
@@ -1524,15 +1526,16 @@ impl MarkdownOutputConverter {
                     let runs = (idx..lines_end).filter(|&i| !left_out(i));
                     let shown =
                         |i: &usize| !left_out(*i) && !sorted[*i].span.text.trim().is_empty();
-                    let titled = || {
-                        let line = runs.clone().map(|i| &sorted[i].span);
-                        let below = (lines_end..sorted.len()).find(shown);
-                        let below = below.map(|i| &sorted[i].span);
-                        !items.contains(idx) && sections::titled(line, below)
+                    section = has_item_role(span) && !items.contains(idx) && {
+                        let text = |i: &usize| shown(i) && in_table(*i).is_none();
+                        let below = || (lines_end..sorted.len()).find(text);
+                        sections::titled(runs.clone().map(|i| &sorted[i].span), || {
+                            below().map(|i| &sorted[i].span)
+                        })
                     };
                     // An item of a list is no title, however large its letters are.
                     item = rest
-                        || has_item_role(span) && !titled()
+                        || has_item_role(span) && !section
                         || marks::signed(&span.span.text)
                         || marks.at(&sorted, idx).is_some()
                         || lists::behind_sign(&sorted, idx)
@@ -1880,7 +1883,8 @@ impl MarkdownOutputConverter {
             // a markdown `- ` bullet at the start of the line for this
             // span (mirroring `is_bullet_span`/`starts_with_bullet`
             // detection used for untagged docs).
-            let is_list_item_role = has_item_role(span);
+            let is_list_item_role = has_item_role(span) && !section;
+            let prev_was_list_item = std::mem::replace(&mut last_was_list_item, is_list_item_role);
 
             // Whether this span's own text already carries an ordered marker
             // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
@@ -1977,12 +1981,6 @@ impl MarkdownOutputConverter {
                 // split elements (e.g. multi-span footer lines) together.
                 let group_flush = group_changed && !same_line;
 
-                let prev_was_list_item = matches!(
-                    prev.struct_role,
-                    Some(StructRole::ListItemBody)
-                        | Some(StructRole::ListItem)
-                        | Some(StructRole::ListItemLabel)
-                );
                 let list_item_changed = is_list_item_role != prev_was_list_item;
 
                 // Tagged-PDF block boundary (issue #377 D5): adjacent

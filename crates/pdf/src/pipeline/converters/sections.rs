@@ -3,6 +3,7 @@
 //! A line that begins with a digit is often a value ("4.2 days"), and a full stop inside a line
 //! often ends a sentence. Neither is so for the number of a section, so a heading is judged by the
 //! words behind its number.
+use super::paragraphs::leaders;
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
@@ -188,7 +189,7 @@ pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, St
 /// calls a title an item where it has a number and no style of its own.
 pub(super) fn titled<'a>(
     line: impl Iterator<Item = &'a TextSpan>,
-    below: Option<&TextSpan>,
+    below: impl FnOnce() -> Option<&'a TextSpan>,
 ) -> bool {
     let (mut text, mut size, mut bold) = (String::new(), f32::MAX, true);
     for run in line.filter(|run| !run.text.trim().is_empty()) {
@@ -199,7 +200,8 @@ pub(super) fn titled<'a>(
     }
     let other =
         |below: &TextSpan| bold && !below.font_weight.is_bold() || size >= 1.2 * below.font_size;
-    below.is_none_or(other) && numbered_title(&text).is_some()
+    let entry = || leaders(text.trim(), false).0;
+    numbered_title(&text).is_some() && !entry() && below().is_none_or(other)
 }
 
 /// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
