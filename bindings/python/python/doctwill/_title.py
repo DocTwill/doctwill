@@ -63,7 +63,9 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
-    return _flat(name) in _flat(text)
+    name = _flat(name)
+    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
+    return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
 
 
 def _flat(text):

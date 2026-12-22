@@ -1,10 +1,11 @@
 """The document title leads the index text of a passage that does not show it."""
 
+import random
 import time
 from types import SimpleNamespace
 
 import doctwill
-from doctwill._title import _plain, lead, title
+from doctwill._title import _plain, lead, shows, title
 from doctwill.layout import DocumentGraph
 
 
@@ -135,6 +136,31 @@ def test_a_title_parted_over_a_heading_and_the_line_below_counts_as_shown():
         "de Cartagena 2019\nInforme anual de la junta de aguas\n" + body,
     ):
         assert lead({"kind": "text", "text": apart, "evidence": []}, name, len, 4096) == name + "\n" + apart
+
+
+def test_a_text_shows_a_title_when_its_words_stand_there_in_order():
+    def plain(text, name):
+        def flat(part):
+            return " ".join(part.replace("\u203a", " ").split()).casefold()
+
+        return flat(name) in flat(text)
+
+    rng = random.Random(11)
+    # Some words change their length or their letters when case is ignored; some hold another word.
+    words = ["Pump", "PUMPS", "pum", "Stra\u00dfe", "STRASSE", "\u0130zmir", "i\u0307zmir", "\u017fea", "Sea"]
+    words += ["\u03a3\u03a3", "\u03c3\u03c2", "\ufb01t", "FIT", "\u6c34\u5229", "2024", "-", "."]
+    gaps = [" ", " ", "  ", "\n", "\t", "\u00a0", "\u3000", "\u203a", " \u203a ", "\x1c", ""]
+    seen = {True: 0, False: 0}
+    for _ in range(30_000):
+        name = "".join(rng.choice(words) + rng.choice(gaps) for _ in range(rng.randrange(4)))
+        parts = [rng.choice(words) + rng.choice(gaps) for _ in range(rng.randrange(7))]
+        if rng.random() < 0.4:
+            changed = rng.choice((str, str.upper, str.lower, str.casefold))(name)
+            parts.insert(rng.randrange(len(parts) + 1), changed.replace(" ", rng.choice(gaps[:-1])))
+        text = "".join(parts)
+        assert shows(text, name) == plain(text, name), (text, name)
+        seen[plain(text, name)] += 1
+    assert min(seen.values()) > 5000, seen
 
 
 def test_ingest_puts_the_title_on_passages_from_the_middle_of_a_document(tmp_path):
