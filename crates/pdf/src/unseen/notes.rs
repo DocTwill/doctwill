@@ -1,15 +1,12 @@
 //! What the annotations of a page draw over its content (ISO 32000-1, 12.5).
 use super::shape::{corners, on, Area};
-use super::{entry, matrix, number, parts, Drawn, Frame, Scope, State, Walk};
+use super::{entry, matrix, number, parts, Dict, Drawn, Frame, Scope, State, Walk};
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::object::{Object, ObjectRef};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-
-type Dict = HashMap<String, Object>;
 
 /// Kinds that mark text or stand beside it, and do not mean to hide it.
 const MARKS: [&str; 9] = [

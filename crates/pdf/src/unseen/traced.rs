@@ -34,9 +34,10 @@ const TWICE: f32 = 0.1;
 /// cells of a table are further apart.
 const SPACE: f32 = 1.0;
 /// How far a string may lie beside the line of the one before it, in heights of
-/// the font, and how much larger or smaller it may be.
+/// the font, and how much larger or smaller it may be. Small capitals are
+/// others than the letters beside them.
 const OFF: f32 = 0.1;
-const LARGER: f32 = 2.0;
+const LARGER: f32 = 1.25;
 /// The most parts of a letter. A hatch or the dots of a printed photo have
 /// more at its place.
 const PARTS: usize = 64;
