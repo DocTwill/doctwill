@@ -22,6 +22,12 @@ CELLS = [
     ("[mm]:ss.0", 8159.7 / 86400, "135:59.7"),
     ("mm:ss.0", 119.996 / 86400, "02:00.0"),
     ("[ss].00", 8.64 / 86400, "08.64"),
+    # Text between the codes does not make a month of the minutes, and the month behind a time is one.
+    ('m"m "ss"s"', 0.0056319775, "8m 07s"),
+    (r"mm\.ss", MOMENT, "30.00"),
+    (r"hh\.mm\.ss\ dd\.mm\.yyyy", MOMENT, "14.30.00 15.01.2024"),
+    (r"hh:mm\ AM/PM\ yyyy/mm/dd", MOMENT, "02:30 PM 2024/01/15"),
+    (r"hh:mm\ AM/PM\ mmm\-dd\-yyyy", MOMENT, "02:30 PM Jan-15-2024"),
 ]
 
 

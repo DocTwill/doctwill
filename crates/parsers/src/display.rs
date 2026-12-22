@@ -356,12 +356,80 @@ fn letters(code: &str) -> Letters {
     }
 }
 
+/// The same format with the minutes and the months that a sheet shows. One or two `m` count minutes if
+/// the nearest code in front of them is an hour or the nearest one behind them a second, whatever text
+/// or half of the day stands between. The library looks past no text to find a second, and takes every
+/// `m` behind an hour for minutes, also the month of `hh:mm dd.mm.yyyy`.
+fn minutes(code: &str, format: NumberFormat) -> NumberFormat {
+    use DatePart::{
+        Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr, MonthFull, MonthLetter, Second,
+        Second2, SubSecond,
+    };
+    let ambiguous = |part: &FormatPart| {
+        matches!(
+            part,
+            FormatPart::DatePart(
+                Month | Month2 | MonthAbbr | MonthFull | MonthLetter | Minute | Minute2
+            )
+        )
+    };
+    let parts = format.sections().iter().flat_map(|section| section.parts());
+    let count = parts.filter(|part| ambiguous(part)).count();
+    if count == 0 {
+        return format;
+    }
+    // The format does not tell how many `m` stood behind an hour.
+    let bare = pieces(code).map(|piece| if piece.len() == 1 { piece } else { " " });
+    let bare = bare.collect::<String>().to_ascii_lowercase();
+    let bare = bare.replace("am/pm", " ");
+    let mut runs = (bare.split(|c| c != 'm').map(str::len)).filter(|&length| length > 0);
+    if runs.clone().count() != count {
+        return format;
+    }
+    // The codes nearest to it, and whether they are the hour or the second.
+    let hour = |part: &FormatPart| match part {
+        FormatPart::DatePart(SubSecond(_)) => None,
+        FormatPart::DatePart(part) => Some(matches!(part, Hour | Hour2)),
+        FormatPart::Elapsed(part) => Some(matches!(part, ElapsedPart::Hours | ElapsedPart::Hours2)),
+        _ => None,
+    };
+    let second = |part: &FormatPart| match part {
+        FormatPart::DatePart(part) => Some(matches!(part, Second | Second2)),
+        FormatPart::Elapsed(part) => {
+            Some(matches!(part, ElapsedPart::Seconds | ElapsedPart::Seconds2))
+        }
+        _ => None,
+    };
+    let sections = format.sections().iter().map(|section| {
+        let mut parts = section.parts().to_vec();
+        for at in 0..parts.len() {
+            if !ambiguous(&parts[at]) {
+                continue;
+            }
+            let time = parts[..at].iter().rev().find_map(hour) == Some(true)
+                || parts[at + 1..].iter().find_map(second) == Some(true);
+            parts[at] = FormatPart::DatePart(match (runs.next(), time) {
+                (Some(1), true) => Minute,
+                (Some(2), true) => Minute2,
+                (Some(1), false) => Month,
+                (Some(2), false) => Month2,
+                (Some(3), _) => MonthAbbr,
+                (Some(4), _) => MonthFull,
+                _ => MonthLetter,
+            });
+        }
+        ooxml_numfmt::ast::Section::new(section.condition(), section.color(), parts)
+    });
+    NumberFormat::from_sections(sections.collect()).unwrap_or(format)
+}
+
 /// A number format, or nothing when it cannot be read. The library cuts some codes after their first
 /// byte and panics where a longer letter stands there. Such a code is one more that it cannot read.
 pub(crate) fn read(code: &str) -> Option<NumberFormat> {
     let code = slashes(code);
     let code = weekdays(&code);
-    quietly(|| NumberFormat::parse(&code)).ok()?.ok()
+    let format = quietly(|| NumberFormat::parse(&code)).ok()?.ok()?;
+    Some(minutes(&code, format))
 }
 
 impl Section {
@@ -1830,6 +1898,38 @@ mod tests {
         assert_eq!(label("0;-0;0;\"n/a\""), "n/a");
         assert_eq!(label("\"No. \"@"), "No.  Total");
         assert_eq!(label("0;-0;0;\"No. \"General"), "No.  Total");
+    }
+
+    #[test]
+    fn minutes_and_months_follow_the_nearest_codes() {
+        let moment = 45306.604167;
+        for (code, n, text) in [
+            // Any text can stand between a minute and its second, and the month is one again
+            // behind another code.
+            (r#"m"m "ss"s""#, 0.0056319775, "8m 07s"),
+            (r"mm\.ss", moment, "30.00"),
+            (r"hh\.mm\.ss\ dd\.mm\.yyyy", moment, "14.30.00 15.01.2024"),
+            (r"hh:mm\ AM/PM\ yyyy/mm/dd", moment, "02:30 PM 2024/01/15"),
+            (
+                r"hh:mm\ AM/PM\ mmm\-dd\-yyyy",
+                moment,
+                "02:30 PM Jan-15-2024",
+            ),
+            (r"h\ mmm", moment, "14 Jan"),
+            (r"[h]:mm\ mm", 1.5, "36:00 01"),
+            // As before.
+            ("h:mm", moment, "14:30"),
+            ("[h]:mm", 1.5, "36:00"),
+            ("hh AM/PM mm", moment, "02 PM 30"),
+            ("mm:ss.0", 0.0056319775, "08:06.6"),
+            ("mmss", moment, "3000"),
+            ("mm/dd/yyyy hh:mm", moment, "01/15/2024 14:30"),
+            ("d. mmmm yyyy h:mm", moment, "15. January 2024 14:30"),
+            (r#"h"时"mm"分""#, moment, "14时30分"),
+            (r#"yyyy"年"m"月"d"日""#, moment, "2024年1月15日"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
     }
 
     #[test]
