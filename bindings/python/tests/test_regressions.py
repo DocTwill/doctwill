@@ -8,12 +8,13 @@ import pytest
 
 
 def test_failed_batch_write_closes_the_file_before_cleanup(tmp_path, monkeypatch):
+    import tempfile
     from pathlib import Path
 
     from doctwill import compat
 
-    temp = compat.NamedTemporaryFile(dir=tmp_path, delete=False)
-    monkeypatch.setattr(compat, "NamedTemporaryFile", lambda **_: temp)
+    temp = tempfile.NamedTemporaryFile(dir=tmp_path, delete=False)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **_: temp)
     unlink = Path.unlink
 
     def fail(_):
