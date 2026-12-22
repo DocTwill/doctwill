@@ -192,6 +192,7 @@ pub fn passages(
             };
             let style = Style {
                 caption: titles.of(at),
+                inside: titles.inside(at),
                 ..Style::default()
             };
             let pieces = titled_pieces(doc, at, &room, style)?;

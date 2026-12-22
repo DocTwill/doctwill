@@ -907,7 +907,7 @@ impl Finish {
             let marks = pdf.heading_marks(i);
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
-        let whole = || better(md)?.paragraphs();
+        let whole = || better(md)?.lines();
         let ordered = row_order::recover(spans, md, values, whole);
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
@@ -1088,7 +1088,12 @@ struct Prepared {
 }
 
 /// Rendering and OCR must see the same fonts, text layer and page turns.
-fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Prepared {
+fn prepare(
+    pdf: PdfDocument,
+    pages: usize,
+    (actual, content): (bool, usize),
+    limits: &Limits,
+) -> Prepared {
     let super::pdf_fonts::Corrected {
         pdf,
         unverified,
@@ -1101,7 +1106,8 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     } else {
         pdf
     };
-    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, steady);
+    let threads = steady && content >= super::pdf_ahead::HIDDEN;
+    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, threads);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
@@ -1151,7 +1157,8 @@ pub(super) fn render_pages(
     if let Some(&(i, reason)) = checked.partial.first() {
         return Err(invalid(format!("Page {}: {reason}.", i + 1)));
     }
-    let prepared = prepare(checked.pdf, pages, checked.actual, limits);
+    let known = (checked.actual, checked.content);
+    let prepared = prepare(checked.pdf, pages, known, limits);
     let pdf = &prepared.document.pdf;
     let mut layers = super::pdf_layers::Layers::new(pdf, rebuilt);
     for i in 0..pages {
@@ -1202,6 +1209,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         actual,
         partial,
         plain,
+        content,
     } = super::pdf_budget::bounded(pdf, pages, out.limits.max_output_bytes)?;
     for (index, reason) in partial {
         session.incomplete = true;
@@ -1213,7 +1221,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         steady,
         unverified,
         unseen,
-    } = prepare(pdf, pages, actual, &out.limits);
+    } = prepare(pdf, pages, (actual, content), &out.limits);
     unseen.tell(out, session, &mut skipped);
     if unverified > 0 {
         out.warn(format!(
@@ -1235,7 +1243,8 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     if steady {
         let read = |i: usize| pdf.header_page(i);
         let find = |read: &mut dyn FnMut(usize) -> _| pdf.find_running_headers(read);
-        super::pdf_ahead::in_order(pages, steady, read, find).map_err(invalid)?;
+        let threads = content >= super::pdf_ahead::HEADS;
+        super::pdf_ahead::in_order(pages, threads, read, find).map_err(invalid)?;
     }
     let estimate = session.options.estimate_ocr && !session.media();
     let ruled = !session.ocr() && !estimate;
@@ -1684,6 +1693,7 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
+                converted.push(page);
                 let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
@@ -1706,7 +1716,6 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
-                    converted.push(page);
                     page_text(
                         out,
                         &spans,
@@ -1960,7 +1969,8 @@ fn write<'p>(
 }
 
 // The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table. `pages` are those it wrote.
+// no reader takes the line for a row of a table, and before a number sign, so
+// that none takes it for a title. `pages` are those it wrote.
 fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
     for (i, block) in doc.blocks.iter().enumerate() {
         let Source::Page { page } = block.source else {
@@ -1969,7 +1979,10 @@ fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
         let Some(text) = doc.content.get(block.start..block.end) else {
             continue;
         };
-        let bar = |line: &str| line.trim_start().starts_with("\\|");
+        let bar = |line: &str| {
+            let line = line.trim_start();
+            line.starts_with("\\|") || line.starts_with("\\#")
+        };
         if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
         {
             continue;

@@ -10,6 +10,7 @@ use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan},
+    pipeline::converters::Run,
 };
 use std::{
     borrow::Cow,
@@ -344,6 +345,22 @@ impl<'a> Bit<'a> {
         };
         let pair = edges.get(self.at..self.at + 2);
         Some(matches!(pair, Some([a, b]) if b.0 - a.1 > 0.15 * self.em))
+    }
+
+    /// The bit as the lines of its column see it.
+    pub(crate) fn run(&self) -> Run<'a> {
+        let count = self.text.chars().count();
+        let width = |from: usize, n: usize| {
+            let edges = self.edges.as_ref();
+            match edges.and_then(|edges| edges.get(self.at + from..self.at + from + n)) {
+                Some([a, .., b]) => (b.1 - a.0).max(a.1 - b.0),
+                Some([a]) => a.1 - a.0,
+                Some([]) => 0.,
+                None => (self.x1 - self.x0) * n as f32 / count.max(1) as f32,
+            }
+        };
+        let bold = self.span.font_weight.is_bold();
+        Run::new(self.text, (self.x0, self.x1), self.y, self.em, bold, width)
     }
 
     /// Its words, if the places of the letters are known.
@@ -1287,7 +1304,12 @@ fn beside_word(p: &Piece, b: &Bit) -> bool {
 // meaning only if it stays off the baseline in the text.
 fn script(p: &Piece, b: &Bit) -> Option<String> {
     let rise = (b.y - p.y) / p.em;
-    if rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
+    // The words under a scan have guessed sizes and heights. Only a short number that stands clearly
+    // higher is a note or an exponent there, no year and no hyphen.
+    let text = b.text.trim();
+    let short = text.len() <= 3 && text.contains(|c: char| c.is_ascii_digit());
+    let guessed = b.span.is_invisible && !(rise >= 0.2 && short);
+    if guessed || rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
         return None;
     }
     let map = if rise > 0. { raised } else { lowered };

@@ -267,7 +267,7 @@ fn one(
                 changed = true;
             }
             if changed && let Some(body) = body {
-                parts.insert(name, body);
+                parts.insert(name, ended(body));
             }
             return Ok(done);
         }
@@ -280,6 +280,25 @@ fn one(
         parts.insert(name, EMPTY.into());
     }
     Ok(done)
+}
+
+/// The shared reader makes sure that a slide is whole. It looks for the closing tag in the last 64 KB,
+/// at every byte from the front, which takes a tenth of its time for a deck. A slide that ends with
+/// the tag shows it in a comment at the front too.
+fn ended(mut slide: String) -> String {
+    const TAIL: usize = 64 << 10;
+    const TAG: &str = "<!--</sld>-->";
+    let front = match slide.starts_with("<?xml ") {
+        true => slide.find("?>").map(|end| end + 2),
+        false => slide.starts_with('<').then_some(0),
+    };
+    if let Some(front) = front
+        && slide.ends_with("</p:sld>")
+        && slide.len() + TAG.len() <= TAIL
+    {
+        slide.insert_str(front, TAG);
+    }
+    slide
 }
 
 fn unclear(name: &str) -> String {
@@ -2542,6 +2561,32 @@ mod tests {
                 "<spTree><sp><pic><t>caption</t></pic></sp>{next}<sp><t>Details</t></sp></spTree>"
             )
         );
+    }
+
+    #[test]
+    fn a_whole_slide_shows_its_end_at_the_front() {
+        const TAG: &str = "<!--</sld>-->";
+        let slide = |words: &str| format!("<p:sld><p:cSld>{words}</p:cSld></p:sld>");
+        let head = "<?xml version=\"1.0\"?>\n";
+        let body = slide("合計");
+        assert_eq!(ended(body.clone()), format!("{TAG}{body}"));
+        let front = head.trim_end();
+        let shown = format!("{front}{TAG}\n{body}");
+        assert_eq!(ended(format!("{head}{body}")), shown);
+        for other in [
+            body.replace("</p:sld>", ""),
+            format!("{body}\n"),
+            format!("\u{feff}{body}"),
+            format!(" {head}{body}"),
+            // The end of a longer one is all that is searched.
+            slide(&"x".repeat(64 << 10)),
+        ] {
+            assert_eq!(ended(other.clone()), other);
+        }
+        // The front is searched as long as all of it is the end.
+        let room = (64 << 10) - TAG.len() - slide("").len();
+        assert!(ended(slide(&"x".repeat(room))).starts_with(TAG));
+        assert!(!ended(slide(&"x".repeat(room + 1))).starts_with(TAG));
     }
 
     #[test]

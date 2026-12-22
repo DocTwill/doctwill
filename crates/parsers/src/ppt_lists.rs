@@ -636,7 +636,8 @@ impl<'a> Marked<'a> {
     fn spoken<'r>(&mut self, runs: impl Iterator<Item = &'r TextRun>) -> String {
         let mut paragraphs = Vec::new();
         for run in runs {
-            let lines = run.text.split(['\r', '\n']);
+            let text = raised(run);
+            let lines = text.split(['\r', '\n']);
             let lines: Vec<_> = lines.filter(|line| !line.trim().is_empty()).collect();
             let marks = self.find(&run.text).map(|place| &self.marks[place]);
             let marks = marks.filter(|marks| marks.lines.len() == lines.len());
@@ -660,6 +661,32 @@ impl<'a> Marked<'a> {
         }
         bullets::written(paragraphs.into_iter())
     }
+}
+
+/// A text of a deck with [marks](doctwill_core::scripts) around what stands higher or lower than the
+/// rest. None of them goes over the end of a line.
+pub(crate) fn raised(run: &TextRun) -> Cow<'_, str> {
+    let mut looks = (run.char_formats.iter())
+        .filter_map(|look| Some((look, look.format.position.filter(|height| *height != 0)?)))
+        .peekable();
+    if looks.peek().is_none() {
+        return run.text.as_str().into();
+    }
+    let (mut out, mut piece) = (String::with_capacity(run.text.len() + 16), String::new());
+    let mut last = None;
+    for (at, sign) in run.text.chars().enumerate() {
+        while looks.next_if(|(look, _)| look.end <= at).is_some() {}
+        let own = looks.peek().filter(|(look, _)| look.start <= at);
+        let own = own.filter(|_| !matches!(sign, '\r' | '\n' | '\u{b}'));
+        let own = own.map(|(_, height)| i32::from(*height));
+        if own != last {
+            bullets::push(last, &std::mem::take(&mut piece), &mut out);
+            last = own;
+        }
+        piece.push(sign);
+    }
+    bullets::push(last, &piece, &mut out);
+    out.into()
 }
 
 /// Give each code of a sign and each field a piece of text of its own, which names its font.

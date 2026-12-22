@@ -495,7 +495,9 @@ impl Page<'_> {
 /// Only a proven excess changes a page. An undecodable stream is still
 /// for the reader to recover, including by OCR.
 enum Action {
-    Read(bool),
+    /// Whether the page uses ActualText, and its bytes of instructions, those of
+    /// a form for each time that it is painted.
+    Read(bool, usize),
     Paths(Vec<u8>),
     Forms(Object),
     Unwrapped(Object),
@@ -551,10 +553,12 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         {
             return Ok(Action::Unwrapped(resources));
         }
-        return Ok(Action::Read(actual));
+        return Ok(Action::Read(actual, cost.bytes));
     }
     let reason = match measure(update, &page, (&data, base), true) {
-        Ok((cost, actual)) if cost.work() <= allowed => return Ok(Action::Read(actual)),
+        Ok((cost, actual)) if cost.work() <= allowed => {
+            return Ok(Action::Read(actual, cost.bytes));
+        }
         Ok(_) => "too much work drawing PDF forms",
         Err(BROKEN) => return Err(BROKEN),
         Err(reason) => reason,
@@ -626,6 +630,9 @@ pub(super) struct CheckedPages {
     pub actual: bool,
     pub partial: Vec<(usize, &'static str)>,
     pub plain: HashMap<usize, String>,
+    /// Bytes of drawing instructions in all pages. A document with a page that
+    /// was changed or left out counts as a large one.
+    pub content: usize,
 }
 
 pub(super) type Reduced<'a> = (
@@ -680,16 +687,19 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             partial,
             plain,
             actual: true,
+            content: usize::MAX,
         });
     };
+    let mut content = 0usize;
     let mut edits = Vec::new();
     let mut room = max_output;
     for i in 0..pages {
         doctwill_core::cancel::check()?;
         let action = quietly(|| check(&update, i, room)).unwrap_or(Err(BROKEN));
         let edit = match action {
-            Ok(Action::Read(found)) => {
+            Ok(Action::Read(found, bytes)) => {
                 actual |= found;
+                content = content.saturating_add(bytes);
                 continue;
             }
             Err(BROKEN) => {
@@ -716,6 +726,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             actual,
             partial,
             plain,
+            content,
         });
     }
     let failed = || invalid("could not isolate an unreadable PDF page");
@@ -781,7 +792,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
     if !partial.is_empty() {
         let checked = Update::new(&copy).ok_or_else(failed)?;
         for &(index, _) in &partial {
-            if !matches!(check(&checked, index, 0), Ok(Action::Read(_))) {
+            if !matches!(check(&checked, index, 0), Ok(Action::Read(..))) {
                 return Err(failed());
             }
         }
@@ -793,5 +804,6 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
         actual,
         partial,
         plain,
+        content: usize::MAX,
     })
 }

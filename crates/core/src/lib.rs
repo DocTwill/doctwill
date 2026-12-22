@@ -13,10 +13,12 @@ mod quiet;
 pub mod scripts;
 mod shown;
 #[doc(hidden)]
+pub mod signs;
+#[doc(hidden)]
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, shorter_names};
+pub use names::{brief_names, end_name, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
@@ -594,6 +596,26 @@ pub struct Table {
     /// The containing table and cell for a nested Word table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_cell: Option<ParentCell>,
+}
+
+impl Table {
+    /// Whether a row, counted from one, is a heading of the rows below it: it names the columns, or it is
+    /// a title as wide as the table right above such rows.
+    pub fn heads(&self, row: usize) -> bool {
+        let Some(&first) = self.header_rows.first() else {
+            return false;
+        };
+        let title = |row| {
+            let at = (self.merges).binary_search_by_key(&(row, 1), |m| (m.row, m.column));
+            at.is_ok_and(|at| {
+                self.merges[at].colspan == self.columns && self.merges[at].rowspan == 1
+            })
+        };
+        match row < first {
+            true => row > 0 && (row..first).all(title),
+            false => self.header_rows.binary_search(&row).is_ok(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -129,7 +129,7 @@ pub struct Grid<'a> {
 pub struct Row<'a> {
     /// The row of the sheet or of the delimited file, when the source names it.
     pub number: Option<usize>,
-    /// Whether it names the columns.
+    /// Whether it names the columns or is a title right above such rows.
     pub header: bool,
     pub cells: Vec<Cell<'a>>,
 }
@@ -817,7 +817,7 @@ impl<'a> Walker<'a> {
                 }
                 rows.push(Row {
                     number,
-                    header: repeats && r == 1 || table.header_rows.binary_search(&r).is_ok(),
+                    header: repeats && r == 1 || table.heads(r),
                     cells: out,
                 });
             }
@@ -939,9 +939,10 @@ fn pipe_fields(line: &str) -> Vec<&str> {
     fields
 }
 
-/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`.
+/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`. It writes a
+/// reference only where the bare sign could be markup, so every one of them is its own.
 /// Other backslashes are Markdown's own and stay for the inline reader.
-fn pipe_unescape(field: &str) -> Cow<'_, str> {
+pub(crate) fn pipe_unescape(field: &str) -> Cow<'_, str> {
     if !field.contains(['\\', '&', '<']) {
         return Cow::Borrowed(field);
     }
@@ -996,8 +997,9 @@ fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
     }
 }
 
-/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;`, `&gt;` and `<br> `.
-fn html_unescape(body: &str) -> Cow<'_, str> {
+/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;` and `<br> `, and `&gt;` in documents
+/// of releases before 0.3.3.
+pub(crate) fn html_unescape(body: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     while let Some(at) = rest.find(['&', '<']) {

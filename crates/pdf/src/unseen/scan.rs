@@ -45,6 +45,13 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// The entries of the inline image whose `BI` ends at a place of a stream.
+    pub fn entries(data: &'a [u8], at: usize) -> &'a [u8] {
+        let mut scan = Self::new(data);
+        (scan.at, scan.picture) = (at, Some(at));
+        scan.next().map_or(&[], |(_, entries)| &data[entries])
+    }
+
     /// The next operator, and the bytes since the last one, which hold its
     /// operands.
     pub fn next(&mut self) -> Option<(&'a [u8], Range<usize>)> {
