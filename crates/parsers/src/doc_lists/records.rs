@@ -31,7 +31,7 @@ pub(super) fn part<'a>(doc: &[u8], table: &'a [u8], pair: usize) -> Option<&'a [
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Props {
-    style: Option<u16>,
+    pub style: Option<u16>,
     pub ilfo: Option<i16>,
     pub depth: Option<u8>,
     vanish: Option<u8>,
@@ -71,7 +71,23 @@ impl Props {
         self.vanish == Some(1) || self.deleted == Some(true)
     }
 
-    fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
+    /// Word 6 and 95 number their properties with one byte. The short form on a piece still does.
+    pub fn set(&mut self, code: u8, value: &[u8]) {
+        let Some(&first) = value.first() else {
+            return;
+        };
+        match code {
+            0x02 => self.style = word(value, 0),
+            0x41 => self.deleted = Some(first != 0),
+            0x47 => self.binary = Some(first != 0),
+            0x50 => self.character_style = word(value, 0),
+            0x5c => self.vanish = Some(first),
+            0x75 => self.special = Some(matches!(first, 1 | 0x81)),
+            _ => {}
+        }
+    }
+
+    pub fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
         let mut base = paragraph;
         if let Some(id) = extra.character_style.or(self.character_style)
             && let Some(style) = styles.get(id as usize)
@@ -212,28 +228,15 @@ fn charset_lid(chs: u8) -> Option<u16> {
 
 /// Decode `sprmCFtc` (0x5D), `sprmCLid` (0x61), and `sprmCFSpec` (0x75) from
 /// a Word 6.0 / Word 95 single-byte-opcode CHPX `grpprl`.
-fn word6_chpx(mut grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
+fn word6_chpx(grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
     let (mut ftc, mut lid, mut special) = (None, None, false);
-    while let Some(&op) = grp.first() {
-        grp = &grp[1..];
-        let size = match op {
-            83 => 0,
-            65..=67 | 71 | 75 | 85..=92 | 94 | 98 | 100 | 102 | 104 | 117 | 118 => 1,
-            69 | 72 | 80 | 93 | 96 | 97 | 99 | 101 | 107 | 109 | 110 => 2,
-            73 | 95 => 3,
-            70 => 4,
-            68 | 74 | 81 | 82 | 103 | 105 | 106 | 108 => usize::from(take(&mut grp, 1)?[0]),
-            _ => return None,
-        };
-        let val = take(&mut grp, size)?;
-        match op {
-            93 => ftc = word(val, 0),
-            97 => lid = word(val, 0),
-            117 => special = val[0] != 0,
-            _ => {}
-        }
-    }
-    Some((ftc, lid, special))
+    let rest = super::old::each(grp, false, |op, val| match op {
+        93 => ftc = word(val, 0),
+        97 => lid = word(val, 0),
+        117 => special = val[0] != 0,
+        _ => {}
+    });
+    rest.is_empty().then_some((ftc, lid, special))
 }
 
 /// Infer the effective single-byte non-Western LCID for a Word 6.0 / Word 95
@@ -337,7 +340,12 @@ pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
 
 /// [MS-DOC] §2.4.6.5: in a paragraph style, the first LPUpx after
 /// xstzName is a PAPX. Resolve base styles once, in inheritance order.
-fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
+/// Before Word 97, a name took one byte per character (not `wide`).
+pub(super) fn styles(
+    mut bytes: &[u8],
+    wide: bool,
+    properties: impl Fn(&[u8]) -> Option<Props>,
+) -> Option<Vec<Props>> {
     if bytes.is_empty() {
         return Some(Vec::new());
     }
@@ -353,7 +361,11 @@ fn styles(mut bytes: &[u8]) -> Option<Vec<Props>> {
         let kind = word(style, 2).unwrap_or(0);
         let mut props = Props::default();
         if matches!(kind & 15, 1 | 2) && word(style, 4)? & 15 != 0 {
-            let mut start = fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?;
+            let mut start = if wide {
+                fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?
+            } else {
+                (fixed + 2 + usize::from(*style.get(fixed)?)).next_multiple_of(2)
+            };
             // A paragraph style has PAPX then CHPX. Character styles
             // begin directly with CHPX. Each UPX is word aligned.
             if kind & 15 == 1 {
@@ -475,7 +487,7 @@ impl Runs {
         run.location.filter(|_| run.binary == Some(true))
     }
 
-    fn at(&self, fc: u32) -> Props {
+    pub fn at(&self, fc: u32) -> Props {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
         self.0
             .get(i)
@@ -486,19 +498,15 @@ impl Runs {
 }
 
 /// A Prm on a piece adds properties after the paragraph's direct formatting.
-fn piece_props(prm: u16, groups: &[Props]) -> Option<Props> {
+pub(super) fn piece_props(prm: u16, groups: &[Props]) -> Option<Props> {
     if prm & 1 != 0 {
         return groups.get((prm >> 1) as usize).copied();
     }
     let mut props = Props::default();
     let value = (prm >> 8) as u8;
-    match (prm & 255) >> 1 {
+    match (prm as u8) >> 1 {
         0x0c => props.depth = Some(value),
-        0x41 => props.deleted = Some(value != 0),
-        0x47 => props.binary = Some(value != 0),
-        0x5c => props.vanish = Some(value),
-        0x75 => props.special = Some(matches!(value, 1 | 0x81)),
-        _ => {}
+        code => props.set(code, &[value]),
     }
     Some(props)
 }
@@ -661,7 +669,7 @@ pub(super) fn paragraphs(
     }
     let para = Runs::read(doc, part(doc, table, 0x102)?, data, true)?;
     let chars = Runs::read(doc, part(doc, table, 0xfa)?, data, false)?;
-    let styles = styles(part(doc, table, 0xa2)?)?;
+    let styles = styles(part(doc, table, 0xa2)?, true, properties)?;
     let sed = part(doc, table, 0xca)?;
     let sections = sed.len().saturating_sub(4) / 16;
     let mut section = 1;

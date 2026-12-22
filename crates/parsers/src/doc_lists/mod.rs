@@ -8,6 +8,7 @@ mod dense;
 mod forms;
 mod levels;
 mod notes;
+mod old;
 mod pictures;
 mod records;
 mod symbols;
@@ -81,16 +82,17 @@ impl Labels {
     }
 
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
+        if old::flat(bytes) {
+            self.before_97(bytes.to_vec());
+            return Some(());
+        }
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
             return Some(());
         };
         let mut doc = file.open_stream("WordDocument").ok()?;
         let magic = word(&doc, 0)?;
-        if magic == 0xa5dc {
-            if let Some(lid) = records::word6_lid(&doc) {
-                doc[6..8].copy_from_slice(&lid.to_le_bytes());
-                self.text = Some((doc, Default::default()));
-            }
+        if old::wrote(magic) && word(&doc, 10)? & 0x100 == 0 {
+            self.before_97(doc);
             return Some(());
         }
         if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
@@ -206,6 +208,20 @@ impl Labels {
         Some(())
     }
 
+    /// The text of a file before Word 97, in the right language and without what Word hides.
+    fn before_97(&mut self, mut doc: Vec<u8>) {
+        let language = records::word6_lid(&doc);
+        if let Some(lid) = language {
+            doc[6..8].copy_from_slice(&lid.to_le_bytes());
+        }
+        let withheld = old::conceal(&mut doc);
+        self.conflict = withheld.is_none() && old::may_hide(&doc);
+        let withheld = withheld.unwrap_or_default();
+        if language.is_some() || withheld.any {
+            self.text = Some((doc, withheld));
+        }
+    }
+
     /// Keep the changed stream for `conceal`.
     fn keep(
         &mut self,
@@ -225,6 +241,9 @@ impl Labels {
         if let Some((text, withheld)) = self.text.take() {
             let mut copy = bytes.clone();
             let mut replace = || {
+                if old::flat(&text) {
+                    return copy.as_mut_slice().write_all(&text);
+                }
                 let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
                 let mut stream = file.open_stream("/WordDocument")?;
                 stream.write_all(&text)?;
