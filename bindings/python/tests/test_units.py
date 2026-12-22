@@ -104,7 +104,9 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
     assert "\n".join(stretches) == packet["text"]
 
 
-@pytest.mark.parametrize("heads", [["Pumps of the north"], ["Pumps of the north", "Spare parts, and who has them"]])
+@pytest.mark.parametrize(
+    "heads", [["Pumps of the north"], ["Pumps of the north", "Spare parts, and who has them"]]
+)
 def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(heads):
     # From some length on, the text fits in a unit but not below its heading.
     for more in range(16):
@@ -113,7 +115,10 @@ def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(
         packet["evidence"] = packet["evidence"][-2:]
         text = packet["text"]
         found = units(packet)
-        assert all("valve" in text[a:b] for _, a, b, *_ in found), (more, [text[a:b] for _, a, b, *_ in found])
+        assert all("valve" in text[a:b] for _, a, b, *_ in found), (
+            more,
+            [text[a:b] for _, a, b, *_ in found],
+        )
         # No word is lost, and no unit is longer than before.
         assert "".join("".join(text[a:b] for _, a, b, *_ in found).split()) == "".join(text.split())
         assert all(count_tokens(index) <= UNIT for index, *_ in found)
@@ -121,19 +126,26 @@ def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(
 
 def test_a_list_of_headings_is_not_cut_inside_one():
     parts = "seals and filters, valves and hoses, belts and bearings, "
-    blocks = [f"## Pump {i} of the north yard: {parts[: i % 7 * 9]}all of them spare| {i}" for i in range(1700, 1800)]
+    blocks = [
+        f"## Pump {i} of the north yard: {parts[: i % 7 * 9]}all of them spare| {i}"
+        for i in range(1700, 1800)
+    ]
     packet = _packet("Numbers", blocks)
     text, borders = packet["text"], {0, len(packet["text"]) + 1}
     borders |= {i + 1 for i, c in enumerate(text) if c == "\n"}
     found = units(packet)
     assert len(found) > 3
-    assert all(a in borders and b + 1 in borders for _, a, b, *_ in found), [text[a:b][-30:] for _, a, b, *_ in found]
+    assert all(a in borders and b + 1 in borders for _, a, b, *_ in found), [
+        text[a:b][-30:] for _, a, b, *_ in found
+    ]
 
 
 def test_a_long_text_that_the_file_holds_in_its_heading_is_no_title():
     # The first paragraph belongs to the heading, so the passage cites no block for it.
     title = "# Work of the year › Pumps of the north"
-    packet = _packet(f"{title}\n{' '.join(_sentence(i, 8) for i in range(15))}", [_sentence(i) for i in range(20, 26)])
+    packet = _packet(
+        f"{title}\n{' '.join(_sentence(i, 8) for i in range(15))}", [_sentence(i) for i in range(20, 26)]
+    )
     text = packet["text"]
     (_, _, first, *_), *others = units(packet)
     assert "valve" in text[:first], text[:first]

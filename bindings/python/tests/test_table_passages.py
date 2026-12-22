@@ -146,9 +146,14 @@ def test_any_measure_bounds_the_passages(book):
 def _yard(path, rows, line=None, size=600):
     """A page with a heading, a line if there is one, and a table, whose first row names its columns."""
     if path.suffix == ".html":
-        cells = ["".join(f"<{'td' if n else 'th'}>{cell}</{'td' if n else 'th'}>" for cell in row) for n, row in enumerate(rows)]
+        cells = [
+            "".join(f"<{'td' if n else 'th'}>{cell}</{'td' if n else 'th'}>" for cell in row)
+            for n, row in enumerate(rows)
+        ]
         table = "".join(f"<tr>{row}</tr>" for row in cells)
-        path.write_text(f"<h1>Stock of the harbour</h1>{f'<p>{line}</p>' if line else ''}<table>{table}</table>")
+        path.write_text(
+            f"<h1>Stock of the harbour</h1>{f'<p>{line}</p>' if line else ''}<table>{table}</table>"
+        )
     elif path.suffix == ".md":
         first, *others = (f"| {' | '.join(row)} |" for row in rows)
         table = "\n".join([first, "| --- " * len(rows[0]) + "|", *others])
@@ -184,7 +189,11 @@ def test_a_row_that_is_a_little_longer_than_a_passage_fills_it(tmp_path):
     for count in range(1692, 1704, 3):
         rows = [("Goods", "Yard"), ("Timber", " ".join(f"oak{n}" for n in range(count)))]
         first, second = _yard(tmp_path / f"{count}.md", rows, "Counted in spring", size=4096)
-        assert count_tokens(first) > 3500 and "oak" in second, (count, count_tokens(first), count_tokens(second))
+        assert count_tokens(first) > 3500 and "oak" in second, (
+            count,
+            count_tokens(first),
+            count_tokens(second),
+        )
 
 
 @pytest.mark.parametrize("ending", [".html", ".md", ".docx"])
@@ -206,7 +215,9 @@ def test_each_part_of_a_long_text_in_a_table_without_names_has_its_heading(tmp_p
         texts = [packet["text"] for packet in item.chunks]
     else:
         texts = _yard(path, [(" ".join(oaks),)])
-    assert len(texts) > 2 and all(text.startswith("# Stock of the harbour\n") for text in texts), [t[:60] for t in texts]
+    assert len(texts) > 2 and all(text.startswith("# Stock of the harbour\n") for text in texts), [
+        t[:60] for t in texts
+    ]
     assert re.findall(r"oak\d+", "\n".join(texts)) == oaks
 
 

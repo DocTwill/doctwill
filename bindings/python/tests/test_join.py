@@ -70,7 +70,9 @@ def test_each_section_shows_its_heading_when_the_next_one_has_the_same_words():
         # A group without words of its own is no section.
         graph.add("normal", "Beds: 2", {}, graph.add("group", "", {}, room))
     (whole,) = graph.chunks(400, pack_neighbors=True)
-    assert whole.text == "\n".join(f"## Room\nName: {name} room\nBeds: 2" for name in ("Blue", "Tower", "Garden"))
+    assert whole.text == "\n".join(
+        f"## Room\nName: {name} room\nBeds: 2" for name in ("Blue", "Tower", "Garden")
+    )
 
 
 def test_a_table_below_a_heading_with_the_same_words_keeps_it():

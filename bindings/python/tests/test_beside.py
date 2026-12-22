@@ -428,7 +428,9 @@ def test_both_lines_of_a_caption_are_cited_with_the_line_that_joins_them(tmp_pat
     file.add_paragraph("Table 1: Stock at the end of May", style="Caption")
     file.add_paragraph("In pieces")
     table = file.add_table(3, 2)
-    for row, texts in zip(table.rows, (("Item", "Pieces"), ("Bolt M8", "4120"), ("Nut M8", "3975")), strict=True):
+    for row, texts in zip(
+        table.rows, (("Item", "Pieces"), ("Bolt M8", "4120"), ("Nut M8", "3975")), strict=True
+    ):
         for cell, text in zip(row.cells, texts, strict=True):
             cell.text = text
     file.save(tmp_path / "stock.docx")

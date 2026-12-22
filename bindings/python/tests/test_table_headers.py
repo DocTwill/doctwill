@@ -230,14 +230,26 @@ ASKED = [f"Is the {a} of the {b} dry" for a in WORDS[:6] for b in WORDS[6:11]]
     [
         # A link or a button says the same in every row, and so does the name of its column.
         ["Area|Question|State|More info"]
-        + [f"{('Net', 'Disk', 'Door')[n % 3]}|{asked}?|{'open' if n % 4 else 'shut'}|More info" for n, asked in enumerate(ASKED)],
+        + [
+            f"{('Net', 'Disk', 'Door')[n % 3]}|{asked}?|{'open' if n % 4 else 'shut'}|More info"
+            for n, asked in enumerate(ASKED)
+        ],
         ["No.|Name of the seller|Company|Edit|Delete"]
-        + [f"{n + 100}|{a.title()} {n}|The {asked[7:]} company|Edit|Delete" for n, (a, asked) in enumerate(zip(WORDS * 3, ASKED))],
+        + [
+            f"{n + 100}|{a.title()} {n}|The {asked[7:]} company|Edit|Delete"
+            for n, (a, asked) in enumerate(zip(WORDS * 3, ASKED))
+        ],
         ["Rule|2012|2013|2014|Source"]
-        + [f"{asked}|{'Yes' if n % 2 else 'No'}|{'Yes' if n % 3 else 'No'}|Yes|Source" for n, asked in enumerate(ASKED)],
+        + [
+            f"{asked}|{'Yes' if n % 2 else 'No'}|{'Yes' if n % 3 else 'No'}|Yes|Source"
+            for n, asked in enumerate(ASKED)
+        ],
         # One of the two values of a column is its name too.
         ["Task|Owner|Done"]
-        + [f"{asked}|{('Ann', 'Bob', 'Cem')[n % 3]}|{'Done' if n % 2 else 'Open'}" for n, asked in enumerate(ASKED)],
+        + [
+            f"{asked}|{('Ann', 'Bob', 'Cem')[n % 3]}|{'Done' if n % 2 else 'Open'}"
+            for n, asked in enumerate(ASKED)
+        ],
     ],
 )
 def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path, rows):
@@ -252,10 +264,17 @@ def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path
         # The shortest text of a column is still one of its values: one such column is no row of names.
         ["Alt F4|Exit", *(f"Alt F{n + 5}|{asked}" for n, asked in enumerate(ASKED))],
         # A short table has too few rows to tell.
-        ["Sun|Leave|dry", "Thursday|Paint the shed|dry", "Saturday|Count the ropes|dry", "Wednesday|Mend the nets|dry"],
+        [
+            "Sun|Leave|dry",
+            "Thursday|Paint the shed|dry",
+            "Saturday|Count the ropes|dry",
+            "Wednesday|Mend the nets|dry",
+        ],
         # Texts above numbers that come again among them are values too.
         [
-            f"Quay {n}|by barge|ca. {n}30|ca. {n}41|ca. {n}55" if n % 3 == 1 else f"Quay {n}||{n}12|{n}27|{n}48"
+            f"Quay {n}|by barge|ca. {n}30|ca. {n}41|ca. {n}55"
+            if n % 3 == 1
+            else f"Quay {n}||{n}12|{n}27|{n}48"
             for n in range(1, 31)
         ],
     ],
@@ -299,19 +318,35 @@ def test_merged_names(tmp_path):
         # Each label at the left reaches down over the rows of its group, so the first row holds data.
         (
             {"A1:A3": "Harbour", "A4:A5": "Quay"},
-            ["|Paint the sheds|Anna", "|Count the ropes|Bela", "|Mend the nets|Carl", "|Sweep it|Dora", "|Wash it|Emil"],
+            [
+                "|Paint the sheds|Anna",
+                "|Count the ropes|Bela",
+                "|Mend the nets|Carl",
+                "|Sweep it|Dora",
+                "|Wash it|Emil",
+            ],
             [],
         ),
         # No name reaches as deep as this.
         (
             {"A1:A9": "Harbour"},
-            ["|Paint the sheds|Anna", *(f"|Mend net {'abcdefgh'[n]}|Bela" for n in range(8)), "Quay|Sweep it|Dora"],
+            [
+                "|Paint the sheds|Anna",
+                *(f"|Mend net {'abcdefgh'[n]}|Bela" for n in range(8)),
+                "Quay|Sweep it|Dora",
+            ],
             [],
         ),
         # Names above such groups.
         (
             {"A2:A3": "Harbour", "A4:A5": "Quay"},
-            ["Place|Work|Who", "|Paint the sheds|Anna", "|Count the ropes|Bela", "|Sweep it|Carl", "|Wash it|Dora"],
+            [
+                "Place|Work|Who",
+                "|Paint the sheds|Anna",
+                "|Count the ropes|Bela",
+                "|Sweep it|Carl",
+                "|Wash it|Dora",
+            ],
             [1],
         ),
         # A name that reaches down stands above single labels.
@@ -355,7 +390,12 @@ def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):
     path = tmp_path / "t.xlsx"
     with writer.Workbook(path) as book:
         sheet = book.add_worksheet("Cables")
-        for place, text in {"A1:A3": "Property", "B1:B3": "Unit", "C1:E1": "Limit", "C2:E2": "Category"}.items():
+        for place, text in {
+            "A1:A3": "Property",
+            "B1:B3": "Unit",
+            "C1:E1": "Limit",
+            "C2:E2": "Category",
+        }.items():
             sheet.merge_range(place, text)
         # Numbers name columns here, as the label beside them shows.
         sheet.write_row("C3", [5, 6, 7])

@@ -71,7 +71,11 @@ def test_a_question_stands_in_one_passage_with_all_its_answers(tmp_path, size, n
 @pytest.mark.parametrize("form", ["across", "alone"])
 @pytest.mark.parametrize("names", [(), ("Number", "Letter", "Text")])
 def test_a_question_stands_in_one_search_unit_with_all_its_answers(tmp_path, names, form):
-    units = [u for packet in passages(table(tmp_path / "a.html", quiz(60, form=form), names), 4096) for u in packet.units]
+    units = [
+        u
+        for packet in passages(table(tmp_path / "a.html", quiz(60, form=form), names), 4096)
+        for u in packet.units
+    ]
     assert len(units) > 10
     for text in ("text", "excerpt"):
         for q, (asked, said) in enumerate(where([unit[text] for unit in units], 60), 1):
@@ -115,7 +119,9 @@ def test_a_row_with_a_value_above_each_other_is_named_by_its_label_alone(tmp_pat
         rows = [[*row[:2], "", row[3]] if row[0] else ["", f"2*{row[1]}, {row[2]}", row[3]] for row in rows]
     packets = passages(table(tmp_path / "a.html", rows, names), 512)
     assert len(packets) > 4
-    for text in [packet["text"] for packet in packets] + [u["excerpt"] for packet in packets for u in packet.units]:
+    for text in [packet["text"] for packet in packets] + [
+        u["excerpt"] for packet in packets for u in packet.units
+    ]:
         lines = [line for line in text.split("\n") if line.startswith("|") and "---" not in line]
         lines = lines[1:] if names else lines
         for yard in ("North", "South"):
@@ -127,7 +133,10 @@ def test_a_row_with_a_value_above_each_other_is_named_by_its_label_alone(tmp_pat
 
 
 def test_a_sum_below_other_rows_has_no_label(tmp_path):
-    rows = [[f"Yard {n}", f"{n} crates of nails and screws", f"{n}5"] if n % 3 else ["", "", f"{n}7"] for n in range(1, 200)]
+    rows = [
+        [f"Yard {n}", f"{n} crates of nails and screws", f"{n}5"] if n % 3 else ["", "", f"{n}7"]
+        for n in range(1, 200)
+    ]
     packets = passages(table(tmp_path / "a.html", rows), 128)
     starts = [packet["text"].split("\n") for packet in packets]
     sums = [lines for lines in starts if re.match(r"\|  \|", lines[1])]
@@ -151,7 +160,10 @@ def test_a_question_that_would_fill_the_passage_is_told_by_its_number(tmp_path):
 def test_a_passage_does_not_end_with_the_title_of_the_rows_below_it(tmp_path):
     rows = []
     for n in range(40):
-        rows += [[f"3*Stock of the yard {n}"], *([f"Crate {n}-{k}", f"{k}1", f"{k}2"] for k in range(n % 4 + 2))]
+        rows += [
+            [f"3*Stock of the yard {n}"],
+            *([f"Crate {n}-{k}", f"{k}1", f"{k}2"] for k in range(n % 4 + 2)),
+        ]
     for size in (128, 200, 512):
         packets = passages(table(tmp_path / "a.html", rows, ("Crate", "Spring", "Autumn")), size)
         assert len(packets) > 2
