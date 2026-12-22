@@ -432,9 +432,9 @@ def naming_tables(graph, lookup):
         table = graph._table(lookup[key]) if key in lookup else None
         if table is None:
             continue
-        chain, at = [], back.get(key)
+        chain, at = {}, back.get(key)
         while at not in heads and at in lookup and at not in chain:
-            chain.append(at)
+            chain[at] = None
             if at not in later:
                 heads[at] = None if lookup[at].attributes.get("unnamed") else at
                 break
