@@ -2,6 +2,7 @@
 
 import itertools
 import re
+import time
 
 import doctwill
 import pytest
@@ -697,12 +698,7 @@ def test_names_beyond_half_a_unit_are_left_out_farthest_first():
     assert UNIT // 4 < count_tokens(header) <= _units.NAMES
 
     def measured(columns):
-        rows = [
-            "| "
-            + " | ".join(f"Ort {i} Wert {k} gemessen am Morgen bei klarem Wetter" for k in range(columns))
-            + " |"
-            for i in range(120)
-        ]
+        rows = ["| " + " | ".join(f"Ort {i} Wert {k}" for k in range(columns)) + " |" for i in range(120)]
         line = "| " + " | ".join(f"Messwert der Station {k} in Kubikmetern" for k in range(columns)) + " |"
         text = "\n".join(["Messungen", line, "|" + " --- |" * columns, *rows])
         return ChunkPacket(
@@ -728,6 +724,77 @@ def test_names_beyond_half_a_unit_are_left_out_farthest_first():
     assert count_tokens("\n".join(near)) < _units.NAMES < count_tokens("\n".join([title, *near]))
     assert _units._names([title, *near], count_tokens) == "\n".join(near)
     assert _units._names(["Jahresbericht", *near], count_tokens) == "\n".join(["Jahresbericht", *near])
+
+
+@pytest.mark.parametrize("name", ["Reading {c}", "Reading {c} of the main valve in the pump house", ""])
+@pytest.mark.parametrize("label", [["Plant"], ["No.", "Plant"], ["", "Plant"]])
+def test_a_part_of_a_long_row_says_which_row_it_is_and_names_its_columns(label, name):
+    names = [*label, *(name.format(c=c) for c in range(150))]
+    lines = ["Valves", f"| {' | '.join(names)} |", "| --- " * len(names) + "|"]
+    for r, town in enumerate(("Kiel", "Bremen", "Ulm")):
+        first = {"Plant": town, "No.": str(r), "": ""}
+        # Every fifth value is missing.
+        cells = [
+            *(first[x] for x in label),
+            *(f"{town.lower()}{c} open" if c % 5 else "" for c in range(150)),
+        ]
+        lines.append(f"| {' | '.join(cells)} |")
+    text = "\n".join(lines)
+    packet = {"kind": "table", "text": text, "context": ["Valves"], "evidence": [{"id": "g1"}]}
+    seen = set()
+    for unit in ChunkPacket(packet).units:
+        start, end = unit["span"]
+        assert count_tokens(unit["text"]) <= UNIT
+        for town in ("Kiel", "Bremen", "Ulm"):
+            held = [c for c in range(150) if f"{town.lower()}{c} open" in text[start:end]]
+            seen |= {(town, c) for c in held}
+            for told in (unit["text"], unit["excerpt"]):
+                assert not held or (town in told and "Valves" in told), told
+                assert all(name.format(c=c) in told for c in held), told
+            above, stretch = unit["excerpt"][: unit["lead"]], unit["excerpt"][unit["lead"] :]
+            if name and held and "---" not in stretch:
+                # Each name of the excerpt stands above its own value.
+                above, values = (x.strip().split("\n")[-1].strip("| ").split(" | ") for x in (above, stretch))
+                for c in held:
+                    assert above.index(name.format(c=c)) == values.index(f"{town.lower()}{c} open"), unit
+    assert len(seen) == 3 * 120
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [["P-1", "12 l/s", "", "spare"], ["17:08", "", "spare"], ["", "", "spare"], ["", "12 l/s", "spare"]],
+)
+def test_a_piece_of_a_long_cell_has_its_label_and_name(cells):
+    words = " ".join(f"valve{k}" for k in range(3 * UNIT))
+    # The last empty cell holds the long text.
+    at = max(k for k, cell in enumerate(cells) if not cell)
+    names = [*("Pump", "Flow", "Notes of the last visit")[: len(cells) - 1], "State"]
+    text = f"| {' | '.join(names)} |\n{'| --- ' * len(cells)}|\n"
+    text += f"| {' | '.join([*cells[:at], words, *cells[at + 1 :]])} |\n| P-2 {'| none ' * (len(cells) - 1)}|"
+    units = ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units
+    a, b = text.index("valve0"), text.index(" valve1151") + len(" valve1151")
+    pieces = [unit for unit in units if unit["span"][0] < b and unit["span"][1] > a]
+    assert len(pieces) > 3
+    for unit in pieces:
+        for told in (unit["text"], unit["excerpt"]):
+            assert all(cell in told for cell in cells[: min(at, 1)]), told[:200]
+            assert names[at] in told and "P-2" not in told, told[:200]
+    # The cells after it have the start of it, where nothing before it says which row it is.
+    (last,) = [unit for unit in units if "spare" in text[slice(*unit["span"])]]
+    label = next((cell for cell in cells[:at] if cell.startswith("P")), "valve0")
+    assert all(label in last[key] and "State" in last[key] for key in ("text", "excerpt"))
+
+
+def test_a_row_of_many_columns_is_cut_in_linear_time():
+    def seconds(columns):
+        row = " | ".join(f"v{c}" for c in range(columns))
+        text = f"| {row.replace('v', 'Name ')} |\n{'| --- ' * columns}|\n" + f"| {row} |\n" * 4
+        start = time.perf_counter()
+        assert len(units({"kind": "table", "text": text, "evidence": [{"id": "g1"}]})) > columns // 100
+        return time.perf_counter() - start
+
+    seconds(500)
+    assert seconds(16_000) < 40 * seconds(2_000) + 1
 
 
 def test_a_whole_passage_is_its_own_excerpt():
