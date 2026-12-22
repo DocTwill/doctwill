@@ -846,7 +846,12 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
     spoken = list(reversed(notes))
+    # The title of a slide heads all of its text, also what stands before it, and nothing of the next slide.
+    slide, untitled = None, []
     for place, (index, kind, level, source, text) in enumerate(blocks):
+        if source.get("slide") != slide:
+            slide, untitled = source.get("slide"), []
+            stack.clear()
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
@@ -892,6 +897,11 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
+            for block in untitled:
+                block.parent = bid
+            untitled = []
+        elif slide is not None and not stack:
+            untitled.append(graph.blocks[-1])
         if kind == "table":
             if previous and previous.kind == "caption":
                 graph.link(bid, "caption", previous.id)
