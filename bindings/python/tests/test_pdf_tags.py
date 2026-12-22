@@ -188,6 +188,40 @@ def test_tagged_ordered_list_and_note_labels_do_not_get_bullet_prefix(tmp_path):
     assert "Footnote body text." in doc.content, doc.content
 
 
+def test_a_layer_of_blanks_does_not_cut_items_into_words(tmp_path: Path):
+    """Acrobat can write the blanks between the words of a page once more, in a layer of their own.
+
+    Long and short items in turn look like two columns, so that the page is read by its places."""
+    texts = [["Ask", "before you", "help the guests"], ["Ask them"]] * 5
+    layer, items = b"/Artifact<</Type/Layout>>BDC BT 3 Tr /F 10 Tf\n", b""
+    kids = b" ".join(b"%d 0 R" % (20 + 2 * n) for n in range(len(texts)))
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>/StructParents 0>>"
+        ),
+        # Every letter is half an em wide.
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding"
+        b"/FirstChar 32/LastChar 126/Widths[%s]>>" % b" ".join([b"500"] * 95),
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K 12 0 R>>",
+        12: b"<</Type/StructElem/S/L/P 11 0 R/K[%s]>>" % kids,
+    }
+    for n, words in enumerate(texts):
+        y = 676 - 16 * n
+        shown = b"-500".join(b"(%s)" % w.encode() for w in words)
+        items += b"/LBody<</MCID %d>>BDC BT 0 Tr /F 10 Tf 90 %d Td [%s] TJ ET EMC\n" % (n, y, shown)
+        gaps = [i for i, c in enumerate(" ".join(words)) if c == " "]
+        layer += b"".join(b"1 0 0 1 %d %d Tm ( ) Tj\n" % (90 + 5 * i, y) for i in gaps)
+        objects[20 + 2 * n] = b"<</Type/StructElem/S/LI/P 12 0 R/K %d 0 R>>" % (21 + 2 * n)
+        objects[21 + 2 * n] = b"<</Type/StructElem/S/LBody/P %d 0 R/Pg 3 0 R/K %d>>" % (20 + 2 * n, n)
+    objects[4] = stream(layer + b"ET EMC\n" + items)
+    text = doctwill.load(write(tmp_path / "blanks.pdf", dict(sorted(objects.items())))).content
+    assert text.strip() == "\n".join("- " + " ".join(words) for words in texts), text
+
+
 def test_scrambled_same_line_mcids_inside_one_tagged_block_read_left_to_right(tmp_path):
     """Acrobat's auto-tagger can list MCIDs of one single horizontal LTR line
     out of visual order inside one `<Span>` (e.g. `/K [ 4 2 0 1 3 5 ]`). When

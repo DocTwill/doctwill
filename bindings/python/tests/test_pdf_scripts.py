@@ -559,7 +559,13 @@ def test_the_slant_of_a_letter_is_no_blank_where_the_font_changes(tmp_path):
         (1.2, b"F2", 10, 0, b"mu"),
         (2.5, b"F1", 10, 0, b"is odd"),
     ]
-    content, x = b"BT /F1 10 Tf 300 640 Td (|) Tj ET", 72.0  # which calls for the plain text of the page
+    content, x = b"", 72.0
+    # A bar in a cell of a table calls for the plain text of the page.
+    for i, row in enumerate(
+        ((b"Name", b"Age"), (b"Ann", b"|"), (b"Bert", b"14"), (b"Carl", b"15"), (b"Dora", b"16"))
+    ):
+        for at, text in zip((100, 220), row, strict=True):
+            content += b"\nBT /F1 10 Tf %d %d Td (%s) Tj ET" % (at, 640 - 14 * i, text)
     for gap, font, size, rise, text in pieces:
         x += gap
         content += b"\nBT /%s %g Tf %.2f %.2f Td (%s) Tj ET" % (font, size, x, 700 + rise, text)

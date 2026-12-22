@@ -47,6 +47,12 @@ pub fn tick_box(c: char) -> bool {
     c > '\u{2000}' && BOXES.contains(c)
 }
 
+/// Whether a sign says something without words behind it: a circle, a square or a tick can be the
+/// value of a field.
+pub fn speaks(c: char) -> bool {
+    tick_box(c) || BOTH.contains(c) || "○●◎".contains(c)
+}
+
 /// Whether a line can be an item because it begins with this sign.
 pub fn may_mark(c: char) -> bool {
     kind(c).is_some()
@@ -65,6 +71,12 @@ fn kind(c: char) -> Option<Kind> {
         _ if list_sign(c) => Kind::Sign,
         _ => return None,
     })
+}
+
+/// Whether a character is a picture: an arrow, a shape or a sign of a symbol font, but no number in a
+/// circle.
+fn picture(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2e7f}' | '\u{1f000}'..) && !c.is_alphanumeric()
 }
 
 /// The characters of the sign at the start of a text, with the blanks around it.
@@ -127,6 +139,22 @@ struct Line {
     mark: Option<Mark>,
 }
 
+impl Line {
+    /// Its text, with a blank where its runs stand apart.
+    fn text(&self, spans: &[&OrderedTextSpan]) -> String {
+        let mut text = String::new();
+        let mut end = f32::MAX;
+        for span in spans[self.from..self.to].iter().map(|s| &s.span) {
+            if span.bbox.x - end > 0.2 * span.font_size.max(1.) {
+                text.push(' ');
+            }
+            text.push_str(&span.text);
+            end = span.bbox.right();
+        }
+        text
+    }
+}
+
 /// A line that begins with a sign.
 struct Found {
     line: usize,
@@ -137,25 +165,46 @@ struct Found {
     text: f32,
     gap: f32,
     lower: bool,
+    /// Whether the sign stands at the end of the line as well.
+    closed: bool,
 }
 
-/// Whether the last character of a line stands apart from the word before it. A hyphen that divides
-/// the word touches it.
-fn closes<'a>(line: impl DoubleEndedIterator<Item = &'a TextSpan>) -> bool {
-    let mut runs = line.rev().filter(|s| !s.text.trim().is_empty());
-    let Some(last) = runs.next() else {
+/// Whether a line ends with the sign that it begins with, as the lines around a title do. The hyphen of
+/// a word that goes on in the next line touches the word.
+fn closed(line: &str) -> bool {
+    let mut chars = line.trim().chars();
+    let Some(sign) = chars.next() else {
         return false;
     };
-    let mut before = last.text.trim_end().chars().rev().skip(1);
-    before.next().map_or_else(
-        || {
-            runs.next().is_some_and(|word| {
-                word.text.ends_with(char::is_whitespace)
-                    || last.bbox.x - word.bbox.right() > 0.1 * last.font_size.max(1.)
-            })
-        },
-        char::is_whitespace,
-    )
+    let words = chars.as_str().trim_start_matches(sign).trim_start();
+    words.strip_suffix(sign).is_some_and(|words| {
+        list_sign(sign) || words.trim().is_empty() || words.ends_with(char::is_whitespace)
+    })
+}
+
+/// Whether a line that begins with the sign of a list is no item. A row of boxes stands before the
+/// answers to one question. The same sign at both ends of a line, or three before its words, adorn it.
+/// A circle or a square that touches a letter can stand in the place of a word or a number: then it is
+/// there twice, or another one touches the letter before it, as in "○○市" and "○年○月".
+pub fn adorned(line: &str) -> bool {
+    let line = line.trim();
+    let Some(sign) = line.chars().next() else {
+        return false;
+    };
+    let rest = line.trim_start_matches(sign);
+    let mut before = ' ';
+    let mut inside = |c| std::mem::replace(&mut before, c).is_alphanumeric() && c == sign;
+    if "○◯◎●□■".contains(sign)
+        && rest.starts_with(char::is_alphanumeric)
+        && (line.len() - rest.len() > sign.len_utf8() || rest.chars().any(&mut inside))
+    {
+        return true;
+    }
+    let more = rest.chars().filter(|c| !c.is_whitespace());
+    match tick_box(sign) {
+        true => more.filter(|&c| tick_box(c)).take(2).count() == 2,
+        false => closed(line) || more.take(2).filter(|&c| c == sign).count() == 2,
+    }
 }
 
 /// Puts a sign before the words beside it. A sign of another font can stand lower than its words, and
@@ -254,28 +303,32 @@ impl Marks {
     }
 
     /// Whether a span begins its line and words stand behind it: a sign there tells how they are
-    /// meant, also where it marks no item. The same sign at both ends of a line adorns it.
+    /// meant, also where it marks no item. The same sign at both ends of a line adorns it. The hyphen or
+    /// dash that ends a line of the column before stands far away and higher or lower.
     pub fn leads(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
-        let line = self.lines.get(self.of[at]);
-        let Some(line) = line.filter(|line| line.from == at) else {
-            return false;
-        };
-        let known = |c: &char| kind(*c).is_some_and(|kind| kind != Kind::Private);
-        let sign = spans[at].span.text.trim_start().chars().next();
-        let rest = || spans[at + 1..line.to].iter().map(|s| &s.span);
-        sign.filter(known).is_some_and(|sign| {
-            word(rest().flat_map(|s| s.text.chars())) && !(line.end == sign && closes(rest()))
-        })
+        let known = |c: char| kind(c).is_some_and(|kind| kind != Kind::Private);
+        let sign = &spans[at].span;
+        self.begins(at) && sign.text.trim_start().starts_with(known) && {
+            let line = &self.lines[self.of[at]];
+            let mut words = spans[at + 1..line.to].iter().map(|s| &s.span);
+            let words = words.find(|s| !s.text.trim().is_empty());
+            let dash = matches!(sign.text.trim(), "-" | "\u{2010}" | "\u{ad}" | "–" | "—");
+            let apart = words.filter(|_| dash).is_some_and(|words| {
+                words.font_name == sign.font_name
+                    && words.bbox.x - sign.bbox.right() > 2. * line.em
+                    && baseline_distance(words, sign) > 0.1 * line.em
+            });
+            let text = line.text(spans);
+            !apart && word(text.trim_start().chars().skip(1)) && !closed(&text)
+        }
     }
 
-    /// Whether a span is a bullet and all that its line holds. A circle, a square or a tick can be
-    /// the value of a field.
+    /// Whether a span is a bullet and all that its line holds.
     pub fn idle(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
-        let says = |c: char| tick_box(c) || BOTH.contains(c) || "○●◎".contains(c);
         self.lines
             .get(self.of[at])
             .is_some_and(|line| (line.from, line.to) == (at, at + 1))
-            && !spans[at].span.text.chars().any(says)
+            && !spans[at].span.text.chars().any(speaks)
     }
 
     /// Whether a span begins its line.
@@ -354,11 +407,27 @@ impl Marks {
         let next = rest.find(|s| !s.text.trim().is_empty());
         let letter =
             text.trim() == "o" && next.is_some_and(|next| next.font_name != span.font_name);
-        let (kind, skip) = match letter {
-            true => (Kind::Letter, text.chars().count()),
-            false => (kind(c)?, sign(text)?),
+        // What the tags call the label of an item is one, however it looks, and so is the sign that
+        // the item begins with where it has no label.
+        let label = match spans[line.from].struct_role {
+            Some(StructRole::ListItemLabel) => true,
+            Some(StructRole::ListItem | StructRole::ListItemBody) => {
+                let block = spans[line.from].block_id;
+                let last = spans[..line.from]
+                    .iter()
+                    .rfind(|s| !s.span.text.trim().is_empty());
+                block.is_some() && last.is_none_or(|last| last.block_id != block)
+            }
+            _ => false,
         };
-        let alone = skip >= text.chars().count();
+        let all = text.chars().count();
+        let (kind, skip) = match kind(c) {
+            _ if letter => (Kind::Letter, all),
+            // Any picture can stand before an item. Letters, quotation marks and brackets are words.
+            None if label && text.trim().chars().eq([c]) && picture(c) => (Kind::Sign, all),
+            kind => (kind?, sign(text)?),
+        };
+        let alone = skip >= all;
         // The words can stand a little higher or lower than a sign in another font. A dash with none
         // is the value of a field, and its words can stand in a field of their own.
         let beside = next.or_else(|| {
@@ -377,19 +446,6 @@ impl Marks {
         if alone && beside.is_some_and(|words| raised(span, words)) {
             return None;
         }
-        // What the tags call the label of an item is one, however it looks, and so is the sign that
-        // the item begins with where it has no label.
-        let label = match spans[line.from].struct_role {
-            Some(StructRole::ListItemLabel) => true,
-            Some(StructRole::ListItem | StructRole::ListItemBody) => {
-                let block = spans[line.from].block_id;
-                let last = spans[..line.from]
-                    .iter()
-                    .rfind(|s| !s.span.text.trim().is_empty());
-                block.is_some() && last.is_none_or(|last| last.block_id != block)
-            }
-            _ => false,
-        };
         let kind = if label { Kind::Sign } else { kind };
         let words = || {
             let own = text.chars().skip(skip);
@@ -398,23 +454,16 @@ impl Marks {
                 .flat_map(|s| s.span.text.chars());
             own.chain(more)
         };
-        // A row of boxes stands before the answers to one question, and a sign at both ends of a line,
-        // or three before its words, adorn it. Two can be one that is painted twice.
-        let row = match tick_box(c) {
-            true => words().filter(|&d| tick_box(d)).take(2).count() == 2,
-            false => {
-                let more = words()
-                    .filter(|c| !c.is_whitespace())
-                    .take_while(|&d| d == c);
-                line.end == c && line.to > line.from + usize::from(alone)
-                    || more.take(2).count() == 2
-            }
-        };
         let private = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}');
+        let whole = line.text(spans);
+        // An item can go on behind a dash at the end of its line. No other sign does that.
+        let closed = closed(&whole);
+        let dash = kind == Kind::Dash || "-−".contains(c);
         let says = match kind {
             _ if label => true,
-            Kind::Sign => !row,
+            Kind::Sign => !adorned(&whole),
             Kind::Private => word(words()) && !words().any(private),
+            _ if closed && !dash => false,
             _ => word(words()) || beside.is_some_and(|s| word(s.text.chars())),
         };
         if !says {
@@ -440,7 +489,7 @@ impl Marks {
             false => (from + sum(lead + 1), from + sum(skip)),
         };
         // »Quotation marks« touch the word behind them, and so does a hyphen that a line begins with.
-        let touches = alone && !text.ends_with(char::is_whitespace);
+        let touches = alone && !text.ends_with(char::is_whitespace) && !DOTS.contains(&c);
         if touches && place - end < 0.1 * line.em && !matches!(kind, Kind::Sign | Kind::Private) {
             return None;
         }
@@ -454,11 +503,15 @@ impl Marks {
             lower: words()
                 .find(|c| c.is_alphabetic())
                 .is_some_and(char::is_lowercase),
+            closed,
         })
     }
 
     /// Whether lines that begin with the same sign at the same place are the items of a list.
     fn list(&self, spans: &[&OrderedTextSpan], items: &[Found]) -> bool {
+        // A line between two dashes is a title or the number of a page. In a list it is an item that
+        // goes on behind its last dash.
+        let open = items.iter().filter(|f| !f.closed).count();
         let first = &items[0];
         let typewriter = |f: &Found| {
             let name = spans[self.lines[f.line].from]
@@ -468,9 +521,9 @@ impl Marks {
             name.contains("courier")
         };
         if first.kind == Kind::Letter && typewriter(first) {
-            return true;
+            return open > 0;
         }
-        if items.len() < 2 {
+        if open < 2 {
             return false;
         }
         if matches!(first.sign, '-' | '*') || first.kind == Kind::Letter {
@@ -568,5 +621,50 @@ fn ends(c: char) -> End {
         }
         ';' | ':' | '；' | '：' => End::Part,
         _ => End::Open,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::geometry::Rect;
+    use crate::layout::TextSpan;
+    use crate::pipeline::converters::{MarkdownOutputConverter, OutputConverter};
+    use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
+
+    /// The Markdown of runs of 10 pt type.
+    fn page(runs: &[(f32, f32, &str)]) -> String {
+        let runs: Vec<_> = (runs.iter().enumerate())
+            .map(|(n, &(x, y, text))| {
+                let span = TextSpan {
+                    text: text.into(),
+                    bbox: Rect::new(x, y, 5. * text.chars().count() as f32, 10.),
+                    font_size: 10.,
+                    font_name: "Times".into(),
+                    sequence: n,
+                    ..TextSpan::default()
+                };
+                OrderedTextSpan::new(span, n)
+            })
+            .collect();
+        let converter = MarkdownOutputConverter::new();
+        converter
+            .convert(&runs, &TextPipelineConfig::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_hyphen_of_another_column_is_no_sign_of_the_line_beside_it() {
+        let words = "porate them into the plan of the year";
+        for dash in ["-", "–"] {
+            let text = page(&[
+                (330., 485., "The goods are new. Incor-"),
+                (295., 475., dash),
+                (330., 472., words),
+            ]);
+            assert!(!text.contains("- ") && !text.contains('–'), "{text}");
+        }
+        // The star of a note stands as far from its words.
+        let text = page(&[(198., 149., "*"), (230., 146., "Goods of the year")]);
+        assert_eq!(text.trim(), "* Goods of the year");
     }
 }

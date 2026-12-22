@@ -1,7 +1,12 @@
 //! Direct BIFF8 input for the typed workbook reader. Calamine decodes
 //! the cell records. The companion pass keeps the XF and visibility
 //! information that is absent from a calamine Range.
-use super::{unseen::Unseen, xls_records::style};
+use super::{
+    unseen::Unseen,
+    worksheet::{Across, across},
+    xls_records::style,
+    xls_texts::{Fonts, Pieces},
+};
 use calamine::{Data, DataRef, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions};
 use doctwill_core::{Error, Result, invalid};
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -21,7 +26,8 @@ pub struct Sheet {
     pub state: &'static str,
     pub hidden_rows: BTreeSet<u32>,
     pub hidden_columns: Vec<(u32, u32)>,
-    pub centered: BTreeSet<(u32, u32)>,
+    /// The texts that go on over the blank cells after them
+    pub across: Vec<Across>,
     pub merges: Vec<String>,
     pub rows: Vec<(u32, Vec<Cell>)>,
     /// The cells that do not show their value.
@@ -224,6 +230,7 @@ pub fn read(
         return Ok(None);
     }
     let mut xf = Vec::new();
+    let mut fonts = Fonts::default();
     let mut formats = HashMap::new();
     let mut offsets = Vec::new();
     let mut clear = None;
@@ -242,7 +249,10 @@ pub fn read(
                 }
                 offsets.push((word(b, 0)? as usize) | ((word(b, 2)? as usize) << 16));
             }
+            0x0031 => fonts.add(b),
             0x00e0 => xf.push((word(b, 2)?, word(b, 6)? & 7 == 6)),
+            // The reader used here tells nothing of the fonts in a text.
+            0x00fc if fonts.raise(Pieces::new(&raw, &mut pos, b)) => return Ok(None),
             0x041e => {
                 formats.insert(word(b, 0)?, format_code(b)?);
             }
@@ -293,6 +303,7 @@ pub fn read(
             .map_err(invalid)?;
         spans.sort_by_key(|span| span.start);
         let mut unseen = Unseen::new(spans.clone(), Vec::new());
+        let mut told = Vec::new();
         let mut rows = Vec::new();
         for (i, row) in area.rows().enumerate() {
             let mut cells = Vec::new();
@@ -327,7 +338,15 @@ pub fn read(
                 if meta.own.as_ref().is_some_and(|own| !own.contains(&(r + 1))) {
                     meta.hidden_rows.insert(r + 1);
                 }
-                rows.push((r + 1, cells));
+                let row = r + 1;
+                let blank = |column| cells.binary_search_by_key(&column, |cell| cell.0).is_err();
+                let centered = meta.centered.range((row, 0)..(row + 1, 0));
+                told.extend(across(
+                    row,
+                    centered.map(|&(_, column)| (column, blank(column))),
+                ));
+                told.truncate(max_merges);
+                rows.push((row, cells));
             }
         }
         let state = match sheet.visible {
@@ -356,7 +375,7 @@ pub fn read(
             merges: ranges,
             hidden_rows: meta.hidden_rows,
             hidden_columns: meta.hidden_columns,
-            centered: meta.centered,
+            across: told,
             unseen: std::mem::take(&mut unseen.silent()[0]),
         });
     }
