@@ -1,6 +1,7 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
 mod json_size;
+mod outline;
 mod parsed;
 mod png;
 mod stream;

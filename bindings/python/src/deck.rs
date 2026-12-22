@@ -145,4 +145,20 @@ impl Archive {
         let bytes = py.detach(|| self.read(at, limit))?;
         Some(PyBytes::new(py, &bytes))
     }
+
+    /// The size of an XML part, and the part without what the slide graph never looks at. Nothing
+    /// if a parser has to see the whole part.
+    fn read_outline<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+        limit: u64,
+    ) -> Option<(usize, Bound<'py, PyBytes>)> {
+        let at = self.index(name)?;
+        let (size, kept) = py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            Some((bytes.len(), super::outline::outline(&bytes)?))
+        })?;
+        Some((size, PyBytes::new(py, &kept)))
+    }
 }

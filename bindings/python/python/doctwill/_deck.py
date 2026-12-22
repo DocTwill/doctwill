@@ -175,10 +175,23 @@ class _Package:
             raise ValueError(f"The part {name} of the deck is beyond the reading limits.")
         return data
 
+    def _outline(self, name: str) -> bytes | None:
+        """A part without the elements that this module asks nothing about, such as fonts and animations:
+        ``outline.rs`` names them. None if the parser has to see the whole part."""
+        found = None
+        if self._archive is not None:
+            found = self._archive.read_outline(name, min(_PART_BYTES, _DECK_BYTES - self._spent))
+        if found is None:
+            return None
+        self._spent += found[0]
+        return found[1]
+
     def xml(self, name: str) -> ET.Element:
         if name not in self._trees:
             try:
-                data = self.blob(name)
+                data = self._outline(name)
+                if data is None:
+                    data = self.blob(name)
                 parser = _parser(data)
                 parser.feed(data)
                 self._trees[name] = parser.close()
