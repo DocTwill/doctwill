@@ -143,11 +143,15 @@ def test_a_mark_in_a_cell(tmp_path):
         assert own.count("<su") == own.count("</su") and own == own.strip(), text
 
 
-def ruled(tmp_path, rows, **options):
-    """A table of two columns with lines around its cells: `^3^` stands raised and `~2~` lowered."""
-    left, top, height, edges = 72, 700, 24, (72, 262, 432)
+def ruled(tmp_path, rows, edges=(72, 262, 432), **options):
+    """A table with lines around its cells: `^3^` stands raised and `~2~` lowered. A text that is
+    alone in its row has all columns."""
+    top, height = 700, 24
     ys = [top - height * n for n in range(len(rows) + 1)]
-    lines = [(left, y, edges[-1], y) for y in ys] + [(x, ys[-1], x, top) for x in edges]
+    lines = [(edges[0], y, edges[-1], y) for y in ys]
+    for y, row in zip(ys, rows, strict=False):
+        inner = edges if len(row) > 1 else (edges[0], edges[-1])
+        lines += [(x, y - height, x, y) for x in inner]
     rules = b"".join(b"%d %d m %d %d l S\n" % line for line in lines)
     kinds = {"sup": up, "sub": down, None: body}
     cells = [
@@ -164,6 +168,21 @@ def test_a_table_gives_what_it_gives_in_every_other_format(tmp_path):
     [table] = doc.tables
     assert table["headers"] == common.VALUES[0]
     assert [cell["text"] for cell in table["cells"]] == [text for row in common.VALUES for text in row]
+
+
+def test_the_stars_of_two_cells_are_no_emphasis(tmp_path):
+    rows = [
+        ["Factors of the model"],
+        ["Age", "1.04 [1.02-1.06]^*^", "-0.32^**^", "0.51^**^"],
+        ["Height", "2.68 [1.41-5.09]^*^", "-0.17^**^", "0.48"],
+        ["Mass", "1.75 [1.01-3.04]", "0.21", "0.06"],
+    ]
+    content = ruled(tmp_path, rows, (72, 162, 292, 362, 432)).content
+    assert (
+        "<td>1.04 [1.02-1.06]<sup>*</sup></td><td>-0.32<sup>**</sup></td><td>0.51<sup>**</sup></td>"
+        in content
+    ), content
+    assert "<td>-0.17<sup>**</sup></td><td>0.48</td>" in content, content
 
 
 def test_passages_and_search_text_of_a_table(tmp_path):

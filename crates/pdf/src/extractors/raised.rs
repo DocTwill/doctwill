@@ -124,6 +124,20 @@ impl Scripts {
             + std::mem::size_of_val(&self.parts[..])
     }
 
+    /// Whether a part of a line begins with these letters.
+    pub fn begins(&self, letters: &str) -> bool {
+        let mut found = self.text.match_indices(letters);
+        found.any(|(at, _)| self.parts.binary_search(&at).is_ok())
+    }
+
+    /// Whether a part of a line ends with these letters.
+    pub fn ends(&self, letters: &str) -> bool {
+        self.text.match_indices(letters).any(|(at, _)| {
+            let end = at + letters.len();
+            self.text[end..].starts_with('\n') || self.parts.binary_search(&end).is_ok()
+        })
+    }
+
     /// Whether this range of the text is a whole part of a line.
     pub fn whole(&self, range: Range<usize>) -> bool {
         let part = self.parts.partition_point(|start| *start <= range.start);

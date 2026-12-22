@@ -1,43 +1,75 @@
-//! The stars of a line of Markdown: marks of emphasis, or signs of the page.
+//! The stars of a piece of Markdown: marks of emphasis, or signs of the page.
 //!
 //! The star of a note stands right behind its word, as the marks that end an
 //! emphasis do: `**Ann Lee***` is a bold name with a star.
 use std::ops::Range;
 
-/// The groups of stars of a line, and how many of each are marks of emphasis.
-/// Those come first in it.
+/// The groups of stars of a paragraph or a cell, and which stars of each are
+/// signs of the page.
 pub struct Stars<'a> {
-    line: &'a str,
+    text: &'a str,
     at: usize,
     /// The marks of each emphasis that is open, the outer one first.
     open: Vec<usize>,
+    /// Where the last group stands that can end an emphasis.
+    closer: usize,
 }
 
 impl<'a> Stars<'a> {
-    pub fn of(line: &'a str) -> Self {
+    pub fn of(text: &'a str) -> Self {
+        let ends = text.trim_end();
+        let mut rest = text;
+        let closer = loop {
+            if ends.ends_with('*') {
+                break ends.trim_end_matches('*').len();
+            }
+            let Some(end) = rest.rfind('*') else {
+                break 0;
+            };
+            let start = rest[..end].trim_end_matches('*').len();
+            if rest[..start].ends_with(|c: char| !c.is_whitespace()) {
+                break start;
+            }
+            rest = &rest[..start];
+        };
         Self {
-            line,
+            text,
             at: 0,
             open: Vec::new(),
+            closer,
         }
     }
 
-    /// How many marks are open where the line ends.
-    pub fn open(mut self) -> usize {
-        while self.next().is_some() {}
-        self.open.iter().sum()
+    /// Whether an emphasis is open at this place.
+    pub fn open(mut self, at: usize) -> bool {
+        while self.text[self.at..]
+            .find('*')
+            .is_some_and(|next| self.at + next < at)
+        {
+            self.next();
+        }
+        !self.open.is_empty()
     }
 }
 
 impl Iterator for Stars<'_> {
-    type Item = (Range<usize>, usize);
+    type Item = (Range<usize>, Range<usize>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let start = self.at + self.line[self.at..].find('*')?;
-        let rest = self.line[start..].trim_start_matches('*');
-        self.at = self.line.len() - rest.len();
+        let start = self.at + self.text[self.at..].find('*')?;
+        let rest = self.text[start..].trim_start_matches('*');
+        self.at = self.text.len() - rest.len();
         let count = self.at - start;
-        let before = self.line[..start].chars().next_back();
+        let before = self.text[..start].chars().next_back();
+        // Behind a blank at the end: `*Ann Lee **` is a slanted name with a star.
+        if let [last] = self.open[..]
+            && last < count
+            && before.is_some_and(char::is_whitespace)
+            && rest.trim_end().is_empty()
+        {
+            self.open.clear();
+            return Some((start..self.at, start..self.at - last));
+        }
         let mut left = count;
         if before.is_some_and(|c| !c.is_whitespace()) {
             while let Some(last) = self.open.pop() {
@@ -53,7 +85,7 @@ impl Iterator for Stars<'_> {
         // emphasis. Behind a letter only one that is closed again does so.
         let edge = |c: char| c.is_whitespace() || ",.;:)]".contains(c);
         let apart = left < count || before.is_none_or(|c| !c.is_alphanumeric());
-        let opens = !rest.is_empty()
+        let opens = start < self.closer
             && !rest.starts_with(edge)
             && self.open.last() != Some(&left)
             && (apart || rest.contains('*'));
@@ -61,7 +93,7 @@ impl Iterator for Stars<'_> {
             self.open.push(left);
             left = 0;
         }
-        Some((start..self.at, count - left))
+        Some((start..self.at, self.at - left..self.at))
     }
 }
 
@@ -69,20 +101,19 @@ impl Iterator for Stars<'_> {
 mod tests {
     use super::*;
 
-    /// The line without its marks of emphasis, and `^` for each sign of the page.
-    fn signs(line: &str) -> String {
-        let mut out = line.to_owned();
-        let found: Vec<_> = Stars::of(line).collect();
-        for (stars, marks) in found.into_iter().rev() {
-            let signs = "^".repeat(stars.len() - marks);
-            out.replace_range(stars, &signs);
+    /// The text without its marks of emphasis, and `^` for each sign of the page.
+    fn signs(text: &str) -> String {
+        let mut out = text.to_owned();
+        let found: Vec<_> = Stars::of(text).collect();
+        for (stars, own) in found.into_iter().rev() {
+            out.replace_range(stars, &"^".repeat(own.len()));
         }
         out
     }
 
     #[test]
     fn a_star_behind_a_word_is_no_mark_of_emphasis() {
-        for (line, wanted) in [
+        for (text, wanted) in [
             ("**Ann Lee**", "Ann Lee"),
             ("**Ann Lee***", "Ann Lee^"),
             (
@@ -98,31 +129,35 @@ mod tests {
             ("**4*****f*****-metals**", "4f-metals"),
             ("Part**ial**", "Partial"),
             ("rate a*b", "rate a^b"),
-            ("**not closed", "not closed"),
+            ("*one line\nand two*", "one line\nand two"),
+            ("*Ann Lee **", "Ann Lee ^"),
         ] {
-            assert_eq!(signs(line), wanted, "{line}");
+            assert_eq!(signs(text), wanted, "{text}");
         }
-        for (line, open) in [
-            ("**Ann*** and *Bo", 1),
-            ("*all **bold", 3),
-            ("Bo* and Ann", 0),
+        for (text, at, open) in [
+            ("**Ann*** and *Bo*", 10, false),
+            ("**Ann*** and *Bo*", 15, true),
+            ("*all **bold***", 8, true),
+            ("Bo* and Ann", 9, false),
         ] {
-            assert_eq!(Stars::of(line).open(), open, "{line}");
+            assert_eq!(Stars::of(text).open(at), open, "{text}");
         }
-        // A star before a word can be a mark that nothing closes.
-        for (line, wanted) in [
+        // A star before a word that nothing closes.
+        for (text, wanted) in [
             ("* Ann Lee", "^ Ann Lee"),
             ("*in Bonn *mail: ann*", "in Bonn ^mail: ann"),
+            ("*mail: ann", "^mail: ann"),
+            ("*p < 0.05\n**p < 0.01", "^p < 0.05\n^^p < 0.01"),
             ("***", "^^^"),
         ] {
-            assert_eq!(signs(line), wanted, "{line}");
+            assert_eq!(signs(text), wanted, "{text}");
         }
     }
 
     #[test]
     fn many_stars_cost_their_number() {
-        for line in ["a*b ", "*a ", "**a*** "] {
-            assert!(Stars::of(&line.repeat(200_000)).count() >= 200_000);
+        for text in ["a*b ", "*a ", "**a*** "] {
+            assert!(Stars::of(&text.repeat(200_000)).count() >= 200_000);
         }
     }
 }
