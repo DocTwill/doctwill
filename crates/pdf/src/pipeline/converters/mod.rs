@@ -11,6 +11,7 @@
 //! - [`PlainTextConverter`]: Convert to plain text
 mod lists;
 mod markdown;
+mod paragraphs;
 mod sections;
 mod tagged;
 
