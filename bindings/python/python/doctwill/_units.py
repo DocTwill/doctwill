@@ -363,8 +363,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def flush(part=None):
         nonlocal current, used
-        # A stretch without text, such as the empty line after a passage's last line break, is no unit.
-        if current and text[current[0][0] : current[-1][1]].strip():
+        # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
+        # below names that end the unit before it.
+        bare = all(s[5] in headers for s in current)
+        if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
             cited = list(dict.fromkeys(k for key in owners for k in others.get(key, (key,)))) or ids

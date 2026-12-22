@@ -396,8 +396,9 @@ impl Widths<'_> {
     /// As many columns in each group as fit. `whole` keeps those below one heading together where
     /// that leaves half of the group.
     fn cut(&self, labels: usize, most: usize, whole: bool) -> Vec<Range<usize>> {
-        let first = self.of(0..labels);
-        let mut groups = vec![0..labels];
+        let own = 0..labels;
+        let first = self.of(own.clone());
+        let mut groups = vec![own];
         let (mut from, mut used) = (labels, first);
         for c in labels..self.own.len() {
             let name = self.name[c][usize::from(c > from)];

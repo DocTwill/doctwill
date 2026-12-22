@@ -557,6 +557,7 @@ fn a_caller_can_give_the_caption_and_the_names() {
     let style = Style {
         lead: "Yards",
         rule: true,
+        unit: 0,
         lines: true,
         caption: Some(below),
         names: Some(&doc.tables[0].headers),
