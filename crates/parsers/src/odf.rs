@@ -6,8 +6,8 @@ use super::{
     slide_feet::Feet,
 };
 use doctwill_core::{
-    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid,
-    scripts::{self, Script},
+    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid, marks,
+    scripts::Script,
 };
 use doctwill_renderers::{Grid, Look, shows};
 use roxmltree::{Node, NodeId};
@@ -657,6 +657,11 @@ fn shown_is_target(shown: &str, target: &str) -> bool {
                 .any(|scheme| target.strip_prefix(scheme) == Some(shown))
 }
 
+/// The lines of a paragraph.
+fn breaks(text: &str) -> String {
+    text.replace('\n', &marks::own("  \n"))
+}
+
 fn push_link(out: &mut String, label: &str, target: &str) {
     let shown = label.trim();
     if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
@@ -666,25 +671,21 @@ fn push_link(out: &mut String, label: &str, target: &str) {
     let lead = label.len() - label.trim_start().len();
     let trail = label.len() - label.trim_end().len();
     out.push_str(&label[..lead]);
-    out.push('[');
-    for c in shown.chars() {
-        if matches!(c, '[' | ']') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push_str("](");
+    marks::put(out, "[");
+    out.push_str(shown);
+    let mut address = String::from("](");
     for c in target.chars() {
         match c {
-            ' ' => out.push_str("%20"),
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            '<' => out.push_str("%3C"),
-            '>' => out.push_str("%3E"),
-            c => out.push(c),
+            ' ' => address.push_str("%20"),
+            '(' => address.push_str("%28"),
+            ')' => address.push_str("%29"),
+            '<' => address.push_str("%3C"),
+            '>' => address.push_str("%3E"),
+            c => address.push(c),
         }
     }
-    out.push(')');
+    address.push(')');
+    marks::put(out, &address);
     out.push_str(&label[label.len() - trail..]);
 }
 
@@ -1020,6 +1021,7 @@ impl<'a> Styles<'a> {
                 "note" if worded(child) => {
                     let mark = format!("[^{}]", self.notes.borrow_mut().label(child));
                     line.turn(None);
+                    let mark = marks::own(&mark);
                     line.marks
                         .as_mut()
                         .unwrap_or(&mut line.text)
@@ -2025,7 +2027,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "object" => {
                 if let Some(formula) = object_formula(node, self.styles.formulas) {
                     let source = self.source(out);
-                    out.block(&formula, Kind::Text, source, None)?;
+                    out.prose(&formula, Kind::Text, source, None)?;
                 }
                 return Ok(());
             }
@@ -2038,7 +2040,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             "title" | "desc" if !self.styles.gone(node) => {
                 if let Some(text) = description(node) {
                     let source = self.source(out);
-                    out.block(&text.replace('\n', "  \n"), Kind::Image, source, None)?;
+                    out.prose(&breaks(text), Kind::Image, source, None)?;
                 }
                 return Ok(());
             }
@@ -2127,8 +2129,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
             .collect();
         if !words.is_empty() {
             let source = self.source(out);
-            let text = format!("## {}", scripts::tagged(&words.join(" ")));
-            out.block(&text, Kind::Heading, source, Some(2))?;
+            let text = marks::own("## ") + &words.join(" ");
+            out.prose(&text, Kind::Heading, source, Some(2))?;
         }
         for node in aside {
             self.block(out, node, depth + 1)?;
@@ -2202,17 +2204,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let label = (!line.hidden)
             .then(|| self.styles.label(node, place))
             .flatten();
-        let text = scripts::tagged(&line.text);
-        let text = text.trim();
+        let text = line.text.trim();
         let heading = tag(node) == "h" && self.margin.is_none();
         match place {
             _ if text.is_empty() => (),
             _ if self.note.is_some() => {
                 let mark = self.note.take().unwrap_or_default();
                 let label = label.map_or(String::new(), |label| format!("{label} "));
-                let text = format!("[^{mark}]: {label}{}", text.replace('\n', "  \n"));
+                let text = marks::own(&format!("[^{mark}]: {label}")) + &breaks(text);
                 let source = self.source(out);
-                out.block(&text, Kind::Text, source, None)?;
+                out.prose(&text, Kind::Text, source, None)?;
             }
             Some(place) if !heading => self.entry(out, place, label.as_deref(), text)?,
             _ if heading => {
@@ -2224,12 +2225,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let text = text.replace('\n', " ");
                 let label = label.filter(|label| label != "-");
                 let label = label.map_or(String::new(), |label| format!("{label} "));
-                out.block(
-                    &format!("{} {label}{text}", "#".repeat(level as usize)),
-                    Kind::Heading,
-                    source,
-                    Some(level),
-                )?;
+                let hashes = "#".repeat(level as usize) + " ";
+                let text = marks::own(&hashes) + &marks::own(&label) + &text;
+                out.prose(&text, Kind::Heading, source, Some(level))?;
             }
             _ => {
                 let source = self.source(out);
@@ -2238,7 +2236,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 } else {
                     Kind::Text
                 };
-                out.block(&text.replace('\n', "  \n"), kind, source, None)?;
+                out.prose(&breaks(text), kind, source, None)?;
             }
         }
         for node in aside {
@@ -2277,7 +2275,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             (None, Some(above)) if above.list == place.list => above.depth,
             // The list shows no labels, or a table or a picture stands above.
             (None, _) => {
-                return out.block(&text.replace('\n', "  \n"), Kind::Text, source, None);
+                return out.prose(&breaks(text), Kind::Text, source, None);
             }
         };
         if !out.doc.content.is_empty() {
@@ -2287,19 +2285,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
         let start = out.start_block()?;
         const INDENT: &str = "    ";
-        for _ in 0..depth {
-            out.append(INDENT)?;
-        }
-        out.append(label.unwrap_or(INDENT))?;
-        out.append(if label.is_some() { " " } else { "" })?;
+        let lead = label.map_or(INDENT.to_owned(), |label| format!("{label} "));
+        let mut entry = marks::own(&(INDENT.repeat(depth) + &lead));
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
-                out.append("  \n")?;
-                out.append(&INDENT.repeat(depth + 1))?;
+                marks::put(&mut entry, "  \n");
+                marks::put(&mut entry, &INDENT.repeat(depth + 1));
             }
-            out.append(line)?;
+            entry.push_str(line);
         }
-        out.finish_block(start, Kind::Text, source, None)?;
+        out.finish_prose(start, &entry, Kind::Text, source, None)?;
         self.above = Some(Above {
             list: place.list,
             depth,
@@ -2320,22 +2315,15 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 .lines(child, &mut lines, &mut aside, depth + 1)?;
         }
         let text = lines.join("\n\n");
-        let text = scripts::tagged(&text);
         if !text.trim().is_empty() {
             let name = node
                 .children()
                 .find(|n| tag(*n) == "creator")
                 .and_then(|n| n.text())
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map_or(String::new(), |name| format!(" ({name})"));
+                .unwrap_or_default();
             let source = self.source(out);
-            out.block(
-                &format!("**Comment{name}:** {}", text.trim()),
-                Kind::Text,
-                source,
-                None,
-            )?;
+            let text = crate::office::comment_marker(name) + " " + text.trim();
+            out.prose(&text, Kind::Text, source, None)?;
         }
         Ok(())
     }
@@ -2356,7 +2344,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 if matches!(tag(node), "p" | "h") {
                     let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
-                    let text = scripts::tagged(&text);
                     let text = text.trim();
                     if !text.is_empty() {
                         self.feet.write(out, self.slide, place, text)?;
@@ -2429,7 +2416,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
                         continue;
                     }
                     let text = styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
-                    let text = scripts::tagged(&text);
                     let trimmed = text.trim();
                     let is_field_stub = trimmed.starts_with('<')
                         && trimmed.ends_with('>')

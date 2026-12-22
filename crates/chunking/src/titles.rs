@@ -6,7 +6,7 @@
 use crate::{
     grid::{Cell, Rows},
     index, same_area,
-    table::{LABEL, short},
+    table::{LABEL, Tagged, short},
 };
 use doctwill_core::{
     Document, Kind, Source, Table, is_amount,
@@ -194,11 +194,16 @@ fn inside(doc: &Document) -> HashMap<usize, String> {
             .filter(|name| !name.is_empty())
             .collect();
         let named = !table.header_rows.is_empty() && names.len() > 2;
+        let last = table.header_rows.last().copied().unwrap_or_default();
+        let mut tagged = Tagged::default();
         let mut rows = Rows::new(table);
         let mut found = Vec::new();
         let mut told = 0;
         for (row, block) in (1..).zip(blocks) {
             let cells = rows.read(doc.block_text(block).unwrap_or_default());
+            if row <= last {
+                tagged.read(&cells);
+            }
             let mut cells = cells.iter().peekable();
             let mut labels = Labels::default();
             let before = found.len();
@@ -208,7 +213,8 @@ fn inside(doc: &Document) -> HashMap<usize, String> {
                 }
                 let end = cells.peek().map_or(column, |cell| cell.right + 1);
                 let columns = column.saturating_sub(1)..end;
-                found.push((at, labels.title(table, row, columns, named)));
+                let names = named.then_some(&tagged);
+                found.push((at, labels.title(table, row, columns, names)));
             }
             told += usize::from(found.len() > before || cells.any(Cell::filled));
         }
@@ -251,20 +257,27 @@ impl Labels {
         }
     }
 
-    /// The labels before a cell of a row and, where columns are `named`, the name of its columns if
+    /// The labels before a cell of a row and, where columns have `names`, that of its columns if
     /// these have one in common.
-    fn title(&self, table: &Table, row: usize, columns: Range<usize>, named: bool) -> String {
+    fn title(
+        &self,
+        table: &Table,
+        row: usize,
+        columns: Range<usize>,
+        names: Option<&Tagged>,
+    ) -> String {
         // What stands beside a name is another name.
         if (table.header_rows.last()).is_some_and(|last| row <= *last) {
             return String::new();
         }
-        let names = table.headers.get(columns).filter(|_| named).unwrap_or(&[]);
-        let name = names
-            .first()
-            .filter(|first| names.iter().all(|name| name == *first))
-            .map(|name| name.trim());
+        let name = names.and_then(|names| {
+            let own = table.headers.get(columns.clone())?;
+            let first = own.first().filter(|first| !first.trim().is_empty())?;
+            let same = own.iter().all(|name| name == first);
+            same.then(|| names.name(columns.start, first.trim()))
+        });
         let mut texts: Vec<&str> = self.texts.iter().map(String::as_str).collect();
-        texts.extend(name.filter(|name| !name.is_empty() && short(name)));
+        texts.extend(name.as_deref().filter(|name| short(name)));
         texts.dedup();
         texts.join(" › ")
     }

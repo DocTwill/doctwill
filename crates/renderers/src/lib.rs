@@ -1,6 +1,10 @@
 //! Markdown emitted directly into the document's bounded output buffer, and the
 //! other outputs of a document read back from it: text, HTML, XML and JSON.
-use doctwill_core::{Builder, Kind, Result, Source, scripts, signs};
+use doctwill_core::{
+    Builder, Kind, Result, Source,
+    marks::{self, Place},
+    scripts, signs,
+};
 
 pub mod inline;
 pub mod outline;
@@ -8,12 +12,19 @@ mod output;
 pub use output::{Output, render};
 
 /// Writes a text so that it stays the text of one cell, in an HTML row or between bars. The marks of
-/// [`scripts`] around its raised and lowered text become tags.
+/// [`scripts`] around its raised and lowered text become tags. Between bars only a sign that would mean
+/// something there is written in another way, so that `R&D` and `C:\new` read as they are.
 fn cell(out: &mut Builder, text: &str, html: bool) -> Result<()> {
-    if !scripts::marked(text) {
+    if !html {
+        return match marks::fits(text) {
+            true => out.append(text),
+            false => escaped(out, &marks::markdown(text, Place::Inside), html),
+        };
+    }
+    if !marks::marked(text) {
         return escaped(out, text, html);
     }
-    for (script, part) in scripts::parts(&scripts::settled(text)) {
+    for (script, part) in scripts::parts(&scripts::settled(&marks::unmarked(text))) {
         let [open, close] = script.map_or([""; 2], scripts::Script::tags);
         out.append(open)?;
         escaped(out, part, html)?;
@@ -28,10 +39,9 @@ fn escaped(out: &mut Builder, text: &str, html: bool) -> Result<()> {
     let bytes = text.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         let replacement = match byte {
-            b'\\' if !html => "\\\\",
             b'|' if !html => "\\|",
-            b'<' if signs::opens_tag(&bytes[i + 1..]) => "&lt;",
-            b'&' if signs::opens_reference(&bytes[i + 1..]) => "&amp;",
+            b'<' if html && signs::opens_tag(&bytes[i + 1..]) => "&lt;",
+            b'&' if html && signs::opens_reference(&bytes[i + 1..]) => "&amp;",
             b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
             // The space keeps words apart for readers that only drop the tags.
             b'\r' | b'\n' if html => "<br> ",
@@ -165,10 +175,10 @@ impl Grid {
         self.declared = count;
     }
 
-    /// The raised and lowered text of a cell stands between the marks of [`scripts`]. The names and
-    /// values of the table have its plain form.
+    /// The raised and lowered text of a cell stands between the marks of [`scripts`], and each mark of
+    /// a link between those of [`marks`]. The names and values of the table have the plain form.
     pub fn row(&mut self, out: &mut Builder, fields: &[String], source: Source) -> Result<()> {
-        if !fields.iter().any(|text| scripts::marked(text)) {
+        if !fields.iter().any(|text| marks::marked(text)) {
             return self.write(out, fields, fields, source);
         }
         let settled = |text: &String| match scripts::marked(text) {
@@ -177,7 +187,7 @@ impl Grid {
             false => text.clone(),
         };
         let fields: Vec<_> = fields.iter().map(settled).collect();
-        let plain = (fields.iter()).map(|text| scripts::plain(text).into_owned());
+        let plain = (fields.iter()).map(|text| marks::words(text).into_owned());
         self.write(out, &fields, &plain.collect::<Vec<_>>(), source)
     }
 
@@ -448,9 +458,9 @@ pub fn shown_grid(
         // They are not a declaration by the file.
         let merges = &grid.table.merges;
         let mut plain = Cow::Borrowed(fields);
-        if fields.iter().flatten().any(|text| scripts::marked(text)) {
+        if fields.iter().flatten().any(|text| marks::marked(text)) {
             for text in plain.to_mut().iter_mut().flatten() {
-                *text = scripts::plain(text).into_owned();
+                *text = marks::words(text).into_owned();
             }
         }
         grid.header_rows = header::group_depth(&plain, merges, width)
@@ -555,25 +565,36 @@ mod drawable_tests {
 
     #[test]
     fn a_cell_shows_every_sign_that_would_mean_something_else_in_a_table() {
-        let all = ["\\", "|", "<", "&", "\r", "\n", "a", "é", ";"];
+        let all = ["\\", "|", "<br>", "&amp;", "*", "\r", "\n", "a", "é", "漢"];
         let mut texts = vec![String::new()];
-        for from in 0..820 {
+        for from in 0..1_111 {
             // All texts of up to four of these signs.
             texts.extend(all.map(|sign| format!("{}{sign}", texts[from])));
         }
-        assert_eq!(texts.last().unwrap().chars().count(), 4);
         for text in texts {
             let mut out = builder();
             cell(&mut out, &text, false).unwrap();
-            let read = text.replace("\r\n", "\n").replace('\r', "\n");
-            let lines = signs::escaped(&read);
-            let shown = lines.replace('\\', "\\\\").replace('|', "\\|");
-            assert_eq!(out.doc.content, shown.replace('\n', "<br>"), "{text:?}");
-            assert_eq!(outline::pipe_unescape(&out.doc.content), read, "{text:?}");
+            let row = format!("| {} |", out.doc.content);
+            let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+            let plain = lines.replace('\n', "<br>").replace('|', "\\|");
+            assert_eq!(out.doc.plain_rows(&row), format!("| {plain} |"), "{text:?}");
             let mut out = builder();
             cell(&mut out, &text, true).unwrap();
-            assert_eq!(out.doc.content, lines.replace('\n', "<br> "), "{text:?}");
-            assert_eq!(outline::html_unescape(&out.doc.content), read, "{text:?}");
+            let shown = signs::escaped(&lines).replace('\n', "<br> ");
+            assert_eq!(out.doc.content, shown, "{text:?}");
+            assert_eq!(outline::html_unescape(&shown), lines, "{text:?}");
+        }
+        for (text, shown) in [
+            ("R&D < 5", "R&D < 5"),
+            (r"C:\new\", r"C:\new\"),
+            (r"a\|b", r"a\\\|b"),
+            ("&lt;br> <br>", r"\&lt;br> \<br>"),
+            ("(12)*(13)*(14)", r"(12)\*(13)\*(14)"),
+            ("one\r\ntwo\rthree\nfour", "one<br>two<br>three<br>four"),
+        ] {
+            let mut out = builder();
+            cell(&mut out, text, false).unwrap();
+            assert_eq!(out.doc.content, shown);
         }
     }
 
@@ -594,7 +615,7 @@ mod drawable_tests {
                 ],
             ]
         };
-        let row = "| CO<sub>2</sub> & &lt;x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
+        let row = r"| CO<sub>2</sub> & \<x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
         let mut out = builder();
         out.include_table_cells = true;
         let source = || Source::Element { element: 1 };

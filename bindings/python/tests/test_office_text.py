@@ -474,7 +474,7 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
         "Due on Monday.[^i]",
         "**Comment (Bob):** Check Monday.",
         "Paid later.[^1][^2]",
-        "[^2]: In cash.\n\n    Or by card.",
+        "[^2]: In cash.  \n    Or by card.",
         "# Last chapter",
         "Final words.",
         "[^i]: A bank holiday.",
@@ -757,6 +757,12 @@ def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
         more + run("60%"): "≥60%",
         run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
         run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        run("Below ") + less + run("-5 °C"): "Below ≤-5 °C",
+        # An arrow, and a word between two signs.
+        run("Go on -") + more + run(" page 7"): "Go on -> page 7",
+        run("Back ") + less + run("- page 6"): "Back <- page 6",
+        run("Type ") + less + run("b") + more + run(" for bold"): "Type \\<b> for bold",
+        run("Type ") + less + run("i&gt; for italics"): "Type \\<i> for italics",
         # The words beside it are underlined too, or there is no line.
         run("p &lt; 5", line): "p < 5",
         run("p", line) + blank + less + run(" 5"): "p < 5",
@@ -795,9 +801,7 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
         ),
         run("Google ") + drawn("Symbol", "a", '<w:rtl w:val="0"/>'): "Google α",
         run("Sign ") + drawn("Symbol", "&lt; &amp;"): "Sign < &",
-        run("Other name ")
-        + drawn("SymbolMT", "m")
-        + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name μα",
+        run("Other name ") + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name α",
         # These are letters: of a font of letters, of the theme, of Arabic, and from before a change.
         run("A ") + drawn("Symbola", "m"): "A m",
         run("B ") + drawn("Symbol", "m", names='w:asciiTheme="minorHAnsi" w:ascii="{0}"'): "B m",
@@ -810,6 +814,31 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
     doc = read(word(body))
     assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ |\n| --- |"]
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+
+
+def test_letters_in_a_font_that_only_sounds_like_a_symbol_font():
+    """No font is called Wingdings2. Word takes another one, which has letters."""
+
+    def drawn(font, text):
+        return run(text, f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>')
+
+    font = '<w:font w:name="{}"><w:altName w:val="Calibri"/><w:charset w:val="{}"/></w:font>'.format
+    table = {"Wingdings2": "00", "SymbolMT": "00", "Wingdings3": "02", "WINGDINGS 2": "00", "Symbol": "00"}
+    lines = {
+        drawn("Wingdings2", "_ Wheelchair"): "_ Wheelchair",
+        drawn("SymbolMT", "300 mg/m²"): "300 mg/m²",
+        # A code is no letter, whatever the font.
+        drawn("Wingdings2", "\uf052") + run(" Bed"): "☑ Bed",
+        '<w:r><w:sym w:font="Wingdings2" w:char="F052"/></w:r>' + run(" Rail"): "☑ Rail",
+        run("5 ") + drawn("SymbolPS", "m") + run(" long"): "5 m long",
+        # These are symbol fonts, by their character set or by their name.
+        run("Up ") + drawn("Wingdings3", "h"): "Up 🡑",
+        drawn("WINGDINGS 2", "R") + run(" Mat"): "☑ Mat",
+        run("6 ") + drawn("Symbol", "m") + run("g"): "6 μg",
+    }
+    fonts = "".join(font(*entry) for entry in table.items())
+    doc = read(word("".join(map(paragraph, lines)), fontTable=fonts))
+    assert doc.content.replace("\\", "").split("\n\n") == list(lines.values())
 
 
 def test_notes_that_restart_keep_marks_of_their_own():
@@ -1008,7 +1037,8 @@ def test_omml_math_preserves_operators_delimiters_and_structure():
         "(x+y)/2 + Alpha/Beta + (n, k)",
         "x_{0}^{n} √(u) √[3] (v)",
         "f(x) [1;2] y|",
-        "∑_{i=1}^{n} a ∫ t sin x lim_{n→∞} a",
+        # A reader of Markdown would take the two lines for the marks of text in italics.
+        r"∑\_{i=1}^{n} a ∫ t sin x lim\_{n→∞} a",
         "[a b] [c d]",
     ]
     assert "PhantomHidden" not in "\n".join(lines)

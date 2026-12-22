@@ -10,12 +10,14 @@ use crate::document::PdfDocument;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::object::{Object, ObjectRef};
-use crate::structure::McidScope;
+use crate::structure::{McidScope, Table};
+use crate::utils::safe_float_cmp;
 use beside::{is_tick, join_labels, Beside, Mark, Placed, Side};
 use look::{take_value, Match};
 use std::collections::HashMap;
 
 mod beside;
+mod grid;
 mod look;
 
 type Dict = HashMap<String, Object>;
@@ -55,6 +57,11 @@ pub(crate) const FIELD_CONTENT: u32 = 1 << 30;
 pub const TURNED: &str = "DocTwillTurned";
 /// Fields that are read on a page, at most.
 const MAX_FIELDS: usize = 20_000;
+/// Buttons beside one that are searched for another laid over it, at most.
+const MAX_OVER: usize = 50;
+/// Lines of a note, at most, that is read like the value of a field. A longer one is a text of its
+/// own.
+const MAX_TYPED: usize = 3;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
 const MAX_LOOKS: usize = 1 << 24;
 
@@ -78,12 +85,101 @@ pub fn has_box(text: &str) -> bool {
     text.contains([TICKED, EMPTY])
 }
 
+/// Whether a line has two labels of a form or more, each with a colon and with room behind it for what
+/// somebody writes there: "Signature: Date:". Such a line is no title.
+pub fn is_labels(line: &str) -> bool {
+    const COLONS: [char; 2] = [':', '：'];
+    if !line.trim_end().ends_with(COLONS) {
+        return false;
+    }
+    let labels = line.split_inclusive(COLONS).filter(|label| {
+        let words: Vec<_> = label.trim_end_matches(COLONS).split_whitespace().collect();
+        // "Part 4: The house:" is the title of a part.
+        let part = words
+            .last()
+            .is_some_and(|w| w.chars().all(char::is_numeric));
+        let named = words.concat().chars().filter(|c| c.is_alphabetic()).count() > 1;
+        (1..=4).contains(&words.len()) && named && !part
+    });
+    labels.count() > 1
+}
+
 /// Whether a line ends in a box to tick. The words before it are what it asks, and nothing of the
 /// next line belongs to them.
 pub fn ends_in_box(line: &str) -> bool {
     // Most lines end in a letter, and are asked no more.
     !line.ends_with(|c: char| c.is_ascii_alphanumeric())
         && line.trim_end().ends_with([TICKED, EMPTY])
+}
+
+/// Whether a blank stands between two texts because one of them ends or begins with a box to tick. It
+/// is a word of its own, however near its label is.
+pub(crate) fn parted_by_box(before: &str, after: &str) -> bool {
+    let (Some(last), Some(next)) = (before.chars().next_back(), after.chars().next()) else {
+        return false;
+    };
+    let closes = matches!(
+        next,
+        ')' | ']' | '/' | ',' | '.' | ';' | ':' | '?' | '!' | '、' | '。' | '，' | '）' | '：'
+    );
+    let opens = matches!(last, '(' | '[' | '/' | '（' | '【');
+    is_state(last) && !next.is_whitespace() && !closes
+        || is_state(next) && !last.is_whitespace() && !opens
+}
+
+/// Of two buttons of like size that are laid over each other the page shows one box, and a tick if
+/// one of them has it.
+fn one_of_two(fields: &mut Vec<Field>) {
+    let button = |field: &Field| matches!(field.shows, Shows::Button(_));
+    let mut buttons: Vec<usize> = (0..fields.len()).filter(|&i| button(&fields[i])).collect();
+    buttons.sort_by(|&a, &b| safe_float_cmp(fields[a].place.x, fields[b].place.x));
+    let mut gone = vec![false; fields.len()];
+    for (n, &i) in buttons.iter().enumerate() {
+        for &k in buttons[n + 1..].iter().take(MAX_OVER) {
+            let (a, b) = (fields[i].place, fields[k].place);
+            if b.x > a.right() {
+                break;
+            }
+            let like = |a: f32, b: f32| a < 3.0 * b && b < 3.0 * a;
+            let over = a.contains_point(&b.center()) || b.contains_point(&a.center());
+            if gone[i] || gone[k] || !over || !like(a.width, b.width) || !like(a.height, b.height) {
+                continue;
+            }
+            gone[k] = true;
+            if matches!(fields[k].shows, Shows::Button(true)) {
+                fields[i].shows = Shows::Button(true);
+            }
+        }
+    }
+    let mut gone = gone.into_iter();
+    fields.retain(|_| !gone.next().unwrap_or(false));
+}
+
+/// Put the words of a line of a note together again where the page prints none between them.
+fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
+    fields.dedup_by(|next, last| {
+        let (a, b) = (last.place, next.place);
+        let level = (a.y - b.y).abs() < 0.5 * a.height;
+        if next.note.is_none() || next.note != last.note || !level {
+            return false;
+        }
+        let between = Rect::from_points(a.right(), a.y, b.x.max(a.right()), a.y + a.height);
+        let (Shows::Words(words), Shows::Words(more)) = (&mut last.shows, &next.shows) else {
+            return false;
+        };
+        if has_word(&between) {
+            return false;
+        }
+        words.text = format!("{} {}", words.text, more.text);
+        words.across = Some((a.x, b.right()));
+        last.place = Rect::from_points(
+            a.x,
+            a.y.min(b.y),
+            b.right(),
+            (a.y + a.height).max(b.y + b.height),
+        );
+        true
+    });
 }
 
 /// Whether a run is what a field shows.
@@ -93,6 +189,10 @@ pub fn is_field(run: &TextSpan) -> bool {
 
 /// Whether a word is a box to tick and nothing else.
 pub(crate) fn is_lone_box(word: &str) -> bool {
+    // Nearly every word is longer or a letter of one byte.
+    if !matches!(word.len(), 3 | 4) {
+        return false;
+    }
     let mut chars = word.chars();
     chars.next().is_some_and(is_box) && chars.next().is_none()
 }
@@ -131,6 +231,8 @@ struct Field {
     /// Its marked content, if a structure tree can name it.
     content: Option<u32>,
     shows: Shows,
+    /// The number of the note among those of the page, for words typed onto it without any field.
+    note: Option<usize>,
 }
 
 enum Shows {
@@ -150,6 +252,8 @@ struct Words {
     /// The middle of the letters of the first line, and their size.
     middle: f32,
     size: f32,
+    /// The middle of the letters of the last line.
+    last: f32,
     /// Where they begin and end, if the appearance of the field paints them.
     across: Option<(f32, f32)>,
     /// Read from the glyphs of the appearance and not from a text of the file.
@@ -159,24 +263,29 @@ struct Words {
 }
 
 impl PdfDocument {
-    /// Put what the fields of a page show among its runs.
+    /// Put what the fields of a page show among its runs, and what somebody typed onto it. Returns
+    /// the numbers of the notes that are read so.
     pub(crate) fn join_fields(
         &self,
         page: usize,
         spans: &mut Vec<TextSpan>,
         side: &mut Vec<TextSpan>,
-    ) {
-        let fields = self.fields_at(page, |_| true);
+    ) -> Vec<usize> {
+        let mut fields = self.fields_at(page, |_| true);
+        let typed = fields.iter().filter_map(|field| field.note).collect();
         if fields.is_empty() {
-            return;
+            return typed;
         }
+        one_of_two(&mut fields);
         let named = self.tagged_fields(page);
         let mut beside = Beside::of(spans);
+        join_typed(&mut fields, |between| beside.has_word(spans, between));
         let mut marks = Vec::new();
         for Field {
             place,
             content,
             shows,
+            note,
         } in fields
         {
             let content = content.filter(|content| named.contains(content));
@@ -189,13 +298,16 @@ impl PdfDocument {
             let words = match shows {
                 Shows::Button(chosen) => {
                     let sign = if chosen { TICKED } else { EMPTY };
-                    if beside.fill_box(spans, &place, sign) {
+                    if beside.fill_box(spans, &place, sign) || beside.name_box(spans, &place, sign)
+                    {
                         continue;
                     }
+                    let middle = place.y + place.height / 2.0;
                     Words {
                         text: sign.to_string(),
-                        middle: place.y + place.height / 2.0,
+                        middle,
                         size: place.height.clamp(6.0, 12.0),
+                        last: middle,
                         across: None,
                         painted: false,
                         turned: None,
@@ -213,6 +325,7 @@ impl PdfDocument {
                 words,
                 content,
                 side,
+                typed: note.is_some(),
                 room: None,
             });
         }
@@ -235,6 +348,71 @@ impl PdfDocument {
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
+        typed
+    }
+
+    /// Add the tables of boxes to tick that no line divides, where no other table was found.
+    pub(crate) fn add_tables_of_boxes(
+        &self,
+        page: usize,
+        spans: &[TextSpan],
+        tables: &mut Vec<Table>,
+    ) {
+        let lone = |span: &&TextSpan| span.text.len() < 8 && is_lone_box(span.text.trim());
+        if spans.iter().filter(lone).nth(3).is_none() {
+            return;
+        }
+        let words = self.extract_table_word_spans(page).unwrap_or_default();
+        for table in grid::tables(&words) {
+            let meets = |other: &Table| {
+                other
+                    .bbox
+                    .zip(table.bbox)
+                    .is_none_or(|(a, b)| a.intersects(&b))
+            };
+            if !tables.iter().any(meets) {
+                tables.push(table);
+            }
+        }
+    }
+
+    /// What somebody typed onto a page that has no field there, and where. Its rectangle is often far
+    /// larger than its letters, and these stand on the line of the form or a little above it.
+    fn typed(
+        &self,
+        page: usize,
+        note: &Dict,
+        place: &Rect,
+        looks: &mut usize,
+    ) -> Vec<(Rect, Words)> {
+        let lines = self.painted_runs(page, note, place, looks);
+        if lines.len() > MAX_TYPED {
+            return Vec::new();
+        }
+        let mut lines = look::typed_words(lines);
+        let text = note.get("Contents").map(|text| self.resolve_object(text));
+        let text = text.and_then(|text| Self::name_or_text(&text.ok()?));
+        let text = text.filter(|text| !text.trim().is_empty());
+        let same = text.as_ref().map(|text| take_value(&mut lines, text));
+        let own = same.is_none_or(|same| same == Match::Same);
+        // Each line at its own place, like the printed ones around it.
+        let words: Vec<_> = if own {
+            let words = look::whole_words(lines).into_iter();
+            words.filter_map(look::in_one_piece).collect()
+        } else {
+            let mut words = look::in_one_piece(lines);
+            if let (Some(words), Some(text)) = (&mut words, text) {
+                words.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                words.painted = false;
+            }
+            words.into_iter().collect()
+        };
+        let placed = |words: Words| {
+            let ((left, right), size) = (words.across?, words.size);
+            let (low, high) = (words.last - 0.8 * size, words.middle + 0.5 * size);
+            Some((Rect::from_points(left, low, right, high), words))
+        };
+        words.into_iter().filter_map(placed).collect()
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.
@@ -275,17 +453,18 @@ impl PdfDocument {
             .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
         let notes = notes.as_ref().and_then(Object::as_array);
         let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
-        let read = |note: &Object| {
+        let read = |(number, note): (usize, &Object)| -> Option<Vec<Field>> {
             let id = note.as_reference();
             let note = self.resolve_object(note).ok()?;
             let widget = note.as_dict()?;
             let kind = widget.get("Subtype")?.as_name()?;
-            if !kind.eq_ignore_ascii_case("widget") {
+            let typed = kind.eq_ignore_ascii_case("freetext");
+            if !typed && !kind.eq_ignore_ascii_case("widget") {
                 return None;
             }
             any = true;
             if self.annotation_is_hidden(widget) {
-                hidden += usize::from(hidden < MAX_FIELDS && self.is_filled(widget));
+                hidden += usize::from(!typed && hidden < MAX_FIELDS && self.is_filled(widget));
                 return None;
             }
             let place = self.numbers(widget.get("Rect")?)?;
@@ -298,15 +477,26 @@ impl PdfDocument {
             if !area || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || !wanted(&place) {
                 return None;
             }
+            if typed {
+                let words = self.typed(page, widget, &place, &mut looks).into_iter();
+                let field = |(place, words)| Field {
+                    place,
+                    content: None,
+                    shows: Shows::Words(words),
+                    note: Some(number),
+                };
+                return Some(words.map(field).collect());
+            }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
-            Some(Field {
+            Some(vec![Field {
                 shows: self.shows(page, widget, &place, stale, &mut looks)?,
                 content: id.and_then(field_content),
                 place,
-            })
+                note: None,
+            }])
         };
-        let notes = notes.into_iter().flatten().filter_map(read);
-        let fields = notes.take(MAX_FIELDS).collect();
+        let notes = notes.into_iter().flatten().enumerate();
+        let fields = notes.filter_map(read).flatten().take(MAX_FIELDS).collect();
         if !any {
             self.without_fields.lock_or_recover().insert(page);
         }
@@ -494,6 +684,7 @@ fn written(text: &str, place: &Rect, size: Option<f32>, from_top: bool) -> Words
         text,
         middle,
         size,
+        last: middle,
         across: None,
         painted: false,
         turned: None,

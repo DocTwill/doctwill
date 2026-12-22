@@ -19,6 +19,7 @@ fn line(element: &Element) -> Option<&str> {
     Some(&span.text)
 }
 
+/// A deck that was read in runs of its slides has nothing of the kind.
 pub(super) fn remove(document: &Document, ir: &mut DocumentIR) {
     if !ir.metadata.text_truncated && ir.metadata.warnings.is_empty() {
         return;

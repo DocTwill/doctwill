@@ -2,11 +2,10 @@
 mod destinations;
 mod table;
 mod text;
-use super::{Plan, html::hashes};
+use super::Plan;
 use crate::services::Session;
 use doctwill_core::{
-    Builder, Error, Kind, Limits, Result, Source, invalid,
-    scripts::{self, Script},
+    Builder, Error, Kind, Limits, Result, Source, invalid, marks, scripts::Script,
 };
 use doctwill_renderers::shows;
 use std::{collections::HashSet, rc::Rc};
@@ -577,8 +576,7 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
         above = depth;
         let start = out.start_block()?;
-        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
-        out.append(&scripts::tagged(&text))?;
+        let text = marks::own(&"    ".repeat(depth.unwrap_or(0))) + &text;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -587,7 +585,7 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         let source = Source::Element {
             element: out.doc.blocks.len() + 1,
         };
-        out.finish_block(start, kind, source, level)?;
+        out.finish_prose(start, &text, kind, source, level)?;
     }
     Ok(())
 }
@@ -1704,7 +1702,7 @@ impl Reader<'_> {
                 if body && !look.hidden && !look.deleted {
                     let mark = if std::mem::take(&mut self.marked) {
                         self.marks += 1;
-                        let text = format!("[^{}]", self.marks);
+                        let text = marks::own(&format!("[^{}]", self.marks));
                         self.flow().runs.push(Run {
                             text,
                             look: Look::default(),
@@ -1909,7 +1907,7 @@ impl Reader<'_> {
             }
             Part::Note(mark) => {
                 if let (1.., Some(Block::Text { text, .. })) = (mark, blocks.first_mut()) {
-                    *text = format!("[^{mark}]: {text}");
+                    *text = marks::own(&format!("[^{mark}]: ")) + text;
                 }
                 self.notes.append(&mut blocks);
             }
@@ -2072,9 +2070,9 @@ impl Reader<'_> {
         if !text.is_empty() {
             // The bullet of the second level in Word is the letter o of a font like Courier New.
             if label != "o" && label.chars().any(char::is_alphanumeric) {
-                text = format!("{label} {text}");
+                text = marks::own(&format!("{label} ")) + &text;
             } else if listed {
-                text = format!("- {text}");
+                text = marks::own("- ") + &text;
             }
         }
         if depth > 0 {
@@ -2115,9 +2113,9 @@ impl Reader<'_> {
             }
             let level = heading.map(|level| level.min(5) as u8 + 1);
             let text = match level {
-                Some(level) => format!("{} {}", "#".repeat(level.into()), text.replace('\n', " ")),
-                // A paragraph is no heading, whatever sign it starts with.
-                None if hashes(&text) > 0 => format!("\\{text}"),
+                Some(level) => {
+                    marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
+                }
                 None => text,
             };
             // Entries of several lists nest by their indent: levels count

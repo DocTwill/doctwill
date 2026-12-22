@@ -3,11 +3,12 @@
 //! A line that begins with a digit is often a value ("4.2 days"), and a full stop inside a line
 //! often ends a sentence. Neither is so for the number of a section, so a heading is judged by the
 //! words behind its number.
+use super::contents::leaders;
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
 use doctwill_core::titles::{self, caption, caption_number};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 /// The full stops of the scripts that have one of their own.
 const STOPS: [char; 9] = ['.', '。', '．', '｡', '।', '॥', '۔', '።', '។'];
@@ -183,6 +184,59 @@ pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, St
     (alike && level).then(|| (next, line()))
 }
 
+/// Whether a line, with the lines that go on from it, is the numbered title of a section and not the
+/// item of a list: all of its letters are bold or large, and those of the text `below` are not. The
+/// number of the page can stand there too, so large ones are none that most of the page has: `own`
+/// tells it of their size. Word calls a title an item where it has a number and no style of its own.
+pub(super) fn titled<'a>(
+    line: impl Iterator<Item = &'a TextSpan>,
+    below: impl FnOnce() -> Option<&'a TextSpan>,
+    own: impl Fn(f32, bool) -> bool,
+) -> bool {
+    let (mut text, mut size, mut bold) = (String::new(), f32::MAX, true);
+    for run in line.filter(|run| !run.text.trim().is_empty()) {
+        bold &= run.font_weight.is_bold();
+        size = size.min(run.font_size);
+        text.push_str(run.text.trim());
+        text.push(' ');
+    }
+    let other = |below: &TextSpan| {
+        bold && !below.font_weight.is_bold() || size >= 1.2 * below.font_size && !own(size, bold)
+    };
+    let entry = || leaders(text.trim(), false).0;
+    numbered_title(&text).is_some() && !entry() && below().map_or(bold, other)
+}
+
+/// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
+/// net alone, or letters without a neighbour, as the notes of a song and what is left of a scan that
+/// nobody could read. Capitals that are set apart make a word.
+pub fn heads_nothing(line: &str) -> bool {
+    let line = line.trim();
+    let shown = line
+        .strip_prefix('[')
+        .and_then(|line| line.split_once("]("));
+    let line = shown.map_or(line, |(words, _)| words);
+    let www = line
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case("www."));
+    if !line.contains(char::is_whitespace) && (www || line.contains("://") || line.contains('@')) {
+        return true;
+    }
+    let mut words = line.split(|c: char| !c.is_alphabetic());
+    line.contains(char::is_lowercase) && words.all(|word| word.chars().nth(1).is_none())
+}
+
+/// A line of a text that is no title. A "#" that the page itself has at its start makes one of it for
+/// all who read Markdown.
+pub fn no_title(line: &str) -> Cow<'_, str> {
+    let rest = line.trim_start_matches('#');
+    let signs = line.len() - rest.len();
+    if (1..=6).contains(&signs) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return format!("\\{line}").into();
+    }
+    line.into()
+}
+
 /// Whether a run begins the numbered title of a section and cannot go on with a title above it.
 pub(super) fn opens(spans: &[&OrderedTextSpan], at: usize) -> bool {
     depth(&spans[at].span.text).is_some()
@@ -224,7 +278,12 @@ impl Items {
         let alike =
             |item: &Item| item.look.bold == bold && (item.look.size - size).abs() < 0.05 * size;
         self.last = self.last.take().filter(alike);
-        let Some(Number { parts, .. }) = number(text.trim()) else {
+        let Some(Number {
+            parts,
+            closed,
+            title,
+        }) = number(text.trim())
+        else {
             return;
         };
         let count = count(text).filter(|_| parts == 1);
@@ -238,7 +297,8 @@ impl Items {
             self.found.extend([last.at, at]);
         }
         self.last = Some(item);
-        if let Some(count) = count {
+        // A bare number can be that of the page.
+        if let Some(count) = count.filter(|_| closed || !title.is_empty()) {
             let next = |above: &Item| {
                 above.count.is_some_and(|n| n + 1 == count)
                     && above.look.plain != look.plain

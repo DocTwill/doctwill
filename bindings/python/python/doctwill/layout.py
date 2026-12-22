@@ -434,7 +434,7 @@ class DocumentGraph:
                     b.source.get("layout"),
                     b.source.get("layer"),
                     b.source.get("insert"),
-                    b.kind if b.kind in {"table", "chart", "image", "cad", "notes"} else None,
+                    b.kind if b.kind in {"table", "chart", "image", "cad", "notes", "note"} else None,
                 )
             )
             # A callable macro gets a passage of its own. Small internal helpers
@@ -494,6 +494,9 @@ class DocumentGraph:
             if b.kind == "notes":
                 # Speaker notes follow the text of their slide, under a label that says what they are.
                 heading = "Notes"
+            if b.kind == "note":
+                # The notes of a sheet share a passage, as those of later workbooks do.
+                heading = f"{b.source['sheet']} › Notes"
             if b.id in captions:
                 caption = captions[b.id].text
                 heading = "\n".join(filter(None, (heading, caption)))
@@ -559,10 +562,14 @@ class DocumentGraph:
                     units[0] = "\n" + units[0]
             else:
                 units = [text]
+            # A note can have several lines, so an empty one parts it from the note before it.
+            noted = b.kind == "note"
             for number, unit in enumerate(units, first_row or 0):
+                if lines and noted:
+                    unit = "\n" + unit
                 if lines and not budget.fits(lines, unit):
                     flush()
-                    unit = unit.lstrip("\n") if among else unit
+                    unit = unit.removeprefix("\n") if noted or among else unit
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
@@ -787,9 +794,10 @@ def read_layout(
     """Build a DocumentGraph from a local path. Use an accurate extension.
 
     For XLSX and XLSM, select inferred tables (default) or physical rows with
-    sheet_mode. include_workflows opts into static workflow analysis. For PPTX
-    use include_notes=True for speaker notes. For DOCX use render_word=True to
-    request page matching through LibreOffice. OCR is off by default.
+    sheet_mode. include_workflows opts into static workflow analysis. For PPTX,
+    PPT and PPS use include_notes=True for speaker notes, and for XLS for the
+    notes of cells. For DOCX use render_word=True to request page matching
+    through LibreOffice. OCR is off by default.
     """
     path = Path(path)
     fmt = path.suffix.lower()
@@ -807,9 +815,19 @@ def read_layout(
         _pages(graph, path, ocr)
         if fmt == ".docx" and render_word:
             _word_pages(graph, path)
+    elif include_notes and fmt in {".ppt", ".pps", ".xls"}:
+        from ._native import Loader
+
+        _native_graph(graph, path, ocr, *Loader(ocr=ocr)._noted(path.name, _held(path)))
     else:
         _native_graph(graph, path, ocr)
     return graph
+
+
+def _held(path):
+    """The bytes of a file. One more than the reader takes shows that a file is too large."""
+    with path.open("rb") as stream:
+        return stream.read((64 << 20) + 1)
 
 
 _SECTION = re.compile(
@@ -876,9 +894,11 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
+    # The notes of cells follow the text of all sheets, each below the title of its own.
+    noted, titles = [(*place, note) for place, note in notes if isinstance(place, tuple)], {}
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
-    spoken = list(reversed(notes))
+    spoken = [] if noted else list(reversed(notes))
     # The title of a slide heads all of its text, also what stands before it, and nothing of the next slide.
     slide, untitled = None, []
     for place, (index, kind, level, source, text) in enumerate(blocks):
@@ -929,6 +949,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
+            titles.setdefault(source.get("sheet"), bid)
             for block in untitled:
                 block.parent = bid
             untitled = []
@@ -940,6 +961,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             table_ids[number] = bid
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})
+    for sheet, cell, note in noted:
+        graph.add("note", note, {"type": "sheet", "sheet": sheet, "cell": cell}, titles.get(sheet))
     _link_titles(graph, doc, graph._ids)
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
@@ -1176,11 +1199,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     from .workbook.package import flagged, truth
 
     def held():
-        if not isinstance(path, Path):
-            return path.getvalue()
-        # One byte more than the reader takes shows that a file is too large.
-        with path.open("rb") as stream:
-            return stream.read((64 << 20) + 1)
+        return _held(path) if isinstance(path, Path) else path.getvalue()
 
     numbers = {}
     if native is not None:
@@ -1190,7 +1209,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     else:
         loader = Loader(include_table_cells=True)
         if include_notes:
-            native, notes = loader._deck(graph.filename, held())
+            native, notes = loader._noted(graph.filename, held())
         elif isinstance(path, Path):
             native = loader.load(path)
         else:

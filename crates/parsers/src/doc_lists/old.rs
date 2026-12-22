@@ -1,6 +1,9 @@
-//! Text that Word 2, 6 and 95 do not show. The shared reader hands on the words of such files
-//! without a look at the character formatting that hides or deletes them.
-use super::records::{Props, Runs, State, Withheld, long, piece_props, styles, take, word};
+//! Text that Word 2, 6 and 95 do not show, and the styles of its paragraphs. The shared reader hands
+//! on the words of such files without a look at the formatting that hides or deletes them, or that
+//! makes them headings.
+use super::records::{
+    Fields, Props, Runs, State, Withheld, blank, long, piece_props, styles, take, uses, word,
+};
 
 /// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
 pub(super) fn wrote(magic: u16) -> bool {
@@ -85,6 +88,12 @@ const FLAT: Index = Index {
     first: None,
     ..CHARACTERS
 };
+const FLAT_PARAGRAPHS: Index = Index {
+    pair: 0xa6,
+    first: None,
+    step: 1,
+    ..PARAGRAPHS
+};
 
 /// The runs of characters or of paragraphs, from the pages that an index names.
 fn runs(doc: &[u8], from: &Index, read: impl Fn(&[u8]) -> Props) -> Option<Runs> {
@@ -161,12 +170,59 @@ fn pieces(doc: &[u8], read: impl Fn(&[u8]) -> Props) -> Option<Vec<(usize, usize
     (0..count).map(piece).collect()
 }
 
+/// Shows the text of buttons and equations, which stands in the code of their fields. Gives whether
+/// something has changed.
+pub(super) fn expand(doc: &mut [u8]) -> bool {
+    if !crate::office::fields::has_doc_keyword(doc) {
+        return false;
+    }
+    let width = width(doc);
+    let places = pieces(doc, |_| Props::default()).and_then(|pieces| {
+        let place = |(start, len, _): (usize, usize, Props)| {
+            Some(start..start.checked_add(len.checked_mul(width?)?)?)
+        };
+        pieces.into_iter().map(place).collect::<Option<Vec<_>>>()
+    });
+    let (Some(places), Some(width)) = (places, width) else {
+        return false;
+    };
+    let len = doc.len();
+    // No character of a sound file is read twice.
+    let sum = places
+        .iter()
+        .try_fold(0, |sum: usize, place| sum.checked_add(place.len()));
+    if sum.is_none_or(|sum| sum > len) {
+        return false;
+    }
+    let mut fields = Fields::new(|| uses(places.clone(), len));
+    for at in places.iter().flat_map(|place| place.clone().step_by(width)) {
+        let letter = width == 2 && doc.get(at + 1) != Some(&0);
+        match doc.get(at) {
+            // As below, no field without a result goes on into the next paragraph.
+            Some(7 | 12 | 13) if !letter => fields.end_story(),
+            Some(19) => {}
+            _ if fields.is_empty() => continue,
+            _ => {}
+        }
+        if fields.take(doc, at, width).is_none() {
+            break;
+        }
+    }
+    fields.modified
+}
+
+/// How many bytes a character takes.
+fn width(doc: &[u8]) -> Option<usize> {
+    let wide = !flat(doc) && word(doc, 10)? & 0x1000 != 0;
+    Some(1 + usize::from(wide))
+}
+
 /// Puts optional hyphens, which the shared reader leaves out, in the place of all text that is
 /// hidden or deleted. `None` means that the formatting could not be read.
 pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     let flat = flat(doc);
     let macintosh = matches!(word(doc, 0)?, 0xa697..=0xa699);
-    let width = 1 + usize::from(!flat && word(doc, 10)? & 0x1000 != 0);
+    let width = width(doc)?;
     let read = |list: &[u8]| {
         let mut props = Props::default();
         if flat {
@@ -194,12 +250,7 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     }
     let mut paragraphs = Runs(Vec::new());
     if !styles.is_empty() {
-        paragraphs = runs(doc, &PARAGRAPHS, |record| {
-            // It begins with the number of the style.
-            let mut props = Props::default();
-            props.set(2, record);
-            props
-        })?;
+        paragraphs = self::paragraphs(doc, macintosh)?;
     }
     // The characters of a paragraph take the properties of its style, which its end names.
     let mut settle = |doc: &mut [u8], open: &mut Vec<(usize, Props)>, end: usize, piece: Props| {
@@ -219,12 +270,133 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
         }
     };
     let mut open = Vec::new();
+    let mut last = (0, Props::default());
+    walk(doc, width, &pieces, |doc, sign| {
+        last = (sign.at, *sign.piece);
+        match sign.unit {
+            END => settle(doc, &mut open, sign.at, last.1),
+            _ => open.push(last),
+        }
+    })?;
+    settle(doc, &mut open, last.0, last.1);
+    Some(withheld)
+}
+
+/// What the styles say about each line of the body that shows text, and whether it is the first one
+/// of its paragraph. What is hidden must have left the text.
+pub(super) fn said(doc: &mut [u8]) -> Option<Vec<(Props, bool)>> {
+    let flat = flat(doc);
+    let macintosh = matches!(word(doc, 0)?, 0xa697..=0xa699);
+    let width = 1 + usize::from(!flat && word(doc, 10)? & 0x1000 != 0);
+    let read = |list: &[u8]| {
+        let mut props = Props::default();
+        each(list, macintosh, |code, value| props.set(code, value));
+        props
+    };
+    let styles = match flat {
+        true => flat_styles(part(doc, 0x5e)?)?,
+        false => styles(part(doc, 0x60)?, false, |list| Some(read(list)))?,
+    };
+    let paragraphs = paragraphs(doc, macintosh)?;
+    let body = long(doc, 0x34)? as usize;
+    let pieces = pieces(doc, read)?;
+    let mut said = Vec::new();
+    let (mut visible, mut first) = (false, true);
+    walk(doc, width, &pieces, |_, sign| {
+        if !matches!(sign.unit, BREAK | END) {
+            visible = visible || !blank(sign.unit, width);
+            return;
+        }
+        if std::mem::take(&mut visible) && sign.count < body {
+            let mut props = *sign.piece;
+            let own = paragraphs.at(sign.at as u32);
+            let style = props.style.or(own.style).unwrap_or_default();
+            props.place = props.place.or(own.place);
+            props.inherit(styles.get(usize::from(style)).copied().unwrap_or_default());
+            said.push((props, first));
+            first = false;
+        }
+        first |= sign.unit == END;
+    })?;
+    Some(said)
+}
+
+/// The number of the style of each paragraph, and its place.
+fn paragraphs(doc: &[u8], macintosh: bool) -> Option<Runs> {
+    let flat = flat(doc);
+    let index = if flat { &FLAT_PARAGRAPHS } else { &PARAGRAPHS };
+    runs(doc, index, |record| {
+        let mut props = Props::default();
+        let list = if flat {
+            // One byte, and the height of the paragraph behind it.
+            props.style = record.first().map(|&style| style.into());
+            record.get(7..)
+        } else {
+            props.set(2, record);
+            record.get(2..)
+        };
+        each(list.unwrap_or_default(), macintosh, |code, value| {
+            // Whether it stands in the middle
+            if code == 5 {
+                props.set(code, value);
+            }
+        });
+        props
+    })
+}
+
+/// The styles of Word 1 and 2. The numbers from 254 down to 246 are those of the nine levels of
+/// headings, and authors made styles of their own for titles.
+fn flat_styles(sheet: &[u8]) -> Option<Vec<Props>> {
+    let mut styles = vec![Props::default(); 256];
+    for level in 0..9 {
+        styles[254 - usize::from(level)].outline = Some(level);
+    }
+    // The names begin with those of Word's own styles, which have the last numbers.
+    let own = usize::from(word(sheet, 0)?);
+    let mut names = sheet.get(4..2 + usize::from(word(sheet, 2)?))?;
+    let mut at = 0_usize;
+    while let Some((&size, rest)) = names.split_first() {
+        // A style that the file does not use has no name, not even an empty one.
+        let size = if size == 255 { 0 } else { size.into() };
+        let name = rest.get(..size)?;
+        if let Some(own) = at.checked_sub(own)
+            && let Some(style) = styles.get_mut(own)
+        {
+            style.title = name.eq_ignore_ascii_case(b"title");
+        }
+        names = &rest[size..];
+        at += 1;
+    }
+    Some(styles)
+}
+
+/// The end of a line, and that of a paragraph, of a cell or of a section.
+const BREAK: u16 = 11;
+const END: u16 = 13;
+
+/// A character that Word shows, or the end of a paragraph.
+struct Sign<'a> {
+    /// Where it stands in the file, and how many characters stand before it.
+    at: usize,
+    count: usize,
+    unit: u16,
+    piece: &'a Props,
+}
+
+/// Call `f` with each character that a page shows and with each end of a paragraph.
+fn walk(
+    doc: &mut [u8],
+    width: usize,
+    pieces: &[(usize, usize, Props)],
+    mut f: impl FnMut(&mut [u8], Sign),
+) -> Option<()> {
     let mut fields = Vec::new();
     let mut instructions = 0;
-    let mut last = (0, Props::default());
     // No character of a sound file is read twice.
     let mut left = doc.len();
-    for (start, len, piece) in pieces {
+    let mut count = 0;
+    for &(start, len, ref piece) in pieces {
         let end = start.checked_add(len.checked_mul(width)?)?.min(doc.len());
         left = left.checked_sub(end.saturating_sub(start))?;
         for at in (start..end).step_by(width) {
@@ -232,10 +404,15 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
                 &[low, high] => u16::from_le_bytes([low, high]),
                 one => one[0].into(),
             };
-            last = (at, piece);
+            let sign = |unit| Sign {
+                at,
+                count,
+                unit,
+                piece,
+            };
             match unit {
                 7 | 12 | 13 => {
-                    settle(doc, &mut open, at, piece);
+                    f(doc, sign(END));
                     fields.clear();
                     instructions = 0;
                 }
@@ -249,15 +426,13 @@ pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
                 }
                 21 => instructions -= usize::from(fields.pop() == Some(true)),
                 // Nobody sees the instruction of a field.
-                6 | 9 | 11 | 15..=18 | 22..=30 | 32.. if instructions == 0 => {
-                    open.push((at, piece));
-                }
+                6 | 9 | 11 | 15..=18 | 22..=30 | 32.. if instructions == 0 => f(doc, sign(unit)),
                 _ => {}
             }
+            count += 1;
         }
     }
-    settle(doc, &mut open, last.0, last.1);
-    Some(withheld)
+    Some(())
 }
 
 /// Whether the file may hide text at all, for one whose formatting could not be read.

@@ -304,6 +304,14 @@ pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
     })
 }
 
+/// The text without its marks, to compare it with one that has none.
+pub fn bare(text: &str) -> Cow<'_, str> {
+    if !marked(text) {
+        return text.into();
+    }
+    parts(text).map(|(_, text)| text).collect()
+}
+
 /// The mark that opens (`true`) or closes a raised or lowered text.
 fn mark(c: char) -> Option<(Script, bool)> {
     let at = MARKS.iter().position(|mark| *mark == c)?;
@@ -425,11 +433,13 @@ pub fn settled(text: &str) -> Cow<'_, str> {
 }
 
 /// Whether a text is raised or lowered by custom alone: the end of a number or of an abbreviation,
-/// as in `7th`, `1er` and `No`, the sign of a trade mark, a comma between the marks of two notes, or
-/// the cents of a price. Anything that could be the mark of a note or an exponent is not.
+/// as in `7th`, `1er`, `3ης` and `No`, the sign of a trade mark, a comma between the marks of two
+/// notes, or the cents of a price. Anything that could be the mark of a note or an exponent is not.
 pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) -> bool {
-    const AFTER_DIGIT: [&str; 14] = [
-        "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde", "os",
+    // The Greek ones stand last, without α, which can be the mark of a note.
+    const AFTER_DIGIT: [&str; 25] = [
+        "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde",
+        "os", "ος", "ου", "ης", "ων", "ους", "ες", "ον", "ην", "οι", "ο", "η",
     ];
     let text = text.trim();
     if text.chars().all(|c| ".,;:()[]/|'\"’”®™©℠".contains(c)) {
@@ -631,16 +641,42 @@ pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
 /// The text with marks in place of the tags that DocTwill writes. Any other tag stays, and so does one
 /// without its partner on the same line.
 pub fn untagged(text: &str) -> Cow<'_, str> {
+    untag(text, false)
+}
+
+/// The same for Markdown, where a tag behind a backslash is a text of the file. The backslashes stay.
+pub fn untagged_markdown(text: &str) -> Cow<'_, str> {
+    untag(text, true)
+}
+
+/// The same without the backslashes.
+pub fn unescaped(text: &str) -> Cow<'_, str> {
+    let marked = untag(text, true);
+    match crate::plain::unescape(&marked) {
+        Some(text) => text.into(),
+        None => marked,
+    }
+}
+
+fn untag(text: &str, escapes: bool) -> Cow<'_, str> {
     if !text.contains("<su") {
         return text.into();
     }
+    // An even number of backslashes stands for signs of their own.
+    let escaped = |line: &str, at: usize| {
+        let before = line.as_bytes()[..at].iter().rev();
+        escapes && before.take_while(|b| **b == b'\\').count() % 2 == 1
+    };
     let mut out = String::with_capacity(text.len());
     let mut tags: Vec<(usize, &str, Option<&str>)> = Vec::new();
     let mut open: Vec<(usize, Script)> = Vec::new();
     for line in text.split_inclusive('\n') {
         tags.clear();
         open.clear();
-        for (at, _) in line.match_indices('<') {
+        for (at, _) in line
+            .match_indices('<')
+            .filter(|(at, _)| !escaped(line, *at))
+        {
             for script in [Script::Raised, Script::Lowered] {
                 let ([start, end], [first, last]) = (script.tags(), script.marks());
                 if line[at..].starts_with(start) {
@@ -753,6 +789,8 @@ mod tests {
             ("7^t^^h^", "7th"),
             ("N^o^ 5, n^os^ 6", "No 5, nos 6"),
             ("7^th^a", "7^th^a"),
+            ("ΤΗΣ 3^ΗΣ^ και 2^ος^, 1^ο^", "ΤΗΣ 3ΗΣ και 2ος, 1ο"),
+            ("Σταθμός 4^α^ και x^η^", "Σταθμός 4^α^ και x^η^"),
             ("A7^b^", "A7^b^"),
             ("Neon^o^", "Neon^o^"),
             ("H~2~^th^", "H~2~^th^"),

@@ -13,7 +13,7 @@ use super::{
     records::{Piece, Props, Runs, Text, pages, part, take, word},
     texts,
 };
-use crate::symbol_fonts::{Font, unlisted};
+use crate::symbol_fonts::{Font, exists, is_limit, unlisted};
 use office_oxide::DocumentIR;
 use std::collections::BTreeSet;
 
@@ -42,6 +42,8 @@ pub(super) struct Face {
     symbols: bool,
     /// The signs that stand in it, if they are listed.
     listed: Option<Font>,
+    /// Word draws these signs for letters too.
+    draws: bool,
 }
 
 /// The controls among `FREE` that the text does not hold.
@@ -221,11 +223,17 @@ fn limits(doc: &[u8], text: &Text, runs: &[(u32, u32, Props)]) -> Vec<(usize, us
     };
     let alone = |(at, piece): &(usize, &Piece)| {
         let (width, end) = (piece.width, piece.at + piece.len * piece.width);
-        let mut before = (piece.at..*at).step_by(width).rev();
-        let mut behind = (at + width..end).step_by(width);
+        let before = || (piece.at..*at).step_by(width).rev();
+        let behind = || (at + width..end).step_by(width);
+        let text = |at| char::from_u32(unit(doc, at, width)?.into());
         underlined(*at)
-            && before.find_map(|at| ended(at, width)).unwrap_or(true)
-            && behind.find_map(|at| ended(at, width)).unwrap_or(true)
+            && before().find_map(|at| ended(at, width)).unwrap_or(true)
+            && behind().find_map(|at| ended(at, width)).unwrap_or(true)
+            && is_limit(
+                doc[*at].into(),
+                before().map_while(text),
+                behind().map_while(text),
+            )
     };
     let sign = |at| match doc[at] {
         b'<' => '≤',
@@ -252,9 +260,11 @@ pub(super) fn fonts(mut table: &[u8]) -> Vec<Face> {
             .take_while(|&unit| unit != 0)
             .collect();
         let name = String::from_utf16_lossy(&name);
+        let symbols = font.get(3) == Some(&2);
         faces.push(Face {
-            symbols: font.get(3) == Some(&2),
+            symbols,
             listed: Font::named(&name),
+            draws: symbols || exists(&name),
             name,
         });
     }
@@ -264,9 +274,13 @@ pub(super) fn fonts(mut table: &[u8]) -> Vec<Face> {
 /// What a character of a text in a listed symbol font shows, if the shared reader takes it for a
 /// letter or for a code that nobody can read.
 fn drawn(fonts: &[Face], font: u16, unit: u16) -> Option<char> {
-    fonts.get(usize::from(font))?.listed?;
-    // A space without a break is one in every font.
-    let code = matches!(unit, 0x21..=0x7e | 0xa1..=0xff | 0xf021..=0xf0ff);
+    let face = fonts.get(usize::from(font))?;
+    face.listed?;
+    let code = match unit {
+        // A space without a break is one in every font.
+        0x21..=0x7e | 0xa1..=0xff => face.draws,
+        _ => matches!(unit, 0xf021..=0xf0ff),
+    };
     let sign = code.then(|| sign(fonts, font, 0xf000 | unit))??;
     (sign != UNKNOWN && u32::from(sign) != u32::from(unit)).then_some(sign)
 }

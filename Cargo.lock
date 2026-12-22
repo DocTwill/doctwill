@@ -796,6 +796,7 @@ dependencies = [
 name = "doctwill-core"
 version = "0.3.2"
 dependencies = [
+ "memchr",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -915,6 +916,7 @@ dependencies = [
 name = "doctwill-python"
 version = "0.3.2"
 dependencies = [
+ "bytes",
  "doctwill",
  "foldhash",
  "mimalloc",

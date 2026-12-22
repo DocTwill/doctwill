@@ -11,21 +11,21 @@ use super::{
     numbering::{attribute, next, reader},
     package::{self, Edits, Package},
 };
-use crate::symbol_fonts::{Font, drawn, known_to_word, unlisted};
+use crate::symbol_fonts::{Font, drawn, exists, is_limit, known_to_word, unlisted};
 use memchr::memmem;
 use quick_xml::{
     escape::{escape, unescape},
     events::{BytesStart, Event},
 };
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap},
     ops::Range,
 };
 
 #[derive(Default)]
 pub(super) struct Symbols {
-    /// The fonts that hold letters, as the font table of the document says.
-    letters: Option<HashSet<String>>,
+    /// Whether the fonts hold symbols, as the font table of the document says.
+    fonts: Option<HashMap<String, bool>>,
     /// The fonts whose signs are left out.
     pub(super) unknown: BTreeSet<String>,
 }
@@ -33,7 +33,7 @@ pub(super) struct Symbols {
 impl Symbols {
     /// The edits that show the signs of a part, or take them out.
     pub(super) fn edits(&mut self, package: &mut Package<'_>, xml: &str) -> Edits {
-        let mut edits = runs(xml);
+        let mut edits = runs(xml, |name| self.holds_symbols(package, name) == Some(true));
         edits.extend(limits(xml));
         for start in memmem::find_iter(xml.as_bytes(), b"<w:sym") {
             let mut tags = reader(&xml[start..]);
@@ -50,11 +50,8 @@ impl Symbols {
                 continue;
             }
             let sign = font.and_then(|font| font.sign(code.into()));
-            if sign.is_none() {
-                let letters = self.letters.get_or_insert_with(|| letters(package));
-                if letters.contains(&name) {
-                    continue;
-                }
+            if sign.is_none() && self.holds_symbols(package, &name) == Some(false) {
+                continue;
             }
             if !empty && !matches!(next(&mut tags), Some(Event::End(_))) {
                 continue;
@@ -67,6 +64,11 @@ impl Symbols {
             edits.push((start..end, text.unwrap_or_default()));
         }
         edits
+    }
+
+    fn holds_symbols(&mut self, package: &mut Package<'_>, name: &str) -> Option<bool> {
+        let fonts = self.fonts.get_or_insert_with(|| fonts(package));
+        fonts.get(name).copied()
     }
 }
 
@@ -85,7 +87,7 @@ fn symbol(tag: &BytesStart<'_>) -> Option<(String, u8)> {
 }
 
 /// The edits that turn the letters of runs in a symbol font into the signs that Word draws.
-fn runs(xml: &str) -> Edits {
+fn runs(xml: &str, mut holds_symbols: impl FnMut(&str) -> bool) -> Edits {
     const FONTS: &str = "<w:rFonts ";
     let mut edits = Edits::new();
     let mut read = 0;
@@ -95,14 +97,19 @@ fn runs(xml: &str) -> Edits {
         let name = name.and_then(|rest| rest.split('"').next());
         // What was read once is not read again.
         if at >= read && name.is_none_or(|name| Font::named(name).is_some()) {
-            read = run(xml, at, &mut edits);
+            read = run(xml, at, &mut holds_symbols, &mut edits);
         }
     }
     edits
 }
 
 /// Reads one run from the place in its properties on that names its fonts. Gives where it stopped.
-fn run(xml: &str, start: usize, edits: &mut Edits) -> usize {
+fn run(
+    xml: &str,
+    start: usize,
+    holds_symbols: &mut impl FnMut(&str) -> bool,
+    edits: &mut Edits,
+) -> usize {
     let mut tags = Tags { xml, at: start };
     let Some(fonts) = tags.next() else {
         return start + 1;
@@ -113,7 +120,14 @@ fn run(xml: &str, start: usize, edits: &mut Edits) -> usize {
         return tags.at;
     };
     let known = known_to_word(name);
+    let draws = exists(name) || holds_symbols(name);
     let accents = value(fonts, "w:hAnsi").and_then(Font::named) == Some(font);
+    // Which characters are no signs of the font.
+    let plain = |code: u32| match code {
+        0x21..=0x7E => !draws,
+        0xA1..=0xFF => !draws || !accents,
+        _ => false,
+    };
     loop {
         let Some(tag) = tags.next() else {
             return tags.at;
@@ -138,7 +152,7 @@ fn run(xml: &str, start: usize, edits: &mut Edits) -> usize {
             let text = &text[..text.find('<').unwrap_or(0)];
             let place = tags.at..tags.at + text.len();
             tags.at = place.end;
-            if let Some(shown) = signs(text, font, known, accents) {
+            if let Some(shown) = signs(text, font, known, plain) {
                 edits.push((place, shown));
             }
             if tags.next() != Some("</w:t>") {
@@ -185,9 +199,13 @@ fn limits(xml: &str) -> Edits {
         let (texts, end) = lines(xml, read + begin);
         read = end.max(at);
         let shown = |place: &Range<usize>| match xml[place.clone()].trim() {
-            "&lt;" => Some("≤"),
-            "&gt;" => Some("≥"),
+            "&lt;" => Some(('<', "≤")),
+            "&gt;" => Some(('>', "≥")),
             _ => None,
+        };
+        let text = |(place, _): &(Range<usize>, Below)| {
+            let text = unescape(&xml[place.clone()]).unwrap_or_default();
+            text.chars().collect::<Vec<_>>()
         };
         // The line can go on below the blanks beside the sign.
         let blank = |(place, below): &&(Range<usize>, Below)| {
@@ -197,9 +215,18 @@ fn limits(xml: &str) -> Edits {
             text.is_none_or(|(_, below)| *below == Below::Nothing)
         };
         for (i, (place, below)) in texts.iter().enumerate() {
-            if let (Below::Line, Some(sign)) = (below, shown(place))
-                && ends(texts[..i].iter().rev().find(|text| !blank(text)))
-                && ends(texts[i + 1..].iter().find(|text| !blank(text)))
+            let (before, behind) = (&texts[..i], &texts[i + 1..]);
+            if let (Below::Line, Some((angle, sign))) = (below, shown(place))
+                && ends(before.iter().rev().find(|text| !blank(text)))
+                && ends(behind.iter().find(|text| !blank(text)))
+                && is_limit(
+                    angle,
+                    before
+                        .iter()
+                        .rev()
+                        .flat_map(|part| text(part).into_iter().rev()),
+                    behind.iter().flat_map(text),
+                )
             {
                 let start = place.start + xml[place.clone()].find('&').unwrap_or(0);
                 edits.push((start..start + "&lt;".len(), sign.into()));
@@ -242,10 +269,10 @@ fn lines(xml: &str, start: usize) -> (Vec<(Range<usize>, Below)>, usize) {
 }
 
 /// The text of a run as its symbol font shows it, if that is not what it says.
-fn signs(text: &str, font: Font, known: bool, accents: bool) -> Option<String> {
+fn signs(text: &str, font: Font, known: bool, plain: impl Fn(u32) -> bool) -> Option<String> {
     let text = unescape(text).ok()?;
     let show = |c: char| match u32::from(c) {
-        0xA1..=0xFF if !accents => c,
+        code if plain(code) => c,
         // The shared reader has a sign for the code of each letter.
         code @ (0x21..=0x7E | 0xA1..=0xFF) if known => match font.sign(code) {
             Some(_) => char::from_u32(0xF000 + code).unwrap_or(c),
@@ -295,9 +322,9 @@ pub(super) fn value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-/// The fonts with a character set other than that of symbols, which is 2.
-fn letters(package: &mut Package<'_>) -> HashSet<String> {
-    let mut fonts = HashSet::new();
+/// The fonts whose character set is known, and whether it is that of symbols, which is 2.
+fn fonts(package: &mut Package<'_>) -> HashMap<String, bool> {
+    let mut fonts = HashMap::new();
     let Ok(Some(table)) = package::text(package, "word/fontTable.xml") else {
         return fonts;
     };
@@ -312,9 +339,7 @@ fn letters(package: &mut Package<'_>) -> HashSet<String> {
             "charset" => {
                 let set = attribute(&tag, "val");
                 let set = set.and_then(|set| u8::from_str_radix(set.trim(), 16).ok());
-                if set.is_some_and(|set| set != 2) {
-                    fonts.extend(font.take());
-                }
+                fonts.extend(font.take().zip(set.map(|set| set == 2)));
             }
             _ => {}
         }

@@ -29,10 +29,8 @@ const MAX_ITEMS: usize = 10_000;
 const MAX_RUNS: usize = 1 << 26;
 /// The library reads a longer stream in parts, which can begin anywhere.
 const MAX_PLAIN: usize = 1 << 18;
-/// Forms, by the place where they are drawn, whose text the library keeps, and
-/// how many it reads for one page. Those that it keeps do not count again.
+/// Forms, by the place where they are drawn, whose text the library keeps.
 const KEPT_FORMS: usize = 1 << 10;
-const READ_FORMS: usize = 500;
 
 /// The direction in which a line of text runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -438,11 +436,8 @@ struct Scan<'a> {
     lines: HashSet<i32>,
     stamps: Vec<Stamp>,
     work: usize,
-    /// How often a form is drawn whose text the library keeps, and how many
-    /// forms it reads for one page.
+    /// How often a form is drawn whose text the library keeps.
     kept: usize,
-    drawn: usize,
-    steady: bool,
 }
 
 fn number(value: &Object) -> Option<f32> {
@@ -570,7 +565,6 @@ impl Scan<'_> {
             return;
         };
         self.kept += usize::from(form.kept);
-        self.drawn += usize::from(form.kept || form.bare);
         let before = self.sizes;
         self.around.push(id);
         self.read(page, &form.content, form.matrix.multiply(&matrix));
@@ -652,16 +646,8 @@ impl Scan<'_> {
         }
     }
 
-    fn page(&mut self, page: usize) -> Option<Turn> {
-        let kept = self.kept;
-        self.drawn = 0;
-        let turn = self.turn(page);
-        self.steady &= self.kept == kept || self.drawn <= READ_FORMS;
-        turn
-    }
-
     /// How to turn a page so that its text is upright.
-    fn turn(&mut self, page: usize) -> Option<Turn> {
+    fn page(&mut self, page: usize) -> Option<Turn> {
         let pdf = self.update.pdf;
         self.sizes = [0; 4];
         self.lines.clear();
@@ -673,7 +659,6 @@ impl Scan<'_> {
         if let Some(flat) = self.flat(&content, 0) {
             self.work = self.work.saturating_add(flat.work);
             self.kept = self.kept.saturating_add(flat.kept);
-            self.drawn = flat.kept;
             return None;
         }
         let first = self.stamps.len();
@@ -953,12 +938,10 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
             stamps: Vec::new(),
             work: 0,
             kept: 0,
-            drawn: 0,
-            steady: true,
         };
         turns.extend((0..pages).filter_map(|page| Some((page, scan.page(page)?))));
         let whole = scan.work.max(scan.searched) <= MAX_WORK;
-        steady = scan.steady && scan.kept <= KEPT_FORMS && whole;
+        steady = scan.kept <= KEPT_FORMS && whole;
         let stamps = scan.stamps;
         if !turns.is_empty() {
             let ids = page_ids(&pdf, pages).unwrap_or_default();
@@ -1161,8 +1144,9 @@ mod tests {
                 let all = vec![(names, content); count];
                 open(pages(&all, &objects), count).steady
             };
-            assert!(steady("X", 500, 2));
-            assert!(!steady("X", 501, 1));
+            assert!(steady("X", 512, 2));
+            assert!(steady("X", 1024, 1));
+            assert!(!steady("X", 1025, 1));
             assert!(!steady("X", 400, 3));
             assert!(steady("Y", 800, 3));
         }
