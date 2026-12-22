@@ -2,6 +2,8 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from test_pdf_paint import canvas, rows, width
 
 BODY = [
@@ -333,3 +335,34 @@ def test_the_words_of_a_justified_line_are_no_fields(tmp_path):
     path = draw(tmp_path / "form.pdf", lines, level, [(x, 0, 9) for x in [*SIDES, 244]])
     found = [row[0] for row in rows(doctwill.load(path).content)]
     assert found == ["1. Name of the partner", whole, "Address", whole, "Size"]
+
+
+def test_a_bullet_and_its_words_are_one_field(tmp_path):
+    # The name of the column stands in the middle of its drawn cell, above no bullet.
+    items = ["Families", "At school", "Work at home", "Friends"]
+    lines = [[(93, "Lesson"), (200, "Subject"), (290, "Hours")]]
+    for n, item in enumerate(items):
+        lines.append([(-60, f"Lesson {n + 1}"), (-136, "\u2022"), (-154, item), (290, str(n + 2))])
+    level = [(n, *SIDES) for n in (0, 1, 5)]
+    path = draw(tmp_path / "bullets.pdf", lines, level, [(x, 0, 5) for x in [*SIDES, 130, 270]])
+    found = rows(doctwill.load(path).content)
+    assert found[0] == ["Lesson", "Subject", "Hours"]
+    assert [row[1] for row in found[1:]] == ["\u2022 " + item for item in items]
+
+
+def test_a_blank_of_a_japanese_font_parts_no_fields(tmp_path):
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiKakuGo-W5"))
+    days = ["五日", "六日", "七日", "八日"]
+    texts = ["京都から移動", "県庁から説明", "市内を見る", "六ケ所を見る"]
+
+    def words(page):
+        page.setFont("HeiseiKakuGo-W5", 9)
+        for n, (day, text) in enumerate(zip(days, texts, strict=True)):
+            for x, part in [(60, "八月"), (87, day), (136, text), (280, str(n + 1))]:
+                page.drawString(x, 700 - STEP * n - 9, part)
+
+    walls = [(x, 0, 4) for x in [*SIDES, 130, 270]]
+    path = draw(tmp_path / "days.pdf", [], [(n, *SIDES) for n in (0, 1, 4)], walls, before=words)
+    found = rows(doctwill.load(path).content)
+    assert [row[0].replace(" ", "") for row in found] == ["八月" + day for day in days]
+    assert {len(row) for row in found} == {3}

@@ -50,6 +50,19 @@ fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
 }
 
+/// Whether a line goes on with another one beside it: as the words of an item behind its bullet, or
+/// behind one blank of a Chinese or Japanese font, which is as wide as a letter. Dashes, crosses and
+/// ticks are no bullets, they can be values.
+fn goes_on(a: &Piece, b: &Piece) -> bool {
+    let sign = |c: char| "•▪●○■□◦‣·➢►▶❖".contains(c) || ('\u{e000}'..='\u{f8ff}').contains(&c);
+    let (left, right) = (a.text(), b.text());
+    let (left, right) = (left.trim(), right.trim());
+    let bullet = !left.is_empty() && left.chars().all(sign);
+    let near = b.x0 - a.x1 < 1.3 * a.em.max(b.em);
+    bullet && right.contains(char::is_alphabetic)
+        || near && left.ends_with(cjk) && right.starts_with(cjk)
+}
+
 fn first_word<'p>(line: &'p Piece) -> &'p str {
     line.bits[0].text.split_whitespace().next().unwrap_or("")
 }
@@ -195,6 +208,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
         }
         let mut out: Vec<Row> = Vec::new();
         for r in weave::rows(groups).into_iter().flat_map(|g| g.rows) {
+            let r = self.fields(r);
             // Each row begins below the one before it. A label in the middle of several rows is
             // painted with the first of them.
             if out
@@ -224,6 +238,32 @@ impl<'a, 'b> Drawn<'a, 'b> {
             }
         }
         Some(out)
+    }
+
+    /// A row with the texts of one field in one cell.
+    fn fields(&self, row: Row<'a>) -> Row<'a> {
+        let mut parts: Vec<Vec<Cell>> = Vec::with_capacity(row.cells.len());
+        for c in row.cells {
+            match parts.last_mut() {
+                Some(part)
+                    if let [.., last] = &part[..]
+                        && self.home(last) == self.home(&c)
+                        && goes_on(&last.lines[last.lines.len() - 1], &c.lines[0]) =>
+                {
+                    part.push(c);
+                }
+                _ => parts.push(vec![c]),
+            }
+        }
+        let whole = |mut part: Vec<Cell<'a>>| {
+            if part.len() == 1 {
+                return part.swap_remove(0);
+            }
+            Cell::of(part.into_iter().flat_map(|c| c.lines).collect())
+        };
+        Row {
+            cells: parts.into_iter().map(whole).collect(),
+        }
     }
 
     /// The pairs of rows in one drawn cell, and how many of these are surely no lines of fields that
