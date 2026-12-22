@@ -46,6 +46,8 @@ pub(crate) mod pictures;
 mod reports;
 #[path = "office_salvage.rs"]
 pub(crate) mod salvage;
+#[path = "office_scene.rs"]
+mod scene;
 #[path = "office_silent.rs"]
 mod silent;
 #[path = "office_slides.rs"]
