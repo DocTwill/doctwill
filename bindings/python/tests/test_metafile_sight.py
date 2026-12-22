@@ -444,6 +444,7 @@ def test_letters_come_only_from_another_colour(name, tmp_path):
     check(COLOURS[name], tmp_path)
 
 
+FRAME = ((0, 0), (320, 0), (320, 160), (0, 160))
 COVERS = {
     "box": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), box(0, 0, 150, 160, WHITE)],
     "one word": [CLEAR, run(20, 20, "the LEAKa"), run(200, 20, "SEENa"), box(60, 0, 110, 160, BLACK)],
@@ -461,6 +462,50 @@ COVERS = {
         emr(62, bytes(16)),
     ],
     "polygon without corners": [CLEAR, run(20, 20, "SEENa"), stock(WHITE), polygon()],
+    "frame of two sides": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        run(40, 90, "SEENa"),
+        stock(WHITE),
+        polygon((0, 0), (320, 0), (320, 50), (12, 50), (12, 160), (0, 160)),
+    ],
+    "frame of four sides": [
+        CLEAR,
+        run(20, 20, "SEENa"),
+        stock(WHITE),
+        polygon(*FRAME, (0, 0), (12, 12), (12, 148), (308, 148), (308, 12), (12, 12)),
+    ],
+    "triangle": [
+        CLEAR,
+        run(10, 10, "LEAKa"),
+        run(150, 60, "LEAKb"),
+        run(240, 120, "SEENa"),
+        stock(WHITE),
+        polygon((0, 0), (320, 0), (0, 160)),
+    ],
+    "thick side of a triangle": [
+        CLEAR,
+        run(200, 65, "LEAKa"),
+        run(265, 135, "SEENa"),
+        stock(WHITE),
+        emr(38, pack("IIiiI", 4, 0, 90, 0, 0xFFFFFF)),
+        stock(4),
+        polygon((0, 0), (320, 0), (0, 160)),
+    ],
+    # One of the two rules that fill a polygon leaves its middle free, and the other one does not.
+    "star": [
+        CLEAR,
+        run(20, 10, "SEENa"),
+        run(140, 75, "LEAKa"),
+        stock(WHITE),
+        polygon((160, 0), (250, 158), (10, 60), (310, 60), (70, 158)),
+    ],
+    "polygon that goes around twice": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        stock(WHITE),
+        polygon(*FRAME, *FRAME),
+    ],
     "bitmap": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), dib(0, 0, 150, 160)],
     "pattern": [
         CLEAR,
@@ -643,6 +688,12 @@ WMFS = {
         SEE_THROUGH,
         wtext(10, 20, b"LEAKa"),
         (0x0324, pack("H8h", 4, 0, 0, 150, 0, 150, 90, 0, 80)),
+    ],
+    "in a frame of polygons": [
+        SEE_THROUGH,
+        wtext(10, 20, b"SEENa"),
+        (0x0324, pack("H12h", 6, 0, 160, 0, 0, 320, 0, 319, 1, 1, 1, 1, 159)),
+        (0x0324, pack("H12h", 6, 0, 160, 320, 160, 320, 0, 319, 1, 319, 159, 1, 159)),
     ],
     # A brush that is not read keeps its place among the objects: the second font is object 2.
     "objects": [

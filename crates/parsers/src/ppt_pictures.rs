@@ -9,7 +9,11 @@ use crate::ppt_hidden::{
     COLOR_SCHEME, Covered, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole,
 };
 use doctwill_core::Builder;
-use office_oxide::{cfb::CfbReader, ir::Element, ppt::PptDocument};
+use office_oxide::{
+    cfb::CfbReader,
+    ir::Element,
+    ppt::{PptDocument, PptImage},
+};
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -150,8 +154,8 @@ impl Shapes {
         let images = deck.images();
         let refs = deck.slides.iter().map(|slide| slide.image_refs.as_slice());
         let mut leftover_indices = HashSet::new();
+        let mut shown_slots = HashSet::new();
         if self.has_bstore {
-            let mut shown_slots = HashSet::new();
             for &fbse_idx in &self.shown {
                 if let Some(&slot) = self.bstore_live.get(&fbse_idx) {
                     shown_slots.insert(slot);
@@ -170,13 +174,31 @@ impl Shapes {
             }
         } else {
             leftover_indices = unseen.clone();
+            shown_slots.clone_from(&self.shown);
+        }
+        // Without a list, a shape names its picture by its place among those that can be read.
+        let numbered = |(place, image)| {
+            let image: &PptImage = image;
+            (
+                if self.has_bstore { image.index } else { place },
+                &image.data,
+            )
+        };
+        let mut leftovers = Leftovers::default();
+        for (number, data) in images.iter().enumerate().map(numbered) {
+            if leftover_indices.contains(&number) {
+                leftovers.add(data);
+            }
+        }
+        // The file may hold a picture twice, and one of them may show.
+        for (number, data) in images.iter().enumerate().map(numbered) {
+            if shown_slots.contains(&number) {
+                leftovers.remove(data);
+            }
         }
         Unseen {
             slides: self.masks(refs, images.len(), &unseen),
-            leftovers: (leftover_indices.iter())
-                .filter_map(|&index| images.get(index))
-                .map(|image| image.data.clone())
-                .collect(),
+            leftovers,
         }
     }
 
@@ -240,14 +262,37 @@ impl Shapes {
     }
 }
 
+/// Pictures by their bytes, sorted by length so that few have to be compared.
+#[derive(Default)]
+struct Leftovers(HashMap<usize, Vec<Vec<u8>>>);
+
+impl Leftovers {
+    fn add(&mut self, data: &[u8]) {
+        self.0.entry(data.len()).or_default().push(data.to_vec());
+    }
+    fn remove(&mut self, data: &[u8]) {
+        if let Some(alike) = self.0.get_mut(&data.len()) {
+            alike.retain(|held| held != data);
+        }
+    }
+    fn contains(&self, data: &[u8]) -> bool {
+        (self.0.get(&data.len())).is_some_and(|alike| alike.iter().any(|held| held == data))
+    }
+    fn is_empty(&self) -> bool {
+        self.0.values().all(Vec::is_empty)
+    }
+}
+
 /// What the slides of a deck hide, as office_oxide put them.
 #[derive(Default)]
 pub(crate) struct Unseen {
     /// For each slide in the order of the deck, what hides each picture of its shapes.
     slides: Vec<Vec<Option<Hide>>>,
-    /// The pictures that no shape which shows names, by their bytes. office_oxide puts those that
-    /// no slide names after the pictures of the last slide.
-    leftovers: HashSet<Vec<u8>>,
+    /// The pictures that no shape which shows names. office_oxide puts those that no slide names
+    /// after the pictures of the last slide, and it takes the place of a picture in the list of
+    /// the document for its place in the `Pictures` stream: where the two differ, any of them can
+    /// stand on a slide that shows another one.
+    leftovers: Leftovers,
 }
 
 impl Unseen {
@@ -275,10 +320,8 @@ impl Unseen {
             let Some(data) = &image.data else {
                 return true;
             };
-            let hide = match mask.get(at) {
-                Some(hide) => *hide,
-                None => self.leftovers.contains(data).then_some(Hide::Picture),
-            };
+            let mask = mask.get(at).copied().flatten();
+            let hide = mask.or_else(|| self.leftovers.contains(data).then_some(Hide::Picture));
             at += 1;
             match hide {
                 Some(Hide::Unit(unit)) => {
