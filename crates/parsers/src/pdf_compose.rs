@@ -1,6 +1,6 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
 use super::{
-    arrange, clean_key, columns,
+    arrange, clean_key, columns, grow,
     heads::{self, Rules},
     paint, weave,
 };
@@ -937,6 +937,8 @@ impl Composer<'_> {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
+                let core = grow::core(&rows[from..end]);
+                let (from, end) = (from + core.start, from + core.end);
                 let limit = match at.checked_sub(1) {
                     Some(last) => rows[last].low(),
                     None => self.low(&rows[at], axis),

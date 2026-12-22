@@ -40,6 +40,8 @@ mod covers;
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_grow.rs"]
+mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_links.rs"]
