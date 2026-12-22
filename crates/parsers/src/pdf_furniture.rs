@@ -281,9 +281,11 @@ impl<'a> Row<'a> {
     }
 
     /// A run of the line that stands on its baseline at its size, unlike the
-    /// raised and smaller sign of a note.
+    /// raised and smaller sign of a note. A page number can stand a little
+    /// lower than the words beside it.
     fn level(&self, s: &TextSpan) -> bool {
-        s.font_size >= 0.8 * self.size && (s.bbox.y - self.y).abs() <= 0.15 * self.size
+        let raised = (s.bbox.y - self.y) / self.size;
+        s.font_size >= 0.8 * self.size && (-0.3..=0.15).contains(&raised)
     }
 
     /// A page number at one end of the line, also one like "1/9" or "Page

@@ -1470,3 +1470,22 @@ def test_a_head_of_two_lines_is_said_whole_where_it_comes_first(tmp_path):
     assert doc.content.count("File type PDF, harbour") == 1
     assert doc.content.count("lamp and engine manual") == 2
     assert [n for n, place, _ in furniture(doc) if place == "header"] == [2, 3, 4, 5]
+
+
+def test_a_page_number_a_little_lower_than_its_line(tmp_path):
+    # Left pages have another head than right ones, and the next article begins on the last page.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        text(page, n, top=700 if n < 6 else 756)
+        if n < 6:
+            page.setFont("Helvetica", 9)
+            name = "Tadesse: Blood groups" if n % 2 == 0 else "J. Harbour Med. 50, December"
+            page.drawString(230, 756, name)
+            page.setFont("Helvetica", 11)
+            page.drawString(540 if n % 2 == 0 else 72, 754.6, str(n + 291))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("J. Harbour Med.") == doc.content.count("Tadesse") == 1
+    assert "296" not in doc.content
