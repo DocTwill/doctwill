@@ -3,7 +3,7 @@
 use super::{
     Held, Line, Syntax, Words, arguments, grows, identifier, value_member,
     values::{asked, guarded, private, public},
-    words::{Thing, list},
+    words::{Built, Thing, list},
 };
 
 /// Stands for a value that the code computes in a way that has no words.
@@ -52,6 +52,10 @@ fn look(name: &str) -> bool {
         name,
         "mouseicon" | "mousepointer" | "paragraphformat" | "tintandshade"
     )
+}
+/// Methods whose first argument is the name of a file or a folder.
+fn files(name: &str) -> bool {
+    name.starts_with("saveas") || name.contains("file") || name.contains("folder")
 }
 /// What a method does, where its name says it, and the word in front of the first argument.
 fn does(name: &str) -> Option<(&'static str, &'static str)> {
@@ -267,6 +271,9 @@ impl Line<'_> {
                     uses,
                 )
             }),
+            None if verb.starts_with("attaches") => self
+                .built(Built::File, value)
+                .map(|(text, uses)| (format!("{verb} {text}"), uses)),
             None => self
                 .say(value)
                 .map(|(text, uses)| (format!("{verb} {text}"), uses)),
@@ -391,6 +398,7 @@ impl Line<'_> {
             from => from,
         };
         let (mut all, mut unknown) = (vec![], 0);
+        let method = name;
         for (at, arg) in parts.into_iter().enumerate() {
             let (name, value) = match arg.key(1) {
                 ":=" => (format!("{} = ", arg.raw(0)), &arg[2..]),
@@ -402,6 +410,7 @@ impl Line<'_> {
             let hidden = at >= from || !name.is_empty() && private(arg.raw(0));
             let told = match hidden && !matches!(value.key(0), "true" | "false") {
                 true => Some(("a value that is not shown".to_owned(), vec![])),
+                false if at == 0 && files(method) => self.built(Built::File, value),
                 false => self.words(|teller| teller.part(value)),
             };
             unknown += usize::from(told.is_none());
@@ -521,13 +530,22 @@ impl Line<'_> {
             {
                 return path;
             }
-            let told = self.words(|teller| teller.part(value));
+            let what = if action == "file" {
+                Built::File
+            } else {
+                Built::Words
+            };
+            let told = self.built(what, value);
             known &= told.is_some();
             let (text, more) = told.unwrap_or_else(|| (NO_WORDS.to_owned(), vec![]));
             uses.extend(more);
             text
         };
         let mut text = format!("{before} {}{after}", part(value));
+        if text.ends_with(NO_WORDS) && action == "file" {
+            // `deletes a file`
+            text = before.replace(" the ", " a ");
+        }
         if !target.is_empty() {
             text.push_str(&format!(" to {}", part(target)));
         }

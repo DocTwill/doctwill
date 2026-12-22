@@ -954,6 +954,67 @@ End Sub"#,
 }
 
 #[test]
+fn texts_with_the_signs_of_paths_and_settings_are_told_where_they_are_none() {
+    let p = read(
+        r#"Sub Report(folder As String, who As String)
+MsgBox folder & "\" & who & ".xlsx"
+Workbooks.Open folder & "\Archive\" & who & ".xlsx"
+ActiveWorkbook.SaveCopyAs folder & "\Report " & Format(Now(), "yyyy-mm-dd") & ".xlsx"
+If who = "n/a" Then MsgBox "Total = " & who & " on " & Format(Date, "dd/mm/yyyy")
+Range("A1").Formula = "=ROUND(B" & n & "*1.2,2)/4"
+MsgBox "SELECT * FROM Orders WHERE Region = '" & who & "'"
+Set mail = CreateObject("Outlook.Application").CreateItem(0)
+mail.HTMLBody = "<p>Dear " & who & ",</p><p>Your order <b>is late</b>.</p><a href=""https://LEAK.example/x"">Help</a>"
+mail.Attachments.Add folder & "\" & who & ".pdf"
+MsgBox "https:" & "//LEAK1.example/" & who
+MsgBox "Mode=LEAK2;Level=" & who
+MsgBox "C:\LEAK3\" & who
+MsgBox "Server" & "=" & "LEAK4"
+MsgBox "\" & "\LEAK5\" & who
+MsgBox folder & "\LEAK6\" & who
+MsgBox "reports/LEAK7"
+MsgBox who & "/LEAK8/" & who
+Kill "\\LEAK9\share\" & who
+Range("A2").Formula = "=HYPERLINK(""LEAK10"" & " & n & ")"
+Range("A3").Formula = "='C:\LEAK11\[book.xlsx]Sheet'!A" & n
+copies = InputBox("How many copies?", "Print", 5)
+region = Application.InputBox(Prompt:="Which region?", Default:=who)
+code = InputBox("Enter the password", "Log in", "LEAK12")
+MsgBox copies & region
+MsgBox code
+MsgBox "Pass = LEAK13" & who
+MsgBox "Login" & " = " & "LEAK14"
+Workbooks.Open "Daily " & Format(Date - 1, "yyyymmdd") & ".xlsx"
+folder = InputBox("Which folder?", "Report", "C:\LEAK15\")
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• shows a message folder & “\\” & who & “.xlsx” (line 2)",
+        "• opens the file folder & “\\Archive\\” & who & “.xlsx” (line 3)",
+        "& “\\Report ” & (the date and time now in the form yyyy-mm-dd) & “.xlsx” (line 4)",
+        "• if who is “n/a”, shows a message “Total = ” & who & “ on ” & (today's date in the form dd/mm/yyyy) (line 5)",
+        "• writes the formula “=ROUND(B” & n & “*1.2,2)/4” to A1",
+        "• shows a message “SELECT * FROM Orders WHERE Region = '” & who & “'” (line 7)",
+        "• gives the email the text “Dear” & who & “, Your order is late. Help” (line 9)",
+        "• attaches to the email folder & “\\” & who & “.pdf” (line 10)",
+        "• shows a message (line 11)",
+        "• deletes a file (line 19)",
+        "• asks for input “How many copies?” with 5 as the default (line 22)",
+        "• sets region to the answer to “Which region?” (by default who) (line 23)",
+        "• asks for input (line 24)",
+        "• opens the file “Daily ” & (today's date − 1 in the form yyyymmdd) & “.xlsx” (line 29)",
+        "• asks for input “Which folder?” (line 30)",
+        ", 28, 30 have unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+}
+
+#[test]
 fn files_waits_schedules_and_lists_have_words() {
     let p = read(
         r#"Sub Daily(box As Object)
@@ -1948,7 +2009,8 @@ End Sub"#,
         "filters List!A4:F90 by column F for all values (line 9)",
         "filters List!A4:F90 by field 7 for “Open” (line 10)",
         "toggles filter arrows for List!A4:F90 (line 11)",
-        "Lines 5, 7 have unresolved actions or runtime values.",
+        "• filters List!A4:F90 by column B for “>=” & limit and “<100” (line 5)",
+        "Line 7 has unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }

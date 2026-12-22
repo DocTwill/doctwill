@@ -9,7 +9,7 @@ use super::{
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
     values::{self, Kept, public},
-    words::{self, Teller},
+    words::{self, Built, Teller},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1720,11 +1720,22 @@ impl Line<'_> {
             ("message", "shows a message")
         };
         let question = args.arg("prompt", 0);
+        // What stands in the box before anybody types.
+        let (mut start, mut more) = (String::new(), vec![]);
+        let default = args.arg("default", 2);
+        if kind == "inputbox" && !default.is_empty() && default.raw(0) != "\"\"" {
+            if let Some((text, uses)) = self.words(|teller| teller.part(default)) {
+                (start, more) = (format!(" with {text} as the default"), uses);
+            } else {
+                self.proc.untold.insert(self.number);
+            }
+        }
         if let Some(s) = value.filter(|s| public(s)) {
-            self.add(action, format!("{verb} “{s}”"));
+            self.tell(action, format!("{verb} “{s}”{start}"), more);
         } else if let Some((text, uses)) = self.say(question) {
             self.proc.dynamic_lines.insert(self.number);
-            self.tell(action, format!("{verb} {text}"), uses);
+            more.extend(uses);
+            self.tell(action, format!("{verb} {text}{start}"), more);
         } else {
             self.dynamic();
             self.add(action, verb.to_string());
@@ -2326,11 +2337,25 @@ impl Line<'_> {
                 let rhs = &assign[1..];
                 if prop.starts_with("formula") {
                     let value = self.state.places.values.written(rhs, true);
+                    let formula = |t: &Words| {
+                        t.key(0) == "string literal" && t.raw(0).starts_with("\"=") && t.len() > 1
+                    };
+                    // A formula that the code puts together from pieces.
+                    if value.is_empty() && formula(rhs) {
+                        let told = self.built(Built::Formula, rhs);
+                        self.covers(told.is_some(), rhs);
+                        if let Some((text, uses)) = told {
+                            let verb = format!("writes the formula {text} to");
+                            self.placed("write", &verb, &place, "", uses);
+                            return;
+                        }
+                    } else {
+                        self.reads(rhs);
+                    }
                     if value.is_empty() {
                         self.proc.untold.insert(self.number);
                     }
                     self.place("write", "writes a formula or value to", &place, &value);
-                    self.reads(rhs);
                     return;
                 }
                 // A value that is known here says more than the name of its variable.
@@ -2843,14 +2868,24 @@ impl Line<'_> {
                     "xltextwindows" | "xlunicodetext" | "xltextmsdos" => " as text",
                     _ => "",
                 };
-                let detail = match self.state.places.path_text(dest) {
-                    Some(s) => format!(" to {s}{fmt}"),
+                let (detail, uses) = match self.state.places.path_text(dest) {
+                    Some(s) => (format!(" to {s}{fmt}"), vec![]),
                     None => {
-                        self.dynamic();
-                        fmt.to_owned()
+                        let told = self.built(Built::File, dest);
+                        self.covers(told.is_some(), dest);
+                        match told {
+                            Some((text, uses)) => {
+                                self.proc.dynamic_lines.insert(self.number);
+                                (format!(" to {text}{fmt}"), uses)
+                            }
+                            None => {
+                                self.dynamic();
+                                (fmt.to_owned(), vec![])
+                            }
+                        }
                     }
                 };
-                self.place("output", verb, p, &detail)
+                self.placed("output", verb, p, &detail, uses)
             }
             "outline" if rest.key(1) == "showlevels" => {
                 let n = self
@@ -3186,7 +3221,7 @@ impl Line<'_> {
         if let Some(path) = path {
             return self.add(action, format!("{verb} file {path}"));
         }
-        let told = self.words(|teller| teller.part(name));
+        let told = self.built(Built::File, name);
         self.covers(told.is_some(), name);
         if let Some((text, uses)) = told {
             self.proc.dynamic_lines.insert(self.number);

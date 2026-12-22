@@ -59,6 +59,13 @@ impl Line<'_> {
         let text = say(&mut teller).filter(|_| teller.open())?;
         Some((text, teller.used.into_iter().collect()))
     }
+    /// The words for the name of a file or for a formula that the code puts together.
+    pub(super) fn built(&self, what: Built, t: &Words) -> Option<(String, Vec<String>)> {
+        self.words(|teller| {
+            teller.built = what;
+            teller.part(t)
+        })
+    }
     pub(super) fn say(&self, t: &Words) -> Option<(String, Vec<String>)> {
         self.words(|teller| teller.say(t))
     }

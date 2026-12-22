@@ -11,7 +11,7 @@ const TEXT: usize = 1024;
 pub(super) const HOME: &str = "[workbook folder]";
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
+    r"(?i)pass(word|wd|phrase)|password|pwd|secret|token|bearer|privatekey|apikey|consumerkey|accesskey|authorization|connectionstring|clientid|credential|uid=|userid=|username=|user=|usr=|login=|logon=|pass=|psw=|pw=|signature=|server=|host=|provider=|driver=|catalog=|database=|datasource=|dsn=|key=|auth=|://|@|密[碼码]|口令|パスワード|kennwort|passwort|motdepasse|contraseña|пароль|senha|암호"
 ).unwrap()
 });
 
@@ -89,19 +89,23 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
     let gaps = |c: &char| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'');
     !quotes.is_empty() && SECRET.is_match(&quotes.chars().filter(gaps).collect::<String>())
 }
+/// Stands in joined texts for what the code puts between two of them.
+pub(super) const GAP: char = '\u{E000}';
+
 pub(super) fn safe(s: &str) -> bool {
-    if s.contains(char::REPLACEMENT_CHARACTER)
-        || s.len() > TEXT
-        || s.chars().any(|c| c.is_control() && !c.is_whitespace())
-    {
-        return false;
-    }
+    s.len() <= TEXT && clean(s)
+}
+/// Whether nothing in a text, or in several joined ones, looks like a secret.
+pub(super) fn clean(s: &str) -> bool {
+    let odd = |c: char| c == char::REPLACEMENT_CHARACTER || c.is_control() && !c.is_whitespace();
     let compact: String = s
         .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\''))
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP))
         .collect();
-    !SECRET.is_match(&compact)
-        && !s.split_whitespace().any(|word| {
+    let mut words = s.split(|c: char| c.is_whitespace() || c == GAP);
+    !s.contains(odd)
+        && !SECRET.is_match(&compact)
+        && !words.any(|word| {
             word.len() >= 32 && word.is_ascii() && word.bytes().any(|b| b.is_ascii_digit())
         })
 }
@@ -140,14 +144,77 @@ pub(super) fn private(name: &str) -> bool {
 }
 
 pub(super) fn public(s: &str) -> bool {
-    safe(s) && !s.contains(['\\', '/', '=']) && !s.contains(HOME)
+    safe(s) && plain(s)
+}
+/// The same for joined texts, which can be longer.
+pub(super) fn all_public(s: &str) -> bool {
+    clean(s) && plain(s)
+}
+/// Whether a text holds no path, address or setting. The signs of those also have other uses: a
+/// date or a choice such as `yes/no`, a sign on its own, an equals sign between words, and the
+/// backslash in front of a file's name where the code names the folder.
+fn plain(s: &str) -> bool {
+    if ["\\\\", "//", HOME].iter().any(|sign| s.contains(sign))
+        || s.contains('=') && s.contains(';')
+    {
+        return false;
+    }
+    let mut parts = s.split(GAP).peekable();
+    while let Some(part) = parts.next() {
+        if let Some(at) = part.find('\\') {
+            // `\report.xlsx`, or `\report ` with a date and `.xlsx` behind it.
+            let name = &part[at + 1..];
+            let whole = file_name(name) || parts.clone().any(file_name);
+            let more = name.contains(['\\', '/', ':']);
+            if !part[..at].trim().is_empty() || more || !name.trim().is_empty() && !whole {
+                return false;
+            }
+        }
+        let alone = part.split_whitespace().count() < 2;
+        if !part.split_whitespace().all(|word| choice(word, alone)) {
+            return false;
+        }
+        let mut signs = part.match_indices('=');
+        let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "=<>'\"".contains(c));
+        if !signs.all(|(at, _)| {
+            edge(part[..at].chars().next_back()) || edge(part[at + 1..].chars().next())
+        }) {
+            return false;
+        }
+    }
+    true
+}
+/// Whether a text ends like the name of a file: `.xlsx`, `*.*`.
+fn file_name(s: &str) -> bool {
+    let Some((_, kind)) = s.trim_end().rsplit_once('.') else {
+        return false;
+    };
+    let kind = kind.trim_end_matches('*');
+    kind.len() <= 5 && kind.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+/// Whether the slashes of a word part the numbers of a date or a few short words, as in `dd/mm/yyyy`,
+/// `n/a` or `yes/no`. Alone, longer words can be folders.
+fn choice(word: &str, alone: bool) -> bool {
+    if !word.contains('/') {
+        return true;
+    }
+    let bare = word.trim_matches(|c: char| c.is_ascii_punctuation() && c != '/' && c != '.');
+    let parts: Vec<_> = bare.trim_end_matches('.').split('/').collect();
+    let date = parts
+        .iter()
+        .all(|part| part.bytes().all(|c| c.is_ascii_digit()));
+    let most = if alone { 4 } else { 12 };
+    let short = |part: &&str| {
+        !part.is_empty() && part.chars().count() <= most && part.chars().all(char::is_alphanumeric)
+    };
+    parts.len() <= 3 && (date || parts.iter().all(short))
 }
 
 /// Whether a formula string written by a macro is local and safe to include in prose.
 /// Permits Excel operators, R1C1 relative integer offsets (`RC[1]`, `R[-1]C[2]`), and short
 /// public string literals, while blocking external workbook refs (`[other.xlsx]`), hyperlinks,
 /// web/RTD calls, file paths, secrets, and long opaque tokens.
-fn safe_formula(s: &str) -> bool {
+pub(super) fn safe_formula(s: &str) -> bool {
     if !s.starts_with('=')
         || s.len() > 240
         || s.contains(char::REPLACEMENT_CHARACTER)
@@ -317,10 +384,13 @@ impl Values {
                 }
                 ("format", "(", "now" | "date") if file => {
                     let (args, _) = t[1..].arguments();
-                    if args.len() != 3 || args.key(1) != "," || args.key(2) != "string literal" {
+                    let mask = args.arg("", 1);
+                    let now = args.first_arg();
+                    let alone = now.len() == 1 || now.len() == 3 && now.key(1) == "(";
+                    if !alone || mask.len() != 1 {
                         return None;
                     }
-                    let mask = args.raw(2).trim_matches('"');
+                    let mask = mask.raw(0).strip_prefix('"')?.trim_end_matches('"');
                     if !mask.chars().all(|c| "yYdDmMhHnNsS _:-".contains(c)) {
                         return None;
                     }
