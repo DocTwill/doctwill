@@ -109,8 +109,8 @@ pub struct Style<'a> {
     pub rule: bool,
     /// Whether each title has a line of its own. Otherwise ` › ` stands between them.
     pub lines: bool,
-    /// The block of the caption, which can also stand below the table: see [`Titles`].
-    pub caption: Option<usize>,
+    /// The blocks of the caption, which can also stand below the table: see [`Titles::of`].
+    pub caption: &'a [usize],
     /// The names of the columns, where the table goes on with another one and has none itself.
     pub names: Option<&'a [String]>,
 }
@@ -119,7 +119,11 @@ pub struct Style<'a> {
 /// titles of the whole document to find it. For many tables read [`Titles`] once and use
 /// [`titled_pieces`].
 pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Vec<Piece>> {
-    let caption = style.caption.or_else(|| Titles::read(doc).of(at));
+    if !style.caption.is_empty() {
+        return titled_pieces(doc, at, room, style);
+    }
+    let titles = Titles::read(doc);
+    let caption = titles.of(at);
     titled_pieces(doc, at, room, Style { caption, ..style })
 }
 
@@ -1182,7 +1186,7 @@ struct Above {
 
 /// The place in a drawing, and the caption, or else the title over the columns, which a sheet can hold
 /// in a small table of its own.
-fn above(doc: &Document, at: usize, caption: Option<usize>) -> Above {
+fn above(doc: &Document, at: usize, caption: &[usize]) -> Above {
     let table = &doc.tables[at];
     let start = table.start_block;
     let titles: Vec<_> = place(&table.source).into_iter().collect();
@@ -1190,14 +1194,15 @@ fn above(doc: &Document, at: usize, caption: Option<usize>) -> Above {
         titles,
         ..Above::default()
     };
-    if let Some(caption) = caption
-        && let Some(text) = doc.plain_text(caption)
-        && let text = text.trim()
-        && !text.is_empty()
-    {
-        above.titles.push(shorten(text, LABEL));
-        above.caption = (!short(text)).then(|| text.to_owned());
-        above.blocks.push(caption);
+    let mut text = String::new();
+    for line in caption.iter().filter_map(|&block| doc.plain_text(block)) {
+        text.push_str(if text.is_empty() { "" } else { " " });
+        text.push_str(line.trim());
+    }
+    if !text.is_empty() {
+        above.titles.push(shorten(&text, LABEL));
+        above.caption = (!short(&text)).then_some(text);
+        above.blocks.extend(caption);
         return above;
     }
     let block = start.checked_sub(1).map(|i| &doc.blocks[i]);

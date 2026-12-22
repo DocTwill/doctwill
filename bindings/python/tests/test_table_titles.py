@@ -118,9 +118,50 @@ def test_a_sentence_about_a_table_is_no_title(tmp_path):
     assert found == {"Alba": NORTH, "Brest": None, "Corfu": None}
 
 
-def test_a_title_can_have_a_second_line(tmp_path):
+@pytest.mark.parametrize("write", [docx, doc])
+def test_a_title_can_have_a_second_line(tmp_path, write):
+    """The words of the title, or the unit of the values, can stand in the next paragraph."""
     parts = ["Table 1", "Boats in the north", ALBA, "Table 2", "Boats in the south", BREST, TEXT]
-    assert titles(tmp_path, docx(*parts)) == {"Alba": "Table 1", "Brest": "Table 2"}
+    file = write(TEXT, *parts)
+    assert titles(tmp_path, file) == {"Alba": "Table 1", "Brest": "Table 2"}
+    [result] = doctwill.ingest(tmp_path / file[0])
+    texts = "\n".join(chunk["text"] for chunk in result.chunks)
+    order = ["Table 1", "Boats in the north", "Alba", "Table 2", "Boats in the south", "Brest"]
+    assert [texts.count(part) for part in order] == [1] * len(order), texts
+    assert [texts.index(part) for part in order] == sorted(texts.index(part) for part in order)
+
+
+def test_a_rule_below_a_title_is_no_part_of_it(tmp_path):
+    name, data = docx(TEXT, NORTH, "_____", ALBA, TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path)
+    assert any(f"{NORTH}\n| Town | Boats |" in chunk["text"] for chunk in result.chunks)
+
+
+def test_every_passage_of_a_long_table_shows_both_lines_of_its_title(tmp_path):
+    rows = ([f"Alba {i}", f"{i} boats with {i + 2} sails for the way home"] for i in range(200))
+    name, data = docx(TEXT, "Table 1", "Boats in the north", [["Town", "Boats"], *rows], TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path, chunk_size=2048)
+    texts = [chunk["text"] for chunk in result.chunks]
+    parts = [text for text in texts if "| Alba " in text]
+    assert len(parts) > 1 and all(text.count("Table 1 Boats in the north\n") == 1 for text in parts)
+    assert sum(text.count("Boats in the north") for text in texts) == len(parts)
+    # The evidence of the first part names both lines.
+    cited = [s for chunk in result.chunks if "| Alba 0 " in chunk["text"] for s in chunk["evidence"]]
+    assert len(cited) == 3
+
+
+def test_the_note_of_a_table_stands_before_the_title_of_the_next(tmp_path):
+    mark = '<w:r><w:footnoteReference w:id="1"/></w:r>'
+    note = '<w:footnote w:id="1"><w:p><w:r><w:t>Without the ferries.</w:t></w:r></w:p></w:footnote>'
+    body = table([paragraph("Alba"), paragraph(run("12") + mark)])
+    for between in ([NORTH], ["Table 2", "Boats in the north"]):
+        body += "".join(paragraph(line) for line in between) + table([paragraph("Brest"), paragraph("7")])
+        text = doctwill.load_bytes("a.docx", word(body, footnotes=note)).content
+        assert text.index("| Alba") < text.index("Without the ferries") < text.index(between[0]), text
 
 
 def test_a_title_on_the_other_side_than_the_rest(tmp_path):

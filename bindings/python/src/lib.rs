@@ -431,9 +431,13 @@ impl PyDocument {
             .collect();
         view(py, &layout)
     }
-    /// The first block of each table or picture that has a title, with the block of the title.
-    fn _titles(&self) -> Vec<(usize, usize)> {
-        self.titles().pairs.clone()
+    /// The first block of each table or picture that has a title, with the block of the title and that
+    /// of a short line between the title and its table.
+    fn _titles(&self) -> Vec<(usize, usize, Option<usize>)> {
+        let pairs = self.titles().pairs.iter();
+        pairs
+            .map(|pair| (pair.shown, pair.title, pair.line))
+            .collect()
     }
     fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
         let table = self
@@ -513,7 +517,7 @@ impl PyDocument {
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
-    /// those of the table, and those of the sheet or file. `caption` is the block of the caption
+    /// those of the table, and those of the sheet or file. `caption` holds the blocks of the caption
     /// and `names` the names of the columns, where the caller knows them. With `lines`, each title
     /// above the rows has a line of its own.
     #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, caption=None, names=None, lines=false))]
@@ -526,14 +530,16 @@ impl PyDocument {
         lead: &str,
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
-        caption: Option<usize>,
+        caption: Option<Vec<usize>>,
         names: Option<Vec<String>>,
         lines: bool,
     ) -> PyResult<Vec<TablePassage>> {
         let doc = &self.0;
         let mut local = token_count::Counter::default();
         let shared = counter.as_deref_mut().unwrap_or(&mut local);
-        let caption = caption.or_else(|| self.titles().of(table));
+        let caption = caption
+            .as_deref()
+            .unwrap_or_else(|| self.titles().of(table));
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);

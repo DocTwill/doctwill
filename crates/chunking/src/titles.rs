@@ -6,16 +6,27 @@
 use crate::same_area;
 use doctwill_core::{
     Document, Kind, Source, Table,
-    titles::{Named, caption, title},
+    titles::{Named, caption, is_line, title},
 };
 use std::collections::{HashMap, HashSet};
 
 /// The titles of a document. Each belongs to one table or picture, and none of these has two.
 #[derive(Debug, Default)]
 pub struct Titles {
-    tables: Vec<Option<usize>>,
-    /// The first block of a table or a picture with the block of its title, in the order of the document.
-    pub pairs: Vec<(usize, usize)>,
+    tables: Vec<Vec<usize>>,
+    /// In the order of the document.
+    pub pairs: Vec<Pair>,
+}
+
+/// A title and what it names, as blocks of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pair {
+    /// The first block of a table, or a picture.
+    pub shown: usize,
+    pub title: usize,
+    /// A short line between the title and its table: the words of a title that says "Table 3" alone,
+    /// or the unit of the values.
+    pub line: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +49,7 @@ enum Part {
 
 struct Place<'a> {
     part: Part,
-    /// Its first block. A picture without words has none.
+    /// Its first block, if it says anything: not that of a picture without words or of a rule.
     block: Option<usize>,
     /// The number of its element, where the format has these.
     element: Option<usize>,
@@ -58,15 +69,13 @@ impl Place<'_> {
 
 /// How far from a title a table of its own can stand, in paragraphs.
 const FAR: usize = 3;
-/// The most signs of a line that belongs to a title.
-const LINE: usize = 200;
 /// The most bytes of a table that holds nothing but letters.
 const FRAME: usize = 2000;
 
 impl Titles {
     pub fn read(doc: &Document) -> Self {
         let mut titles = Self {
-            tables: vec![None; doc.tables.len()],
+            tables: vec![Vec::new(); doc.tables.len()],
             pairs: Vec::new(),
         };
         if !doc.blocks.iter().any(|block| block.kind == Kind::Caption) {
@@ -96,34 +105,49 @@ impl Titles {
         }
         // A chart says itself what it shows.
         for (&table, &line) in &charts.lines {
-            if titles.tables[table].is_none() {
-                titles.tables[table] = Some(line);
-                titles.pairs.push((doc.tables[table].start_block, line));
+            if titles.tables[table].is_empty() {
+                titles.add(doc, table, line, None);
             }
         }
         titles.pairs.sort_unstable();
         titles
     }
 
-    fn give(&mut self, doc: &Document, charts: &Charts, places: &[Place], title: usize, at: usize) {
+    fn give(&mut self, doc: &Document, charts: &Charts, places: &[Place], from: usize, at: usize) {
         let place = &places[at];
-        let Some(title) = places[title].block else {
+        let Some(title) = places[from].block else {
             return;
         };
-        let mut give = |table: usize| {
-            self.tables[table] = Some(title);
-            self.pairs.push((doc.tables[table].start_block, title));
-        };
+        let between = places.get(from + 1).filter(|_| from + 2 == at);
+        let line = between.filter(|between| between.part == Part::Line);
+        let line = line.and_then(|line| line.block);
         match place.part {
-            Part::Table(table) | Part::Frame(table) => give(table),
-            Part::Picture(Some(first)) => charts.tables[&first].iter().copied().for_each(give),
-            _ => self.pairs.extend(place.block.map(|block| (block, title))),
+            Part::Table(table) | Part::Frame(table) => self.add(doc, table, title, line),
+            Part::Picture(Some(first)) => {
+                for &table in &charts.tables[&first] {
+                    self.add(doc, table, title, line);
+                }
+            }
+            _ => self.pairs.extend(place.block.map(|shown| Pair {
+                shown,
+                title,
+                line: None,
+            })),
         }
     }
 
-    /// The block with the title of `doc.tables[at]`.
-    pub fn of(&self, at: usize) -> Option<usize> {
-        self.tables.get(at).copied().flatten()
+    fn add(&mut self, doc: &Document, table: usize, title: usize, line: Option<usize>) {
+        self.tables[table] = [title].into_iter().chain(line).collect();
+        self.pairs.push(Pair {
+            shown: doc.tables[table].start_block,
+            title,
+            line,
+        });
+    }
+
+    /// The blocks of the title of `doc.tables[at]`. None for a table without a title.
+    pub fn of(&self, at: usize) -> &[usize] {
+        self.tables.get(at).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -412,8 +436,10 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
                 {
                     continue;
                 }
-                Kind::Text if text.chars().nth(LINE).is_none() && !text.starts_with("- ") => {
-                    Part::Line
+                Kind::Text if is_line(text) => {
+                    let says = text.contains(char::is_alphanumeric);
+                    place(Part::Line, says.then_some(at), element, &block.source);
+                    continue;
                 }
                 _ => Part::Other,
             }

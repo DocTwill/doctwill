@@ -235,6 +235,13 @@ const JOINS: [char; 6] = ['.', '-', '\u{2011}', '–', '\u{2212}', '/'];
 /// sentence.
 const STOPS: [char; 7] = ['。', '．', '｡', '।', '॥', '۔', '։'];
 
+/// Whether a paragraph below a title is short enough to belong to it: the second line of the title,
+/// or the unit of the values.
+pub fn is_line(text: &str) -> bool {
+    const SIGNS: usize = 200;
+    text.chars().nth(SIGNS).is_none() && !text.starts_with("- ")
+}
+
 /// What a paragraph numbers that is the title of a table, a picture or the like, and the words of the
 /// title. None for a sentence such as "Table 2 shows the costs", and none for an entry in a list of
 /// tables, which ends with the number of a page. The marks of Markdown can stand around it.

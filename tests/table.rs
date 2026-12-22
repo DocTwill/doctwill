@@ -488,7 +488,7 @@ fn a_caller_can_give_the_caption_and_the_names() {
         lead: "Yards",
         rule: true,
         lines: true,
-        caption: Some(below),
+        caption: &[below],
         names: Some(&doc.tables[0].headers),
     };
     let pieces = table_pieces(&doc, 1, &room, style).unwrap();

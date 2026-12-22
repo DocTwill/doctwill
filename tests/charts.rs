@@ -1376,6 +1376,39 @@ fn tables_and_charts_in_word_have_their_own_titles() {
     }
 }
 
+/// "Table 1" can stand alone, with its words in the next paragraph. The table shows both above its
+/// rows, in this order, and no passage has them after it. The same holds for a title below its table.
+#[test]
+fn a_table_shows_all_of_its_title_above_its_rows() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let row = |cells: [&str; 2]| {
+        let cells = cells.map(|text| format!("<w:tc>{}</w:tc>", line(text)));
+        format!("<w:tr>{}</w:tr>", cells.concat())
+    };
+    let table = format!(
+        "<w:tbl>{}{}</w:tbl>",
+        row(["Town", "Boats"]),
+        row(["Alba", "5"])
+    );
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let two = [line("Table 1"), line("Boats in the north"), table.clone()].concat();
+    let below = [table, line("Table 1: Boats in the north")].concat();
+    for (body, title) in [
+        (two, "Table 1 Boats in the north"),
+        (below, "Table 1: Boats in the north"),
+    ] {
+        let doc = word(&[text.clone(), body, text.clone()].concat(), &[]).load("lines.docx");
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        let at = texts.iter().position(|text| text.contains("Alba")).unwrap();
+        assert!(texts[at].starts_with(title), "{texts:?}");
+        let later = texts[at + 1..].concat();
+        assert!(!later.contains("Boats in the north"), "{texts:?}");
+        let counted = texts.iter().filter(|text| text.contains("The boats were"));
+        assert_eq!(counted.count(), 2);
+    }
+}
+
 /// One chart without values that a document shows many times, each with a title.
 #[test]
 fn many_charts_without_values_and_their_titles_take_bounded_time() {
@@ -1397,12 +1430,7 @@ fn many_charts_without_values_and_their_titles_take_bounded_time() {
         let quick = start.elapsed().as_millis() < 1500;
         // Each title stands right below its chart.
         assert_eq!(titles.pairs.len(), MANY);
-        assert!(
-            titles
-                .pairs
-                .iter()
-                .all(|&(shown, title)| title == shown + 1)
-        );
+        assert!(titles.pairs.iter().all(|pair| pair.title == pair.shown + 1));
         quick
     };
     assert!((0..5).any(quick));

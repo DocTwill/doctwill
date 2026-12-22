@@ -461,14 +461,15 @@ pub(super) fn is_caption(text: &str) -> bool {
     titles::title(text).is_some_and(|(named, _)| named != Named::Text)
 }
 
-/// After which blocks a note has to wait: a caption, its table or picture and the
-/// blank lines between them stay together. A caption between two tables names the
-/// one below it. The shared reader puts a picture behind its own paragraph.
+/// After which blocks a note has to wait: a caption, its table or picture, a short
+/// line between them and the blank lines stay together. A caption between two tables
+/// names the one below it. The shared reader puts a picture behind its own paragraph.
 pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
     #[derive(Clone, Copy, PartialEq)]
     enum Part {
         Caption,
         Shown,
+        Line,
         Other,
     }
     let mut holds = vec![false; elements.len()];
@@ -485,6 +486,8 @@ pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
                     }
                     if captions(element).unwrap_or_else(|| is_caption(text)) {
                         Part::Caption
+                    } else if titles::is_line(text) {
+                        Part::Line
                     } else {
                         Part::Other
                     }
@@ -495,11 +498,16 @@ pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
             Some((at, part))
         })
         .collect();
+    let part = |i: usize| parts.get(i).map(|(_, part)| *part);
+    let shows = |i: usize| part(i) == Some(Part::Shown);
+    // Whether the caption at this place names what stands below it.
+    let below = |i: usize| shows(i + 1) || part(i + 1) == Some(Part::Line) && shows(i + 2);
     for (i, pair) in parts.windows(2).enumerate() {
-        let below = parts.get(i + 2).map(|(_, part)| *part);
         let together = match (pair[0].1, pair[1].1) {
             (Part::Caption, Part::Shown) => true,
-            (Part::Shown, Part::Caption) => below != Some(Part::Shown),
+            (Part::Caption, Part::Line) => below(i),
+            (Part::Line, Part::Shown) => i > 0 && part(i - 1) == Some(Part::Caption),
+            (Part::Shown, Part::Caption) => !below(i + 1),
             _ => false,
         };
         if together {

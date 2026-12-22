@@ -96,6 +96,8 @@ class DocumentGraph:
     # page shows only in its text.
     _tables = ()
     _shown = {}  # noqa: RUF012
+    # By the ID of a table, the short line between its title and itself.
+    _lines = {}  # noqa: RUF012
 
     def __getstate__(self):
         """The native document stays in its process. Without it, tables are cut like their text."""
@@ -247,6 +249,10 @@ class DocumentGraph:
             if lookup[k].text and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
+        # A table that the native code cuts shows the line below its title, too.
+        cut = {k for k in self._lines if k in captions and self._table(lookup[k])}
+        under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
+        attached.update(b.id for b in under.values())
         if pack_neighbors:
             titles = self._titles(captions, attached)
             captions.update(titles)
@@ -430,14 +436,17 @@ class DocumentGraph:
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
             if b.kind == "table" and self._table(b):
-                caption = captions.get(b.id)
-                parts = self._cut_table(b, heading, lookup, max_size, measure, caption, naming.get(b.id))
+                title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
+                parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
-                if caption and caption.id not in shown:
-                    whole = _split(caption.text, "", max_size, measure)
-                    parts[:0] = [LayoutChunk(t, [caption.id], [caption.source], b.parent, 0) for t in whole]
+                parts[:0] = [
+                    LayoutChunk(text, [t.id], [t.source], b.parent, 0)
+                    for t in title
+                    if t.id not in shown
+                    for text in _split(t.text, "", max_size, measure)
+                ]
                 for part in parts:
                     part.index = len(chunks)
                     chunks.append(part)
@@ -611,22 +620,23 @@ class DocumentGraph:
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
         return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
 
-    def _cut_table(self, b, lead, lookup, max_size, measure, caption=None, names=None):
+    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
-        cites what it shows from above the table, such as a caption or a title in a table of its own. `names`
-        is the ID of the part that names the columns of a later part."""
+        cites what it shows from above the table, such as a caption or a title in a table of its own. `title`
+        holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part."""
         count = None if getattr(measure, "_byte_bound", False) else measure
         native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
         if self._numbers is not None:
             names = names and self._table(lookup[names])["headers"]
-            beside = {"lines": True, "caption": caption and self._numbers[caption.id], "names": names}
+            blocks = [self._numbers[t.id] for t in title]
+            beside = {"lines": True, "caption": blocks or None, "names": names}
         if index is None:
             from ._native import _page_table
 
             # The caption is the first block of a document that holds nothing else but the table.
-            native, index = _page_table(b.text, caption and caption.text), 0
-            if caption:
-                ids, beside["caption"] = {0: caption.id}, 0
+            native, index = _page_table(b.text, title[0].text if title else None), 0
+            if title:
+                ids, beside["caption"] = {0: title[0].id}, [0]
         parts = native._table_passages(
             index, max_size, lead, count, getattr(measure, "_counter", None), **beside
         )
@@ -1059,9 +1069,12 @@ def _pages(graph, path, ocr, native=None):
 def _link_titles(graph, native, ids):
     """Give each table and picture its title. Which one that is, above it or below, the reader tells from all
     titles of the document."""
-    for shown, title in native._titles():
+    graph._lines = {}
+    for shown, title, line in native._titles():
         if shown in ids and title in ids:
             graph.link(ids[shown], "caption", ids[title])
+            if line in ids:
+                graph._lines[ids[shown]] = ids[line]
 
 
 def _word_pages(graph, path):
