@@ -509,8 +509,8 @@ fn paragraph<'a>(
     }
     let from = known.partition_point(|(key, _)| key.as_str() < start);
     let alike = known[from..].iter().take(ALIKE);
-    let mut alike = alike.take_while(|(key, _)| key.starts_with(start));
-    alike.find_map(|(key, text)| {
+    let alike = alike.take_while(|(key, _)| key.starts_with(start));
+    let fitting = alike.filter_map(|(key, text)| {
         let (mut rest, mut line, mut count) = (key.as_str(), first.as_str(), 1);
         loop {
             let (start, hyphen) = line.split_at(stem(line));
@@ -525,7 +525,9 @@ fn paragraph<'a>(
                 return None;
             }
         }
-    })
+    });
+    // The longest one that fits.
+    fitting.reduce(|a, b| if b.1 > a.1 { b } else { a })
 }
 
 fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
@@ -758,7 +760,12 @@ pub(super) fn recover(
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
     let painted = painted();
-    let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
+    let mut known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
+    // A title that only the first view has whole is not written in pieces.
+    let whole = known[1].iter().filter(|(_, line)| line.starts_with('#'));
+    let whole: Vec<_> = whole.cloned().collect();
+    known[0].extend(whole);
+    known[0].sort();
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
     // The lines above the first row with columns are none of the table.
@@ -943,6 +950,21 @@ fn preserves_runs(before: &str, after: &str, lines: &[(String, String)]) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_longest_paragraph_that_fits_is_taken() {
+        let line = |text: &str| (bare(text), text.to_owned());
+        let lines = ["Debts of the Towns", "Northern Districts", "1,137 1,168"].map(line);
+        let known = paragraphs(
+            "# Debts of the Towns\n# Debts of the Towns Northern Districts\n\
+             # Debts of the Towns Northern Districts of 1997",
+        );
+        let title = "# Debts of the Towns Northern Districts";
+        assert_eq!(paragraph(&lines, &known), Some((title, 2)));
+        // The other lines are not there.
+        let title = "# Debts of the Towns";
+        assert_eq!(paragraph(&lines[..1], &known), Some((title, 1)));
+    }
 
     #[test]
     fn a_number_made_of_two_lines_is_not_missed() {
