@@ -2,7 +2,7 @@
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
 use crate::inline::{self, Marks, Span};
-use doctwill_core::{Document, Format, Kind, Result, Source, Table};
+use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -460,9 +460,16 @@ impl<'a> Walker<'a> {
             }
             Kind::Image => {
                 self.close();
-                self.items.push(Item::Figure {
-                    spans: self.spans(text),
-                    size: picture_size(text),
+                self.items.push(match described(text) {
+                    // The sign of a picture holds the words themselves, without marks.
+                    Some(words) => Item::Figure {
+                        spans: inline::spans(words, Marks::None),
+                        size: None,
+                    },
+                    None => Item::Figure {
+                        spans: self.spans(text),
+                        size: picture_size(text),
+                    },
                 });
             }
             Kind::Ocr | Kind::Caption => {

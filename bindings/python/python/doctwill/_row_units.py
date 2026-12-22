@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from ._convert import DEFAULT_SIZE
-from ._index import passage, shared
+from ._index import passage, shared, unsigned
 from ._native import _table_values
 from ._units import NAMES, UNIT, counter, units
 from .structure import rule_names
@@ -160,12 +160,13 @@ def _row_units(table, prefix, names, rows):
     """The first row includes any title, the column names and the rule. Later rows repeat the names."""
     lines = table.text.split("\n")
     heading = table.heading + "\n" if table.heading else ""
+    searched = unsigned(heading, table.packet._headings)
     first, cited, last = table.cited
     units = []
     at = len(names) + len(lines[-len(rows) - 1]) + 2
     for body, row in zip(rows, lines[-len(rows) :], strict=True):
         start, at = at, at + len(row) + 1
-        index = heading + prefix + body
+        index = searched + prefix + body
         if not units:
             units.append((index, table.start, table.start + at - 1, first, table.heading))
         elif len(units) < len(rows) - 1:

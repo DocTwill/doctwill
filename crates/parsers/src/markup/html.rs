@@ -9,6 +9,7 @@ use crate::services::Session;
 use doctwill_core::{
     Builder, Error, Format, Kind, Limits, Result, Source, invalid,
     marks::{Place, markdown},
+    scripts,
 };
 use htmd::{
     Element, HtmlToMarkdown,
@@ -287,7 +288,8 @@ impl Reader {
             );
             &skipping
         };
-        let mut text = converter.convert(&tree)?;
+        let text = converter.convert(&tree)?;
+        let mut text = scripts::tagged(&text).into_owned();
         // A hint where a word may break is not part of the word.
         if text.contains('\u{ad}') {
             text = text.replace('\u{ad}', "");

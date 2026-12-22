@@ -30,6 +30,17 @@ impl Unit {
     }
 }
 
+/// How many lines of text stand beside another column of text. A page has few
+/// blocks of text, and the first ones say enough of one with more.
+pub(super) fn beside(units: &[Unit]) -> usize {
+    let columns: Vec<&Unit> = units.iter().filter(|u| u.prose()).take(256).collect();
+    let lines = columns.iter().map(|u| {
+        let next = columns.iter().map(|v| u.beside(v)).fold(0., f32::max);
+        (u.lines as f32 * (next / u.rect.height).min(1.)) as usize
+    });
+    lines.sum::<usize>() / 2
+}
+
 fn parallel(units: &[Unit]) -> bool {
     let prose: Vec<_> = units.iter().filter(|u| u.prose()).take(200).collect();
     prose

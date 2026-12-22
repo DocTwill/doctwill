@@ -880,6 +880,7 @@ dependencies = [
  "byteorder",
  "bytes",
  "cbc 0.2.1",
+ "doctwill-core",
  "encoding_rs",
  "fast_image_resize",
  "fax 0.3.0",

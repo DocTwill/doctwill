@@ -252,7 +252,7 @@ def test_the_number_of_a_slide_is_no_part_of_the_last_item(tmp_path):
 
 def test_a_heading_in_large_type_below_a_list_stays_a_heading(tmp_path):
     lines = [(110, "•", "Barns of the north"), (110, "•", "Barns of the south"), (80, "", "Farms of Elsdon")]
-    assert "# Farms of Elsdon" in slide(tmp_path, lines, font="Helvetica").split("\n")
+    assert "## Farms of Elsdon" in slide(tmp_path, lines, font="Helvetica").split("\n")
 
 
 @pytest.mark.parametrize("below", ["", "Goals and targets"])

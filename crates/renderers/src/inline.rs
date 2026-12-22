@@ -5,7 +5,10 @@
 //! and `<sub>`, autolinks and character references. Anything else stays text, character for
 //! character, so no word is lost. The closing marks are indexed once per text,
 //! so finding a closer is a binary search whatever the input. Stars pair by the rules of CommonMark.
-use doctwill_core::marks::flanks;
+use doctwill_core::{
+    marks::flanks,
+    scripts::{self, Script},
+};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,17 +85,34 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
         .collect()
 }
 
-/// The characters a reader sees, without marks: for plain text and for comparisons.
-pub fn plain(spans: &[Span<'_>], out: &mut String) {
+/// The characters a reader sees, without the signs of Markdown. Raised and lowered text has its plain
+/// form, as `10³` would read `103` without its tags.
+pub fn plain(spans: &[Span<'_>]) -> String {
+    let mut out = String::new();
+    flat(spans, &mut out);
+    match scripts::plain(&out) {
+        Cow::Owned(plain) => plain,
+        Cow::Borrowed(_) => out,
+    }
+}
+
+fn flat(spans: &[Span<'_>], out: &mut String) {
     for span in spans {
         match span {
             Span::Text(t) | Span::Code(t) => out.push_str(t),
-            Span::Strong(inner) | Span::Emphasis(inner) | Span::Script { text: inner, .. } => {
-                plain(inner, out)
+            Span::Strong(inner) | Span::Emphasis(inner) => flat(inner, out),
+            Span::Script { raised, text } => {
+                let [open, close] = match raised {
+                    true => Script::Raised.marks(),
+                    false => Script::Lowered.marks(),
+                };
+                out.push_str(open);
+                flat(text, out);
+                out.push_str(close);
             }
             Span::Link { href, text } => {
                 let start = out.len();
-                plain(text, out);
+                flat(text, out);
                 let shown = &out[start..];
                 if !href.is_empty() && shown.trim() != href.trim() && !href.starts_with('#') {
                     out.push_str(" (");
@@ -593,9 +613,7 @@ mod tests {
     use super::*;
 
     fn flat(text: &str) -> String {
-        let mut out = String::new();
-        plain(&spans(text, Marks::Markdown), &mut out);
-        out
+        plain(&spans(text, Marks::Markdown))
     }
 
     #[test]
@@ -624,8 +642,12 @@ mod tests {
             "unclosed **bold and [link"
         );
         assert_eq!(flat("price (in USD) [note]"), "price (in USD) [note]");
-        assert_eq!(flat("m<sup>2</sup> and H<sub>2</sub>O"), "m2 and H2O");
-        assert_eq!(flat("<sup>a</sup> Note, <sup>open"), "a Note, <sup>open");
+        assert_eq!(flat("m<sup>2</sup> and H<sub>2</sub>O"), "m² and H₂O");
+        assert_eq!(
+            flat("10<sup>**3**</sup>, the 7<sup>th</sup>"),
+            "10³, the 7th"
+        );
+        assert_eq!(flat("<sup>a</sup> Note, <sup>open"), "^(a) Note, <sup>open");
     }
 
     #[test]

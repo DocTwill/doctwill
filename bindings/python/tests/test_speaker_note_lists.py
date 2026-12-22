@@ -76,7 +76,7 @@ def heard(path):
     (item,) = doctwill.ingest(path)
     text = "\n".join(packet["text"] for packet in item.chunks)
     title, _, notes = text.partition("\nNotes\n")
-    assert title == "Zeitplan"
+    assert title.removeprefix("## ") == "Zeitplan"
     assert "Notes" not in doctwill.load(path).content
     assert text == "\n".join(packet["text"] for packet in doctwill.convert(path, to="chunks"))
     return notes.splitlines(), item
@@ -167,7 +167,7 @@ def test_a_hidden_shape_of_a_page_of_notes_says_nothing(tmp_path):
 
     path = talk(tmp_path, line("SEEN", BULLET), change=lambda xml: beside(xml).replace("SEEN", ""))
     (item,) = doctwill.ingest(path)
-    assert [packet["text"] for packet in item.chunks] == ["Zeitplan"]
+    assert [packet["text"] for packet in item.chunks] == ["## Zeitplan"]
     assert item.hidden_content == doctwill.load(path).metadata["hidden_content"] == {"shapes": 1}
 
     # Two trees of shapes leave open which of them the page shows.
@@ -176,7 +176,7 @@ def test_a_hidden_shape_of_a_page_of_notes_says_nothing(tmp_path):
         return beside(xml).replace("</p:spTree>", "</p:spTree>" + tree).replace("SEEN", "LEAK")
 
     (item,) = doctwill.ingest(talk(tmp_path, line("SEEN", BULLET), change=twice))
-    assert [packet["text"] for packet in item.chunks] == ["Zeitplan"]
+    assert [packet["text"] for packet in item.chunks] == ["## Zeitplan"]
     assert any("notesSlide1.xml: it hides something" in warning for warning in item.warnings)
 
 

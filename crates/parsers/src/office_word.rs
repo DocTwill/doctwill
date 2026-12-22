@@ -32,6 +32,8 @@ pub(super) struct Found {
     pub lost: Vec<String>,
     /// Inline `<w:altChunk>` parts queued for native parsing at render time.
     pub chunks: super::altchunk::Chunks,
+    /// Which styles hide their text.
+    pub styles: crate::word_pictures::Styles,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -111,6 +113,10 @@ pub(super) fn prepare(
     });
     rewritten |= lifted.is_some();
     let xml = lifted.unwrap_or(xml);
+    found.styles = crate::word_pictures::Styles::read(package);
+    let concealed = super::heads::conceal(&xml, &found.styles);
+    rewritten |= concealed.is_some();
+    let xml = concealed.unwrap_or(xml);
     // Paragraphs that Word does not show run into the next one.
     let joined = super::marks::join(&xml, &mut found.hidden);
     rewritten |= joined.is_some();
@@ -157,6 +163,9 @@ pub(super) fn prepare(
         } else {
             package::splice(&xml, links)
         };
+        let concealed = super::heads::conceal(&xml, &found.styles);
+        changed |= concealed.is_some();
+        let xml = concealed.unwrap_or(xml);
         super::marks::join(&xml, &mut found.hidden);
         notes::refer(&xml, &mut referred);
         if changed {

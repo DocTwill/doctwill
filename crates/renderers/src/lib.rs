@@ -3,6 +3,7 @@
 use doctwill_core::{
     Builder, Kind, Result, Source,
     marks::{self, Place},
+    scripts,
 };
 
 pub mod inline;
@@ -10,20 +11,41 @@ pub mod outline;
 mod output;
 pub use output::{Output, render};
 
-/// The words of a file in a row of pipes. Only a sign that would mean something there is written in
-/// another way, so that `R&D` and `C:\new` read as they are.
-fn cell(out: &mut Builder, text: &str) -> Result<()> {
-    if marks::fits(text) {
-        return out.append(text);
+/// Writes a text so that it stays the text of one cell, in an HTML row or between bars. The marks of
+/// [`scripts`] around its raised and lowered text become tags. Between bars only a sign that would mean
+/// something there is written in another way, so that `R&D` and `C:\new` read as they are.
+fn cell(out: &mut Builder, text: &str, html: bool) -> Result<()> {
+    if !html {
+        return match marks::fits(text) {
+            true => out.append(text),
+            false => escaped(out, &marks::markdown(text, Place::Inside), html),
+        };
     }
-    let text = marks::markdown(text, Place::Inside);
+    if !marks::marked(text) {
+        return escaped(out, text, html);
+    }
+    for (script, part) in scripts::parts(&scripts::settled(&marks::unmarked(text))) {
+        let [open, close] = script.map_or([""; 2], scripts::Script::tags);
+        out.append(open)?;
+        escaped(out, part, html)?;
+        out.append(close)?;
+    }
+    Ok(())
+}
+
+fn escaped(out: &mut Builder, text: &str, html: bool) -> Result<()> {
     let mut at = 0;
     // No byte of a longer character looks like one of these.
     let bytes = text.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         let replacement = match byte {
-            b'|' => "\\|",
+            b'|' if !html => "\\|",
+            b'>' if html => "&gt;",
+            b'<' if html => "&lt;",
+            b'&' if html => "&amp;",
             b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
+            // The space keeps words apart for readers that only drop the tags.
+            b'\r' | b'\n' if html => "<br> ",
             b'\r' | b'\n' => "<br>",
             _ => continue,
         };
@@ -50,7 +72,7 @@ pub fn table_row<'a>(
     let mut n = 0;
     for text in fields {
         out.append(" ")?;
-        cell(out, text)?;
+        cell(out, text, false)?;
         out.append(" |")?;
         n += 1;
     }
@@ -79,6 +101,7 @@ mod header;
 pub use header::Header;
 
 use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
+use std::borrow::Cow;
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
 /// cover empty cells only, except for spreadsheet cells hidden by an explicit merge.
@@ -139,24 +162,39 @@ impl Grid {
         self.declared = count;
     }
 
+    /// The raised and lowered text of a cell stands between the marks of [`scripts`], and each mark of
+    /// a link between those of [`marks`]. The names and values of the table have the plain form.
     pub fn row(&mut self, out: &mut Builder, fields: &[String], source: Source) -> Result<()> {
+        if !fields.iter().any(|text| marks::marked(text)) {
+            return self.write(out, fields, fields, source);
+        }
+        let settled = |text: &String| match scripts::marked(text) {
+            // A mark at the end of a cell can hide a blank behind the text.
+            true => scripts::settled(text).trim().to_owned(),
+            false => text.clone(),
+        };
+        let fields: Vec<_> = fields.iter().map(settled).collect();
+        let plain = (fields.iter()).map(|text| marks::words(text).into_owned());
+        self.write(out, &fields, &plain.collect::<Vec<_>>(), source)
+    }
+
+    fn write(
+        &mut self,
+        out: &mut Builder,
+        fields: &[String],
+        plain: &[String],
+        source: Source,
+    ) -> Result<()> {
         let table = &mut self.table;
         self.row += 1;
         if self.row > table.rows || fields.len() > table.columns {
             return Err(invalid("table dimensions changed"));
         }
         let header = self.row == 1;
-        // The marks of links are part of the text that a cell gives, but not what says so.
-        let bare = fields.iter().any(|field| marks::marked(field));
-        let bare: Option<Vec<String>> = bare.then(|| {
-            let parts = fields.iter().map(|field| marks::parts(field).0);
-            parts.map(Into::into).collect()
-        });
-        let words = bare.as_deref().unwrap_or(fields);
         if table.merges.is_empty() {
-            self.header.row(words.iter().map(String::as_str));
+            self.header.row(plain.iter().map(String::as_str));
             if let Some(cells) = &mut table.cells {
-                for (c, value) in words.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                for (c, value) in plain.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
                     cells.push(doctwill_core::TableCell::single(self.row, c + 1, value));
                 }
             }
@@ -198,7 +236,7 @@ impl Grid {
         // What stands below a merged cell names no column either.
         let mut shown = Vec::with_capacity(fields.len());
         for c in 0..table.columns {
-            let value = words.get(c).map_or("", String::as_str);
+            let value = fields.get(c).map_or("", String::as_str);
             let anchor = table
                 .merges
                 .get(self.next_merge)
@@ -224,7 +262,8 @@ impl Grid {
                 shown.push("");
                 continue;
             }
-            shown.push(value);
+            let text = plain.get(c).map_or("", String::as_str);
+            shown.push(text);
             if !markdown {
                 out.append(if self.row <= self.header_rows {
                     "<th"
@@ -261,13 +300,13 @@ impl Grid {
                     column: c + 1,
                     rowspan: anchor.map_or(1, |m| m.rowspan),
                     colspan: anchor.map_or(1, |m| m.colspan),
-                    text: value.to_owned(),
+                    text: text.to_owned(),
                     value: None,
                 });
             }
             if markdown {
                 out.append(" ")?;
-                cell(out, fields.get(c).map_or("", String::as_str))?;
+                cell(out, value, false)?;
                 if anchor.is_some() {
                     out.append(" ⊕")?;
                 }
@@ -275,14 +314,7 @@ impl Grid {
                 continue;
             }
             out.append(">")?;
-            let escaped = value
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace("\r\n", "\n")
-                // The space keeps words apart for readers that only drop the tags.
-                .replace(['\n', '\r'], "<br> ");
-            out.append(&escaped)?;
+            cell(out, value, true)?;
             out.append(if self.row <= self.header_rows {
                 "</th>"
             } else {
@@ -359,8 +391,14 @@ pub fn headed_grid(
         // The tiers are inferred from the same cells as the metadata.
         // They are not a declaration by the file.
         let merges = &grid.table.merges;
-        grid.header_rows = header::group_depth(fields, merges, width)
-            .or_else(|| header::titled_depth(fields, merges, width))
+        let mut plain = Cow::Borrowed(fields);
+        if fields.iter().flatten().any(|text| marks::marked(text)) {
+            for text in plain.to_mut().iter_mut().flatten() {
+                *text = marks::words(text).into_owned();
+            }
+        }
+        grid.header_rows = header::group_depth(&plain, merges, width)
+            .or_else(|| header::titled_depth(&plain, merges, width))
             .unwrap_or(1);
     }
     for row in fields {
@@ -469,11 +507,16 @@ mod drawable_tests {
         }
         for text in texts {
             let mut out = builder();
-            cell(&mut out, &text).unwrap();
+            cell(&mut out, &text, false).unwrap();
             let row = format!("| {} |", out.doc.content);
-            let plain = text.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
-            let plain = format!("| {} |", plain.replace('|', "\\|"));
-            assert_eq!(out.doc.plain_rows(&row), plain, "{text:?}");
+            let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+            let plain = lines.replace('\n', "<br>").replace('|', "\\|");
+            assert_eq!(out.doc.plain_rows(&row), format!("| {plain} |"), "{text:?}");
+            let mut out = builder();
+            cell(&mut out, &text, true).unwrap();
+            let shown = lines.replace('&', "&amp;").replace('<', "&lt;");
+            let shown = shown.replace('>', "&gt;").replace('\n', "<br> ");
+            assert_eq!(out.doc.content, shown, "{text:?}");
         }
         for (text, shown) in [
             ("R&D < 5", "R&D < 5"),
@@ -484,9 +527,63 @@ mod drawable_tests {
             ("one\r\ntwo\rthree\nfour", "one<br>two<br>three<br>four"),
         ] {
             let mut out = builder();
-            cell(&mut out, text).unwrap();
+            cell(&mut out, text, false).unwrap();
             assert_eq!(out.doc.content, shown);
         }
+    }
+
+    #[test]
+    fn raised_and_lowered_text_has_tags_in_its_cell_and_a_plain_form_as_a_value() {
+        use scripts::Script::{Lowered, Raised};
+        let cells = |last: String| {
+            vec![
+                vec![
+                    "Substance".into(),
+                    format!("Area, km{}", Raised.mark("2")),
+                    "n".into(),
+                ],
+                vec![
+                    format!("CO{} & <x>", Lowered.mark("2")),
+                    format!("1,234{}", Raised.mark("a")),
+                    last,
+                ],
+            ]
+        };
+        let row = r"| CO<sub>2</sub> & \<x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
+        let mut out = builder();
+        out.include_table_cells = true;
+        let source = || Source::Element { element: 1 };
+        grid(
+            &mut out,
+            &cells(format!("10{}", Raised.mark("3\t"))),
+            vec![],
+            source(),
+        )
+        .unwrap();
+        assert!(
+            out.doc
+                .content
+                .contains("| Substance | Area, km<sup>2</sup> | n |")
+        );
+        assert!(out.doc.content.contains(row), "{}", out.doc.content);
+        let table = &out.doc.tables[0];
+        assert_eq!(table.headers, ["Substance", "Area, km²", "n"]);
+        let texts: Vec<_> = table
+            .cells
+            .iter()
+            .flatten()
+            .map(|cell| cell.text.as_str())
+            .collect();
+        assert_eq!(texts[3..], ["CO₂ & <x>", "1,234^(a)", "10³"]);
+        // The same in a table with merged cells, where the text can hold a sign of HTML.
+        let mut out = builder();
+        let merges = vec![merge(1, 1, 1, 2)];
+        let mut fields = cells("a>b".into());
+        fields[0][1].clear();
+        grid(&mut out, &fields, merges, source()).unwrap();
+        let cell = "CO<sub>2</sub> &amp; &lt;x&gt;</td>";
+        assert!(out.doc.content.contains(cell), "{}", out.doc.content);
+        assert!(out.doc.content.contains(">1,234<sup>a</sup></td>"));
     }
 
     fn rows(cells: &[&[&str]]) -> Vec<Vec<String>> {

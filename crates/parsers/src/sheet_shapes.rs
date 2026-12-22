@@ -14,7 +14,7 @@ use quick_xml::{Reader, events::Event};
 use roxmltree::{Node, NodeId};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::{Cursor, Read, Seek},
+    io::{Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -613,7 +613,7 @@ pub(super) fn read(
         };
         let zip = match &mut zip {
             Some(zip) => zip,
-            none => none.insert(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?),
+            none => none.insert(ZipArchive::new(bytes[..].into()).map_err(invalid)?),
         };
         let (mut found, mut lost) = (Found::default(), Vec::new());
         match relations(zip, &sheet.part) {
@@ -657,7 +657,7 @@ pub(super) fn read(
         found.shapes.sort_by_key(|shape| shape.at);
         *shapes = found.shapes;
     }
-    media.report(out, session, bytes);
+    media.report(out, session, &bytes.clone().into());
     Ok((all, whole))
 }
 

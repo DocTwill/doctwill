@@ -13,6 +13,7 @@ use doctwill_core::{
     Builder, Error, Kind, Merge, ParentCell, Result, Source,
     emphasis::{self, Look, Part},
     marks,
+    scripts::Script,
 };
 use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
@@ -83,8 +84,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     strike: bool,
-    sup: bool,
-    sub: bool,
+    script: Option<Script>,
 }
 
 struct Piece {
@@ -1122,8 +1122,11 @@ fn parse_run_style(rpr: Node<'_, '_>) -> RunStyle {
         bold,
         italic,
         strike,
-        sup: valign == Some("superscript"),
-        sub: valign == Some("subscript"),
+        script: match valign {
+            Some("superscript") => Some(Script::Raised),
+            Some("subscript") => Some(Script::Lowered),
+            _ => None,
+        },
     }
 }
 
@@ -1260,10 +1263,8 @@ fn format_pieces(pieces: &[Piece]) -> String {
                 strike: piece.style.strike,
             };
             parts.push(Part::Words(piece.text.as_str().into(), look));
-            if piece.style.sup {
-                emphasis::wrap(&mut parts, from, "<sup>", "</sup>");
-            } else if piece.style.sub {
-                emphasis::wrap(&mut parts, from, "<sub>", "</sub>");
+            if let Some([open, close]) = piece.style.script.map(Script::tags) {
+                emphasis::wrap(&mut parts, from, open, close);
             }
         }
         if let Some(url) = &group[0].link {

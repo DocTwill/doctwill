@@ -205,9 +205,9 @@ def test_a_caption_stands_on_its_own_line_and_once_in_full(tmp_path):
     packets = tables(tmp_path / "caption.pdf", 400)
     assert len(packets) > 1
     first, *later = (packet["text"].split("\n") for packet in packets)
-    assert first[:3] == ["Coal in the depots", caption, NAMES]
+    assert first[:3] == ["# Coal in the depots", caption, NAMES]
     for lines in later:
-        assert lines[0] == "Coal in the depots" and lines[2] == NAMES
+        assert lines[0] == "# Coal in the depots" and lines[2] == NAMES
         assert lines[1].endswith("…") and caption.startswith(lines[1][:-1]) and len(lines[1]) <= 121
     # Only the passage that shows all of it cites it.
     assert [
@@ -321,7 +321,7 @@ def test_a_heading_stays_where_its_table_is_empty(tmp_path, rows, spans):
     """A table without any text has no passage, and nothing else shows its heading."""
     alone = word(tmp_path / "alone.docx", ("Rules of the yard", "Heading 1"), (rows, spans))
     (item,) = doctwill.ingest(alone)
-    assert [packet["text"] for packet in item.chunks] == ["Rules of the yard"]
+    assert [packet["text"] for packet in item.chunks] == ["# Rules of the yard"]
     within = [
         ("Rules", "Heading 1"),
         ("Of the yard", "Heading 2"),
@@ -334,5 +334,5 @@ def test_a_heading_stays_where_its_table_is_empty(tmp_path, rows, spans):
     # The signs of a rule can be the text of a cell.
     dashes = [["-", "-"], ["-", "-"]]
     (item,) = doctwill.ingest(word(tmp_path / "dashes.docx", ("Rules", "Heading 1"), (dashes, spans)))
-    assert [packet["text"].split("\n")[0] for packet in item.chunks] == ["Rules"]
+    assert [packet["text"].split("\n")[0] for packet in item.chunks] == ["# Rules"]
     assert "| - | - |" in item.chunks[0]["text"]

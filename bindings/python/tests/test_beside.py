@@ -3,6 +3,7 @@
 import json
 
 import doctwill
+import pytest
 from doctwill._index import passage
 from doctwill._join import join
 from doctwill._native import count_tokens
@@ -285,7 +286,7 @@ def test_a_shared_passage_keeps_the_kind_and_the_cells_of_its_table_and_names_ea
     doc, packet = _page(tmp_path, "Źródło: liczniki.")
     text = packet["text"]
     assert packet["category"] == "data" and packet["context"] == ["Zużycie"]
-    assert text.startswith("Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\nŹródło: liczniki.")
+    assert text.startswith("# Zużycie\nEnergia zużyta w 2019 roku") and text.endswith("\nŹródło: liczniki.")
     assert [c["text"] for c in packet["data"]["cells"]] == [
         "Zakład",
         "Energia",
@@ -413,10 +414,11 @@ def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
     (packet,) = item.chunks
     spans = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
     ids = {e["kind"]: e["id"] for e in packet["evidence"]}
-    title = "Stock of the depot › Table 1: Stock at the end of May"
+    title = "# Stock of the depot › Table 1: Stock at the end of May"
     assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
     (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
     assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
+    assert title.removeprefix("# ") in unit["text"].split("\n") and "#" not in unit["text"]
 
 
 def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
@@ -448,9 +450,9 @@ def test_a_table_keeps_the_headings_above_it_beside_text_of_another_section(tmp_
     (doc,) = doctwill.ingest(path)
     (packet,) = doc.chunks
     assert packet["text"].split("\n")[:3] == [
-        "Rapport annuel › But de la mesure",
+        "## Rapport annuel › But de la mesure",
         "Mesurer la production.",
-        "Rapport annuel › Énergie produite",
+        "## Rapport annuel › Énergie produite",
     ]
     assert packet["context"] == ["Rapport annuel", "Énergie produite"]
     headings = [n["title"] for n in packet["context_nodes"] if n["kind"] == "heading"]
@@ -549,3 +551,40 @@ def test_an_empty_table_beside_text_adds_nothing_to_the_search(tmp_path):
     path.write_text("Nazwisko i imię\n\n|  |  |\n| --- | --- |\n|  |  |\n\nPodpis\n", encoding="utf-8")
     (doc,) = doctwill.ingest(path)
     assert [p["index_text"] for p in doc.chunks] == ["Nazwisko i imię\nPodpis"]
+
+
+LONG = (
+    "The yards were counted at the end of each month by two people, one of whom wrote and the other called out. "
+    * 3
+)
+
+
+@pytest.mark.parametrize("words", ["Coal by yard, in tonnes", LONG.strip()])
+def test_a_small_chart_shares_its_passage_with_the_text_of_its_slide(tmp_path, words):
+    """Alone, a chart says little: which numbers stand at which names, but not of what."""
+    charts, enums, util = (
+        pytest.importorskip(f"pptx.{name}") for name in ("chart.data", "enum.chart", "util")
+    )
+    book = pytest.importorskip("pptx").Presentation()
+    slide = book.slides.add_slide(book.slide_layouts[5])
+    slide.shapes.title.text = "Yards"
+    slide.shapes.add_textbox(0, 1600000, 8000000, 400000).text_frame.text = words
+    data = charts.CategoryChartData()
+    data.categories = ["Aldby", "Borve"]
+    data.add_series("May", (420, 95))
+    box = (util.Inches(1), util.Inches(3), util.Inches(6), util.Inches(3))
+    slide.shapes.add_chart(enums.XL_CHART_TYPE.COLUMN_CLUSTERED, *box, data)
+    book.save(tmp_path / "yards.pptx")
+    (item,) = doctwill.ingest(tmp_path / "yards.pptx")
+    (packet,) = item.chunks
+    title, text, *chart = packet["text"].split("\n")
+    assert (title, text) == ("## Yards", words)
+    assert chart[0].startswith("Column chart") and "| Aldby | 420 |" in chart
+    assert (packet["kind"], packet["context"]) == ("chart", ["Yards"])
+    # Each block is cited with its kind and its place, so the numbers are told from the text beside them.
+    shown = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
+    assert shown == {"text": words, "chart": "\n".join(chart)}
+    # The search finds a longer text for itself, as beside a table.
+    texts = [packet["text"][slice(*unit["span"])] for unit in packet.units]
+    assert texts == ([packet["text"]] if words != LONG.strip() else [f"## Yards\n{words}", "\n".join(chart)])
+    assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in packet.units)

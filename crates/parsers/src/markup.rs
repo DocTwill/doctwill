@@ -13,7 +13,9 @@ mod unseen;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks};
+use doctwill_core::{
+    Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks, scripts,
+};
 use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
@@ -186,7 +188,8 @@ struct Words<'a> {
     tables: Vec<Node<'a>>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
-    /// Tell the signs around raised, lowered and struck words from the words of the file.
+    /// Tell the signs around words that look different from the words of the file, for a writer that
+    /// escapes these.
     marks: bool,
     /// Where the mark of the last entry of a list begins and ends
     mark: (usize, usize),
@@ -264,6 +267,14 @@ impl Words<'_> {
     }
 
     fn finish(self) -> String {
+        match self.marks {
+            true => self.lines(),
+            false => scripts::tagged(&self.lines()).into_owned(),
+        }
+    }
+
+    /// The text with the marks of [`scripts`] around what is raised and lowered in it.
+    fn lines(self) -> String {
         self.text
             .lines()
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -322,6 +333,21 @@ impl<'a> Node<'a> {
             Self::Xml(_) => {
                 let style = self.attr("style");
                 unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
+            }
+        }
+    }
+
+    /// Whether the page gives the element no place at all. One that is only invisible leaves its
+    /// place empty (CSS 2.2 §9.2.4 and §11.2).
+    fn absent(&self) -> bool {
+        match self {
+            Self::Html(n) => unseen::undisplayed(n),
+            Self::Xml(n) => {
+                n.tag_name().namespace() == Some(xhtml::NAMESPACE)
+                    && unseen::hiding(
+                        self.attr("hidden").as_deref(),
+                        self.attr("style").as_deref(),
+                    ) == Some(unseen::Hiding::Displayed)
             }
         }
     }
@@ -549,20 +575,21 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The text of a cell or caption. Tables inside go to `children`.
-    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
-        let mut words = Words::default();
-        self.text(&mut words, 0)?;
-        children.append(&mut words.tables);
-        Ok(words.finish())
-    }
-
-    /// The same for the row of a table, which escapes what Markdown would take for its own.
-    fn field(&self, children: &mut Vec<Self>) -> Result<String> {
+    /// The text of a cell or a caption, with the marks of [`scripts`] and [`marks`]. Tables inside go to
+    /// `children`.
+    fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
         let mut words = Words {
             marks: true,
             ..Words::default()
         };
+        self.text(&mut words, 0)?;
+        children.append(&mut words.tables);
+        Ok(words.lines())
+    }
+
+    /// The same as it is written, for a text that no writer escapes.
+    fn value(&self, children: &mut Vec<Self>) -> Result<String> {
+        let mut words = Words::default();
         self.text(&mut words, 0)?;
         children.append(&mut words.tables);
         Ok(words.finish())
@@ -679,7 +706,7 @@ impl Plan {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.field(&mut vec![])?;
+            plan.caption = label.cell(&mut vec![])?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -734,9 +761,14 @@ impl Plan {
             let end = plan.rows.len() + rows.len();
             for row in rows {
                 let r = plan.rows.len();
+                // Scripts that merge the cells of a table hide those that others cover.
+                let cells: Vec<Node> = row
+                    .children()
+                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry") && !n.absent())
+                    .collect();
                 if r == plan.headers
-                    && (row.children().any(|cell| cell.tag() == "th")
-                        && !row.children().any(|cell| cell.tag() == "td")
+                    && (cells.iter().any(|cell| cell.tag() == "th")
+                        && !cells.iter().any(|cell| cell.tag() == "td")
                         || match &row {
                             Node::Html(node) => {
                                 node.parent().is_some_and(|p| p.tag_name() == Some("thead"))
@@ -750,10 +782,7 @@ impl Plan {
                 }
                 let mut c = 0;
                 let mut values = vec![];
-                for cell in row
-                    .children()
-                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry"))
-                {
+                for cell in cells {
                     let mut w = cell.number("colspan").unwrap_or(1).max(1);
                     let mut h = cell.number("rowspan").unwrap_or(1);
                     if cals {
@@ -810,7 +839,7 @@ impl Plan {
                             });
                         }
                         let mut nested = vec![];
-                        let value = cell.field(&mut nested)?;
+                        let value = cell.cell(&mut nested)?;
                         for child in nested {
                             plan.nested.push((
                                 r + 1,
@@ -835,7 +864,7 @@ impl Plan {
                                 });
                             }
                             let mut nested = vec![];
-                            let value = cell.field(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             for child in nested {
                                 plan.nested.push((
                                     r + 1,
@@ -849,7 +878,7 @@ impl Plan {
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.field(&mut nested)?;
+                            let value = cell.cell(&mut nested)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;

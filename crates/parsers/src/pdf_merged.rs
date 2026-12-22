@@ -117,10 +117,14 @@ fn runs(names: &[String], below: &[usize], over: &[usize]) -> Option<usize> {
     below.iter().copied().find(repeats)
 }
 
-/// The cells of a pipe table without the line below its header.
-fn fields(text: &str) -> Vec<Vec<String>> {
-    let row = |line: &&str| !line.trim_matches(['|', '-', ' ']).is_empty() || !line.contains("---");
-    text.lines().filter(row).map(cells).collect()
+/// The cells of each row of a table in Markdown. Its second line is the rule below the names. A row
+/// further down can look like one, as where `---` stands for each value that nobody measured.
+pub(crate) fn fields(text: &str) -> Vec<Vec<String>> {
+    let rule = |line: &str| line.contains("---") && line.trim_matches(['|', '-', ' ']).is_empty();
+    let rows = text.lines().enumerate();
+    rows.filter(|&(n, line)| n != 1 || !rule(line))
+        .map(|(_, line)| cells(line))
+        .collect()
 }
 
 pub(super) fn cells(line: &str) -> Vec<String> {

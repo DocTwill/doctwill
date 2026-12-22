@@ -277,30 +277,49 @@ def test_a_text_box_in_a_list_item_follows_the_item():
     assert [text.index(part) for part in order] == sorted(text.index(part) for part in order)
 
 
-def test_text_boxes_outside_lists_and_of_section_ends_stay_where_they_were():
+def test_text_boxes_outside_lists_stay_where_they_were():
     levels = [level(0, "%1.")]
     plain = paragraph(run("Gewöhnlicher Absatz") + text_box("Randnotiz"))
-    numbers = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
-    # The list item that ends a section keeps its drawing in place, and no list is
-    # one too: a paragraph whose own list 0 ends the list of its style.
-    ending = paragraph(run("Letzter Punkt") + text_box("Abschnittskasten"), numbers + "<w:sectPr/>")
+    # A paragraph whose own list 0 ends the list of its style is in no list.
     ended = paragraph(
         run("Ohne Liste") + text_box("Freier Kasten"), '<w:numPr><w:numId w:val="0"/></w:numPr>'
     )
     # A hidden run keeps its text box hidden.
     hidden = text_box("Versteckter Kasten").replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1)
     quiet = listed(run("Sichtbarer Punkt") + hidden)
-    text = read(word(plain + ended + quiet + ending, numbering=numbering(*levels))).content
+    text = read(word(plain + ended + quiet, numbering=numbering(*levels))).content
     assert text.index("Gewöhnlicher Absatz") < text.index("Randnotiz")
     assert text.count("Randnotiz") == 1 and text.count("Freier Kasten") == 1
     assert "1. Sichtbarer Punkt" in text and "Versteckter Kasten" not in text
-    assert "2. Letzter Punkt" in text
     # Damaged markup is read as before.
     broken = word(listed(run("Kaputt") + text_box("Kasten")) + "<w:p><w:r>")
     try:
         read(broken)
     except doctwill.DocumentError:
         pass
+
+
+@pytest.mark.parametrize(
+    "inside", ["", '<w:type w:val="nextPage"/><w:sectPrChange w:id="1"><w:sectPr/></w:sectPrChange>']
+)
+def test_a_text_box_in_the_last_list_item_of_a_section_stays_in_the_section(inside):
+    end = f"<w:sectPr>{inside}</w:sectPr>" if inside else '<w:sectPr w:rsidR="00FC693F"/>'
+    numbers = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    body = listed("Erster Punkt")
+    body += paragraph(run("Letzter Punkt") + text_box("Kasten", "Noch ein Absatz"), numbers + end)
+    # Where the item holds nothing but the box, too.
+    body += paragraph(text_box("Allein"), numbers + end) + paragraph("Nächster Abschnitt")
+    doc = read(word(body, numbering=numbering(level(0, "%1."))))
+    order = [
+        "1. Erster Punkt",
+        "2. Letzter Punkt",
+        "Kasten",
+        "Noch ein Absatz",
+        "Allein",
+        "Nächster Abschnitt",
+    ]
+    assert [doc.content.count(part) for part in order] == [1] * len(order), doc.content
+    assert [doc.content.index(part) for part in order] == sorted(doc.content.index(part) for part in order)
 
 
 def test_a_label_without_suffix_keeps_the_space_of_its_own_text():
@@ -1197,7 +1216,7 @@ def test_pictures_say_what_an_author_wrote():
         "C: the third pump",
     ]
     lines = slide_lines(shape("Pumps"), *map(picture, described))
-    assert lines == ["Pumps", "*Pump hall, 2019*", "*C: the third pump*"]
+    assert lines == ["Pumps", "<!-- picture: Pump hall, 2019 -->", "<!-- picture: C: the third pump -->"]
 
 
 def test_merged_cells_keep_their_lines_apart(tmp_path):
@@ -2457,6 +2476,6 @@ def test_pptx_alternate_content_inline_math_smartart_and_fallback_picture():
     assert "a^{2}" in doc.content
     assert "FALLBACK_SMARTART_EQ" not in doc.content
     assert "FALLBACK_3D_TEXT" in doc.content
-    assert "*Cube*" in doc.content
+    assert "<!-- picture: Cube -->" in doc.content
     assert any("slide 3: only pictures" in w for w in doc.warnings)
     assert not any("No text or picture in slide" in w for w in doc.warnings)

@@ -158,6 +158,59 @@ def test_slide_charts_leave_out_points_hidden_in_their_workbook():
     assert "| Secret | 30 |" in drawn.content
 
 
+def test_a_chart_without_values_gives_the_names_that_it_shows(tmp_path):
+    pptx = pytest.importorskip("pptx")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    def deck(values):
+        deck, data = pptx.Presentation(), CategoryChartData()
+        data.categories = ["North", "Secret", "South"]
+        data.add_series("Boats", values)
+        data.add_series("Ferries", (None, None, None))
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 5_000_000, 3_000_000, data)
+        f = io.BytesIO()
+        deck.save(f)
+        return f.getvalue()
+
+    def read(package):
+        return doctwill.load_bytes("deck.pptx", package).content
+
+    empty = deck((None, None, None))
+    names = "| Category | Boats | Ferries |\n| --- | --- | --- |\n| North |  |  |\n| Secret |  |  |\n| South |  |  |"
+    assert read(empty).endswith(f"The file stores no values for this chart.\n\n{names}")
+    path = tmp_path / "deck.pptx"
+    path.write_bytes(empty)
+    (item,) = doctwill.ingest(path)
+    assert item.status == "ok" and "South" in item.chunks[0]["text"]
+    # The name of a hidden row stays out, with a value beside it or without one.
+    for values in ((None, None, None), (10, None, 20)):
+        shown = read(embedded_rows_hidden(deck(values), [3]))
+        assert "South" in shown and "Secret" not in shown, shown
+        assert "Secret" in read(embedded_rows_hidden(deck(values), [3], plot_hidden=True))
+    # Of a chart whose rows are all hidden nothing shows.
+    assert "North" not in read(embedded_rows_hidden(empty, [2, 3, 4]))
+
+
+def test_the_name_of_a_hidden_column_without_values_stays_out():
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    f = io.BytesIO()
+    with xlsxwriter.Workbook(f) as wb:
+        data = wb.add_worksheet("Data")
+        data.write_row(0, 0, ["Region", "Sales", "Secret"])
+        data.write_column(1, 0, ["North", "South"])
+        data.set_column("C:C", None, None, {"hidden": True})
+        chart = wb.add_chart({"type": "column"})
+        for column in "BC":
+            names = {"name": f"=Data!${column}$1", "categories": "=Data!$A$2:$A$3"}
+            chart.add_series({**names, "values": f"=Data!${column}$2:${column}$3"})
+        data.insert_chart("E2", chart)
+    drawn = doctwill.load_bytes("a.xlsx", f.getvalue()).content.split("chart", 1)[1]
+    assert "| Category | Sales |\n| --- | --- |\n| North |  |\n| South |  |" in drawn
+    assert "Secret" not in drawn
+
+
 def word_charts(count, padding=0):
     """A Word document with `count` column charts of North, Secret and South that share one
     embedded workbook, which holds `padding` more bytes, and the size of that workbook."""

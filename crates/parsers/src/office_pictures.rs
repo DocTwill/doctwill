@@ -38,6 +38,18 @@ Deskripsi dibuat secara otomatis|Konten yang dihasilkan AI mungkin salah
 تم إنشاء الوصف تلقائياً|قد يكون المحتوى الذي تم إنشاؤه بواسطة الذكاء الاصطناعي غير صحيح
 התיאור נוצר באופן אוטומטי|תוכן בינה מלאכותית גנרטיבית עשוי להיות שגוי";
 
+/// Take a picture out of a frame that holds nothing else.
+pub(super) fn unframe(elements: &mut [Element]) {
+    for element in elements {
+        if let Element::TextBox(frame) = element
+            && let [Element::Image(_)] = frame.content.as_slice()
+            && let Some(picture) = frame.content.pop()
+        {
+            *element = picture;
+        }
+    }
+}
+
 /// Remove the descriptions that nobody wrote. With `once`, copies of a picture
 /// on one slide are described one time.
 pub(super) fn describe(elements: &mut [Element], once: bool) {
@@ -55,6 +67,19 @@ pub(super) fn describe(elements: &mut [Element], once: bool) {
             let written = image.alt_text.take().filter(|text| written(text));
             image.alt_text = written.filter(|text| !once || seen.insert(text.clone()));
         }
+    }
+}
+
+/// Whether an element is a picture, or a table or a box that holds one.
+pub(super) fn holds(element: &Element) -> bool {
+    let picture = |element: &Element| matches!(element, Element::Image(_));
+    match element {
+        Element::Table(table) => {
+            let mut cells = table.rows.iter().flat_map(|row| &row.cells);
+            cells.any(|cell| cell.content.iter().any(picture))
+        }
+        Element::TextBox(frame) => frame.content.iter().any(picture),
+        _ => picture(element),
     }
 }
 

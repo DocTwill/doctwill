@@ -8,6 +8,8 @@ from collections import Counter
 from dataclasses import replace
 from statistics import median
 
+from ._index import FIGURES, heading_text
+
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
     r"^(?:(?:chapter|part|appendix|annex|book|volume)\s+(?:[A-Z]|\d+|[IVXLCDM]+)\b|第[零〇一二三四五六七八九十百千兩0-9]+[編章篇]|[壹貳參肆伍陸柒捌玖拾佰]+\s*、)",
@@ -430,9 +432,9 @@ def naming_tables(graph, lookup):
         table = graph._table(lookup[key]) if key in lookup else None
         if table is None:
             continue
-        chain, at = [], back.get(key)
+        chain, at = {}, back.get(key)
         while at not in heads and at in lookup and at not in chain:
-            chain.append(at)
+            chain[at] = None
             if at not in later:
                 heads[at] = None if lookup[at].attributes.get("unnamed") else at
                 break
@@ -620,12 +622,12 @@ def _without_furniture(text, ancestors, furniture):
     it to drown, and a number alone names nothing."""
     lines, changed = text.split("\n"), False
     for i, line in enumerate(lines):
-        parts = line.split(" › ")
+        parts = heading_text(line).split(" › ")
         if not all(p in ancestors for p in parts):
             continue
-        kept = " › ".join(p for p in parts if _shape(p) not in furniture)
-        if kept != line:
-            lines[i], changed = kept or None, True
+        kept = [p for p in parts if _shape(p) not in furniture]
+        if len(kept) < len(parts):
+            lines[i], changed = " › ".join(kept) or None, True
     kept = "\n".join(line for line in lines if line is not None)
     return kept if changed and any(c.isalpha() for c in kept) else text
 
@@ -649,8 +651,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             other = title_path(lookup, lookup[key])
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
-        # A table keeps all headings above it, and its own place, where the text beside it shares the passage.
-        first = [lookup[key].kind for key in c.block_ids].index("table") if c.places else 0
+        # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
+        first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
         path = title_path(lookup, lookup[c.block_ids[first]]) if c.places else nodes
         refs = [
             {

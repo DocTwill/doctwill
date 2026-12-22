@@ -12,6 +12,7 @@ use super::{
 use crate::{
     office::{
         held::{Places, places},
+        joined::Zip,
         xml::Tags,
     },
     sheet_media::{attribute, links},
@@ -25,7 +26,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Write},
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 /// The chart types of 2016 and later. The Office reader does not know them, so
@@ -137,7 +138,7 @@ fn marked(xml: &str, marks: &HashMap<String, String>) -> Result<String> {
 }
 
 /// The chart parts of a slide, and whether the author hid their frames.
-fn frames(zip: &mut ZipArchive<Cursor<&[u8]>>, slide: &str) -> Result<Vec<(String, bool)>> {
+fn frames(zip: &mut Zip<'_>, slide: &str) -> Result<Vec<(String, bool)>> {
     let mut charts = links(zip, slide, "chart")?;
     charts.extend(links(zip, slide, "chartEx")?);
     if charts.is_empty() {
@@ -162,12 +163,7 @@ pub(crate) enum Exchange {
 
 impl StandIns {
     /// Keep the original package, and so the plain listing, when a copy fails.
-    pub fn prepare(
-        &mut self,
-        out: &mut Builder,
-        zip: ZipArchive<Cursor<&[u8]>>,
-        size: usize,
-    ) -> Option<Exchange> {
+    pub fn prepare(&mut self, out: &mut Builder, zip: Zip<'_>, size: usize) -> Option<Exchange> {
         match self.exchange(out, zip, size) {
             Ok(copy) => copy,
             Err(error) => {
@@ -181,7 +177,7 @@ impl StandIns {
     fn exchange(
         &mut self,
         out: &mut Builder,
-        mut zip: ZipArchive<Cursor<&[u8]>>,
+        mut zip: Zip<'_>,
         size: usize,
     ) -> Result<Option<Exchange>> {
         let types = part_text(&mut zip, "[Content_Types].xml")?;
@@ -233,11 +229,14 @@ impl StandIns {
         if self.charts.is_empty() {
             return Ok(None);
         }
-        // The digest of the file cannot occur in its own text. The Office reader puts
-        // the word before the title of a chart. In Word the mark is ordinary text, and
-        // a letter at its start would join it to a word in bold print before it.
+        // The digest of the directory, which holds a checksum of every part, does not occur
+        // in one of them. The Office reader puts the word before the title of a chart. In Word
+        // the mark is ordinary text, and a letter at its start would join it to a word in bold
+        // print before it.
         let word = out.doc.metadata.format == Format::Docx;
-        let digest = format!("{}:", out.doc.metadata.sha256);
+        let directory = usize::try_from(zip.central_directory_start()).unwrap_or_default();
+        let directory = zip.clone().into_inner().rest(directory).unwrap_or_default();
+        let digest = format!("{}:", doctwill_core::sha256(directory));
         self.mark = format!("{}{digest}", if word { ";" } else { "Title: " });
         let charts = charts
             .into_iter()

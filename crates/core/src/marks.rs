@@ -7,7 +7,10 @@
 //!
 //! A writer that adds marks of its own says where they are. They stay, and the signs of the file
 //! around them must not pair with them.
-use crate::{Builder, Kind, Result, Source};
+use crate::{
+    Builder, Kind, Result, Source,
+    scripts::{self, Script},
+};
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 /// Where a text stands.
@@ -902,18 +905,18 @@ fn block(line: &str) -> bool {
 }
 
 /// A writer says which signs of a text are its own: they stand between these two. No text of a file
-/// may hold them (Unicode calls them noncharacters).
-const OPEN: char = '\u{fdd2}';
-const CLOSE: char = '\u{fdd3}';
+/// may hold them (Unicode calls them noncharacters). The four before them are those of [`scripts`].
+const OPEN: char = '\u{fdd6}';
+const CLOSE: char = '\u{fdd7}';
 
 /// Adds a mark of the writer to a text that [`Builder::prose`] or a field of a table row takes. No
 /// mark reaches over the end of a line, so such a text can be taken apart into its lines.
 ///
-/// Markdown has no mark for raised and lowered text: `x^{2}` and `x_{2}` are signs that a reader shows.
+/// The tags of raised and lowered text are written as the marks of [`scripts`], which know where such
+/// text says something.
 pub fn put(text: &mut String, mark: &str) {
-    if mark.starts_with("^{") || mark.starts_with("_{") || mark == "}" {
-        text.push_str(mark);
-        return;
+    if let Some((_, sign)) = tags().find(|(tag, sign)| [*tag, *sign].contains(&mark)) {
+        return text.push_str(sign);
     }
     for (at, line) in mark.split('\n').enumerate() {
         if at > 0 {
@@ -925,6 +928,12 @@ pub fn put(text: &mut String, mark: &str) {
             text.push(CLOSE);
         }
     }
+}
+
+/// The tags of raised and lowered text, each with its sign in [`scripts`].
+fn tags() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let both = [Script::Raised, Script::Lowered].into_iter();
+    both.flat_map(|script| script.tags().into_iter().zip(script.marks()))
 }
 
 /// A mark of the writer, as [`put`] adds it.
@@ -954,12 +963,18 @@ pub fn trim(text: &str) -> &str {
 
 /// The mark that a text ends with, and what stands before it.
 fn last(text: &str) -> Option<(&str, &str)> {
-    text.strip_suffix(CLOSE)?.rsplit_once(OPEN)
+    match text.strip_suffix(CLOSE) {
+        Some(text) => text.rsplit_once(OPEN),
+        None => tags().find_map(|(tag, sign)| Some((text.strip_suffix(sign)?, tag))),
+    }
 }
 
 /// The mark that a text begins with, and what stands behind it.
 fn first(text: &str) -> Option<(&str, &str)> {
-    text.strip_prefix(OPEN)?.split_once(CLOSE)
+    match text.strip_prefix(OPEN) {
+        Some(text) => text.split_once(CLOSE),
+        None => tags().find_map(|(tag, sign)| Some((tag, text.strip_prefix(sign)?))),
+    }
 }
 
 /// Takes away the pairs of marks that hold nothing any more, after something between `before` and
@@ -1065,14 +1080,31 @@ pub fn marked(field: &str) -> bool {
     field.len() > 2 * OPEN.len_utf8() && next(field.as_bytes(), 0).is_some()
 }
 
-/// Where the next [`OPEN`] or [`CLOSE`] stands. They differ in their last byte only.
+/// Where the next sign for a mark stands. All six differ in their last byte only.
 fn next(bytes: &[u8], mut at: usize) -> Option<usize> {
     loop {
         at += memchr::memchr(0xef, &bytes[at..])?;
-        if matches!(bytes[at + 1..], [0xb7, 0x92 | 0x93, ..]) {
+        if matches!(bytes[at + 1..], [0xb7, 0x92..=0x97, ..]) {
             return Some(at);
         }
         at += 1;
+    }
+}
+
+/// A text with its marks as they are written, but for those of [`scripts`], which stay.
+pub fn unmarked(field: &str) -> Cow<'_, str> {
+    match marked(field) {
+        true => field.replace([OPEN, CLOSE], "").into(),
+        false => field.into(),
+    }
+}
+
+/// The text where no tag can stand, such as the value of a cell: raised and lowered text has the form
+/// of [`scripts::plain`].
+pub fn words(field: &str) -> Cow<'_, str> {
+    match unmarked(field) {
+        Cow::Borrowed(text) => scripts::plain(text),
+        Cow::Owned(text) => scripts::plain(&text).into_owned().into(),
     }
 }
 
@@ -1081,6 +1113,7 @@ pub fn parts(field: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
     if next(field.as_bytes(), 0).is_none() {
         return (field.into(), Vec::new());
     }
+    let field = &*scripts::settled(field);
     let mut text = String::with_capacity(field.len());
     let mut own = Vec::new();
     let mut from = None;
@@ -1088,7 +1121,11 @@ pub fn parts(field: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
     while let Some(sign) = next(field.as_bytes(), at) {
         text.push_str(&field[at..sign]);
         at = sign + OPEN.len_utf8();
-        if field[sign..at].starts_with(OPEN) {
+        let sign = &field[sign..at];
+        if let Some((tag, _)) = tags().find(|(_, known)| *known == sign) {
+            own.push(text.len()..text.len() + tag.len());
+            text.push_str(tag);
+        } else if sign.starts_with(OPEN) {
             from = Some(text.len());
         } else if let Some(start) = from.take()
             && start < text.len()
@@ -1217,7 +1254,7 @@ mod tests {
     fn marks(text: &str) -> String {
         let field: String = text
             .split_inclusive(['{', '}'])
-            .map(|part| part.replace('{', "\u{fdd2}").replace('}', "\u{fdd3}"))
+            .map(|part| part.replace('{', "\u{fdd6}").replace('}', "\u{fdd7}"))
             .collect();
         let (text, own) = parts(&field);
         escape(&text, &own, Place::Lines).unwrap_or_else(|| text.into_owned())
@@ -1291,10 +1328,22 @@ mod tests {
                 Some(below("# 5")),
             ),
             ("5 * 3".to_owned(), "5 * 3".into(), None),
+            // The writer of a formula has signs that no reader knows, so they are text.
             (
-                "_a x".to_owned() + &own("_{") + "2" + &own("}"),
+                "_a x_{2}".into(),
                 r"\_a x\_{2}".into(),
                 Some("_a x_{2}".into()),
+            ),
+            (
+                "CO".to_owned() + &own("<sub>") + "2" + &own("</sub>") + " <x>",
+                r"CO<sub>2</sub> \<x>".into(),
+                Some("CO<sub>2</sub> <x>".into()),
+            ),
+            // What is raised by custom has no mark.
+            (
+                "the 7".to_owned() + &own("<sup>") + "th" + &own("</sup>") + " <x>",
+                r"the 7th \<x>".into(),
+                Some("the 7th <x>".into()),
             ),
         ] {
             out.prose(&text, Kind::Text, Source::Document, None)

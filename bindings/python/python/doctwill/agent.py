@@ -11,7 +11,7 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import project
+from ._index import FIGURES, headed, project, unsigned
 from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
@@ -79,9 +79,8 @@ def _halves(text, pieces):
 def _heading(packet):
     """Where a packet's text starts after the heading line that names its place, which is no lettering."""
     text = packet["text"]
-    path = packet.get("context") or []
     first = text.split("\n", 1)[0]
-    return len(first) + 1 if path and (first == " › ".join(path) or first in path) else 0
+    return len(first) + 1 if headed(packet, first) else 0
 
 
 def _piece(text, body, at, cut):
@@ -206,12 +205,12 @@ def _table_numbers(chunk):
 
 
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
-    first block that is not the header or footer of a Word document, which has no place there, or its first block when
-    it holds nothing else."""
+    """The block that places a passage in the outline: its table or chart, where the text beside it shares the
+    passage, else its first block that is not the header or footer of a Word document, which has no place there,
+    or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
     if chunk.places:
-        return next(b for b in blocks if b.kind == "table")
+        return next(b for b in blocks if b.kind in FIGURES)
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
@@ -638,7 +637,7 @@ class AgentDocument:
         # exactly. Keep each block with its location and repeat the shared heading.
         if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
-            texts = _halves(item["text"], [b.text for b in blocks])
+            texts = _halves(item["text"], [b.line for b in blocks])
             if texts and all(_category(b.kind) == item["category"] for b in blocks):
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
@@ -802,7 +801,7 @@ class AgentDocument:
                 else:
                     packets = (packet,)
                 for ready in packets:
-                    ready = ChunkPacket(ready, text_budget, titled=titled)
+                    ready = ChunkPacket(ready, text_budget, titled=titled, headings=self.graph._headings)
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
@@ -936,6 +935,7 @@ class AgentDocument:
                 linked = labels[0] + " · " + index
                 if measure(linked) <= text_budget:
                     index = linked
+        index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
         # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
         # budget, and the packet takes the original text before it gives up any context.
