@@ -93,6 +93,13 @@ is dated where it stands.
      *Added on 22 December:* the reading of `ingest()` records its own count of what it leaves out on purpose (hidden
      sheets, rows and columns), as that of `load()` does, so that the count of words lost without a notice takes those
      words as told.
+
+     *Added on 22 December, before the first score:* the program that applies this rule also recognises the worksheet
+     passages of 0.3.2. Small tables that share one passage count as tables of their own; the line of column headings
+     stands once a table, wherever a passage repeats it; a column name that `ingest()` shortens with `…`, or that holds
+     a colon itself, is the same name. What the rule does not name counts as added words (conditional formats, Power
+     Query, data connections). The program was corrected on 1,447 public files that belong neither to the benchmark nor
+     to the 104,049. The result of the program of 21 December stands beside the scored one in the appendix.
 7. **Measured with 0.3.2:** every measure that the texts show, and nothing else is shown:
    - the answers of sets A to E, with their blocks on macros;
    - the text measures of the 6,605 benchmark files;
