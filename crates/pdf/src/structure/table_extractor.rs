@@ -465,7 +465,12 @@ impl TableIndex {
     }
 
     fn collect(&mut self, elem: &StructElem, path: &mut Vec<usize>) {
-        if elem.struct_type == StructType::Table {
+        // A table of one column is a frame around text, or around other tables.
+        let frame = || {
+            let mut rows = table_rows(elem).peekable();
+            rows.peek().is_some() && rows.all(|(row, _)| row_cells(row).count() < 2)
+        };
+        if elem.struct_type == StructType::Table && !frame() {
             let mut pages = std::collections::BTreeSet::new();
             collect_content_pages(elem, &mut pages);
             if !pages.is_empty() {

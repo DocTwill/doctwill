@@ -93,6 +93,7 @@ In a tagged PDF the tags give the rows and cells of a table:
 
 - A cell with `/RowSpan` or `/ColSpan` takes these rows and columns, and the table is HTML like every other table with merged cells. Spans that do not agree with the rows are ignored. Where a writer leaves empty cells out of the tags, the place of the others on the page tells their columns.
 - Columns without any text are left out when the whole table stands on one page.
+- A table of one column is a frame around text. Its text reads as paragraphs, and a table inside the frame is a table of its own.
 
 ## Tables over several PDF pages
 

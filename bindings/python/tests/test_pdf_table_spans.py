@@ -253,6 +253,33 @@ def test_a_second_row_of_names_stays_in_the_table(tmp_path):
     assert rows_of(doc)[1] == ["", "tonnes", "litres", "bales", "cords"]
 
 
+@pytest.mark.parametrize(
+    "rows", [["The board met in May and in June."], ["Decisions", "The board met in May and in June."]]
+)
+def test_a_frame_around_text_is_no_table(tmp_path, rows):
+    table = [[("TD", 0, text, "")] for text in rows]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [table], after=[[(60, 600, "Below the frame.")]]))
+    assert "|" not in doc.content and not doc.tables
+    assert doc.content.split() == " ".join([*rows, "Below the frame."]).split()
+
+
+def test_a_table_in_a_frame_is_a_table(tmp_path):
+    """Some forms put each part of a page into a table of one cell."""
+    inner = [
+        [("TD", 0, "Currency unit", ""), ("TD", 1, "Dollar", "")],
+        [("TD", 0, "Fiscal year", ""), ("TD", 1, "2015", "")],
+    ]
+    objects = {
+        15: b"<</Type/StructElem/S/Table/P 11 0 R/K 16 0 R>>",
+        16: b"<</Type/StructElem/S/TR/P 15 0 R/K 17 0 R>>",
+        17: b"<</Type/StructElem/S/TD/P 16 0 R/K 12 0 R>>",
+    }
+    doc = doctwill.load(
+        tagged(tmp_path / "b.pdf", [inner], extra=objects, outer=15, after=[[(60, 600, "Below the frame.")]])
+    )
+    assert rows_of(doc) == [["Currency unit", "Dollar"], ["Fiscal year", "2015"]], doc.content
+
+
 def test_a_chinese_mark_in_a_run_of_its_own_stays(tmp_path):
     """Marks are often set closer than their boxes are wide, so the runs overlap a little."""
     runs = ["該標誌是為了提醒使用者", "，", "產品機殼內存在著", "「", "危險電壓", "」", "請勿打開", "。"]

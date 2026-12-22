@@ -18681,7 +18681,8 @@ impl PdfDocument {
                         spans,
                         Some(page_index as u32),
                     ) {
-                        Ok(mut table) if !table.is_empty() => {
+                        // A table of one column is a frame around text.
+                        Ok(mut table) if !table.is_empty() && table.col_count > 1 => {
                             // Compute bbox from spans matching the table's MCIDs
                             if table.bbox.is_none() {
                                 let all_mcids: HashSet<u32> = table
