@@ -13,12 +13,12 @@ use super::{
     unseen::Unseen,
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Kind, Result, Source, scripts};
+use doctwill_core::{Builder, Error, Kind, Result, Source, marks};
 use roxmltree::Document;
 use std::{cell::OnceCell, collections::BTreeSet};
 
-#[path = "ods_compact.rs"]
-pub(crate) mod compact;
+#[path = "ods_long.rs"]
+pub(crate) mod long;
 
 #[derive(Default)]
 struct Hidden {
@@ -586,6 +586,8 @@ fn sheet<'a, 's: 'f, 'f>(
             }
         }
     }
+    let short = long::end(table);
+    let end = end.or(short.map(|(end, _)| end));
     let (concealed_rows, concealed_columns) = bands.concealed();
     crate::visibility::left_out(out, "rows", concealed_rows);
     crate::visibility::left_out(out, "columns", concealed_columns);
@@ -700,7 +702,9 @@ fn sheet<'a, 's: 'f, 'f>(
     budget.cells = used;
     if let Some(end) = end {
         budget.cells = before + held;
-        budget.lost.rows(name, end);
+        if short != Some((end, false)) {
+            budget.lost.rows(name, end);
+        }
     }
     for (rows, first, count) in open {
         let last = end.map_or(rows.end, |end| rows.end.min(end.row as usize));
@@ -720,8 +724,8 @@ fn sheet<'a, 's: 'f, 'f>(
                 sheet: name.into(),
                 row: Some(row),
             };
-            let text = format!("Row {row}, column {column}: {}", scripts::tagged(&text));
-            let written = room::whole(out, |out| out.block(&text, Kind::Text, source, None))?;
+            let text = format!("Row {row}, column {column}: {text}");
+            let written = room::whole(out, |out| out.prose(&text, Kind::Text, source, None))?;
             beyond += usize::from(written.is_some());
             full = written.or(full);
         }
@@ -740,14 +744,14 @@ fn sheet<'a, 's: 'f, 'f>(
         collect(styles, &[shape], &mut lines, 0)?;
         let written = room::whole(out, |out| {
             for line in &lines {
-                let line = scripts::tagged(line);
                 let line = line.trim();
                 if !line.is_empty() {
                     let source = Source::Sheet {
                         sheet: name.into(),
                         row,
                     };
-                    out.block(&line.replace('\n', "  \n"), Kind::Text, source, None)?;
+                    let text = line.replace('\n', &marks::own("  \n"));
+                    out.prose(&text, Kind::Text, source, None)?;
                 }
             }
             Ok(())
@@ -795,7 +799,7 @@ fn placed<'a>(rows: Vec<Row<'a>>, spans: &mut [Dimensions], hidden: &Hidden) -> 
             columns.map(move |c| ((rows.start, c), (rows.clone(), row.node, cell)))
         })
     });
-    let mut order = Order::new(moved);
+    let mut order = Order::new(moved, false);
     while let Some(((r, c), (rows, node, cell))) = order.next(|| Ok(cells.next()))? {
         let cell = Cell {
             columns: c..c + 1,

@@ -140,6 +140,13 @@ _EAST_ASIAN_FORMATS = {
     58: '[$-404]e"年"m"月"d"日"',
 }
 _MAX_STYLES = 100_000  # Excel allows 64,000 cell formats
+# A sign from outside the first plane, such as a padlock, comes in two halves, each with a backslash of its own.
+_HALVES = re.compile(r"(?<=_x[Dd][89ABab][0-9A-Fa-f]{2}_)\\(?=_x[Dd][C-Fc-f][0-9A-Fa-f]{2}_)")
+
+
+def _spelled(code: str) -> str:
+    """The number format with the signs that the file writes as ``_xD83D_``. Their letters are no codes."""
+    return unescape(_HALVES.sub("", code)) if "_x" in code else code
 
 
 class Styles:
@@ -148,6 +155,7 @@ class Styles:
     def __init__(self):
         self.formats: dict[str, str] = {}  # style number, as written in the cell -> format
         self.temporal: dict[str, int] = {}  # the styles that show a date or a time -> kind
+        self.centered: set[str] = set()  # the styles whose text goes on over the blank cells after it
 
     def load(self, package: Package, part: str) -> None:
         custom: dict[str, str] = {}
@@ -159,7 +167,7 @@ class Styles:
             if tag == "numFmt" and "dxf" not in path:
                 if len(custom) >= _MAX_STYLES:
                     raise InvalidWorkbookError(f"{part}: more than {_MAX_STYLES:,} number formats")
-                custom[attributes.get("numFmtId", "")] = attributes.get("formatCode", "")
+                custom[attributes.get("numFmtId", "")] = _spelled(attributes.get("formatCode", ""))
             elif tag == "xf" and path[-2:-1] == ["cellXfs"]:
                 if count >= _MAX_STYLES:
                     raise InvalidWorkbookError(f"{part}: more than {_MAX_STYLES:,} cell styles")
@@ -173,6 +181,12 @@ class Styles:
                 if kind:
                     self.temporal[str(count)] = kind
                 count += 1
+            elif (
+                tag == "alignment"
+                and path[-3:-1] == ["cellXfs", "xf"]
+                and attributes.get("horizontal") == "centerContinuous"
+            ):
+                self.centered.add(str(count - 1))
 
         package.walk(part, start, lambda _tag, _text: path.pop())
 

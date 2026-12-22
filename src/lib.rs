@@ -12,7 +12,7 @@ pub use doctwill_chunking::{
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
 #[doc(hidden)]
 pub use doctwill_core::scripts::{
-    plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+    plain as plain_marks, plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
 };
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
@@ -28,7 +28,7 @@ pub use doctwill_parsers::{
     xls_book,
 };
 #[doc(hidden)]
-pub use doctwill_parsers::{Digest, page_table};
+pub use doctwill_parsers::{Digest, beside, page_table};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};
@@ -37,7 +37,7 @@ use std::{borrow::Cow, fs::File, io::Read, path::Path};
 // What OCR reads and the standard form of its pictures.
 #[doc(hidden)]
 pub use doctwill_parsers::video_client;
-pub use doctwill_parsers::{Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
+pub use doctwill_parsers::{Beside, Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
 
 /// Reusable local document reader. The default reads visible text without OCR or a disk cache.
 #[derive(Default, Clone)]
@@ -181,4 +181,4 @@ pub use doctwill_parsers::typed;
 pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
 pub use doctwill_parsers::workbook;
-pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};
+pub use doctwill_parsers::worksheet::{Across, Note, RawRow, Worksheet};

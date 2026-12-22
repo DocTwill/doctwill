@@ -4,11 +4,13 @@ import re
 
 import doctwill
 import pytest
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
 from test_pdf_mapping import page as plain
 from test_pdf_order import t
+from test_pdf_paint import TABLE, table
 from test_pdf_tagged_runs import tagged_page
 
 FONT, SIZE = "Times-Roman", 11
@@ -48,10 +50,12 @@ def blocks(path):
     return [b.strip() for b in doctwill.load(path / "a.pdf").content.split("\n\n") if b.strip()]
 
 
-def page(path, paragraphs, *, first=0.0, step=13.2, between=0.0):
+def page(path, paragraphs, *, first=0.0, step=13.2, between=0.0, below=False):
+    """Paragraphs on a page. `below` a table without lines the reader takes its other way through
+    the page: in the order in which it was painted."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
     canvas.setFont(FONT, SIZE)
-    y = 760.0
     for words in paragraphs:
         for i, line in enumerate(wrap(canvas, words, first)):
             canvas.drawString(LEFT + (0 if i else first), y, line)
@@ -79,6 +83,152 @@ def test_wide_lines_are_one_paragraph(tmp_path, step):
 def test_a_small_space_parts_paragraphs(tmp_path, between):
     full = f"{WORDS} They found it in the reeds a mile below the bridge in May of that year."
     assert page(tmp_path, [full, MORE, LAST], between=between) == [full, MORE, LAST]
+
+
+@pytest.mark.parametrize("first, step", [(18.0, 13.2), (0.0, 13.2), (30.0, 18.0), (30.0, 26.0)])
+def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
+    head, *text = page(tmp_path, [WORDS, MORE, LAST], first=first, step=step, below=True)
+    assert head.count("\n") == len(TABLE)
+    assert text == [WORDS, MORE, LAST]
+    routes = doctwill.load(tmp_path / "a.pdf").metadata
+    assert [1] in (routes.get("reflowed_pages"), routes.get("ordered_table_pages"))
+
+
+@pytest.mark.parametrize("above", [None, WORDS], ids=["alone", "below a text"])
+@pytest.mark.parametrize("size", [SIZE, 14])
+@pytest.mark.parametrize("sign", ["-", "\u2013", "\u00b7"])
+def test_items_with_one_sign_and_lines_of_one_length(tmp_path, sign, size, above):
+    """All of their lines are full. They are no titles either where their letters are larger."""
+    items = [
+        "Corn for the mill comes with the boats of the port",
+        "Oats for the inn come with the wagons of the town",
+        "Rye for the ships comes from the other river bank",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    printed = [f"{sign} {item}" for item in items]
+    for em, lines in ((SIZE, wrap(canvas, above or "")), (size, printed)):
+        canvas.setFont(FONT, em)
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= 1.2 * em
+        y -= em
+    canvas.save()
+    _, *found = blocks(tmp_path)
+    items = [f"- {item}" for item in items]
+    assert "\n".join(found).split("\n") == [above, *items][above is None :]
+
+
+@pytest.mark.parametrize("sign", ["b)", "(b)"])
+def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
+    lines = [
+        "(5) that the clerk of the harbour shall send the letters of the mills to",
+        "the council of the county before the end of the winter.",
+        f"{sign} The council reads them in the first week of March and answers the",
+        "owners of the mills by the end of that month.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    canvas.setFont(FONT, SIZE)
+    for i, words in enumerate(lines):
+        canvas.drawString(LEFT if i % 2 else LEFT + 18, y - 13.2 * i, words)
+    canvas.save()
+    assert doctwill.load(tmp_path / "a.pdf").metadata.get("reflowed_pages") == [1]
+    assert blocks(tmp_path)[1:] == [" ".join(lines[:2]), " ".join(lines[2:])]
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("step", [18.0, 26.0])
+@pytest.mark.parametrize("signs", [("I.", "II.", "III."), ("(a)", "(b)", "(c)"), ("M1:", "M2:", "M3:")])
+def test_the_lines_of_an_item_hang_behind_its_sign(tmp_path, signs, step, below):
+    """None of them goes on at the left edge of the line above, so no other line shows the usual step."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 740.0
+    items = []
+    for sign, words in zip(signs, (WORDS, MORE, LAST), strict=True):
+        first, second, *_ = wrap(canvas, words)
+        items.append((sign, first, " ".join(second.split()[:5])))
+        canvas.setFont(FONT, SIZE)
+        canvas.drawString(LEFT, y, sign)
+        for line in items[-1][1:]:
+            canvas.drawString(LEFT + 24, y, line)
+            y -= step
+        y -= 3
+    canvas.save()
+    lines = [line for block in blocks(tmp_path)[below:] for line in block.split("\n")]
+    assert lines == [" ".join(item) for item in items]
+
+
+@pytest.mark.parametrize("hang", [0, 18])
+def test_an_item_with_a_small_letter_goes_on_with_no_full_line(tmp_path, hang):
+    """The lines of the items are full and end without a stop, as they do in laws."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y, items = 740.0, []
+    for sign, words in zip(("(i)", "(ii)", "(iii)"), (WORDS, MORE, LAST), strict=True):
+        lines = simpleSplit(words.lower().replace(".", ","), FONT, SIZE, RIGHT - LEFT - 18)[:2]
+        items.append(" ".join([sign, *lines]))
+        canvas.setFont(FONT, SIZE)
+        canvas.drawString(LEFT, y, sign)
+        for i, line in enumerate(lines):
+            x = LEFT + (18 if i == 0 else hang)
+            text = canvas.beginText(x, y)
+            text.setFont(FONT, SIZE)
+            text.setWordSpace((RIGHT - x - canvas.stringWidth(line, FONT, SIZE)) / line.count(" "))
+            text.textOut(line)
+            canvas.drawText(text)
+            y -= 13.2
+        y -= 4
+    canvas.save()
+    assert [line for block in blocks(tmp_path) for line in block.split("\n")] == items
+
+
+def test_the_words_behind_a_wide_blank_stay_in_their_line(tmp_path):
+    """TeX stretches the blank behind a sentence more than the others. A view of the page that takes
+    what follows for a column of its own is no sign that the page is read in a wrong order."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y, size, right, texts = 740.0, 9, 302, [WORDS, MORE] * 3
+    for words in texts:
+        lines = simpleSplit(words, FONT, size, right - LEFT - 22)
+        for i, line in enumerate(lines):
+            wide = i % 3 == 1 and i + 1 < len(lines)
+            cut = line.rfind(" ", 0, 2 * len(line) // 3) if wide else len(line)
+            text = canvas.beginText(LEFT, y)
+            text.setFont(FONT, size)
+            if not wide and i + 1 < len(lines):
+                text.setWordSpace((right - LEFT - canvas.stringWidth(line, FONT, size)) / line.count(" "))
+            text.textOut(line[:cut])
+            canvas.drawText(text)
+            canvas.setFont(FONT, size)
+            canvas.drawRightString(right, y, line[cut + 1 :])
+            y -= 11.5
+        y -= 6
+    canvas.save()
+    assert blocks(tmp_path) == texts
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["table without lines", "table with lines"])
+def test_the_o_of_a_typewriter_is_the_sign_of_an_item(tmp_path, drawn):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    if drawn:
+        canvas.grid([66, 194, 324, 454, 545], [771 - 16 * n for n in range(len(TABLE) + 1)])
+    items = [
+        ["The council reads the letters in the first week of March and answers", "the owners of the mills"],
+        ["The clerk of the harbour sends the letters to the port"],
+        ["The mills at the river pay for the bread of the villages"],
+    ]
+    for lines in items:
+        canvas.setFont("Courier", SIZE)
+        canvas.drawString(90, y, "o")
+        canvas.setFont(FONT, SIZE)
+        for line in lines:
+            canvas.drawString(108, y, line)
+            y -= 13.2
+    canvas.save()
+    document = doctwill.load(tmp_path / "a.pdf")
+    assert document.metadata.get("reflowed_pages") == [1]
+    found = [line for line in document.content.split("\n") if line.startswith("- ")]
+    assert found == ["- " + " ".join(lines) for lines in items]
 
 
 def typed(path, lines, step=13.2):
@@ -173,10 +323,11 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     """The blocks of some lines in larger letters above a text, set in unless they are blank."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
     y = 760.0
-    canvas.setFont(font, size)
-    for line in lines:
+    sizes = size if isinstance(size, list) else [size] * len(lines)
+    for em, line in zip(sizes, lines, strict=True):
+        canvas.setFont(font, em)
         canvas.drawString(LEFT + middle * bool(line.strip()), y, line)
-        y -= step * size
+        y -= step * em
     canvas.setFont(FONT, 10)
     text = [line for words in (WORDS, MORE) for line in wrap(canvas, words, size=10)]
     for i, line in enumerate(text):
@@ -206,6 +357,13 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
 def test_a_title_of_several_lines_is_one_heading(tmp_path, title, kind):
     size, font = kind
     assert titled(tmp_path, title, size=size, font=font) == [f"# {' '.join(title)}"]
+
+
+def test_a_number_sign_that_the_page_has_makes_no_title(tmp_path):
+    line = "# of boats in the harbour of the county: 4"
+    assert titled(tmp_path, [line], size=10) == [f"\\{line}"]
+    (item,) = doctwill.ingest(tmp_path / "a.pdf")
+    assert any(line in text and f"\\{line}" not in text for text, _ in item.records())
 
 
 def test_blank_lines_below_a_bold_title_are_no_heading(tmp_path):
@@ -280,10 +438,93 @@ def test_the_text_of_a_slide_is_no_heading(tmp_path, sign):
     assert "#" not in "".join(rest)
 
 
+@pytest.mark.parametrize("font, size", [("Times-Bold", 13), (FONT, 19)], ids=["bold", "large"])
+def test_a_line_in_the_letters_of_its_page_is_no_heading(tmp_path, font, size):
+    """The text of a newspaper can be bold, and that of a programme large."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    lines = [
+        "The Wheel and the River",
+        "Bread for Nine Villages",
+        "A Walk with the Clerk of the Harbour",
+        "What the Flood Took",
+        "The Oven in the Cellar",
+        "Old Stones of the Mill",
+        "Ice Breaks in the Night",
+        "The Inn on the Other Bank",
+        "A Shaft of Iron from the Coast",
+        "The Feast of the Village",
+    ]
+    canvas.setFont(font, size)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, 690 - 45 * i, line)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title == "# Songs of the Evening"
+    assert [line.strip("*") for line in rest] == lines
+
+
+@pytest.mark.parametrize(
+    "font, title",
+    [("Courier", "Results of the Year"), (FONT, "RESULTS OF THE YEAR")],
+    ids=["font", "capitals"],
+)
+def test_a_title_as_large_as_the_text_of_its_page_is_a_heading(tmp_path, font, title):
+    """Its font or its capitals set it apart from the text of the page."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    canvas.setFont(FONT, 19)
+    for i, line in enumerate(wrap(canvas, WORDS + " " + MORE, 0)):
+        canvas.drawString(LEFT, 690 - 23 * i, line)
+    canvas.setFont(font, 19)
+    canvas.drawString(LEFT, 300, title)
+    canvas.save()
+    first, *rest = blocks(tmp_path)
+    assert first == "# Songs of the Evening"
+    assert [line for line in rest if line.startswith("#")] == [f"## {title}"]
+
+
 def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
-    lines = [["What the Flood of Last Spring", "Took from the Nine Villages"], ["The council of the county"]]
-    title = " ".join(lines[0])
-    assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
+    lines = [["What the Flood of Last Spring", "Took from the Nine Villages"]]
+    assert f"## {' '.join(lines[0])}" in slide(tmp_path, lines).split("\n\n")
+
+
+def test_the_lines_below_a_larger_title_are_titles_all_or_none(tmp_path):
+    """The longer one was a title and the other one text, as it had most of these letters itself."""
+    lines = [["Mills and Boats of the Lower Harbour"], ["Council of the County"]]
+    assert slide(tmp_path, lines).split("\n\n") == ["# Uses of the Money", *(line for (line,) in lines)]
+
+
+COVER = [
+    "United Councils of the Coast and the Islands",
+    "Ministry of Bridges",
+    "District of the Lower Harbour",
+    "Office for the Roads of the Northern Villages",
+    "Board of the Owners of Mills and Ferries",
+    "Harbour Authority",
+    "Tender Document",
+    "Repair of the Bridge over the Old River",
+    "Contract No: UCC/MOB/2017/31",
+]
+
+
+@pytest.mark.parametrize(
+    "lines, titles",
+    [(COVER[:5], True), ([line.upper() for line in COVER], True), (COVER, False)],
+    ids=["few letters", "capitals", "many letters"],
+)
+def test_the_lines_of_a_page_with_nothing_larger_are_titles_all_or_none(tmp_path, lines, titles):
+    """The shorter lines of a cover were text and the longer ones titles."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 15)
+    for i, line in enumerate(lines):
+        canvas.drawCentredString(300, 740 - 60 * i, line)
+    canvas.save()
+    seen = blocks(tmp_path)
+    assert [line.strip("#* ") for line in seen] == lines
+    assert {line.startswith("#") for line in seen} == {titles}
 
 
 @pytest.mark.parametrize(
@@ -392,6 +633,13 @@ def test_a_blank_before_a_title_does_not_tear_it(tmp_path):
         canvas.drawString(LEFT, 710 - 13.2 * i, line)
     canvas.save()
     assert blocks(tmp_path) == ["# NOTES OF THE HARBOUR COUNCIL AND ITS MILLS", WORDS]
+
+
+def test_a_title_below_a_larger_one_stands_by_itself(tmp_path):
+    lines = ["6 The Council of the", "Harbour", "Boats"]
+    found = titled(tmp_path, lines, size=[26, 26, 19])
+    assert all(title.startswith("#") for title in found)
+    assert [title.lstrip("# ") for title in found] == ["6 The Council of the Harbour", "Boats"]
 
 
 def test_a_word_cut_at_the_end_of_a_short_line_goes_on(tmp_path):
@@ -553,6 +801,18 @@ def test_a_middle_dot_begins_an_item(tmp_path, dot):
     assert text == [lines[0].replace("● ", "- "), *lines[1:]]
 
 
+def test_a_number_in_a_ring_begins_an_item_behind_a_sentence(tmp_path):
+    lines = [
+        "①水車は三人の兄弟が建てた小屋で、二階",
+        "には石が三つ、一階には麦の部屋がある。",
+        "②港の人は冬の前に粉を買い、船で運ぶ。",
+        "③春の大水は、車輪の半分と一階を、海ま",
+        "で持っていった。",
+    ]
+    text = [block.replace(" ", "") for block in signs(tmp_path, lines)]
+    assert text == ["".join(lines[:2]), lines[2], "".join(lines[3:])]
+
+
 def test_numbered_titles_in_chinese_are_no_text(tmp_path):
     lines = [
         "第一部分水车概况",
@@ -576,6 +836,25 @@ def test_words_of_korean_stand_apart(tmp_path):
         "것을 지었다.",
     ]
     assert signs(tmp_path, lines) == [" ".join(lines[:4]), " ".join(lines[4:])]
+
+
+@pytest.mark.parametrize("comma, count", [("،", 1), ("", 6)], ids=["text", "verses"])
+def test_only_a_text_that_is_read_from_the_right_goes_on_in_full_lines(tmp_path, comma, count):
+    verses = [
+        "رود آمد به شهر",
+        "آسیا را شکست",
+        "کس ندید آب را",
+        "مرغ خواند سحر",
+        "نان ما ز سنگ بود",
+        "باد بر آب گذشت",
+    ]
+    verses[2] = verses[2].replace("را", "را" + comma)
+    # The writer of a poem draws the letters out until all verses are equally wide.
+    width = 2 + max(map(len, verses))
+    verses = [line[0] + line[1:].replace(" ", "ـ" * (width - len(line)) + " ", 1) for line in verses]
+    got = signs(tmp_path, verses)
+    assert len(got) == count
+    assert " ".join(got).split() == " ".join(verses).split()
 
 
 def test_an_entry_whose_number_stands_apart(tmp_path):

@@ -6,10 +6,8 @@
 use super::types::{StructChild, StructElem, StructTreeRoot, StructType};
 use crate::document::PdfDocument;
 use crate::error::Error;
-use crate::object::Object;
+use crate::object::{Held, Object};
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
-use std::sync::Arc;
 
 use std::time::Duration;
 
@@ -136,40 +134,9 @@ fn decode_pdf_text_string(bytes: &[u8]) -> String {
     }
 }
 
-/// Modified by DocTwill: an object that is looked at where it stands in another
-/// one, or where the document keeps it. A tree has an object for each paragraph
-/// and cell of a document, so none is copied to be read.
-enum Held<'a> {
-    Here(&'a Object),
-    Shared(Arc<Object>),
-}
-
-impl Held<'_> {
-    fn into_owned(self) -> Object {
-        match self {
-            Self::Here(object) => object.clone(),
-            Self::Shared(object) => Arc::unwrap_or_clone(object),
-        }
-    }
-}
-
-impl Deref for Held<'_> {
-    type Target = Object;
-
-    fn deref(&self) -> &Object {
-        match self {
-            Self::Here(object) => object,
-            Self::Shared(object) => object,
-        }
-    }
-}
-
 /// Helper function to resolve an object (handles both direct objects and references).
 fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Held<'a>, Error> {
-    match obj {
-        Object::Reference(obj_ref) => document.shared_object(*obj_ref).map(Held::Shared),
-        _ => Ok(Held::Here(obj)),
-    }
+    document.held(obj)
 }
 
 /// Build a mapping from page object IDs to page indices.
@@ -952,6 +919,9 @@ fn parse_marked_content_ref_with_parent(
     // Check for /Type /MCR
     if let Some(type_obj) = dict.get("Type") {
         if let Some(type_name) = type_obj.as_name() {
+            if type_name == "OBJR" && document.has_form() {
+                return Ok(field_ref(document, dict, page_map, inherited_page));
+            }
             if type_name != "MCR" {
                 return Ok(None);
             }
@@ -991,6 +961,36 @@ fn parse_marked_content_ref_with_parent(
         page,
         scope,
     }))
+}
+
+/// Modified by DocTwill: a form field is no marked content of its page, so an
+/// element names its object (ISO 32000-1, 14.7.4.3). What it shows is read at
+/// this place among the content of the element.
+fn field_ref(
+    document: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    page_map: &HashMap<u32, u32>,
+    inherited_page: Option<u32>,
+) -> Option<StructChild> {
+    let field = dict.get("Obj")?.as_reference()?;
+    let widget = document.load_object(field).ok()?;
+    let widget = widget.as_dict()?;
+    if widget.get("Subtype")?.as_name()? != "Widget" {
+        return None;
+    }
+    let of = |page: &Object| page_map.get(&page.as_reference()?.id).copied();
+    let page = match dict.get("Pg") {
+        Some(page) => of(page)?,
+        None => widget.get("P").and_then(of).or(inherited_page)?,
+    };
+    if page == ABSENT_PAGE {
+        return None;
+    }
+    Some(StructChild::MarkedContentRef {
+        mcid: crate::extractors::forms::field_content(field)?,
+        page,
+        scope: crate::structure::McidScope::Page(page),
+    })
 }
 
 /// Determine the `McidScope` for a marked-content reference dict.

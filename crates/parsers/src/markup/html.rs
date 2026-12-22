@@ -6,7 +6,11 @@ use super::{
     xhtml,
 };
 use crate::services::Session;
-use doctwill_core::{Builder, Error, Format, Kind, Limits, Result, Source, invalid, scripts};
+use doctwill_core::{
+    Builder, Error, Format, Kind, Limits, Result, Source, invalid,
+    marks::{Place, markdown},
+    scripts,
+};
 use htmd::{
     Element, HtmlToMarkdown,
     element_handler::{HandlerResult, Handlers},
@@ -14,7 +18,7 @@ use htmd::{
 };
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -138,7 +142,7 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
                     } else {
                         body.push(' ');
                     }
-                    body.push_str(&label);
+                    body.push_str(&markdown(&label, Place::Inside));
                 }
             }
         }
@@ -629,7 +633,7 @@ impl Page {
                         if let Some(alt) = &image.alternative
                             && !read
                         {
-                            out.block(alt, Kind::Text, source, None)?;
+                            out.prose(alt, Kind::Text, source, None)?;
                         }
                     }
                     continue;
@@ -1067,33 +1071,81 @@ fn may_place(page: &str) -> bool {
     false
 }
 
-/// Whether the HTML version of a message says more than its plain one, `said`: a table in it tells
-/// by the places of its values what they are, and no words are missing. In plain text the cells
-/// of a table are just words one after the other.
-pub(super) fn tells_more(pages: &[&str], said: &str, limits: Limits) -> bool {
-    if !pages.iter().any(|page| may_place(page)) {
-        return false;
+/// What an HTML part of a message says.
+struct Told {
+    words: HashSet<String>,
+    /// Whether a table in it tells by the places of its values what they are.
+    table: bool,
+}
+
+/// Compares the HTML versions of a message with the plain ones. A version can hold others, so each
+/// part is read once.
+pub(super) struct Versions {
+    limits: Limits,
+    /// So many cells can the tables of all parts still have.
+    left: usize,
+    reader: Option<Reader>,
+    places: HashMap<usize, bool>,
+    told: HashMap<usize, Option<Told>>,
+}
+
+impl Versions {
+    pub(super) fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            left: limits.max_cells,
+            reader: None,
+            places: HashMap::new(),
+            told: HashMap::new(),
+        }
     }
-    let (mut found, mut table) = (HashSet::new(), false);
-    let (reader, mut left) = (Reader::new(limits), limits.max_cells);
-    for page in pages {
-        let Ok(page) = reader.read(&markup(page), limits, &mut left, None) else {
-            return false;
-        };
+
+    /// Whether the HTML version, these numbered parts, says more than the plain one, `said`: a table in
+    /// it tells by the places of its values what they are, and few words are missing. In plain text the
+    /// cells of a table are just words one after the other. Gives the number of words that are missing.
+    pub(super) fn tell_more(&mut self, pages: &[(usize, &str)], said: &str) -> Option<usize> {
+        let mut may = false;
+        for &(id, page) in pages {
+            may |= *self.places.entry(id).or_insert_with(|| may_place(page));
+        }
+        if !may {
+            return None;
+        }
+        for &(id, page) in pages {
+            if !self.told.contains_key(&id) {
+                let told = self.read(page);
+                self.told.insert(id, told);
+            }
+        }
+        let told = pages.iter().map(|(id, _)| self.told.get(id)?.as_ref());
+        let told = told.collect::<Option<Vec<_>>>()?;
+        let found: HashSet<&String> = told.iter().flat_map(|told| &told.words).collect();
+        let mut wanted = HashSet::new();
+        // Addresses, which an HTML version keeps in its links
+        for part in said.split_whitespace().filter(|p| !p.contains("://")) {
+            words(part, &mut wanted);
+        }
+        let missing = wanted.iter().filter(|word| !found.contains(word)).count();
+        let few = missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len();
+        (few && told.iter().any(|told| told.table)).then_some(missing)
+    }
+
+    fn read(&mut self, page: &str) -> Option<Told> {
+        let reader = (self.reader).get_or_insert_with(|| Reader::new(self.limits));
+        let page = reader.read(&markup(page), self.limits, &mut self.left, None);
+        let page = page.ok()?;
+        let (mut found, mut table) = (HashSet::new(), false);
         words(&page.text, &mut found);
         for plan in page.tables.into_iter().flatten() {
-            let Ok(plan) = plan else { return false };
+            let plan = plan.ok()?;
             table |= plan.places();
             plan.texts(&mut |text| words(text, &mut found));
         }
+        Some(Told {
+            words: found,
+            table,
+        })
     }
-    let mut wanted = HashSet::new();
-    // Addresses, which an HTML version keeps in its links
-    for part in said.split_whitespace().filter(|p| !p.contains("://")) {
-        words(part, &mut wanted);
-    }
-    let missing = wanted.difference(&found).count();
-    table && (missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len())
 }
 
 /// Collects the words of a text in small letters, and each sign of a script without spaces.

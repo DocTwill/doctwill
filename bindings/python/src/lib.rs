@@ -570,6 +570,9 @@ impl PyDocument {
         let caption = caption
             .as_deref()
             .unwrap_or_else(|| self.titles().of(table));
+        // Only a table that is part of a cell needs the titles of the whole document for this.
+        let inner = (doc.tables.get(table)).is_some_and(|table| table.parent_cell.is_some());
+        let inside = (inner).then(|| self.titles().inside(table)).flatten();
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
@@ -594,6 +597,7 @@ impl PyDocument {
                 unit,
                 lines,
                 caption,
+                inside,
                 names: names.as_deref(),
             };
             let pieces = doctwill::titled_pieces(doc, table, &room, style);
@@ -798,35 +802,38 @@ impl PyLoader {
     ) -> PyResult<Bound<'py, PyList>> {
         png::convert(py, &self.0, source, dpi)
     }
+    /// Refuse an input of more bytes than this loader reads, before anyone takes it into memory.
+    fn _admit(&self, size: usize) -> PyResult<()> {
+        match self.0.options.limits.max_input_bytes {
+            limit if size > limit => Err(exception(Error::Limit("max_input_bytes", limit))),
+            _ => Ok(()),
+        }
+    }
     /// Read bytes with a name hint. A recognized signature takes precedence over the extension.
     fn load_bytes(&self, py: Python<'_>, name: PathBuf, data: &[u8]) -> PyResult<PyDocument> {
-        if data.len() > self.0.options.limits.max_input_bytes {
-            return Err(exception(Error::Limit(
-                "max_input_bytes",
-                self.0.options.limits.max_input_bytes,
-            )));
-        }
+        self._admit(data.len())?;
         py.detach(move || self.0.load_bytes(name, data.to_vec()))
             .map(PyDocument::new)
             .map_err(exception)
     }
-    /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
-    /// one-based number, which the document leaves out.
-    fn _deck(
+    /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
+    /// out: those of each shown slide by its number from one, or those of each cell that shows by
+    /// the names of its sheet and of itself.
+    #[allow(clippy::type_complexity)]
+    fn _noted(
         &self,
         py: Python<'_>,
         name: PathBuf,
         data: &[u8],
-    ) -> PyResult<(PyDocument, Vec<(usize, String)>)> {
-        if data.len() > self.0.options.limits.max_input_bytes {
-            return Err(exception(Error::Limit(
-                "max_input_bytes",
-                self.0.options.limits.max_input_bytes,
-            )));
-        }
-        py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
-            .map_err(exception)
+    ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
+        self._admit(data.len())?;
+        py.detach(move || {
+            self.0
+                .services
+                .noted(&name, data.to_vec().into(), self.0.options)
+        })
+        .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
+        .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
     /// missing from them.
@@ -1188,6 +1195,12 @@ fn _plain_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStr
     project(text, doctwill::plain_scripts)
 }
 
+/// The same for a text whose raised and lowered figures stand between marks.
+#[pyfunction]
+fn _plain_marks<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_marks)
+}
+
 /// The same as people type them, `10^3` and `m2`: the form of the text for a search.
 #[pyfunction]
 fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
@@ -1359,6 +1372,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
     m.add_function(wrap_pyfunction!(_value_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;

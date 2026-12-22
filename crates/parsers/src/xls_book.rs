@@ -15,9 +15,10 @@ use super::{
     xls_flat,
     xls_pages::Page,
     xls_records::{Records, Shown, builtin, characters, long, record, whole, word},
+    xls_texts::{Fonts, Pieces},
 };
 use charts::Chart;
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{Error, Result, invalid, scripts};
 use formulas::{Links, Version, letters};
 use office_oxide::cfb::CfbReader;
 use parts::Parts;
@@ -29,7 +30,6 @@ use std::{
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
-const CONTINUE: u16 = 0x003c;
 /// The format of a cell whose own one the file should name and does not. It could be one that shows
 /// nothing, so the cell counts as one that does.
 const SILENT: &str = ";;;";
@@ -37,8 +37,6 @@ const SILENT: &str = ";;;";
 const OWN: u16 = 164;
 const SHEETS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const LINKS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-/// What a blank cell under a centred text takes from the room for what a file repeats.
-const BLANK_ROOM: usize = 128;
 /// More folders than the path of a file can have
 const FOLDERS: u16 = 255;
 
@@ -66,127 +64,8 @@ fn spend(room: &mut usize, size: usize) -> bool {
 /// A workbook as a package.
 pub struct Book {
     pub package: Vec<u8>,
-    /// For each sheet the cells that are centred across those after them, as row and column from 1.
-    /// The reader of tables takes the text of the first one for a heading over all of them.
-    pub centered: Vec<Vec<(u32, u32)>>,
     /// What damaged records cost.
     pub warnings: Vec<String>,
-}
-
-/// A record of any length: its own content and that of the records that continue it.
-struct Pieces<'a> {
-    list: Vec<&'a [u8]>,
-    /// The bytes that are left of the first one.
-    now: &'a [u8],
-    next: usize,
-}
-
-impl<'a> Pieces<'a> {
-    fn new(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Self {
-        let mut list = Vec::new();
-        while word(stream, *at) == Some(CONTINUE)
-            && let Some((_, more)) = record(stream, at)
-        {
-            list.push(more);
-        }
-        Self {
-            list,
-            now: data,
-            next: 0,
-        }
-    }
-
-    /// Goes to the next record when this one is read. False at the end.
-    fn more(&mut self) -> bool {
-        while self.now.is_empty() {
-            let Some(&next) = self.list.get(self.next) else {
-                return false;
-            };
-            self.now = next;
-            self.next += 1;
-        }
-        true
-    }
-
-    fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let mut bytes = [0; N];
-        for byte in &mut bytes {
-            if !self.more() {
-                return None;
-            }
-            (*byte, self.now) = self.now.split_first().map(|(&byte, rest)| (byte, rest))?;
-        }
-        Some(bytes)
-    }
-
-    fn word(&mut self) -> Option<u16> {
-        self.bytes().map(u16::from_le_bytes)
-    }
-
-    fn skip(&mut self, mut count: usize) -> Option<()> {
-        while count > 0 {
-            if !self.more() {
-                return None;
-            }
-            let step = count.min(self.now.len());
-            self.now = &self.now[step..];
-            count -= step;
-        }
-        Some(())
-    }
-
-    /// Letters of one or two bytes. Each further record says anew which of the two it has (MS-XLS
-    /// 2.5.293).
-    fn letters(&mut self, mut count: usize, mut wide: bool) -> Option<String> {
-        let mut text = String::new();
-        let mut units = Vec::new();
-        while count > 0 {
-            if self.now.is_empty() {
-                if !self.more() {
-                    return None;
-                }
-                wide = self.bytes::<1>()?[0] & 1 != 0;
-                continue;
-            }
-            let here = count.min(self.now.len() >> u8::from(wide));
-            if here == 0 {
-                // Half a letter in front of the next record
-                self.now = &[];
-                continue;
-            }
-            let (data, rest) = self.now.split_at(here << u8::from(wide));
-            self.now = rest;
-            count -= here;
-            if wide {
-                let pairs = data.as_chunks::<2>().0;
-                units.extend(pairs.iter().map(|&pair| u16::from_le_bytes(pair)));
-            } else if units.is_empty() {
-                text.extend(data.iter().copied().map(char::from));
-            } else {
-                units.extend(data.iter().copied().map(u16::from));
-            }
-        }
-        // Both halves of a letter outside the first plane can stand in different records.
-        if !units.is_empty() {
-            text.push_str(&String::from_utf16_lossy(&units));
-        }
-        Some(text)
-    }
-
-    /// A text with its length in front (MS-XLS 2.5.293). Runs of letters with looks of their own and
-    /// the reading of Japanese words follow it.
-    fn string(&mut self) -> Option<String> {
-        let count = self.word()?;
-        let [flags] = self.bytes()?;
-        let runs = if flags & 8 != 0 { self.word()? } else { 0 };
-        let extra = match flags & 4 != 0 {
-            true => u32::from_le_bytes(self.bytes()?),
-            false => 0,
-        };
-        let text = self.letters(count.into(), flags & 1 != 0)?;
-        self.skip(4 * usize::from(runs) + extra as usize)?;
-        Some(text)
-    }
 }
 
 /// How the cells of one XF look.
@@ -212,6 +91,7 @@ struct Entry {
 struct Globals {
     version: Version,
     page: Page,
+    fonts: Fonts,
     looks: Vec<Option<Look>>,
     codes: HashMap<u16, Option<String>>,
     date1904: bool,
@@ -243,6 +123,7 @@ impl Globals {
         let mut globals = Self {
             version,
             page,
+            fonts: Fonts::default(),
             looks: Vec::new(),
             codes: HashMap::new(),
             date1904: false,
@@ -259,6 +140,8 @@ impl Globals {
             match tag {
                 EOF => break,
                 0x0022 => globals.date1904 = word(data, 0) == Some(1),
+                // FONT
+                0x0031 => globals.fonts.add(data),
                 // The name of who wrote it. xlwt, which calculates nothing, leaves out its length.
                 0x005c => {
                     let count = word(data, 0).map_or(0, usize::from);
@@ -415,7 +298,8 @@ impl Globals {
         _ = pieces.skip(4);
         let count = pieces.bytes().map_or(0, u32::from_le_bytes);
         // Some programs write a smaller count than there are.
-        while let Some(text) = pieces.string() {
+        while let Some((text, runs)) = pieces.rich() {
+            let text = self.fonts.plain(text, &runs);
             parts.raw(b"<si><t xml:space=\"preserve\">");
             if keep {
                 parts.mark();
@@ -468,12 +352,18 @@ impl Globals {
             parts.write(format_args!(
                 "<xf numFmtId=\"{id}\" applyNumberFormat=\"1\""
             ));
-            match look.is_some_and(|look| look.secret) {
-                true => {
-                    parts.raw(b" applyProtection=\"1\"><protection hidden=\"1\"/></xf>");
-                }
-                false => parts.raw(b"/>"),
+            let Some(look) = look.filter(|look| look.centered || look.secret) else {
+                parts.raw(b"/>");
+                continue;
+            };
+            parts.raw(b" applyAlignment=\"1\" applyProtection=\"1\">");
+            if look.centered {
+                parts.raw(b"<alignment horizontal=\"centerContinuous\"/>");
             }
+            if look.secret {
+                parts.raw(b"<protection hidden=\"1\"/>");
+            }
+            parts.raw(b"</xf>");
         }
         let plain =
             self.looks.is_empty() && (self.version < Version::Five || self.codes.is_empty());
@@ -535,11 +425,10 @@ struct Sheet<'a> {
     /// The tokens of each formula and what follows them.
     formulas: Vec<(&'a [u8], &'a [u8])>,
     common: HashMap<(u16, u16), Common<'a>>,
-    /// The blank cells that a text before them can be centred over
+    /// The blank cells that a text before them can be centred over, in their order
     blank: Vec<(u16, u16)>,
     merges: Vec<[u16; 4]>,
     links: Vec<Link>,
-    notes: Vec<((u16, u16), String)>,
     protected: bool,
     dialog: bool,
     cut: bool,
@@ -744,8 +633,6 @@ impl<'a> Sheet<'a> {
                         .links
                         .extend(link(data).filter(|link| proper(link.area)));
                 }
-                // NOTE
-                0x001c if !wide => sheet.note(data, globals.page, caps)?,
                 0x0012 => sheet.protected |= word(data, 0) != Some(0),
                 // WSBOOL
                 0x0081 => sheet.dialog |= data.first().is_some_and(|flags| flags & 0x10 != 0),
@@ -762,6 +649,8 @@ impl<'a> Sheet<'a> {
         sheet
             .merges
             .sort_unstable_by_key(|&[top, _, left, _]| (top, left));
+        sheet.blank.sort_unstable();
+        sheet.blank.dedup();
         Ok(sheet)
     }
 
@@ -817,53 +706,12 @@ impl<'a> Sheet<'a> {
         look: u16,
         caps: &Caps,
     ) -> Result<()> {
-        if globals.look(look).is_some_and(|look| look.centered) {
+        if column < 256 && globals.look(look).is_some_and(|look| look.centered) {
             if self.blank.len() >= caps.cells {
                 return Err(Error::Limit("max_cells", caps.cells));
             }
             self.blank.push((row, column));
         }
-        Ok(())
-    }
-
-    /// The cells that are centred across those after them, and those blank ones, from 1.
-    fn centered(&mut self, globals: &Globals, room: &mut usize) -> Vec<(u32, u32)> {
-        self.blank.sort_unstable();
-        let mut blank = self.blank.iter().peekable();
-        let mut list = Vec::new();
-        let look = |cell: &&Cell| globals.look(cell.look).is_some_and(|look| look.centered);
-        for cell in self.cells.iter().filter(look) {
-            let mut place = (cell.row, cell.column);
-            while blank.next_if(|&&at| at <= place).is_some() {}
-            list.push(place);
-            while blank.peek() == Some(&&(place.0, place.1 + 1)) && spend(room, BLANK_ROOM) {
-                place.1 += 1;
-                list.push(place);
-                blank.next();
-            }
-        }
-        let from_one = |(row, column)| (u32::from(row) + 1, u32::from(column) + 1);
-        list.into_iter().map(from_one).collect()
-    }
-
-    /// A note before Excel 97 (its text is in the record). A long one goes on in further records.
-    fn note(&mut self, data: &[u8], page: Page, caps: &Caps) -> Result<()> {
-        let head = (word(data, 0), word(data, 2), word(data, 4));
-        let (Some(row), Some(column), Some(size)) = head else {
-            self.cut = true;
-            return Ok(());
-        };
-        let text = page.letters(&data[6..data.len().min(6 + usize::from(size))]);
-        if row == u16::MAX {
-            if let Some((_, note)) = self.notes.last_mut() {
-                note.push_str(&text);
-            }
-            return Ok(());
-        }
-        if self.notes.len() >= caps.annotations {
-            return Err(Error::Limit("max_annotations", caps.annotations));
-        }
-        self.notes.push(((row, column), text));
         Ok(())
     }
 }
@@ -1096,7 +944,7 @@ fn comments<'t>(
             "<comment ref=\"{cell}\" authorId=\"0\"><text><t xml:space=\"preserve\">"
         ));
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        parts.text(&text);
+        parts.text(&scripts::plain(&text));
         parts.raw(b"</t></text></comment>");
     }
     parts.raw(b"</commentList></comments>");
@@ -1216,6 +1064,7 @@ impl Writer<'_> {
         }
         self.parts.raw(b"<sheetData>");
         let mut cells = sheet.cells.iter().peekable();
+        let mut blank = sheet.blank.iter().peekable();
         let last = sheet.cells.last().map_or(0, |cell| u32::from(cell.row) + 1);
         for row in 0..last {
             let filled = cells.peek().is_some_and(|cell| u32::from(cell.row) == row);
@@ -1228,6 +1077,19 @@ impl Writer<'_> {
             self.parts.write(format_args!("<row r=\"{number}{flag}\">"));
             while let Some(cell) = cells.next_if(|cell| u32::from(cell.row) == row) {
                 self.cell(sheet, cell);
+                // The blank cells after a text that goes on over them
+                let look = self.globals.look(cell.look);
+                if look.is_some_and(|look| look.centered) {
+                    let mut place = (cell.row, cell.column);
+                    let style = self.globals.style(cell.look);
+                    while blank.next_if(|&&at| at <= place).is_some() {}
+                    while blank.next_if(|&&at| at == (place.0, place.1 + 1)).is_some() {
+                        place.1 += 1;
+                        let column = &self.columns[usize::from(place.1)];
+                        self.parts
+                            .write(format_args!("<c r=\"{column}{number}\" s=\"{style}\"/>"));
+                    }
+                }
             }
             self.parts.raw(b"</row>");
             self.parts.check()?;
@@ -1331,18 +1193,16 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     }
     let columns: Vec<_> = (0..256).map(letters).collect();
     let (mut cells, mut merges) = (caps.cells, 0);
-    let mut centered = Vec::new();
     let mut kinds = Vec::new();
     for (entry, number) in list.iter().zip(1..) {
         let shown = &records.sheets[entry.index];
         let name = &entry.name;
         globals.links.here = entry.entry;
         let chart = entry.kind == Some(0x0020);
-        let mut sheet = match chart {
+        let sheet = match chart {
             true => Sheet::default(),
             false => Sheet::read(&stream, shown.start, &globals, caps, &mut cells)?,
         };
-        centered.push(sheet.centered(&globals, &mut room));
         merges += sheet.merges.len();
         if merges > caps.merges {
             return Err(Error::Limit("max_merges", caps.merges));
@@ -1395,15 +1255,13 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
         let list = match kind {
             "worksheet" => {
                 let mut list = writer.sheet(number, &sheet, shown, unclear.is_some(), drawn)?;
-                let new = shown
-                    .notes
-                    .iter()
-                    .filter(|(at, _)| !shown.disputed.contains(at));
-                let notes = new.chain(&sheet.notes);
-                let notes: BTreeMap<_, _> = notes
-                    .filter(|((_, column), text)| *column < 256 && !text.is_empty())
-                    .map(|(at, text)| (*at, text.as_str()))
-                    .collect();
+                let notes = shown.notes.iter().filter(|note| {
+                    note.cell.1 < 256
+                        && !note.text.is_empty()
+                        && !shown.disputed.contains(&note.cell)
+                });
+                let notes: BTreeMap<_, _> =
+                    notes.map(|note| (note.cell, note.text.as_str())).collect();
                 if !notes.is_empty() {
                     let notes = notes.into_iter();
                     let notes =
@@ -1461,7 +1319,6 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     frame.write(&mut parts)?;
     Ok(Book {
         package: parts.finish()?,
-        centered,
         warnings,
     })
 }

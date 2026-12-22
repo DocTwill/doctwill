@@ -2,15 +2,15 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::BULLETS;
+use super::compose::{bullet, displayed};
 use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
-    layout::TextSpan,
+    layout::{TextSpan, had_room, line_runs_on},
     pipeline::converters::{entry, listed},
 };
 use std::collections::{HashMap, HashSet};
-use std::{borrow::Cow, cmp::Reverse, ops::Range};
+use std::{borrow::Cow, cell::LazyCell, cmp::Reverse, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -269,15 +269,33 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
 /// stand below each other by chance: then their number changes from line to line, and few of them
 /// are values.
 fn tabular(rows: &[Line]) -> bool {
+    valued(rows) || even(rows)
+}
+
+fn valued(rows: &[Line]) -> bool {
+    let cells = || rows.iter().map(|row| &row.cells).filter(|c| c.len() > 1);
+    let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
+    cells().flatten().filter(named).count() * 2 < cells().flatten().count()
+}
+
+/// Whether more than half of the rows have the same number of cells.
+fn even(rows: &[Line]) -> bool {
     let mut counts = HashMap::new();
-    let (mut cells, mut words) = (0, 0);
     for row in rows.iter().filter(|row| row.cells.len() > 1) {
-        let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
         *counts.entry(row.cells.len()).or_insert(0) += 1;
-        cells += row.cells.len();
-        words += row.cells.iter().filter(named).count();
     }
-    words * 2 < cells || counts.into_values().any(|count| count * 2 > rows.len())
+    counts.into_values().any(|count| count * 2 > rows.len())
+}
+
+/// Whether these rows are a table by the gaps between their cells. Those of a line that is set to the
+/// full width are no wider than one em and a half.
+fn spaced(rows: &[Line]) -> bool {
+    let wide = |row: &Line, pair: &[Cell]| pair[1].ink.0 - pair[0].ink.1 > 1.5 * row.em;
+    let all = |row: &Line| row.cells.windows(2).all(|pair| wide(row, pair));
+    let one = |row: &&Line| row.cells.windows(2).any(|pair| wide(row, pair));
+    valued(rows)
+        || rows.iter().all(all)
+        || even(rows) && rows.iter().filter(one).count() * 2 > rows.len()
 }
 
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
@@ -416,10 +434,13 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
             if wrap || (right >= prev.em * 0.45 && n + line.cells.len() <= 48) {
                 prev.digits |= line.digits;
                 if wrap {
+                    let room = (next.ink.1 - c.ink.1) / prev.em;
                     c.end = c.end.max(next.end);
                     c.ink = (c.ink.0.min(next.ink.0), c.ink.1.max(next.ink.1));
                     c.runs.clear();
-                    c.text.push(' ');
+                    if !line_runs_on(&c.text, &next.text) || had_room(&next.text, room) {
+                        c.text.push(' ');
+                    }
                     c.text.push_str(&next.text);
                 } else {
                     prev.cells.append(&mut line.cells);
@@ -435,13 +456,11 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// A text without the marks of a view before it and the sign of an item.
 fn unmarked(text: &str) -> &str {
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
-    // The sign can be a glyph in a font of its own, which has no letter.
-    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
     let dash = || {
         text.strip_prefix(['-', '–', '—'])?
             .strip_prefix(char::is_whitespace)
     };
-    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
+    text.strip_prefix(bullet).or_else(dash).unwrap_or(text)
 }
 
 /// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
@@ -510,6 +529,21 @@ fn titles<'a>(
     found
 }
 
+/// The titles that stand beside each other on a line of the page, each of one cell or more of it. A
+/// name in large type and one in small type at the two margins are no line of text.
+fn beside<'a>(row: &Line, titles: &[(String, &'a str)]) -> Option<Vec<&'a str>> {
+    let mut found = vec![];
+    let mut key = String::new();
+    for cell in &row.cells {
+        key.push_str(&bare(&cell.text));
+        if let Some((_, title)) = titles.iter().find(|title| title.0 == key) {
+            found.push(*title);
+            key.clear();
+        }
+    }
+    (key.is_empty() && found.len() > 1).then_some(found)
+}
+
 /// The paragraph that begins with the first of these lines and ends with one of them, and how many
 /// lines it has.
 fn paragraph<'a>(
@@ -544,7 +578,9 @@ fn paragraph<'a>(
     })
 }
 
-fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
+/// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
+/// letters in one line.
+fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
     // A row must have aligned witnesses before/after it. Monotonically
     // numbered paragraphs or coincidentally paired prose columns cannot
     // establish a grid by themselves.
@@ -560,7 +596,18 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
     if supported.iter().filter(|&&s| s).count() < 3 {
         return None;
     }
+    // The letters of the view as they follow each other, and with the ends of its lines of text.
     let current = clean_key(md);
+    let mut lines = String::with_capacity(current.len());
+    let mut before = false;
+    for line in md.lines() {
+        let inside = line.trim_start().starts_with('|');
+        if !(before && inside) {
+            lines.push('\n');
+        }
+        lines.push_str(&clean_key(line));
+        before = inside;
+    }
     let mut selected = vec![false; rows.len()];
     let mut i = 0;
     while i < rows.len() {
@@ -570,7 +617,9 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
         }
         let mut end = i;
         let mut count = 0;
-        let mut broken = 0;
+        // Rows that the view tears apart, those that it has in their order but in several lines, and
+        // how many of these the other reading has in one.
+        let (mut broken, mut divided, mut known) = (0, 0, 0);
         for j in i..rows.len() {
             if j > end + 8 || rows[j].axis != rows[i].axis {
                 break;
@@ -582,12 +631,22 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
                 end = j;
                 count += 1;
                 let key = clean_key(&rows[j].string(" "));
-                if key.len() >= 7 && !current.contains(&key) {
+                if key.len() < 7 || lines.contains(&key) {
+                    continue;
+                }
+                if current.contains(&key) {
+                    divided += 1;
+                    known += usize::from(whole(&key));
+                } else {
                     broken += 1;
                 }
             }
         }
-        if count >= 3 && broken >= 2 && (end - i + 1) <= count * 4 {
+        let ended = divided >= 3
+            && 2 * (broken + divided) >= count
+            && 2 * known < divided
+            && spaced(&rows[i..=end]);
+        if count >= 3 && (broken >= 2 || ended) && (end - i + 1) <= count * 4 {
             // Keep the physical header with the rows, without guessing a
             // header when the first line is actually continuation data.
             let first = if i > 0 && rows[i - 1].matches(&rows[i]) {
@@ -613,12 +672,13 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
         /// The feet of its first and its last line, and the size of its type.
         feet: (f32, f32),
         em: f32,
-        /// Whether its middle stands over the gap between two columns.
+        /// Whether it is a line with a piece in its middle, and that over the gap of two columns.
         wide: bool,
     }
     let mut blocks: Vec<Block> = vec![];
     for (i, row) in rows.iter().enumerate() {
         let sides = (row.cells.first()?.start, row.cells.last()?.end);
+        let middle = (sides.0 + sides.1) / 2.;
         match blocks.last_mut() {
             Some(last)
                 if table[i].is_some() && table[i] == table[i - 1] && last.axis == row.axis =>
@@ -627,6 +687,7 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
                 last.sides = (last.sides.0.min(sides.0), last.sides.1.max(sides.1));
                 last.feet = (last.feet.0.max(row.y), last.feet.1.min(row.y));
                 last.em = last.em.max(row.em);
+                last.wide = false;
             }
             _ => blocks.push(Block {
                 rows: i..i + 1,
@@ -634,14 +695,16 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
                 sides,
                 feet: (row.y, row.y),
                 em: row.em,
-                wide: false,
+                wide: blocks.len() < WIDE_LINES
+                    && row.cells.iter().any(|c| c.start < middle && middle < c.end),
             }),
         }
     }
     let higher =
         |a: &Block, b: &Block| a.axis == b.axis && a.feet.1 > b.feet.0 + 0.5 * a.em.max(b.em);
     let below = |a: &Block, b: &Block| higher(a, b) && overlap(a.sides, b.sides) >= a.em;
-    for i in 0..blocks.len().min(WIDE_LINES) {
+    let wide = (0..blocks.len()).filter(|&i| blocks[i].wide);
+    for i in wide.collect::<Vec<_>>() {
         // The highest feet on the two sides of its middle, and of what stands right below that.
         let middle = (blocks[i].sides.0 + blocks[i].sides.1) / 2.;
         let [mut left, mut right, mut between] = [f32::NEG_INFINITY; 3];
@@ -744,11 +807,18 @@ pub(super) fn recover(
         return None;
     }
     let mut rows = lines(spans, current)?;
-    let mut table = if let Some(table) = bands(&rows, current) {
+    let painted = LazyCell::new(painted);
+    let whole = LazyCell::new(|| {
+        let lines = painted.as_deref().unwrap_or_default().lines();
+        let keys = lines.map(|line| clean_key(&displayed(line)));
+        keys.collect::<Vec<_>>().join("\n")
+    });
+    let whole = |key: &str| whole.contains(key);
+    let mut table = if let Some(table) = bands(&rows, current, whole) {
         table
     } else {
         rows = wrapped(rows);
-        bands(&rows, current)?
+        bands(&rows, current, whole)?
     };
     rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
@@ -793,7 +863,6 @@ pub(super) fn recover(
     }
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
-    let painted = painted();
     let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
@@ -804,12 +873,38 @@ pub(super) fn recover(
         above
     });
     let views = [current, painted.as_deref().unwrap_or_default()];
-    let titles = titles(&lines, &free.collect::<Vec<_>>(), views);
+    let free: Vec<_> = free.collect();
+    let titles = titles(&lines, &free, views);
+    let headings = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with('#'));
+        lines.map(clean_key).filter(|key| !key.is_empty()).collect()
+    };
+    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
+    // One that only one of the two readings shows can be a row of the table.
+    let mut wanted = headings(current);
+    if let Some(other) = painted.as_deref().map(headings) {
+        wanted.retain(|heading| holds(&other, heading));
+    }
+    let mut asides: HashMap<usize, String> = HashMap::new();
+    if !wanted.is_empty() {
+        let lines = views.into_iter().flat_map(str::lines).map(str::trim);
+        let lines = lines.filter(|line| line.starts_with('#')).take(TITLES);
+        let known: Vec<_> = lines.map(|title| (bare(unmarked(title)), title)).collect();
+        for (i, row) in rows.iter().enumerate().filter(|&(i, _)| free[i]) {
+            let found = beside(row, &known).filter(|found| {
+                let mut keys = found.iter().map(|title| clean_key(title));
+                keys.any(|key| wanted.contains(&key))
+            });
+            asides.extend(found.map(|found| (i, found.join("\n\n"))));
+        }
+    }
     let plain = |from: usize, to: usize, text: &mut String| {
         let mut at = from;
         let mut last = "";
         while at < to {
-            let title = titles.get(&at).map(|&title| (title, 1));
+            let title = titles.get(&at).copied();
+            let title = title.or_else(|| asides.get(&at).map(String::as_str));
+            let title = title.map(|title| (title, 1));
             let known = || known.iter().find_map(|k| paragraph(&lines[at..to], k));
             let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
             at += count;
@@ -903,17 +998,8 @@ pub(super) fn recover(
         plain(at, end, &mut text);
         at = end;
     }
-    // No heading goes into the table. One that only one of the two readings shows can be a row of it.
-    let headings = |text: &str| -> Vec<String> {
-        let lines = text.lines().filter(|line| line.starts_with('#'));
-        lines.map(clean_key).filter(|key| !key.is_empty()).collect()
-    };
-    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
+    // No heading goes into the table.
     let titles = headings(&text);
-    let mut wanted = headings(current);
-    if let Some(other) = painted.as_deref().map(headings) {
-        wanted.retain(|heading| holds(&other, heading));
-    }
     // The first view can join two numbers of a row to one that the page does not show.
     let shown = pdf_numbers::Values::in_text(current);
     let lost = |(value, _): (&str, usize)| values.contains(value);
@@ -980,6 +1066,162 @@ fn preserves_runs(before: &str, after: &str, lines: &[(String, String)]) -> bool
 mod tests {
     use super::*;
 
+    /// A line of the page with these pieces.
+    fn printed(cells: &[(f32, f32, &str)], y: f32, em: f32) -> Line<'static> {
+        let cell = |&(start, end, text): &(f32, f32, &str)| Cell {
+            start,
+            end,
+            ink: (start, end),
+            runs: vec![],
+            text: text.to_owned(),
+        };
+        Line {
+            axis: 0,
+            y,
+            em,
+            cells: cells.iter().map(cell).collect(),
+            at: 0,
+            digits: cells
+                .iter()
+                .any(|c| c.2.contains(|c: char| c.is_ascii_digit())),
+            entry: false,
+        }
+    }
+
+    /// The rows of a list with a rank, the points, a name, a year and a prize.
+    const RANKS: [[&str; 5]; 5] = [
+        ["1", "99", "Urs Keller", "1955", "100.00"],
+        ["2", "98", "Daniel Gygi", "1958", "80.00"],
+        ["3", "97", "Mario Meier", "1960", "60.00"],
+        ["4", "95", "Hans Kunz", "1968", "40.00"],
+        ["5", "91", "Peter Vogt", "1965", "20.00"],
+    ];
+
+    #[test]
+    fn rows_that_the_view_ends_wrongly_are_those_of_a_table() {
+        let places = [
+            (50., 55.),
+            (80., 90.),
+            (110., 200.),
+            (260., 280.),
+            (400., 430.),
+        ];
+        let row = |(i, texts): (usize, &[&str; 5])| {
+            let cells = places.iter().zip(texts).map(|(&(a, b), &t)| (a, b, t));
+            printed(&cells.collect::<Vec<_>>(), 700. - 14. * i as f32, 9.)
+        };
+        let rows: Vec<_> = RANKS.iter().enumerate().map(row).collect();
+        let whole = RANKS.map(|row| row.join(" "));
+        // The rank of the next row stands at the end of the row before.
+        let text = whole.join(" ");
+        let ends = |ranks: &[&str]| {
+            let cut = |text: String, rank: &&str| {
+                text.replace(&format!("0 {rank} 9"), &format!("0 {rank}\n\n9"))
+            };
+            let first = ranks.iter().fold(text.clone(), cut);
+            whole.iter().fold(first, |text, row| {
+                text.replace(&format!(" {row}"), &format!("\n\n{row}"))
+            })
+        };
+        let view = ends(&["2", "3", "4", "5"]);
+        assert!(
+            view.starts_with("1 99 Urs Keller 1955 100.00 2\n\n98 Daniel"),
+            "{view}"
+        );
+        assert_eq!(bands(&rows, &view, |_| false), Some(vec![true; 5]));
+        // Another reading has the rows of the table.
+        assert_eq!(bands(&rows, &view, |_| true), None);
+        // Two rows alone can be the end of a paragraph.
+        let view = ends(&["2", "3"]);
+        assert_eq!(bands(&rows, &view, |_| false), None, "{view}");
+        for view in [whole.join("\n\n"), whole.join(" ")] {
+            assert_eq!(bands(&rows, &view, |_| false), None);
+        }
+        let table = RANKS
+            .map(|row| format!("| {} |", row.join(" | ")))
+            .join("\n");
+        assert_eq!(bands(&rows, &table, |_| false), None);
+    }
+
+    #[test]
+    fn typed_words_are_no_cells_but_rows_of_any_length_with_wide_gaps_are() {
+        // In type of one width words stand below each other by chance.
+        let typed = [
+            "from 3 May on the boats of this town may land",
+            "at the 2nd pier too but only when the big one",
+            "for 40 of them is full. They pay as much here",
+            "as in 1955 and the men who help get one pound",
+            "a day from the 6 owners who have more than 10",
+        ];
+        // A calendar has a month, days off or a note in some of its rows only.
+        let calendar = [
+            &[
+                (50, "AUGUST"),
+                (140, "2-11"),
+                (200, "MON-WED"),
+                (290, "Plans"),
+                (480, "14"),
+            ][..],
+            &[(140, "12"), (200, "THURS"), (290, "First day of school")],
+            &[
+                (50, "SEPTEMBER"),
+                (140, "6"),
+                (200, "MON"),
+                (290, "Labor day"),
+                (480, "21"),
+                (520, "1"),
+            ],
+            &[(140, "30"), (200, "THURS"), (290, "Reports go home")],
+            &[
+                (50, "OCTOBER"),
+                (140, "11"),
+                (200, "MON"),
+                (290, "Holiday"),
+                (480, "20"),
+                (520, "1"),
+            ],
+            &[(140, "22"), (200, "FRI"), (290, "End of the first quarter")],
+        ];
+        let line = |(i, words): (usize, Vec<(f32, &str)>)| {
+            let cells = words
+                .iter()
+                .map(|&(x, word)| (x, x + 5.4 * word.len() as f32, word));
+            printed(&cells.collect::<Vec<_>>(), 700. - 14. * i as f32, 9.)
+        };
+        let words = |line: &'static str| {
+            let start = line.as_ptr() as usize;
+            let place =
+                move |word: &'static str| (word.as_ptr() as usize - start) as f32 * 5.4 + 50.;
+            line.split(' ')
+                .map(|word| (place(word), word))
+                .collect::<Vec<_>>()
+        };
+        let typed: Vec<_> = typed.map(words).into_iter().enumerate().map(line).collect();
+        let rows = calendar.map(|row| row.iter().map(|&(x, word)| (x as f32, word)).collect());
+        let calendar: Vec<_> = rows.into_iter().enumerate().map(line).collect();
+        for (rows, found) in [(typed, None), (calendar, Some(vec![true; 6]))] {
+            assert!(
+                rows.windows(2)
+                    .filter(|two| two[0].matches(&two[1]))
+                    .count()
+                    > 2
+            );
+            // The view goes over the ends of the lines and ends in the middle of them.
+            let words = rows
+                .iter()
+                .map(|row| row.string(" "))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let words: Vec<_> = words.split(' ').collect();
+            let view = words
+                .chunks(4)
+                .map(|part| part.join(" "))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            assert_eq!(bands(&rows, &view, |_| false), found, "{view}");
+        }
+    }
+
     #[test]
     fn a_title_that_one_view_has_whole_is_found_by_its_lines() {
         let line = |text: &str| (bare(text), text.to_owned());
@@ -1036,21 +1278,7 @@ mod tests {
 
     #[test]
     fn a_title_above_the_gap_of_two_columns_stands_before_both() {
-        let line = |(x0, x1): (f32, f32), y: f32, em: f32| Line {
-            axis: 0,
-            y,
-            em,
-            cells: vec![Cell {
-                start: x0,
-                end: x1,
-                ink: (x0, x1),
-                runs: vec![],
-                text: String::new(),
-            }],
-            at: 0,
-            digits: false,
-            entry: false,
-        };
+        let line = |(x0, x1): (f32, f32), y: f32, em: f32| printed(&[(x0, x1, "")], y, em);
         let (left, right) = ((50., 280.), (330., 560.));
         // The left column, the title in the middle of the page, the right column.
         let mut rows: Vec<_> = (0..4)
@@ -1062,6 +1290,9 @@ mod tests {
         let first = vec![4, 0, 1, 2, 3, 5, 6, 7, 8];
         assert_eq!(downward(&rows, &tables), Some(first.clone()));
         assert_eq!(downward(&rows, &[None; 9]), Some(first));
+        // Two short pieces over the columns with nothing between them are no title of both.
+        rows[4] = printed(&[(225., 255., ""), (355., 385., "")], 700., 9.);
+        assert_eq!(downward(&rows, &tables), None);
         // A short line at the foot of the left column that reaches into the gap stays there.
         rows[4] = line((205., 300.), 580., 9.);
         assert_eq!(downward(&rows, &tables), None);

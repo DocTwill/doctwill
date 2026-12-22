@@ -449,7 +449,7 @@ pub(super) fn grid(
     text: impl Fn(&Cell) -> String,
 ) -> Option<Grid> {
     let body = &rows[head..];
-    if listing(body) {
+    if listing(body) || equation(body) {
         return None;
     }
     let cols = layout(body);
@@ -712,6 +712,19 @@ pub(super) fn marked(rows: &[Row]) -> bool {
 fn listing(rows: &[Row]) -> bool {
     let long = |r: &&&Row| r.cells.iter().any(|c| c.length() > 240);
     marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
+}
+
+/// Whether the rows are the lines of an equation, whose signs stand below each other as columns do: a
+/// sum, a product or an integral follows an "=". The sign alone can name a column of sums.
+fn equation(rows: &[Row]) -> bool {
+    rows.iter().any(|r| {
+        let bits = r.cells.iter().flat_map(|c| &c.lines).flat_map(|l| &l.bits);
+        let mut equals = false;
+        bits.flat_map(|b| b.text.chars()).any(|c| {
+            equals |= matches!(c, '=' | '≤' | '≥' | '≈' | '≡');
+            equals && matches!(c, '∑' | '∏' | '∫')
+        })
+    })
 }
 
 /// The items of a list among rows that are no table for it. Each has its sign or number in a field of
@@ -1190,6 +1203,26 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    #[test]
+    fn an_equation_in_several_lines_is_no_table() {
+        let page = |first: &'static str, sign: &'static str| {
+            table(&[
+                &[(first, 72.), ("=", 150.), (sign, 200.), ("s w ds", 300.)],
+                &[("=", 150.), (sign, 200.), ("s sin(b) ds", 300.)],
+                &[("=", 150.), (sign, 200.), ("s cos(b) ds", 300.)],
+            ])
+        };
+        assert_eq!(page("M(w)", "4").len(), 3);
+        assert!(page("M(w)", "∫").is_empty());
+        // The sign of a sum names a column too.
+        let sums = table(&[
+            &[("Year", 72.), ("∑", 200.), ("Mean", 300.)],
+            &[("2016", 72.), ("1,204", 190.), ("12.1", 300.)],
+            &[("2017", 72.), ("1,318", 190.), ("13.4", 300.)],
+        ]);
+        assert_eq!(sums[0], "Year|∑|Mean");
     }
 
     #[test]

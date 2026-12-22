@@ -1,17 +1,21 @@
 //! One passage with its evidence, and the bookkeeping that all passages of a workbook share.
 use super::{
+    Count, Measure,
     model::{Book, Cell, Kind},
     tally::Tally,
     words::spoken,
 };
-use crate::spreadsheet::address;
-use doctwill_core::shorter_names;
+use crate::{spreadsheet::address, threads};
+use doctwill_core::{scripts, shorter_names};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
     collections::{HashSet, hash_map::DefaultHasher},
+    convert::Infallible,
     hash::{Hash, Hasher},
     ops::Range,
+    rc::Rc,
+    sync::{Mutex, PoisonError},
 };
 
 /// The most that one search unit holds, in the units of the caller's limit. An encoder averages
@@ -196,7 +200,7 @@ impl Book {
         let sheet = &self.sheets[entry.sheet as usize];
         let cell = &sheet.cells[entry.cell as usize];
         let value = sheet.value(cell, self.dates);
-        let shown = sheet.shown(cell);
+        let shown = sheet.plain(cell);
         CellView {
             address: address(cell.row, cell.column),
             shown: (cell.kind != Kind::Missing && value != shown).then_some(shown),
@@ -235,6 +239,27 @@ pub(super) fn placed(text: &str, lead: usize, cells: &str) -> String {
     match text.split_at(lead) {
         ("", rest) => format!("{cells}\n{rest}").trim_end().to_owned(),
         (sheet, rest) => format!("{sheet}!{cells}{rest}"),
+    }
+}
+
+/// Where a text can end that has room up to `end`: outside of raised text, unless it begins with it.
+fn outside(text: &str, end: usize) -> usize {
+    match scripts::border(text, end) {
+        0 => end,
+        border => border,
+    }
+}
+
+/// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
+fn searched(packet: &mut Packet) {
+    let index = scripts::typed_of(packet.index.as_deref().unwrap_or(&packet.text));
+    if let Cow::Owned(index) = index {
+        packet.index = Some(index);
+    }
+    for unit in &mut packet.units {
+        if let Cow::Owned(text) = scripts::typed_of(&unit.text) {
+            unit.text = text;
+        }
     }
 }
 
@@ -301,21 +326,27 @@ pub(super) struct Maker<'m> {
     /// codes are no more to read than one of sentences.
     pub unit: usize,
     pub stretch: usize,
-    measure: &'m dyn Fn(&str) -> usize,
+    /// Whether there are tags around raised and lowered text.
+    pub tagged: bool,
+    counts: Measure<'m>,
+    measure: Rc<Count<'m>>,
     tally: Tally<'m>,
     ids: usize,
 }
 
 impl<'m> Maker<'m> {
-    pub fn new(size: usize, measure: &'m dyn Fn(&str) -> usize) -> Self {
+    pub fn new(size: usize, counts: Measure<'m>) -> Self {
+        let measure = counts.count();
         Self {
             packets: Vec::new(),
             size,
             budget: size.saturating_mul(8).max(4096).saturating_sub(FIXED),
             unit: UNIT.min(size),
             stretch: 2 * UNIT,
+            tagged: false,
+            counts,
+            tally: Tally::new(measure.clone()),
             measure,
-            tally: Tally::new(measure),
             ids: 0,
         }
     }
@@ -323,6 +354,11 @@ impl<'m> Maker<'m> {
     pub fn id(&mut self) -> String {
         self.ids += 1;
         format!("g{}", self.ids)
+    }
+
+    /// Note whether a text that is not that of a cell has tags around raised and lowered text.
+    pub fn saw(&mut self, text: &str) {
+        self.tagged |= matches!(scripts::untagged(text), Cow::Owned(_));
     }
 
     pub fn count(&self, text: &str) -> usize {
@@ -350,10 +386,20 @@ impl<'m> Maker<'m> {
         }
     }
 
+    /// What a long cell shows, in parts of this size. Where a raised text in it is longer than one of
+    /// them, the parts have the `plain` form, for no part would have both of its tags.
+    pub fn cell_parts<'t>(&self, shown: &'t str, plain: &'t str, room: usize) -> Vec<&'t str> {
+        let parts = self.parts(shown, room);
+        match parts.iter().all(|part| scripts::whole(part)) {
+            true => parts,
+            false => self.parts(plain, room),
+        }
+    }
+
     /// A cell appears in the passage, its index, and the evidence.
     /// When escaping alone exhausts that share, cut on character
     /// boundaries so even runs of control characters stay recoverable.
-    pub fn cell_parts<'t>(&self, text: &'t str, room: usize) -> Vec<&'t str> {
+    fn parts<'t>(&self, text: &'t str, room: usize) -> Vec<&'t str> {
         let allowance = (self.budget / 3)
             .saturating_sub(self.size.saturating_sub(room))
             .max(6);
@@ -378,10 +424,8 @@ impl<'m> Maker<'m> {
                 }
                 end += c.len_utf8();
             }
-            let n = self
-                .tally
-                .reach(&rest[..end], room)
-                .max(rest.chars().next().unwrap().len_utf8());
+            let n = self.tally.reach(&rest[..end], room);
+            let n = outside(rest, n).max(rest.chars().next().unwrap().len_utf8());
             let (part, tail) = rest.split_at(n);
             pieces.push(part);
             rest = tail;
@@ -492,7 +536,12 @@ impl<'m> Maker<'m> {
                 used = 0;
             }
             if cost > room {
-                let pieces = self.cut(line, room);
+                let mut pieces = self.cut(line, room);
+                let plain;
+                if !pieces.iter().all(|piece| scripts::whole(piece)) {
+                    plain = scripts::plain_of(line);
+                    pieces = self.cut(&plain, room);
+                }
                 texts.extend(pieces.into_iter().map(|piece| (start(piece), i..i + 1)));
                 continue;
             }
@@ -548,7 +597,7 @@ impl<'m> Maker<'m> {
             })
             .or_else(|| head.rfind(char::is_whitespace).filter(|&i| i >= least))
             .unwrap_or(end);
-        end.max(text.chars().next().map_or(1, char::len_utf8))
+        outside(text, end).max(text.chars().next().map_or(1, char::len_utf8))
     }
 
     /// Cuts a passage into units below the same head. Each line has its words for a search and its
@@ -700,10 +749,34 @@ impl<'m> Maker<'m> {
         self.packets.extend(joined);
     }
 
-    /// Gives every passage its units, and joins those that are short enough together.
+    /// Completes the passages, on several threads where there is much of them.
     pub fn finish(&mut self) {
+        /// So many bytes of text take a few milliseconds.
+        const MUCH: usize = 1 << 17;
         let mut packets = std::mem::take(&mut self.packets);
-        for packet in &mut packets {
+        let bytes: usize = packets.iter().map(|packet| packet.text.len()).sum();
+        match self.counts {
+            Measure::Each(make) if bytes >= MUCH && threads::free(1) > 0 => {
+                let (size, tagged) = (self.size, self.tagged);
+                let parts: Vec<_> = packets.chunks_mut(16).map(Mutex::new).collect();
+                let maker = || Maker {
+                    tagged,
+                    ..Maker::new(size, Measure::Each(make))
+                };
+                let Ok(_) = threads::each(parts.len(), 3, maker, |maker, at| {
+                    let mut part = parts[at].lock().unwrap_or_else(PoisonError::into_inner);
+                    maker.complete(&mut part);
+                    Ok::<_, Infallible>(())
+                });
+            }
+            _ => self.complete(&mut packets),
+        }
+        self.packets = packets;
+    }
+
+    /// Gives every passage its units, and joins those that are short enough together.
+    fn complete(&self, packets: &mut [Packet]) {
+        for packet in &mut *packets {
             let formulas = packet.kind == "formula";
             if formulas && let Some(index) = &mut packet.index {
                 self.speak(index, self.size);
@@ -791,7 +864,9 @@ impl<'m> Maker<'m> {
             }
             packet.units = units;
         }
-        self.packets = packets;
+        if self.tagged {
+            packets.iter_mut().for_each(searched);
+        }
     }
 
     /// Holds the text of a packet and what to search for to the limit. The lines were counted one
@@ -834,4 +909,45 @@ impl<'m> Maker<'m> {
 
 pub(super) fn node(id: &str, kind: &str, title: &str, signal: &str, source: Value) -> Value {
     json!({"id": id, "kind": kind, "title": title, "source": source, "signal": signal})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passages_are_the_same_from_several_threads() {
+        let packets = || {
+            (0..400).map(|n| {
+                let line = |at: usize| match (n + at) % 7 {
+                    0 => format!("Sheet{n}!A{at}: total<sup>{at}</sup> of SalesByRegion"),
+                    _ => format!("{at} | pump {} | {}.50", (n * at) % 13, at * 37),
+                };
+                let text: Vec<_> = (0..n % 150).map(line).collect();
+                Packet {
+                    kind: ["row", "formula"][n % 2],
+                    index: (n % 3 == 0).then(|| text.join(" ")),
+                    text: text.join("\n"),
+                    ..Default::default()
+                }
+            })
+        };
+        let finished = |counts: Measure<'_>| {
+            let mut maker = Maker::new(600, counts);
+            maker.tagged = true;
+            maker.packets = packets().collect();
+            maker.finish();
+            format!("{:?}", maker.packets)
+        };
+        let count = |text: &str| text.len().div_ceil(4);
+        let one = finished(Measure::Own(&count));
+        for part in [
+            "units: [Unit",
+            "The end of the text is left out",
+            "The index text",
+        ] {
+            assert!(one.contains(part), "{part}");
+        }
+        assert!(one == finished(Measure::Each(&|| Box::new(count))));
+    }
 }

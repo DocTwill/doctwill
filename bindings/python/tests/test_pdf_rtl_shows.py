@@ -86,6 +86,27 @@ def test_glyphs_that_go_to_the_left_by_moves(tmp_path):
     assert read(tmp_path, chars, draws)[-1] == "ספר חדש סי\"ל'."
 
 
+@pytest.mark.parametrize("blanks", [True, False], ids=["blanks", "moves"])
+@pytest.mark.parametrize("line", ["הילד הלך אל בית ספר", "ﻏﯿﺮ از رﺷﺘﻪ در ﮔﺮوه"], ids=["hebrew", "persian"])
+def test_words_that_an_array_shows_from_the_right(tmp_path, line, blanks):
+    """The letters of each word are painted from the left. Then the pen goes back over the word to the next one."""
+    chars = letters([[("R", text)] for text in [*HEBREW, line]])
+    words, parts = line.split(), []
+    for word, after in zip(words, [*words[1:], ""], strict=True):
+        parts.append(b"<%s>" % coded(chars, word[::-1]))
+        if after and blanks:
+            parts.append(b"%d <%s>" % (300 * len(word) + 300, coded(chars, " ")))
+            parts.append(b"%d" % (300 + 300 * len(after)))
+        elif after:
+            parts.append(b"%d" % (300 * len(word) + 300 + 300 * len(after)))
+    array = b"BT /S 10 Tf %d 180 Td [%s] TJ ET" % (380 - 3 * len(words[0]), b" ".join(parts))
+    narrow = (
+        b"<</Type/Font/Subtype/TrueType/BaseFont/Sage/FirstChar 65/LastChar %d/Widths[%s]/ToUnicode 8 0 R>>"
+    )
+    fonts = {7: narrow % (64 + len(chars), b"300 " * len(chars))}
+    assert normal(line) in read(tmp_path, chars, [*page(chars), array], fonts)
+
+
 def test_a_vowel_sign_drawn_by_itself_leaves_no_blank(tmp_path):
     chars = sorted({c for text in [*HEBREW, "\u05b9"] for c in text})
     glyphs = "חדש ם\u05b9ולש"
@@ -213,3 +234,36 @@ def test_no_invisible_signs_around_the_words_of_the_other_direction(tmp_path, ba
     (document,) = doctwill.ingest(path)
     for text in (doctwill.load(path).content, "\n".join(chunk["text"] for chunk in document.chunks)):
         assert "".join(words for _, words in line) in text
+
+
+def test_the_blank_behind_a_number_whose_text_is_given(tmp_path):
+    """The number and its blank are one run of the line. The text that its tag gives for it holds the number alone."""
+    chars = letters([[("R", text)] for text in [*HEBREW, "1.2 "]])
+    draws = [
+        *(b"/P<</MCID 0>>BDC", *page(chars), b"EMC"),
+        *(b"/P<</MCID 1>>BDC", show(chars, "1.2", 362, 180, font="L"), show(chars, " ", 356, 180), b"EMC"),
+        *(b"/P<</MCID 2>>BDC", right(chars, "ילדים בבית", 356, 180), b"EMC"),
+    ]
+    tree = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        10: b"<</Type/StructTreeRoot/K[11 0 R 12 0 R]>>",
+        11: b"<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K 0>>",
+        12: b"<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K[13 0 R 2]>>",
+        13: b"<</Type/StructElem/S/Span/P 12 0 R/Pg 3 0 R/K 1/ActualText(1.2)>>",
+    }
+    assert read(tmp_path, chars, draws, tree)[-1].endswith("1.2 ילדים בבית")
+
+
+def test_a_jump_of_the_pen_is_no_part_of_the_word_before_it(tmp_path):
+    """The matrix gives the size of the letters. The pen goes to the end of the line and back to the next word."""
+    chars = letters([[("R", text)] for text in [*HEBREW, "כיתה א חדשה בבית"]])
+    word = b"10 0 0 10 %d 180 Tm %d 0 Td <%s> Tj"
+    first, second = (coded(chars, text[::-1]) for text in ("בבית", "חדשה"))
+    draws = [
+        *page(chars),
+        b"BT /R 1 Tf " + word % (200, 0, first) + b" " + word % (380, -15, second) + b" ET",
+        *(show(chars, " ", x, 180, font="S") for x in (224, 254, 266)),
+        show(chars, "א", 260, 180),
+        right(chars, "כיתה", 296, 180),
+    ]
+    assert read(tmp_path, chars, draws)[-1] == "כיתה א חדשה בבית"

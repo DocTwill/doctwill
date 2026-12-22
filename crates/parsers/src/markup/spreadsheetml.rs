@@ -11,7 +11,7 @@ use crate::{
     visibility::left_out,
 };
 use calamine::DataRef;
-use doctwill_core::{Builder, Error, Merge, Result, Source};
+use doctwill_core::{Builder, Error, Merge, Result, Source, scripts::Script};
 use doctwill_renderers::Grid;
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use roxmltree::Node;
@@ -134,13 +134,28 @@ fn collect_properties(out: &mut Builder, root: Element<'_>) {
     }
 }
 
+/// Whether an element with this name raises or lowers its text.
+pub(super) fn script(name: &str) -> Option<Script> {
+    match name {
+        "Sup" => Some(Script::Raised),
+        "Sub" => Some(Script::Lowered),
+        _ => None,
+    }
+}
+
+/// The text of a cell or a note, with marks around what stands higher or lower than the rest.
 fn data_text(node: Element<'_>) -> String {
     let mut out = String::new();
     for desc in node.descendants() {
         if desc.is_text()
             && let Some(t) = desc.text()
         {
-            out.push_str(t);
+            let mut around = desc.ancestors().take_while(|parent| *parent != node);
+            let script = around.find_map(|parent| script(local(parent)));
+            match script.filter(|_| !t.trim().is_empty()) {
+                Some(script) => out.push_str(&script.mark(t)),
+                None => out.push_str(t),
+            }
         }
     }
     out

@@ -40,6 +40,7 @@ from doctwill.workbook.model import (
 from doctwill.workbook.package import (
     Clock,
     Package,
+    Runs,
     SharedStrings,
     cell_position,
     range_position,
@@ -139,21 +140,17 @@ def read_workbook(
                 sheets, cells = sheets
                 unseen = cells.copy
             else:
-                centered = ()
                 if fmt == "xls" and xls_engine == "libreoffice":
                     stream = _from_xls(stream, clock, closers)
                 elif fmt == "xls" or fmt in _MARKUP:
                     try:
-                        stream, centered, notices = _packaged(
-                            stream, fmt, stem, limits, clock, include_formulas
-                        )
+                        stream, notices = _packaged(stream, fmt, stem, limits, clock, include_formulas)
                     except InvalidWorkbookError as exc:
                         raise damage or exc from None
 
                 def scan(source):
                     book = _XlsxBook(source, limits, clock, state)
                     book.include_formulas = include_formulas
-                    book.centered = centered
                     closers.append(book.close)
                     return book, book.read()
 
@@ -347,15 +344,15 @@ def _packaged(stream, fmt: str, name: str, limits: WorkbookLimits, clock: Clock,
     data = _whole(stream, limits, clock)
     try:
         if fmt == "xls":
-            package, centered, warnings = xls_package(data, caps, include_formulas)
+            package, warnings = xls_package(data, caps, include_formulas)
         else:
-            package, centered, warnings = text_package(data, caps, include_formulas, fmt, name)
+            package, warnings = text_package(data, caps, include_formulas, fmt, name)
     except LimitError as exc:
         raise WorkbookLimitError(*exc.args) from exc
     except (DocumentError, OSError) as exc:  # what is read lies in memory, so an OSError is damage too
         raise InvalidWorkbookError(str(exc)) from exc
     clock.check()
-    return io.BytesIO(package), centered, tuple(warnings)
+    return io.BytesIO(package), tuple(warnings)
 
 
 def _from_xls(stream, clock: Clock, closers: list):
@@ -431,8 +428,6 @@ class _Cursor:
 
 class _SheetSource:
     """Reads a sheet's rows: ``(number, hidden, columns, values, {column: formula} or None)``."""
-
-    centered: set[tuple[int, int]] | None = None
 
     def __init__(self, limits: WorkbookLimits):
         self.limits = limits
@@ -619,7 +614,7 @@ def _make_tables(
     labels: dict[tuple[int, int], str] = {}
     tables = []
     for plan in plans:
-        names = _names(plan, found, source.centered)
+        names = _names(plan, found)
         for row in plan.header_rows:
             for column in range(plan.low, plan.high + 1):
                 if (row, column) in found:
@@ -676,7 +671,7 @@ def _column(name: str, column: int, kind: str, hint: str | None):
     return Column(name, get_column_letter(column), column, kind, hint)
 
 
-def _names(plan: TablePlan, found, centered=None) -> list[str]:
+def _names(plan: TablePlan, found) -> list[str]:
     """Column names: the header rows' texts, top-down, joined with ``/``; unique."""
     covering: dict[tuple[int, int], tuple[int, int]] = {}
     for merge in plan.header_merges:
@@ -684,19 +679,6 @@ def _names(plan: TablePlan, found, centered=None) -> list[str]:
             if merge.first_row <= row <= merge.last_row:
                 for column in range(max(plan.low, merge.first_column), min(plan.high, merge.last_column) + 1):
                     covering[(row, column)] = (merge.first_row, merge.first_column)
-    if centered:
-        # Center Across Selection affects header context only. A blank
-        # data cell under the same alignment must still be blank.
-        for row in plan.header_rows:
-            origin = None
-            for column in range(plan.low, plan.high + 1):
-                cell = (row, column)
-                if cell not in centered or cell in covering:
-                    origin = None
-                elif cell in found:
-                    origin = cell
-                elif origin is not None:
-                    covering[cell] = origin
     names: list[str] = []
     used: set[str] = set()
     following: dict[str, int] = {}  # the next suffix to try for a repeated name
@@ -731,7 +713,6 @@ class _BiffSheet(_SheetSource):
         super().__init__(limits)
         self.sheet = sheet
         self.hidden = set(sheet.hidden_rows)
-        self.centered = set(sheet.centered)
         self.formats = formats
         self.cells = CellReader(None, formats, date1904)
 
@@ -789,7 +770,7 @@ class _BiffSheet(_SheetSource):
             raise WorkbookLimitError("max_columns", self.limits.max_columns)
         merges = self.sheet.merges
         budget.add("merges", len(merges), "max_merges")
-        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.centered)
+        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.sheet.across)
         tables, _ = _make_tables(
             self.sheet.name,
             grid,
@@ -936,7 +917,6 @@ class _XlsxBook:
         self.cells: CellReader | None = None
         self._sources: list[_SheetSource] = []
         self.include_formulas = False
-        self.centered: Sequence[Sequence[tuple[int, int]]] = ()
 
     def close(self) -> None:
         for source in self._sources:
@@ -1024,7 +1004,7 @@ class _XlsxBook:
         formulas = {}
         kind, pictures = self.cells.kind, self.cells.pictures
         with self.package.open(part) as stream:
-            xml = SheetXml(stream, part, clock, limits)
+            xml = SheetXml(stream, part, clock, limits, self.styles.centered)
             for number, hidden, codes, cells in xml.scan(self._shared_kinds, self._temporal):
                 if hidden:
                     hidden_rows.append(number)
@@ -1052,8 +1032,7 @@ class _XlsxBook:
         if len(used) > limits.max_columns:
             raise WorkbookLimitError("max_columns", limits.max_columns, f"sheet {name!r}")
         budget.add("merges", len(xml.merges), "max_merges")
-        centered = self.centered[index] if index < len(self.centered) else ()
-        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check, centered)
+        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check, xml.across)
         rels = self.package.relationships(part)
         links, sheet_links = self._links(xml.links, rels)
         comments, sheet_comments = self._comments(rels)
@@ -1071,7 +1050,6 @@ class _XlsxBook:
                 )
             images.append(replace(looked[picture], from_cell=reference, to_cell=reference))
         source = _XlsxSheet(self, part)
-        source.centered = set(centered)
         self._sources.append(source)
         tables, headers = _make_tables(
             name,
@@ -1184,14 +1162,15 @@ class _XlsxBook:
 
     def _comment_part(self, part, notes, limit):
         path: list[str] = []
-        texts: list[str] = []
+        runs = Runs()
         current = ["", 0]  # the comment's cell, and the characters of its text so far
 
         def start(tag, attributes):
             path.append(tag)
+            runs.start(tag, attributes)
             if tag == "comment":
                 current[:] = [attributes.get("ref", ""), 0]
-                texts.clear()
+                runs.clear()
 
         def end(tag, text):
             path.pop()
@@ -1199,9 +1178,9 @@ class _XlsxBook:
                 current[1] += len(text)
                 if current[1] > limit:
                     raise WorkbookLimitError("max_value_bytes", limit, f"comment on {current[0]}")
-                texts.append(text)
+                runs.add(text)
             elif tag == "comment":
-                self._note(notes, current[0], "".join(texts), limit)
+                self._note(notes, current[0], runs.text(), limit)
 
         self.package.walk(part, start, end)
 

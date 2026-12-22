@@ -9,6 +9,7 @@ pub mod cjk_punctuation;
 pub mod complex_script_detector;
 
 pub mod hyphenation;
+pub mod ideographs;
 
 pub mod kangxi;
 pub mod ligature_processor;

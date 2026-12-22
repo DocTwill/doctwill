@@ -8,6 +8,7 @@ import itertools
 
 import doctwill
 import pytest
+from test_pdf_characters import scan
 from test_pdf_second_font import FIRST, write
 
 FACES = FIRST | dict.fromkeys(b"bghq", 556) | dict.fromkeys(b"kvxyz", 500)
@@ -21,7 +22,7 @@ STORY = (
 
 def layer(path, starts, measure, size=9, lines=18):
     """Columns of `lines` lines at the given places. Returns the words of each."""
-    out, columns, story = [b"BT 3 Tr /F1 1 Tf"], [], STORY.split()
+    out, columns, story = [scan(612, 792) + b"BT 3 Tr /F1 1 Tf"], [], STORY.split()
     for number, start in enumerate(starts):
         words, column = itertools.cycle(story[7 * number :] + story[: 7 * number]), []
         word = next(words)

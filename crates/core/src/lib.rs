@@ -5,6 +5,8 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+pub mod emphasis;
+pub mod marks;
 mod names;
 #[doc(hidden)]
 pub mod plain;
@@ -13,16 +15,18 @@ mod quiet;
 pub mod scripts;
 mod shown;
 #[doc(hidden)]
+pub mod signs;
+#[doc(hidden)]
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, shorter_names};
+pub use names::{brief_names, end_name, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-pub use shown::{SAME, Shown, is_amount, is_currency, is_number};
+pub use shown::{ABOVE, SAME, Shown, is_amount, is_covered, is_currency, is_number};
 use std::{collections::BTreeMap, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -596,6 +600,26 @@ pub struct Table {
     pub parent_cell: Option<ParentCell>,
 }
 
+impl Table {
+    /// Whether a row, counted from one, is a heading of the rows below it: it names the columns, or it is
+    /// a title as wide as the table right above such rows.
+    pub fn heads(&self, row: usize) -> bool {
+        let Some(&first) = self.header_rows.first() else {
+            return false;
+        };
+        let title = |row| {
+            let at = (self.merges).binary_search_by_key(&(row, 1), |m| (m.row, m.column));
+            at.is_ok_and(|at| {
+                self.merges[at].colspan == self.columns && self.merges[at].rowspan == 1
+            })
+        };
+        match row < first {
+            true => row > 0 && (row..first).all(title),
+            false => self.header_rows.binary_search(&row).is_ok(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ParentCell {
     /// Zero-based index in Document.tables. Cell coordinates are one-based.
@@ -613,7 +637,7 @@ pub struct TableCell {
     pub rowspan: usize,
     pub colspan: usize,
     pub text: String,
-    /// What a worksheet stores, where `text` is not already that number: plain digits, or a date
+    /// What a worksheet or a chart stores, where `text` is not that number: plain digits, or a date
     /// and time in ISO 8601 order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,

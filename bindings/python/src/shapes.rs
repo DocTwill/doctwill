@@ -48,6 +48,22 @@ pub(super) struct Shape {
     shapes: Vec<Shape>,
 }
 
+impl Shape {
+    /// Whether it takes a part of its place from the same placeholder of a layout or master, or, if it
+    /// stands on one of these, whether the placeholder has no whole place to give.
+    pub fn placeless(&self) -> bool {
+        let (left, top, width, height) = self.place;
+        let whole = left.is_some() && top.is_some() && width.is_some() && height.is_some();
+        !whole && self.holder.is_some() && matches!(self.kind, "sp" | "pic" | "film")
+    }
+
+    /// How many bytes these shapes take, without their texts.
+    pub fn room(shapes: &[Self]) -> usize {
+        let within = shapes.iter().map(|shape| Self::room(&shape.shapes));
+        size_of_val(shapes) + within.sum::<usize>()
+    }
+}
+
 impl<'py> IntoPyObject<'py> for Shape {
     type Target = PyTuple;
     type Output = Bound<'py, PyTuple>;
@@ -131,10 +147,14 @@ fn shapes(tree: Element<'_, '_>) -> Option<Vec<Shape>> {
         let kind = KINDS.iter().find(|kind| **kind == name.name())?;
         within(name.namespace(), P).then_some(*kind)
     };
-    tree.children()
+    let shapes = tree
+        .children()
         .filter_map(|node| Some((node, kind(&node)?)))
-        .map(|(node, kind)| shape(node, kind))
-        .collect()
+        .map(|(node, kind)| shape(node, kind));
+    let mut shapes = shapes.collect::<Option<Vec<_>>>()?;
+    // A slide may have a hundred thousand of them, and they wait for the slides before it.
+    shapes.shrink_to_fit();
+    Some(shapes)
 }
 
 fn shape(node: Element<'_, '_>, kind: &'static str) -> Option<Shape> {

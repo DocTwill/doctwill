@@ -1,9 +1,16 @@
 //! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
 //! file, never other markup.
+use crate::table::short;
 use doctwill_core::{Merge, Source, Table};
 use std::borrow::Cow;
 
-/// A cell, with its text escaped as in a Markdown row and on one line.
+/// So many bytes of a text go down with a merged cell into the rows below its first one. Passages
+/// repeat less of a long text, and a copy of all of it for each row would take the square of the
+/// size of the file.
+const START: usize = 2048;
+
+/// A cell, with its text escaped as in a Markdown row and on one line. In the rows below its first
+/// one a long text is only its start.
 #[derive(Clone, Debug)]
 pub(super) struct Cell<'a> {
     /// Columns and rows are counted from zero. The last ones that it covers:
@@ -12,11 +19,32 @@ pub(super) struct Cell<'a> {
     pub column: usize,
     pub row: usize,
     pub text: Cow<'a, str>,
+    /// Whether the text is too long to be repeated.
+    pub long: bool,
 }
 
 impl Cell<'_> {
     pub fn filled(&self) -> bool {
         !self.text.trim().is_empty()
+    }
+
+    /// The same cell with another text.
+    pub fn with<'t>(&self, text: impl Into<Cow<'t, str>>) -> Cell<'t> {
+        Cell {
+            text: text.into(),
+            ..*self
+        }
+    }
+}
+
+impl<'a> Cell<'a> {
+    /// The cell as the next row has it.
+    fn down(&self) -> Self {
+        let end = self.text.floor_char_boundary(START);
+        match &self.text {
+            Cow::Borrowed(text) => self.with(&text[..end]),
+            Cow::Owned(text) => self.with(text[..end].to_owned()),
+        }
     }
 }
 
@@ -86,34 +114,59 @@ impl<'a> Rows<'a> {
                 right = (column + merge.colspan.max(1) - 1).min(self.columns - 1);
                 bottom = row + merge.rowspan.max(1) - 1;
                 if !html {
-                    text = text.strip_suffix(" ⊕").unwrap_or(text);
+                    text = text.strip_suffix('⊕').map_or(text, str::trim_end);
                     fields.by_ref().take(right - column).for_each(drop);
                 }
             }
-            let mut text = if html { markdown(text) } else { text.into() };
-            if text.contains("<br>") {
-                text = text.replace("<br> ", " ").replace("<br>", " ").into();
-            }
+            let text = joined(text, html);
+            let text = if html {
+                markdown(&text).into_owned().into()
+            } else {
+                text
+            };
             cells.push(Cell {
                 right,
                 bottom,
                 column,
                 row,
+                long: !short(&text),
                 text,
             });
             column = right + 1;
         }
         cells.extend(above);
-        self.tall = (cells.iter().filter(|cell| cell.bottom > row).cloned()).collect();
+        let tall = cells.iter().filter(|cell| cell.bottom > row);
+        self.tall = tall.map(Cell::down).collect();
         cells
     }
+}
+
+/// The text of a cell on one line. `\<br>` in a row of Markdown are words of the file.
+fn joined(text: &str, html: bool) -> Cow<'_, str> {
+    if !text.contains("<br>") {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split("<br>");
+    out.push_str(lines.next().unwrap_or(""));
+    for line in lines {
+        let escapes = out.bytes().rev().take_while(|b| *b == b'\\').count();
+        if html || escapes % 2 == 0 {
+            out.push(' ');
+            out.push_str(line.strip_prefix(' ').unwrap_or(line));
+        } else {
+            out.push_str("<br>");
+            out.push_str(line);
+        }
+    }
+    out.into()
 }
 
 /// The texts between the marks of a row.
 fn fields(line: &str) -> Vec<&str> {
     let mut fields = Vec::new();
     if let Some(line) = line.strip_prefix("<tr>") {
-        // Cell text is escaped, so `<` begins a tag, or the mark of a line break.
+        // Cell text is escaped, so no `</t` belongs to it.
         let mut rest = line;
         while let Some(open) = rest.strip_prefix("<t")
             && let Some((_, text)) = open.split_once('>')
@@ -155,6 +208,54 @@ fn markdown(text: &str) -> Cow<'_, str> {
         .replace('\\', "\\\\")
         .replace('|', "\\|")
         .replace("&gt;", ">")
+        .replace("&lt;", "\\<")
+        .replace("&amp;", "\\&")
         .replace(control, " ");
     text.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rows_below_a_long_text_get_only_its_start() {
+        let merge = Merge {
+            row: 1,
+            column: 1,
+            rowspan: 3,
+            colspan: 1,
+        };
+        let table = Table {
+            source: Source::Element { element: 1 },
+            start_block: 0,
+            end_block: 4,
+            rows: 4,
+            columns: 2,
+            headers: Vec::new(),
+            header_rows: Vec::new(),
+            header_table: None,
+            merges: vec![merge],
+            range: None,
+            cells: None,
+            parent_cell: None,
+        };
+        // A line break makes it a text of its own, not a part of the document.
+        let long = "Zähler von Hand<br>".repeat(9999);
+        let first = format!("| {long} ⊕ | 1 |");
+        let mut rows = Rows::new(&table);
+        let [whole, second, third, other] =
+            [first.as_str(), "|  | 2 |", "|  | 3 |", "| Rod | 4 |"].map(|row| rows.read(row));
+        assert_eq!(whole[0].text.len(), "Zähler von Hand ".len() * 9999);
+        for row in [&second, &third] {
+            assert!((START - 1..=START).contains(&row[0].text.len()));
+            assert!(whole[0].text.starts_with(row[0].text.as_ref()));
+        }
+        assert_eq!(second[1].text, "2");
+        assert_eq!((other[0].text.as_ref(), other[0].row), ("Rod", 3));
+        // A merged cell without words has only its sign.
+        let mut rows = Rows::new(&table);
+        let row = rows.read("|  ⊕ | Up ⊕ |");
+        assert_eq!([&*row[0].text, &*row[1].text], ["", "Up ⊕"]);
+    }
 }

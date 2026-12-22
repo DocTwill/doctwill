@@ -4,7 +4,7 @@
 //! has an empty cell for each place that a merged cell covers. Draw such a table as every other
 //! table with merged cells, with the text that the page has by then.
 use super::compose::{Body, Part};
-use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source};
+use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source, scripts};
 use doctwill_pdf::{PdfDocument, structure::TableShape};
 use std::path::Path;
 
@@ -73,13 +73,15 @@ pub fn page_table(text: &str, caption: Option<&str>) -> Result<Document> {
     if let Some(caption) = caption {
         out.block(caption, Kind::Caption, source.clone(), None)?;
     }
-    let rows = fields(text);
+    // By now its raised and lowered text has tags.
+    let rows = fields(&scripts::untagged(text));
     doctwill_renderers::grid(&mut out, &rows, Vec::new(), source)?;
     if let Some(table) = out.doc.tables.last_mut()
         && table.header_rows.len() > 1
     {
         let (names, last) = tiers(&rows, &table.header_rows, table.columns);
-        table.headers = names;
+        let plain = |name: &String| scripts::plain(name).into_owned();
+        table.headers = names.iter().map(plain).collect();
         table.header_rows.drain(..table.header_rows.len() - last);
     }
     Ok(out.doc)

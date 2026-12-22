@@ -149,8 +149,8 @@ def program(mapping, names, *, outlines=None):
     return directory + payload
 
 
-def embedded(path, gids, mapping, names, shown=b"<00010002> Tj"):
-    data = program(mapping, names)
+def embedded(path, gids, mapping, names, shown=b"<00010002> Tj", data=None):
+    data = data or program(mapping, names)
     font = composite(descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap 9 0 R")
     descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile2 8 0 R>>"
     return page(path, font, shown, {7: descriptor, 8: stream(data), 9: stream(gids)})
@@ -160,6 +160,17 @@ def test_cid_to_gid_precedes_reverse_cmap_then_post(tmp_path):
     # CID 1 selects GID 2 (cmap wins), CID 2 selects GID 1 (only a post name).
     path = embedded(tmp_path / "font.pdf", pack(">HHH", 0, 2, 1), [(0x03A9, 2)], [b"uni03B2", b"K"])
     doc = doctwill.load(path)
+    assert doc.content.strip() == "Ωβ"
+    assert not doc.warnings
+
+
+def test_the_tables_of_a_font_program_in_any_order(tmp_path):
+    # Their list must be sorted by name (OpenType 1.9, "Table Directory"), but some writers leave it as it comes.
+    data = program([(0x03A9, 2)], [b"uni03B2", b"K"])
+    end = 12 + 16 * data[5]
+    records = [data[at : at + 16] for at in range(12, end, 16)]
+    data = data[:12] + b"".join(reversed(records)) + data[end:]
+    doc = doctwill.load(embedded(tmp_path / "font.pdf", pack(">HHH", 0, 2, 1), None, None, data=data))
     assert doc.content.strip() == "Ωβ"
     assert not doc.warnings
 

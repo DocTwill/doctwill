@@ -17,17 +17,19 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use contents::{brief, entry, leaders, listed, values};
+pub use contents::{brief, entry, leaders, led, listed, values};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use marks::{list_sign, may_mark, tick_box};
-pub use sections::{depth, numbered_title, Items, Look};
+pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
+pub use paragraphs::{turns, Run, Turn};
+pub use sections::{depth, heads_nothing, no_title, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
+use crate::text::ideographs::runs_on;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
@@ -502,12 +504,10 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
-        // The run that is read next can stand on either side of this one. The
-        // runs of such a stretch hold their blanks; a word that was cut out of
-        // one knows how many letters are read before it.
-        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
-        let end = || from.1 as usize + prev.text.chars().count();
-        return from.0 != to.0 || word && end() != to.1 as usize;
+        // The run that is read next can stand on either side of this one. Each
+        // knows how many letters are read before it: a blank between them can
+        // be a run of its own, which is not part of the text.
+        return from.0 != to.0 || from.1 as usize + prev.text.chars().count() != to.1 as usize;
     }
     if prev.rtl_place.is_some() != current.rtl_place.is_some() {
         // Only one of them stands in a right-to-left stretch of the line, so a
@@ -592,7 +592,8 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
                 || current.text.chars().any(is_strong_ltr_char))
     };
     if gap <= threshold && !steps_backward {
-        return false;
+        // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
+        return crate::extractors::forms::parted_by_box(&prev.text, &current.text);
     }
 
     // Hangul syllables form words separated by spaces. Keep the measured
@@ -604,6 +605,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(p), Some(c)) = (prev_last, curr_first) {
         if matches!((p, c), ('\u{AC00}'..='\u{D7A3}', '\u{AC00}'..='\u{D7A3}')) {
             return gap > threshold;
+        }
+        if let Some(on) = runs_on(prev, current) {
+            return !on;
         }
         let p_cjk = is_cjk_char(p);
         let c_cjk = is_cjk_char(c);
@@ -799,6 +803,28 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// number while the text of a page is put together. It is a control character,
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
+
+/// Modified by DocTwill: stands for a star that is raised at its word while the
+/// text of a page is put together. A heading loses its emphasis, but not the
+/// mark of its note. No text has this character: it is none of Unicode.
+pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
+
+/// Modified by DocTwill: a text with another sign for each single star between two letters or digits,
+/// "45*10". Such a star is no mark of emphasis.
+pub fn inner_stars(text: &str, sign: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    let mut signs = text.chars().peekable();
+    while let Some(c) = signs.next() {
+        let letters = [before, signs.peek().copied()];
+        match c == '*' && letters.iter().all(|c| c.is_some_and(char::is_alphanumeric)) {
+            true => out.push_str(sign),
+            false => out.push(c),
+        }
+        before = Some(c);
+    }
+    out
+}
 
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.

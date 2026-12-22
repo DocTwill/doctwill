@@ -159,6 +159,11 @@ pub struct TextSpan {
     /// Where each character of such a run begins and how wide it is.
     #[serde(skip)]
     pub rtl_glyphs: Option<Box<[(f32, f32)]>>,
+    /// Whether the page shows a blank between this run and the one before it on
+    /// its line, where the gaps of the whole line had to tell: both runs meet with
+    /// a Chinese or Japanese character. [`crate::layout::runs_on`] asks for it.
+    #[serde(skip)]
+    pub blank_before: Option<bool>,
     /// True when the composed text rendering matrix has a negative
     /// determinant — the run is mirrored, so its glyph-up axis is the writing
     /// axis *reflected*, not rotated (`snap_run_rotation` likewise refuses to
@@ -244,6 +249,7 @@ impl Default for TextSpan {
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,
