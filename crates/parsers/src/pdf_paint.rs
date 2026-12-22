@@ -163,6 +163,16 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     (start > left - em && end < right + em).then_some(out)
 }
 
+/// Where each word of a run begins and ends, if the places of its letters are known.
+pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
+    let edges = edges(span, None)?;
+    let letters: Vec<(char, (f32, f32))> = span.text.chars().zip(edges).collect();
+    let words = letters
+        .split(|letter| !ink(letter.0))
+        .filter(|w| !w.is_empty());
+    Some(words.map(|w| (w[0].1.0, w[w.len() - 1].1.1)).collect())
+}
+
 fn size(span: &TextSpan) -> f32 {
     span.font_size.abs().clamp(1., 200.)
 }
@@ -300,6 +310,33 @@ impl<'a> Bit<'a> {
         Some(matches!(pair, Some([a, b]) if b.0 - a.1 > 0.15 * self.em))
     }
 
+    /// Its words, if the places of the letters are known.
+    fn words(&self) -> Option<Vec<Self>> {
+        let edges = self.edges.as_ref()?.get(self.at..)?;
+        let mut out: Vec<Self> = Vec::new();
+        let mut from = None;
+        for (n, ((at, c), &(x0, x1))) in self.text.char_indices().zip(edges).enumerate() {
+            if !ink(c) {
+                from = None;
+                continue;
+            }
+            if from.is_none() {
+                out.push(Self {
+                    x0,
+                    at: self.at + n,
+                    before: at > 0 || self.before,
+                    after: true,
+                    ..self.clone()
+                });
+            }
+            let word = out.last_mut()?;
+            word.text = &self.text[*from.get_or_insert(at)..at + c.len_utf8()];
+            word.x1 = x1.max(word.x0);
+        }
+        out.last_mut()?.after = self.after;
+        Some(out)
+    }
+
     /// Cut at a blank which covers the range from `x0` to `x1`.
     fn cut(&self, x0: f32, x1: f32) -> Option<(Self, Self)> {
         let edges = self.edges.as_ref()?.get(self.at..)?;
@@ -396,6 +433,49 @@ impl<'a> Piece<'a> {
             bit_text(self, b, &mut out);
         }
         out
+    }
+
+    /// Its words, if the places of the letters are known.
+    pub fn words(&self) -> Option<Vec<Self>> {
+        let mut out: Vec<Self> = Vec::new();
+        for bit in &self.bits {
+            for word in bit.words()? {
+                match out.last_mut() {
+                    Some(last) if space(&last.bits[last.bits.len() - 1], &word).is_empty() => {
+                        last.x1 = last.x1.max(word.x1);
+                        last.bits.push(word);
+                    }
+                    _ => out.push(self.with(vec![word])),
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// A piece of these bits on the same line.
+    pub fn with(&self, bits: Vec<Bit<'a>>) -> Self {
+        Self {
+            x0: bits.iter().map(|b| b.x0).fold(f32::MAX, f32::min),
+            x1: bits.iter().map(|b| b.x1).fold(f32::MIN, f32::max),
+            bits,
+            ..*self
+        }
+    }
+
+    /// Whether at least two of its words begin like a number.
+    pub fn counts(&self) -> bool {
+        let words = |b: &'_ Bit<'a>| b.text.split_whitespace();
+        let number = |w: &&str| {
+            let digit = |c: char| c.is_ascii_digit();
+            w.starts_with(digit)
+                || w.starts_with(['(', '-', '−', '–', '$', '.']) && w.contains(digit)
+        };
+        self.bits
+            .iter()
+            .flat_map(words)
+            .filter(number)
+            .nth(1)
+            .is_some()
     }
 
     /// Where the paint order starts and ends this piece.

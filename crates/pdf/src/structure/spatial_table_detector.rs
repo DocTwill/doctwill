@@ -911,21 +911,34 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         }
     }
 
+    let table = |grid: &GridStructure| {
+        if !validate_table_structure_internal(grid, config) {
+            return None;
+        }
+        let table = grid_to_table(grid, spans, None);
+        let refused = !is_valid_table(&table)
+            || !passes_spatial_quality_gate(&table)
+            || looks_like_prose_paragraph(&table)
+            || looks_like_bulleted_list(&table)
+            || looks_like_cjk_prose(&table);
+        (!refused).then_some(table)
+    };
     let grid = assign_spans_to_cells(spans, &columns, &rows);
-    if !validate_table_structure_internal(&grid, config) {
+    let Some(found) = table(&grid) else {
+        return Vec::new();
+    };
+    // The words of one text are one column, unless there is no table then. A table that still
+    // divides texts reads the page badly, and stays as it is, so that this can be seen.
+    let joined = join_word_columns(&grid, spans);
+    let count = joined.as_ref().map_or(0, |joined| joined.columns.len());
+    if count == 1 && !parted(&grid, spans) {
         return Vec::new();
     }
-
-    let table = grid_to_table(&grid, spans, None);
-    if !is_valid_table(&table)
-        || !passes_spatial_quality_gate(&table)
-        || looks_like_prose_paragraph(&table)
-        || looks_like_bulleted_list(&table)
-        || looks_like_cjk_prose(&table)
-    {
-        return Vec::new();
-    }
-    vec![table]
+    let joined = joined.filter(|joined| {
+        count >= config.min_table_columns.max(2)
+            && divided_texts(joined, spans) * 10 <= joined.rows.len()
+    });
+    vec![joined.as_ref().and_then(table).unwrap_or(found)]
 }
 
 #[derive(Debug, Clone)]
@@ -1569,6 +1582,118 @@ fn assign_spans_to_cells(
         columns: columns.to_vec(),
         rows: rows.to_vec(),
         cells,
+    }
+}
+
+/// Joins columns that hold the words of one text.
+///
+/// Modified by DocTwill: the words of "Group 1", "Group 2" and "Group 3" stand below each other as
+/// if they were two columns. Nothing parts two columns that have no more than one blank between
+/// them in every row, and a word on one side. Numbers that stand as close stay apart. None if there
+/// are no such columns.
+fn join_word_columns(grid: &GridStructure, spans: &[TextSpan]) -> Option<GridStructure> {
+    let end = |&i: &usize| spans[i].bbox.x + spans[i].bbox.width;
+    let start = |&i: &usize| spans[i].bbox.x;
+    let first = |cell: &[usize]| {
+        let order = |a: &usize, b: &usize| start(a).total_cmp(&start(b));
+        cell.iter().copied().min_by(order)
+    };
+    let last = |cell: &[usize]| {
+        let order = |a: &usize, b: &usize| end(a).total_cmp(&end(b));
+        cell.iter().copied().max_by(order)
+    };
+    let word = |&i: &usize| spans[i].text.contains(|c: char| c.is_alphabetic());
+    let one_text = |k: usize| {
+        let mut both = 0;
+        let one = grid.cells.iter().all(|row| {
+            let (left, right) = (&row[k - 1], &row[k]);
+            let Some(next) = first(right) else {
+                return true;
+            };
+            let em = spans[next].font_size.max(1.);
+            let Some(before) = last(left) else {
+                // A long word that starts where the others do stands in the middle of both.
+                return start(&next) < grid.columns[k - 1].x_min + 0.5 * em;
+            };
+            both += 1;
+            let blank = one_blank(left.iter().chain(right).map(|&i| &spans[i]));
+            (-0.2 * em..blank * em).contains(&(start(&next) - end(&before)))
+                && (spans[before].bbox.y - spans[next].bbox.y).abs() < 0.5 * em
+                && left.iter().chain(right).any(word)
+        });
+        one && both > 1
+    };
+    let joined: Vec<usize> = (1..grid.columns.len()).filter(|&k| one_text(k)).collect();
+    if joined.is_empty() {
+        return None;
+    }
+    let mut grid = grid.clone();
+    for k in joined.into_iter().rev() {
+        for row in &mut grid.cells {
+            let words = row.remove(k);
+            row[k - 1].extend(words);
+        }
+        let right = grid.columns.remove(k);
+        let left = &mut grid.columns[k - 1];
+        left.x_min = left.x_min.min(right.x_min);
+        left.x_max = left.x_max.max(right.x_max);
+        left.x_center = 0.5 * (left.x_min + left.x_max);
+        left.span_indices.extend(right.span_indices);
+    }
+    Some(grid)
+}
+
+/// Whether no more than one blank parts two words on one line, one of which has a letter.
+fn blank_apart(left: &TextSpan, right: &TextSpan) -> bool {
+    let em = right.font_size.max(1.);
+    let blank = one_blank([left, right].into_iter());
+    let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
+    (-0.2 * em..blank * em).contains(&(right.bbox.x - left.bbox.x - left.bbox.width))
+        && (left.bbox.y - right.bbox.y).abs() < 0.5 * em
+        && (word(left) || word(right))
+}
+
+/// How often the words of one text stand in two neighbouring cells.
+fn divided_texts(grid: &GridStructure, spans: &[TextSpan]) -> usize {
+    let end = |span: &&TextSpan| span.bbox.x + span.bbox.width;
+    let divided = |pair: &&[Vec<usize>]| {
+        let left = pair[0].iter().map(|&i| &spans[i]);
+        let right = pair[1].iter().map(|&i| &spans[i]);
+        let left = left.max_by(|a, b| end(a).total_cmp(&end(b)));
+        let right = right.min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        left.zip(right)
+            .is_some_and(|(left, right)| blank_apart(left, right))
+    };
+    let pairs = grid.cells.iter().flat_map(|row| row.windows(2));
+    pairs.filter(divided).count()
+}
+
+/// Whether an upright line fits between all columns without touching a word. Lines of text have their
+/// blanks at other places.
+fn parted(grid: &GridStructure, spans: &[TextSpan]) -> bool {
+    let words = |k: usize| {
+        let cells = grid.cells.iter().flat_map(move |row| &row[k]);
+        cells.map(|&i| &spans[i].bbox)
+    };
+    (1..grid.columns.len()).all(|k| {
+        let end = words(k - 1).map(|b| b.x + b.width).fold(f32::MIN, f32::max);
+        end <= words(k).map(|b| b.x).fold(f32::MAX, f32::min)
+    })
+}
+
+/// The most room that one blank between these words can take, in ems. The letters of a typewriter
+/// font all have the same width, and a blank is as wide as they are.
+fn one_blank<'a>(words: impl Iterator<Item = &'a TextSpan>) -> f32 {
+    let (mut least, mut most) = (f32::MAX, 0f32);
+    for word in words {
+        let letters = word.text.trim().chars().count().max(1) as f32;
+        let width = word.bbox.width / letters / word.font_size.max(1.);
+        (least, most) = (least.min(width), most.max(width));
+    }
+    if most < 1.02 * least && most < 0.7 {
+        1.15 * most
+    } else {
+        0.4
     }
 }
 

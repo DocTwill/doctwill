@@ -9,6 +9,7 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod lists;
 mod markdown;
 mod tagged;
 
@@ -839,7 +840,7 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     }
 
     let is_bullet_line = |line: &str| {
-        let t = line.trim_start();
+        let t = lists::bare(line);
         t.starts_with("- ") || t.starts_with("* ") || starts_with_bullet(t)
     };
 
