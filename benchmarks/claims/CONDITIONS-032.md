@@ -178,7 +178,9 @@ is dated where it stands.
       are really there, the results page says "no clear lead" where the reader with the best mean does worse than the
       next of the other readers on more files than it does better, and gives both counts. *Added on 22 December, 22:18,
       after the scores:* the results are now given in one table for each format, in which every reader has a row, so
-      there bold marks the best value of a column. Which value is best, and all else in this rule, stays the same.
+      there bold marks the best value of a column. Which value is best, and all else in this rule, stays the same. The
+      columns of right answers have no bold, because no second judge has graded them; a line below each table names the
+      reader with the most, whoever it is.
     - **Files better, worse and the same.** The results page gives these counts for the words found: per format
       against Tika, and on PDF against every reader. All other comparisons, and the counts of makers, stand on the
       pages of claims only.
@@ -274,7 +276,10 @@ is dated where it stands.
       that is. No measured time decides which block comes next.
     - **The machines hold public files only.** They read all 104,604 files that were fetched. The 555 that were left out
       of the 104,049 afterwards are dropped when the numbers are made, on a machine of our own, because no rented
-      machine may learn which files these are. The closed half is read by programs only and seen in totals only.
+      machine may learn which files these are. The closed half is read by programs only and seen in totals only. *Added
+      on 22 December, 22:23:* these 555 were left out on 18 December, right after the fetch and four days before 0.3.2,
+      509 of them so that no maker has more than 1 % of the files of a format, and 46 because the file or its maker
+      already stands in our own sets.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
