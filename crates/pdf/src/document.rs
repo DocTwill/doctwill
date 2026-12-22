@@ -1208,6 +1208,14 @@ enum SoftHyphenSeam {
     Contiguous,
 }
 
+/// A gutter that parts a page of columns, with the gutters that part the half
+/// on its left and the half on its right once more.
+struct Gutter {
+    x: f32,
+    left: Option<Box<Gutter>>,
+    right: Option<Box<Gutter>>,
+}
+
 impl PdfDocument {
     /// Open a PDF document from in-memory bytes.
     ///
@@ -5862,7 +5870,7 @@ impl PdfDocument {
                 // `is_multi_column_page`) is reordered instead of interleaved;
                 // both gutter detectors return None on single-column pages, which
                 // then fall through to the row-aware branch unchanged.
-                Self::reorder_column_major_with_bands(&mut spans, gutter_x);
+                Self::reorder_column_major_with_bands(&mut spans, gutter_x, None);
                 // NB: do NOT run reorder_same_line_runs here. The column emit
                 // already orders each column by (y desc, x asc); a same-line
                 // X-sort would re-merge vertically-adjacent lines whenever the
@@ -13719,6 +13727,13 @@ impl PdfDocument {
     /// corpus discriminator PDFs (see `examples/classify_probe.rs`). Returns the
     /// gutter X on accept, else `None` (caller keeps prior behaviour).
     fn classifier_column_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
+        Self::classifier_columns(spans).map(|(gutter, ..)| gutter)
+    }
+
+    /// The same gutter with the spans on its left and on its right.
+    fn classifier_columns(
+        spans: &[crate::layout::TextSpan],
+    ) -> Option<(f32, Vec<usize>, Vec<usize>)> {
         let finite = |s: &crate::layout::TextSpan| {
             !s.text.trim().is_empty()
                 && s.bbox.width > 0.0
@@ -13766,7 +13781,93 @@ impl PdfDocument {
         if col_idx.len() < 16 {
             return None;
         }
+        Self::central_gutter_among(spans, &col_idx, (cmin, cmax), body_h)
+    }
 
+    /// The gutters of a page with three or more columns of text. A half that a
+    /// gutter of its own parts is no column. Read line by line, it would weave
+    /// the columns that it holds into each other.
+    fn many_column_gutters(spans: &[crate::layout::TextSpan]) -> Option<Gutter> {
+        if Self::prose_two_column_gutter(spans).is_some() {
+            return None;
+        }
+        let (x, left, right) = Self::classifier_columns(spans)?;
+        let gutter = Gutter {
+            x,
+            left: Self::gutter_within(spans, &left, 3),
+            right: Self::gutter_within(spans, &right, 3),
+        };
+        (gutter.left.is_some() || gutter.right.is_some()).then_some(gutter)
+    }
+
+    /// The gutter that parts a half of a page into more columns, found and
+    /// proved like the one beside the half.
+    fn gutter_within(
+        spans: &[crate::layout::TextSpan],
+        half: &[usize],
+        depth: usize,
+    ) -> Option<Box<Gutter>> {
+        let left = |&i: &usize| spans[i].bbox.x;
+        let right = |&i: &usize| spans[i].bbox.x + spans[i].bbox.width;
+        let edges = (
+            half.iter().map(left).fold(f32::INFINITY, f32::min),
+            half.iter().map(right).fold(f32::NEG_INFINITY, f32::max),
+        );
+        let narrow = |&i: &usize| spans[i].bbox.width <= 0.6 * (edges.1 - edges.0);
+        let columns: Vec<usize> = half.iter().copied().filter(narrow).collect();
+        // Most of its lines are lines of columns, or it is one column with
+        // some short lines.
+        if depth == 0 || columns.len() < 8 || 4 * columns.len() < 3 * half.len() {
+            return None;
+        }
+        let foot = |&i: &usize| spans[i].bbox.y;
+        let height = columns.iter().map(foot).fold(f32::NEG_INFINITY, f32::max)
+            - columns.iter().map(foot).fold(f32::INFINITY, f32::min);
+        let (x, left, right) = Self::central_gutter_among(spans, &columns, edges, height)
+            .filter(|(_, left, right)| Self::runs_on(spans, left) && Self::runs_on(spans, right))?;
+        Some(Box::new(Gutter {
+            x,
+            left: Self::gutter_within(spans, &left, depth - 1),
+            right: Self::gutter_within(spans, &right, depth - 1),
+        }))
+    }
+
+    /// Whether most lines of a column begin inside a sentence, with a small
+    /// letter. The cells of a table and the entries of a list begin their own,
+    /// and there the rows count.
+    fn runs_on(spans: &[crate::layout::TextSpan], column: &[usize]) -> bool {
+        let mut starts: Vec<&crate::layout::TextSpan> = Vec::new();
+        let mut order = column.to_vec();
+        order.sort_by(|&a, &b| spans[b].bbox.y.total_cmp(&spans[a].bbox.y));
+        let mut line = f32::INFINITY;
+        for span in order.into_iter().map(|i| &spans[i]) {
+            match starts.last_mut() {
+                Some(start) if line - span.bbox.y <= 3.0 => {
+                    if span.bbox.x < start.bbox.x {
+                        *start = span;
+                    }
+                }
+                _ => {
+                    line = span.bbox.y;
+                    starts.push(span);
+                }
+            }
+        }
+        let inside = starts
+            .iter()
+            .filter(|start| start.text.trim_start().starts_with(char::is_lowercase));
+        2 * inside.count() > starts.len()
+    }
+
+    /// The gutter in the middle of some column-content spans between two
+    /// edges, with the spans on its left and on its right.
+    fn central_gutter_among(
+        spans: &[crate::layout::TextSpan],
+        col_idx: &[usize],
+        (cmin, cmax): (f32, f32),
+        body_h: f32,
+    ) -> Option<(f32, Vec<usize>, Vec<usize>)> {
+        let content_w = cmax - cmin;
         // Scan the central band [0.30, 0.70] at fine resolution and find the
         // WIDEST near-empty vertical corridor — the real inter-column gutter —
         // then place the gutter at its midpoint. Picking the widest run (not just
@@ -13791,7 +13892,7 @@ impl PdfDocument {
         // so drop the runs that close where they open (they straddle nothing)
         // and binary-search the two lists.
         let (mut opens, mut closes): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
-        for &i in &col_idx {
+        for &i in col_idx {
             let (o, c) = (
                 spans[i].bbox.x + 2.0,
                 spans[i].bbox.x + spans[i].bbox.width - 2.0,
@@ -13846,7 +13947,7 @@ impl PdfDocument {
         let (mut left_idx, mut right_idx): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
         let (mut ly0, mut ly1) = (f32::INFINITY, f32::NEG_INFINITY);
         let (mut ry0, mut ry1) = (f32::INFINITY, f32::NEG_INFINITY);
-        for &i in &col_idx {
+        for &i in col_idx {
             let s = &spans[i];
             if s.bbox.x + s.bbox.width * 0.5 < gutter {
                 left_idx.push(i);
@@ -13896,7 +13997,7 @@ impl PdfDocument {
         if !(lc.is_reorderable_column() || rc.is_reorderable_column()) {
             return None;
         }
-        Some(gutter)
+        Some((gutter, left_idx, right_idx))
     }
 
     /// B1: merge a contiguous same-line run of spans that *crosses the page
@@ -14143,7 +14244,7 @@ impl PdfDocument {
         match Self::prose_two_column_gutter(spans).or_else(|| Self::classifier_column_gutter(spans))
         {
             Some(gutter_x) => {
-                Self::reorder_column_major_with_bands(spans, gutter_x);
+                Self::reorder_column_major_with_bands(spans, gutter_x, None);
                 true
             }
             None => false,
@@ -14157,7 +14258,14 @@ impl PdfDocument {
     /// around it. Column runs are flushed left-column-then-right-column. This is
     /// the §14.8.3 layout model: full-width BLSEs interleave with columns by
     /// block position, so a mid-body heading is NOT split across the gutter.
-    fn reorder_column_major_with_bands(spans: &mut Vec<crate::layout::TextSpan>, gutter_x: f32) {
+    ///
+    /// With the `gutter` that stands at `gutter_x` each half is put in order by
+    /// the gutters that it holds, and a column that runs on stays whole.
+    fn reorder_column_major_with_bands(
+        spans: &mut Vec<crate::layout::TextSpan>,
+        gutter_x: f32,
+        gutter: Option<&Gutter>,
+    ) {
         use crate::layout::TextSpan;
         let ink_left = |s: &TextSpan| -> f32 {
             let all = s.text.chars().count();
@@ -14250,8 +14358,27 @@ impl PdfDocument {
                 |v: &[TextSpan]| v.iter().map(|s| s.bbox.y).fold(f32::INFINITY, f32::min);
             let right_bottom = bottom_y(&right);
             let left_bottom = bottom_y(&left);
+            // A column that runs on below the end of the other one is a column
+            // still, as on the last page of an article. The block stands apart
+            // from it, by more than a blank line between two paragraphs.
+            let apart = |column: &[TextSpan], bottom: f32| {
+                if gutter.is_none() {
+                    return true;
+                }
+                let mut lines: Vec<f32> = column.iter().map(|s| s.bbox.y).collect();
+                lines.sort_by(|a, b| b.total_cmp(a));
+                lines.dedup_by(|lower, upper| *upper - *lower <= 3.0);
+                let below = lines.partition_point(|y| *y >= bottom - line_h);
+                if below == 0 || below == lines.len() {
+                    return true;
+                }
+                let over = lines[below - 1] - lines[below];
+                let mut steps: Vec<f32> = lines.windows(2).map(|w| w[0] - w[1]).collect();
+                steps.sort_by(f32::total_cmp);
+                over > 2.2 * steps[steps.len() / 2]
+            };
             let mut trailing: Vec<TextSpan> = Vec::new();
-            if right.len() >= 2 {
+            if right.len() >= 2 && apart(&left, right_bottom) {
                 left.retain(|s| {
                     let below = s.bbox.y < right_bottom - line_h;
                     if below {
@@ -14260,7 +14387,7 @@ impl PdfDocument {
                     !below
                 });
             }
-            if left.len() >= 2 {
+            if left.len() >= 2 && apart(&right, left_bottom) {
                 right.retain(|s| {
                     let below = s.bbox.y < left_bottom - line_h;
                     if below {
@@ -14272,6 +14399,13 @@ impl PdfDocument {
             left.sort_by(by_yx);
             right.sort_by(by_yx);
             trailing.sort_by(by_yx);
+            let within_left = gutter.and_then(|gutter| gutter.left.as_deref());
+            let within_right = gutter.and_then(|gutter| gutter.right.as_deref());
+            for (half, within) in [(&mut left, within_left), (&mut right, within_right)] {
+                if let Some(within) = within {
+                    Self::reorder_column_major_with_bands(half, within.x, Some(within));
+                }
+            }
             out.append(&mut left);
             out.append(&mut right);
             out.append(&mut trailing);
@@ -19387,7 +19521,7 @@ impl PdfDocument {
         // read earlier on this thread cannot claim them.
         let _sink = self.sink_scope();
         let (spans, side) = self.layout_spans(page_index)?;
-        let mut text = self.to_markdown_inner(page_index, options, spans, None)?;
+        let mut text = self.to_markdown_inner(page_index, options, spans, None, false)?;
         self.append_slanted(page_index, side, options, &mut text);
         Ok(text)
     }
@@ -19402,7 +19536,30 @@ impl PdfDocument {
         rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Result<String> {
         let _sink = self.sink_scope();
-        self.to_markdown_inner(page_index, options, self.page_layout(page_index)?.0, rules)
+        self.to_markdown_inner(
+            page_index,
+            options,
+            self.page_layout(page_index)?.0,
+            rules,
+            false,
+        )
+    }
+
+    /// The same for a page whose `spans` stand in three or more columns, read
+    /// one after the other. None for every other page.
+    pub fn columns_markdown(
+        &self,
+        page_index: usize,
+        options: &crate::converters::ConversionOptions,
+        spans: &[TextSpan],
+    ) -> Result<Option<String>> {
+        if Self::many_column_gutters(spans).is_none() {
+            return Ok(None);
+        }
+        let _sink = self.sink_scope();
+        let spans = self.page_layout(page_index)?.0;
+        self.to_markdown_inner(page_index, options, spans, None, true)
+            .map(Some)
     }
 
     fn to_markdown_inner(
@@ -19411,6 +19568,7 @@ impl PdfDocument {
         options: &crate::converters::ConversionOptions,
         base_spans: Vec<TextSpan>,
         rules: Option<Vec<crate::elements::PathContent>>,
+        many_columns: bool,
     ) -> Result<String> {
         if self.is_encrypted_unreadable() {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
@@ -19482,7 +19640,13 @@ impl PdfDocument {
         // than interleaving rows. When it fires (untagged pages only), the
         // pipeline preserves this order instead of re-deriving a row-major one;
         // a trustworthy struct tree's mcid order still wins.
-        let prose_reordered = Self::reorder_two_column_prose(&mut spans);
+        let gutter = many_columns.then(|| Self::many_column_gutters(&spans));
+        let prose_reordered = if let Some(gutter) = gutter.flatten() {
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter));
+            true
+        } else {
+            Self::reorder_two_column_prose(&mut spans)
+        };
 
         // Publisher-metadata sidebar segregation (RW-1 D3): same gate + emit as
         // the plain-text path; preserve the order so the pipeline does not

@@ -45,6 +45,8 @@ mod merged;
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
 mod pictures;
+#[path = "pdf_side_by_side.rs"]
+mod side_by_side;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_weave.rs"]
@@ -1255,7 +1257,19 @@ fn write(
                     Some(compose::Better::View(led)) => (None, Some(led)),
                     None => (None, None),
                 };
-                let view = led.as_deref().unwrap_or(view);
+                // The first view of the page stays. Its columns are read again
+                // only now, so that they change no choice between readings.
+                let first = painted.is_none()
+                    && led.is_none()
+                    && accented.is_none()
+                    && ordered.is_none()
+                    && !pdf.follows_tags(i)
+                    && reflowed.last() != Some(&page)
+                    && recovered.last() != Some(&page);
+                let columns = first
+                    .then(|| side_by_side::recover(pdf, i, &spans, view))
+                    .flatten();
+                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
                 if let Some(parts) = painted {
                     painted_page(
                         out,
