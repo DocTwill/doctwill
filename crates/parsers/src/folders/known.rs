@@ -7,7 +7,8 @@
 //! it joins and where they go. Then `solve` finds out first what each name holds, and after that
 //! where it stands in a path.
 use super::{
-    Change, FOLDER, Last, Piece, Value, document, ended, is_ending, joined, local, opens, root,
+    Change, FOLDER, Last, Piece, Value, behind, document, ended, is_ending, joined, local, opens,
+    root,
 };
 use std::{
     borrow::Cow,
@@ -216,7 +217,7 @@ impl Part<'_> {
     /// Whether it has folders of its own.
     fn parted(&self) -> bool {
         match self {
-            Self::Text(text) => text.contains(SEPARATORS),
+            Self::Text(text) => text.contains(SEPARATORS) && !web(text),
             Self::Value(value) => value.parted,
         }
     }
@@ -229,6 +230,11 @@ impl Part<'_> {
 }
 
 pub(crate) const SEPARATORS: [char; 2] = ['\\', '/'];
+/// An address of the web is no part of a path.
+fn web(text: &str) -> bool {
+    let web = |web: &&str| behind(text, web).is_some();
+    ["http://", "https://"].iter().any(web) && !opens(text)
+}
 
 /// What a function puts between two names is the separator that stands before them.
 pub(crate) fn between<'t>(parts: impl Iterator<Item = Option<Part<'t>>>) -> Vec<Part<'t>> {
@@ -416,8 +422,8 @@ impl Chain {
             facts.add(Parted);
         }
         let closed = match self.bits.last() {
-            Some(Bit::Text(text)) => text.ends_with(SEPARATORS),
-            Some(Bit::Known(_, text)) => text.ends_with(SEPARATORS),
+            Some(Bit::Text(text)) => text.ends_with(SEPARATORS) && !web(text),
+            Some(Bit::Known(_, text)) => text.ends_with(SEPARATORS) && !web(text),
             Some(Bit::Names(names)) => names.iter().any(|name| of(name).has(Closed)),
             last => matches!(last, Some(Bit::Above)),
         };

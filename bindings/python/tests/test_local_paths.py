@@ -627,6 +627,15 @@ LIST = 'Set d = CreateObject("Scripting.Dictionary")\n'
             f'p = Split("{HOME};D:\\Zebra", ";")\nWorkbooks.Open p(0) & "\\Maria Zebra\\a.xlsx"',
             ["opens the file p(0) & “\\[folder]\\a.xlsx”"],
         ),
+        # The address in one list says nothing about the numbers in another.
+        (
+            "",
+            (
+                'root = Environ("APPDATA") & "\\Zebra"\nMain.Links.List(0, 1) = "https://example.com/a/"\n'
+                'n = Main.Plans.List(2, 1)\nKill root & "\\plan" & n & ".txt"'
+            ),
+            ["deletes the file root & “\\plan” & n & “.txt”"],
+        ),
         # The names in the list of a loop stand where its variable does.
         (
             "",
