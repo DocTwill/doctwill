@@ -344,3 +344,18 @@ def test_a_high_box_belongs_to_the_line_that_is_nearer(tmp_path):
         box(72, 617.5, "/AS/Off", height=17.3),
     ]
     assert lines(form(tmp_path / "high.pdf", words, fields))[1:] == ["☐ Sequencing", "☒ Staining", "☐ Culture"]
+
+
+def test_a_box_printed_behind_the_words_of_a_line_stays(tmp_path):
+    cmap = b"""/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Own def
+1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <6F> <2610> endbfchar endcmap end end"""
+    draw = b"""BT /F 14 Tf 72 740 Td (Application) Tj ET
+BT /F 11 Tf 72 700 Td (The owner of the house has read what the town asks of all) Tj ET
+BT /F 11 Tf 72 686 Td (who live in it \\(water, light, etc.\\)) Tj ET BT /Z 11 Tf 250 686 Td (o) Tj ET
+BT /F 11 Tf 72 650 Td (The owner of the house pays for the water.) Tj ET"""
+    font = "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/ToUnicode 9 0 R>>"
+    read = lines(form(tmp_path / "behind.pdf", [], [], more={4: stream(draw), 6: font, 9: stream(cmap)}))
+    assert read[1:] == [
+        "The owner of the house has read what the town asks of all who live in it (water, light, etc.) ☐",
+        "The owner of the house pays for the water.",
+    ]

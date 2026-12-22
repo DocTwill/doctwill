@@ -61,7 +61,7 @@ const MAX_FIELDS: usize = 20_000;
 const MAX_LOOKS: usize = 1 << 24;
 
 /// Whether this is a box to tick, which tells a reader something without any word.
-pub fn is_box(c: char) -> bool {
+fn is_box(c: char) -> bool {
     BOXES.contains(c)
 }
 
