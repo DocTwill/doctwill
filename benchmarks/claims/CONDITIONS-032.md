@@ -39,6 +39,14 @@ is dated where it stands.
      [FROZEN-032.md](FROZEN-032.md) (commit 06e653ef). If a rule of this page about set E is not kept, set E is not
      called blind, and every text that names it says so.
 
+     *Added on 22 December, 19:47, before the first score:* benchmarks/harvest/draw.py, which this page,
+     [CONDITIONS-030.md](CONDITIONS-030.md) and [FROZEN-032.md](FROZEN-032.md) name, is not in the published
+     repository, and neither are the other programs that collected and read the 104,049 public files. Its rule: a file
+     belongs to the closed half when the last hex digit of its SHA-256 is 8 to f, unless DocTwill had read it before
+     the halves were fixed on 18 December. Within each format, the files of the closed half stand in the order of the
+     SHA-256 of the text `doctwill-new-qa|` followed by the file's own SHA-256 in hex, and each set takes the next
+     ranks. The program looks at no reader's answer, no size and no content.
+
    *Added on 22 December:* We searched the logs of every session that changed the reader after the writing of set E had
    begun for its questions and answers, in pieces of 24 characters: none of them holds a question or an answer. The
    coordinating session, which merges their branches, saw the name of one source file by mistake on 21 December, after

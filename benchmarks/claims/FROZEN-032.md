@@ -37,3 +37,6 @@ The list of the set's 600 source files: SHA-256 `deb2fd0dfa78bed2388ce7fc2627df5
 left out when the answers are graded, for every reader alike, because a session that later changed the reader had seen the
 name of that file. The files above stay as they are. The entry in rule 4 of [CONDITIONS-032.md](CONDITIONS-032.md) says
 more.
+
+*Added on 22 December 2026, 19:47:* benchmarks/harvest/draw.py is not in the published repository; its rule stands in
+rule 4 of [CONDITIONS-032.md](CONDITIONS-032.md).
