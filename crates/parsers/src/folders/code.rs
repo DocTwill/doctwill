@@ -98,6 +98,8 @@ struct Frame<'a> {
     column: Column,
     /// The word right before.
     word: &'a str,
+    /// Whether the next name is the one of a column or a field: `[Price]`, `[Price = 5]`.
+    field: bool,
     /// Whether it is a record that picks a row of a table, and the names in it.
     row: bool,
     names: Vec<Range<usize>>,
@@ -127,6 +129,7 @@ impl<'a> Frame<'a> {
             choices: Goal::Line,
             column: Column::Other,
             word: "",
+            field: open == '[',
             row: false,
             names: vec![],
         }
@@ -259,7 +262,8 @@ impl<'a> Walk<'a> {
                     let ended = ending(kind) || ending(kind.trim_end_matches(char::is_numeric));
                     let file = file.starts_with('_') && ended && local(word);
                     let place = next + 1..end;
-                    if !self.change(place.clone(), if file { Last::File } else { Last::Unknown }) {
+                    let last = if file { Last::File } else { Last::Unknown };
+                    if !self.change(place.clone(), last) && !here.field {
                         self.named.push(place);
                     }
                     here.piece(Shape::Name(word));
@@ -380,7 +384,9 @@ impl<'a> Walk<'a> {
                         word = "";
                     } else {
                         here.piece(Shape::Name(word));
-                        self.named.push(at - word.len()..at);
+                        if !here.field {
+                            self.named.push(at - word.len()..at);
+                        }
                     }
                 }
                 _ if c.is_whitespace() => {
@@ -418,6 +424,7 @@ impl<'a> Walk<'a> {
                         _ => Goal::Line,
                     };
                     here.step = c == ',' && !here.around.is_empty();
+                    here.field = c == ',' && !here.step && here.open == '[';
                     at = next;
                 }
             }
@@ -1250,6 +1257,12 @@ mod tests {
                     r##"let #"[folder]" = Folder.Contents(Root){ [Name = "[folder]", Kind = 1] }?[Content]?, File = #"[folder]"{[Name="a.csv"]}[Content] in #"[folder]""##,
                 ),
             ],
+            // A column can have the name of a folder, too.
+            &[(
+                "Data",
+                r#"let Data = Folder.Contents(Root){[Name="Data"]}[Content], A = Excel.Workbook(Data{[Name="a.xlsx"]}[Content]){[Item="A"]}[Data], B = [Data = Data, B = let Data = 1, C = Data in C] in {"Data"}"#,
+                r##"let #"[folder]" = Folder.Contents(Root){[Name="[folder]"]}[Content], A = Excel.Workbook(#"[folder]"{[Name="a.xlsx"]}[Content]){[Item="A"]}[Data], B = [Data = #"[folder]", B = let #"[folder]" = 1, C = #"[folder]" in C] in {"Data"}"##,
+            )],
             // On the site of a person, Power Query names each step like the folder.
             &[
                 (
