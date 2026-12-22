@@ -213,3 +213,21 @@ def test_no_invisible_signs_around_the_words_of_the_other_direction(tmp_path, ba
     (document,) = doctwill.ingest(path)
     for text in (doctwill.load(path).content, "\n".join(chunk["text"] for chunk in document.chunks)):
         assert "".join(words for _, words in line) in text
+
+
+def test_the_blank_behind_a_number_whose_text_is_given(tmp_path):
+    """The number and its blank are one run of the line. The text that its tag gives for it holds the number alone."""
+    chars = letters([[("R", text)] for text in [*HEBREW, "1.2 "]])
+    draws = [
+        *(b"/P<</MCID 0>>BDC", *page(chars), b"EMC"),
+        *(b"/P<</MCID 1>>BDC", show(chars, "1.2", 362, 180, font="L"), show(chars, " ", 356, 180), b"EMC"),
+        *(b"/P<</MCID 2>>BDC", right(chars, "ילדים בבית", 356, 180), b"EMC"),
+    ]
+    tree = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        10: b"<</Type/StructTreeRoot/K[11 0 R 12 0 R]>>",
+        11: b"<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K 0>>",
+        12: b"<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K[13 0 R 2]>>",
+        13: b"<</Type/StructElem/S/Span/P 12 0 R/Pg 3 0 R/K 1/ActualText(1.2)>>",
+    }
+    assert read(tmp_path, chars, draws, tree)[-1].endswith("1.2 ילדים בבית")
