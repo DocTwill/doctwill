@@ -537,6 +537,16 @@ impl Drawing<'_> {
             });
         }
     }
+    /// From here on the drawing is mirrored. Its places do not compare with those before it,
+    /// and a crop is not mirrored.
+    fn mirrored(&mut self) {
+        let clipped = !(self.dc.meta.shows(ALL) && self.dc.shows.shows(ALL));
+        let begun = (self.scene.as_ref()).is_some_and(|s| s.areas.len() + s.runs.len() > 0);
+        if clipped || begun {
+            self.painted(None, None, None);
+            self.dc.meta = Sight::unknown();
+        }
+    }
     /// The brush of the context fills an area, with the raster operation in force.
     fn brush_over(&mut self, most: Option<Span>, least: Option<Span>) {
         let Some(colour) = self.brushed() else {
@@ -804,6 +814,7 @@ impl Drawing<'_> {
                     self.painted(hole.map(|h| h.0), least, colour);
                 }
             }
+            115 if r.dword(8)? != 0 => self.mirrored(),
             76..=78 | 114 | 116 => {
                 let rop = if k == 114 || k == 116 {
                     0
@@ -853,6 +864,7 @@ impl Drawing<'_> {
                 self.doubt = true;
                 self.shift_clip(r.reverse(0)?)?;
             }
+            0x0149 if r.word(0)? != 0 => self.mirrored(),
             0x0415 | 0x0416 => self.clip_box(r.reverse(0)?, r.reverse(4)?, k == 0x0415)?,
             0x012c => {
                 // Object 0 stands for no region, unless the first object is one.

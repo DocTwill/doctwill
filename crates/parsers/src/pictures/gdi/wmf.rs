@@ -28,10 +28,11 @@ pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<
     drawing.finish()
 }
 
-pub(super) fn words(bytes: &[u8], limits: &Limits) -> Result<Words> {
+pub(super) fn words(bytes: &[u8], limits: &Limits, crop: Option<Crop>) -> Result<Words> {
     let opened = open(bytes, limits)?;
     let mut drawing = Drawing::new("WMF", opened.units, opened.device, limits);
-    drawing.gather(opened.size);
+    // With or without a placeable header, the window that the records set fills the picture.
+    drawing.gather(opened.size, crop, true);
     drawing.frame_view(&opened);
     let walked = opened
         .records

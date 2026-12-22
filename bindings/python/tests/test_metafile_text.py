@@ -330,12 +330,14 @@ def partly(data, seen):
     assert doc.metadata["incomplete"]
 
 
-def test_a_cropped_picture_gives_no_text():
+def test_a_cropped_picture_gives_the_text_of_the_part_that_is_left():
     drawing = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcropped"))
-    doc = silent(
-        edited(word(("emf", drawing)), "word/document.xml", r"(<a:blip [^>]*/>)", r'\1<a:srcRect r="60000"/>')
+    partly(
+        edited(
+            word(("emf", drawing)), "word/document.xml", r"(<a:blip [^>]*/>)", r'\1<a:srcRect r="60000"/>'
+        ),
+        "Before the drawing\n\nSEENleft\n\nAfter the drawing",
     )
-    assert "Before the drawing" in doc.content and "After the drawing" in doc.content
 
 
 def test_a_picture_drawn_at_no_size_gives_no_text():
@@ -770,7 +772,7 @@ def ppt_picture_shape(pib, crop=None, anchor=(10, 10, 400, 300)):
     return ppt_holder(0xF004, *parts)
 
 
-def test_binary_ppt_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size():
+def test_binary_ppt_reads_metafiles_and_withholds_what_is_cropped_or_drawn_at_no_size():
     from test_hidden_pictures import compound_file, padded, ppt_slide
 
     drawing = emf(font(1, 20), run(10, 40, "SEENppt"))
@@ -784,15 +786,17 @@ def test_binary_ppt_reads_uncropped_metafiles_and_withholds_cropped_or_zero_size
     assert "Intro" in doc.content and "SEENppt" in doc.content
     assert HIDDEN not in doc.warnings and "incomplete" not in doc.metadata
 
-    # Cropped via cropFromRight (0x0103) -> withheld.
+    # Cropped via cropFromRight (0x0103) -> only what is left.
     cropped_emf = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcrop"))
     deck_crop = compound_file(
         {
-            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, crop=(0x0103, 6554)))),
+            "PowerPoint Document": padded(ppt_slide("Intro", ppt_picture_shape(1, crop=(0x0103, 32768)))),
             "Pictures": padded(ppt_emf_blip(cropped_emf)),
         }
     )
-    silent(deck_crop, "crop.ppt")
+    doc = doctwill.load_bytes("crop.ppt", deck_crop)
+    assert "SEENleft" in doc.content and "LEAK" not in doc.content and doc.metadata["incomplete"]
+    assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
 
     # Drawn at zero width via ClientAnchor -> withheld.
     zero_emf = emf(font(1, 20), run(10, 40, "LEAKzero"))
@@ -831,7 +835,7 @@ def test_binary_ppt_resolves_pib_through_bstore_fbse_offsets():
     doc_container = ppt_holder(0x03E8, ppt_holder(0x040B, ppt_holder(0xF000, bstore)))
     slide = ppt_slide(
         "Intro",
-        ppt_picture_shape(2, crop=(0x0103, 6554)),
+        ppt_picture_shape(2, crop=(0x0103, 62259)),
         ppt_picture_shape(3),
     )
     deck = compound_file(

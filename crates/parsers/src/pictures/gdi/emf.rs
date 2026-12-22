@@ -8,6 +8,8 @@ use super::{bitmap::Transfer, text::Text};
 struct Opened<'a> {
     records: Vec<(u32, Record<'a>)>,
     size: Point,
+    /// The header tells the frame. Without it, the size is that of what is painted.
+    framed: bool,
     device: Transform,
     units: f32,
     dual: bool,
@@ -61,10 +63,10 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
     })
 }
 
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
     let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
-    drawing.gather(opened.size);
+    drawing.gather(opened.size, crop, opened.framed);
     let walked = opened
         .records
         .iter()
@@ -154,7 +156,8 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     };
     // The frame in 0.01 mm, unlike the ink bounds in pixels, includes
     // margins. If a producer omitted the frame use the inclusive bounds.
-    let (origin, size) = if end.x > frame.x && end.y > frame.y {
+    let framed = end.x > frame.x && end.y > frame.y;
+    let (origin, size) = if framed {
         (
             Point::from_xy(frame.x * 96. / 2540., frame.y * 96. / 2540.),
             Point::from_xy(
@@ -173,6 +176,7 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     Ok(Opened {
         records,
         size,
+        framed,
         device,
         units,
         dual,

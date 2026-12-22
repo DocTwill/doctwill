@@ -11,6 +11,7 @@ mod words;
 pub(crate) use words::Words;
 
 use super::{Page, le16, le32, vector};
+use crate::office_cut::Crop;
 use doctwill_core::{Error, Limits, Result, invalid};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -684,11 +685,16 @@ pub(crate) enum Drawn<'a> {
 
 /// The text of a metafile without painting it: the PDF it carries, or the lines
 /// of its text records.
-pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, enhanced: bool) -> Result<Drawn<'a>> {
+pub(super) fn words<'a>(
+    bytes: &'a [u8],
+    limits: &Limits,
+    enhanced: bool,
+    crop: Option<Crop>,
+) -> Result<Drawn<'a>> {
     if enhanced {
-        emf::words(bytes, limits)
+        emf::words(bytes, limits, crop)
     } else {
-        wmf::words(bytes, limits).map(Drawn::Records)
+        wmf::words(bytes, limits, crop).map(Drawn::Records)
     }
 }
 
@@ -727,10 +733,25 @@ impl Drawing<'_> {
             && a.x.max(b.x) >= self.frame.x - sx
             && a.y.max(b.y) >= self.frame.y - sy
     }
-    /// Gather the runs of text while the records are walked once.
-    fn gather(&mut self, size: Point) {
-        self.scene = Some(sight::Scene::sized(size));
+    /// Gather the runs of text while the records are walked once. A crop is a clip that no
+    /// record takes back. It is measured on the `frame` of the drawing, so without one it may
+    /// hide any part.
+    fn gather(&mut self, size: Point, crop: Option<Crop>, frame: bool) {
         self.frame = size;
+        let mut shown = size;
+        if let Some([left, top, right, bottom]) = crop {
+            self.doubt = true;
+            let part = [
+                left * size.x,
+                top * size.y,
+                (1. - right) * size.x,
+                (1. - bottom) * size.y,
+            ];
+            let some = frame && part[0] < part[2] && part[1] < part[3];
+            self.dc.meta = sight::Sight::only(some.then_some((part, true)));
+            shown = Point::from_xy(part[2] - part[0], part[3] - part[1]);
+        }
+        self.scene = Some(sight::Scene::sized(shown));
     }
     /// The words that the walk gathered. A record that could not be read ends
     /// the drawing there, and the words before it are kept.

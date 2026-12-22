@@ -496,7 +496,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
                 }
             }
         }
-        session.cut = Some(Some(cut));
+        session.cut = Some(Some(cut.into()));
     }
     for part in parts {
         write(out, session, part)?;

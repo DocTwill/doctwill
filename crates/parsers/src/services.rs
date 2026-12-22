@@ -661,10 +661,10 @@ pub(crate) struct Session<'a> {
     pub(crate) drawn: HashMap<String, usize>,
     /// What those pictures left out of their text: told once for the document.
     pub(crate) drawn_left: DrawnLeft,
-    /// The digests of the metafiles that the file crops or draws at no size. `None`
+    /// The metafiles that the file crops or draws at no size. `None`
     /// until a picture first has words; then `Some(None)` when the file cannot say, and no
     /// metafile gives its text.
-    pub(crate) cut: Option<Option<std::collections::HashSet<String>>>,
+    pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<bytes::Bytes>,
     /// The metafiles whose text is not read because parts of it may be hidden.

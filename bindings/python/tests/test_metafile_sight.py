@@ -637,6 +637,18 @@ def test_letters_too_small_to_read_stay_out(tmp_path):
     check([*fine, (0x020C, pack("hh", 160, 320)), wtext(20, 60, b"SEENa")], tmp_path, "wmf")
 
 
+MIRROR = emr(115, pack("I", 1))
+
+
+def test_a_mirrored_drawing_is_not_compared_with_what_stood_before(tmp_path):
+    check([MIRROR, run(20, 20, "SEENa"), run(200, 20, "SEENb")], tmp_path)
+    check([MIRROR, clip(0, 0, 150, 160), run(20, 20, "SEENa"), run(200, 20, "LEAKa")], tmp_path)
+    check([clip(0, 0, 150, 160), MIRROR, run(20, 20, "LEAKa"), run(200, 20, "LEAKb")], tmp_path)
+    check([run(20, 20, "LEAKa"), MIRROR, box(180, 0, 320, 160)], tmp_path)
+    clipped = [(0x0416, rect(0, 0, 150, 160)), (0x0149, pack("HH", 1, 0)), wtext(20, 20, b"LEAKa")]
+    check(clipped, tmp_path, "wmf")
+
+
 def test_pictures_count_their_hidden_runs_together(tmp_path):
     first = emf(
         FONT, clip(0, 0, 150, 160), run(20, 20, "SEENa"), run(200, 20, "LEAKa"), run(200, 60, "LEAKb")

@@ -386,23 +386,18 @@ pub(crate) fn drawn(
         out.doc.readings.push(reading);
         return Ok(());
     }
-    let (kind, said) = match pictures::said(bytes, &out.limits) {
-        Ok(Some(found)) => found,
+    let read = |crop| match pictures::said(bytes, &out.limits, crop) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
-            return Err(Error::Io(error));
+            Err(Error::Io(error))
         }
-        Ok(None) | Err(_) => return Ok(()),
+        found => Ok(found.ok().flatten()),
     };
-    // Each run of text gives its words only where the drawing surely shows them. A PDF does
-    // not say where its words stand in the drawing, so a clip or a hidden run beside it
-    // leaves only the records' own words.
-    let (pdf, words) = match &said {
-        pictures::Said::Pdf(data, words) => (Some(data), words),
-        pictures::Said::Lines(words) => (None, words),
+    let Some((kind, mut said)) = read(None)? else {
+        return Ok(());
     };
     // A picture without words of its own withholds none: no notice, and the file stays whole.
     // Runs left out are words that may be seen, so they count.
-    if pdf.is_none()
+    if let pictures::Said::Lines(words) = &said
         && words.lines.is_empty()
         && words.unread == 0
         && words.hidden == 0
@@ -410,16 +405,31 @@ pub(crate) fn drawn(
     {
         return Ok(());
     }
-    let hidden = words.doubt || words.hidden > 0;
-    let pdf = pdf.filter(|_| !hidden);
-    // A picture that the file crops or draws at no size gives no text at all. Which those are
-    // is looked up once, at the first picture with words, so that files without such pictures
-    // pay nothing for it.
+    // A picture that the file draws at no size gives no text at all, and one that it crops
+    // that of the part that is left. Which those are is looked up once, at the first picture
+    // with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
     let cut =
         (session.cut).get_or_insert_with(|| package.as_deref().and_then(crate::office_cut::cut));
-    let nothing = pdf.is_none() && words.lines.is_empty() && hidden && words.unread == 0;
-    if nothing || cut.as_ref().is_none_or(|cut| cut.contains(&key)) {
+    if cut.as_ref().is_none_or(|cut| cut.pictures.contains(&key)) {
+        let crop = cut.as_ref().and_then(|cut| cut.crops.get(&key));
+        let left = crop.map(|crop| read(Some(*crop))).transpose()?.flatten();
+        let Some((_, words)) = left else {
+            session.drawn_hidden.insert(key);
+            return Ok(());
+        };
+        said = words;
+    }
+    // Each run of text gives its words only where the drawing surely shows them. A PDF does
+    // not say where its words stand in the drawing, so a clip or a hidden run beside it
+    // leaves only the records' own words.
+    let (pdf, words) = match &said {
+        pictures::Said::Pdf(data, words) => (Some(data), words),
+        pictures::Said::Lines(words) => (None, words),
+    };
+    let hidden = words.doubt || words.hidden > 0;
+    let pdf = pdf.filter(|_| !hidden);
+    if pdf.is_none() && words.lines.is_empty() && hidden && words.unread == 0 {
         session.drawn_hidden.insert(key);
         return Ok(());
     }
