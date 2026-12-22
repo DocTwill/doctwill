@@ -75,10 +75,34 @@ struct Line {
     hyphen: bool,
     /// Whether it begins in bold letters and has no others.
     bold: (bool, bool),
-    /// Whether it begins and ends in a script that is written without blanks.
+    /// Whether it begins and ends in a script that is written without blanks, and has a comma or a
+    /// full stop of it.
     cjk: (bool, bool),
+    stops: bool,
+    /// Whether it begins with a letter of another script that has no small letters, and whether its
+    /// last letter is of a script without them.
+    bare: (bool, bool),
     /// Whether leaders stand behind its last word, and a number behind them.
     leaders: (bool, bool),
+}
+
+/// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
+fn han(c: char) -> bool {
+    is_cjk_char(c) && !('\u{ac00}'..='\u{d7af}').contains(&c)
+}
+
+/// The text of an item in Chinese or Japanese behind its number: the comma in "三、" and "12、" is
+/// none of the text.
+fn unnumbered(text: &str) -> &str {
+    let number = |c: char| c.is_numeric() || "一二三四五六七八九十百".contains(c);
+    let rest = text.trim_start_matches(number);
+    let rest = (rest.len() < text.len()).then(|| rest.strip_prefix('、'));
+    rest.flatten().unwrap_or(text)
+}
+
+/// A letter of a script that has no small ones.
+fn caseless(c: char) -> bool {
+    c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase()
 }
 
 /// A blank where a line can be broken.
@@ -94,7 +118,7 @@ fn widths(s: &TextSpan) -> (f32, f32, f32, bool) {
     let tail = s.text.chars().rev().take_while(blank).count();
     let mut rest = s.text.chars().skip(lead);
     let word = match rest.next() {
-        Some(c) if is_cjk_char(c) => 1,
+        Some(c) if han(c) => 1,
         _ => 1 + rest.take_while(|c| !blank(c)).count(),
     };
     let known = s.char_widths.len() == count;
@@ -159,6 +183,12 @@ impl Line {
         let head = text.split(char::is_whitespace).next().unwrap_or(text);
         let address = head.contains("://") || head.contains('@') || head.starts_with("www.");
         let bold = s.font_weight.is_bold();
+        let words = unnumbered(text);
+        let cjk = (
+            text.starts_with(han) && words.len() == text.len(),
+            text.ends_with(|c| han(c) || matches!(c, '、' | '，')),
+        );
+        let last = text.chars().rfind(|c| c.is_alphabetic());
         Self {
             first,
             x0: s.bbox.x + start,
@@ -176,7 +206,12 @@ impl Line {
             hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
                 .is_some_and(|text| text.ends_with(char::is_alphabetic)),
             bold: (bold, bold),
-            cjk: (text.starts_with(is_cjk_char), text.ends_with(is_cjk_char)),
+            cjk,
+            stops: (cjk.0 || cjk.1) && words.contains(['、', '。', '，', '．']),
+            bare: (
+                text.starts_with(|c| caseless(c) && !han(c)),
+                last.is_some_and(caseless),
+            ),
             leaders: leaders(text, false),
         }
     }
@@ -205,13 +240,18 @@ impl Line {
         self.x0 = self.x0.min(next.x0);
         self.x1 = self.x1.max(next.x1);
         self.rtl |= next.rtl;
+        let letters = s.text.chars().any(char::is_alphabetic);
         // The number of a note or a bracket behind the last sign of a sentence.
-        if s.text.chars().any(char::is_alphabetic) || !self.ended {
+        if letters || !self.ended {
             self.ended = next.ended;
+        }
+        if letters {
+            self.bare.1 = next.bare.1;
         }
         self.hyphen = next.hyphen;
         self.bold.1 &= next.bold.1;
         self.cjk.1 = next.cjk.1;
+        self.stops |= next.stops;
         self.leaders = leaders(s.text.trim(), self.leaders.0);
         true
     }
@@ -291,6 +331,14 @@ impl<'a> Column<'a> {
         2 * alike().filter(|l| edge - l.x1 < 1.5 * em).count() >= alike().count()
     }
 
+    /// Whether a line around another one has a comma or a full stop, as a text of Chinese or
+    /// Japanese has. The names of a list can fill their lines as well.
+    fn stops(&self, i: usize) -> bool {
+        let em = self.lines[i - 1].em;
+        let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
+        self.lines[near].iter().any(|l| l.stops && l.alike(em))
+    }
+
     /// Whether a line stands closer to the one above it than an entry with leaders and a number to
     /// the one before it.
     fn tight(&self, i: usize) -> bool {
@@ -320,8 +368,10 @@ impl<'a> Column<'a> {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let width = a.x1 - a.x0;
         let full = || width >= SHORT * a.em && self.room(i, self.edge(i)) < a.em;
-        (b.small || a.cjk.1 && b.cjk.0 && self.filled(i))
-            && !a.ended
+        let on = b.small
+            || a.cjk.1 && b.cjk.0 && self.stops(i)
+            || a.bare.1 && b.bare.0 && self.filled(i);
+        on && !a.ended
             && a.alike(b.em)
             && b.x0 - a.x0 < a.em
             && (a.hyphen && width >= 0.5 * SHORT * a.em || full())

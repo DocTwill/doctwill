@@ -234,6 +234,22 @@ def test_a_list_of_names_without_small_letters_is_no_text(tmp_path):
     assert signs(tmp_path, names) == names
 
 
+def test_short_paragraphs_without_small_letters_under_their_titles(tmp_path):
+    lines = [
+        "水車の話",
+        "その年の春の大水が車輪と一階の半分を",
+        "持っていった。",
+        "粉屋の話",
+        "粉屋は夜のうちに氷の割れる音を聞いて",
+        "いた。",
+        "二人の弟",
+        "二年の後に弟たちは向こう岸に水車小屋",
+        "を建てた。",
+    ]
+    want = [lines[0], lines[1] + lines[2], lines[3], lines[4] + lines[5], lines[6], lines[7] + lines[8]]
+    assert [text.replace(" ", "") for text in signs(tmp_path, lines)] == want
+
+
 def entry(title, number):
     """An entry of a table of contents, whose leaders fill its line."""
     width = Canvas("").stringWidth
@@ -284,6 +300,31 @@ def test_an_ellipsis_is_no_row_of_points(tmp_path):
         "Oldenbruck had a new mill, and the wheel turned for forty years without a rest.",
     ]
     assert typed(tmp_path, lines) == [" ".join(lines)]
+
+
+def test_numbered_titles_in_chinese_are_no_text(tmp_path):
+    lines = [
+        "第一部分水车概况",
+        "一、水车的主要部件设置",
+        "二、磨坊粮食基本情况",
+        "三、河边九个村庄的名单",
+        "第二部分磨坊收支表",
+        "一、磨坊每年收支总表",
+        "十二、磨坊工人工资情况",
+    ]
+    assert signs(tmp_path, lines) == lines
+
+
+def test_words_of_korean_stand_apart(tmp_path):
+    lines = [
+        "그 해 봄의 큰물이 물레방아와 아래층의",
+        "절반을 가져갔고 방앗간 주인은 한밤중에",
+        "얼음이 깨지는 소리를 들었으므로 아무도",
+        "다치지 않았다.",
+        "두 해 뒤에 형제들은 건너편 기슭에 큰",
+        "것을 지었다.",
+    ]
+    assert signs(tmp_path, lines) == [" ".join(lines[:4]), " ".join(lines[4:])]
 
 
 def test_an_entry_whose_number_stands_apart(tmp_path):
