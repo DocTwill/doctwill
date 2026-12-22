@@ -652,6 +652,11 @@ pub struct PdfDocument {
     /// `FontInfo::from_dict()` when a structurally identical font was already parsed.
     /// Bounded at 512 entries.
     font_identity_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontInfo>>>,
+    /// Modified by DocTwill: the fonts that are in use, by their identity. Runs
+    /// of text join, and a placed form is known again, by the copy of a font in
+    /// memory. Equal fonts are one copy, so that it makes no difference which
+    /// page or thread read them first and what has left the caches.
+    fonts_in_use: Mutex<HashMap<u64, std::sync::Weak<crate::fonts::FontInfo>>>,
     /// Per-object `font_identity_hash_cheap`, memoized. An object's content is
     /// fixed within a document, so the Layer-4 cache guard (#408) need not
     /// re-load and re-hash each font's `/Widths` on every page.
@@ -1471,6 +1476,7 @@ impl PdfDocument {
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_name_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_identity_cache: Mutex::new(BoundedEntryCache::new(512)),
+            fonts_in_use: Mutex::default(),
             font_id_hash_cache: Mutex::new(HashMap::new()),
             structure_tree_cache: Mutex::new(None),
             structure_content_cache: Mutex::new(None),
@@ -2070,6 +2076,7 @@ impl PdfDocument {
             take(&self.font_fingerprint_cache, &before.font_fingerprint_cache);
             take(&self.font_name_set_cache, &before.font_name_set_cache);
             take(&self.font_identity_cache, &before.font_identity_cache);
+            take(&self.fonts_in_use, &before.fonts_in_use);
             take(&self.font_id_hash_cache, &before.font_id_hash_cache);
         }
     }
@@ -18346,7 +18353,20 @@ impl PdfDocument {
             // so such fonts get distinct keys, while genuinely identical
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
-                if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                let resolved = self.resolve_indirect_for_hash(enc);
+                // Modified by DocTwill: an object of its own can be a name, and
+                // in a damaged file anything else or nothing at all.
+                if enc.as_reference().is_some() {
+                    match &resolved {
+                        None => 24u8.hash(&mut hasher),
+                        Some(name) if name.as_dict().is_none() => {
+                            23u8.hash(&mut hasher);
+                            Self::hash_pdf_object_deterministic(name, &mut hasher);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(enc_obj) = resolved {
                     // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
                     if matches!(enc_obj, Object::Stream { .. }) {
                         Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
@@ -18425,6 +18445,10 @@ impl PdfDocument {
             let descendants = d
                 .get("DescendantFonts")
                 .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            // Modified by DocTwill: a font without this entry can be a simple one.
+            if d.contains_key("DescendantFonts") {
+                25u8.hash(&mut hasher);
+            }
             if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
@@ -18801,6 +18825,27 @@ impl PdfDocument {
         bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(|b| b.is_ascii_uppercase())
     }
 
+    /// Modified by DocTwill: the copy of a font that somebody uses.
+    fn font_in_use(&self, identity: u64) -> Option<Arc<crate::fonts::FontInfo>> {
+        let fonts = self.fonts_in_use.lock_or_recover();
+        fonts.get(&identity).and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Modified by DocTwill: the copy of a font that all have to use: this one,
+    /// unless there is another one.
+    fn one_font(
+        &self,
+        identity: u64,
+        font: Arc<crate::fonts::FontInfo>,
+    ) -> Arc<crate::fonts::FontInfo> {
+        let mut fonts = self.fonts_in_use.lock_or_recover();
+        let known = fonts.entry(identity).or_default();
+        known.upgrade().unwrap_or_else(|| {
+            *known = Arc::downgrade(&font);
+            font
+        })
+    }
+
     /// Load fonts from a Resources dictionary into the extractor.
     pub(crate) fn load_fonts(
         &self,
@@ -18993,7 +19038,9 @@ impl PdfDocument {
                             .lock_or_recover()
                             .get(&id_hash)
                             .cloned();
-                        if let Some(cached) = cached_identity_opt {
+                        if let Some(cached) =
+                            cached_identity_opt.or_else(|| self.font_in_use(id_hash))
+                        {
                             self.font_cache
                                 .lock_or_recover()
                                 .insert(font_ref, Arc::clone(&cached));
@@ -19008,6 +19055,7 @@ impl PdfDocument {
                             if let Some(cached) =
                                 crate::fonts::global_cache::global_font_cache_get(id_hash)
                             {
+                                let cached = self.one_font(id_hash, cached);
                                 self.font_identity_cache
                                     .lock_or_recover()
                                     .insert(id_hash, Arc::clone(&cached));
@@ -19021,7 +19069,7 @@ impl PdfDocument {
 
                         match FontInfo::from_dict(&font, self) {
                             Ok(font_info) => {
-                                let arc = Arc::new(font_info);
+                                let arc = self.one_font(id_hash, Arc::new(font_info));
                                 // Populate the document-level caches always; the
                                 // global cross-document cache only for fonts that
                                 // are safe to share across documents (#597).
@@ -19051,10 +19099,26 @@ impl PdfDocument {
                     } else {
                         // Direct font object — parse without caching (no stable key)
                         all_from_cache = false;
+                        // Modified by DocTwill: the pages with this dictionary
+                        // have the same font.
+                        let place = font_dict_ref.map(|dict| {
+                            use std::hash::{Hash, Hasher};
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            ("direct font", dict, name).hash(&mut hasher);
+                            hasher.finish()
+                        });
+                        if let Some(known) = place.and_then(|place| self.font_in_use(place)) {
+                            extractor.add_font_shared((*name).clone(), known);
+                            continue;
+                        }
                         let font = *font_obj;
                         match FontInfo::from_dict(font, self) {
                             Ok(font_info) => {
-                                extractor.add_font((*name).clone(), font_info);
+                                let mut font = Arc::new(font_info);
+                                if let Some(place) = place {
+                                    font = self.one_font(place, font);
+                                }
+                                extractor.add_font_shared((*name).clone(), font);
                             }
                             Err(e) => {
                                 log::error!(
@@ -21158,6 +21222,70 @@ pub(crate) mod tree_tests {
         let size = 1 + objects.len();
         write!(data, "xref\n0 {size}\n0000000000 65535 f \n{offsets}trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n").unwrap();
         PdfDocument::from_bytes(data.into_bytes()).unwrap()
+    }
+
+    fn first_font(doc: &PdfDocument, fonts: Object) -> Arc<crate::fonts::FontInfo> {
+        let resources = Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]));
+        let mut reader = crate::extractors::TextExtractor::new();
+        doc.load_fonts(&resources, &mut reader).unwrap();
+        reader.get_font_set().remove(0).1
+    }
+
+    /// Modified by DocTwill: a page still uses a font while others are read,
+    /// more than the caches hold. Then somebody asks for an equal one.
+    #[test]
+    fn equal_fonts_are_one_copy_while_somebody_uses_it() {
+        const OTHERS: usize = 600;
+        let font = |i| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F{i}>>");
+        let mut objects = vec!["<</Type/Catalog>>".to_owned(), font(0), font(0)];
+        objects.extend((1..=OTHERS).map(font));
+        let direct = |i| format!("<</F{}>>", font(i));
+        objects.extend([direct(0), direct(0)]);
+        objects.extend((1..=OTHERS).map(direct));
+        let doc = from_objects(&objects);
+        let id = |id: usize| Object::Reference(ObjectRef::new(id as u32, 0));
+        let shared = |i| Object::Dictionary(HashMap::from([("F".to_owned(), id(2 + i))]));
+        let own = |i| id(4 + OTHERS + i);
+        let used = first_font(&doc, shared(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, shared(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(0))));
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, shared(1))));
+        // A font inside of a dictionary is one for all pages with it.
+        let used = first_font(&doc, own(0));
+        for i in 2..2 + OTHERS {
+            assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(i))));
+        }
+        assert!(Arc::ptr_eq(&used, &first_font(&doc, own(0))));
+        assert!(!Arc::ptr_eq(&used, &first_font(&doc, own(1))));
+    }
+
+    #[test]
+    fn fonts_differ_by_the_names_of_encodings_in_objects_of_their_own() {
+        let font = |id| format!("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+F/Encoding {id} 0 R>>");
+        let doc = from_objects(&[
+            "<</Type/Catalog>>".into(),
+            font(5),
+            font(6),
+            font(7),
+            "/WinAnsiEncoding".into(),
+            "/MacRomanEncoding".into(),
+            "/WinAnsiEncoding".into(),
+        ]);
+        let fonts = [2, 3, 4].map(|id| {
+            let font = Object::Reference(ObjectRef::new(id, 0));
+            first_font(
+                &doc,
+                Object::Dictionary(HashMap::from([("F".into(), font)])),
+            )
+        });
+        let texts = fonts.each_ref().map(|font| font.char_to_unicode(0xE9));
+        assert_eq!(
+            texts,
+            ["\u{e9}", "\u{c8}", "\u{e9}"].map(|text| Some(text.into()))
+        );
+        assert!(Arc::ptr_eq(&fonts[0], &fonts[2]));
     }
 
     /// Modified by DocTwill: a document with more objects than the cache holds
