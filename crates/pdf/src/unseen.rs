@@ -15,8 +15,9 @@
 //! What the drawing alone does not tell counts as shown: glyphs over a
 //! picture, a shading or a pattern. Glyphs that are not painted at all (render
 //! mode 3) are the text layer of a scan where one of these lies at their place,
-//! where the letters are drawn as lines, or where the page shows nothing else,
-//! as after its pictures were taken out. Elsewhere nothing shows them.
+//! where letters are drawn as lines at the place of each, or where the page
+//! shows nothing else, as after its pictures were taken out. Elsewhere nothing
+//! shows them.
 //!
 //! Annotations are drawn over the content of the page. A black box laid over a
 //! name hides it, and the value of a field is as hidden as the glyphs of its
@@ -46,10 +47,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use traced::Traced;
 
 mod notes;
 mod scan;
 mod shape;
+mod traced;
 
 /// The largest difference in red, green or blue between two colours that look
 /// the same.
@@ -126,7 +129,7 @@ impl PdfDocument {
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
         let scope = Rc::new(Scope::new(resources, None));
-        let read = |traced: Option<Vec<Point>>| {
+        let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
             walk.traced = traced;
             walk.frames.push(Frame {
@@ -135,15 +138,15 @@ impl PdfDocument {
                 drawn: Drawn::Page,
             });
             walk.read(0, State::new(area), 0);
+            walk.annotate(&drawings);
             walk
         };
-        let mut walk = read(None);
-        walk.annotate(&drawings);
+        let walk = read(None);
         let traced = match walk.asks_for_lines() {
-            true => read(Some(Vec::new())).traced,
+            true => read(Some(Traced::new(&walk))).into_traced(),
             false => None,
         };
-        walk.finish(&traced.unwrap_or_default())
+        walk.finish(traced.as_ref())
     }
 }
 
@@ -887,6 +890,16 @@ impl State {
             (self.stroke, self.stroke_alpha * self.group),
         ]
     }
+
+    /// A mark as it is painted, which a mix with its ground can change.
+    fn mix(&self, (ink, alpha): Mark) -> Mark {
+        match ink {
+            Ink::Colour(_) if self.mixed || self.masked || self.mixed_group => {
+                (Ink::Unknown, alpha)
+            }
+            _ => (ink, alpha),
+        }
+    }
 }
 
 /// The place of a picture.
@@ -1189,8 +1202,8 @@ struct Walk<'d> {
     last: Option<usize>,
     /// Open sequences of layers that are off.
     off: usize,
-    /// The corners of all paths, if they are asked for.
-    traced: Option<Vec<Point>>,
+    /// Lines that may be letters, if they are asked for. Then no text is noted.
+    traced: Option<Traced>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
     unclear: Area,
@@ -1275,6 +1288,7 @@ impl<'d> Walk<'d> {
                     let area = vec![corners(state.clip.area)];
                     let mark = (Ink::Unknown, state.marks()[0].1);
                     self.paint(Shape::new(area, false), mark, &state);
+                    self.painted();
                 }
                 b"g" => state.fill = gray(args).unwrap_or(state.fill),
                 b"G" => state.stroke = gray(args).unwrap_or(state.stroke),
@@ -1460,10 +1474,14 @@ impl<'d> Walk<'d> {
             Shape::rectangle(path, &matrix).unwrap_or_else(shape)
         };
         let marks = state.marks();
-        if self.off > 0 {
-        } else if let Some(traced) = &mut self.traced {
-            traced.extend(outline(path, &matrix).iter().flatten());
-        } else {
+        if self.off == 0 {
+            if self.traced.is_some() && (fills || strokes) && state.letters.is_empty() {
+                let lines = outline(path, &matrix);
+                let marks = marks.map(|mark| state.mix(mark));
+                let marks = &marks[usize::from(!fills)..=usize::from(strokes)];
+                let lines = lines.iter().map(|line| &line[..]);
+                self.trace(lines, marks, !fills, &state.clip);
+            }
             if fills {
                 self.paint(inside(op.last() == Some(&b'*')), marks[0], state);
             }
@@ -1484,6 +1502,7 @@ impl<'d> Walk<'d> {
                     self.hatch(line, width, marks[1], state);
                 }
             }
+            self.painted();
         }
         if let Some(even_odd) = clip {
             state.clip.add(inside(even_odd));
@@ -1493,15 +1512,14 @@ impl<'d> Walk<'d> {
     fn picture(&mut self, state: &State) {
         let shape = Shape::new(vec![on_square(&state.matrix)], false);
         self.paint(shape, (Ink::Unknown, state.marks()[0].1), state);
+        self.painted();
     }
 
-    fn paint(&mut self, mut shape: Shape, mut mark: Mark, state: &State) {
-        if self.off > 0 || mark.1 <= 0.0 || mark.0 == Ink::Nothing || self.traced.is_some() {
+    fn paint(&mut self, mut shape: Shape, mark: Mark, state: &State) {
+        if self.off > 0 || mark.1 <= 0.0 || mark.0 == Ink::Nothing {
             return;
         }
-        if state.mixed || state.masked || state.mixed_group {
-            mark.0 = Ink::Unknown;
-        }
+        let mark = state.mix(mark);
         shape.thicken(|strip| self.strips.push((strip.common(&state.clip.area), mark)));
         let area = shape.area.common(&state.clip.area);
         if !area.spans(1.0) {
@@ -1516,8 +1534,16 @@ impl<'d> Walk<'d> {
         // A small paint costs no more than its own operator.
         let goes_on = self.may(count_cells(self.page, area).saturating_sub(4));
         if !state.letters.is_empty() {
-            self.shine(&paint, state.letters.clone());
+            if self.traced.is_none() {
+                self.shine(&paint, state.letters.clone());
+            }
             return;
+        }
+        if self.traced.is_some() {
+            // Letters with a shading are a clip that it is painted through.
+            if let Some((lines, clip)) = state.clip.filled(&area) {
+                self.trace(lines.iter().map(|line| &line[..]), &[mark], false, &clip);
+            }
         }
         let hides = paint.opaque().is_some();
         if hides && goes_on {
@@ -1696,7 +1722,13 @@ impl<'d> Walk<'d> {
         let matrix = state.text.multiply(&state.matrix);
         let (x, y) = if vertical { (0.0, end) } else { (end, 0.0) };
         state.text = Matrix::translation(x, y).multiply(&state.text);
-        if !inked || self.off > 0 || self.traced.is_some() {
+        if !inked || self.off > 0 {
+            return;
+        }
+        if self.traced.is_some() {
+            if state.mode >= 4 {
+                state.letters = 0..1;
+            }
             return;
         }
         // The size of a font that draws its glyphs says nothing about them.
@@ -2134,10 +2166,10 @@ impl<'d> Walk<'d> {
             && self.shows()
     }
 
-    /// The glyphs of a run that do not show, if there are any. `lines` are the
-    /// corners of the lines of the page and the cells they lie in, or nothing if
-    /// the page shows nothing but its layer.
-    fn missing(&self, run: &Run, lines: Option<(&[Point], &Grid)>) -> Option<Vec<bool>> {
+    /// The glyphs of a run that do not show, if there are any. `bare` is a page
+    /// that shows nothing but its layer.
+    fn missing(&self, index: usize, bare: bool, traced: Option<&Traced>) -> Option<Vec<bool>> {
+        let run = &self.runs[index];
         if run.points.is_none() && !run.layer {
             return None;
         }
@@ -2153,15 +2185,14 @@ impl<'d> Walk<'d> {
                 pictured += usize::from(self.pictured(&place, |picture| picture.holds(middle)));
             }
         });
-        let drawn = |(corners, traced): (&[Point], &Grid)| {
-            let near = cells(self.page, run.core).flat_map(|(cell, _)| traced.at(cell));
-            let near = near.take_while(|_| self.may(1));
-            near.filter(|i| run.core.holds(corners[*i])).count() >= letters
+        let read = !run.layer || pictured * 2 >= letters || bare;
+        let drawn = match traced.filter(|_| !read) {
+            Some(traced) => traced.read(self, index),
+            None => vec![read; run.count],
         };
-        let read = !run.layer || pictured * 2 >= letters || lines.is_none_or(drawn);
         let shows = |i: usize| {
             let points = run.points.as_ref().map_or(ALL, |points| points[i]);
-            read && points.count_ones() >= ENOUGH
+            drawn[i] && points.count_ones() >= ENOUGH
         };
         let first = blank.iter().position(|blank| !blank)?;
         let mut last = !shows(first);
@@ -2295,7 +2326,7 @@ impl<'d> Walk<'d> {
         }
     }
 
-    fn finish(mut self, corners: &[Point]) -> Option<ShownPage> {
+    fn finish(mut self, traced: Option<&Traced>) -> Option<ShownPage> {
         for run in &mut self.runs {
             if !run.layer && run.core.meets(&self.unclear) {
                 run.points = Some(vec![0; run.count]);
@@ -2303,16 +2334,9 @@ impl<'d> Walk<'d> {
             }
         }
         self.join_copies();
-        let mut traced = Grid::default();
-        for (i, corner) in corners.iter().enumerate() {
-            if let Some((cell, _)) = cells(self.page, Area::around([*corner])).next() {
-                traced.add(cell, i);
-            }
-        }
-        let layer = self.runs.iter().any(|run| run.layer);
-        let lines = (!layer || self.shows()).then_some((corners, &traced));
-        let runs = self.runs.iter();
-        let mut missing: Vec<_> = runs.map(|run| self.missing(run, lines)).collect();
+        let bare = self.runs.iter().any(|run| run.layer) && !self.shows();
+        let runs = 0..self.runs.len();
+        let mut missing: Vec<_> = runs.map(|run| self.missing(run, bare, traced)).collect();
         for note in self.notes.iter().filter(|note| note.whole) {
             let gone =
                 |gone: &Option<Vec<bool>>| gone.as_ref().is_some_and(|gone| !gone.contains(&false));
@@ -2395,7 +2419,7 @@ impl<'d> Walk<'d> {
                         forms: inner,
                         notes: notes.collect(),
                         withheld,
-                        unclear: !self.may(0),
+                        unclear: !self.may(0) || traced.is_some_and(|traced| traced.unclear),
                     });
                 }
             };
