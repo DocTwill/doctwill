@@ -637,7 +637,10 @@ fn untag(text: &str, escapes: bool) -> Cow<'_, str> {
     for line in text.split_inclusive('\n') {
         tags.clear();
         open.clear();
-        for (at, _) in line.match_indices('<').filter(|(at, _)| !escaped(line, *at)) {
+        for (at, _) in line
+            .match_indices('<')
+            .filter(|(at, _)| !escaped(line, *at))
+        {
             for script in [Script::Raised, Script::Lowered] {
                 let ([start, end], [first, last]) = (script.tags(), script.marks());
                 if line[at..].starts_with(start) {

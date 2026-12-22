@@ -79,7 +79,7 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
                 Cow::Borrowed(text) => spans(text, Marks::None),
                 Cow::Owned(marked) => owned(scripted(&marked)),
             }
-        },
+        }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
     }
 }
