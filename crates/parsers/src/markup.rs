@@ -18,7 +18,7 @@ use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
 pub(super) use rtf::rtf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub(super) use xml::xml;
 
 /// Elements that hold one paragraph in common vocabularies.
@@ -864,6 +864,34 @@ impl Plan {
             .checked_sub(plan.columns.saturating_mul(count))
             .ok_or(Error::Limit("max_cells", limits.max_cells))?;
         Ok(plan)
+    }
+
+    /// Whether the places of the values say what they are: rows of several values below headings,
+    /// or a label beside several rows. A name and its value in each row need no table.
+    fn places(&self) -> bool {
+        let (mut rows, mut columns) = (0, HashSet::new());
+        for row in &self.rows {
+            let filled = row.iter().filter(|(_, text)| !text.trim().is_empty());
+            let filled: Vec<usize> = filled.map(|(column, _)| *column).collect();
+            if filled.len() > 1 {
+                rows += 1;
+                columns.extend(filled);
+            }
+        }
+        let label = |merge: &Merge| {
+            let mut row = self.rows[merge.row - 1].iter();
+            merge.rowspan > 1 && row.any(|(c, text)| c + 1 == merge.column && !text.is_empty())
+        };
+        rows > 1 && (columns.len() > 2 || self.spans.iter().any(label))
+    }
+
+    /// Gives every text in the table and in those inside.
+    fn texts(&self, give: &mut impl FnMut(&str)) {
+        give(&self.caption);
+        self.rows.iter().flatten().for_each(|(_, text)| give(text));
+        for (.., child) in &self.nested {
+            child.texts(give);
+        }
     }
 
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {

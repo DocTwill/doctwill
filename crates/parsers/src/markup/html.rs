@@ -13,6 +13,7 @@ use htmd::{
 };
 use std::{
     borrow::Cow,
+    collections::HashSet,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -1013,6 +1014,98 @@ fn write(out: &mut Builder, value: &str, kind: Kind, level: Option<u8>) -> Resul
     Ok(())
 }
 
+/// The text of a page as HTML, also if it is XHTML.
+fn markup(text: &str) -> Cow<'_, str> {
+    if text.trim_start().starts_with("<?xml") || text.contains(xhtml::NAMESPACE) {
+        xhtml::rewrite(text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Whether a table of a page can tell by the places of its values what they are, by its tags alone:
+/// two rows of several cells, and a row of three or a merged cell. Most tables in mails only place
+/// the parts of the page.
+fn may_place(page: &str) -> bool {
+    // For each open table: its rows of several cells, the cells of the last row, a wide row or merge
+    let (mut open, mut at) = (Vec::<(usize, usize, bool)>::new(), 0);
+    while let Some(found) = page[at..].find('<') {
+        at += found + 1;
+        let tag = &page[at..];
+        if tag.starts_with("!--") {
+            at += tag.find("-->").unwrap_or(tag.len());
+            continue;
+        }
+        let tag = tag[..tag.find('<').unwrap_or(tag.len())].to_ascii_lowercase();
+        let name = tag.split(|c: char| !c.is_ascii_alphabetic() && c != '/');
+        match (
+            name.map(|n| n.trim_end_matches('/')).next(),
+            open.last_mut(),
+        ) {
+            (Some("table"), _) => open.push((0, 0, false)),
+            (Some("/table"), _) => drop(open.pop()),
+            (Some("tr"), Some((_, cells, _))) => *cells = 0,
+            (Some("td" | "th"), Some((rows, cells, wide))) => {
+                let tag = tag.split('>').next();
+                *cells += 1;
+                *rows += usize::from(*cells == 2);
+                *wide |= *cells > 2 || tag.is_some_and(|tag| tag.contains("span"));
+                if *wide && *rows > 1 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the HTML version of a message says more than its plain one, `said`: a table in it tells
+/// by the places of its values what they are, and no words are missing. In plain text the cells
+/// of a table are just words one after the other.
+pub(super) fn tells_more(pages: &[&str], said: &str, limits: Limits) -> bool {
+    if !pages.iter().any(|page| may_place(page)) {
+        return false;
+    }
+    let (mut found, mut table) = (HashSet::new(), false);
+    let (reader, mut left) = (Reader::new(limits), limits.max_cells);
+    for page in pages {
+        let Ok(page) = reader.read(&markup(page), limits, &mut left, None) else {
+            return false;
+        };
+        words(&page.text, &mut found);
+        for plan in page.tables.into_iter().flatten() {
+            let Ok(plan) = plan else { return false };
+            table |= plan.places();
+            plan.texts(&mut |text| words(text, &mut found));
+        }
+    }
+    let mut wanted = HashSet::new();
+    // Addresses, which an HTML version keeps in its links
+    for part in said.split_whitespace().filter(|p| !p.contains("://")) {
+        words(part, &mut wanted);
+    }
+    let missing = wanted.difference(&found).count();
+    table && (missing * 10 <= wanted.len() || wanted.len() * 2 <= found.len())
+}
+
+/// Collects the words of a text in small letters, and each sign of a script without spaces.
+fn words(text: &str, found: &mut HashSet<String>) {
+    let mut word = String::new();
+    for c in text.chars().chain([' ']) {
+        if c.is_alphanumeric() && c < '\u{2e80}' {
+            word.extend(c.to_lowercase());
+            continue;
+        }
+        if !word.is_empty() {
+            found.insert(std::mem::take(&mut word));
+        }
+        if c.is_alphanumeric() {
+            found.insert(c.into());
+        }
+    }
+}
+
 pub(crate) fn html(out: &mut Builder, text: &str) -> Result<Shows> {
     html_reading(out, None, text)
 }
@@ -1024,11 +1117,7 @@ pub(crate) fn html_reading(
     session: Option<&mut Session>,
     text: &str,
 ) -> Result<Shows> {
-    let mut text = if text.trim_start().starts_with("<?xml") || text.contains(xhtml::NAMESPACE) {
-        xhtml::rewrite(text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let mut text = markup(text);
     let session = session.filter(|s| s.ocr());
     if session.is_some() && text.contains('\u{1}') {
         // U+0001 marks the place of a picture here; a page never shows it.
