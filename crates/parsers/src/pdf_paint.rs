@@ -65,6 +65,8 @@ pub(crate) struct Group<'a> {
     pub x0: f32,
     pub x1: f32,
     pub rows: Vec<Row<'a>>,
+    /// How many of the first rows are known to be the head of a table.
+    pub head: usize,
 }
 
 impl<'a> Group<'a> {
@@ -73,7 +75,13 @@ impl<'a> Group<'a> {
         let cells = rows.iter().flat_map(|r| &r.cells);
         let x0 = cells.clone().map(|c| c.x0).fold(f32::MAX, f32::min);
         let x1 = cells.map(|c| c.x1).fold(f32::MIN, f32::max);
-        Self { axis, x0, x1, rows }
+        Self {
+            axis,
+            x0,
+            x1,
+            rows,
+            head: 0,
+        }
     }
 }
 
@@ -707,6 +715,7 @@ impl<'a> Group<'a> {
             rows: vec![Row {
                 cells: vec![Cell::of(vec![p])],
             }],
+            head: 0,
         }
     }
 
@@ -1152,7 +1161,7 @@ pub(crate) fn rebase_shared<'a>(
         s.chars().all(|c| c.is_ascii_digit() || ",+-−–".contains(c))
             && (s.bytes().any(|c| c.is_ascii_digit()) || s.chars().count() == 1)
     };
-    // The size of a number 1.15 times larger which ends at most its size in
+    // A number 1.15 times larger which ends at most its size in
     // front of such a run, or a quarter of it behind, where pdf_oxide looks
     // for the base of a script. Behind a word the run is no digit of a
     // number.
@@ -1169,11 +1178,11 @@ pub(crate) fn rebase_shared<'a>(
                     && (-0.25 * size..=size).contains(&dx)
                     && b.text.ends_with(|c: char| c.is_ascii_digit())
             })
-            .map(|e| e.1.font_size)
+            .map(|e| e.1)
     };
-    let moved: Vec<(usize, f32)> = (spans.iter().enumerate())
-        .filter(|(_, s)| figures(&s.text))
-        .filter_map(|(i, s)| base(s).map(|size| (i, size)))
+    let moved: Vec<(usize, &TextSpan)> = (spans.iter().enumerate())
+        .filter(|(_, s)| figures(s.text.trim_end()))
+        .filter_map(|(i, s)| Some((i, base(s)?)))
         .collect();
     if moved.is_empty() {
         return Cow::Borrowed(spans);
@@ -1195,21 +1204,31 @@ pub(crate) fn rebase_shared<'a>(
     for ys in at.values_mut() {
         ys.sort_by(f32::total_cmp);
     }
-    let mut out = spans.to_vec();
-    for (i, size) in moved {
-        let s = &spans[i];
-        let (c, x) = (s.text.chars().next(), s.char_x_offsets.first());
-        let (c, n) = key(c.unwrap_or(' '), x.copied().unwrap_or(s.bbox.x));
+    // The baseline of a glyph at `x` that was drawn above its run.
+    let own = |s: &TextSpan, c: Option<char>, x: f32, size: f32| {
+        let (c, n) = key(c.unwrap_or(' '), x);
         // The reader moves a script down by at most this share of its base.
         let most = doctwill_pdf::extractors::text::SCRIPT_RISE * size + 0.01;
         let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + most);
-        let own = (n.saturating_sub(1)..=n.saturating_add(1))
+        (n.saturating_sub(1)..=n.saturating_add(1))
             .filter_map(|n| at.get(&(c, n)))
             .find_map(|ys| {
                 let y = ys[ys.partition_point(|y| *y < low)..].first()?;
                 (*y <= high).then_some(*y)
-            });
-        if let Some(y) = own {
+            })
+    };
+    let mut out = spans.to_vec();
+    for (i, base) in moved {
+        let (s, size) = (&spans[i], base.font_size);
+        let x = s.char_x_offsets.first().copied().unwrap_or(s.bbox.x);
+        let Some(y) = own(s, s.text.chars().next(), x, size) else {
+            continue;
+        };
+        // A number that stands as high itself has the sign as its next digit.
+        let last = base.text.chars().next_back();
+        let end = base.char_x_offsets.last();
+        let high = end.and_then(|x| own(base, last, *x, size));
+        if high.is_none_or(|high| y - high > 0.1 * size) {
             out[i].bbox.y = y;
         }
     }
@@ -1395,16 +1414,27 @@ pub(crate) fn lines_text(lines: Vec<Piece>) -> String {
 
 // Lines of one field. The paint order only counts if it leads down the field.
 fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
+    // The library has put the words of right-to-left text in order.
+    let place = |p: &Piece| p.bits[0].span.rtl_place;
     let down = |a: &Piece, b: &Piece| {
         let drop = (a.y - b.y) / a.em.max(b.em);
-        drop > 0.4 || drop > -0.4 && b.x0 > a.x0
+        let after = match place(a).zip(place(b)) {
+            Some((a, b)) => b >= a,
+            None => b.x0 > a.x0,
+        };
+        drop > 0.4 || drop > -0.4 && after
     };
     if !lines.windows(2).all(|w| down(&w[0], &w[1])) {
         lines.sort_by(|a, b| b.y.total_cmp(&a.y));
         let mut from = 0;
         for i in 1..=lines.len() {
             if i == lines.len() || lines[from].y - lines[i].y > 0.4 * lines[from].em {
-                lines[from..i].sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                let line = &mut lines[from..i];
+                if line.iter().all(|p| place(p).is_some()) {
+                    line.sort_by_key(place);
+                } else {
+                    line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                }
                 from = i;
             }
         }

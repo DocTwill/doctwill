@@ -1,5 +1,9 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
-use super::{arrange, clean_key, columns, covers::Edges, paint, weave};
+use super::{
+    arrange, clean_key, columns,
+    heads::{self, Rules},
+    paint, weave,
+};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
@@ -493,8 +497,8 @@ struct Composer<'c> {
     body: f32,
     height: f32,
     boxes: &'c [crate::pdf_sheet::Area],
-    /// The edges of the boxes, for each writing direction with a table.
-    edges: HashMap<i8, Edges>,
+    /// What the page draws, for each writing direction with a table.
+    rules: HashMap<i8, Rules>,
     parts: Vec<Part>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
@@ -529,7 +533,18 @@ struct Placed {
     unit: usize,
     row: usize,
     cell: usize,
+    /// Where the field begins and ends that holds the piece, and in the head of a table the
+    /// narrowest gap between two fields of its row.
+    field: (f32, f32),
+    gap: f32,
     text: String,
+}
+
+impl Placed {
+    /// Whether a piece stands as far from this one's field as the fields of its row from each other.
+    fn apart(&self, other: &Placed) -> bool {
+        (other.x0 - self.field.1).max(self.field.0 - other.x1) >= self.gap
+    }
 }
 
 // "2", "2a", "(b)", "iv.", "3.1" at the start of a line.
@@ -601,8 +616,13 @@ fn printed(
             let column = a.unit != b.unit
                 && (ua.lines >= 2 || ub.lines >= 2)
                 && ua.rect.x + ua.rect.width <= ub.rect.x + 0.3 * em;
-            // Fields of one row of a table.
-            let fields = a.unit == b.unit && ua.lines >= 2 && a.row == b.row && a.cell != b.cell;
+            // Fields of one row of a table, or a name in the head of a table and a text painted on
+            // its own beside it: the page sets them apart by the same gap.
+            let fields = if a.unit == b.unit {
+                ua.lines >= 2 && a.row == b.row && a.cell != b.cell
+            } else {
+                ua.lines >= 2 && a.apart(b) || ub.lines >= 2 && b.apart(a)
+            };
             let divided = furniture || (column || fields) && !labelled;
             out_line.push(&b.text, divided, labelled && !furniture, b.unit);
         }
@@ -730,9 +750,11 @@ impl Composer<'_> {
             (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)))
         };
         // An item of a list is no title, however large its letters are.
+        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || c == '*');
+        let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body))
-            .filter(|_| !item || tagged().is_some());
+            .filter(|_| !signed);
         let look = Look {
             size: lines[0].em,
             bold: lines[0].bold,
@@ -788,13 +810,18 @@ impl Composer<'_> {
         }
     }
 
-    fn table(&mut self, rows: &[Row], axis: i8) -> bool {
+    fn rules(&mut self, axis: i8) -> &Rules {
+        let rules = self.rules.entry(axis);
+        rules.or_insert_with(|| Rules::of(self.boxes, axis))
+    }
+
+    /// Writes some rows as a table, the first ones as its `head`, if they are one.
+    fn table(&mut self, rows: &[Row], head: usize, axis: i8) -> bool {
         let divided = columns::divided(rows);
         let rows = divided.as_deref().unwrap_or(rows);
-        let edges = self.edges.entry(axis);
-        let edges = edges.or_insert_with(|| Edges::of(self.boxes, axis));
+        let edges = &self.rules(axis).edges;
         // Fields are plain text, as in the tables of the first view.
-        let Some(grid) = columns::grid(rows, edges, paint::cell_text) else {
+        let Some(grid) = columns::grid(rows, head, edges, paint::cell_text) else {
             self.evidence.listed += columns::items(rows);
             return false;
         };
@@ -871,9 +898,23 @@ impl Composer<'_> {
             && !columns::shares(row, others)
     }
 
-    fn group(&mut self, g: Group) {
+    /// The lower end of the last part, if it stands above a row.
+    fn low(&self, row: &Row, axis: i8) -> f32 {
+        let last = self.parts.last().map(|p| p.rect).filter(|_| axis == 0);
+        let above = last.filter(|r| {
+            let cells = &row.cells;
+            r.y > row.top() && r.x < cells[cells.len() - 1].x1 && r.x + r.width > cells[0].x0
+        });
+        above.map_or(f32::MAX, |r| r.y)
+    }
+
+    fn group(&mut self, mut g: Group) {
         let axis = g.axis;
-        let rows = columns::settle(g.rows);
+        let body = g.rows.split_off(g.head);
+        let mut rows = columns::settle(g.rows);
+        // The rows before the next table that are known to be its head.
+        let mut known = rows.len();
+        rows.extend(columns::settle(body));
         if let Some(columns) = prose(&rows) {
             for column in &columns {
                 self.text(column);
@@ -881,35 +922,67 @@ impl Composer<'_> {
             return;
         }
         let mut at = 0;
-        while let Some((from, to)) = columns::band(&rows[at..]) {
-            let (from, to) = (at + from, at + to);
+        while let Some((from, to)) = columns::band(&rows[at + known..]) {
+            let first = at + known;
+            let (from, to) = (first + from, first + to);
             if self.margin(&rows[from..to], true) {
                 self.text(&rows[at..=from]);
-                at = from + 1;
+                (at, known) = (from + 1, 0);
                 continue;
             }
             // The rows above a running footer are read again without it.
             let band = if self.margin(&rows[from..to], false) {
-                columns::band(&rows[at..to - 1]).map(|(f, t)| (at + f, at + t))
+                columns::band(&rows[first..to - 1]).map(|(f, t)| (first + f, first + t))
             } else {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
-                if from > at {
-                    self.text(&rows[at..from]);
+                let limit = match at.checked_sub(1) {
+                    Some(last) => rows[last].low(),
+                    None => self.low(&rows[at], axis),
+                };
+                let head = match &rows[at..from] {
+                    [] => 0,
+                    above if known == above.len() => known,
+                    above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
+                };
+                if from - head > at {
+                    self.text(&rows[at..from - head]);
                 }
-                if !self.table(&rows[from..end], axis) {
-                    self.text(&rows[from..end]);
-                }
+                self.band(&rows[from - head..end], head, limit, axis);
                 at = end;
             }
             if at < to {
                 self.text(&rows[at..to]);
             }
-            at = to;
+            (at, known) = (to, 0);
         }
         if at < rows.len() {
             self.text(&rows[at..]);
+        }
+    }
+
+    /// Writes rows of several fields as a table or as lines of text, the first rows as the `head`
+    /// that is known. `limit` is the baseline of the text above them.
+    fn band(&mut self, rows: &[Row], head: usize, limit: f32, axis: i8) {
+        if self.table(rows, head, axis) {
+            return;
+        }
+        // A row of headings has fields too, which are wider than the columns. A list has none.
+        let most = if columns::marked(&rows[head..]) { 0 } else { 4 };
+        for more in head + 1..rows.len().min(head + most) {
+            let (above, body) = rows.split_at(more);
+            if columns::head(above, body, limit, self.rules(axis)) == more
+                && self.table(rows, more, axis)
+            {
+                return;
+            }
+        }
+        if head > 0 {
+            self.text(&rows[..head]);
+        }
+        if head == 0 || !self.table(&rows[head..], 0, axis) {
+            self.text(&rows[head..]);
         }
     }
 }
@@ -1033,7 +1106,7 @@ fn compose<'a>(
         body: body_size(&pieces),
         height: ctx.height,
         boxes: ctx.boxes,
-        edges: HashMap::new(),
+        rules: HashMap::new(),
         parts: Vec::new(),
         looks: HashMap::new(),
         numbered: Vec::new(),
@@ -1079,9 +1152,15 @@ fn compose<'a>(
             return;
         };
         for (r, row) in g.rows.iter().enumerate() {
+            let gaps = row.cells.windows(2).map(|w| w[1].x0 - w[0].x1);
+            let gap = gaps
+                .take(if r < g.head { usize::MAX } else { 0 })
+                .fold(f32::MAX, f32::min);
             for (c, cell) in row.cells.iter().enumerate() {
                 for p in cell.lines.iter().filter(|p| p.level()) {
                     lines.push(Placed {
+                        field: (cell.x0, cell.x1),
+                        gap,
                         x0: p.x0,
                         x1: p.x1,
                         y: p.y,
@@ -1116,7 +1195,7 @@ fn compose<'a>(
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
         }
-        for g in groups {
+        for g in heads::topped(groups, ctx.boxes) {
             let cells = || g.rows.iter().flat_map(|r| &r.cells);
             if paint::bounds(cells().flat_map(|c| &c.lines).flat_map(|l| l.bits.iter())).is_none() {
                 continue;
@@ -1373,6 +1452,13 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
         let mut at = (0..blocks.len()).filter(|&n| fits(&blocks[n].1));
         at.next().filter(|_| at.next().is_none())
     };
+    let key = |part: &Part| match &part.body {
+        Body::Text(t) | Body::Heading(t, _) => Some(clean_key(t)),
+        Body::Table(rows, _) => Some(clean_key(&rows.concat().concat())),
+        Body::Region(_) => None,
+    };
+    let start = |key: &str| key.chars().take(12).collect::<String>();
+    let mut places: Option<HashMap<String, Rect>> = None;
     let mut moved = false;
     for (i, title) in parts.iter().enumerate() {
         let Body::Heading(text, _) = &title.body else {
@@ -1385,6 +1471,16 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
             continue;
         };
         let (left, right) = (title.rect.x, title.rect.x + title.rect.width);
+        // The text of another column can begin just below the title too. Then it stands beside the text
+        // of the title. The title of a page stands clear of all of its text. A single line above or
+        // beside a title, as the number of a page, tells nothing.
+        let free = |rect: &Rect| {
+            let shared = right.min(rect.x + rect.width) > left.max(rect.x);
+            let top = rect.y + rect.height;
+            rect.height < 2. * title.rect.height
+                || top < title.rect.y - title.rect.height
+                || shared && top < title.rect.y + title.rect.height
+        };
         // Lines in the middle below the title are in its column too.
         let mut end = from + 1;
         for part in &parts[i + 1..] {
@@ -1393,10 +1489,8 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
             if shared <= title.rect.height || part.rect.y >= title.rect.y {
                 continue;
             }
-            let text = match &part.body {
-                Body::Text(t) | Body::Heading(t, _) => clean_key(t),
-                Body::Table(rows, _) => clean_key(&rows.concat().concat()),
-                Body::Region(_) => continue,
+            let Some(text) = key(part) else {
+                continue;
             };
             if blocks.get(end).is_some_and(|b| alike(&b.1, &text)) {
                 end += 1;
@@ -1407,8 +1501,16 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
                 continue;
             }
             if let Some(at) = only(&blocks, &|key| alike(key, &text)).filter(|&at| at < from) {
-                blocks[at..end].rotate_right(end - from);
-                moved = true;
+                let places = places.get_or_insert_with(|| {
+                    let named = |part: &Part| Some((start(&key(part)?), part.rect));
+                    parts.iter().rev().filter_map(named).collect()
+                });
+                let passed = blocks[at..from].iter().filter(|b| !b.1.is_empty());
+                let mut passed = passed.filter_map(|b| places.get(&start(&b.1)));
+                if passed.all(free) {
+                    blocks[at..end].rotate_right(end - from);
+                    moved = true;
+                }
             }
             break;
         }
@@ -1729,8 +1831,9 @@ fn keeps_numbers(before: &str, after: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::pdf_sheet::Area;
     use doctwill_pdf::layout::{FontWeight, TextChar};
     use paint::tests::run;
 
@@ -1912,6 +2015,23 @@ mod tests {
     ];
 
     // Tables and lines of text on a page of 612 by 792 points.
+    /// What a page is read as. A letter is 5 points wide.
+    pub(in super::super) fn parts(texts: &[(&str, f32, f32)], boxes: &[Area]) -> Vec<Part> {
+        let links = Links::default();
+        let ctx = Context {
+            regions: &[],
+            links: &links,
+            view: None,
+            marks: None,
+            height: 792.,
+            blanks: &[],
+            boxes,
+        };
+        let spans = texts.iter().enumerate();
+        let spans: Vec<_> = spans.map(|(i, (t, x, y))| run(t, *x, *y, 5., i)).collect();
+        read(&spans, &ctx).unwrap().0
+    }
+
     fn bodies(spans: &[TextSpan]) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
         let links = Links::default();
         let ctx = Context {
@@ -2401,6 +2521,46 @@ mod tests {
         assert!(items.glued(view));
         items.small.between("Gates of", "the yard.");
         assert!(!items.glued(view));
+    }
+
+    #[test]
+    fn a_name_in_the_head_of_a_table_is_apart_from_a_text_painted_beside_it() {
+        // The name goes on below, and the view of the page reads across both.
+        let torn = |gap: f32, x: f32| {
+            let piece = |text: &str, x0: f32, unit: usize, gap: f32| {
+                let x1 = x0 + 5. * text.len() as f32;
+                Placed {
+                    x0,
+                    x1,
+                    y: 700.,
+                    em: 10.,
+                    unit,
+                    row: 0,
+                    cell: 0,
+                    field: (x0, x1),
+                    gap,
+                    text: text.into(),
+                }
+            };
+            let unit = |x: f32, width: f32, lines: usize| arrange::Unit {
+                rect: Rect::new(x, 600., width, 110.),
+                lines,
+                chars: 100,
+            };
+            let pieces = vec![
+                piece("Not at", 400., 0, gap),
+                piece("Total", x, 1, f32::MAX),
+            ];
+            let lines = printed(pieces, &[unit(72., 460., 6), unit(x, 25., 1)], 792.);
+            let view = ["Not at Total all of it".to_string()];
+            let reading = ["Not at all of it".to_string(), "Total".to_string()];
+            crate::pdf_lines::kept(&lines, &view, &reading).broken()
+        };
+        // The names of the row stand 30 points from each other.
+        assert!(!torn(30., 480.));
+        assert!(torn(30., 440.));
+        // Outside a head the reading tears the line.
+        assert!(torn(f32::MAX, 480.));
     }
 
     #[test]

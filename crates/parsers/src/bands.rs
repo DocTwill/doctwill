@@ -14,7 +14,7 @@ use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet},
     ops::Range,
     rc::Rc,
 };
@@ -209,6 +209,24 @@ impl Head {
     }
 }
 
+/// Whether no two of these cells say the same.
+fn differ(cells: &[Seen]) -> bool {
+    let mut words: Vec<_> = cells.iter().map(|cell| cell.words).collect();
+    words.sort_unstable();
+    words.windows(2).all(|pair| pair[0] != pair[1])
+}
+
+/// A number that tells a row of names from another one. It has three or more, and nothing else.
+fn spoken(cells: &[Seen]) -> Option<u64> {
+    let names = cells.len() > 2 && cells.iter().all(|cell| cell.kind == TEXT && cell.speaks);
+    let mark = |mark: u64, cell: &Seen| {
+        (mark ^ cell.words)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(29)
+    };
+    names.then(|| cells.iter().fold(0, mark))
+}
+
 /// The numbers of a column count up by one in a numbered list.
 #[derive(Clone, Copy)]
 enum Count {
@@ -370,6 +388,9 @@ pub(super) struct Band {
     /// of the header below it.
     titles: Vec<u64>,
     names: Vec<Vec<Seen>>,
+    /// The first rows of nothing but names. One that comes again is the header of another table,
+    /// also where this one stands below the lines of a form.
+    spoken: Vec<u64>,
     /// Whether it begins right below the band above.
     touches: bool,
     /// The cells from the row `since` on. They tell the tables of a part of the band apart. The
@@ -821,12 +842,6 @@ impl Band {
     /// column must have the same name as before, if that is `known`, or none, as remarks in place of
     /// the values of a row stand behind its label.
     fn renamed(&self, names: &[Waiting], next: &[Seen], titled: bool, known: bool) -> bool {
-        // A word that several columns share, such as `n/a`, is a value.
-        let differ = |row: &Waiting| {
-            let mut words: Vec<_> = row.cells.iter().map(|cell| cell.words).collect();
-            words.sort_unstable();
-            words.windows(2).all(|pair| pair[0] != pair[1])
-        };
         let Some(last) = names.last().filter(|names| names.names(next)) else {
             return false;
         };
@@ -850,7 +865,8 @@ impl Band {
             (true, _) => new > 1 && (unlabelled || !years),
             (false, _) => new > 1 && unlabelled && long,
         };
-        proof && names.iter().any(differ)
+        // A word that several columns share, such as `n/a`, is a value.
+        proof && names.iter().any(|row| differ(&row.cells))
     }
 
     fn observe(&mut self, row: u32, cells: &mut Vec<Seen>) {
@@ -870,6 +886,9 @@ impl Band {
         // Values can have a head of text. A head with values is data as well.
         below |= several && kinds != TEXT;
         self.leap(cells, below);
+        if self.spoken.len() < KEPT.1 {
+            self.spoken.extend(spoken(cells));
+        }
         self.body |= below && (kinds & !LABELS != 0 || self.names.len() == WORDS);
         for cell in cells.iter() {
             let column = self.columns.entry(cell.column).or_insert(Column::EMPTY);
@@ -1161,6 +1180,8 @@ impl Band {
         } else {
             self.kept.extend(below.kept);
         }
+        let room = KEPT.1.saturating_sub(self.spoken.len());
+        self.spoken.extend(below.spoken.into_iter().take(room));
         self.spans.extend(below.spans);
         self.hidden.extend(below.hidden);
         self.links.append(below.links);
@@ -1176,15 +1197,19 @@ impl Band {
             return known && (self.head.is_none() || below.lone & TEXT == 0);
         };
         let Some(header) = &self.head else {
-            // A name merged over some of the columns, but not over the first one, is no title.
+            // A name merged over some of the columns, but not over the first one, is no title. One
+            // over all columns but the first or the second is, because these name the rows.
             let ends = |band: &Self| {
                 let mut columns = band.columns.keys().copied();
-                (columns.next(), columns.next_back())
+                Some((columns.next()?, columns.next_back()?))
             };
-            let ((from, to), (left, right)) = (ends(self), ends(below));
-            return left < from && from < to && to <= right;
+            let Some(((from, to), (_, right))) = ends(self).zip(ends(below)) else {
+                return false;
+            };
+            let before = below.columns.range(..from).count();
+            return from < to && (before > 0 && to < right || before > 2 && to == right);
         };
-        if first.repeats(header) {
+        if first.repeats(header) || self.said(first) {
             return false;
         }
         // The outer names of its columns, or no names at all
@@ -1212,7 +1237,9 @@ impl Band {
     /// Whether it has names of its own below this table: words above values, or words in bold type
     /// above others. Words in place of values are no names: such a row says the same twice, or it has
     /// no bold type although the header has. A title above it makes it one of names, and so do the
-    /// first name of the header or half of its names, which come again.
+    /// first name of the header or half of its names, which come again. The names of another table
+    /// also are most names of the header in other columns, or different words above others where
+    /// this table has nothing but values.
     fn has_names(&self, above: &Self, bold: &Bold) -> bool {
         let (Some(header), Some(first)) = (&above.head, &self.head) else {
             return false;
@@ -1222,8 +1249,10 @@ impl Band {
         let opens = bold.some(first.row)
             && self.second.is_none_or(|(row, _)| !bold.some(row))
             && first.cells.iter().all(|cell| cell.speaks);
-        let mut said = BTreeSet::new();
-        let mut distinct = || first.cells.iter().all(|cell| said.insert(cell.words));
+        let distinct = || differ(&first.cells);
+        if self.renews(header) {
+            return true;
+        }
         if self.is_headed() {
             let cells = &first.cells;
             let again = |cell: &&Seen| {
@@ -1233,6 +1262,19 @@ impl Band {
                 || cells.first().filter(again).is_some()
                 || cells.iter().filter(again).count() * 2 >= cells.len()
                 || (heavy || opens || !bold.all(header.row)) && distinct();
+        }
+        let pure = |cell: &&Seen| {
+            let column = above.columns.get(&cell.column);
+            column.is_some_and(|column| column.values > 0 && column.words == 0)
+        };
+        let mut new = first.cells.iter().filter(pure);
+        if self.second.is_some()
+            && (first.kinds | self.below) & VALUES == 0
+            && new.clone().nth(1).is_some()
+            && new.all(|cell| cell.speaks)
+            && distinct()
+        {
+            return true;
         }
         // Numbers stored as texts are no names.
         let names = first.cells.iter().filter(|cell| cell.speaks).count();
@@ -1244,6 +1286,31 @@ impl Band {
         };
         first.kinds & !LABELS == 0
             && (heavy && plain() || opens && first.cells[1..].iter().any(values) && distinct())
+    }
+
+    /// Whether one of the first rows of this table holds all these names, as the header of a table
+    /// does that stands below the lines of a form.
+    fn said(&self, names: &Head) -> bool {
+        spoken(&names.cells).is_some_and(|row| self.spoken.contains(&row)) && differ(&names.cells)
+    }
+
+    /// Whether this begins with most names of another header, two of them or more above values. They
+    /// can stand in other columns than there.
+    fn renews(&self, header: &Head) -> bool {
+        let Some(first) = &self.head else {
+            return false;
+        };
+        let count = first.cells.len().max(header.cells.len());
+        if first.kinds & !LABELS != 0 || first.cells.len() * 2 <= count {
+            return false;
+        }
+        let names: HashSet<u64> = header.cells.iter().map(|cell| cell.words).collect();
+        let again = |cell: &&Seen| cell.speaks && names.contains(&cell.words);
+        let again = first.cells.iter().filter(again);
+        let values = again
+            .clone()
+            .filter(|cell| self.columns[&cell.column].values > 0);
+        values.count() > 1 && again.count() * 2 > count
     }
 
     /// Whether it begins with words or years above values, as a table does. Most columns of nothing
@@ -1335,7 +1402,7 @@ impl Band {
         let (Some(header), Some(first)) = (&self.head, &below.head) else {
             return false;
         };
-        if first.repeats(header) {
+        if first.repeats(header) || self.said(first) {
             return false;
         }
         let only_header =
@@ -2374,6 +2441,24 @@ mod tests {
             [2, 1, 2]
         );
         assert_eq!(read(&[&["Sport"], empty, others, bonn]), [1, 2]);
+        // Words above words, where the table has numbers. One row of them is a remark, and so are
+        // words that come twice.
+        let (people, anna): (&[_], &[_]) = (&["Name", "City", "Job"], &["Anna", "Kiel", "cook"]);
+        assert_eq!(read(&[names, ulm, empty, people, anna]), [2, 2]);
+        assert_eq!(read(&[names, ulm, empty, people]), [3]);
+        assert_eq!(read(&[names, ulm, empty, &["Ulm", "c", "c"], anna]), [4]);
+        // Most names of the header in other columns, above values among words
+        let moved: &[&str] = &["Kind", "", "Rent", "Fuel"];
+        let mixed: &[&[&str]] = &[&["Ulm", "", "1.5", "2.5"], &["Bonn", "", "a b", "c d"]];
+        assert_eq!(
+            read(&[names, ulm, empty, moved, mixed[0], mixed[1]]),
+            [2, 3]
+        );
+        assert_eq!(read(&[names, ulm, empty, moved, mixed[1], mixed[1]]), [5]);
+        // Names that stand below the lines of a form come again.
+        let (form, rent): (&[_], &[_]) = (&["Date", "10 May", "Kiel"], &["Rent", "1,5", "2,5"]);
+        assert_eq!(read(&[form, names, rent, empty, names, rent]), [3, 2]);
+        assert_eq!(read(&[form, names, rent, empty, rent, rent]), [5]);
         // Values in other columns than those of the table do not follow a line of words
         let (south, wide): (&[_], &[_]) = (&["South"], &["Bonn", "c", "4.5", "5.5"]);
         assert_eq!(read(&[names, ulm, empty, south, empty, bonn]), [4]);
