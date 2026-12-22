@@ -430,6 +430,30 @@ def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise,
     assert "|126<sup>2</sup>|235<sup>3</sup>|" in content and "|10<sup>7</sup>|20|" in content, content
 
 
+@pytest.mark.parametrize("climb", [0.35, -0.35], ids=["climbs", "falls"])
+def test_a_number_on_a_line_that_climbs_is_no_exponent(tmp_path, climb):
+    """Each word of a scan has a baseline of its own. A year far off the first word is no exponent."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 670, 640))
+    rules += b" " + b" ".join(b"%d 640 m %d 700 l S" % (x, x) for x in (72, 142, 432))
+    runs, x = [(10, 78, 682, b"Act"), (10, 78, 652, b"Rule"), (10, 148, 652, b"None by vote")], 148.0
+    line = [
+        (10, b"Act"),
+        (10, b"of"),
+        (10, b"the"),
+        (10, b"council"),
+        (8.7, b"2005"),
+        (9, b"by"),
+        (9, b"vote"),
+    ]
+    for number, (size, word) in enumerate(line):
+        runs += [(size, x, 682 + climb * number, word)]
+        x += w(word + b" ", size)
+    runs += [(6, 148 + w(b"None by vote", 10), 655.4, b"3")]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    assert "Act of the council 2005 by vote |" in content and "vote<sup>3</sup>" in content, content
+
+
 def test_the_digits_of_a_note_drawn_in_two_sizes_stay_one_number(tmp_path):
     """Text recognition gives the 2 and the 8 of note 28 boxes of their own, and so two sizes."""
     rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 676, 652))
@@ -497,3 +521,26 @@ def test_a_word_set_higher_or_lower_beside_a_word_keeps_a_blank(tmp_path, size, 
     # An index, a sign and an ending belong to the letters before them.
     for base, script in ((b"Vm", b"max"), (b"Smith", b"TM"), (b"Smith", b"12,13"), (b"XVI", b"eme")):
         assert (base + script).decode() in read(tmp_path, beside(base, script))
+
+
+def test_the_slant_of_a_letter_is_no_blank_where_the_font_changes(tmp_path):
+    """TeX adds the slant of f behind it, and half a point behind an index. Beside a word it is a blank."""
+    pieces = [  # the gap before a run, its font and size, how high it stands, its text
+        (0, b"F1", 10, 0, b"The map "),
+        (0, b"F2", 10, 0, b"f"),
+        (1.1, b"F1", 10, 0, b"["),
+        (0, b"F2", 10, 0, b"x"),
+        (0, b"F2", 7, -1.5, b"i"),
+        (0.9, b"F1", 10, 0, b", 0] is k"),
+        (0.3, b"F2", 7, -1.5, b"j"),
+        (-w(b"j", 7), b"F1", 7, 3.6, b"n"),
+        (0.9, b"F1", 10, 0, b"; the sin"),
+        (1.2, b"F2", 10, 0, b"mu"),
+        (2.5, b"F1", 10, 0, b"is odd"),
+    ]
+    content, x = b"BT /F1 10 Tf 300 640 Td (|) Tj ET", 72.0  # which calls for the plain text of the page
+    for gap, font, size, rise, text in pieces:
+        x += gap
+        content += b"\nBT /%s %g Tf %.2f %.2f Td (%s) Tj ET" % (font, size, x, 700 + rise, text)
+        x += w(text, size)
+    assert "The map f[xi, 0] is kjn; the sin mu is odd" in read(tmp_path, content)
