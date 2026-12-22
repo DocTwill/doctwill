@@ -1122,6 +1122,13 @@ mod tests {
         )
         .unwrap();
         out.block(
+            "<tr><td>decompo-sition</td><td>x</td></tr>",
+            Kind::Table,
+            Source::Page { page: 1 },
+            None,
+        )
+        .unwrap();
+        out.block(
             "A decompo-sition of",
             Kind::Text,
             Source::Page { page: 1 },
@@ -1147,6 +1154,7 @@ mod tests {
         });
         wrapped.join(&mut doc);
         assert!(doc.content.contains("| decomposition |"));
+        assert!(doc.content.contains("<td>decomposition</td>"));
         assert!(doc.content.contains("A decomposition of"));
         assert_eq!(doc.tables[0].headers, ["decomposition"]);
         let cells: Vec<_> = doc.tables[0].cells.iter().flatten().collect();
