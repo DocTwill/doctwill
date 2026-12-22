@@ -12,7 +12,7 @@
 use super::pdf_divided::known;
 use super::pdf_furniture::{Row, rows};
 use super::pdf_torn::shared;
-use doctwill_core::{Document, Kind};
+use doctwill_core::Document;
 use doctwill_pdf::layout::TextSpan;
 use regex::Regex;
 use std::borrow::Cow;
@@ -183,41 +183,50 @@ impl Wrapped {
         }
     }
 
+    /// The words of a text that the end of a line divides, with the place of the
+    /// hyphen, where neither this place nor another form of the word decides.
+    fn open(&self, text: &str) -> Vec<(String, String, Range<usize>)> {
+        let mut out = Vec::new();
+        for m in JOINED.captures_iter(text) {
+            let (Some(all), Some(left), Some(right)) = (m.get(0), m.get(1), m.get(2)) else {
+                continue;
+            };
+            let Some((l, r)) = parts(left.as_str(), right.as_str()) else {
+                continue;
+            };
+            // Only a hyphen at the end of a line, before a small letter,
+            // and never inside an address.
+            let place = token(text, all.range());
+            let address = ["://", "www.", "@", "/"].iter().any(|s| place.contains(s));
+            if address
+                || text[all.end()..].starts_with(HYPHENS)
+                || text[..all.start()].ends_with(HYPHENS)
+                || !self.divided.contains(&(l.clone(), r.clone()))
+                || known(&self.compounds, &format!("{l}-{r}"))
+                || shared(&text[right.start()..])
+            {
+                continue;
+            }
+            out.push((l, r, left.end()..right.start()));
+        }
+        out
+    }
+
     /// Take the hyphen out of each divided word that the document does not
     /// show to have one.
     pub fn join(self, doc: &mut Document) {
         if self.divided.is_empty() {
             return;
         }
-        // The divided words of the text that neither the place of the hyphen
-        // nor another form of the word decides.
         let mut open = Vec::new();
-        for block in doc.blocks.iter().filter(|b| b.kind != Kind::Table) {
+        for block in &doc.blocks {
             let Some(text) = doc.content.get(block.start..block.end) else {
                 continue;
             };
-            for m in JOINED.captures_iter(text) {
-                let (Some(all), Some(left), Some(right)) = (m.get(0), m.get(1), m.get(2)) else {
-                    continue;
-                };
-                let Some((l, r)) = parts(left.as_str(), right.as_str()) else {
-                    continue;
-                };
-                // Only a hyphen at the end of a line, before a small letter,
-                // and never inside an address.
-                let place = token(text, all.range());
-                let address = ["://", "www.", "@", "/"].iter().any(|s| place.contains(s));
-                if address
-                    || text[all.end()..].starts_with(HYPHENS)
-                    || text[..all.start()].ends_with(HYPHENS)
-                    || !self.divided.contains(&(l.clone(), r.clone()))
-                    || known(&self.compounds, &format!("{l}-{r}"))
-                    || shared(&text[right.start()..])
-                {
-                    continue;
-                }
-                open.push((l, r, block.start + left.end()..block.start + right.start()));
-            }
+            let found = self.open(text).into_iter();
+            open.extend(
+                found.map(|(l, r, at)| (l, r, block.start + at.start..block.start + at.end)),
+            );
         }
         if open.is_empty() {
             return;
@@ -248,22 +257,30 @@ impl Wrapped {
             from = m.end();
         }
         count(&doc.content[from..]);
-        let mut cuts = Vec::new();
-        for (l, r, range) in open {
-            let keep =
-                !alone.contains(&format!("{l}{r}")) && alone.contains(&l) && alone.contains(&r);
-            if !keep {
-                cuts.push(range);
+        open.retain(|(l, r, _)| {
+            alone.contains(&format!("{l}{r}")) || !(alone.contains(l) && alone.contains(r))
+        });
+        let (words, cuts): (HashSet<_>, Vec<_>) =
+            open.into_iter().map(|(l, r, at)| ((l, r), at)).unzip();
+        super::pdf_divided::cut(doc, cuts);
+        // A table holds the words of its cells a second time.
+        for table in &mut doc.tables {
+            let cells = table.cells.iter_mut().flatten().map(|cell| &mut cell.text);
+            for text in table.headers.iter_mut().chain(cells) {
+                for (l, r, at) in self.open(text).into_iter().rev() {
+                    if words.contains(&(l, r)) {
+                        text.replace_range(at, "");
+                    }
+                }
             }
         }
-        super::pdf_divided::cut(doc, cuts);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doctwill_core::{Builder, Format, Source};
+    use doctwill_core::{Builder, Format, Kind, Source, Table, TableCell};
     use doctwill_pdf::geometry::Rect;
 
     fn run(x: f32, y: f32, text: &str) -> TextSpan {
@@ -466,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn tables_keep_their_text() {
+    fn the_words_of_a_table_are_joined_in_its_cells_too() {
         let mut wrapped = Wrapped::default();
         wrapped.read(&page(&["A decompo-", "sition of"], 1));
         let path = std::path::Path::new("a.pdf");
@@ -486,9 +503,30 @@ mod tests {
         )
         .unwrap();
         let mut doc = out.doc;
+        let mut cells = vec![TableCell::single(1, 1, "a decompo-sition")];
+        cells.push(TableCell::single(1, 2, "a propor-tion"));
+        doc.tables.push(Table {
+            source: Source::Page { page: 1 },
+            start_block: 0,
+            end_block: 1,
+            rows: 1,
+            columns: 2,
+            headers: vec!["decompo-sition".into()],
+            header_rows: vec![1],
+            header_table: None,
+            merges: Vec::new(),
+            range: None,
+            cells: Some(cells),
+            parent_cell: None,
+        });
         wrapped.join(&mut doc);
-        assert!(doc.content.contains("| decompo-sition |"));
+        assert!(doc.content.contains("| decomposition |"));
         assert!(doc.content.contains("A decomposition of"));
+        assert_eq!(doc.tables[0].headers, ["decomposition"]);
+        let cells: Vec<_> = doc.tables[0].cells.iter().flatten().collect();
+        assert_eq!(cells[0].text, "a decomposition");
+        // No line of the page ends with this one.
+        assert_eq!(cells[1].text, "a propor-tion");
         let last = doc.blocks.last().unwrap();
         assert_eq!(&doc.content[last.start..last.end], "A decomposition of");
     }

@@ -72,6 +72,39 @@ def test_names_and_addresses_keep_their_hyphens(tmp_path):
     assert "example.org/decompo-sition" in doc.content
 
 
+def test_words_divided_in_the_cells_of_a_table(tmp_path):
+    path = tmp_path / "cells.pdf"
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    canvas.setFont("Times-Roman", 11)
+    rows = [
+        [["Part"], ["Use"], ["Remark"]],
+        [["Valve"], ["closes the vessel after the decompo-", "sition of the gas"], ["well-known"]],
+        [["Gauge"], ["shows the pressure and the tempera-", "ture of the vessel"], ["a well-", "known part"]],
+    ]
+    edges, top = [72, 150, 350, 470], 700
+    for row in rows:
+        low = top - 13 * max(map(len, row)) - 6
+        for left, right, lines in zip(edges[:-1], edges[1:], row, strict=True):
+            canvas.rect(left, low, right - left, top - low)
+            for i, line in enumerate(lines):
+                canvas.drawString(left + 4, top - 13 * (i + 1), line)
+        top = low
+    canvas.save()
+    doc = doctwill.load(path, include_table_cells=True)
+    assert "after the decomposition of the gas" in doc.content, doc.content
+    assert "the temperature of the vessel" in doc.content, doc.content
+    assert "a well-known part" in doc.content, doc.content
+    (table,) = doc.tables
+    cells = [cell["text"] for cell in table["cells"]]
+    assert "closes the vessel after the decomposition of the gas" in cells, cells
+    (item,) = doctwill.ingest(path)
+    units = [unit["text"] for chunk in item.chunks for unit in chunk.units]
+    text = "\n".join(units + [chunk["text"] for chunk in item.chunks])
+    assert "decompo-" not in text and "tempera-" not in text, text
+
+
 def bold(path, lines, top=700, lead=13, size=11):
     """Lines of runs, each a text in bold or not."""
     canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
