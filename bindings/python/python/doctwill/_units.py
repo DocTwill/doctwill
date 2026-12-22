@@ -556,10 +556,17 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 continue
             a, n = cut, tokens(text[cut:b])
         elif current and used + n + 1 > room:
-            # A heading at the end goes with the text that follows it.
+            # A heading at the end goes with the text that follows it, with as much of it as there is room for.
             carry_heading()
             if current and used + n + 1 > room:
+                cut = a if context[i] or is_row(i) else filled(i, a, b)
+                if cut > a:
+                    current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
                 flush()
+                if cut >= b:
+                    continue
+                if cut > a:
+                    a, n = cut, tokens(text[cut:b])
         if not current:
             begin(i)
         if not current and (n > room or a > lines[i][0] or apart) and is_row(i):

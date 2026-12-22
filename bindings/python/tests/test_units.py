@@ -104,6 +104,21 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
     assert "\n".join(stretches) == packet["text"]
 
 
+@pytest.mark.parametrize("heads", [["Pumps of the north"], ["Pumps of the north", "Spare parts, and who has them"]])
+def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(heads):
+    # From some length on, the text fits in a unit but not below its heading.
+    for more in range(16):
+        blocks = [" ".join([*(_sentence(i + k, 6) for k in range(11)), _sentence(i, more)]) for i in (0, 50)]
+        packet = _packet("Plant", [*heads, *blocks])
+        packet["evidence"] = packet["evidence"][-2:]
+        text = packet["text"]
+        found = units(packet)
+        assert all("valve" in text[a:b] for _, a, b, *_ in found), (more, [text[a:b] for _, a, b, *_ in found])
+        # No word is lost, and no unit is longer than before.
+        assert "".join("".join(text[a:b] for _, a, b, *_ in found).split()) == "".join(text.split())
+        assert all(count_tokens(index) <= UNIT for index, *_ in found)
+
+
 @pytest.mark.parametrize(
     "title",
     [
