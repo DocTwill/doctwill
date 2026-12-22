@@ -323,6 +323,96 @@ is dated where it stands.
       the 189 that comparison also showed what the five readers of such files give: 94 to 100 % of the strings. The
       benchmark's own workbooks have no such cell, and the one file of set B that has some was counted in full.
 
+15. **Merged cells.** *Added on 22 December, 23:10, at the owner's word, after the scores of 0.3.2 and before any total
+    of any reader in this test:* a heading can span several columns of a table, and a label several rows. The share of
+    the values that a reader's output still ties to such a cell becomes a column of its own, "Merged cells", in the five
+    tables. **The result is published whatever it is.** If it is not ready when the tables of 0.3.2 are published on 23
+    December, the column is added as soon as it is, whatever it says; until then the results page says that it is under
+    way.
+    - **Not blind.** Merged cells have been a goal of DocTwill from the beginning. Its own [earlier
+      study](../engines/merged/README.md) of 15 December was used in its development, and so were about half of the
+      public files. But 0.3.2 was released before this rule was written, and nothing in it changes. Before writing it,
+      we looked at what every reader makes of two small tables made by hand, to know the forms in which they write a
+      merged cell.
+    - **The question** is whether one can still tell from the output which values belong to the merged cell. Every way
+      of saying it passes: a span (`rowspan` and `colspan`, or cell addresses in a passage), the text repeated in the
+      covered cells or, in a passage, in the line right above the row, or a joined name such as `2023 / Revenue`. The
+      text once, with empty cells after it, does not pass: an empty cell of the table looks the same.
+    - **The Office files** are all DOCX, PPTX, XLSX and XLSM files among the 104,049 public files that have at least one
+      pair (below), no sample. What is right comes from the merged cells that the file's own XML declares, read by
+      [merged_truth.py](merged_truth.py), which uses none of the readers: the tables in the body of a document, on the
+      slides shown, and in the sheets, rows and columns shown. A worksheet counts as one table.
+    - **PDF** declares no merged cells, so this column rests on other files than the rest of its table: the test part of
+      [SciTSR](https://github.com/Academic-Hammer/SciTSR) (MIT licence), a collection made by others. It has 3,000
+      tables from arXiv papers, each cut out as a PDF of its own, with the structure taken from the LaTeX source; 716 of
+      them have a merged cell with text. Nobody who works on DocTwill may open them; on 22 December we searched our work
+      for an earlier use of SciTSR and found none.
+    - **A pair** is a merged cell and a value that belongs to it. Below a cell merged across columns, each covered
+      column but the first gives one pair; beside a cell merged down rows, each covered row but the first; a value that
+      spans several of them counts once. The first one is where every reader writes the text, so it proves nothing. The
+      value is the first cell below (for rows: to the right) that lies wholly inside the merged columns (rows), does not
+      reach into the first one, and whose text stands only once in the table, hidden cells included. The search ends at
+      the first row (column) that is empty along the whole merged cell, and after 100 rows (columns) at the latest. A
+      cell merged both ways gives pairs of both kinds. The results also give three parts apart: cells merged across,
+      down, and both ways.
+    - **Something to tell apart.** A merged cell counts only where the column (row) next to it, on one side at least,
+      holds such a value as well. A title over the whole table does not count: everything below belongs to it.
+    - **Kept.** A pair is kept when a table of the output has the value below the heading and inside its columns (beside
+      the label and inside its rows), and when this also holds for the first such value of the first column (row), if
+      there is one. Without this second condition a row that slipped by one column could pass by accident. For
+      `ingest()` one passage must show the tie. A pair that stands in a file several times is kept as often as the
+      output shows it.
+    - **False pairs.** The nearest value outside, in the column before and in the one after the merged columns (the row
+      above and the one below the merged rows), must not stand under (beside) the merged cell. A reader that repeats a
+      text too far, or whose cells slip, is wrong here.
+    - **No pass by accident.** Before a reader is looked at, the program writes the file's own tables in two wrong ways:
+      the merged text once with empty cells after it, and with the covered cells left out. A pair that would be kept in
+      one of them can pass by accident, for example because the heading's words stand there a second time, and is left
+      out for every reader. In the same way a false pair is left out that a right copy of the table would show. Over all
+      files, right copies (one with spans, one with repeated text) must then reach 100 % without a false pair, and the
+      two wrong ones 0 %; else the program is at fault.
+    - **Texts** are compared by their letters and digits, for every reader alike; signs, spaces, capitals and markup do
+      not count. A number in a worksheet counts as stored, as its number format shows it, and rounded as programs round
+      long numbers (to 6 decimals, or to 7 or 9 to 15 digits). Not used, as heading or as value, are cells without a
+      letter or digit or with more than 200 characters; dates, times, truth values, errors and zeros, which programs
+      write in many ways; formulas without a stored result; and cells with pictures, notes, equations, or hidden or
+      deleted text.
+    - **What is read** is what each reader hands to a language model, with the versions and settings of rule 3: the
+      Markdown stored from the reading of the 104,049 files on 18 and 22 December. Two are read again, on our own
+      machine: Tika in its XHTML form, because the plain text of the other columns holds no tables; and `ingest()`,
+      because the stored text does not say where a passage ends. For `ingest()` the text of a passage is read as it is
+      handed to a language model. SciTSR is read by all for the first time. Tika writes a PDF as lines of text in either
+      form, so it cannot keep a pair there.
+    - **Counting.** For each file the share of its pairs that is kept, then the mean over the files of a format. A file
+      that a reader did not finish, and a table that it left out, count as nothing kept. The 95 % interval comes from
+      drawing the makers again 10,000 times, for SciTSR the papers. Each half of the public files is also counted apart
+      (rule 11). False pairs are counted in the same way.
+    - **A lenient count beside it.** That an empty cell does not pass is our judgement: many people, and language
+      models, read a heading followed by empty cells as a span. So the results page shows a second count. There, in a
+      table that marks no span, an empty cell is read as if it held the text of the nearest filled cell to its left (for
+      labels: above it), with the false pairs that this makes. The results page gives the order of the readers in both.
+      If another reader is first in the second count, every text that shows the column says so.
+    - **Structured output,** on the results page only: the same count on the tables that DocTwill
+      (`include_table_cells=True`), Docling and Xberg offer to programs. The other readers have none.
+    - **Made-up tables,** on the results page only: 100 layouts, each as XLSX, DOCX, PPTX and ruled PDF, from our
+      generator [merged_inputs.py](../engines/merged_inputs.py), the first 50 from its dense and the others from its
+      financial tables. The seed of layout N is the SHA-256 of `COMMIT|N`, with the hash of the commit that puts this
+      rule on main, so nobody can choose them. A merged cell is right when all its pairs are kept and none is false; a
+      table is right when every text stands in its row and column as well. `ingest()` gives passages and no whole
+      tables, so for it only the merged cells are counted.
+    - **What a text may say.** Bold marks the best value of the column, whoever has it. A text says that a reader leads
+      only where the 95 % interval of the difference to the next other reader leaves out 0, and in DocTwill's favour
+      only where this also holds in each of the two halves (SciTSR has no halves). Every text that shows the column says
+      that this test is not blind, that a merged text followed by empty cells does not count as kept, on how many files
+      the column rests for each format, and that Tika is read in its XHTML form and cannot keep a pair in a PDF, because
+      it writes no tables there.
+    - **What the test cannot tell.** It looks at places, not at meaning: a merged cell among the values is counted like
+      a heading. It sees only merged cells that a file declares, not headings that are centred by hand. It does not say
+      whether a language model understands a span as well as a repeated text. Some workbooks hold the text of a merged
+      cell in every cell under it; there a reader passes that only copies cells, and the results say how many these are.
+      The PDFs hold one table each, all from scientific papers, so finding a table on a full page is not tested. SciTSR
+      has been public for years; we do not know whether the models of Docling and PyMuPDF4LLM were trained on it.
+
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
 before any total existed". Rule 11 itself (19:42) came before every score.
