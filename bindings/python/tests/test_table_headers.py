@@ -148,6 +148,24 @@ def test_merged_names(tmp_path):
     ]
 
 
+def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    path = tmp_path / "t.xlsx"
+    with writer.Workbook(path) as book:
+        sheet = book.add_worksheet()
+        sheet.write_row("A1", ["Region", "Under 19", None, "All ages"])
+        sheet.merge_range("B1:C1", "Under 19")
+        sheet.merge_range("D1:E1", "All ages")
+        sheet.write_row("B2", ["Payments", "Starts"] * 2)
+        for r, name in enumerate(["North", "South", "East"], 3):
+            sheet.write_row(f"A{r}", [name, 6290 + r, 350 + r, 9970 + r, 630 + r])
+        for r in range(6, 13):
+            sheet.merge_range(f"A{r}:E{r}", f"{r - 5}) Starts of this kind are counted by month.")
+    (table,) = doctwill.load(path).tables
+    names = [f"{group} / {name}" for group in ("Under 19", "All ages") for name in ("Payments", "Starts")]
+    assert (table["headers"], table["header_rows"]) == (["Region", *names], [1, 2])
+
+
 def test_a_wide_table_of_words(tmp_path):
     rows = ["|".join(f"r{row}c{column}x" for column in range(3000)) for row in range(80)]
     names, header = read(tmp_path, rows)

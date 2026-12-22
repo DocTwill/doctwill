@@ -490,7 +490,8 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// Reads the rows from below and counts what each column holds.
+/// Reads the rows from below and counts what each column holds. A text over several columns, such as
+/// a note below the table, says nothing about any but the first.
 fn values(cells: &[Vec<Cell>]) -> Vec<Vec<Option<Shown>>> {
     let ends = cells.iter().filter_map(|line| line.last());
     let columns = ends.map(|cell| cell.right + 1).max().unwrap_or(0);
@@ -498,7 +499,9 @@ fn values(cells: &[Vec<Cell>]) -> Vec<Vec<Option<Shown>>> {
     let mut values = vec![vec![None; columns]];
     for (row, line) in cells.iter().enumerate().rev() {
         for cell in line.iter().filter(|cell| cell.top == row) {
-            for (all, found, kind) in &mut seen[cell.column..=cell.right] {
+            let text = cell.kind == Shown::Text;
+            let right = if text { cell.column } else { cell.right };
+            for (all, found, kind) in &mut seen[cell.column..=right] {
                 *all += usize::from(cell.kind != Shown::Nothing);
                 if matches!(cell.kind, Shown::Number | Shown::Year | Shown::Date) {
                     *found += 1;
