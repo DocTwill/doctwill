@@ -119,6 +119,23 @@ class DocumentFormat(Enum):
     PPSX = "ppsx"
     PPSM = "ppsm"
 
+    # Templates, add-ins, master documents and flat XML files. Native metadata has the name of the
+    # format that they hold, for example "xlsx" for a .xltx file.
+    XLTX = "xltx"
+    XLTM = "xltm"
+    XLAM = "xlam"
+    XLT = "xlt"
+    XLA = "xla"
+    PPA = "ppa"
+    OTT = "ott"
+    ODM = "odm"
+    OTH = "oth"
+    OTS = "ots"
+    OTP = "otp"
+    FODT = "fodt"
+    FODS = "fods"
+    FODP = "fodp"
+
 
 class OutputFormat(Enum):
     """Output choices for UnifiedDocumentLoader (Markdown, JSON or text)."""

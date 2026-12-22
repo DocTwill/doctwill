@@ -40,6 +40,7 @@ Every format was read side by side with other readers on public files. Differenc
 - `include_macro_source` in `load()`, `ingest()`, `convert()` and `convert_all()`, and `--include-macro-source` on the command line, add the source of each macro with its line numbers. It is off by default, because code can hold passwords and paths; a locked project and the code of a hidden sheet stay out, with a warning.
 - New passages: Power Query queries and data connections, conditional formatting, form and ActiveX controls with the cells that they link, Ribbon buttons and the macros that they call, the titles and captions of UserForms, and every workbook, sheet and form event. The overview lists named values and formulas, and more Excel functions are told in words.
 - The macros of old `.xls` workbooks are read.
+- Templates and add-ins (`.xltx`, `.xltm`, `.xlam`) give passages in `ingest()` and chunks in `convert(to="chunks")`, which called them unsupported although `load()` read them. So does a workbook with an unknown extension. `read_workbook()` opens templates and add-ins, `.xlt` and `.xla` included.
 - XLS: the cell formats of Excel 3 and 4 files; a workbook without format records shows its cells.
 - XLSX: spaces at the edges of text runs are kept. Excel comments that have no drawing part, and the threaded comments of Excel 365, are found: `ingest()` gives them as notes, and `load()` leaves them out and counts them in `hidden_content`, as it does other notes. Excel 2003 XML workbooks are read as sheets.
 - CSV: a first line `sep=;`, as Excel writes it, sets the separator and is not data.
@@ -58,6 +59,7 @@ Every format was read side by side with other readers on public files. Differenc
 - Passages change for workbooks with macros, formulas, named values, controls, queries or conditional formatting, and for files of the formats above that now give more or less text. Rebuild the passages of such files.
 - A DOC, PPT, ODT, ODP or RTF file with a metafile picture whose text is withheld is `partial`, with one warning. Code that treats `partial` as a failure should check the warning.
 - PDF: annotations and form fields in hidden layers no longer appear, and neither does text that a later revision replaced when a damaged file is rebuilt.
+- `Loader.batch()` and `doctwill --format batch` read the files named `.xltx`, `.xltm`, `.xlam`, `.xlt`, `.xla`, `.ppa`, `.ott`, `.odm`, `.oth`, `.ots`, `.otp`, `.fodt`, `.fods` and `.fodp` in a folder or an archive, and `UnifiedDocumentLoader` reads them in a folder. Before, such files were passed over in a folder and gave an error in an archive. `DocumentFormat` has a member for each.
 - Files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.fodt`, `.fods` or `.fodp`, and Word 2003 XML and Excel 2003 XML files, are now documents of their kind.
 - Rust: `Options` has a new field, `include_macro_source`. Code that builds `Options` with a struct literal must add it, or end with `..Default::default()`.
 

@@ -602,7 +602,7 @@ impl<T> Producer<'_, T> {
                 children.retain(|p| !referenced.contains(p));
                 children.sort_unstable();
                 stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
-            } else if self.all_files || Format::detect(&path).is_ok() {
+            } else if self.all_files || Format::is_read_in_batch(&path) {
                 self.path(relative(root, &path)?, &path)?;
             }
         }
@@ -638,7 +638,7 @@ impl<T> Producer<'_, T> {
             Some(invalid("duplicate archive member"))
         } else if size > limit as u64 {
             Some(Error::Limit("max_input_bytes", limit))
-        } else if !self.all_files {
+        } else if !self.all_files && !Format::is_read_in_batch(Path::new(&name)) {
             Format::detect(Path::new(&name)).err()
         } else {
             None

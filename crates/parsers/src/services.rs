@@ -560,7 +560,11 @@ impl Services {
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
         use doctwill_core::Format;
-        let format = Format::detect(path)?;
+        // The name of a template, an add-in or a copy does not say what it is, but the content does.
+        let format = match Format::detect(path) {
+            Ok(format) => format,
+            Err(_) => crate::route::input(path, &bytes, options.limits)?.0.format,
+        };
         if !matches!(format, Format::Xlsx | Format::Xlsm) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
