@@ -775,22 +775,20 @@ pub struct PdfDocument {
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
-    /// Modified by DocTwill: neither these nor the next ones are copied for
-    /// each page or form.
-    font_set_cache:
-        Mutex<BoundedEntryCache<ObjectRef, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
+    /// Modified by DocTwill: or by the resources, if these are an object and the
+    /// dictionary stands in them (false). Neither these nor the next ones are
+    /// copied for each page or form.
+    font_set_cache: Mutex<BoundedEntryCache<(ObjectRef, bool), Arc<crate::fonts::FontList>>>,
     /// Fingerprint-based font set cache for direct /Font dictionaries.
     /// Keyed by sorted font ObjectRefs hash, catches pages with different
     /// /Resources but same font references. Bounded at 256 entries.
-    font_fingerprint_cache:
-        Mutex<BoundedEntryCache<u64, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
+    font_fingerprint_cache: Mutex<BoundedEntryCache<u64, Arc<crate::fonts::FontList>>>,
     /// Name-based font set cache keyed by hash of sorted font names.
     /// Catches pages with different font ObjectRefs but the same font name→base font
     /// mapping (common in PDFs that create new font objects per page).
     /// Stores the resolved font set (Arc-wrapped to avoid cloning) plus a combined
     /// identity hash over ALL fonts for verification before reuse. Bounded at 256 entries.
-    font_name_set_cache:
-        Mutex<BoundedEntryCache<u64, (Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>, u64)>>,
+    font_name_set_cache: Mutex<BoundedEntryCache<u64, (Arc<crate::fonts::FontList>, u64)>>,
     /// Per-font identity cache keyed by font_identity_hash (BaseFont + Subtype + Encoding +
     /// ToUnicode + FontDescriptor + DescendantFonts references). Skips expensive
     /// `FontInfo::from_dict()` when a structurally identical font was already parsed.
@@ -18697,7 +18695,11 @@ impl PdfDocument {
         // Get Font dictionary if present
         if let Some(font_obj) = resources_dict.get("Font") {
             // Font can be a reference or direct dictionary - need to dereference
-            let font_dict_ref = font_obj.as_reference();
+            let font_dict_ref = match (font_obj, resources) {
+                (Object::Reference(id), _) => Some((*id, true)),
+                (_, Object::Reference(id)) => Some((*id, false)),
+                _ => None,
+            };
             let font_dict_obj = self.held(font_obj)?;
 
             // Layer 2: Check font set cache for the /Font dictionary.
@@ -18709,9 +18711,7 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
-                    for (name, font_arc) in cached_set.iter() {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
             }
@@ -18752,9 +18752,7 @@ impl PdfDocument {
                     None
                 };
                 if let Some(cached_set) = cached_fingerprint_opt {
-                    for (name, font_arc) in cached_set.iter() {
-                        extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                    }
+                    extractor.add_fonts(cached_set);
                     return Ok(());
                 }
 
@@ -18806,9 +18804,7 @@ impl PdfDocument {
                         h.finish()
                     };
                     if current_combined == check_hash {
-                        for (name, font_arc) in cached_set.iter() {
-                            extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
-                        }
+                        extractor.add_fonts(cached_set);
                         return Ok(());
                     }
                     // Hash mismatch: fonts differ — fall through to full load.
@@ -18952,9 +18948,10 @@ impl PdfDocument {
 
                 // Cache exactly this dictionary's bindings, including names
                 // which shadow a caller's font.
-                let mut font_set = extractor.get_font_set();
-                font_set.retain(|(name, _)| font_dict.contains_key(name));
-                let font_set = Arc::new(font_set);
+                let mut font_set = extractor.font_list();
+                if font_set.keys().any(|name| !font_dict.contains_key(name)) {
+                    Arc::make_mut(&mut font_set).retain(|name, _| font_dict.contains_key(name));
+                }
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()
@@ -21157,7 +21154,8 @@ pub(crate) mod tree_tests {
         let resources = Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]));
         let mut reader = crate::extractors::TextExtractor::new();
         doc.load_fonts(&resources, &mut reader).unwrap();
-        reader.get_font_set().remove(0).1
+        let fonts = reader.font_list();
+        Arc::clone(fonts.values().next().unwrap())
     }
 
     /// Modified by DocTwill: a page still uses a font while others are read,

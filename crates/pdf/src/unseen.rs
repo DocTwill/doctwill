@@ -28,7 +28,7 @@ use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
-use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
+use crate::fonts::{FontInfo, FontSet, PageFont};
 use crate::object::{Held, Object, ObjectRef};
 use crate::optional_content::{
     annotation_is_excluded, resolve_and_check_ocg_excluded, resolve_bdc_properties,
@@ -126,19 +126,18 @@ impl PdfDocument {
         if drawings.is_empty() && without(b"BT") && without(b"Do") {
             return None;
         }
-        let resources = self.get_page_resources(page).unwrap_or(Object::Null);
+        let resources = entries.as_dict().and_then(|page| page.get("Resources"));
+        let resources = resources.cloned().unwrap_or(Object::Null);
         let (x0, y0, x1, y1) = self.get_page_visible_box(page).ok()?;
         let area = Area([x0, y0, x1, y1]);
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
-        let sets = Rc::<RefCell<FontSets>>::default();
         let scope = Rc::new(Scope {
-            names: Rc::new(Names::new(Arc::new(resources), &sets)),
+            names: Rc::new(Names::of(&resources, self).unwrap_or_default()),
             outer: None,
         });
         let read = |traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
-            walk.sets = Rc::clone(&sets);
             walk.traced = traced;
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
@@ -418,10 +417,11 @@ impl std::ops::Deref for Scope {
 /// The resources that names stand for. Forms can share them.
 #[derive(Default)]
 struct Names {
+    /// Where the resources stand, if they are an object of their own.
+    place: Option<ObjectRef>,
     resources: Arc<Object>,
     parts: RefCell<HashMap<&'static str, Arc<Object>>>,
     fonts: OnceCell<FontSet>,
-    sets: Rc<RefCell<FontSets>>,
     widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
@@ -429,12 +429,18 @@ struct Names {
 }
 
 impl Names {
-    fn new(resources: Arc<Object>, sets: &Rc<RefCell<FontSets>>) -> Self {
-        Self {
+    /// None if the object cannot be read.
+    fn of(resources: &Object, doc: &PdfDocument) -> Option<Self> {
+        let place = resources.as_reference();
+        let resources = match place {
+            Some(id) => doc.shared_object(id).ok()?,
+            None => Arc::new(resources.clone()),
+        };
+        Some(Self {
+            place,
             resources,
-            sets: Rc::clone(sets),
             ..Self::default()
-        }
+        })
     }
 
     /// One of the dictionaries of the resources. It can hold thousands of
@@ -452,18 +458,12 @@ impl Names {
 
     fn fonts(&self, doc: &PdfDocument) -> &FontSet {
         self.fonts.get_or_init(|| {
-            let list = FontSets::list(&self.resources);
-            let known = self.sets.borrow().get(list);
-            known.unwrap_or_else(|| {
-                let mut loaded = TextExtractor::new();
-                // The library reads a string without its font in the same way.
-                let whole = doc.load_fonts(&self.resources, &mut loaded).is_ok();
-                let fonts = loaded.into_fonts();
-                if whole {
-                    self.sets.borrow_mut().keep(list, &fonts);
-                }
-                fonts
-            })
+            let mut loaded = TextExtractor::new();
+            // The library reads a string without its font in the same way.
+            let resources = self.place.map(Object::Reference);
+            let resources = resources.as_ref().unwrap_or(&self.resources);
+            let _ = doc.load_fonts(resources, &mut loaded);
+            loaded.into_fonts()
         })
     }
 
@@ -664,11 +664,11 @@ impl Type {
         (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
             if let Some(font) = here.fonts(doc).get(name) {
-                self.font = Some(font.clone());
-                self.widths = here.widths(name, font);
+                self.widths = here.widths(name, &font);
                 if font.subtype == "Type3" {
                     self.drawn = Some(Rc::new((Rc::clone(here), name.to_owned())));
                 }
+                self.font = Some(font);
                 return;
             }
             scope = here.outer.as_ref();
@@ -1248,11 +1248,10 @@ struct Walk<'d> {
     page: Area,
     unit: f32,
     frames: Vec<Frame>,
-    /// What the names in each form stand for, what they stand for in each
-    /// object with resources, and the fonts of each object that lists fonts.
+    /// What the names in each form stand for, and what they stand for in each
+    /// object with resources.
     scopes: HashMap<ObjectRef, Rc<Scope>>,
     names: HashMap<ObjectRef, Rc<Names>>,
-    sets: Rc<RefCell<FontSets>>,
     paints: Vec<Paint>,
     /// Colours of text, the paints looked at for each, and whether one of
     /// these may give the colour.
@@ -1304,7 +1303,6 @@ impl<'d> Walk<'d> {
             frames: Vec::new(),
             scopes: HashMap::new(),
             names: HashMap::new(),
-            sets: Rc::default(),
             paints: Vec::new(),
             met: SmallVec::new(),
             strips: Vec::new(),
@@ -2249,11 +2247,7 @@ impl<'d> Walk<'d> {
         if let Some(known) = id.and_then(|id| self.names.get(&id)) {
             return Some(Rc::clone(known));
         }
-        let own = match id {
-            Some(id) => self.doc.shared_object(id).ok()?,
-            None => Arc::new(resources.clone()),
-        };
-        let new = Rc::new(Names::new(own, &self.sets));
+        let new = Rc::new(Names::of(resources, self.doc)?);
         if let Some(id) = id {
             self.names.insert(id, Rc::clone(&new));
         }

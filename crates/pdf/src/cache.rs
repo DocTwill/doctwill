@@ -195,7 +195,7 @@ mod tests {
             let read = |name| {
                 let mut reader = crate::extractors::TextExtractor::new();
                 doc.load_fonts(&resources(name), &mut reader).unwrap();
-                Arc::clone(&reader.get_font_set()[0].1)
+                Arc::clone(&reader.font_list()[name])
             };
             let threads = ["A", "B", "C", "D"].map(|name| scope.spawn(move || read(name)));
             threads.map(|thread| thread.join().unwrap())

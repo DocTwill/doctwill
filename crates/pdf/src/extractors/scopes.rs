@@ -31,22 +31,33 @@ impl Key {
 /// The forms and pictures that resources name. Thousands of forms can share one
 /// list of thousands of them, so it is looked at where it stands.
 #[derive(Debug)]
-pub(crate) struct Names(Arc<Object>);
+pub(crate) enum Names {
+    /// The list is an object of its own.
+    List(Arc<Object>),
+    /// It stands in the resources.
+    Within(Arc<Object>),
+}
 
 impl Names {
     /// An error if an object on the way cannot be read.
     pub fn of(resources: &Object, doc: &PdfDocument) -> Result<Self> {
-        let resources = doc.held(resources)?;
+        let resources = match resources.as_reference() {
+            Some(id) => doc.shared_object(id)?,
+            None => Arc::new(resources.clone()),
+        };
         let list = resources.as_dict().and_then(|all| all.get("XObject"));
-        Ok(Self(match list {
-            Some(Object::Reference(id)) => doc.shared_object(*id)?,
-            Some(list) => Arc::new(list.clone()),
-            None => Arc::default(),
-        }))
+        Ok(match list.and_then(Object::as_reference) {
+            Some(id) => Self::List(doc.shared_object(id)?),
+            None => Self::Within(resources),
+        })
     }
 
     pub fn get(&self, name: &str) -> Option<ObjectRef> {
-        self.0.as_dict()?.get(name)?.as_reference()
+        let list = match self {
+            Self::List(list) => list,
+            Self::Within(resources) => resources.as_dict()?.get("XObject")?,
+        };
+        list.as_dict()?.get(name)?.as_reference()
     }
 }
 
@@ -90,8 +101,12 @@ mod tests {
         let [list, whole] = [3, 4].map(|id| Object::Reference(ObjectRef::new(id, 0)));
         let within = Object::Dictionary(HashMap::from([("XObject".to_owned(), list)]));
         let of = |resources| Names::of(resources, &doc).unwrap();
-        let [one, other] = [of(&whole), of(&within)];
-        assert!(Arc::ptr_eq(&one.0, &other.0));
+        let (one, other) = (of(&whole), of(&within));
+        let shared = match (&one, &other) {
+            (Names::List(one), Names::List(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        };
+        assert!(shared);
         assert_eq!(one.get("X"), Some(ObjectRef::new(9, 0)));
         assert_eq!((one.get("Y"), one.get("Z")), (None, None));
         assert_eq!(of(&Object::Null).get("X"), None);
