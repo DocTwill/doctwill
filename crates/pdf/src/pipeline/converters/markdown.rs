@@ -2990,11 +2990,48 @@ const SIGN_REACH: f32 = 3.0;
 /// Between a bar and a word that it belongs to lies a blank at most, also the wide
 /// one of a font whose letters are all alike.
 const BAR_REACH: f32 = 0.7;
+/// Between a number and its sign of money or of percent lies one blank at most.
+const VALUE_REACH: f32 = 0.35;
+/// The words of a sentence stand closer than this, also in a line set wide.
+const SENTENCE_REACH: f32 = 1.0;
 
 /// The size of the smaller letters. A speck that a reader of scans takes for a
 /// sign can be nine times as large as the words, and it reaches no word of theirs.
 fn small_em(a: &crate::layout::TextSpan, b: &crate::layout::TextSpan) -> f32 {
     a.font_size.min(b.font_size).max(1.0)
+}
+
+/// The room between a sign and the run beside it, in ems. A run can end or begin
+/// with blanks, which are part of that room.
+fn apart(sign: &crate::layout::TextSpan, run: &crate::layout::TextSpan, step: isize) -> f32 {
+    let gap = (sign.bbox.x - run.bbox.right()).max(run.bbox.x - sign.bbox.right());
+    let (before, after) = if step < 0 { (run, sign) } else { (sign, run) };
+    let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
+        - after.text.trim_start_matches(' ').len();
+    gap / small_em(sign, run) + 0.25 * blanks as f32
+}
+
+/// Whether a run stands in a line of text: a word is near it, with other runs at
+/// most between them that follow each other as the words of a sentence do.
+fn in_text(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    [-1, 1].into_iter().any(|step| {
+        let mut at = idx;
+        for _ in 0..MAX_SIGNS_BESIDE_WORD {
+            let Some(next) = on_line(sorted, &sorted[at].span, at, step) else {
+                return false;
+            };
+            let run = &sorted[next].span;
+            if apart(&sorted[at].span, run, step) > SENTENCE_REACH {
+                return false;
+            }
+            let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 1;
+            if run.text.split_whitespace().any(word) {
+                return true;
+            }
+            at = next;
+        }
+        false
+    })
 }
 
 /// The next run on the line of a sign that is not blank, seen from run `at`.
@@ -3106,10 +3143,22 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
                 && (sign.bbox.x - word.bbox.right()).abs() <= sign.font_size * 0.25
         });
     }
-    // Signs of money and of percent stand in the columns of tables. Their loss
-    // is what calls for the reading of the page that keeps the rows of a table.
+    // A sign of money or of percent belongs to the number right beside it. Signs of
+    // money also head a column of amounts, and stand at its sum. Their loss there is
+    // what calls for the reading of the page that keeps the rows of a table.
     if text.chars().all(|c| "$€£¥%".contains(c)) {
-        return false;
+        let number = [-1, 1].into_iter().any(|step| {
+            beside(sorted, sign, idx, step).is_some_and(|n| {
+                let run = &sorted[n].span;
+                let number = if step < 0 {
+                    run.text.trim_end().ends_with(char::is_numeric)
+                } else {
+                    run.text.trim_start().starts_with(char::is_numeric)
+                };
+                number && apart(sign, run, step) <= VALUE_REACH
+            })
+        });
+        return number && (text.starts_with('%') || in_text(sorted, idx));
     }
     let word = |step: isize| {
         let mut at = idx;
@@ -3150,11 +3199,7 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         let Some(next) = beside(sorted, sign, idx, step).map(|n| &sorted[n].span) else {
             return false;
         };
-        let gap = (sign.bbox.x - next.bbox.right()).max(next.bbox.x - sign.bbox.right());
-        let (before, after) = if step < 0 { (next, sign) } else { (sign, next) };
-        let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
-            - after.text.trim_start_matches(' ').len();
-        let gap = gap / small_em(sign, next) + 0.25 * blanks as f32;
+        let gap = apart(sign, next, step);
         if gap > BAR_REACH {
             return false;
         }
