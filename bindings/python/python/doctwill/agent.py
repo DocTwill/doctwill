@@ -200,6 +200,11 @@ def _without_cells(packet):
     return {**packet, "data": {key: value for key, value in data.items() if key != "cells"}}
 
 
+def _table_numbers(chunk):
+    """The native tables that a passage shows, by their number."""
+    return (source["table_index"] for source in chunk.sources if source.get("table_index") is not None)
+
+
 def _lead(nodes, chunk):
     """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
     first block that is not the header or footer of a Word document, which has no place there, or its first block when
@@ -769,6 +774,7 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
+            titled = any(self._tables[t]["titled"] for t in _table_numbers(chunk) if t < len(self._tables))
             if not chunk.places:
                 fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
             elif _fits({**item, "index_text": item["text"]}, max_size, measure):
@@ -778,10 +784,12 @@ class AgentDocument:
             for packet in fitted:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
-                    for ready in self._with_context(packet, chunk, max_size, text_budget, measure):
-                        yield self._lettered(ChunkPacket(ready, text_budget), chunk, max_size, measure, cuts)
+                    packets = self._with_context(packet, chunk, max_size, text_budget, measure)
                 else:
-                    yield self._lettered(ChunkPacket(packet, text_budget), chunk, max_size, measure, cuts)
+                    packets = (packet,)
+                for ready in packets:
+                    ready = ChunkPacket(ready, text_budget, titled=titled)
+                    yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
         """Where most words that a drawing writes are in capitals, the convention of drawings, the index text

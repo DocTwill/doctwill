@@ -33,6 +33,16 @@ def word(path, groups):
     return path
 
 
+def html(path, groups):
+    """The same table on a page."""
+    rows = [f"<tr>{''.join(f'<th>{name}</th>' for name in NAMES)}</tr>"]
+    for titles, body in groups:
+        rows += [f'<tr><td colspan="{len(NAMES)}">{title}</td></tr>' for title in titles]
+        rows += [f"<tr>{''.join(f'<td>{text}</td>' for text in row)}</tr>" for row in body]
+    path.write_text(f"<p>Stocks</p><table>{''.join(rows)}</table>")
+    return path
+
+
 def pdf(path, groups, above=()):
     """The same table in a tagged PDF of one page. The titles `above` the names are a part of its header."""
     span = f"/ColSpan {len(NAMES)}"
@@ -86,11 +96,56 @@ def check(groups, *kinds):
 
 @pytest.mark.parametrize("titles", [1, 2])
 @pytest.mark.parametrize("size", [4096, 700, 300])
-def test_a_word_table_says_the_group_of_its_rows_once(tmp_path, size, titles):
-    groups = [group(n, 15, titles) for n in range(5)]
-    passages, index, excerpts = texts(word(tmp_path / "a.docx", groups), size)
+@pytest.mark.parametrize("write", [word, html])
+def test_a_table_says_the_group_of_its_rows_once(tmp_path, write, size, titles):
+    groups = [group(n, 15, titles) for n in range(12)]
+    passages, index, excerpts = texts(write(tmp_path / f"a.{write.__name__}", groups), size)
     assert len(passages) > (size < 1000) and len(excerpts) > 4
     check(groups, passages, index, excerpts)
+
+
+@pytest.mark.parametrize("size", [4096, 200])
+def test_a_label_without_values_stands_below_the_titles_of_its_rows(tmp_path, size):
+    """An empty cell behind it tells it from a title as wide as the table, also for rows that go on with it."""
+    lines, own = [], {}
+    for n in range(6):
+        lines += [f'<td colspan="3">Yard {n}</td>', "<td></td><td>tons</td><td>crowns</td>"]
+        for part in ("Pumps", "Valves"):
+            lines.append(f"<td>{part}</td><td></td><td></td>")
+            for k in range(9):
+                own[row := f"| {part[0]}{n}{k} | {n} | {k}.5 |"] = [f"| Yard {n} |", f"| {part} |  |"]
+                lines.append("".join(f"<td>{cell}</td>" for cell in row.strip("| ").split(" | ")))
+    names = "".join(f"<th>{name}</th>" for name in NAMES)
+    path = tmp_path / "a.html"
+    path.write_text(f"<table>{''.join(f'<tr>{line}</tr>' for line in (names, *lines))}</table>")
+    passages, _, excerpts = texts(path, size)
+    assert len(passages) > (size < 1000) and len(excerpts) > 2
+    for kind in (passages, excerpts):
+        shown = set()
+        for text in kind:
+            above = {}
+            for line in text.split("\n"):
+                if line.startswith("| Yard"):
+                    above = {0: line}
+                elif line.endswith("|  |"):
+                    above[1] = line
+                elif line in own:
+                    assert [above.get(0), above.get(1)] == own[line], text
+                    shown.add(line)
+        assert shown == own.keys()
+
+
+def test_many_rows_as_wide_as_the_table_are_a_list(tmp_path):
+    """A few of them can be the levels of one title. A passage repeats no more of a list than its last line."""
+    steps = [f"step {n}: count the stock by hand" for n in range(40)]
+    groups = [(steps, group(0, 40)[1])]
+    for size in (4096, 300):
+        passages, index, excerpts = texts(html(tmp_path / "a.html", groups), size)
+        for kind in (passages, index):
+            assert len(kind) > (size < 1000)
+            assert all("\n".join(kind).count(step) == 1 for step in steps[:-1])
+        for kind in (passages, index, excerpts):
+            assert all(steps[-1] in text for text in kind if "part 00x" in text)
 
 
 @pytest.mark.parametrize("titles", [1, 2])
@@ -118,16 +173,19 @@ def test_every_kind_of_passage_says_the_group_of_its_rows_once(tmp_path):
     )
 
 
-def test_the_names_of_the_columns_stay_with_each_row(tmp_path):
-    groups = [group(n, 15) for n in range(3)]
-    passages, index, excerpts = texts(word(tmp_path / "a.docx", groups), 700)
-    for _, body in groups:
-        for item, weight, price in body:
-            line = rf"^Item R\d+C1={item} \| Weight R\d+C2={weight} \| Price R\d+C3={price}$"
-            assert all(
-                any(re.search(line, text, re.MULTILINE) for text in kind) for kind in (passages, excerpts)
-            )
-            assert any(f"\nItem {item}  Weight {weight}  Price {price}" in text for text in index)
+def test_the_names_of_the_columns_stand_above_the_rows_once(tmp_path):
+    groups = [group(n, 15) for n in range(5)]
+    for path in (word(tmp_path / "a.docx", groups), html(tmp_path / "a.html", groups)):
+        passages, index, excerpts = texts(path, 300)
+        for kind, names, form in (
+            (passages, f"| {' | '.join(NAMES)} |", "| {} | {} | {} |"),
+            (excerpts, f"| {' | '.join(NAMES)} |", "| {} | {} | {} |"),
+            (index, "  ".join(NAMES), "{}"),
+        ):
+            assert len(kind) > 1 and all(text.count(names) == 1 for text in kind)
+            for row in (row for _, body in groups for row in body):
+                found = [text for text in kind if f"\n{form.format(*row)}" in text]
+                assert found and all(text.index(names) < text.index(row[0]) for text in found)
 
 
 def test_no_search_unit_ends_with_the_title_of_the_rows_behind_it(tmp_path):
