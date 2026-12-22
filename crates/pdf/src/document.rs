@@ -10812,6 +10812,27 @@ impl PdfDocument {
         out
     }
 
+    /// The marked content of a page that stands beside what follows it by
+    /// nature (`OrderedContent::goes_across`), from the traversal cache that
+    /// the reading order of the page filled.
+    pub(crate) fn cached_goes_across_for_page(
+        &self,
+        page_index: u32,
+    ) -> std::collections::HashSet<(crate::structure::McidScope, u32)> {
+        let cache = self.structure_content_cache.lock_or_recover();
+        let content = cache.as_ref().and_then(|pages| pages.get(&page_index));
+        content
+            .into_iter()
+            .flatten()
+            .filter(|item| item.goes_across())
+            .filter_map(|item| {
+                let scope = item.mcid_scope.clone();
+                let page = || crate::structure::McidScope::Page(item.page);
+                Some((scope.unwrap_or_else(page), item.mcid?))
+            })
+            .collect()
+    }
+
     /// Page's MCID reading order from the all-pages traversal cache
     /// (`structure_content_cache`, populated once). `build_context` previously
     /// re-walked the whole tree per page (≈ O(pages²) on a tagged document);
@@ -19377,7 +19398,9 @@ impl PdfDocument {
             .with_page(page_index as u32)
             .with_preserve_input_order(prose_reordered || sidebar_reordered);
         if let Some(order) = mcid_order {
-            context = context.with_mcid_order(order);
+            context = context
+                .with_mcid_order(order)
+                .with_goes_across(self.cached_goes_across_for_page(page_index as u32));
         }
 
         // Step 7: Process through pipeline (applies reading order strategy)

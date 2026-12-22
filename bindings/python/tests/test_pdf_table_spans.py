@@ -233,6 +233,62 @@ def test_a_cell_keeps_every_line_of_its_text(tmp_path):
     assert doc.content.count("tonnes") == 1 and doc.content.count("river") == 1
 
 
+def test_a_wide_gap_between_two_columns_does_not_make_the_tags_wrong(tmp_path):
+    """The cells of a row stand side by side by nature. The remark stands at the top of the page, and the tags
+    put it last."""
+    names = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
+    header = [("TH", 0, "Depot", ""), ("TH", 5, "Opened", "")]
+    rows = [[("TD", 0, name, ""), ("TD", 5, f"19{n}4", "")] for n, name in enumerate(names)]
+    remark = [(430, 750, "Remark of the printer")]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[header, *rows]], after=[remark]))
+    assert rows_of(doc) == [["Depot", "Opened"], *([name, f"19{n}4"] for n, name in enumerate(names))]
+    assert doc.content.index("Remark") > doc.content.index("1974")
+
+
+def test_a_paragraph_with_wide_blanks_keeps_its_lines(tmp_path):
+    """A blank in the same place of all lines makes the page look like one with two columns."""
+    lines = [
+        ("The {} has set it", "with the other boards"),
+        ("in May for all depot", "and for every quarry,"),
+        ("sites near the coast", "where the ships call,"),
+        ("and in the old ports", "as the members asked."),
+    ]
+    courier = {7: b"<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>"}
+    names = ["board", "guild", "court", "union"]
+    # At 12 points each letter takes 7.2: twenty letters, a blank of three and the other part.
+    paragraphs = [
+        [
+            run
+            for r, (a, b) in enumerate(lines)
+            for run in ((60, 640 - 80 * n - 14 * r, a.format(name), 12), (226, 640 - 80 * n - 14 * r, b, 12))
+        ]
+        for n, name in enumerate(names)
+    ]
+    table = [[("TH", 0, "Depot", ""), ("TH", 2, "Coal", "")], [("TD", 0, "Aldby", ""), ("TD", 2, "21.5", "")]]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [table], extra=courier, after=paragraphs))
+    words = " ".join(doc.content.split())
+    for name in names:
+        assert " ".join(f"{a} {b}" for a, b in lines).format(name) in words, doc.content
+
+
+def test_a_page_in_one_sequence_keeps_its_rows(tmp_path):
+    """Some files mark a whole page as one sequence. Its order says nothing about the columns of a table."""
+    names = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
+    rows = [
+        ("Depot", "Coal", "Gas", "Peat"),
+        *((name, f"{n}1.5", f"{n}2.5", f"{n}3.5") for n, name in enumerate(names)),
+    ]
+    runs = [(60 + 120 * c, 640 - 16 * r, text) for r, row in enumerate(rows) for c, text in enumerate(row)]
+    plain = {10: b"<</Type/StructTreeRoot>>"}
+    pages = [
+        tagged(tmp_path / f"{x}.pdf", [[]], extra=extra, after=[runs])
+        for x, extra in (("a", None), ("b", plain))
+    ]
+    a, b = (doctwill.load(page).content for page in pages)
+    assert rows_of(doctwill.load(pages[0]))[1] == ["Aldby", "01.5", "02.5", "03.5"], a
+    assert a == b
+
+
 def test_a_later_part_without_names_is_still_a_table(tmp_path):
     """Markdown has a rule below the first row. Without it the rows are text."""
     header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
