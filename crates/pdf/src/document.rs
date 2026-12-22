@@ -19243,6 +19243,8 @@ impl PdfDocument {
             });
             !ruled && crate::pipeline::converters::listed(lines)
         };
+        // Modified by DocTwill: the bars that may be looked at on this page.
+        let bars = std::cell::Cell::new(100_usize);
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
@@ -19254,6 +19256,7 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
+            .filter(|t| !cuts_text_at_a_bar(t, input_spans, &bars))
             .collect();
 
         if raw_count != tables.len() {
@@ -19412,6 +19415,7 @@ impl PdfDocument {
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
                 .filter(|t| !listed(t))
+                .filter(|t| !cuts_text_at_a_bar(t, input_spans, &bars))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -19568,15 +19572,6 @@ impl PdfDocument {
         } else {
             Vec::new()
         };
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        // Modified by DocTwill: only then. A bar beside no table, as between
-        // the names of a running foot, takes no layout from its page.
-        let mut cells = (tables.iter().flat_map(|t| &t.rows)).flat_map(|row| &row.cells);
-        if cells.any(|cell| cell.spans.iter().any(|span| span.text.trim() == "|")) {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
-        }
-
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
         spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
@@ -20755,6 +20750,54 @@ fn first_in_use_uncompressed(xref: &crate::xref::CrossRefTable) -> Option<Object
         .filter_map(|n| xref.get(n).map(|e| (n, e)))
         .find(|(_, e)| e.in_use && e.entry_type == crate::xref::XRefEntryType::Uncompressed)
         .map(|(n, e)| ObjectRef::new(n, e.generation))
+}
+
+/// Whether a guessed table cuts a line of text that has a bar between two words, as in
+/// "Clutch upgrade! | Grizzly Cave": from the bar on, words a blank apart lead out of its
+/// cell. A bar that stands alone is a value (in a timetable the bus does not stop there),
+/// and "yes | no" within one cell is the text of the cell.
+///
+/// Modified by DocTwill: this function is new.
+fn cuts_text_at_a_bar(
+    table: &crate::structure::Table,
+    words: &[TextSpan],
+    bars: &std::cell::Cell<usize>,
+) -> bool {
+    let ends = |word: &TextSpan| (word.bbox.x, word.bbox.right());
+    let cut = |cell: &crate::structure::TableCell, bar: &TextSpan| {
+        let level = |word: &&TextSpan| {
+            (word.bbox.y - bar.bbox.y).abs() <= 0.3 * bar.font_size && !word.text.trim().is_empty()
+        };
+        // A blank and a little more.
+        let reach = 0.7 * bar.font_size;
+        let mut line: Vec<_> = words.iter().filter(level).map(ends).collect();
+        let (mut from, mut to) = ends(bar);
+        line.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &(x, end) in line.iter().filter(|word| word.0 >= bar.bbox.x) {
+            if x <= to + reach {
+                to = to.max(end);
+            }
+        }
+        line.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &(x, end) in line.iter().filter(|word| word.1 <= bar.bbox.right()) {
+            if end >= from - reach {
+                from = from.min(x);
+            }
+        }
+        let own = cell.spans.iter().filter(level).map(ends);
+        let own = own.fold(ends(bar), |own, word| {
+            (own.0.min(word.0), own.1.max(word.1))
+        });
+        from < own.0 || to > own.1
+    };
+    table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
+        let mut found = cell.spans.iter().filter(|word| word.text.trim() == "|");
+        found.any(|bar| {
+            let left = bars.get();
+            bars.set(left.saturating_sub(1));
+            left > 0 && cut(cell, bar)
+        })
+    })
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose

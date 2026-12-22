@@ -222,3 +222,43 @@ def test_the_groups_of_one_table_are_the_columns_of_the_next(tmp_path):
     assert "| 2 | Vineyards |  | To the shops of the next town |" in out, out
     assert "| 3 | Greenhouses |  | Abroad |" in out, out
     assert "| Workers | 122 (31.10) | 233 (32.10) | 344 (33.10) | 455 (34.10) |" in out, out
+
+
+def test_a_bar_between_words_is_no_value_of_a_table(tmp_path):
+    """Links with a line below each look like the rows of a table. One with a bar in a cell took
+    all marks from its page, and gave some lines twice."""
+    rows = [
+        ("Coasts with pictures | Coasts", ""),
+        ("Trains at night", ""),
+        ("Forests in winter", "Forests with pictures"),
+        ("Harbours with pictures | Coasts", ""),
+    ]
+    content = text(51, 740, "Growth of the river", b"F2", 18)
+    for n, (left, right) in enumerate(rows):
+        x, y = 51 + 5.6 * len(left), 700 - 15 * n
+        content += text(51, y, left, size=12) + b"51 %d %d 0.6 re f\n" % (y - 2, 5.4 * len(left))
+        if right:
+            content += text(x + 4, y, right, size=12)
+            content += b"%d %d %d 0.6 re f\n" % (x + 4, y - 2, 5.4 * len(right))
+    doc = doctwill.load(page(tmp_path / "links.pdf", content, (595, 842)))
+    assert not [w for w in doc.warnings if "without Markdown" in w], doc.warnings
+    assert doc.content.startswith("# Growth of the river\n"), doc.content
+    out = " ".join(doc.content.split())
+    for left, right in rows:
+        assert out.count(f"{left} {right}".strip()) == 1, out
+
+
+def test_a_bar_alone_in_a_column_of_times_is_a_value(tmp_path):
+    """There the bus does not stop."""
+    stops = ["Harbour", "Old mill", "Church", "Station", "Bridge", "School", "Lake", "Wood"]
+    content = text(51, 740, "Line 7 to the wood", b"F2", 18)
+    for n, stop in enumerate(stops):
+        y = 700 - 14 * n
+        content += text(51, y, stop, size=9)
+        for k in range(4):
+            time = "|" if (n, k) in {(2, 0), (5, 0), (5, 2)} else f"1{k}{n * 4:02}"
+            content += text(200 + 60 * k, y, time, size=9)
+    doc = doctwill.load(page(tmp_path / "times.pdf", content, (595, 842)))
+    assert not [w for w in doc.warnings if "without Markdown" in w], doc.warnings
+    assert r"| Church | \| | 1108 | 1208 | 1308 |" in doc.content, doc.content
+    assert r"| School | \| | 1120 | \| | 1320 |" in doc.content, doc.content
