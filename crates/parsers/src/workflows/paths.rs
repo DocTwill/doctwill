@@ -309,7 +309,7 @@ fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
         },
         "environ" => match &args()[..] {
             [name] if name.len() == 1 && name.key(0) == "string literal" => {
-                match folders::of_person(&unquoted(name.raw(0))) {
+                match folders::of_system(&unquoted(name.raw(0))) {
                     true => Seen::Home,
                     false => Seen::Gap,
                 }

@@ -4,7 +4,7 @@
 //! most computers one of those folders is the name of a person: `C:\Users\maria\prices.xlsx`. What
 //! is written about such code names the file alone, `[folder]\prices.xlsx`, and a folder alone is
 //! `[folder]`. A path is local when it begins with a drive, a server, a home folder, `file:`, a
-//! variable of the system for a folder of the person, or the address of a personal store of OneDrive
+//! variable of the system for a folder, or the address of a personal store of OneDrive
 //! or SharePoint. Folders that the code names below the one of the workbook stay.
 mod code;
 pub(crate) mod known;
@@ -119,8 +119,8 @@ const KEPT: [&str; 12] = [
     "Dokumente",
     "Schreibtisch",
 ];
-/// Variables of the system that name a folder of the person.
-const VARIABLES: [&str; 14] = [
+/// Variables of the system that name a folder, a drive or a server, and the name of the person.
+const VARIABLES: [&str; 26] = [
     "userprofile",
     "homepath",
     "homedrive",
@@ -135,6 +135,18 @@ const VARIABLES: [&str; 14] = [
     "onedriveconsumer",
     "onedrivecommercial",
     "homeshare",
+    "public",
+    "programdata",
+    "allusersprofile",
+    "systemdrive",
+    "systemroot",
+    "windir",
+    "programfiles",
+    "programfiles(x86)",
+    "programw6432",
+    "commonprogramfiles",
+    "commonprogramfiles(x86)",
+    "logonserver",
 ];
 /// How files end, in the order of the alphabet, besides all sorts of workbooks. Another word behind
 /// a dot can belong to a folder: `C:\Data\maria.zebra`.
@@ -1083,8 +1095,8 @@ pub(crate) fn path(s: &str, last: Last) -> Cow<'_, str> {
     out.into()
 }
 
-/// Whether a variable of the system names a folder of the person.
-pub(crate) fn of_person(name: &str) -> bool {
+/// Whether a variable of the system names a folder.
+pub(crate) fn of_system(name: &str) -> bool {
     let known = |known: &&str| known.eq_ignore_ascii_case(name) && **known != *"username";
     VARIABLES.iter().any(known)
 }

@@ -507,6 +507,18 @@ def test_a_step_names_a_file_without_its_folders(tmp_path, line, shown):
             "opens the file “[folder]\\” & (“[folder]” in small letters) & “\\” & ",
         ),
         (
+            'Workbooks.Open Environ("PUBLIC") & "\\Documents\\Maria Zebra\\a.xlsx"',
+            "opens the file Environ(“PUBLIC”) & “\\[folder]\\a.xlsx”",
+        ),
+        (
+            'Workbooks.Open Environ("SystemDrive") & "\\Maria Zebra\\a.xlsx"',
+            "opens the file Environ(“SystemDrive”) & “\\[folder]\\a.xlsx”",
+        ),
+        (
+            'Workbooks.Open "%ProgramFiles(x86)%\\Maria Zebra\\a.xlsx"',
+            "opens file [folder]\\a.xlsx",
+        ),
+        (
             'MsgBox "Saved in " & Environ("USERPROFILE") & "\\Desktop\\Maria Zebra\\a.xlsx"',
             "shows a message “Saved in ” & Environ(“USERPROFILE”) & “\\[folder]\\a.xlsx”",
         ),
