@@ -128,3 +128,14 @@ def test_an_edge_in_the_middle_of_a_cell_is_an_edge_of_its_own(read):
     )
     assert columns == 4
     assert (cells["Harbour"], cells["4712"]) == ((1, 1, 1, 2), (2, 2, 1, 2))
+
+
+def test_edges_on_both_sides_of_the_place_that_most_rows_have(read):
+    rows = [([100, 200, 300], ["Yard", "Plan", "Actual"])]
+    for n in range(12):
+        moved = 100 + 30 * (n % 3 - 1) * (n % 4 == 0)
+        rows.append(([moved, 200, 300], [f"Berth {n}", f"{4700 + n}", f"{5700 + n}"]))
+    columns, cells, passages = read(rows)
+    assert columns == 3
+    assert (cells["Berth 0"], cells["4708"]) == ((2, 1, 1, 1), (10, 2, 1, 1))
+    assert "| Berth 8 | 4708 | 5708 |" in passages
