@@ -5,6 +5,7 @@
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
 use super::covers::{self, Edges};
+use super::grow;
 use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use doctwill_core::{Merge, Shown, is_currency};
@@ -451,6 +452,7 @@ fn assign(
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
+    let mut filled = vec![0; cols.len()];
     let (mut clashes, mut spans) = (0, 0);
     for (n, r) in rows.iter().enumerate() {
         let mut line = vec![String::new(); cols.len()];
@@ -479,10 +481,17 @@ fn assign(
             }
         }
         clashes += usize::from(clash);
+        for (column, rows) in filled.iter_mut().enumerate() {
+            *rows += usize::from(places.iter().any(|c| c.first == column));
+        }
         fields.push(line);
         texts.push(places);
     }
     if clashes * 12 > rows.len() || spans * 4 > rows.len().max(8) {
+        return None;
+    }
+    // The fields of a table stand below each other. Lines of text with wide spaces share no column, or by chance one.
+    if filled.iter().filter(|rows| **rows >= 2).count() < 2 {
         return None;
     }
     // A field at the middle of several rows covers them, if its column is
@@ -652,15 +661,7 @@ pub(super) fn items(rows: &[Row]) -> usize {
 
 // Dotted leaders tie a page number to its title.
 fn leader(r: &Row) -> bool {
-    r.cells
-        .iter()
-        .flat_map(|c| &c.lines)
-        .flat_map(|l| &l.bits)
-        .any(|b| {
-            ["....", ". . .", "……", "____"]
-                .iter()
-                .any(|d| b.text.contains(d))
-        })
+    r.cells.iter().any(grow::leads) && !grow::accounts(r)
 }
 
 /// The first run of rows with several fields. A few lines in between, such
@@ -947,6 +948,7 @@ fn handed(rows: &mut [Row]) {
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
 pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
+    rows.iter_mut().for_each(grow::cut);
     rows.iter_mut().for_each(priced);
     handed(&mut rows);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());

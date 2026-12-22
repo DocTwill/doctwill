@@ -193,6 +193,30 @@ def test_an_empty_merged_cell_adds_no_column(kind, tmp_path):
     assert grid == [["Person", "Points"], ["Ben", "80.5"], ["Cleo", "70.5"]]
 
 
+def test_each_of_several_equal_rows_shows_its_merged_cell(tmp_path):
+    # OpenDocument stores equal rows once.
+    cells = table([None, "Person", "Points", "Time"], ["Ada", None, None, 12.25], ["Ben", None, None, None])
+    path = tmp_path / "report.ods"
+    path.write_bytes(ods(cells, [(1, 0, 1, 2), (2, 0, 2, 2)], (), (0,)))
+    with zipfile.ZipFile(path) as book:
+        text = book.read("content.xml").decode()
+    head, *rows = text.split("<table:table-row>")
+    names, ada, ben = (f"<table:table-row>{row}" for row in rows)
+    ada = ada.replace("table-row", 'table-row table:number-rows-repeated="4"', 1)
+    # A value that a file keeps below each of them
+    ada = ada.replace(
+        "<table:covered-table-cell>", '<table:covered-table-cell office:value-type="string">', 1
+    )
+    ada = ada.replace("></table:covered", "><text:p>LEAK</text:p></table:covered", 1)
+    with zipfile.ZipFile(path, "w") as book:
+        book.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        book.writestr("content.xml", head + names + ada + ben)
+    doc = doctwill.load(path)
+    assert doc.content.count("Ada") == doc.content.count("12.25") == 4 and doc.content.count("Ben") == 1
+    assert "LEAK" not in str(doc.to_dict()) + str(doctwill.ingest(path))
+    assert doc.metadata["hidden_content"] == {"cells": 4}
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_is_hidden_as_a_whole_stays_out(kind, tmp_path):
     cells = RESULTS | {(0, 1): "LEAK", (3, 0): "LEAK too"}

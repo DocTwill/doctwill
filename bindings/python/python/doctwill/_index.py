@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from itertools import groupby
 
-from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
+from ._native import (
+    _plain_index_rows,
+    _plain_index_text,
+    _typed_scripts,
+    count_tokens,
+    index_rows,
+    index_text,
+)
 
 # Two spaces keep a cell boundary for encoders that read spacing, and cost the others nothing.
 GAP = "  "
@@ -133,7 +140,9 @@ def passage(packet: dict) -> str:
     text = packet["text"]
     plain = project(packet, text)
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
-    return plain if plain == text or count_tokens(plain) <= count_tokens(text) else text
+    if plain == text or count_tokens(plain) <= count_tokens(text):
+        return plain
+    return text if packet.get("kind") in LITERAL else _typed_scripts(text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:

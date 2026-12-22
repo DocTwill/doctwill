@@ -637,9 +637,10 @@ def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
     graph = doctwill.layout.read_layout(path)
     assert not [r for r in graph.relations if r["type"] == "caption"]
-    # The line stands above the table all the same, as any other line does there.
+    # The line stands above the table all the same, as any other line does there. An entry of
+    # contents has a tab for its leaders.
     (passage,) = tables(path, "7301.5")
-    assert f"{line}\n| Depot |" in passage["text"]
+    assert re.sub(r" \.{5,} ", "\t", line) + "\n| Depot |" in passage["text"]
 
 
 def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):

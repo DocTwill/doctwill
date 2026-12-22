@@ -341,14 +341,17 @@ fn missing_results_are_counted_and_empty_sheets_named() {
         "{:?}",
         book.lost
     );
-    let empty = book
+    // The overview names the sheet without a value, which has no passage of its own then.
+    assert!(book.packets.iter().all(|packet| packet.kind != "sheet"));
+    let overview = book
         .packets
         .iter()
-        .find(|packet| packet.kind == "sheet")
+        .find(|packet| packet.kind == "workbook")
         .unwrap();
+    assert_eq!(overview.text.lines().last(), Some("Later"));
     assert_eq!(
-        (empty.text.as_str(), empty.evidence[0]["sheet"].as_str()),
-        ("Later", Some("Later"))
+        overview.evidence.last().unwrap()["sheet"].as_str(),
+        Some("Later")
     );
     // A workbook where Excel stored every result lacks nothing.
     let rows = row(1, &["Total"]) + "<row r=\"2\"><c r=\"A2\"><f>1+1</f><v>2</v></c></row>";

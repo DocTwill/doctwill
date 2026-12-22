@@ -211,29 +211,21 @@ pub(crate) fn read_biff(
 
 type XlsPackage = (Py<pyo3::types::PyBytes>, Vec<Vec<(u32, u32)>>, Vec<String>);
 
-/// An old workbook as an XLSX package, for each sheet the cells centred across those after them,
-/// and warnings. `caps` are the most sheets, cells, merged areas, annotations and bytes.
-#[pyfunction]
-pub(crate) fn xls_package(
-    py: Python<'_>,
-    data: &[u8],
-    caps: [usize; 5],
-    formulas: bool,
-) -> PyResult<XlsPackage> {
-    let [sheets, cells, merges, annotations, bytes] = caps;
-    let caps = doctwill::xls_book::Caps {
+fn caps([sheets, cells, merges, annotations, bytes]: [usize; 5]) -> doctwill::xls_book::Caps {
+    doctwill::xls_book::Caps {
         sheets,
         cells,
         merges,
         annotations,
         bytes,
-    };
-    let result = py.detach(|| {
-        doctwill::reading("xls workbook", || {
-            doctwill::xls_book::read(data, &caps, formulas)
-        })
-    });
-    match result {
+    }
+}
+
+fn package(
+    py: Python<'_>,
+    read: impl FnOnce() -> Result<doctwill::xls_book::Book, Error> + Send,
+) -> PyResult<XlsPackage> {
+    match py.detach(|| doctwill::reading("workbook", read)) {
         Ok(book) => Ok((
             pyo3::types::PyBytes::new(py, &book.package).unbind(),
             book.centered,
@@ -242,6 +234,41 @@ pub(crate) fn xls_package(
         Err(Error::Limit(name, max)) => Err(super::LimitError::new_err((name, max))),
         Err(e) => Err(super::exception(e)),
     }
+}
+
+/// An old workbook as an XLSX package, for each sheet the cells centred across those after them,
+/// and warnings. `limits` are the most sheets, cells, merged areas, annotations and bytes.
+#[pyfunction]
+pub(crate) fn xls_package(
+    py: Python<'_>,
+    data: &[u8],
+    limits: [usize; 5],
+    formulas: bool,
+) -> PyResult<XlsPackage> {
+    package(py, || {
+        doctwill::xls_book::read(data, &caps(limits), formulas)
+    })
+}
+
+/// The same for a workbook that is text, in the format that `route` told. `name` is for the sheet
+/// of a page that names none.
+#[pyfunction]
+pub(crate) fn text_package(
+    py: Python<'_>,
+    data: &[u8],
+    limits: [usize; 5],
+    formulas: bool,
+    format: &str,
+    name: &str,
+) -> PyResult<XlsPackage> {
+    let format = match format {
+        "xml" => doctwill::Format::Xml,
+        "eml" => doctwill::Format::Eml,
+        _ => doctwill::Format::Html,
+    };
+    package(py, || {
+        doctwill::workbooks::read(data, format, name, caps(limits), formulas)
+    })
 }
 
 #[pyclass]

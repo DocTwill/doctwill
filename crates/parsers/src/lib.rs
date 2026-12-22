@@ -8,10 +8,12 @@ mod data_tables;
 mod digest;
 mod display;
 mod dxf;
+mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;
 mod legacy_cad;
+mod long_sheets;
 mod odf;
 mod ods;
 mod office;
@@ -34,6 +36,7 @@ pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use digest::Digest;
 #[doc(hidden)]
+pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
@@ -101,6 +104,7 @@ mod ppt_pictures;
 mod ppt_tables;
 mod printed;
 mod properties;
+mod room;
 pub mod route;
 mod ruled;
 mod salvage;
@@ -108,10 +112,12 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_order;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
 mod text_damage;
+mod threads;
 mod to_png;
 mod tree;
 mod uncached;
@@ -284,14 +290,20 @@ fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session
                     } else {
                         text
                     };
-                    if format == Format::Md {
-                        doctwill_layout::text(out, text, true)?;
+                    let end = if format == Format::Md {
+                        let end = doctwill_layout::text(out, text, true)?;
                         properties::front_matter(out, text);
+                        end
                     } else if let Some((text, margins)) = printed::clear(text) {
-                        doctwill_layout::text(out, &text, false)?;
+                        let end = doctwill_layout::text(out, &text, false)?;
                         out.field("page_furniture", margins);
+                        end
                     } else {
-                        doctwill_layout::text(out, text, false)?;
+                        doctwill_layout::text(out, text, false)?
+                    };
+                    if let Some(end) = end {
+                        let limit = room::reached(&end.limit).ok_or(end.limit)?;
+                        room::ends_after(out, "line", end.lines, limit)?;
                     }
                 }
                 Format::Json | Format::Jsonl => {

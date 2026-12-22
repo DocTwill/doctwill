@@ -718,6 +718,76 @@ def test_notes_show_the_marks_that_the_document_sets():
         assert lines[0].startswith("Text[^") and " goes on after it[^" in lines[0]
 
 
+def test_signs_of_an_unknown_symbol_font_are_no_letters():
+    """A font that nobody has listed draws an ornament for the code of a letter, so the letter is wrong."""
+    sign = '<w:r><w:sym w:font="{}" w:char="{}"/></w:r>'
+    fonts = (
+        '<w:font w:name="Ornaments"><w:charset w:val="02"/></w:font>'
+        '<w:font w:name="Letters"><w:charset w:val="00"/></w:font>'
+    )
+    body = paragraph(run("Berg") + sign.format("Ornaments", "F072") + run(" und Tal"))
+    body += paragraph(
+        run("Not in the table") + sign.format("Elsewhere &amp; Co", "f041").replace("/>", "></w:sym>")
+    )
+    body += paragraph(run("Known: ") + sign.format("Symbol", "F061") + sign.format("Wingdings", "F0FC"))
+    body += paragraph(run("A font of letters: ") + sign.format("Letters", "F041"))
+    body += paragraph(run("A code of its own: ") + sign.format("Ornaments", "2192"))
+    # The code of a bullet in Symbol is one of its own signs here, but a blank is a blank in every font.
+    body += paragraph(
+        run("Two") + sign.format("Ornaments", "F020") + sign.format("Ornaments", "F0B7") + run("words")
+    )
+    body += table([paragraph(run("Cell") + sign.format("Ornaments", "F042"))])
+    note = f'<w:footnote w:id="1">{paragraph(run("Note") + sign.format("Ornaments", "F043"))}</w:footnote>'
+    doc = read(word(body + paragraph(run("End") + reference("footnote", 1)), fontTable=fonts, footnotes=note))
+    text = doc.content
+    assert "Berg und Tal" in text and "Not in the table\n" in text
+    assert "Known: α✓" in text and "A font of letters: A" in text and "A code of its own: →" in text
+    assert "Two words" in text and "| Cell |" in text and "[^1]: Note\n" in text + "\n"
+    [notice] = [said for said in doc.warnings if "symbol fonts" in said]
+    assert "Elsewhere & Co, Ornaments" in notice and "Letters" not in notice
+
+
+def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
+    """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
+
+    def drawn(font, text, more="", names='w:ascii="{0}" w:hAnsi="{0}"'):
+        fonts = f"<w:rFonts {names.format(font)}/>"
+        return f"<w:r><w:rPr>{fonts}{more}</w:rPr><w:t>{text}</w:t></w:r>"
+
+    quotes = "WP TypographicSymbols"
+    greek = '<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr>'
+    lines = {
+        run("5 ") + drawn("Symbol", "m") + run("g"): "5 μg",
+        run("6 ") + drawn("WP MathA", "F") + run("g"): "6 µg",
+        drawn(quotes, "A") + run("NHTSA") + drawn(quotes, "=") + run("s") + drawn(quotes, "@"): "“NHTSA’s”",
+        drawn("Wingdings", "n o") + run(" Hall"): "◼ 🞏 Hall",
+        run("Below ") + drawn("WP MathA", "# 7 &lt; 8").replace(" 7 &lt; 8", ""): "Below ≤",
+        '<w:r><w:sym w:font="Monotype Sorts" w:char="F072"/></w:r>' + run(" No"): "❒ No",
+        drawn(quotes, "\uf041") + run("Code") + drawn(quotes, "\uf040"): "“Code”",
+        # The text goes on after a tab, and the change of another property says nothing of the font.
+        run("Bold ")
+        + drawn("Symbol", "a</w:t><w:tab/><w:t>b", "<w:rPrChange><w:rPr><w:b/></w:rPr></w:rPrChange>"): (
+            "Bold α\tβ"
+        ),
+        run("Google ") + drawn("Symbol", "a", '<w:rtl w:val="0"/>'): "Google α",
+        run("Sign ") + drawn("Symbol", "&lt; &amp;"): "Sign < &",
+        run("Other name ")
+        + drawn("SymbolMT", "m")
+        + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name μα",
+        # These are letters: of a font of letters, of the theme, of Arabic, and from before a change.
+        run("A ") + drawn("Symbola", "m"): "A m",
+        run("B ") + drawn("Symbol", "m", names='w:asciiTheme="minorHAnsi" w:ascii="{0}"'): "B m",
+        run("C ") + drawn("Symbol", "m", "<w:rtl/>"): "C m",
+        run("D ") + drawn("Arial", "m", f"<w:rPrChange>{greek}</w:rPrChange>"): "D m",
+        f"<w:pPr>{greek}</w:pPr>" + run("E m"): "E m",
+        run("F ") + drawn("Symbol", "é", names='w:ascii="{0}"'): "F é",
+    }
+    body = "".join(map(paragraph, lines)) + table([paragraph(run("Dose") + drawn("Symbol", "m"))])
+    doc = read(word(body))
+    assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ |\n| --- |"]
+    assert not [said for said in doc.warnings if "symbol fonts" in said]
+
+
 def test_notes_that_restart_keep_marks_of_their_own():
     first = run("First") + reference("footnote", 1)
     second = run("Second") + reference("footnote", 2) + run(" third") + reference("footnote", 3)
@@ -1160,22 +1230,21 @@ def slide_lines(*shapes, **options):
     return [line for line in read(deck("".join(shapes)), "a.pptx", **options).content.splitlines() if line]
 
 
-def test_shapes_keep_the_order_of_the_slide():
+def test_the_columns_of_a_slide_are_read_one_after_the_other():
     # Sorting by position would give Left, Right, 10, 20.
     left = [shape("Left", (0, 10, 40, 10)), shape("10", (0, 30, 40, 10))]
     right = [shape("Right", (60, 12, 40, 10)), shape("20", (60, 32, 40, 10))]
     assert slide_lines(*left, *right) == ["Left", "10", "Right", "20"]
-    assert slide_lines(group(*right), group(*left)) == ["Right", "20", "Left", "10"]
+    assert slide_lines(group(*right), group(*left)) == ["Left", "10", "Right", "20"]
     # A placeholder without a position of its own stays where it is.
     assert slide_lines(shape("Body", kind="body"), shape("Note", (0, 0, 40, 10))) == ["Body", "Note"]
 
 
-def test_a_drawing_listed_from_the_bottom_reads_from_the_top():
+def test_a_column_is_read_from_the_top_however_it_is_listed():
     words = ["Total", "12 %", "Pumps", "30 %", "Valves"]
     column = [shape(text, (0, 20 * i, 40, 15)) for i, text in enumerate(words)]
     assert slide_lines(*reversed(column)) == words
-    # One step up is no drawing: the order of the file stays.
-    assert slide_lines(*column[3:], *column[:3]) == words[3:] + words[:3]
+    assert slide_lines(*column[3:], *column[:3]) == words
 
 
 def test_every_title_and_no_hidden_shape_is_text():
