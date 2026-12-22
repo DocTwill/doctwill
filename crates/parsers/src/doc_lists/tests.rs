@@ -1,5 +1,6 @@
 //! Generate a compound Word document, including its piece table and PAPXs.
 //! No installed office suite or binary fixtures required.
+use super::records::long;
 use doctwill_core::{Document, Options};
 use std::{
     io::{Cursor, Write},
@@ -338,6 +339,27 @@ fn a_cut_override_never_falls_back_to_sequential_digits() {
     assert!(!doc.content.contains(|c: char| c.is_ascii_digit()));
     assert_eq!(lines(&doc), ["甲", "乙"]);
     assert!(doc.warnings.iter().any(|w| w.contains("list labels")));
+}
+
+#[test]
+fn a_list_table_can_count_its_levels_in_its_size_or_be_missing() {
+    let omitted = |doc: &Document| doc.warnings.iter().any(|w| w.contains("list labels"));
+    let level = || vec![lvl(1, 0, "\0.")];
+    let rows = [("One", 1, 0, false), ("Two", 1, 0, false)];
+    let doc = load(make_with(&rows, level(), &[vec![]], |doc, _| {
+        let [lists, overrides] = [0x2e2, 0x2ea].map(|at| long(doc, at).unwrap() as usize);
+        put(doc, 0x2e6, overrides - lists);
+    }));
+    assert_eq!(lines(&doc), ["1. One", "2. Two"]);
+    assert!(!omitted(&doc));
+
+    // Without lists there is no list table, only an empty table of overrides.
+    let missing = |ilfo| {
+        let rows = [("One", ilfo, 0, false)];
+        load(make_with(&rows, level(), &[], |doc, _| put(doc, 0x2e6, 0)))
+    };
+    assert!(!omitted(&missing(0)));
+    assert!(omitted(&missing(1)));
 }
 
 #[test]
