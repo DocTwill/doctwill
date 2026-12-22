@@ -73,6 +73,12 @@ fn kind(c: char) -> Option<Kind> {
     })
 }
 
+/// Whether a character is a picture: an arrow, a shape or a sign of a symbol font, but no number in a
+/// circle.
+fn picture(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2e7f}' | '\u{1f000}'..) && !c.is_alphanumeric()
+}
+
 /// The characters of the sign at the start of a text, with the blanks around it.
 pub(super) fn sign(text: &str) -> Option<usize> {
     let lead = text.chars().take_while(|c| c.is_whitespace()).count();
@@ -407,6 +413,8 @@ impl Marks {
         let all = text.chars().count();
         let (kind, skip) = match kind(c) {
             _ if letter => (Kind::Letter, all),
+            // Any picture can stand before an item. Letters, quotation marks and brackets are words.
+            None if label && text.trim().chars().eq([c]) && picture(c) => (Kind::Sign, all),
             kind => (kind?, sign(text)?),
         };
         let alone = skip >= all;
