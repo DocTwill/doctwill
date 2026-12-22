@@ -729,3 +729,22 @@ def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
     assert " ".join(links["https://example.org/office"]) == " ".join(note)
     assert links["mailto:clerk@harbour.example"] == ["clerk@harbour.example"]
     assert "for more." in plain
+
+
+
+@pytest.mark.parametrize("slope", [0.003, 0.006, 0.009])
+def test_the_rows_of_a_slanted_scan_stay_whole(tmp_path, slope):
+    """The end of a long row stands more than a third of its type below its begin."""
+    path = tmp_path / "slanted.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    rows = [["Branch", "City", "Warehouse", "Runs", "Share", "Price"]]
+    for i in range(14):
+        rows.append(
+            [f"Zone {i}", f"Port lane {i + 1}", f"W3-{i:02}", f"{1200 + 3 * i}", f"{10 + i}.25%", f"$19.{20 + i}"]
+        )
+    for i, row in enumerate(rows):
+        for x, value in zip([42, 122, 265, 361, 444, 535], row, strict=True):
+            page.drawString(x, 700 - 15 * i - slope * (x - 42), value)
+    page.save()
+    assert tables(doctwill.load(path).content) == [rows]

@@ -670,6 +670,41 @@ fn read<'a>(
     None
 }
 
+/// Joins the pieces of rows that another reading has in one line: `whole` tells whether it has these
+/// letters so. The lines of a scan are not quite level, and the end of a long one can stand below
+/// its begin.
+fn mended<'a>(
+    rows: Vec<Line<'a>>,
+    table: &mut Vec<bool>,
+    whole: impl Fn(&str) -> bool,
+) -> Vec<Line<'a>> {
+    let mut out: Vec<Line> = Vec::with_capacity(rows.len());
+    let mut inside = table.iter();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        let inside = inside.next().is_some_and(|inside| *inside);
+        let before = out
+            .last_mut()
+            .filter(|_| inside && kept.last() == Some(&true));
+        let piece = before.filter(|before| {
+            let ends = before.cells.last().zip(row.cells.first());
+            before.axis == row.axis
+                && (before.y - row.y).abs() <= 0.7 * before.em.max(row.em)
+                && ends.is_some_and(|(last, first)| last.ink.1 < first.ink.0)
+                && whole(&clean_key(&(before.string(" ") + &row.string(" "))))
+        });
+        if let Some(before) = piece {
+            before.digits |= row.digits;
+            before.cells.extend(row.cells);
+        } else {
+            out.push(row);
+            kept.push(inside);
+        }
+    }
+    *table = kept;
+    out
+}
+
 /// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
 /// letters in one line.
 fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
@@ -916,6 +951,7 @@ pub(super) fn recover(
         rows = wrapped(rows);
         bands(&rows, current, whole)?
     };
+    rows = mended(rows, &mut table, whole);
     rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
     // group only on a single table with at least three aligned columns.
@@ -1510,6 +1546,29 @@ mod tests {
             read(&rows, &known, false),
             Some((vec!["The third stays."], 2))
         );
+    }
+
+    #[test]
+    fn the_pieces_of_a_slanted_row_are_joined_if_a_reading_has_them_so() {
+        let row = |y: f32, name: &'static str, value: &'static str| {
+            [
+                printed(&[(50., 90., name), (120., 160., "4 mm")], y, 9.),
+                printed(&[(400., 430., value)], y - 5., 9.),
+            ]
+        };
+        let rows = || {
+            let rows = [row(700., "Rope", "2.04"), row(680., "Sail", "7.10")];
+            rows.into_iter().flatten().collect::<Vec<_>>()
+        };
+        let texts = |rows: Vec<Line>| -> Vec<_> { rows.iter().map(|r| r.string(" ")).collect() };
+        let mut table = vec![true; 4];
+        let out = texts(mended(rows(), &mut table, |key| key == "rope4mm204"));
+        assert_eq!(out, ["Rope 4 mm 2.04", "Sail 4 mm", "7.10"]);
+        assert_eq!(table, [true; 3]);
+        // Lines around the table stay as they are painted.
+        let mut table = vec![true, false, false, true];
+        assert_eq!(texts(mended(rows(), &mut table, |_| true)).len(), 4);
+        assert_eq!(table, [true, false, false, true]);
     }
 
     #[test]
