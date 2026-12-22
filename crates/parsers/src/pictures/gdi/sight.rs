@@ -1418,6 +1418,15 @@ impl Drawing<'_> {
             scene.hidden.push(letters);
         }
     }
+    /// Mirrored letters, whose place is not known, and their background.
+    pub(super) fn unplaced(&mut self, letters: String) {
+        if self.tracing() {
+            self.curve(None);
+        } else if self.dc.opaque {
+            self.painted(None, None, None);
+        }
+        self.concealed(letters);
+    }
     /// A run of text is drawn over so many areas and its background. `body` is as long as its
     /// letters may be, and `fits` says whether the record's own rectangle holds them.
     pub(super) fn lettered(&mut self, piece: words::Piece, body: Body, fits: bool, below: usize) {
