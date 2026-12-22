@@ -17,7 +17,8 @@ _VERB = re.compile(
 )
 _STRIP = re.compile(r"[\s*_#|]+")
 _WORD = re.compile(r"[^\W_]+")
-_MARKUP = re.compile(r"<[^>]{1,200}>")
+# A `<` before anything else is text, as in `p < 0.05`.
+_MARKUP = re.compile(r"<[A-Za-z/!][^>]{0,199}>")
 _STOP = re.compile(
     r"^(?:figure|fig\.|section|chapter|part|appendix|第.+?[章節]|圖)\s*[A-Z]?\d", re.IGNORECASE
 )
@@ -26,7 +27,7 @@ _STOP = re.compile(
 def _text(block):
     text = block.text[:384]
     if text.startswith("<table"):
-        text = re.sub(r"<[^>]+>", " ", text)
+        text = _MARKUP.sub(" ", text)
     return _STRIP.sub(" ", text).strip()
 
 

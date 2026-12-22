@@ -934,9 +934,10 @@ fn pipe_fields(line: &str) -> Vec<&str> {
     fields
 }
 
-/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`.
+/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`. It writes a
+/// reference only where the bare sign could be markup, so every one of them is its own.
 /// Other backslashes are Markdown's own and stay for the inline reader.
-fn pipe_unescape(field: &str) -> Cow<'_, str> {
+pub(crate) fn pipe_unescape(field: &str) -> Cow<'_, str> {
     if !field.contains(['\\', '&', '<']) {
         return Cow::Borrowed(field);
     }
@@ -973,8 +974,9 @@ fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
     }
 }
 
-/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;`, `&gt;` and `<br> `.
-fn html_unescape(body: &str) -> String {
+/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;` and `<br> `, and `&gt;` in documents
+/// of releases before 0.3.3.
+pub(crate) fn html_unescape(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     while let Some(at) = rest.find(['&', '<']) {
