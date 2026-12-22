@@ -155,24 +155,31 @@ pub(super) fn apart(name: String) -> String {
     }
 }
 
-/// A name, an address, and what else there is to say about the cells. Where there are words for
-/// them, the address is an aside. For an unnamed cross-sheet range with row/column labels, keep
-/// the sheet name outside the aside so search can still find the referenced sheet.
-fn compose(name: Option<String>, written: &str, extent: Option<String>) -> String {
-    let name = name.map(|s| apart(whole(&s)));
+/// A name, an address, and what else there is to say about the cells: the text next to those
+/// without a name, and what their rows and columns are called. Where there are words for them, the
+/// address is an aside. For an unnamed cross-sheet range with row/column labels, keep the sheet
+/// name outside the aside so search can still find the referenced sheet.
+fn compose(
+    name: Option<String>,
+    written: &str,
+    landmark: Option<(&str, String)>,
+    extent: Option<String>,
+) -> String {
     let extent = extent.map(|s| whole(&s));
-    match (name, extent) {
-        (Some(name), Some(extent)) => {
-            format!("{name} ({}{extent})", aside(&format!("{written}: ")))
-        }
-        (Some(name), None) => name + &aside(&format!(" ({written})")),
-        (None, Some(extent)) => match written.rsplit_once('!') {
-            Some((sheet, cells)) => {
-                format!("{sheet}{} ({extent})", aside(&format!("!{cells}")))
-            }
-            None => aside(&format!("{written} (")) + &extent + &aside(")"),
-        },
-        (None, None) => written.to_owned(),
+    if let Some(name) = name.map(|s| apart(whole(&s))) {
+        return match extent {
+            Some(extent) => format!("{name} ({}{extent})", aside(&format!("{written}: "))),
+            None => name + &aside(&format!(" ({written})")),
+        };
+    }
+    let landmark =
+        landmark.map(|(side, words)| format!("{}“{}”", aside(&format!("{side} ")), whole(&words)));
+    let about: Vec<_> = landmark.into_iter().chain(extent).collect();
+    let about = about.join("; ");
+    match written.rsplit_once('!') {
+        _ if about.is_empty() => written.to_owned(),
+        Some((sheet, cells)) => format!("{sheet}{} ({about})", aside(&format!("!{cells}"))),
+        None => aside(&format!("{written} (")) + &about + &aside(")"),
     }
 }
 
@@ -370,6 +377,9 @@ struct Speaker<'s, 'a> {
     group: Group<'a>,
     /// What all results are called.
     own: Name,
+    /// How many inputs came with what stands next to them, or nothing where that makes a sentence
+    /// too long.
+    near: Option<usize>,
 }
 
 impl<'a> Calculations<'a> {
@@ -644,6 +654,27 @@ impl Speaker<'_, '_> {
         some((from..=to).map(name), (to - from) as usize + 1, last, most)
     }
 
+    /// Whether a reference moves over rows and over columns, and the last cell that it moves to.
+    fn moved(&self, first: Corner, last: Corner) -> ([bool; 2], Position) {
+        let [rows, columns] = self.moves();
+        let moves = |a: Option<Axis>, b: Option<Axis>, over: bool| {
+            over && [a, b].iter().flatten().any(|axis| !axis.fixed)
+        };
+        let down = moves(first.row, last.row, rows);
+        let right = moves(first.column, last.column, columns);
+        let (_, to) = span(first, last);
+        let Group {
+            first: own,
+            last: end,
+            ..
+        } = self.group;
+        let end = (
+            (to.0 + if down { end.0 - own.0 } else { 0 }).min(LAST_ROW),
+            (to.1 + if right { end.1 - own.1 } else { 0 }).min(LAST_COLUMN),
+        );
+        ([down, right], end)
+    }
+
     /// The name of a cell or an area, and those of its rows and columns. Of a formula that was
     /// copied over several rows no row is the only one, so that only the column has a name.
     ///
@@ -657,23 +688,8 @@ impl Speaker<'_, '_> {
         through: bool,
     ) -> (Name, Option<String>) {
         let labels = self.all.labels;
-        let [rows, columns] = self.moves();
-        let moves = |a: Option<Axis>, b: Option<Axis>, over: bool| {
-            over && [a, b].iter().flatten().any(|axis| !axis.fixed)
-        };
-        let down = moves(first.row, last.row, rows);
-        let right = moves(first.column, last.column, columns);
         let (from, to) = span(first, last);
-        // The last cells that the reference moves to.
-        let Group {
-            first: own,
-            last: end,
-            ..
-        } = self.group;
-        let (row, column) = (
-            (to.0 + if down { end.0 - own.0 } else { 0 }).min(LAST_ROW),
-            (to.1 + if right { end.1 - own.1 } else { 0 }).min(LAST_COLUMN),
-        );
+        let ([down, right], (row, column)) = self.moved(first, last);
         if from == to {
             let name = labels.name(sheet, from.0, from.1);
             let name = name.common(&labels.name(sheet, row, column));
@@ -725,15 +741,23 @@ impl Speaker<'_, '_> {
         }
         let about = (!about.is_empty()).then(|| whole(&about.join("; ")));
         let name = self.own.say();
-        let covers = match (&name, &about) {
-            (Some(name), Some(about)) => {
+        let landmark = match name {
+            Some(_) => None,
+            None => (self.all.labels).landmark(self.sheet, first, self.group.end()),
+        };
+        let covers = match (&name, &landmark, &about) {
+            (Some(name), _, Some(about)) => {
                 let from = apart(whole(name)).len();
                 from..from + about.len() + " ()".len()
+            }
+            (None, Some((_, words)), Some(about)) => {
+                let from = whole(words).len() + "“”".len();
+                from..from + about.len() + "; ".len()
             }
             _ => 0..0,
         };
         let written = self.written(None, &range(first, self.group.end()));
-        (compose(name, &written, about), covers)
+        (compose(name, &written, landmark, about), covers)
     }
 
     fn expression(&self) -> &str {
@@ -834,7 +858,11 @@ impl Speaker<'_, '_> {
             own: self.own.clone(),
             ..*self
         };
-        if let Some(said) = words::say(self.expression(), &mut namer) {
+        let mut said = words::say(self.expression(), &mut namer);
+        if said.is_none() && namer.near.take().is_some_and(|told| told > 0) {
+            said = words::say(self.expression(), &mut namer);
+        }
+        if let Some(said) = said {
             return (format!("{subject} = {said}"), covers);
         }
         let names = inputs.iter().filter_map(|input| input.name.clone());
@@ -934,7 +962,17 @@ impl Namer for Speaker<'_, '_> {
                     true => name.behind(&self.own),
                     false => name,
                 };
-                compose(name.say(), &place, about)
+                let name = name.say();
+                let landmark = match (&name, self.near) {
+                    (None, Some(told)) => {
+                        let (_, end) = self.moved(first, last);
+                        let found = self.all.labels.landmark(on, from, end);
+                        self.near = Some(told + usize::from(found.is_some()));
+                        found
+                    }
+                    _ => None,
+                };
+                compose(name, &place, landmark, about)
             }
             Target::Hidden => format!("{place} (hidden)"),
             Target::Else => place,
@@ -1150,6 +1188,7 @@ impl<'a> Calculations<'a> {
                 row: name.row.filter(|_| first.0 == last.0),
                 column: name.column.filter(|_| first.1 == last.1),
             },
+            near: Some(0),
         }
     }
 
@@ -1618,10 +1657,28 @@ mod tests {
     #[test]
     fn an_address_is_an_aside_where_the_sheet_has_words() {
         let told = |name: Option<&str>, extent: Option<&str>| {
-            let said = compose(name.map(String::from), "B2:B9", extent.map(String::from));
+            let said = compose(
+                name.map(String::from),
+                "B2:B9",
+                None,
+                extent.map(String::from),
+            );
             (whole(&said), brief(&said))
         };
         let both = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let beside = |extent: Option<&str>| {
+            let landmark = Some(("below", "Speed".to_owned()));
+            let said = compose(None, "B2:B9", landmark, extent.map(String::from));
+            (whole(&said), brief(&said))
+        };
+        assert_eq!(beside(None), both("B2:B9 (below “Speed”)", "“Speed”"));
+        assert_eq!(
+            beside(Some("North, South")),
+            both(
+                "B2:B9 (below “Speed”; North, South)",
+                "“Speed”; North, South"
+            )
+        );
         assert_eq!(told(Some("Cost"), None), both("Cost (B2:B9)", "Cost"));
         assert_eq!(told(None, Some("a, b")), both("B2:B9 (a, b)", "a, b"));
         assert_eq!(told(None, None), both("B2:B9", "B2:B9"));
