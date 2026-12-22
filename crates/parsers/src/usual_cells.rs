@@ -861,7 +861,7 @@ mod tests {
     }
 
     /// `@` is the place of the cell, `#` a style and `$` a shared text.
-    const CELLS: [&str; 34] = [
+    const CELLS: [&str; 37] = [
         r##"<c r="@"/>"##,
         r##"<c r="@" s="#"/>"##,
         r##"<c r="@" s="#"></c>"##,
@@ -874,6 +874,9 @@ mod tests {
         r##"<c r="@" s="#"><v>123456789012345678901234567890.12345678901234567890e-12</v></c>"##,
         r##"<c r="@" s="99999"><v>3</v></c>"##,
         r##"<c r="@"><v></v></c>"##,
+        r##"<c r="@" s="#"><v/></c>"##,
+        r##"<c r="@" t="str"><f ca="1"/><v /></c>"##,
+        r##"<c r="@" t="str"><v xml:space="preserve"> a </v></c>"##,
         r##"<c r="@" t="s"><v>$</v></c>"##,
         r##"<c r="@" s="#" t="s"><v>$</v></c>"##,
         r##"<c r="@" s="#" t="s"><v>$</v></c>"##,

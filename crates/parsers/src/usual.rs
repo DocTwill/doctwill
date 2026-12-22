@@ -259,6 +259,19 @@ impl<'a> Rest<'a> {
         self.tag(b"</", name).then_some((text, kept))
     }
 
+    /// Takes the tag of a value if it comes next. Whether nothing stands in the element.
+    #[inline(always)]
+    fn value(&mut self) -> Option<Option<bool>> {
+        if self.tag(b"<", b"v>") {
+            return Some(Some(false));
+        }
+        if !self.tag(b"<", b"v") {
+            return Some(None);
+        }
+        while self.attribute()?.is_some() {}
+        self.close().map(Some)
+    }
+
     #[inline(always)]
     fn cell(&mut self) -> Option<Cell<'a>> {
         self.blanks();
@@ -309,8 +322,8 @@ impl<'a> Rest<'a> {
         if let Kind::Inline(_) = cell.kind {
             let (text, kept) = self.plain(b"is>")?;
             (cell.value, cell.kind) = (Some(text), Kind::Inline(kept));
-        } else if self.tag(b"<", b"v>") {
-            let text = self.text()?;
+        } else if let Some(empty) = self.value()? {
+            let text = if empty { "" } else { self.text()? };
             let fits = match cell.kind {
                 Kind::Number => number(text),
                 Kind::Shared => digits(text),
@@ -318,7 +331,7 @@ impl<'a> Rest<'a> {
                 Kind::Error => !text.contains(['&', '\r']),
                 Kind::Text | Kind::Inline(_) => known(text),
             };
-            if !(fits || text.is_empty()) || !self.tag(b"</", b"v>") {
+            if !(fits || text.is_empty()) || !(empty || self.tag(b"</", b"v>")) {
                 return None;
             }
             cell.value = Some(text);
@@ -570,6 +583,12 @@ mod tests {
                 b7(|c| (c.style, c.rich, c.value) = (Some(0), Some("3"), Some("-1.5e+3"))),
             ),
             (r#"<c><v></v></c>"#, cell(None, b"", |c| c.value = Some(""))),
+            (r#"<c><v/></c>"#, cell(None, b"", |c| c.value = Some(""))),
+            (r#"<c><v /></c>"#, cell(None, b"", |c| c.value = Some(""))),
+            (
+                r#"<c><v xml:space="preserve">1</v></c>"#,
+                cell(None, b"", |c| c.value = Some("1")),
+            ),
         ] {
             let size = xml.len();
             let found = super::cell(xml.as_bytes(), b"");
