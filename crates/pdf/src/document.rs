@@ -19723,6 +19723,16 @@ impl PdfDocument {
         map
     }
 
+    /// The colour-space map of one resource scope, built for its first picture
+    /// and shared by the others: a page can place tens of thousands of them.
+    fn scope_color_spaces<'c>(
+        &self,
+        scope: &'c std::cell::OnceCell<crate::extractors::images::ColorSpaceMap>,
+        resources: Option<&Object>,
+    ) -> &'c crate::extractors::images::ColorSpaceMap {
+        scope.get_or_init(|| std::sync::Arc::new(self.build_color_space_map(resources)))
+    }
+
     /// Enumerate images on a page without decompressing any stream (Phase 1).
     ///
     /// Walks the page content stream once and reads image metadata (dimensions,
@@ -19773,7 +19783,8 @@ impl PdfDocument {
         };
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
-        let cs_map = self.build_color_space_map(resources.as_ref());
+        let scope = std::cell::OnceCell::new();
+        let cs_map = self.scope_color_spaces(&scope, resources.as_ref());
 
         // Pre-resolve the XObject dictionary once
         let xobject_dict = if let Some(ref res) = resources {
@@ -19828,6 +19839,7 @@ impl PdfDocument {
                             &name,
                             xobj_dict_map,
                             resources.as_ref(),
+                            &scope,
                             ctm,
                             &mut paint_order,
                             &mut xobject_stack,
@@ -19842,7 +19854,7 @@ impl PdfDocument {
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
                     if let Some(handle) =
-                        image_handle_from_inline(self, &dict, data, ctm, paint_order, &cs_map)
+                        image_handle_from_inline(self, &dict, data, ctm, paint_order, cs_map)
                     {
                         handles.push(handle);
                         paint_order += 1;
@@ -19866,6 +19878,7 @@ impl PdfDocument {
         name: &str,
         xobject_dict: &std::collections::HashMap<String, Object>,
         resources: Option<&Object>,
+        scope: &std::cell::OnceCell<crate::extractors::images::ColorSpaceMap>,
         ctm: crate::content::Matrix,
         paint_order: &mut usize,
         xobject_stack: &mut Vec<crate::object::ObjectRef>,
@@ -19896,14 +19909,14 @@ impl PdfDocument {
         match subtype {
             "Image" => {
                 if let Some(ref_obj) = xobject_ref_opt {
-                    let cs_map = self.build_color_space_map(resources);
+                    let cs_map = self.scope_color_spaces(scope, resources);
                     if let Some(h) = image_handle_from_xobject(
                         self,
                         ref_obj,
                         xobj_dict,
                         ctm,
                         *paint_order,
-                        &cs_map,
+                        cs_map,
                     ) {
                         *paint_order += 1;
                         Ok(vec![h])
@@ -20052,6 +20065,7 @@ impl PdfDocument {
         let start_ctm = form_matrix.multiply(&parent_ctm);
         let mut ctm_stack = vec![start_ctm];
         let mut handles = Vec::new();
+        let scope = std::cell::OnceCell::new();
 
         for op in operators {
             match op {
@@ -20082,6 +20096,7 @@ impl PdfDocument {
                             &name,
                             xobj_d,
                             Some(&form_resources),
+                            &scope,
                             current_ctm,
                             paint_order,
                             xobject_stack,
@@ -20096,14 +20111,14 @@ impl PdfDocument {
                         .last()
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
-                    let cs_map = self.build_color_space_map(Some(&form_resources));
+                    let cs_map = self.scope_color_spaces(&scope, Some(&form_resources));
                     if let Some(h) = image_handle_from_inline(
                         self,
                         &dict,
                         data,
                         current_ctm,
                         *paint_order,
-                        &cs_map,
+                        cs_map,
                     ) {
                         handles.push(h);
                         *paint_order += 1;

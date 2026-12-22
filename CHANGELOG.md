@@ -72,6 +72,7 @@ Every format was read side by side with other readers on public files, and again
 
 - Search units name what a link says and no longer its address, and a long text is cut before a link, not inside it.
 - `ingest()` is faster in every format, most of all on large decks and old Excel files, and `load()` in most. A process needs less memory.
+- PDF pages with tens of thousands of small pictures, as design programs export them, take a fraction of the time and memory in `ingest()`.
 
 ### Compatibility
 
