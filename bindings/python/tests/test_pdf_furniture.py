@@ -933,6 +933,23 @@ def test_a_page_with_a_picture_loses_its_running_lines(tmp_path, words):
     ]
 
 
+def test_two_short_pages_that_begin_alike_keep_their_lines(tmp_path):
+    # One other page with the same line proves nothing where a page has three
+    # lines in all.
+    path = tmp_path / "tickets.pdf"
+    page = canvas(path)
+    for name in ("Anna Berg", "Carl Dahl"):
+        page.setFont("Helvetica", 12)
+        page.drawString(72, 740, "Admit one")
+        page.drawString(72, 400, name)
+        page.drawString(72, 380, "Harbour theatre, row 4")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Admit one") == 2
+    assert furniture(doc) == []
+
+
 def test_text_that_two_pages_begin_with_stays(tmp_path):
     # The place for a signature, and the title of the next item with its
     # number, stand at the top of two pages each. The pages beside them have

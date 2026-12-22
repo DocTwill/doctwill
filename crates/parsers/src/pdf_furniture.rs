@@ -1314,9 +1314,12 @@ impl Furniture {
         );
         if few || head.len() + foot.len() + 2 > rows.len() {
             // The text of the page stays, and with one or two lines of it a
-            // page shows too little to tell the others by their place.
-            head.retain(|(_, cue)| cue.proven());
-            foot.retain(|(_, cue)| cue.proven());
+            // page shows too little to tell the others by their place. One
+            // other page can begin with the same line of the text.
+            let two = margins.marks.len() < 3;
+            let proven = |cue: &Cue| cue.said || cue.counts || cue.runs && !two;
+            head.retain(|(_, cue)| proven(cue));
+            foot.retain(|(_, cue)| proven(cue));
             // A page with nothing but furniture, as one with a picture, has a
             // page number that counts on.
             let counts = head.iter().chain(&foot).any(|(_, cue)| cue.counts);
