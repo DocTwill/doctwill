@@ -101,6 +101,9 @@ pub(crate) struct Sheet {
     pub cells: Vec<Cell>,
     /// In reading order.
     pub formulas: Vec<Formula>,
+    /// Where the formulas of each row begin, from the row of the first one on, and where they end.
+    /// Nothing before the sheet is closed, or where they lie far apart.
+    begins: Vec<u32>,
     /// Cells concealed by a merge or a format, even though their row and column show.
     pub concealed: HashSet<(u32, u32)>,
     /// Merged areas in the order of their first cells.
@@ -168,10 +171,36 @@ impl Sheet {
     }
 
     pub fn formula(&self, row: u32, column: u32) -> Option<&Formula> {
-        let at = self
-            .formulas
-            .binary_search_by_key(&(row, column), |f| (f.row, f.column));
-        at.ok().map(|i| &self.formulas[i])
+        let mut formulas = self.formulas.as_slice();
+        if !self.begins.is_empty() {
+            let row = row.checked_sub(formulas[0].row)? as usize;
+            let [begin, end, ..] = self.begins.get(row..)? else {
+                return None;
+            };
+            formulas = &formulas[*begin as usize..*end as usize];
+        }
+        let at = formulas.binary_search_by_key(&(row, column), |f| (f.row, f.column));
+        at.ok().map(|i| &formulas[i])
+    }
+
+    /// Notes where the formulas of each row begin, for they are asked for cell by cell.
+    fn begin(&mut self) {
+        let place = |f: &Formula| (f.row, f.column);
+        let (Some(first), Some(last)) = (self.formulas.first(), self.formulas.last()) else {
+            return;
+        };
+        let (first, rows) = (first.row, last.row.saturating_sub(first.row) as usize + 1);
+        if rows / 8 > self.formulas.len() || !self.formulas.is_sorted_by(|a, b| place(a) < place(b))
+        {
+            return;
+        }
+        let mut begins = Vec::with_capacity(rows + 1);
+        for (i, f) in self.formulas.iter().enumerate() {
+            // Rows without any begin where the next one does.
+            begins.resize((f.row - first) as usize + 1, i as u32);
+        }
+        begins.push(self.formulas.len() as u32);
+        self.begins = begins;
     }
 
     /// The area that a cell was merged over, when it is the first cell of one.
@@ -281,6 +310,7 @@ impl Book {
                 + sheet.name.capacity()
                 + sheet.cells.capacity() * size_of::<Cell>()
                 + sheet.formulas.capacity() * size_of::<Formula>()
+                + sheet.begins.capacity() * size_of::<u32>()
                 + sheet.concealed.capacity() * size_of::<(u32, u32)>()
                 + sheet.stored.values().map(String::capacity).sum::<usize>()
                 + sheet.merged.capacity() * size_of::<Dimensions>();
@@ -446,6 +476,7 @@ impl Book {
             {
                 sheet.arrays();
             }
+            sheet.begin();
         }
         self.hidden = hidden;
         self.dates = Dates { from_1904 };
@@ -456,5 +487,91 @@ impl Book {
             .get(cell.style as usize)
             .copied()
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_formula_of_a_cell_is_found_by_its_row() {
+        let mut random = 3_u64;
+        let mut next = |below: u32| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 33) as u32 % below
+        };
+        let mut found = [0; 3];
+        for round in 0..300 {
+            let mut book = Book::new(1 << 20);
+            book.sheet("A", &Hidden::default());
+            // Dense ones, ones with many empty rows, and one that is out of order.
+            let (rows, share) = [(12, 2), (90, 40), (3000, 60)][round % 3];
+            let top = next(5);
+            let mut places: Vec<_> = (top..top + rows)
+                .flat_map(|row| (0..6).map(move |column| (row, column)))
+                .filter(|_| next(share) == 0)
+                .collect();
+            if round % 50 == 0 && places.len() > 1 {
+                places.swap(0, 1);
+            }
+            for (i, &(row, column)) in places.iter().enumerate() {
+                book.formula(row, column, &format!("={i}"), None);
+            }
+            book.close(HashMap::new(), false);
+            let sheet = &book.sheets[0];
+            let sorted = places.is_sorted();
+            found[0] += usize::from(!sheet.begins.is_empty());
+            found[1] += usize::from(sheet.begins.is_empty() && sorted && !places.is_empty());
+            found[2] += usize::from(!sorted);
+            for row in (0..top + 14).chain((0..40).map(|_| next(3100))) {
+                for column in 0..8 {
+                    let at = places.binary_search(&(row, column)).ok();
+                    let formula = sheet.formula(row, column);
+                    let told = formula.map(|formula| sheet.expression(formula).to_owned());
+                    assert_eq!(told, at.map(|at| at.to_string()), "{row} {column}");
+                }
+            }
+        }
+        assert!(found[0] > 100 && found[1] > 50 && found[2] > 0, "{found:?}");
+    }
+
+    #[test]
+    fn whole_numbers_are_written_like_any_other() {
+        let plain = |n: f64| match n.abs() >= 1e16 || (n != 0.0 && n.abs() < 1e-9) {
+            true => format!("{n:e}"),
+            false => n.to_string(),
+        };
+        let mut random = 1_u64;
+        for _ in 0..20_000 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let whole = ((random as i64) >> (random % 60)) as f64;
+            for n in [whole, whole + 0.5, whole / 100.0, f64::from_bits(random)] {
+                assert_eq!(number(n), plain(n), "{n:?}");
+            }
+        }
+        let two_53 = 9_007_199_254_740_992.0;
+        for n in [
+            0.0,
+            1.0,
+            1e3,
+            1e15,
+            two_53 - 1.0,
+            two_53,
+            two_53 + 2.0,
+            1e16,
+            1e19,
+            1e300,
+        ] {
+            assert_eq!([number(n), number(-n)], [plain(n), plain(-n)]);
+        }
+        assert_eq!([number(-0.0), number(-7.0)], ["-0", "-7"]);
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(number(n), plain(n));
+        }
     }
 }
