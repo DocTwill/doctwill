@@ -77,6 +77,7 @@ pub use powerbi::{
 };
 mod ppt95;
 mod ppt_hidden;
+mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
 mod ppt_tables;
@@ -89,6 +90,7 @@ mod sheet_media;
 mod sheet_shapes;
 mod spreadsheet;
 mod spreadsheet_links;
+mod symbol_fonts;
 mod text_damage;
 mod to_png;
 mod tree;

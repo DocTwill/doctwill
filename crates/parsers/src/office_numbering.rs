@@ -941,7 +941,7 @@ impl Lists {
 
 /// Write a counter the way its format asks for. A format without a rule here
 /// keeps its value in plain digits.
-pub(super) fn number(n: u32, format: &str) -> String {
+pub(crate) fn number(n: u32, format: &str) -> String {
     written(n, format).unwrap_or_else(|| n.to_string())
 }
 

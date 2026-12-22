@@ -1,8 +1,8 @@
 //! Elements the Markdown converter drops, flattens or splits.
 use super::{
-    Node, Words, fenced,
+    Node, Words, fenced, hidden_columns,
     html::{hashes, marks, plain},
-    numeral, row_groups,
+    lists, row_groups,
 };
 use doctwill_core::Result;
 use htmd::{
@@ -30,8 +30,8 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["div", "p"], titled)
         .add_handler(vec!["dt"], term)
         .add_handler(vec!["dd"], definition)
-        .add_handler(vec!["ol"], ordered)
-        .add_handler(vec!["li"], entry)
+        .add_handler(vec!["ol", "ul"], lists::list)
+        .add_handler(vec!["li"], lists::entry)
         .add_handler(vec!["a"], link)
         .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
@@ -39,7 +39,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
 }
 
 /// Text with its line ends and the space around them as single spaces.
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
     text.split('\n')
         .map(str::trim)
         .filter(|part| !part.is_empty())
@@ -48,7 +48,7 @@ fn line(text: &str) -> String {
 }
 
 /// Lines below the first one moved under it. Empty ones stay empty.
-fn indented(text: &str, margin: usize) -> String {
+pub(super) fn indented(text: &str, margin: usize) -> String {
     let mut result = String::with_capacity(text.len());
     for (i, line) in text.split_inclusive('\n').enumerate() {
         if i > 0 && !line.trim().is_empty() {
@@ -104,11 +104,23 @@ fn heading(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         return None;
     }
     let (signs, words) = text.split_at(hashes(&text));
-    Some(format!("\n\n{signs}{}\n\n", words.trim()).into())
+    // A heading is bold as it is.
+    let words = words.trim();
+    let bold = words
+        .strip_prefix("**")
+        .and_then(|words| words.strip_suffix("**"))
+        .filter(|words| !words.is_empty() && !words.contains("**"));
+    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)).into())
 }
 
-/// Headings that only their role tells from other paragraphs.
+/// Headings that only their role tells from other paragraphs, and entries of lists that only
+/// their style tells.
 fn titled(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    if !el.context.is_inline()
+        && let Some(entry) = lists::paragraph(handlers, el.node)
+    {
+        return Some(entry.into());
+    }
     if el.context.is_inline() || attribute(el.node, "role").as_deref() != Some("heading") {
         return handlers.fallback(el);
     }
@@ -144,56 +156,6 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
         return Some(format!("\n\n{body}\n\n").into());
     }
     Some(format!("\n: {}", indented(body, 2)).into())
-}
-
-/// A list numbered with letters or Roman numerals, backwards or with gaps.
-fn ordered(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let style = attribute(el.node, "type")
-        .filter(|style| matches!(style.as_str(), "a" | "A" | "i" | "I"))
-        .unwrap_or_default();
-    let reversed = el.node.attr("reversed").is_some();
-    let children = el.node.children();
-    let entries = || children.iter().filter(|n| n.tag_name() == Some("li"));
-    if style.is_empty() && !reversed && !entries().any(|n| n.attr("value").is_some()) {
-        return handlers.fallback(el);
-    }
-    let number = |node: &htmd::node::Node, name| attribute(node, name)?.parse::<i32>().ok();
-    let first = if reversed {
-        entries().count() as i32
-    } else {
-        1
-    };
-    let mut next = number(el.node, "start").unwrap_or(first);
-    let mut parts = vec![];
-    for child in children.iter() {
-        let Some(result) = handlers.handle(&child, Context::BLOCK) else {
-            continue;
-        };
-        let text = result.content.trim_matches('\n');
-        if child.tag_name() != Some("li") {
-            parts.extend((!text.trim().is_empty()).then(|| text.to_owned()));
-            continue;
-        }
-        let value = number(&child, "value").unwrap_or(next);
-        next = value.saturating_add(if reversed { -1 } else { 1 });
-        parts.push(if style.is_empty() {
-            let mark = format!("{value}.  ");
-            format!("{mark}{}", indented(text, mark.len()))
-        } else {
-            format!("{}. {text}", numeral(&style, value))
-        });
-    }
-    // Markdown has no labels but numbers: each such entry is a paragraph.
-    let tight = style.is_empty() && !parts.iter().any(|part| part.contains("\n\n"));
-    let gap = if tight { "\n" } else { "\n\n" };
-    Some(format!("\n\n{}\n\n", parts.join(gap)).into())
-}
-
-/// An entry without content would leave a lone bullet.
-fn entry(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
-    let result = handlers.fallback(el)?;
-    let bullet = result.content.trim_matches(['\n', ' ']) == "*";
-    (!bullet).then_some(result)
 }
 
 /// Where a link leads, unless only a script or this page knows.
@@ -561,31 +523,67 @@ fn listing(
     }
 }
 
-/// Whether a table only places the parts of a page: it has no cell with text
-/// of its own, or at most one row has columns and a cell holds several blocks.
-pub(super) fn arranges(table: &Node) -> Result<bool> {
+/// Whether a table only places the parts of a page. A browser tells it by the same signs: nothing
+/// in it is declared as data, and
+/// - no cell has text of its own, only tables or pictures without words, or
+/// - no row has two cells with something in them, so nothing stands beside anything, or
+/// - only one row has, and a cell holds several blocks.
+pub(super) fn arranges(table: &Node) -> bool {
+    // Only the reader of a data table leaves out the columns that the page hides.
+    if !hidden_columns(table).is_empty() {
+        return false;
+    }
     if matches!(table.attr("role").as_deref(), Some("presentation" | "none")) {
-        return Ok(true);
+        return true;
     }
     let declared = |n: Node| matches!(n.tag(), "caption" | "thead" | "tfoot");
-    if table.number("border").is_some_and(|n| n > 0) || table.children().any(declared) {
-        return Ok(false);
-    }
-    let (mut columns, mut text, mut parts) = (0, false, false);
+    let mut declared =
+        table.number("border").is_some_and(|n| n > 0) || table.children().any(declared);
+    let (mut cells, mut heads, mut columns) = (0, 0, 0);
+    let (mut text, mut parts) = (false, false);
     for row in row_groups(table).into_iter().flatten() {
-        let mut cells = 0;
+        let mut filled = 0;
         for cell in row.children().filter(|n| !n.hidden()) {
             match cell.tag() {
-                "th" => return Ok(false),
-                "td" => cells += 1,
+                "th" => heads += 1,
+                "td" => (),
                 _ => continue,
             }
-            text = text || !cell.value(&mut vec![])?.is_empty();
+            cells += 1;
+            let own = shows(&cell, false);
+            text |= own;
+            filled += usize::from(own || shows(&cell, true));
             parts = parts || blocks(&cell, 2) > 1;
         }
-        columns += usize::from(cells > 1);
+        columns += usize::from(filled > 1);
+        // A header cell names what other cells hold.
+        declared |= heads > 0 && cells > heads;
+        if cells > 1 && declared || text && columns > 1 {
+            return false;
+        }
     }
-    Ok(!text || columns < 2 && parts)
+    cells == 1 || !declared && (!text || columns == 0 || columns == 1 && parts)
+}
+
+/// Whether anything in an element shows: words, the words of a picture, or a field. With `tables`,
+/// also in the tables inside.
+fn shows(node: &Node, tables: bool) -> bool {
+    node.children().any(|child| {
+        if let Node::Html(n) = &child
+            && let Some(text) = n.text()
+        {
+            return !text.trim().is_empty();
+        }
+        match child.tag() {
+            "" => false,
+            "table" if !tables => false,
+            _ if child.hidden() || child.copy() => false,
+            "img" | "area" | "input" | "select" | "svg" | "math" => {
+                child.value(&mut vec![]).is_ok_and(|text| !text.is_empty())
+            }
+            _ => shows(&child, tables),
+        }
+    })
 }
 
 /// Elements that begin on a line of their own.

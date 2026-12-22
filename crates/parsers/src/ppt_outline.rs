@@ -190,9 +190,10 @@ fn write(file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, path: &str, data: &[u8])
 
 /// A copy of the deck in which every outline slot holds a text atom, or `None` when each one
 /// already does or the file cannot be rewritten safely (encrypted, damaged): the shared reader then
-/// reads the original as before.
-pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).ok()?;
+/// reads the original as before. `stream` is the main stream of the deck.
+pub(crate) fn pad(bytes: &[u8], stream: &[u8]) -> Option<Vec<u8>> {
+    let (stream, slots) = padded(stream)?;
+    let mut file = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).ok()?;
     let (main, user) = if file.is_stream("/PP97_DUALSTORAGE/PowerPoint Document") {
         (
             "/PP97_DUALSTORAGE/PowerPoint Document",
@@ -210,9 +211,6 @@ pub(crate) fn pad(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let current = current.filter(|_| token == Some(CLEAR));
-    let (stream, slots) = padded(&read(&mut file, main)?)?;
-    drop(file);
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).ok()?;
     write(&mut file, main, &stream)?;
     if let Some(mut data) = current {
         let offset = moved(&slots, long(&data, 16)?)?;
@@ -331,6 +329,7 @@ mod tests {
         let at = directory as usize + 8;
         put(&mut stream, at, 1 | 9 << 20);
         assert!(padded(&stream).is_none());
-        assert!(pad(b"not a compound file").is_none());
+        let (stream, _) = deck(&[header(0), header(1), chars("Body")]);
+        assert!(pad(b"not a compound file", &stream).is_none());
     }
 }

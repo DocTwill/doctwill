@@ -12,18 +12,19 @@
 //! table group's cell `OfficeArtChildAnchor` rectangles (excluding `msosptLine` and
 //! zero-area border shapes), then wraps the matching contiguous IR elements (preserving
 //! `office_oxide`'s rich formatting, lists, and hyperlinks) into `Element::Table`.
+use crate::{
+    office::bullets::is_label,
+    ppt_pictures::{DeckStreams, records},
+};
 use office_oxide::{
     DocumentIR,
-    cfb::CfbReader,
     ir::{Element, InlineContent, List, Paragraph, Table, TableCell, TableRow, TextSpan},
+    ppt::PptDocument,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    io::Cursor,
-};
+use std::collections::{HashMap, HashSet};
 
 const DOCUMENT: u16 = 0x03E8;
-const SLIDE: u16 = 0x03EE;
+pub(crate) const SLIDE: u16 = 0x03EE;
 const SLIDE_PERSIST: u16 = 0x03F3;
 const SLIDE_SHOW_INFO: u16 = 0x03F9;
 const TEXT_CHARS: u16 = 0x0FA0;
@@ -66,25 +67,33 @@ struct TableSpec {
 }
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
-/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes.
-pub(crate) fn apply(bytes: &[u8], ir: &mut DocumentIR) {
-    let Some((main, current_user)) = open_streams(bytes) else {
-        return;
-    };
-    let has_tables = memchr::memmem::find(&main, &[0x9F, 0x03]).is_some();
-    let has_wordart = memchr::memmem::find(&main, &[0xC0, 0xC0]).is_some()
-        || memchr::memmem::find(&main, &[0xC0, 0x80]).is_some();
-    if !has_tables && !has_wordart {
-        return;
-    }
-    if let Some(cu) = &current_user
+/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts.
+pub(crate) fn apply(streams: &DeckStreams, deck: Option<&PptDocument>, ir: &mut DocumentIR) {
+    let (main, current_user) = (&streams.main, streams.current_user.as_deref());
+    if let Some(cu) = current_user
         && cu.len() >= 16
         && u16::from_le_bytes([cu[2], cu[3]]) == CURRENT_USER
         && u32::from_le_bytes([cu[12], cu[13], cu[14], cu[15]]) == ENCRYPTED
     {
         return;
     }
-    let slides = live_slides(&main, current_user.as_deref());
+    let live = Live::read(main, current_user);
+    if let (Some(live), Some(deck)) = (&live, deck) {
+        crate::ppt_lists::apply(live, deck, ir);
+    }
+    let has_tables = memchr::memmem::find(main, &[0x9F, 0x03]).is_some();
+    let has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
+        || memchr::memmem::find(main, &[0xC0, 0x80]).is_some();
+    if !has_tables && !has_wordart {
+        return;
+    }
+    // A minimal deck without an edit chain holds its slides at the top of the stream.
+    let slides = match &live {
+        Some(live) => live.slides().into_iter().map(|slide| slide.body).collect(),
+        None => (records(main).filter(|record| record.2 == SLIDE))
+            .map(|record| record.3)
+            .collect::<Vec<_>>(),
+    };
     for (slide_body, section) in slides.into_iter().zip(ir.sections.iter_mut()) {
         if section.hidden || slide_hidden(slide_body) {
             continue;
@@ -108,26 +117,11 @@ pub(crate) fn apply(bytes: &[u8], ir: &mut DocumentIR) {
     }
 }
 
-fn open_streams(bytes: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
-    if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
-        let cu = file
-            .open_stream_by_path("PP97_DUALSTORAGE/Current User")
-            .or_else(|_| file.open_stream("Current User"))
-            .ok();
-        Some((main, cu))
-    } else {
-        let main = file.open_stream("PowerPoint Document").ok()?;
-        let cu = file.open_stream("Current User").ok();
-        Some((main, cu))
-    }
-}
-
 fn read_u16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn read_u32(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn read_u32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -155,98 +149,129 @@ fn slide_hidden(body: &[u8]) -> bool {
     false
 }
 
-/// Resolve the live ordered `Slide` (`0x03EE`) container bodies via `CurrentUserAtom` ->
-/// `UserEditAtom` -> `PersistDirectoryAtom` -> `DocumentContainer` -> `SlideListWithText(0)`.
-/// Falls back to top-level `Slide` records for minimal decks without an edit chain.
-fn live_slides<'a>(stream: &'a [u8], current_user: Option<&[u8]>) -> Vec<&'a [u8]> {
-    if let Some(slides) = resolve_via_persist(stream, current_user) {
-        return slides;
-    }
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some((_, _, kind, body, next)) = next_record(stream, at) {
-        at = next;
-        if kind == SLIDE {
-            out.push(body);
-        }
-    }
-    out
+/// The records that the last save of a deck names. Older copies stand beside them in the stream.
+pub(crate) struct Live<'a> {
+    stream: &'a [u8],
+    /// Where each persist object stands.
+    places: HashMap<u32, usize>,
+    /// The body of the `DocumentContainer`.
+    pub(crate) document: &'a [u8],
 }
 
-fn resolve_via_persist<'a>(stream: &'a [u8], current_user: Option<&[u8]>) -> Option<Vec<&'a [u8]>> {
-    let cu = current_user?;
-    if cu.len() < 20 || read_u16(cu, 2)? != CURRENT_USER {
-        return None;
-    }
-    let mut off = read_u32(cu, 16)? as usize;
-    let mut seen = HashSet::new();
-    let mut pdirs = Vec::new();
-    let mut doc_ref = None;
-    while off != 0 && pdirs.len() < MAX_EDITS && seen.insert(off) {
-        let (_, _, kind, body, _) = next_record(stream, off)?;
-        if kind != USER_EDIT || body.len() < 20 {
-            break;
+/// An entry of a `SlideListWithTextContainer`: a slide or a master.
+pub(crate) struct Listed<'a> {
+    pub(crate) id: u32,
+    /// The type of its container and its records; nothing if the deck does not hold it.
+    pub(crate) kind: u16,
+    pub(crate) body: &'a [u8],
+    /// The records of its texts in the outline.
+    pub(crate) outline: &'a [u8],
+    place: Option<usize>,
+}
+
+impl<'a> Live<'a> {
+    /// Follow `CurrentUserAtom` -> `UserEditAtom` -> `PersistDirectoryAtom` -> `DocumentContainer`.
+    fn read(stream: &'a [u8], current_user: Option<&[u8]>) -> Option<Self> {
+        let cu = current_user?;
+        if cu.len() < 20 || read_u16(cu, 2)? != CURRENT_USER {
+            return None;
         }
-        let off_last = read_u32(body, 8)? as usize;
-        let off_pdir = read_u32(body, 12)? as usize;
-        let dref = read_u32(body, 16)?;
-        if doc_ref.is_none() {
-            doc_ref = Some(dref);
-        }
-        pdirs.push(off_pdir);
-        off = off_last;
-    }
-    let doc_ref = doc_ref?;
-    let mut persist = HashMap::new();
-    for pdir_off in pdirs.into_iter().rev() {
-        let Some((_, _, kind, body, _)) = next_record(stream, pdir_off) else {
-            continue;
-        };
-        if kind != PERSIST_DIRECTORY {
-            continue;
-        }
-        let mut at = 0;
-        while at + 4 <= body.len() {
-            let hdr = read_u32(body, at)?;
-            let pid = hdr & 0x000F_FFFF;
-            let count = (hdr >> 20) as usize;
-            at += 4;
-            if at.checked_add(count.checked_mul(4)?)? > body.len() {
+        let mut off = read_u32(cu, 16)? as usize;
+        let mut seen = HashSet::new();
+        let mut pdirs = Vec::new();
+        let mut doc_ref = None;
+        while off != 0 && pdirs.len() < MAX_EDITS && seen.insert(off) {
+            let (_, _, kind, body, _) = next_record(stream, off)?;
+            if kind != USER_EDIT || body.len() < 20 {
                 break;
             }
-            for j in 0..count {
-                let entry_off = read_u32(body, at + 4 * j)? as usize;
-                persist.insert(pid.wrapping_add(j as u32), entry_off);
+            let off_last = read_u32(body, 8)? as usize;
+            let off_pdir = read_u32(body, 12)? as usize;
+            let dref = read_u32(body, 16)?;
+            if doc_ref.is_none() {
+                doc_ref = Some(dref);
             }
-            at += 4 * count;
+            pdirs.push(off_pdir);
+            off = off_last;
         }
-    }
-    let doc_off = *persist.get(&doc_ref)?;
-    let (_, _, kind, doc_body, _) = next_record(stream, doc_off)?;
-    if kind != DOCUMENT {
-        return None;
-    }
-    let mut at = 0;
-    while let Some((_, inst, kind, body, next)) = next_record(doc_body, at) {
-        at = next;
-        if kind == SLIDE_LIST && inst == 0 {
-            let mut slides = Vec::new();
-            let mut sat = 0;
-            while let Some((_, _, skind, sbody, snext)) = next_record(body, sat) {
-                sat = snext;
-                if skind == SLIDE_PERSIST
-                    && let Some(sref) = read_u32(sbody, 0)
-                    && let Some(&soff) = persist.get(&sref)
-                    && let Some((_, _, ckind, cbody, _)) = next_record(stream, soff)
-                    && ckind == SLIDE
-                {
-                    slides.push(cbody);
+        let doc_ref = doc_ref?;
+        let mut places = HashMap::new();
+        for pdir_off in pdirs.into_iter().rev() {
+            let Some((_, _, kind, body, _)) = next_record(stream, pdir_off) else {
+                continue;
+            };
+            if kind != PERSIST_DIRECTORY {
+                continue;
+            }
+            let mut at = 0;
+            while at + 4 <= body.len() {
+                let hdr = read_u32(body, at)?;
+                let pid = hdr & 0x000F_FFFF;
+                let count = (hdr >> 20) as usize;
+                at += 4;
+                if at.checked_add(count.checked_mul(4)?)? > body.len() {
+                    break;
                 }
+                for j in 0..count {
+                    let entry_off = read_u32(body, at + 4 * j)? as usize;
+                    places.insert(pid.wrapping_add(j as u32), entry_off);
+                }
+                at += 4 * count;
             }
-            return Some(slides);
         }
+        let doc_off = *places.get(&doc_ref)?;
+        let (_, _, kind, document, _) = next_record(stream, doc_off)?;
+        (kind == DOCUMENT).then_some(Self {
+            stream,
+            places,
+            document,
+        })
     }
-    None
+
+    /// The entries of the list of slides (instance 0) or of masters (instance 1).
+    pub(crate) fn list(&self, instance: u16) -> Vec<Listed<'a>> {
+        let mut found: Vec<Listed<'a>> = Vec::new();
+        let list = records(self.document)
+            .find(|record| record.2 == SLIDE_LIST && record.1 == instance)
+            .map_or(&[][..], |record| record.3);
+        let (mut at, mut texts) = (0, 0);
+        while let Some((_, _, kind, body, next)) = next_record(list, at) {
+            if kind == SLIDE_PERSIST
+                && let Some(object) = read_u32(body, 0)
+            {
+                if let Some(last) = found.last_mut() {
+                    last.outline = &list[texts..at];
+                }
+                let place = self.places.get(&object).copied();
+                let record = place.and_then(|place| next_record(self.stream, place));
+                found.push(Listed {
+                    id: read_u32(body, 12).unwrap_or(0),
+                    kind: record.map_or(0, |record| record.2),
+                    body: record.map_or(&[], |record| record.3),
+                    outline: &[],
+                    place,
+                });
+                texts = next;
+            }
+            at = next;
+        }
+        if let Some(last) = found.last_mut() {
+            last.outline = &list[texts..at];
+        }
+        found
+    }
+
+    /// The slides in their order. An entry that names the container of an earlier one, or none as
+    /// an earlier one does, is no slide: the shared reader leaves it out too.
+    pub(crate) fn slides(&self) -> Vec<Listed<'a>> {
+        let mut seen = HashSet::new();
+        let mut slides = self.list(0);
+        slides.retain(|slide| seen.insert(slide.place));
+        for slide in slides.iter_mut().filter(|slide| slide.kind != SLIDE) {
+            slide.body = &[];
+        }
+        slides
+    }
 }
 
 fn shape_is_hidden(body: &[u8]) -> bool {
@@ -593,7 +618,9 @@ fn slide_extras(
 
 fn push_inlines_norm(out: &mut String, inlines: &[InlineContent]) {
     for item in inlines {
-        if let InlineContent::Text(span) = item {
+        if let InlineContent::Text(span) = item
+            && !is_label(span)
+        {
             push_norm(out, &span.text);
         }
     }

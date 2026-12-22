@@ -281,6 +281,7 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
             columns: width,
             headers,
             header_rows,
+            header_table: None,
             merges: vec![],
             cells,
             range: None,
