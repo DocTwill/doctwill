@@ -304,18 +304,7 @@ pub(super) fn target(href: &str) -> Option<String> {
     {
         return None;
     }
-    let mut url = String::with_capacity(href.len());
-    for c in href.chars() {
-        match c {
-            ' ' => url.push_str("%20"),
-            '(' => url.push_str("%28"),
-            ')' => url.push_str("%29"),
-            '<' => url.push_str("%3C"),
-            '>' => url.push_str("%3E"),
-            _ => url.push(c),
-        }
-    }
-    Some(url)
+    Some(doctwill_core::marks::address(&href).into_owned())
 }
 
 fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {

@@ -2447,10 +2447,9 @@ impl MarkdownOutputConverter {
             let linkified = match span.link_uri.as_deref() {
                 Some(uri) if super::is_safe_link_uri(uri) => {
                     let words = text.trim();
-                    // Modified by DocTwill: an open bracket without its partner
-                    // ends the link for a reader of Markdown (CommonMark 6.3).
-                    let uri = uri.replace(' ', "%20").replace('(', "%28");
-                    let link = format!("[{}]({})", words, uri.replace(')', "%29"));
+                    // Modified by DocTwill: a bracket or a blank of the address
+                    // would end the link for a reader of Markdown (CommonMark 6.3).
+                    let link = format!("[{words}]({})", doctwill_core::marks::address(uri));
                     // Modified by DocTwill: the spaces at the ends of the run stay
                     // outside the link, where they part its words from the words
                     // beside it ("visit [cancer.org.au](...)", not "visitcancer").

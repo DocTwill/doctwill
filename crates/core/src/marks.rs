@@ -425,7 +425,7 @@ impl Page<'_> {
                         self.put(at);
                     } else if let Some(open) = brackets.pop() {
                         let label = &text[open + 1..at];
-                        if rest.strip_prefix('(').is_some_and(address)
+                        if rest.strip_prefix('(').is_some_and(target)
                             || open == words && rest.strip_prefix(':').is_some_and(definition)
                             || label.starts_with('^')
                                 && label.len() < LABEL
@@ -717,7 +717,7 @@ fn columns_of_a_table(line: &str) -> bool {
 }
 
 /// Whether what follows `](` is an address with an optional title and the closing bracket.
-fn address(rest: &str) -> bool {
+fn target(rest: &str) -> bool {
     let blank = [' ', '\t', '\n'];
     let rest = rest.trim_start_matches(blank);
     let after = match rest.strip_prefix('<') {
@@ -1064,6 +1064,26 @@ fn first(text: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// An address as `](address)` can hold it. A blank or a bracket would end it, and a backslash before a
+/// sign would fall away.
+pub fn address(url: &str) -> Cow<'_, str> {
+    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>' | '\\') || c.is_control();
+    if !url.contains(ends) {
+        return url.into();
+    }
+    let mut out = String::with_capacity(url.len() + 8);
+    for (at, c) in url.char_indices() {
+        let sign = |next: &u8| next.is_ascii_punctuation();
+        match c {
+            '\\' if !url.as_bytes().get(at + 1).is_some_and(sign) => out.push(c),
+            c if c.is_control() => {}
+            c if ends(c) => out.push_str(&format!("%{:02X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
 /// Takes away the pairs of marks that hold nothing any more, after something between `before` and
 /// `after` was cut out. Returns what is left of `after`.
 pub fn close_up<'t>(before: &mut String, mut after: &'t str) -> &'t str {
@@ -1285,6 +1305,26 @@ mod tests {
             assert_eq!(lines(text), markdown);
             assert_eq!(inside(text), markdown);
             assert_eq!(crate::plain::unescape(markdown).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn an_address_ends_where_its_link_ends() {
+        for (url, written) in [
+            (
+                "https://example.org/a_b?c=*&d=[2]#e",
+                "https://example.org/a_b?c=*&d=[2]#e",
+            ),
+            ("https://example.org/a(1)", "https://example.org/a%281%29"),
+            ("an old plan.docx", "an%20old%20plan.docx"),
+            (
+                "https://example.org/<id>\r\n",
+                "https://example.org/%3Cid%3E",
+            ),
+            // A backslash before a letter stays one for each reader.
+            (r"C:\plans\_old", r"C:\plans%5C_old"),
+        ] {
+            assert_eq!(address(url), written);
         }
     }
 

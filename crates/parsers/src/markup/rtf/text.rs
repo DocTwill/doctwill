@@ -2,6 +2,7 @@
 //! instructions and the marks of a run.
 use doctwill_core::{
     emphasis::{self, Part},
+    marks,
     scripts::Script,
 };
 use std::borrow::Cow;
@@ -266,7 +267,12 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
                 if size > room {
                     return None;
                 }
-                emphasis::wrap(&mut parts, from, "[", format!("]({})", address(target)));
+                emphasis::wrap(
+                    &mut parts,
+                    from,
+                    "[",
+                    format!("]({})", marks::address(target)),
+                );
             }
         }
         if size > room {
@@ -308,21 +314,6 @@ fn shown(runs: &[Run], at: usize) -> emphasis::Look {
 fn leads(shown: &str, target: &str) -> bool {
     let bare = target.strip_prefix("mailto:").unwrap_or(target);
     !shown.is_empty() && shown != target && shown != bare && !shown.contains('\n')
-}
-
-/// A target that the brackets of a link can hold.
-fn address(target: &str) -> String {
-    let mut out = String::with_capacity(target.len());
-    for c in target.chars() {
-        match c {
-            ' ' => out.push_str("%20"),
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

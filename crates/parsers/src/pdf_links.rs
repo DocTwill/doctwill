@@ -1,6 +1,7 @@
 //! The web addresses to which the pages of a document lead.
 use super::super::pdf_upright::page_tree;
 use super::compose::Links;
+use doctwill_core::marks;
 use doctwill_pdf::{PdfDocument, object::Object};
 use regex::Regex;
 use std::borrow::Cow;
@@ -45,8 +46,7 @@ impl Annotations {
         let mut links = Links::default();
         let list = self.0.get(page).and_then(Option::as_ref);
         for (area, address) in list.map_or_else(Vec::new, |list| pdf.web_links(list)) {
-            let address = address.replace(' ', "%20").replace('(', "%28");
-            links.add(area, address.replace(')', "%29"));
+            links.add(area, marks::address(&address).into_owned());
         }
         links
     }

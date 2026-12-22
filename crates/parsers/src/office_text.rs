@@ -684,7 +684,7 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
             let first = start + lead;
             let last = first + core.len();
             if !evident(&raw, first..last, &url) {
-                let encoded = address(&url);
+                let encoded = marks::address(&url);
                 let trailing = &span.text[lead + core.len()..];
                 let leading = &span.text[..lead];
                 let (open, close) = (marks::own("["), marks::own(&format!("]({encoded})")));
@@ -1042,17 +1042,15 @@ fn write(pieces: &[Piece]) -> String {
                 && (has_script || !evident(&raw, first..first + core.len(), url))
         });
         if let Some(url) = link {
-            emphasis::wrap(&mut parts, before, "[", format!("]({})", address(url)));
+            emphasis::wrap(
+                &mut parts,
+                before,
+                "[",
+                format!("]({})", marks::address(url)),
+            );
         }
     }
     emphasis::join(parts)
-}
-
-/// An address that the brackets of a link can hold.
-fn address(url: &str) -> String {
-    url.replace('(', "%28")
-        .replace(')', "%29")
-        .replace(' ', "%20")
 }
 
 /// A link target that a reader can follow outside the document. Bookmarks and
