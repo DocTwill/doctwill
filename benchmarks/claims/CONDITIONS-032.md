@@ -176,7 +176,9 @@ is dated where it stands.
       public files such a sentence stands only where it holds in each of the two halves.
     - **No clear lead.** Bold marks the best value of a row, whoever has it. For the words found and the words that
       are really there, the results page says "no clear lead" where the reader with the best mean does worse than the
-      next of the other readers on more files than it does better, and gives both counts.
+      next of the other readers on more files than it does better, and gives both counts. *Added on 22 December, 22:18,
+      after the scores:* the results are now given in one table for each format, in which every reader has a row, so
+      there bold marks the best value of a column. Which value is best, and all else in this rule, stays the same.
     - **Files better, worse and the same.** The results page gives these counts for the words found: per format
       against Tika, and on PDF against every reader. All other comparisons, and the counts of makers, stand on the
       pages of claims only.
