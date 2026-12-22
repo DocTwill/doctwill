@@ -12,6 +12,7 @@ from pathlib import Path
 
 from doctwill.core.base import UnsupportedFormatError
 
+from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
 from .layers import EmbeddingLayer, embedding_layers
@@ -560,7 +561,8 @@ class DocumentGraph:
                         rest = "\n".join(body_lines[consumed:])
                         if rest and measure(prefix + preamble + "\n" + rest[:1]) <= max_size // 4:
                             split_body, split_prefix = rest, prefix + preamble + "\n"
-                    for part in _split(split_body, split_prefix, max_size, measure):
+                    prose = b.kind not in LITERAL
+                    for part in _split(split_body, split_prefix, max_size, measure, sentences=prose):
                         lines.append(part)
                         members.append(b)
                         if first_row:
