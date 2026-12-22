@@ -206,27 +206,31 @@ fn simple_legacy_cjk(font: &FontInfo, bytes: &[u8]) -> Option<(String, Vec<usize
     Some((decoded, lens, enc.name()))
 }
 
-fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) {
+/// Whether the byte shows a glyph without a letter.
+fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256]) -> bool {
     let ch = table[byte as usize];
     if ch != '\0' {
         out.push(ch);
-    } else if let Some(text) = font.glyph_text(byte.into(), 0) {
+        return false;
+    }
+    if let Some(text) = font.glyph_text(byte.into(), 0) {
         // A replacement entry for a control slot is still a positioned
         // blank for layout. Suppress only its unreadable-ink diagnostic
         // when no glyph is assigned, retaining the advance in show_text.
         if byte < 32 && &*text == "\u{fffd}" {
             if let Some(blank) = font.blank_text(byte.into()) {
                 out.push_str(&blank);
-                return;
+                return false;
             }
         }
         out.extend(
             text.chars()
                 .filter(|&ch| ch >= ' ' || matches!(ch, '\t' | '\n' | '\r')),
         );
-    } else {
-        out.push('\u{fffd}');
+        return &*text == "\u{fffd}";
     }
+    out.push('\u{fffd}');
+    true
 }
 
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
@@ -2337,6 +2341,8 @@ struct TjBuffer {
     /// Codes and letters painted by a composite font, from its first Arabic
     /// glyph on, while no other evidence of shaping is known.
     painted: Vec<(u32, char)>,
+    /// The code of the last glyph without a letter.
+    unnamed: Option<u32>,
     replacement: bool,
     /// Text matrix at the start of this buffer
     start_matrix: Matrix,
@@ -2617,6 +2623,7 @@ impl TjBuffer {
             shaped: false,
             joining_forms: false,
             painted: Vec::new(),
+            unnamed: None,
             replacement: false,
             start_matrix: state.text_matrix,
             font_name: state.font_name.clone(),
@@ -3066,7 +3073,9 @@ impl TjBuffer {
                 continue;
             }
             let start = self.unicode.len();
-            append_byte(&mut self.unicode, font, byte, table);
+            if append_byte(&mut self.unicode, font, byte, table) {
+                self.unnamed = Some(byte.into());
+            }
             let n = self.unicode[start..].chars().count();
             if n > 1 {
                 Self::record_destination(
@@ -3124,7 +3133,9 @@ impl TjBuffer {
                 let table = font.get_byte_to_char_table();
                 for &byte in bytes {
                     let start = self.unicode.len();
-                    append_byte(&mut self.unicode, font, byte, table);
+                    if append_byte(&mut self.unicode, font, byte, table) {
+                        self.unnamed = Some(byte.into());
+                    }
                     Self::record_destination(
                         &self.unicode,
                         &mut self.clusters,
@@ -3147,6 +3158,9 @@ impl TjBuffer {
                     });
                 }
 
+                if value == "\u{fffd}" {
+                    self.unnamed = Some(code);
+                }
                 let start = self.unicode.len();
                 self.unicode.extend(
                     value
@@ -3758,6 +3772,9 @@ pub struct TextExtractor<'doc> {
     /// Modified by DocTwill: the runs that begin with a letter which the page
     /// paints again at its own place, by number.
     painted_again: Vec<usize>,
+    /// Modified by DocTwill: the code of each run that shows one glyph without
+    /// a letter and nothing else, by number.
+    unnamed: HashMap<usize, u32>,
     /// The raised and lowered runs of the body, found before the snap.
     raised: Option<super::raised::Scripts>,
     /// Simple Arabic runs with increasing origins, by original span number.
@@ -3870,6 +3887,7 @@ impl<'doc> TextExtractor<'doc> {
             span_fonts: Vec::new(),
             spacing_after: HashMap::new(),
             painted_again: Vec::new(),
+            unnamed: HashMap::new(),
             raised: None,
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
@@ -4737,6 +4755,7 @@ impl<'doc> TextExtractor<'doc> {
         self.span_fonts.clear();
         self.spacing_after.clear();
         self.painted_again.clear();
+        self.unnamed.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
         self.reversed_chars_runs.clear();
@@ -4752,6 +4771,7 @@ impl<'doc> TextExtractor<'doc> {
         if let (Some(doc), Some(crate::structure::McidScope::Page(page))) =
             (self.document, self.mcid_scope_stack.first())
         {
+            super::unnamed::mark(&mut self.spans, &self.unnamed, &self.span_fonts);
             let before = self.spans.len();
             doc.omit_unmapped(
                 *page as usize,
@@ -10207,6 +10227,7 @@ impl<'doc> TextExtractor<'doc> {
         };
         self.push_span(span, buffer.cached_font);
         self.keep_spacing(seq, after);
+        self.keep_unnamed(seq, buffer.unnamed);
         Ok(())
     }
 
@@ -10215,6 +10236,15 @@ impl<'doc> TextExtractor<'doc> {
     fn keep_spacing(&mut self, seq: usize, after: Option<f32>) {
         if let Some(after) = after.filter(|_| seq < self.span_fonts.len()) {
             self.spacing_after.insert(seq, after);
+        }
+    }
+
+    /// Note the code of run `seq`, the last one, if it shows one glyph without
+    /// a letter and nothing else.
+    fn keep_unnamed(&mut self, seq: usize, code: Option<u32>) {
+        let lone = |s: &TextSpan| s.sequence == seq && s.text.trim() == "\u{fffd}";
+        if let Some(code) = code.filter(|_| self.spans.last().is_some_and(lone)) {
+            self.unnamed.insert(seq, code);
         }
     }
 
@@ -12100,6 +12130,7 @@ impl<'doc> TextExtractor<'doc> {
 
                 self.push_span(span, buffer.cached_font);
                 self.keep_spacing(seq, after);
+                self.keep_unnamed(seq, buffer.unnamed);
             }
         }
         Ok(())

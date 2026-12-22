@@ -18,6 +18,7 @@ pub mod raised;
 #[cfg(test)]
 mod form_fonts;
 pub mod text;
+mod unnamed;
 pub mod warnings;
 
 pub use gap_statistics::{
