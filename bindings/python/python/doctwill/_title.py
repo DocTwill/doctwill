@@ -31,14 +31,13 @@ _SHARE = 4
 def title(doc, graph) -> str:
     """The document's title, or "" when it shows none."""
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    seen = " ".join(_plain(b.text) for b in opening).casefold()
     stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
     words = set(_WORD.findall(stated.casefold()))
     if (
         stated
         and len(stated) <= _LONGEST
         and any(not w.isdigit() for w in words)
-        and 3 * sum(w in seen for w in words) >= 2 * len(words)
+        and _borne_out(words, opening)
     ):
         return stated
     for b in opening:
@@ -46,6 +45,18 @@ def title(doc, graph) -> str:
             text = _plain(b.text)
             return text if len(text) <= _LONGEST and _named(text) else ""
     return ""
+
+
+def _borne_out(words, blocks):
+    """Whether two thirds of the words stand in the text. No word holds a space, so each stands within one
+    block, and most titles stand in the first ones."""
+    left = words
+    for b in blocks:
+        text = _plain(b.text).casefold()
+        left = [w for w in left if w not in text]
+        if 3 * (len(words) - len(left)) >= 2 * len(words):
+            return True
+    return False
 
 
 def shows(text, name):

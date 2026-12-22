@@ -34,6 +34,23 @@ def test_a_stated_title_counts_only_when_the_opening_text_bears_it_out():
         assert title(_doc(stated), graph) == "Water Use Report 2024"
 
 
+def test_two_thirds_of_a_stated_title_may_stand_in_any_blocks(monkeypatch):
+    for texts, found in (
+        (["Water", "of the", "Report"], True),
+        (["Intro", "the REPORT", "on water"], True),
+        (["Water"], False),
+        (["Wat", "er use"], False),
+        ([], False),
+    ):
+        graph = _graph(*(("text", text) for text in texts))
+        assert (title(_doc("Water Use Report"), graph) == "Water Use Report") is found, texts
+    # The blocks after those that show the title are not read.
+    read = []
+    monkeypatch.setattr("doctwill._title._plain", lambda text: read.append(text) or text)
+    graph = _graph(("heading", "Water Use Report"), *(("text", f"Line {n}") for n in range(150)))
+    assert title(_doc("Water Use Report"), graph) == "Water Use Report" and len(read) == 2
+
+
 def test_without_a_stated_title_the_opening_heading_names_the_document():
     assert title(_doc(), _graph(("heading", "Plant water manual"), ("text", "x"))) == "Plant water manual"
     assert title(_doc(), _graph(("heading", "[Plant water manual](https://example.org/m)"))) == (
