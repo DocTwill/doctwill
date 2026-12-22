@@ -252,6 +252,11 @@ impl Sheet {
 }
 
 fn number(n: f64) -> String {
+    // Whole numbers are the usual ones, and quicker to write as such. Zero can have a minus.
+    let whole = n as i64;
+    if whole != 0 && whole as f64 == n && whole.unsigned_abs() < 1 << 53 {
+        return whole.to_string();
+    }
     if n.abs() >= 1e16 || (n != 0.0 && n.abs() < 1e-9) {
         format!("{n:e}")
     } else {
