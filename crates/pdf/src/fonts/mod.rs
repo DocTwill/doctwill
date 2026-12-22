@@ -50,7 +50,8 @@ pub(crate) mod weight;
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
-pub use page_font::PageFont;
+pub(crate) use page_font::FontSets;
+pub use page_font::{FontSet, PageFont};
 
 pub use provenance::MappingProvenance;
 pub use truetype_cmap::TrueTypeCMap;

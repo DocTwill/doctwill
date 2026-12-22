@@ -424,6 +424,9 @@ struct Form {
 struct Scan<'a> {
     update: &'a Update<'a>,
     forms: HashMap<ObjectRef, Option<Rc<Form>>>,
+    /// The forms that resources name, by the object that lists them or, if they
+    /// do it themselves, by that of the resources. Many forms can share it.
+    lists: HashMap<(ObjectRef, bool), Rc<HashMap<String, Object>>>,
     /// Forms without text that runs along the side.
     flat: HashMap<ObjectRef, Option<Flat>>,
     /// Bytes searched for turned text.
@@ -447,16 +450,28 @@ fn number(value: &Object) -> Option<f32> {
 
 impl Scan<'_> {
     /// The forms that a page or form can draw, and whether it has any or fonts.
-    fn names(&self, owner: &Object) -> Option<(Rc<HashMap<String, Object>>, bool)> {
-        let resources = owner.as_dict()?.get("Resources")?;
-        let resources = self.update.pdf.resolve_object(resources).ok()?;
+    fn names(&mut self, owner: &Object) -> Option<(Rc<HashMap<String, Object>>, bool)> {
+        let pdf = self.update.pdf;
+        let own = owner.as_dict()?.get("Resources")?;
+        let resources = pdf.held(own).ok()?;
         let entries = resources.as_dict();
-        let names = entries.and_then(|entries| entries.get("XObject"));
-        let kept = names.is_some() || entries.is_some_and(|all| all.contains_key("Font"));
-        match names.and_then(|names| self.update.pdf.resolve_object(names).ok()) {
-            Some(Object::Dictionary(names)) => Some((names.into(), kept)),
-            _ => Some((Rc::default(), kept)),
+        let list = entries.and_then(|entries| entries.get("XObject"));
+        let kept = list.is_some() || entries.is_some_and(|all| all.contains_key("Font"));
+        let place = match list.and_then(Object::as_reference) {
+            Some(id) => Some((id, true)),
+            None => own.as_reference().map(|id| (id, false)),
+        };
+        if let Some(known) = place.and_then(|place| self.lists.get(&place)) {
+            return Some((Rc::clone(known), kept));
         }
+        let list = list.and_then(|list| pdf.held(list).ok());
+        let names = match list.as_deref() {
+            Some(Object::Dictionary(names)) => Rc::new(names.clone()),
+            _ => Rc::default(),
+        };
+        self.lists
+            .extend(place.map(|place| (place, Rc::clone(&names))));
+        Some((names, kept))
     }
 
     fn load(&mut self, id: ObjectRef, outer: &Content) -> Option<Rc<Form>> {
@@ -468,7 +483,7 @@ impl Scan<'_> {
         form
     }
 
-    fn form(&self, id: ObjectRef, outer: &Content) -> Option<Form> {
+    fn form(&mut self, id: ObjectRef, outer: &Content) -> Option<Form> {
         let pdf = self.update.pdf;
         if !pdf.is_form_xobject(id) {
             return None;
@@ -930,6 +945,7 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
         let mut scan = Scan {
             update: &update,
             forms: HashMap::new(),
+            lists: HashMap::new(),
             flat: HashMap::new(),
             searched: 0,
             around: Vec::new(),
