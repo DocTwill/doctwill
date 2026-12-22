@@ -72,15 +72,21 @@ The passage of a macro tells its steps in the order of the code: what each condi
 
 #### Paths of local files
 
-The folders of a path often hold the name of a person. What is written about macros, queries, SQL text, connections, formulas, defined names, rules, controls and the source ranges of charts names a local file without them: `[folder]\prices.xlsx`, or `[folder]` alone where no file is named. The overview of a workbook does the same, and so do the words that a formula or a macro takes from cells, such as the name of a row, a result or an input.
+The folders of a path often hold the name of a person. What is written about macros, queries, SQL text, connections, formulas, defined names, rules, controls and the source ranges of charts names a local file without them: `[folder]\prices.xlsx`, or `[folder]` alone where no file is named. The overview of a workbook does the same, and so do the words that a formula or a macro takes from cells, such as the name of a row or a column, a result or an input.
 
-- Local are paths with a drive letter, on a server (`\\server\share`), below `/Users`, `/home` or `~`, addresses that begin with `file:`, the folders of a person on OneDrive and SharePoint, and what stands behind a variable that names a folder of the system, such as `%USERPROFILE%` or `Environ("TEMP")`.
-- A path that is joined from pieces is followed through constants, variables, parameters, records, lists and other queries, as far as the file says what they hold.
+- Local are paths with a drive letter, on a server (`\\server\share`), below `/Users`, `/home` or `~`, addresses that begin with `file:`, the folders of a person on OneDrive and SharePoint, the names by which a query opens such folders one after the other (`{[Name="Maria"]}[Content]`), and what stands behind a variable that names a folder of the system, such as `%USERPROFILE%` or `Environ("TEMP")`.
+- A path that is joined from pieces is followed as far as the file says what they hold: in a macro through constants, variables, parameters, records and lists, in a query through its steps, its parameters and other queries, in a formula through `LET`.
 - A name that stands between folders is `[folder]` also where a macro sets it (`region = "North"`, `Array("North", "South")`, the list of a loop), even if the macro uses it for a sheet or a cell as well.
-- Folders stay that a macro names from the one of its workbook, or from one that only the run knows: `ThisWorkbook.Path & “\Slips\2026\”`.
-- What a sheet shows stays as written in the passages of its rows, notes, text boxes and hints for input, and so does the source with `include_macro_source=True`. The text of documents stays too: a link to a local file in a DOCX, a deck, a web page or a mail keeps its whole address.
+- Folders stay that a macro names from the one of its workbook, or from one that only the run knows: `ThisWorkbook.Path & “\Slips\2026\”`. So do folders behind a cell or a defined name that holds the beginning of the path: `HYPERLINK(Folder&"Slips\"&A2)`.
+- What a sheet shows stays as written in the passages of its rows, notes, text boxes and hints for input, and so does the source with `include_macro_source=True`. The formulas of `load(include_formulas=True)`, of `read_layout()` and of `convert()` to `json` and `xml` are the stored ones, with their folders. The text of documents stays too: a link to a local file in a DOCX, a deck, a web page or a mail keeps its whole address.
 
-> **Look at the passages before you share an index of files that you do not know.** The reader goes by how a path is written. Some names can remain: one in front of a piece that only the run knows (`“D:\Plan ” & year`), a last folder that is named like a file (`plan.old`), one that a macro puts into a list on its own (`names(1) = "Maria"`, `names.Add "Maria"`), pieces that a macro, a query or a formula joins from a list (`Join`, `Text.Combine`, `TEXTJOIN`), and one that takes the place of a sign (`Replace(path, "#", name)`).
+> **Look at the passages before you share an index of files that you do not know.** The reader goes by how a path is written. Some names can remain:
+>
+> - one in front of a piece that only the run knows (`"D:\Plan " & year`), and a last folder that is named like a file (`plan.old`);
+> - in a macro, one that is put into a list on its own (`names(1) = "Maria"`, `names.Add "Maria"`), that a function gives by `Select Case`, that comes out of `Join` or that takes the place of a sign (`Replace(path, "#", name)`);
+> - in a query, one in a list or a record (`{"Maria", "Karl"}`, `settings[Name]`), one by which it filters folders (`each [Name] = "Maria"`) and one in `Text.Combine`, `Text.Format` or `Text.Replace`;
+> - in a formula, one of several among which it chooses (`IF`, `CHOOSE`), and one in `TEXTJOIN` or `SUBSTITUTE`;
+> - the name of a computer whose database is read (`Sql.Database("MARIA-PC\SQLEXPRESS", "Sales")`).
 
 #### The source code of macros
 
