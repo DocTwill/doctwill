@@ -184,19 +184,22 @@ pub fn passages(
                 ..Style::default()
             };
             let pieces = titled_pieces(doc, at, &room, style)?;
-            // What the first one shows from above the table needs no passage of its own then, and
+            next = table.end_block;
+            // A table without text divides nothing, and its title stays in the text.
+            let Some(first) = pieces.first() else {
+                continue;
+            };
+            // What the first piece shows from above the table needs no passage of its own then, and
             // a title below the table none later.
-            let beside = pieces.first().map_or(&[][..], |piece| &piece.blocks);
-            let beside = beside
-                .iter()
-                .filter(|&&block| !(i..table.end_block).contains(&block));
-            below.extend(beside.clone().filter(|&&block| block > i));
-            let above: Vec<_> = beside.map(|&block| id(block)).collect();
+            let beside = first.blocks.iter().copied();
+            let beside: Vec<_> = beside.filter(|block| !(i..next).contains(block)).collect();
+            let shown: Vec<_> = beside.iter().map(|&block| id(block)).collect();
             while (result.last())
-                .is_some_and(|last| last.block_ids.iter().all(|block| above.contains(block)))
+                .is_some_and(|last| last.block_ids.iter().all(|block| shown.contains(block)))
             {
                 result.pop();
             }
+            below.extend(beside.into_iter().filter(|&block| block > i));
             boundary += 1;
             let mut area = 0;
             for piece in pieces {
@@ -219,7 +222,6 @@ pub fn passages(
             if area > 0 {
                 headings.clear();
             }
-            next = table.end_block;
             continue;
         }
         if below.contains(&i) {

@@ -154,6 +154,20 @@ def test_every_passage_of_a_long_table_shows_both_lines_of_its_title(tmp_path):
     assert len(cited) == 3
 
 
+@pytest.mark.parametrize("write", [docx, doc])
+@pytest.mark.parametrize("above", [True, False])
+def test_the_title_of_a_table_without_text_stays_in_the_text(tmp_path, write, above):
+    """Such a table is the frame of a picture. It has no passage, and its title does not cut the text."""
+    parts = [FIGURE, [["", ""]]]
+    name, data = write(TEXT, *(parts if above else parts[::-1]), TEXT)
+    path = tmp_path / name
+    path.write_bytes(data)
+    graph = doctwill.read_layout(path)
+    assert [e["type"] for e in graph.relations].count("caption") == 1
+    [result] = doctwill.ingest(path)
+    assert [chunk["text"] for chunk in result.chunks] == [f"{TEXT}\n{FIGURE}\n{TEXT}"]
+
+
 def test_the_note_of_a_table_stands_before_the_title_of_the_next(tmp_path):
     mark = '<w:r><w:footnoteReference w:id="1"/></w:r>'
     note = '<w:footnote w:id="1"><w:p><w:r><w:t>Without the ferries.</w:t></w:r></w:p></w:footnote>'

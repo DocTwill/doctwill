@@ -163,6 +163,7 @@ pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Re
     };
     let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style, above);
     let mut rows = Rows::new(table);
+    let mut filled = false;
     for (i, text) in texts.iter().enumerate() {
         if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
             filler.close();
@@ -174,11 +175,16 @@ pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Re
             text,
             cells: rows.read(text),
         };
+        filled |= row.filled().next().is_some();
         if i < filler.head.end {
             filler.head(&row);
         } else {
             filler.row(&row);
         }
+    }
+    // The frame of a picture has a title and no text.
+    if !filled {
+        return Ok(Vec::new());
     }
     filler.end();
     // In the order of the document, and groups of columns beside each other.

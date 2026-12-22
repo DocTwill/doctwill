@@ -1409,6 +1409,32 @@ fn a_table_shows_all_of_its_title_above_its_rows() {
     }
 }
 
+/// The frame of a picture is a table without text. It has no passage, so its title stays in the text.
+#[test]
+fn a_table_without_text_divides_nothing() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let frame = "<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>".to_owned();
+    let title = line("Figure 1: The harbour");
+    for part in [[frame.clone(), title.clone()], [title, frame]] {
+        let body = [line("All boats lay there."), part.concat(), line("In May.")].concat();
+        let doc = word(&body, &[]).load("frame.docx");
+        assert_eq!((doc.tables.len(), Titles::read(&doc).pairs.len()), (1, 1));
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["All boats lay there.\nFigure 1: The harbour\nIn May."]
+        );
+        let room = Room {
+            size: 1000,
+            measure: &str::len,
+            bytes: true,
+        };
+        let pieces = table_pieces(&doc, 0, &room, Style::default()).unwrap();
+        assert!(pieces.is_empty());
+    }
+}
+
 /// One chart without values that a document shows many times, each with a title.
 #[test]
 fn many_charts_without_values_and_their_titles_take_bounded_time() {

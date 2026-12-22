@@ -243,10 +243,13 @@ class DocumentGraph:
                 parents.add(ancestor)
                 ancestor = lookup[ancestor].parent
         captions = {r["source"]: lookup[r["target"]] for r in self.relations if r["type"] == "caption"}
+        # A table without text, such as the frame of a picture, has no passage, so its title stays in the text.
         captions = {
             k: v
             for k, v in captions.items()
-            if lookup[k].text and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
+            if lookup[k].text
+            and not self._blank(lookup[k])
+            and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
         # A table that the native code cuts shows the line below its title, too.
