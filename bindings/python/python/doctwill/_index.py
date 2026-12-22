@@ -19,6 +19,8 @@ GAP = "  "
 # Marks in these are syntax or data. A worksheet row names its values (`Load: 44 | Cost: 9`), and
 # there a pipe did no measurable harm.
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
+# In these `<sup>` is what the file says. In a note it is the look of a letter.
+CODED = LITERAL - {"note"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
 # A small one of these shares its passage with the text beside it (`_beside`).
 FIGURES = frozenset({"table", "chart"})
@@ -101,6 +103,8 @@ def project(packet: dict, text: str) -> str:
     text = unsigned(lettered(packet, text), headings)
     prose, rows = projections(packet)
     kind = packet.get("kind")
+    if kind == "note":
+        return _typed_scripts(text)
     # Without a kind, a line of code can look exactly like a table row.
     if kind is None or kind in LITERAL:
         return text
@@ -142,7 +146,7 @@ def passage(packet: dict) -> str:
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
     if plain == text or count_tokens(plain) <= count_tokens(text):
         return plain
-    return text if packet.get("kind") in LITERAL else _typed_scripts(text)
+    return text if packet.get("kind") in CODED else _typed_scripts(text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:

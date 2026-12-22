@@ -5,6 +5,8 @@
 //!
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
+#[path = "xls_notes.rs"]
+mod notes;
 use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
@@ -407,8 +409,8 @@ fn pictures(records: &Records, sections: &mut [Section]) {
     }
 }
 
-/// Raises and lowers the letters of a note or of a text of a chart that stand so in the file, by the
-/// text with marks. office_oxide gives it without any look.
+/// Raises and lowers the letters of a text of a chart that stand so in the file, by the text with
+/// marks. office_oxide gives it without any look.
 fn raise(paragraph: &mut Paragraph, text: &str) {
     let words = |text: &str| -> String { text.split_whitespace().collect() };
     if let [InlineContent::Text(span)] = &mut paragraph.content[..]
@@ -433,6 +435,9 @@ pub(super) struct Sheets<'a> {
     budget: Budget,
     /// For each sheet the notes that did not fit, and behind them the texts of charts.
     notes: BTreeMap<usize, (usize, room::Limit)>,
+    /// The first table of the sheet at hand, and the bytes of all notes that an index got.
+    first: usize,
+    heard: usize,
 }
 
 impl<'a> Sheets<'a> {
@@ -470,6 +475,8 @@ impl<'a> Sheets<'a> {
             looks: Looks::new(&mut records),
             budget: Budget::new(&out.limits),
             notes: BTreeMap::new(),
+            first: 0,
+            heard: 0,
             records,
         }
     }
@@ -477,10 +484,10 @@ impl<'a> Sheets<'a> {
     /// Takes out of a section what its sheet hides, apart from its cells. False when nothing of the
     /// section may be told.
     pub fn strip(&self, out: &mut Builder, index: usize, section: &mut Section) -> bool {
-        let Some(sheet) = self.book.sheets.get(index) else {
+        if index >= self.book.sheets.len() {
             self.charts(section);
             return !section.elements.is_empty();
-        };
+        }
         let shown = self.records.sheets.get(index);
         let Some((shown, true)) = shown.and_then(|shown| Some((shown, shown.open?))) else {
             match shown.and_then(|shown| shown.open) {
@@ -514,25 +521,10 @@ impl<'a> Sheets<'a> {
                 ),
             );
         }
-        let raised = shown.notes.iter().filter(|(_, text)| scripts::marked(text));
-        let raised: HashMap<_, _> = raised.map(|(cell, text)| (*cell, text)).collect();
-        section.elements.retain_mut(|element| match element {
+        section.elements.retain(|element| match element {
             Element::Table(_) => shown.unclear.is_none(),
-            // The notes of a sheet are numbered in its order.
-            Element::Endnote(note) => {
-                let Some(own) = sheet.comments.get(note.id as usize) else {
-                    return false;
-                };
-                if let Some(text) = raised.get(&(own.row, own.col))
-                    && let [Element::Paragraph(paragraph)] = &mut note.content[..]
-                {
-                    raise(paragraph, text);
-                }
-                shown.unclear.is_none()
-                    && !shown.disputed.contains(&(own.row, own.col))
-                    && !shown.row(own.row.into())
-                    && !shown.column(own.col.into())
-            }
+            // See `Sheets::notes`.
+            Element::Endnote(_) => false,
             // office_oxide says where it cut a table short. The one that is written here is whole.
             Element::Paragraph(paragraph) => !plain(paragraph).is_some_and(|text| {
                 text.starts_with('[')
@@ -574,13 +566,14 @@ impl<'a> Sheets<'a> {
         index: usize,
         write: impl FnOnce(&mut Builder) -> Result<()>,
     ) -> Result<bool> {
+        self.first = out.doc.tables.len();
         let name = self.names.get(index).map_or("", String::as_str);
         let sheets = self.records.sheets.get(index..).unwrap_or_default();
         let count = sheets.iter().filter(|sheet| sheet.open == Some(true));
         self.budget.lost.title(out, name, count.count(), write)
     }
 
-    /// Writes a note of a sheet, or a text of a chart.
+    /// Writes a text of a chart.
     pub fn beside(
         &mut self,
         out: &mut Builder,
@@ -617,8 +610,7 @@ impl<'a> Sheets<'a> {
                 let behind = || {
                     let rows = sheets[index + 1..].iter().flat_map(|sheet| &sheet.rows);
                     let cells: usize = rows.map(|cells| cells.len() + 1).sum();
-                    let more = (index..sheets.len())
-                        .map(|i| sheets[i].comments.len() + records.captions(i).visible.len() + 1);
+                    let more = (index..sheets.len()).map(|i| records.captions(i).visible.len() + 1);
                     // As many bytes as one of them takes in a file at least.
                     26 * (cells + more.sum::<usize>() - 1)
                 };

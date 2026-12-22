@@ -1103,30 +1103,49 @@ def lifted(records, text):
     return records
 
 
+def shared(*texts):
+    """The list of the texts of an old workbook, each with its runs."""
+    data = struct.pack("<II", len(texts), len(texts))
+    for text in texts:
+        runs = fonts(text)[:-1]
+        data += struct.pack("<HBH", len(bare(text)), 9, len(runs)) + bare(text).encode("utf-16-le")
+        data += b"".join(struct.pack("<HH", *run) for run in runs)
+    return 0x00FC, data
+
+
 def test_raised_text_in_the_notes_and_boxes_of_an_old_workbook(tmp_path):
     pytest.importorskip("xlwt")
     import test_old_workbooks as old
     from test_xls_shapes import box
 
-    boxed = "Area of 5 km^2^, net\r^Source: own work^"
+    boxed = "Area of 5 km^2^, *net*\r^Source: own work^"
+    texts = ["Site", "Yield, t/km^2^", "North^1^"]
     lines = [
-        *old.rows([["Dose", "Yield"], [5, 1200]]),
+        *((0x00FD, struct.pack("<HHHI", n // 2, n % 2, old.PLAIN, n)) for n in range(len(texts))),
+        old.cell(1, 1, 1200),
         *lifted(old.note(1, 1, 7, bare(SAID)), SAID),
         *lifted(box(8, bare(boxed), row=3, props=[(0x381, bare(boxed))]), boxed),
     ]
     path = tmp_path / "a.xls"
-    path.write_bytes(old.book(("Wells", 0, lines), more=FONTS))
-    note = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
-    shape = "Area of 5 km<sup>2</sup>, net  \nSource: own work"
+    path.write_bytes(old.book(("Wells", 0, lines), more=[*FONTS, shared(*texts)]))
     doc = doctwill.load(path)
-    assert doc.content.endswith(f"| 5 | 1200 |\n\n**B2 (Ann):** {note}\n\n{shape}")
+    assert doc.content == (
+        "# Wells\n\n| Site | Yield, t/km<sup>2</sup> |\n| --- | --- |\n| North<sup>1</sup> | 1200 |\n\n"
+        "Area of 5 km<sup>2</sup>, \\*net\\*  \nSource: own work"
+    )
+    assert doc.metadata["hidden_content"] == {"notes": 1}
     [result] = doctwill.ingest(path)
-    [packet] = result.chunks
-    assert packet["text"].endswith(f"**B2 (Ann):** {note}\n{shape}")
-    assert "Dose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day\nArea of 5 km2, net" in packet["index_text"]
-    assert all("<" not in unit["text"] for unit in packet.units)
+    [table, note] = result.chunks
+    assert table["text"].endswith("\nArea of 5 km<sup>2</sup>, *net*  \nSource: own work")
+    assert note["text"] == (
+        "Wells › Notes\nNorth<sup>1</sup> · Yield, t/km<sup>2</sup> (B2, Ann): "
+        "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
+    )
+    found = "North^1 · Yield, t/km2 (B2, Ann): Dose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day"
+    assert found in note["index_text"] and "Area of 5 km2, *net*" in table["index_text"]
+    assert all("<" not in unit["text"] for packet in (table, note) for unit in packet.units)
     text = doctwill.convert(path, to="text")
-    assert SAID_PLAIN in text and "Area of 5 km², net" in text and "<" not in text
+    assert "\nArea of 5 km², *net*  \nSource: own work" in text and "<" not in text
     with doctwill.read_workbook(path) as book:
         assert book.sheets[0].comments == {"B2": SAID_PLAIN}
 

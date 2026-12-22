@@ -10,20 +10,26 @@ use super::{
     numbering::{self, BULLET, CLOSE, OPEN},
 };
 use doctwill_core::{
+    emphasis::{self, Look, Part},
+    marks,
     scripts::{self, Script},
     titles::{self, Named},
 };
 use office_oxide::{
     DocumentIR,
     ir::{
-        Element, Heading, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
+        Element, Heading, Image, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
         inline_to_text,
     },
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     ops::Range,
 };
+
+/// A line break inside a paragraph.
+const BREAK: &str = "  \n";
 
 /// Whether a character draws nothing and is neither the end of a line nor a tab.
 fn is_control(c: char) -> bool {
@@ -255,6 +261,7 @@ impl Writer {
                     }
                     _ => continue,
                 };
+                let mark = marks::own(&mark);
                 *item = InlineContent::Text(TextSpan::plain(format!("{OPEN}{mark}{CLOSE}")));
             }
         }
@@ -274,15 +281,20 @@ impl Writer {
         match item {
             Element::Paragraph(p) => {
                 let label = label(&mut p.content).unwrap_or_default();
-                label + &write(&self.pieces(&p.content))
+                marks::own(&label) + &write(&self.pieces(&p.content))
             }
             Element::Heading(h) => {
                 let label = label(&mut h.content).unwrap_or_default();
-                let text = one_line(&write(&even(self.pieces(&h.content))));
+                let mut pieces = self.pieces(&h.content);
+                for piece in pieces.iter_mut().filter(|piece| piece.text == BREAK) {
+                    piece.fixed = false;
+                }
+                let text = one_line(&write(&even(pieces)));
                 if text.is_empty() {
                     return text;
                 }
-                format!("{} {label}{text}", "#".repeat(h.clamped_level() as usize))
+                let hashes = "#".repeat(h.clamped_level() as usize) + " ";
+                marks::own(&hashes) + &marks::own(&label) + &text
             }
             Element::List(list) => {
                 let alone = list.items.len() == 1 && list.items[0].nested.is_none();
@@ -296,17 +308,13 @@ impl Writer {
             }
             Element::Footnote(note) => self.note(note, false),
             Element::Endnote(note) => self.note(note, true),
-            _ => {
-                let section = Section {
-                    elements: vec![std::mem::replace(item, Element::PageBreak)],
-                    ..Default::default()
-                };
-                let ir = DocumentIR {
-                    sections: vec![section],
-                    ..Default::default()
-                };
-                ir.to_markdown().replace([OPEN, CLOSE], "")
+            Element::Image(image) => picture(image),
+            Element::TextBox(frame) => {
+                let content = frame.content.iter_mut().map(|e| self.markdown(e));
+                let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
+                content.join("\n\n")
             }
+            _ => marks::own(&rendered(std::mem::replace(item, Element::PageBreak))),
         }
     }
 
@@ -344,8 +352,13 @@ impl Writer {
             };
             let mut inner = indent.to_owned();
             if !blank || counted {
-                let line = format!("{indent}{marker}{}", content.join(" "));
-                lines.push(line.trim_end().to_owned());
+                let marker = format!("{indent}{marker}");
+                lines.push(match blank {
+                    true => marks::own(marker.trim_end()),
+                    false => (marks::own(&marker) + &content.join(" "))
+                        .trim_end()
+                        .to_owned(),
+                });
                 inner.extend(std::iter::repeat_n(' ', width));
                 number = number.saturating_add(1);
             }
@@ -353,7 +366,7 @@ impl Writer {
             while !alone && let Some(mut note) = self.called() {
                 let note = self.markdown(&mut note);
                 let filled = note.lines().filter(|line| !line.trim().is_empty());
-                lines.extend(filled.map(|line| format!("{inner}{line}")));
+                lines.extend(filled.map(|line| marks::own(&inner) + line));
             }
             if let Some(nested) = &mut item.nested {
                 self.items(nested, &inner, false, lines);
@@ -400,7 +413,7 @@ impl Writer {
                     push(&mut pieces, Style::of(span), &span.text);
                     continue;
                 }
-                InlineContent::LineBreak => "  \n".to_owned(),
+                InlineContent::LineBreak => BREAK.to_owned(),
                 InlineContent::FootnoteRef(r) => {
                     self.call(false, r.note_id);
                     self.mark(false, r.note_id)
@@ -699,13 +712,11 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
             let first = start + lead;
             let last = first + core.len();
             if !evident(&raw, first..last, &url) {
-                let encoded = url
-                    .replace('(', "%28")
-                    .replace(')', "%29")
-                    .replace(' ', "%20");
+                let encoded = address(&url);
                 let trailing = &span.text[lead + core.len()..];
                 let leading = &span.text[..lead];
-                span.text = format!("{leading}[{core}]({encoded}){trailing}");
+                let (open, close) = (marks::own("["), marks::own(&format!("]({encoded})")));
+                span.text = format!("{leading}{open}{core}{close}{trailing}");
             }
         }
         span.hyperlink = None;
@@ -716,16 +727,64 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
 
 /// A note in Markdown. Deeper lines belong to it, also those of a table or a list.
 pub(crate) fn note(mark: &str, body: &str) -> String {
-    let mut text = format!("{mark}: ");
-    for (at, line) in body.trim_start().split('\n').enumerate() {
-        text.push_str(match at {
-            0 => "",
-            _ if line.trim().is_empty() => "\n",
-            _ => "\n    ",
-        });
+    let mut text = marks::own(&format!("{mark}: "));
+    let mut above = None;
+    for line in body.trim_start().split('\n') {
+        let blank = line.trim().is_empty();
+        let words = !blank && !marks::led(line);
+        match above {
+            None => {}
+            // A reader that knows no notes takes a paragraph behind four blanks for code.
+            Some((true, true)) if words => marks::put(&mut text, BREAK),
+            Some((_, true)) if !blank => text.push_str("\n\n"),
+            _ if blank => {}
+            _ => text.push('\n'),
+        }
+        if blank {
+            above = above.map(|(words, _)| (words, true));
+            continue;
+        }
+        if above.is_some() {
+            marks::put(&mut text, "    ");
+        }
         text.push_str(line);
+        above = Some((words, false));
     }
     text
+}
+
+/// An element in the form of the shared renderer.
+fn rendered(element: Element) -> String {
+    let section = Section {
+        elements: vec![element],
+        ..Default::default()
+    };
+    let ir = DocumentIR {
+        sections: vec![section],
+        ..Default::default()
+    };
+    ir.to_markdown().replace([OPEN, CLOSE], "")
+}
+
+/// The description of a picture: the label of its address, or else lines in italics.
+fn picture(image: &mut Image) -> String {
+    let words = image.alt_text.take().unwrap_or_default();
+    let address = rendered(Element::Image(std::mem::take(image)));
+    if let Some(address) = address.strip_prefix("![]") {
+        return marks::own("![") + &one_line(&words) + &marks::own(&format!("]{address}"));
+    }
+    let look = Look {
+        italic: true,
+        ..Look::default()
+    };
+    let mut parts = Vec::new();
+    for line in words.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !parts.is_empty() {
+            parts.push(Part::Mark(BREAK.into()));
+        }
+        parts.push(Part::Words(line.into(), look));
+    }
+    emphasis::join(parts)
 }
 
 /// RTF and Word render a comment with the same label and escapes.
@@ -834,13 +893,6 @@ impl Style {
     /// Same link and script, whatever the weight and slant.
     fn continues(&self, other: &Self) -> bool {
         self.script == other.script && self.link == other.link
-    }
-    /// Same emphasis and link, whatever the script.
-    fn outer_eq(&self, other: &Self) -> bool {
-        self.bold == other.bold
-            && self.italic == other.italic
-            && self.strike == other.strike
-            && self.link == other.link
     }
 }
 
@@ -980,233 +1032,55 @@ fn shared(text: impl Iterator<Item = char>, neighbour: char) -> usize {
     bytes
 }
 
-/// What could pair up as markup within one paragraph.
-struct Marks {
-    stars: bool,
-    tildes: bool,
-    ticks: bool,
-    brackets: bool,
-    lines: bool,
-}
-
-impl Marks {
-    fn of(pieces: &[Piece]) -> Self {
-        let text = pieces.iter().filter(|p| !p.fixed).map(|p| p.text.as_str());
-        let raw = &text.collect::<String>();
-        let emphasised = pieces.iter().any(|p| p.style.bold || p.style.italic);
-        Self {
-            stars: emphasised || pairs(raw, '*'),
-            tildes: pairs(raw, '~'),
-            ticks: raw.matches('`').nth(1).is_some(),
-            brackets: ["](", "][", "]:", "[^"].iter().any(|s| raw.contains(s)),
-            lines: pieces.iter().any(|p| p.text.contains('\n')),
-        }
-    }
-}
-
-/// Whether a delimiter that can open is followed by one that can close.
-fn pairs(raw: &str, mark: char) -> bool {
-    if !raw.contains(mark) {
-        return false;
-    }
-    let mut open = false;
-    let mut before = None;
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == mark {
-            while chars.next_if_eq(&mark).is_some() {}
-            let solid = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
-            if open && solid(before) {
-                return true;
-            }
-            open |= solid(chars.peek().copied());
-        }
-        before = Some(c);
-    }
-    false
-}
-
-/// Text with the escapes that it needs where it stands.
-struct Output<'a> {
-    raw: &'a str,
-    marks: Marks,
-    text: String,
-    /// The line holds nothing but spaces so far.
-    blank: bool,
-}
-
-impl Output<'_> {
-    /// Add text that is written as it is.
-    fn push(&mut self, text: &str) {
-        self.blank = match text.rsplit_once('\n') {
-            Some((_, line)) => line.trim().is_empty(),
-            None => self.blank && text.trim().is_empty(),
-        };
-        self.text.push_str(text);
-    }
-
-    /// Add the text `between` two positions, which emphasis or a link may wrap.
-    fn escape(&mut self, between: Range<usize>, wrapped: bool, linked: bool) {
-        let raw = self.raw;
-        // The end of the last run of stars, and whether it begins with an escape.
-        let mut stars = (0, false);
-        let mut at = between.start;
-        while at < between.end {
-            // Other characters never take an escape, so a run of them is written as it is.
-            let bytes = &raw.as_bytes()[at..between.end];
-            let plain = bytes.iter().position(|&b| ESCAPED[usize::from(b)]);
-            let plain = plain.map_or(between.end, |length| at + length);
-            if plain > at {
-                self.push(&raw[at..plain]);
-                at = plain;
-                continue;
-            }
-            // Each character that may take one is a byte of ASCII.
-            let c = char::from(raw.as_bytes()[at]);
-            let rest = &raw[at + 1..];
-            let next = rest.chars().next();
-            let needed = match c {
-                '\\' => {
-                    next.is_some_and(|c| c.is_ascii_punctuation())
-                        || wrapped && at + 1 == between.end
-                }
-                '`' => self.marks.ticks,
-                '~' => self.marks.tildes,
-                '[' | ']' => linked || self.marks.brackets,
-                '|' => self.marks.lines,
-                '<' => next.is_some_and(|c| c.is_ascii_alphabetic() || "/!?".contains(c)),
-                '>' => self.blank,
-                '*' if at < stars.0 => stars.1 && self.marks.stars,
-                '*' => {
-                    let rest = rest.trim_start_matches('*');
-                    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-                    let before = self.raw[..at].chars().next_back();
-                    // Stars between spaces neither open nor close, yet they are
-                    // a bullet or a rule at the beginning of a line.
-                    let alone = space(before) && space(rest.chars().next());
-                    let first = if alone { self.blank } else { self.marks.stars };
-                    stars = (self.raw.len() - rest.len(), first);
-                    first
-                }
-                _ => false,
-            };
-            if needed {
-                self.text.push('\\');
-            }
-            self.text.push(c);
-            // None of them is a space or a line break.
-            self.blank = false;
-            at += 1;
-        }
-    }
-}
-
-/// The characters that may take an escape in Markdown text.
-const ESCAPED: [bool; 256] = {
-    let mut table = [false; 256];
-    let marks = *b"\\`~[]|<>*";
-    let mut i = 0;
-    while i < marks.len() {
-        table[marks[i] as usize] = true;
-        i += 1;
-    }
-    table
-};
-
+/// The text of a paragraph with its marks. The escapes come when the block is added.
 fn write(pieces: &[Piece]) -> String {
     let raw: String = pieces.iter().map(|p| p.text.as_str()).collect();
-    let mut out = Output {
-        raw: &raw,
-        marks: Marks::of(pieces),
-        text: String::with_capacity(raw.len()),
-        blank: true,
-    };
+    let mut parts = Vec::with_capacity(pieces.len());
     let mut at = 0;
-    let mut i = 0;
-    while i < pieces.len() {
-        let style = &pieces[i].style;
-        let grouped = !pieces[i].fixed && (style.emphasised() || style.link.is_some());
-        let mut j = i + 1;
-        if grouped {
-            while j < pieces.len() && !pieces[j].fixed && style.outer_eq(&pieces[j].style) {
-                j += 1;
-            }
-        }
-        let group = &pieces[i..j];
-        let start = at;
-        let end = start + group.iter().map(|p| p.text.len()).sum::<usize>();
-        let whole = &raw[start..end];
-        // Delimiters next to a space are not read as emphasis.
-        let core = whole.trim();
-        if pieces[i].fixed || core.is_empty() {
-            out.push(whole);
-            at = end;
-            i = j;
-            continue;
-        }
-        let first = start + whole.len() - whole.trim_start().len();
-        let last = first + core.len();
-        out.push(&raw[start..first]);
-        let url = style.link.as_deref();
-        let has_script = group.iter().any(|p| p.style.script.is_some());
-        let shown = !has_script && url.is_some_and(|url| evident(&raw, first..last, url));
-        let link = url.filter(|_| !shown);
-        let emphasis = match (style.bold, style.italic) {
-            (true, true) => "***",
-            (true, false) => "**",
-            (false, true) => "*",
-            _ => "",
-        };
-        let strike = if style.strike { "~~" } else { "" };
-        let wrapped = style.emphasised() || link.is_some();
-        if link.is_some() {
-            out.text.push('[');
-        }
-        out.text.push_str(emphasis);
-        out.text.push_str(strike);
-        let mut pos = start;
+    let groups = pieces.chunk_by(|a, b| {
+        !a.fixed && !b.fixed && a.style.link.is_some() && a.style.link == b.style.link
+    });
+    for group in groups {
+        let (start, before) = (at, parts.len());
         for piece in group {
-            let p_end = pos + piece.text.len();
-            let seg_start = pos.max(first);
-            let seg_end = p_end.min(last);
-            pos = p_end;
-            if seg_start >= seg_end {
+            at += piece.text.len();
+            let text = Cow::Borrowed(piece.text.as_str());
+            if piece.fixed {
+                parts.push(Part::Mark(text));
                 continue;
             }
+            let from = parts.len();
+            let look = Look {
+                bold: piece.style.bold,
+                italic: piece.style.italic,
+                strike: piece.style.strike,
+            };
+            parts.push(Part::Words(text, look));
             if let Some([open, close]) = piece.style.script.map(Script::tags) {
-                let seg = &raw[seg_start..seg_end];
-                let inner = seg.trim();
-                if inner.is_empty() {
-                    out.push(seg);
-                    continue;
-                }
-                let s_first = seg_start + seg.len() - seg.trim_start().len();
-                let s_last = s_first + inner.len();
-                out.push(&raw[seg_start..s_first]);
-                out.text.push_str(open);
-                out.escape(s_first..s_last, wrapped, link.is_some());
-                out.text.push_str(close);
-                out.push(&raw[s_last..seg_end]);
-            } else if shown {
-                out.push(&raw[seg_start..seg_end]);
-            } else {
-                out.escape(seg_start..seg_end, wrapped, link.is_some());
+                emphasis::wrap(&mut parts, from, open, close);
             }
         }
-        out.text.push_str(strike);
-        out.text.push_str(emphasis);
+        let whole = &raw[start..at];
+        let core = whole.trim();
+        let first = start + whole.len() - whole.trim_start().len();
+        let has_script = group.iter().any(|p| p.style.script.is_some());
+        let link = group[0].style.link.as_deref().filter(|url| {
+            !group[0].fixed
+                && !core.is_empty()
+                && (has_script || !evident(&raw, first..first + core.len(), url))
+        });
         if let Some(url) = link {
-            let url = url
-                .replace('(', "%28")
-                .replace(')', "%29")
-                .replace(' ', "%20");
-            out.text.push_str(&format!("]({url})"));
+            emphasis::wrap(&mut parts, before, "[", format!("]({})", address(url)));
         }
-        out.push(&raw[last..end]);
-        at = end;
-        i = j;
     }
-    out.text
+    emphasis::join(parts)
+}
+
+/// An address that the brackets of a link can hold.
+fn address(url: &str) -> String {
+    url.replace('(', "%28")
+        .replace(')', "%29")
+        .replace(' ', "%20")
 }
 
 /// A link target that a reader can follow outside the document. Bookmarks and
@@ -1259,99 +1133,32 @@ fn evident(raw: &str, at: Range<usize>, url: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The escapes as they were written one character at a time.
-    fn one_by_one(out: &mut Output<'_>, between: Range<usize>, wrapped: bool, linked: bool) {
-        let mut stars = (0, false);
-        for (i, c) in out.raw[between.clone()].char_indices() {
-            let at = between.start + i;
-            let rest = &out.raw[at + c.len_utf8()..];
-            let next = rest.chars().next();
-            let needed = match c {
-                '\\' => {
-                    next.is_some_and(|c| c.is_ascii_punctuation())
-                        || wrapped && at + 1 == between.end
-                }
-                '`' => out.marks.ticks,
-                '~' => out.marks.tildes,
-                '[' | ']' => linked || out.marks.brackets,
-                '|' => out.marks.lines,
-                '<' => next.is_some_and(|c| c.is_ascii_alphabetic() || "/!?".contains(c)),
-                '>' => out.blank,
-                '*' if at < stars.0 => stars.1 && out.marks.stars,
-                '*' => {
-                    let rest = rest.trim_start_matches('*');
-                    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-                    let before = out.raw[..at].chars().next_back();
-                    let alone = space(before) && space(rest.chars().next());
-                    let first = if alone { out.blank } else { out.marks.stars };
-                    stars = (out.raw.len() - rest.len(), first);
-                    first
-                }
-                _ => false,
-            };
-            if needed {
-                out.text.push('\\');
-            }
-            out.text.push(c);
-            out.blank = c == '\n' || out.blank && c.is_whitespace();
-        }
-    }
-
     #[test]
-    fn runs_of_text_take_the_escapes_of_single_characters() {
-        const PIECES: [&str; 22] = [
-            "a", "word", " ", "\n", "\t", "\u{a0}", "*", "**", "\\", "`", "~", "[", "]", "|", "<",
-            "<b", ">", "\u{e9}", "\u{4e2d}", "!", "_", "-",
-        ];
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
+    fn descriptions_and_notes_show_as_they_are() {
+        let shown = |alt: &str, url: Option<&str>| {
+            let mut image = Image {
+                alt_text: Some(alt.into()),
+                source_url: url.map(Into::into),
+                ..Default::default()
+            };
+            marks::markdown(&picture(&mut image), marks::Place::Lines).into_owned()
         };
-        for _ in 0..20_000 {
-            let mut raw = String::new();
-            for _ in 0..next() % 12 {
-                raw.push_str(PIECES[(next() % PIECES.len() as u64) as usize]);
-            }
-            let bounds: Vec<usize> = (0..=raw.len())
-                .filter(|&i| raw.is_char_boundary(i))
-                .collect();
-            let (a, b) = (
-                next() as usize % bounds.len(),
-                next() as usize % bounds.len(),
-            );
-            let between = bounds[a.min(b)]..bounds[a.max(b)];
-            let bits = next();
-            let marks = || Marks {
-                stars: bits & 1 != 0,
-                tildes: bits & 2 != 0,
-                ticks: bits & 4 != 0,
-                brackets: bits & 8 != 0,
-                lines: bits & 16 != 0,
-            };
-            let (wrapped, linked, blank) = (bits & 32 != 0, bits & 64 != 0, bits & 128 != 0);
-            let mut runs = Output {
-                raw: &raw,
-                marks: marks(),
-                text: String::new(),
-                blank,
-            };
-            let mut single = Output {
-                raw: &raw,
-                marks: marks(),
-                text: String::new(),
-                blank,
-            };
-            runs.escape(between.clone(), wrapped, linked);
-            one_by_one(&mut single, between.clone(), wrapped, linked);
-            assert_eq!(
-                (&runs.text, runs.blank),
-                (&single.text, single.blank),
-                "{raw:?} {between:?} {bits:b}"
-            );
-        }
+        assert_eq!(shown("Cover ", None), "*Cover*");
+        assert_eq!(
+            shown("A map\n\nMade by a program", None),
+            "*A map  \nMade by a program*"
+        );
+        assert_eq!(shown("p_1 * p_2*", None), r"*p_1 * p_2\**");
+        assert_eq!(
+            shown("a [b]\nc", Some("https://example.org/a.png")),
+            r"![a \[b\] c](https://example.org/a.png)"
+        );
+        let item = marks::own("- ") + "one";
+        let text = note("[^1]", &format!("First.\n\nSecond.\n\n{item}\n\nLast."));
+        assert_eq!(
+            marks::parts(&text).0,
+            "[^1]: First.  \n    Second.\n\n    - one\n\n    Last."
+        );
     }
 
     #[test]
@@ -1368,24 +1175,22 @@ mod tests {
                 })],
             })
         };
+        let mut shown = |mut item| marks::parts(&writer.markdown(&mut item)).0.into_owned();
         assert_eq!(
-            writer.markdown(&mut make("Comment ()", Some(""), "empty")),
+            shown(make("Comment ()", Some(""), "empty")),
             "**Comment:** empty"
         );
         assert_eq!(
-            writer.markdown(&mut make("comment", Some("Alice"), "doc signed")),
+            shown(make("comment", Some("Alice"), "doc signed")),
             "**Comment (Alice):** doc signed"
         );
         assert_eq!(
-            writer.markdown(&mut make("comment", Some(""), "doc empty author")),
+            shown(make("comment", Some(""), "doc empty author")),
             "**Comment:** doc empty author"
         );
+        assert_eq!(shown(make("comment", None, "doc merged")), "doc merged");
         assert_eq!(
-            writer.markdown(&mut make("comment", None, "doc merged")),
-            "doc merged"
-        );
-        assert_eq!(
-            writer.markdown(&mut make("footnote", None, "doc footnote")),
+            shown(make("footnote", None, "doc footnote")),
             "doc footnote"
         );
     }

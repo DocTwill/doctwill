@@ -14,6 +14,7 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_characters import scan
 
 
 def stream(data):
@@ -471,7 +472,7 @@ def test_only_a_short_number_is_raised_in_the_text_under_a_scan(tmp_path, size, 
         runs += [(points * scale, x, 600 + height * scale, text)]
         x += (w(text, points) + gap) * scale
     text = b"\n".join(b"BT 3 Tr /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
-    content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    content = marked(tmp_path, scan(612, 792) + b"0.5 w " + rules + b"\n" + text)
     assert content.endswith(f"Of July 7, {shown}"), content
 
 

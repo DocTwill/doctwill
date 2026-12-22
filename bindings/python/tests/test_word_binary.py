@@ -402,8 +402,7 @@ def test_notes_and_comments_of_a_word_97_file_stand_after_the_text_that_refers_t
         "[^1]: Built by the river.",
         "**Comment (Bob):** Really rye?",
         "It has two stones[^*] of granite[^i] and a wheel[^2].",
-        "[^*]: \\* One is cracked.",
-        "    It still turns.",
+        "[^*]: \\* One is cracked.  \n    It still turns.",
         "[^2]: Of oak.",
         "Nobody lives there.",
         "[^i]: After the survey.",
@@ -440,7 +439,7 @@ def test_notes_of_a_word_97_file_that_only_hidden_or_deleted_text_refers_to(tmp_
         "[^1]: SEEN two.",
         "SEEN four[^**].",
         "**Comment (Ada):** SEEN five.",
-        "[^**]: \\** SEEN six.",
+        "[^**]: ** SEEN six.",
     ]
     for texts in (passages, units):
         text = "\n".join(texts)
@@ -855,9 +854,8 @@ def test_raised_text_in_the_notes_and_comments_of_a_word_97_file(tmp_path, wide)
         "The mill stands since 1870[^1] and grinds rye with two stones[^*] of granite[^i].",
         "[^1]: It has 10<sup>3</sup> m<sup>2</sup>.\ty<sub>i</sub>",
         "**Comment (Bob):** H<sub>2</sub>O or CO<sub>2</sub>?",
-        "[^*]: \\*\xa0The 7th costs 1,234<sup>2</sup>",
-        "[^i]: See map 4<sup>b</sup> and 5<sup>a c</sup>",
-        "    56<sup>a b</sup>",
+        "[^*]: *\xa0The 7th costs 1,234<sup>2</sup>",
+        "[^i]: See map 4<sup>b</sup> and 5<sup>a c</sup>  \n    56<sup>a b</sup>",
     ]
     assert any("10<sup>3</sup> m<sup>2</sup>" in text for text in passages)
     assert any("10^3 m2" in text for text in units)
