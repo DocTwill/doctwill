@@ -333,6 +333,51 @@ def test_only_a_button_is_called_a_button(tmp_path):
     ]
 
 
+def test_a_single_sheet_tells_what_its_names_stand_for(tmp_path):
+    """No cell holds these values, so that no other passage of the only sheet can say them."""
+
+    def build(book, bold):
+        sheet = book.add_worksheet("Claims")
+        sheet.write_row("A1", ["Claim", "Amount", "Paid", "Payer", "Share"], bold)
+        for row in range(1, 6):
+            sheet.write_row(row, 0, [f"C-{row}", 900 * row])
+            sheet.write_formula(row, 2, f"=MIN(B{row + 1},Fixed_Cap)", None, 900)
+            sheet.write_formula(row, 3, "=Supplier&LEAK_name", None, "Nordwind")
+            sheet.write_formula(row, 4, f"=B{row + 1}/Total_Claims", None, 0.1)
+        sheet.write("H1", "LEAKcell")
+        sheet.set_column("H:H", None, None, {"hidden": True})
+        book.define_name("Fixed_Cap", "=5000")
+        book.define_name("Supplier", '="Nordwind  ""Traders"""')
+        book.define_name("Total_Claims", "=SUM(Claims!$B$2:$B$6)")
+        book.define_name("With_Tax", "=_xlfn.LAMBDA(_xlpm.net,_xlpm.net*1.21)")
+        book.define_name("LEAK_column", "=COUNTA(Claims!$H:$H)")
+        book.define_name("LEAK_name", "=LEAK_column+1")
+
+    doc = read(tmp_path, build)
+    (packet,) = overview(doc)
+    assert doc.chunks[0] is packet
+    names = (
+        'Named values and formulas: Fixed_Cap (=5000), Supplier (="Nordwind ""Traders"""), '
+        "Total_Claims (=SUM(Claims!$B$2:$B$6)), With_Tax (=LAMBDA(net,net*1.21))"
+    )
+    assert packet["text"] == f"Overview of the workbook: 1 sheet\n{names}"
+    (formulas,) = [p["text"] for p in doc.chunks if p["kind"] == "formula"]
+    assert "smallest of Amount (column B) and Fixed_Cap (5000)" in formulas
+    assert 'Supplier (“Nordwind "Traders"”) & LEAK_name\n' in formulas
+    assert "Amount (column B) ÷ Total_Claims (=SUM(Claims!$B$2:$B$6))" in formulas
+    whole = "\n".join(p["text"] for p in doc.chunks)
+    assert "LEAK_column" not in whole
+    assert "LEAKcell" not in whole
+
+
+def test_a_single_sheet_without_such_names_has_no_overview(tmp_path):
+    def build(book, bold):
+        book.add_worksheet("Claims").write_row("A1", ["Claim", "Amount"], bold)
+        book.define_name("Heads", "=Claims!$A$1:$B$1")
+
+    assert overview(read(tmp_path, build)) == []
+
+
 def test_named_constants_and_formulas_appear_when_visible_and_stay_out_when_hidden(tmp_path):
     def build(book, bold):
         costs(book, bold, hidden=True)

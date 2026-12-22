@@ -162,7 +162,7 @@ fn table(
             };
             let kind = match value {
                 CellValue::String(s) => bands::Value::Text(s),
-                CellValue::Number(_) if style.date() => bands::Value::Date,
+                CellValue::Number(n) if style.date() => bands::Value::Date(n.to_bits()),
                 CellValue::Number(n) => bands::Value::Number(*n),
                 _ => bands::Value::Other,
             };

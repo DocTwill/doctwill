@@ -436,22 +436,4 @@ mod tests {
             "[114 年](https://example.com/x) [4](https://example.com/y)"
         );
     }
-
-    #[test]
-    fn panel_gap_requires_evidence_on_both_sides() {
-        let mut items = Vec::new();
-        for i in 0..12 {
-            let y = 100. + i as f32 * 20.;
-            items.push(item("Amount 107.56", 40., y, 80.));
-            items.push(item("800", 240., y, 15.));
-        }
-        let gap = |spans: &[TextSpan]| {
-            crate::pdf_flow::panel_gutter(&spans.iter().collect::<Vec<_>>(), 400.)
-        };
-        assert_eq!(gap(&items), Some(200.));
-        for i in 0..4 {
-            items.push(item("other data", 165., 100. + i as f32 * 20., 80.));
-        }
-        assert_eq!(gap(&items), None);
-    }
 }

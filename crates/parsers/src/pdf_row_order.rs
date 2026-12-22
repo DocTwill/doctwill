@@ -8,6 +8,8 @@ use std::collections::HashMap;
 struct Cell {
     start: f32,
     end: f32,
+    /// Where its letters begin and end, without the blanks around them.
+    ink: (f32, f32),
     text: String,
 }
 
@@ -61,6 +63,100 @@ impl Line {
             .collect::<Vec<_>>()
             .join(divider)
     }
+}
+
+/// Where the letters of a run which starts at `x` begin and end.
+fn ink(s: &TextSpan, x: f32) -> (f32, f32) {
+    let blank = |c: &char| c.is_whitespace();
+    let n = s.text.chars().count();
+    let (first, last) = (
+        s.text.chars().take_while(blank).count(),
+        n - s.text.chars().rev().take_while(blank).count(),
+    );
+    let width = |from: usize, to: usize| match s.char_widths.get(from..to) {
+        Some(widths) if s.char_widths.len() == n => widths.iter().sum(),
+        _ => s.bbox.width * (to - from) as f32 / n as f32,
+    };
+    (x + width(0, first), x + s.bbox.width - width(last, n))
+}
+
+/// How far two stretches of a line lie over each other.
+fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
+    a.1.min(b.1) - a.0.max(b.0)
+}
+
+/// The column of each cell of the rows of a table, and how many there are.
+///
+/// Cells that stand above each other share a column. A title over two cells of
+/// another row joins none: it stands in the first one below it, and at the front
+/// if its row holds nothing else. There is no table if two cells of a row would
+/// share a column.
+fn columns(rows: &[Line]) -> Option<(Vec<Vec<usize>>, usize)> {
+    let least = |row: &Line| 0.15 * row.em;
+    // Where a cell ends and the next one of its row begins, from right to left,
+    // and then the first of these beginnings so far.
+    let mut gaps: Vec<(f32, f32)> = rows
+        .iter()
+        .flat_map(|row| row.cells.windows(2))
+        .map(|pair| (pair[0].ink.1, pair[1].ink.0))
+        .collect();
+    gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut first = f32::MAX;
+    for gap in &mut gaps {
+        first = first.min(gap.1);
+        gap.1 = first;
+    }
+    let spans_two = |cell: &Cell, least: f32| {
+        let n = gaps.partition_point(|gap| gap.0 - cell.ink.0 > least);
+        n > 0 && cell.ink.1 - gaps[n - 1].1 > least
+    };
+    let wide: Vec<Vec<bool>> = rows
+        .iter()
+        .map(|row| row.cells.iter().map(|c| spans_two(c, least(row))).collect())
+        .collect();
+    let mut inks: Vec<(f32, f32, f32)> = rows
+        .iter()
+        .zip(&wide)
+        .flat_map(|(row, wide)| {
+            row.cells
+                .iter()
+                .zip(wide)
+                .filter(|(_, wide)| !**wide)
+                .map(|(c, _)| (c.ink.0, c.ink.1, least(row)))
+        })
+        .collect();
+    inks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut columns: Vec<(f32, f32)> = vec![];
+    for (start, end, least) in inks {
+        match columns.last_mut() {
+            Some(last) if last.1 - start > least => last.1 = last.1.max(end),
+            _ => columns.push((start, end)),
+        }
+    }
+    // Every row gets all columns, so their number is limited.
+    if !(2..=96).contains(&columns.len()) {
+        return None;
+    }
+    let places = rows
+        .iter()
+        .zip(&wide)
+        .map(|(row, wide)| {
+            if matches!(wide[..], [true]) {
+                return Some(vec![0]);
+            }
+            let mut from = 0;
+            row.cells
+                .iter()
+                .map(|cell| {
+                    let at = (from..columns.len())
+                        .find(|&k| overlap(columns[k], cell.ink) > least(row))?;
+                    from = at + 1;
+                    Some(at)
+                })
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    Some((places, columns.len()))
 }
 
 fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
@@ -145,10 +241,12 @@ fn lines(spans: &[TextSpan], current: &str) -> Option<Vec<Line>> {
             }
             c.text.push_str(t);
             c.end = c.end.max(x + s.bbox.width);
+            c.ink.1 = c.ink.1.max(ink(s, x).1);
         } else {
             row.cells.push(Cell {
                 start: x,
                 end: x + s.bbox.width,
+                ink: ink(s, x),
                 text: t.to_owned(),
             });
         }
@@ -179,6 +277,7 @@ fn wrapped(lines: Vec<Line>) -> Vec<Line> {
                 prev.digits |= line.digits;
                 if wrap {
                     c.end = c.end.max(next.end);
+                    c.ink = (c.ink.0.min(next.ink.0), c.ink.1.max(next.ink.1));
                     c.text.push(' ');
                     c.text.push_str(&next.text);
                 } else {
@@ -308,54 +407,69 @@ pub(super) fn recover(
         .map(|l| (clean_key(l), l))
         .collect();
     let mut text = String::new();
-    let mut prior = false;
-    for (i, row) in rows.iter().enumerate() {
-        if !text.is_empty() {
-            text.push_str(if table[i] && prior { "\n" } else { "\n\n" });
+    // Bytes that only show where a row has no value.
+    let mut blank = 0;
+    let mut at = 0;
+    while at < rows.len() {
+        let end = at + table[at..].iter().take_while(|&&t| t).count();
+        if at > 0 {
+            text.push_str("\n\n");
         }
-        prior = table[i];
-        if table[i] {
-            text.push_str("| ");
-            for (j, cell) in row.cells.iter().enumerate() {
-                if j > 0 {
-                    text.push_str(" | ");
-                }
-                for v in cell.text.chars() {
-                    if matches!(v, '|' | '\\') {
-                        text.push('\\');
+        // Titles above the first row with columns are lines of text.
+        let titles = rows[at..end].iter().take_while(|r| r.cells.len() < 2);
+        let first = at + titles.count();
+        if let Some((places, width)) = columns(&rows[first..end]) {
+            for row in &rows[at..first] {
+                text.push_str(&row.string(" "));
+                text.push_str("\n\n");
+            }
+            for (i, (row, places)) in rows[first..end].iter().zip(places).enumerate() {
+                text.push_str(match i {
+                    0 => "|",
+                    _ => "\n|",
+                });
+                let mut cells = row.cells.iter().zip(places).peekable();
+                for k in 0..width {
+                    text.push(' ');
+                    match cells.next_if(|(_, at)| *at == k) {
+                        Some((cell, _)) => escape(&cell.text, &mut text),
+                        None => blank += 3,
                     }
-                    text.push(v);
+                    text.push_str(" |");
+                }
+                if i == 0 {
+                    let from = text.len();
+                    text.push_str("\n|");
+                    text.push_str(&" --- |".repeat(width));
+                    blank += text.len() - from;
                 }
             }
-            text.push_str(" |");
-            if !rows[i].digits
-                && (i == 0 || !table[i - 1])
-                && row.cells.len() >= 3
-                && row
-                    .cells
-                    .iter()
-                    .all(|c| c.text.chars().any(char::is_alphabetic))
-                && rows[i + 1..]
-                    .iter()
-                    .zip(&table[i + 1..])
-                    .take_while(|(_, t)| **t)
-                    .all(|(r, _)| r.cells.len() == row.cells.len())
-            {
-                text.push_str("\n|");
-                for _ in &row.cells {
-                    text.push_str(" --- |");
-                }
-            }
-        } else {
-            let line = row.string(" ");
-            if let Some(old) = headings.get(&clean_key(&line)) {
-                text.push_str(old);
-            } else {
-                text.push_str(&line);
-            }
+            at = end;
+            continue;
         }
+        if end > at {
+            for (i, row) in rows[at..end].iter().enumerate() {
+                text.push_str(if i > 0 { "\n| " } else { "| " });
+                for (j, cell) in row.cells.iter().enumerate() {
+                    if j > 0 {
+                        text.push_str(" | ");
+                    }
+                    escape(&cell.text, &mut text);
+                }
+                text.push_str(" |");
+            }
+            at = end;
+            continue;
+        }
+        let line = rows[at].string(" ");
+        if let Some(old) = headings.get(&clean_key(&line)) {
+            text.push_str(old);
+        } else {
+            text.push_str(&line);
+        }
+        at += 1;
     }
-    if text.len() > current.len() * 3
+    if text.len() - blank > current.len() * 3
         || headings.values().any(|v| !text.contains(*v))
         || !pdf_evidence::keeps_words(current, &text)
         || values.missing(&text) > values.missing(current)
@@ -382,6 +496,15 @@ pub(super) fn recover(
         return None;
     }
     Some(text)
+}
+
+fn escape(cell: &str, text: &mut String) {
+    for v in cell.chars() {
+        if matches!(v, '|' | '\\') {
+            text.push('\\');
+        }
+        text.push(v);
+    }
 }
 
 fn preserves_runs(before: &str, after: &str) -> bool {

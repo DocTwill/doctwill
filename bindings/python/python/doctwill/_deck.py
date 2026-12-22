@@ -3,8 +3,8 @@
 ``layout._slides`` walks each slide's shapes and builds the slide graph that ``ingest()`` and
 ``convert(..., to="chunks")`` cut into passages. It used python-pptx for that. This module gives
 the slides in presentation order, their shape trees, the place a placeholder takes from its
-layout and master, connector ends, notes and embedded pictures. Only
-the native reader decides which text, cells and chart points to display.
+layout and master, connector ends and embedded pictures. Only the native reader decides which text,
+notes, cells and chart points to display.
 
 Every part is read through a bound on its size and on the bytes of the whole deck, and a part
 that declares a document type is refused, so no entity is ever expanded.
@@ -256,11 +256,6 @@ def _shape_elements(tree: ET.Element | None) -> list[ET.Element]:
     return [] if tree is None else [child for child in tree if child.tag in _SHAPES]
 
 
-class _TextFrame:
-    def __init__(self, body: ET.Element | None):
-        self.text = _paragraphs(body)
-
-
 class _Image:
     def __init__(self, blob: bytes):
         self.blob = blob
@@ -368,25 +363,8 @@ class Shape:
         return _Image(package.blob(package.related(self._slide.part, rid)))
 
 
-class _NotesSlide:
-    def __init__(self, package: _Package, part: str):
-        tree = package.xml(part).find(f"{_P}cSld/{_P}spTree")
-        self._body = None
-        for element in _shape_elements(tree):
-            ph = _placeholder(element)
-            if ph is not None and ph.get("type", "obj") == "body":
-                self._body = element
-                break
-
-    @property
-    def notes_text_frame(self) -> _TextFrame | None:
-        if self._body is None or self._body.tag != _P + "sp":
-            return None
-        return _TextFrame(self._body.find(_P + "txBody"))
-
-
 class Slide:
-    """One slide: its own element, its shapes and its notes."""
+    """One slide: its own element and its shapes."""
 
     def __init__(self, package: _Package, part: str):
         self._package = package
@@ -435,17 +413,6 @@ class Slide:
                     return _own(item, name)
             return None
         return None
-
-    @property
-    def has_notes_slide(self) -> bool:
-        return self._package.related_by(self.part, "notesSlide") is not None
-
-    @property
-    def notes_slide(self) -> _NotesSlide:
-        part = self._package.related_by(self.part, "notesSlide")
-        if part is None:
-            raise KeyError(f"{self.part} has no notes.")
-        return _NotesSlide(self._package, part)
 
 
 class Presentation:
