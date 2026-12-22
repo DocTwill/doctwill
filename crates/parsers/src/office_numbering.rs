@@ -632,7 +632,8 @@ pub(super) struct Properties {
     outline: bool,
     /// A style has the name of a heading.
     heading: bool,
-    /// A tracked change deletes the paragraph mark or the row.
+    /// A tracked change deletes the paragraph mark or the row, or the paragraph holds only the
+    /// large first letters of the next one.
     pub(super) removed: bool,
     pub(super) hidden: bool,
 }
@@ -652,6 +653,7 @@ impl Properties {
                     }
                     "name" => out.heading = setting(&tag).as_deref().is_some_and(names_heading),
                     "del" | "moveFrom" => out.removed = true,
+                    "framePr" => out.removed |= drops_cap(&tag),
                     "vanish" => out.hidden = is_on(setting(&tag).as_deref()),
                     _ => {}
                 },
@@ -661,6 +663,14 @@ impl Properties {
         }
         out
     }
+}
+
+/// Whether a frame holds a drop cap: Word keeps the letters in a paragraph of their own.
+fn drops_cap(frame: &BytesStart<'_>) -> bool {
+    let mut attributes = frame.attributes().flatten();
+    attributes.any(|a| {
+        a.key.local_name().as_ref() == "dropCap" && matches!(a.value.as_ref(), "drop" | "margin")
+    })
 }
 
 /// The `val` attribute.

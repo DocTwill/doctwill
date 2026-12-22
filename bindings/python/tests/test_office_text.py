@@ -942,6 +942,38 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_a_drop_cap_stands_in_its_word():
+    def cap(letters, kind, wrapper="{}"):
+        frame = (
+            f'<w:framePr w:dropCap="{kind}" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+        )
+        return wrapper.format(paragraph(run(letters, '<w:position w:val="-6"/><w:sz w:val="116"/>'), frame))
+
+    sheet = numbering(level(0, "%1."))
+    number = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    deleted = f'<w:del w:id="9">{run("X").replace("w:t", "w:delText")}</w:del>'
+    body = [
+        cap("O", "drop") + paragraph("nce upon a time there was a mill."),
+        cap("I", "margin") + paragraph("t stood by the river."),
+        cap("“T", "drop") + paragraph("he wheel turns,” she said.", number),
+        # Other frames stand beside the text.
+        cap("Note", "none") + paragraph("The mill was sold."),
+        # Nothing follows the letters, or they are gone.
+        cap("Z", "drop") + table([paragraph("cell")]),
+        f'<w:p><w:pPr><w:framePr w:dropCap="drop"/></w:pPr>{deleted}</w:p>' + paragraph("Last."),
+    ]
+    assert read(word("".join(body), numbering=sheet)).content.split("\n\n") == [
+        "Once upon a time there was a mill.",
+        "It stood by the river.",
+        "1. “The wheel turns,” she said.",
+        "Note",
+        "The mill was sold.",
+        "Z",
+        "| cell |\n| --- |",
+        "Last.",
+    ]
+
+
 def test_the_title_of_a_word_file_is_a_heading(tmp_path):
     names = {"Titel": "Title", "Untertitel": "Subtitle", "berschrift1": "heading 1"}
     styles = "".join(
