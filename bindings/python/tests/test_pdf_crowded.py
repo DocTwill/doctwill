@@ -303,3 +303,20 @@ def test_numbered_lines_beside_a_table_are_no_rows_of_it(tmp_path, where):
     doc = load(draw(tmp_path / "notes.pdf", lines, [], []))
     assert rows(doc.content) == [NAMES, *BODY]
     assert "Includes the works of the northern coast in both years." in doc.content
+
+
+def test_a_label_alone_in_its_row_ends_at_the_upright_rule(tmp_path):
+    groups = [
+        (
+            "Eye disorders",
+            [("Dry eyes", "2"), ("Red eyes", "2"), ("Loss of sight", "1"), ("Blurred view", "1")],
+        ),
+        ("Skin disorders", [("Dry skin", "2")]),
+    ]
+    lines = [[(265, "Patients (%)")]]
+    for label, found in groups:
+        lines.append([(-60, label)])
+        lines += [[(-76, name), (265, value)] for name, value in found]
+    level = [(n, *SIDES) for n in (0, 1, 6, 8)]
+    doc = load(draw(tmp_path / "labels.pdf", lines, level, [(x, 0, 8) for x in [*SIDES, 220]]))
+    assert {(2, 1, 1, 1, "Eye disorders"), (7, 1, 1, 1, "Skin disorders")} <= cells(doc)

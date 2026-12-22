@@ -878,6 +878,7 @@ pub(super) fn across(
         if let [t] = texts[..]
             && t.first == 0
             && wide(&t, &columns, &set)
+            && drawn.cells[row][0] != Ruled::One
             && (parted || !set_out(&t, &columns))
             && !(1..width).any(|k| held(row, k))
         {
