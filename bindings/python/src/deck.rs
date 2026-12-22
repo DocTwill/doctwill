@@ -56,6 +56,14 @@ impl Ready {
         let (Self::Shapes((size, ..)) | Self::Slides((size, _)) | Self::Links((size, _))) = self;
         *size
     }
+
+    /// What it takes beside the texts, which are never longer than the part.
+    fn room(&self) -> usize {
+        match self {
+            Self::Shapes((.., shapes)) => Shape::room(shapes),
+            _ => 0,
+        }
+    }
 }
 
 /// The package of a deck for the slide graph. Where it is unusual, Python reads the file itself.
@@ -85,11 +93,12 @@ impl Package {
         package
     }
 
-    /// How much it holds: the file, and what was read ahead by the size of its markup.
+    /// How much it holds: the file, and what was read ahead.
     pub fn bytes(&self) -> usize {
         match self {
             Self::Archive(archive) => {
-                let ready = archive.ready.values().map(Ready::size).sum::<usize>();
+                let ready = archive.ready.values();
+                let ready: usize = ready.map(|ready| ready.size() + ready.room()).sum();
                 archive.original.as_ref().map_or(0, Bytes::len) + ready
             }
             Self::File(file) => file.len(),
@@ -215,10 +224,12 @@ impl Archive {
     /// Read what `_deck.py` is going to ask for: the slides, and the layout and master that give a
     /// place to a shape without one. What is not found this way is read when it is asked for.
     fn look_ahead(&mut self) {
+        /// One deck in a thousand has more.
+        const MOST: u64 = 32 << 20;
         let mut ahead = Ahead {
             archive: self,
             seen: HashSet::new(),
-            left: 256 << 20,
+            left: MOST,
         };
         let Some(main) = ahead.linked("", "officeDocument") else {
             return;
@@ -258,7 +269,8 @@ struct Ahead<'a> {
     archive: &'a mut Archive,
     /// The parts that were looked at, whatever came of it, by their places in the directory.
     seen: HashSet<usize>,
-    /// No more than this many bytes of parts are read ahead.
+    /// No more than this many bytes of parts are read ahead, together with the room for their shapes:
+    /// all of that waits until the loader has read the last slide.
     left: u64,
 }
 
@@ -278,6 +290,7 @@ impl Ahead<'_> {
         let size = self.archive.zip.by_index_data(at).ok()?.size();
         self.left = self.left.checked_sub(size)?;
         let found = read(self.archive, name, PART)?;
+        self.left = self.left.saturating_sub(found.room() as u64);
         self.archive.ready.insert(name.into(), found);
         self.archive.ready.get(name)
     }
@@ -566,5 +579,31 @@ mod tests {
             assert!(ahead.first(&name(n), read).is_none());
         }
         assert_eq!((count.get(), ahead.left), (1, 93));
+    }
+
+    #[test]
+    fn so_many_shapes_wait_and_no_more() {
+        // The shortest shapes that there are take most room.
+        let shapes = "<p:sp/><p:grpSp><p:sp/></p:grpSp>".repeat(5000);
+        let slide =
+            format!("<p:sld {NAMES}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>");
+        let parts = ["one", "two", "three"].map(|name| (name, slide.clone()));
+        let mut archive = package(&parts);
+        let (size, room) = (slide.len() as u64, 15_000 * size_of::<Shape>() as u64);
+        let mut ahead = Ahead {
+            archive: &mut archive,
+            seen: HashSet::new(),
+            left: 2 * size + room,
+        };
+        let read = |own: &mut Archive, name: &_, most| own.shapes(name, most).map(Ready::Shapes);
+        assert!(ahead.first("one", read).is_some());
+        assert_eq!(ahead.left, size);
+        assert!(ahead.first("two", read).is_some());
+        assert_eq!(ahead.left, 0);
+        assert!(ahead.first("three", read).is_none());
+        let Some(Ready::Shapes((.., shapes))) = archive.known("one", size) else {
+            panic!("the part is there");
+        };
+        assert_eq!((shapes.len(), shapes.capacity()), (10_000, 10_000));
     }
 }

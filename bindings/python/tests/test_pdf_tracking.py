@@ -35,8 +35,8 @@ UNICODE = (
     b" /CMapName /Adobe-Identity-UCS def /CMapType 2 def"
     b" 1 begincodespacerange <0000> <FFFF> endcodespacerange"
     b" 1 beginbfrange <0000> <00FF> <0000> endbfrange"
-    b" 6 beginbfchar <6B3E> <6B3E> <9805> <9805> <76EE> <76EE> <7BC0> <7BC0>"
-    b" <540D> <540D> <7A31> <7A31> endbfchar"
+    b" 5 beginbfchar <516C> <516C> <5370> <5370> <7701> <7701> <7565> <7565>"
+    b" <8A18> <8A18> endbfchar"
     b" endcmap CMapName currentdict /CMap defineresource pop end end"
 )
 # Two bytes a glyph, each code the Unicode of its letter.
@@ -119,12 +119,12 @@ def test_moves_that_part_words_stay_spaces(tmp_path, array, words):
     assert words in read(tmp_path, array)
 
 
-def test_cells_of_a_script_without_word_spaces_stay_apart(tmp_path):
-    # the heads of narrow columns at one pitch, the last head further apart:
-    # Han parts no words with spaces, so these moves part cells
-    heads = b"<6B3E>-2000<9805>-2000<76EE>-2000<7BC0>-2000<540D>-5000<7A31>"
+def test_letters_of_a_script_without_word_spaces_are_one_word_up_to_a_wider_move(tmp_path):
+    # Han parts no words with spaces: letters at one pitch are a word that is set wider, as in
+    # the "\u516c \u5370 \u7701 \u7565" of a letter. The heads of narrow columns are set so more rarely.
+    heads = b"<516C>-2000<5370>-2000<7701>-2000<7565>-5000<8A18>"
     text = read(tmp_path, heads, font=WIDE)
-    assert "\u6b3e \u9805 \u76ee \u7bc0 \u540d" in text, text
+    assert "\u516c\u5370\u7701\u7565 \u8a18" in text, text
 
 
 # Helvetica with the widths of its letters a to o written out.

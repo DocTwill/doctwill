@@ -114,7 +114,7 @@ impl<'a> Rows<'a> {
                 right = (column + merge.colspan.max(1) - 1).min(self.columns - 1);
                 bottom = row + merge.rowspan.max(1) - 1;
                 if !html {
-                    text = text.strip_suffix(" ⊕").unwrap_or(text);
+                    text = text.strip_suffix('⊕').map_or(text, str::trim_end);
                     fields.by_ref().take(right - column).for_each(drop);
                 }
             }
@@ -253,5 +253,9 @@ mod tests {
         }
         assert_eq!(second[1].text, "2");
         assert_eq!((other[0].text.as_ref(), other[0].row), ("Rod", 3));
+        // A merged cell without words has only its sign.
+        let mut rows = Rows::new(&table);
+        let row = rows.read("|  ⊕ | Up ⊕ |");
+        assert_eq!([&*row[0].text, &*row[1].text], ["", "Up ⊕"]);
     }
 }
