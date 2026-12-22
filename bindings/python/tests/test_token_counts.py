@@ -40,6 +40,58 @@ def test_count_matches_across_spaces_suffixes_and_case_changes():
         assert measure(text) == count_tokens(text)
 
 
+def test_count_matches_in_every_script():
+    """The counter cuts text itself. The encoder cuts it with a regular expression."""
+    measure = _TokenCounter()
+    around = (
+        "{0}",
+        "a{0}b",
+        "A{0}B",
+        " {0}x",
+        "{0}{0}'S",
+        "7{0}8",
+        "!{0}\r\n/",
+        "\xa0{0}\u0301Q",
+        "DZ\u01c5{0}q",
+    )
+    # One character of each part of every block, as well as those on both sides of a class.
+    for start in range(128, 0x110000, 47 * 256):
+        for code in range(start, start + 47 * 256, 47):
+            if not 0xD800 <= code < 0xE000 and code < 0x110000:
+                text = around[code % len(around)].format(chr(code))
+                assert measure(text) == count_tokens(text), ascii(text)
+    rng = random.Random(90417)
+    pieces = [
+        *"aZ's \t\n\r/!-09",
+        *"éÉßŞşıİſǅǈʰªº",  # letters with and without case
+        *"дЖαΩאبक表格あア한",
+        *"\u0301\u0903\u20dd\u200d\ufe0f",  # marks and joiners
+        *"²½Ⅲ٣७５〇㊉",
+        *"\x85\xa0\u2003\u2028\u3000",  # spaces
+        *"…—“”·€№→✅👩🔧\ue000\uffff\U000e0001",
+        "'re",
+        "'\u017f",
+        "'LL",
+        "'ve",
+        "  ",
+        "ABC",
+        "word",
+        "\u0915\u093f",
+    ]
+    for _ in range(12_000):
+        text = "".join(rng.choices(pieces, k=rng.randrange(1, 24)))
+        assert measure(text) == count_tokens(text), ascii(text)
+
+
+def test_the_answer_to_a_limit_is_exact_in_every_script():
+    counter = _TokenCounter()
+    text = "水槽 débit — 1.52 m³/s ٠٣٩ 👩\u200d🔧 it\u2019s IT'\u017f\n" * 40
+    n = count_tokens(text)
+    assert counter(text) == n
+    for limit in (0, 1, n - 1, n, n + 1, len(text.encode()) - 1, len(text.encode())):
+        assert counter.fits(text, limit) == counter.proves_fit(text, limit) == (n <= limit)
+
+
 def test_distinct_identifiers_and_long_words_do_not_depend_on_cache_space():
     measure = _TokenCounter()
     for i in range(10_000):
@@ -78,3 +130,20 @@ def test_table_cut_and_passage_share_exact_row_counts():
                 assert counter(text) == count_tokens(text)
     # A caller-supplied measure keeps control over table cutting.
     assert doc._table_passages(0, 128, "", len, counter) == doc._table_passages(0, 128, "", len)
+
+
+def test_packet_bounds_match_exact_count_on_both_sides_of_limit():
+    counter = _TokenCounter()
+    rng = random.Random(4879)
+    alphabet = " A's\t\t:\n\r0٣4.７d_EZ/&#_Ⅲş́一ッé🚰"
+    for _ in range(600):
+        body = "".join(rng.choices(alphabet, k=rng.randrange(1, 160)))
+        text = f"{body} 5,003 12=✅ 4 {body}1234"
+        n = count_tokens(text)
+        assert not counter.fits(text, n - 1)
+        assert counter.fits(text, n)
+    text = "🗒" + '"sheet":"Floor","row":12345,' * 8000 + " Ä"
+    n = count_tokens(text)
+    for limit in (0, 4096, n - 1, n, len(text.encode())):
+        assert counter.fits(text, limit) == (n <= limit)
+    assert counter.fits("", 0)

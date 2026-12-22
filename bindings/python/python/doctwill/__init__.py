@@ -3,7 +3,6 @@
 Start with ``convert`` for one file and ``convert_all`` for many."""
 
 from importlib import import_module
-from importlib.metadata import version
 from os import PathLike
 from typing import TYPE_CHECKING
 
@@ -26,6 +25,8 @@ if TYPE_CHECKING:
     from ._png import to_png as to_png
     from .ingestion import IngestedDocument as IngestedDocument
     from .ingestion import ingest as ingest
+
+    __version__: str
 
 __all__ = [
     "Batch",
@@ -69,8 +70,6 @@ def load_bytes(name: str, data: bytes, **options) -> Document:
 
 
 # Optional utilities stay out of the import and dependency path of the Rust loader.
-__version__ = version("doctwill")
-
 _exports = {
     "_png": ("to_png",),
     "core.base": ("DocumentMetadata",),
@@ -111,6 +110,12 @@ __all__ += [name for names in _exports.values() for name in names]
 
 
 def __getattr__(name):
+    if name == "__version__":
+        # Reading the metadata of a package takes longer than all else that this import does.
+        from importlib.metadata import version
+
+        globals()[name] = version("doctwill")
+        return globals()[name]
     for module, names in _exports.items():
         if name in names:
             obj = getattr(import_module(f".{module}", __name__), name)
