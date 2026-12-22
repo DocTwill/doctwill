@@ -181,7 +181,8 @@ fn is_table_separator_line(line: &str) -> bool {
 /// escape the leading `|` as `\|`. Without this, stray header/footer
 /// fragments leak into prose and downstream markdown parsers misread
 /// them as malformed table rows, fragmenting subsequent text.
-fn escape_stray_leading_pipes(s: &str) -> Result<String> {
+/// Modified by DocTwill: so is a line with nothing but a bar.
+fn escape_stray_leading_pipes(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let mut in_table = vec![false; lines.len()];
 
@@ -189,14 +190,6 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
     // above (header) and below (data rows) that are clearly part of
     // the same table block.
     for (i, line) in lines.iter().enumerate() {
-        // A lone rule can also be synthesized during reflow. There is
-        // no cell or prose to attach it to. Preserve the text-layer
-        // fallback used for pages with isolated rules in the source.
-        if line.trim() == "|" {
-            return Err(crate::error::Error::LayoutAnalysis(
-                "Isolated table delimiter after Markdown reflow".into(),
-            ));
-        }
         if is_table_separator_line(line) {
             in_table[i] = true;
             if i > 0 && lines[i - 1].trim_start().starts_with('|') {
@@ -230,7 +223,7 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
             out.push('\n');
         }
     }
-    Ok(out)
+    out
 }
 
 /// Heuristic for the 2-fragment wrapped-heading case used by
@@ -2769,7 +2762,7 @@ impl MarkdownOutputConverter {
         // escaping, whitespace-only bold-fragment recovery, and
         // exact-duplicate paragraph dedup. These run for both tagged
         // and untagged documents.
-        final_result = escape_stray_leading_pipes(&final_result)?;
+        final_result = escape_stray_leading_pipes(&final_result);
         final_result = coalesce_camelcase_bold_fragments(&final_result);
         // Fuse consecutive monospace (fixed-pitch / code-font) paragraphs into a
         // fenced code block. A `Code` element renders its lines monospace even
@@ -3031,6 +3024,9 @@ const MAX_SIGNS_BESIDE_WORD: usize = 8;
 /// A sign and the next run of its line stand at most this many ems apart, as
 /// the dash and the text of an item do.
 const SIGN_REACH: f32 = 3.0;
+/// Between a bar and a word that it belongs to lies a blank at most, also the wide
+/// one of a font whose letters are all alike.
+const BAR_REACH: f32 = 0.7;
 
 /// The size of the smaller letters. A speck that a reader of scans takes for a
 /// sign can be nine times as large as the words, and it reaches no word of theirs.
@@ -3186,8 +3182,26 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         (None, Some(at)) => (at, 1),
         (None, None) => return false,
     };
-    if matches!(text, "|" | "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
+    if matches!(text, "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
         return false;
+    }
+    // A bar at the end of a line parts its last word from the first one of the next
+    // line, or ends a value as in "|x|". The edge of a box stands farther from words.
+    if text.starts_with('|') {
+        let Some(next) = beside(sorted, sign, idx, step).map(|n| &sorted[n].span) else {
+            return false;
+        };
+        let gap = (sign.bbox.x - next.bbox.right()).max(next.bbox.x - sign.bbox.right());
+        let (before, after) = if step < 0 { (next, sign) } else { (sign, next) };
+        let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
+            - after.text.trim_start_matches(' ').len();
+        let gap = gap / small_em(sign, next) + 0.25 * blanks as f32;
+        if gap > BAR_REACH {
+            return false;
+        }
+        if gap <= 0.12 {
+            return true;
+        }
     }
     // The same sign at the other end of the line.
     for _ in 0..2 * MAX_SIGNS_BESIDE_WORD {
@@ -3847,9 +3861,10 @@ fn isolate_a_single_rule_without_slicing_past_it() {
     for s in ["|", "\u{3000}|\t", "||", "|--|", "|:-|語|"] {
         assert!(!is_table_separator_line(s));
     }
-    assert!(escape_stray_leading_pipes("before\n  |\nafter").is_err());
+    let alone = escape_stray_leading_pipes("before\n  |\nafter");
+    assert_eq!(alone, "before\n  \\|\nafter");
     let table = "|A|B|\n|:-|-:|\n|1|2|";
     assert!(is_table_separator_line("|:-|-:|"));
-    assert_eq!(escape_stray_leading_pipes(table).unwrap(), table);
-    assert_eq!(escape_stray_leading_pipes(" |text").unwrap(), " \\|text");
+    assert_eq!(escape_stray_leading_pipes(table), table);
+    assert_eq!(escape_stray_leading_pipes(" |text"), " \\|text");
 }
