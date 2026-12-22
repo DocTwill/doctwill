@@ -91,6 +91,8 @@ When several names and their amounts line up inside one ruled row, `load()` can 
 It can join adjacent parts of a table when the lower part starts with data in the same columns.
 For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
 
+Characters that the file sets more than the size of their font apart are cells of their own: `00040091` over eight columns is eight values.
+
 In a tagged PDF the tags give the rows and cells of a table:
 
 - A cell with `/RowSpan` or `/ColSpan` takes these rows and columns, and the table is HTML like every other table with merged cells. Spans that do not agree with the rows are ignored. Where a writer leaves empty cells out of the tags, the place of the others on the page tells their columns.
