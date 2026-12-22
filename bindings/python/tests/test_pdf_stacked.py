@@ -1,11 +1,13 @@
 """Tables whose upright rules are interrupted by the titles of their parts."""
 
+from itertools import pairwise
+
 import pytest
 from test_pdf_crowded import BODY, NAMES, SIDES, STEP, WALLS, cells, draw, line, load
 from test_pdf_paint import rows
 
 
-@pytest.mark.parametrize("walls", [[130], [*SIDES, *WALLS]])
+@pytest.mark.parametrize("walls", [[130], WALLS])
 def test_a_title_over_all_columns_parts_no_table(tmp_path, walls):
     # Every level rule goes over the whole width, a double one stands above each title, and the upright
     # rules leave out the titles.
@@ -27,7 +29,7 @@ def test_the_rows_between_shaded_rows_are_no_titles(tmp_path):
         page.setFillColorRGB(0.8, 0.9, 1)
         sides = [SIDES[0], WALLS[0], 170, WALLS[1], 270, SIDES[1]]
         for n in (1, 3, 5):
-            for x0, x1 in zip(sides, sides[1:], strict=False):
+            for x0, x1 in pairwise(sides):
                 shape = page.beginPath()
                 shape.moveTo(x0, 700 - STEP * n)
                 for x, y in [(x1, n), (x1, n + 1), (x0, n + 1), (x0, n)]:
@@ -62,18 +64,19 @@ def test_upright_rules_that_end_before_the_level_ones_part_no_table(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("x", "room", "walls"),
+    ("x", "room", "walls", "sides"),
     [
-        pytest.param(-40, 1, WALLS, id="it begins beside the table"),
-        pytest.param(183, 2.6, WALLS, id="it has room around it"),
-        pytest.param(183, 1, [170, 270], id="the columns below it are others"),
+        pytest.param(-40, 1, WALLS, [], id="it begins beside the table"),
+        pytest.param(183, 2.6, WALLS, [], id="it has room around it"),
+        pytest.param(183, 1, [170, 270], [], id="the columns below it are others"),
+        pytest.param(183, 1, WALLS, SIDES, id="the sides do not go on beside it"),
     ],
 )
-def test_a_heading_between_two_tables_is_no_title(tmp_path, x, room, walls):
+def test_a_heading_between_two_tables_is_no_title(tmp_path, x, room, walls, sides):
     first = [line(NAMES), *map(line, BODY[:2])]
     at = 3 + room
     level = [(n, *SIDES) for n in (0, 1, 2, 3, at, at + 1, at + 2)]
-    upright = [(x, 0, 3) for x in SIDES + WALLS] + [(x, at, at + 2) for x in SIDES + walls]
+    upright = [(x, 0, 3) for x in sides + WALLS] + [(x, at, at + 2) for x in sides + walls]
 
     def rest(page):
         page.setFont("Helvetica", 9)
